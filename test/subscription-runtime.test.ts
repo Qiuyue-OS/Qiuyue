@@ -14,8 +14,8 @@ import { WebUi } from '../src/webui/server.js';
 import { EmbeddingClient } from '../src/embedding.js';
 import { ImageClient } from '../src/apps/drawing/index.js';
 import { loadConfig } from '../src/config.js';
-import { config, createTools, event } from './helpers.js';
-import { PiBrain } from '../src/brain.js';
+import { config, createTools, event, deferred } from './helpers.js';
+import { PiBrain, contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { LifeReader } from '../src/webui/reader.js';
@@ -218,7 +218,7 @@ test('custom subscription pricing uses the exact OpenAI slug independently of ca
   assert.equal(unknown.billingMode, 'subscription');
 });
 
-async function brains(t: TestContext, paidReview = false) {
+async function brains(t: TestContext, paidReview = false, onSend?: () => Promise<void>) {
   const auth = await setup(t);
   const cfg = config();
   cfg.credentialsFile = auth.credentialsFile;
@@ -228,18 +228,19 @@ async function brains(t: TestContext, paidReview = false) {
   cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const store = new Store(cfg.database);
-  auth.cleanup.defer(() => store.close());
+  auth.cleanup.defer(() => { if (store.db.isOpen) store.close(); });
   let sends = 0;
-  const social = { execute: async () => ({ message_id: -(++sends) }) };
+  const social = { execute: async () => { const message_id = -(++sends); await onSend?.(); return { message_id }; } };
   let main!: PiBrain, reviewer!: PiBrain;
-  main = new PiBrain(cfg, store, createTools(cfg, store, social, () => main.thought), undefined, undefined, undefined, auth.credential);
+  const tools = createTools(cfg, store, social, () => main.thought);
+  main = new PiBrain(cfg, store, tools, undefined, undefined, undefined, auth.credential);
   reviewer = new PiBrain(cfg, store, forReview(createTools(cfg, store, social, () => reviewer.thought)), undefined, undefined, undefined, auth.credential, 'review');
   const run = async () => { event(store); await main.run(store.claim(20)!); };
   const review = () => reviewer.review({ batchId: 'r', events: [store.receive({
     key: randomUUID(), kind: 'memory_maintenance', text: 'Review', at: Date.now(), payload: {},
   }, true)!] });
   const report = () => new LifeReader(cfg.database).modelUsage();
-  return { ...auth, cfg, store, main, reviewer, run, review, report, sends: () => sends };
+  return { ...auth, cfg, store, main, reviewer, run, review, report, sends: () => sends, identity: contextIdentity(cfg, tools) };
 }
 
 test('changing the sign-in before an HTTP retry, result delivery or tool dispatch never uses the next account', async t => {
@@ -536,4 +537,110 @@ test('expired grants waiting on earliest refresh and identity-only registrations
   await assert.rejects(remoteModels(profile, fetch, f.credential), /reconsent/);
   assert.equal(sent, 0);
   assert.equal(f.store.dailyCalls(), 0);
+});
+
+async function sendBatch(...texts: string[]) {
+  const events = (await response('completed', '', true).text()).trim().split('\n\n')
+    .map(record => JSON.parse(record.split('data: ')[1]!));
+  const items = texts.map((text, index) => ({
+    ...events[3].item, id: 'fc_' + index, call_id: 'call_' + index,
+    arguments: JSON.stringify({ group_id: 100, message: [{ type: 'text', data: { text } }] }),
+  }));
+  const sequence = [events[0], ...items.flatMap((item, output_index) => [
+    { ...events[1], output_index, item: { ...item, arguments: '', status: 'in_progress' } },
+    { ...events[2], output_index, item_id: item.id, delta: item.arguments },
+    { ...events[3], output_index, item },
+  ]), { type: 'response.completed', response: { ...events[4].response, output: items } }];
+  return new Response(sequence.map(e => 'event: ' + e.type + '\ndata: ' + JSON.stringify(e) + '\n\n').join(''),
+    { headers: { 'content-type': 'text/event-stream' } });
+}
+
+for (const timing of ['switch', 'logout', 'downgrade', 'receipt', 'unknown', 'after-checkpoint']) {
+  test('subscription interruption preserves a delivered observation and receipt across restart: ' + timing, async t => {
+    const entered = deferred(), release = deferred();
+    const f = await brains(t, false, async () => {
+      entered.resolve();
+      await release.promise;
+      if (timing === 'unknown') throw new Error('Lost the response after dispatch');
+    });
+    let calls = 0;
+    t.mock.method(globalThis, 'fetch', async () => sendBatch('reply ' + ++calls));
+    if (timing === 'receipt') f.main.agent.subscribe(async e => {
+      if (e.type === 'tool_execution_end') {
+        assert.equal(f.store.actions()[0]?.status, 'success');
+        await f.switchAccount('second');
+      }
+    });
+    const rt = new LifeRuntime(f.cfg, f.store, f.main);
+    const first = event(f.store);
+    rt.start();
+    try {
+      await entered.promise;
+      if (timing === 'switch' || timing === 'unknown') await f.switchAccount('second');
+      if (timing === 'logout' || timing === 'downgrade') {
+        await updateOAuth(f.file, doc => {
+          doc.generation = randomUUID();
+          Object.assign(doc.accounts[ACCOUNT]!, { scopes: [], status: timing === 'logout' ? 'signed_out' : 'plan_disabled', accessToken: undefined });
+        });
+      }
+      release.resolve();
+      await rt.idle();
+      if (timing === 'after-checkpoint') await f.switchAccount('second');
+      assert.equal(f.store.event(first.id)?.status, 'processed');
+      assert.equal(f.store.pending(), 0);
+      const action = f.store.actions()[0]!;
+      const outcome = timing === 'unknown' ? 'unknown' : 'success';
+      assert.equal(action.status, outcome);
+      const checkpoint = f.store.loadContext(f.identity)!;
+      const receipt = checkpoint.messages.find(m => m.role === 'toolResult');
+      assert.ok(receipt && JSON.stringify(receipt.content).includes(action.id));
+      assert.match(JSON.stringify(receipt.content), new RegExp(outcome));
+      await rt.tick();
+      await rt.idle();
+      assert.equal(f.sends(), 1);
+      assert.equal(calls, 1);
+    } finally { release.resolve(); await rt.stop(); }
+    await f.switchAccount('fresh');
+    f.store.close();
+    const reopened = new Store(f.cfg.database);
+    let next!: PiBrain;
+    const tools = createTools(f.cfg, reopened, { execute: async () => { throw new Error('Unexpected action'); } }, () => next.thought);
+    next = new PiBrain(f.cfg, reopened, tools, undefined, undefined, undefined, f.credential);
+    const restarted = new LifeRuntime(f.cfg, reopened, next);
+    try {
+      restarted.start(); await restarted.idle();
+      assert.equal(reopened.pending(), 0);
+      assert.equal(reopened.actions().length, 1);
+      assert.equal(reopened.actions()[0]?.status, timing === 'unknown' ? 'unknown' : 'success');
+      assert.equal(calls, 1);
+    } finally { await restarted.stop(); reopened.close(); }
+  });
+}
+
+test('a stale multi-tool turn keeps only dispatched actions, leaving new steering pending for the new session', async t => {
+  const entered = deferred(), release = deferred();
+  const f = await brains(t, false, async () => { entered.resolve(); await release.promise; });
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => ++calls === 1 ? sendBatch('already delivered', 'never dispatch') : response());
+  const rt = new LifeRuntime(f.cfg, f.store, f.main);
+  const first = event(f.store, 'first');
+  rt.start();
+  try {
+    await entered.promise;
+    const later = event(f.store, 'later', 200);
+    await rt.tick();
+    await f.switchAccount('fresh');
+    release.resolve();
+    await rt.idle();
+    assert.equal(f.sends(), 1);
+    assert.equal(f.store.event(first.id)?.status, 'processed');
+    assert.equal(f.store.event(later.id)?.status, 'pending');
+    const saved = JSON.stringify(f.store.loadContext(f.identity)!.messages);
+    assert.match(saved, /already delivered/);
+    assert.doesNotMatch(saved, /never dispatch/);
+    await rt.tick(); await rt.idle();
+    assert.equal(calls, 2);
+    assert.equal(f.store.pending(), 0);
+    assert.equal(f.sends(), 1);
+  } finally { release.resolve(); await rt.stop(); }
 });

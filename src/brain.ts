@@ -352,6 +352,8 @@ export class PiBrain implements Brain {
   private callStartedAt = 0;
   private activeRequest?: ModelRequest;
   private subscriptionSession?: BoundSubscription;
+  /** Only ledger outcomes from the current turn's own tool invocations. */
+  private readonly actionCalls = new Set<string>();
   /** The thought as it stood after its last completed turn, which a later failed call does not undo (ADR-0024). */
   private completed?: { messages: AgentMessage[]; seen: string[]; sources: string[]; pendingInputs?: number[]; compactions: number; anchor: ContextCheckpoint['anchor']; turns: number };
   private lastCallId?: string;
@@ -632,6 +634,7 @@ export class PiBrain implements Brain {
         this.pendingInputs.add(event.message);
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
+        this.actionCalls.clear();
         // Pi can abort a prepared batch without calling afterToolCall.
         this.inFlightCalls.clear();
         this.inFlightKeys.clear();
@@ -664,8 +667,18 @@ export class PiBrain implements Brain {
         }
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
-        this.subscriptionSession?.check();
         const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
+        try { this.subscriptionSession?.check(); }
+        catch (error) {
+          // Pi has settled the batch, but has not admitted queued steering yet.
+          // Preserve only actual actions, never skipped calls or stale model text.
+          const calls = toolCalls.filter(call => this.actionCalls.has(call.id));
+          if (calls.length) {
+            const receipts = event.toolResults.filter(result => this.actionCalls.has(result.toolCallId));
+            this.stageTurn([...this.pendingRequest, { ...event.message, content: calls }, ...receipts]);
+          }
+          throw error;
+        }
         // Pi returns results in call order, even when parallel tools finish out of order.
         if (this.thought.reviewing) for (const [index, result] of event.toolResults.entries()) {
           if (!isLookup(this.tools, result.toolName) || this.noopCalls.has(result.toolCallId)) continue;
@@ -706,7 +719,7 @@ export class PiBrain implements Brain {
         const committedMessages = this.withDeclaredToolUpdate(cleanMessages);
         if (!hasInvalid) this.meter.observe(this.pendingRequest, event.message, this.pendingRoute);
         store.archiveContext(committedMessages, [...this.thought.sources]);
-        this.completed = { messages: committedMessages.slice(), seen: [...this.seen], sources: [...this.thought.sources], pendingInputs: this.pendingIndexes(committedMessages), compactions: this.compactions.length, anchor: hasInvalid ? undefined : this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
+        this.stageTurn(committedMessages, hasInvalid ? undefined : this.meter.anchor);
         store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
@@ -1185,9 +1198,18 @@ export class PiBrain implements Brain {
     if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.secrets);
     this.display(monitor => monitor.startRun(this.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
+    let unsubscribe: (() => void) | undefined;
     try {
       this.subscriptionSession = modelUse(this.config, this.owner).thinking.apiKeyEnv === CHATGPT
         ? bindSubscription(this.credential) : undefined;
+      if (this.subscriptionSession) {
+        this.thought.checkTool = this.subscriptionSession.check;
+        unsubscribe = this.store.subscribe(notice => {
+          if (notice.kind !== 'action' || !['success', 'unknown'].includes(notice.action.status)) return;
+          const tool = toolExecution.getStore();
+          if (tool?.runId === this.runId) this.actionCalls.add(tool.callId);
+        });
+      }
       const message = await this.message(observation);
       this.controller.signal.throwIfAborted();
       await this.agent.prompt(message);
@@ -1219,6 +1241,9 @@ export class PiBrain implements Brain {
       throw error;
     }
     finally {
+      unsubscribe?.();
+      this.actionCalls.clear();
+      delete this.thought.checkTool;
       this.subscriptionSession = undefined;
       delete this.thought.recallBudget;
       this.pendingRecalls.clear(); this.rerankCache = undefined;
@@ -1415,6 +1440,13 @@ export class PiBrain implements Brain {
     this.meter.rebase(this.agent.state.messages, list => foldThoughtMessages(list, options).messages, modelRoute(this.agent.state.model));
     this.agent.state.messages = result.messages;
     this.store.log('context_folded', { runId: this.runId, ...result.counts });
+  }
+  private stageTurn(messages: AgentMessage[], anchor?: ContextCheckpoint['anchor']) {
+    this.completed = {
+      messages: messages.slice(), seen: [...this.seen], sources: [...this.thought.sources],
+      pendingInputs: this.pendingIndexes(messages), compactions: this.compactions.length,
+      anchor, turns: (this.completed?.turns ?? 0) + 1,
+    };
   }
   /** Save a failed thought as it stood after its last completed turn (ADR-0024). */
   private keepCompleted(generation: number): boolean {

@@ -304,6 +304,8 @@ export interface ThoughtContext {
   triggers: Set<string>;
   lifeOnly: boolean;
   reviewing?: boolean;
+  /** Recheck at dispatch, including writes prepared asynchronously inside a tool. */
+  checkTool?: () => void;
   reviewMarks?: Map<string, number>;
   /** A review that goes back over old memories (ADR-0027). */
   revisiting?: boolean;
@@ -342,7 +344,11 @@ export class ToolRuntime {
     const decorated = this.extensions.decorate({ ...tool, name: this.name(tool.name) }, this);
     return { ...decorated, name: tool.name };
   }
-  check(signal?: AbortSignal) { ensureCurrent(this.store, this.context(), signal); }
+  check(signal?: AbortSignal) {
+    const thought = this.context();
+    ensureCurrent(this.store, thought, signal);
+    thought.checkTool?.();
+  }
   allowed(name: string) { return this.extensions.nativeAllowed(this.name(name)); }
   hasAllowed(name: string) { return this.extensions.hasNativeAllowed(this.name(name)); }
   definition(name: string) {
