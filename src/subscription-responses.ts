@@ -108,7 +108,7 @@ export function streamSubscription(
         output.push(event);
         continue;
       }
-      try { session.check(); }
+      try { await session.wait(options.signal); }
       catch { refusal = undefined; failure ??= 'ChatGPT session changed. Start a new request.'; }
       if (refusal === 'subscription_sharing_user_not_eligible' || refusal === 'subscription_sharing_unsupported_capability') {
         onRefused?.(refusal);
@@ -117,7 +117,7 @@ export function streamSubscription(
       else {
         // Upstream messages can echo credentials. Only expose fixed local diagnostics.
         const message = event.type === 'done' ? event.message : event.error;
-        const reason = message.stopReason === 'aborted' ? 'aborted' : 'error';
+        const reason = options.signal?.aborted || message.stopReason === 'aborted' ? 'aborted' : 'error';
         output.push({ type: 'error', reason, error: {
           role: 'assistant', api: message.api, model: message.model, provider: message.provider, timestamp: message.timestamp,
           usage: failedCounts ?? message.usage, content: [], stopReason: reason,

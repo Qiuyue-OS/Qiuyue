@@ -106,7 +106,7 @@ export async function remoteModelEntries(profile: ProviderProfile, request: type
     const response = await session.fetch(request)(RESOURCE + '/models', { method: 'GET', signal, redirect: 'error' });
     if (!response.ok) throw new Error((await subscriptionHttpError(response)).message);
     const body = await response.json() as { models?: { slug?: unknown; display_name?: unknown; visibility?: unknown }[] };
-    session.check();
+    await session.wait(signal);
     if (!Array.isArray(body?.models)) throw new Error('ChatGPT did not return a model list.');
     return body.models.flatMap(item => {
       if (item?.visibility !== 'list' || typeof item.slug !== 'string' || !item.slug.trim()) return [];

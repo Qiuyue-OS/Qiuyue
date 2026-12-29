@@ -1,7 +1,7 @@
 import type { CredentialReader } from './credentials.js';
 import type { ModelConfig } from './model-config.js';
 import { CHATGPT } from './oauth-store.js';
-import { assertSubscription, captureSubscription, subscriptionFetch, type SubscriptionSession } from './oauth-openai.js';
+import { assertSubscription, awaitSubscription, captureSubscription, SubscriptionChanged, subscriptionFetch, type SubscriptionSession } from './oauth-openai.js';
 
 export function requireIndependentKey(name: unknown, purpose: string) {
   if (name === CHATGPT) throw new Error(`ChatGPT subscription does not support ${purpose}. Configure an independent API key or disable this feature.`);
@@ -16,10 +16,13 @@ export interface SubscriptionOptions {
 export type BoundSubscription = ReturnType<typeof bindSubscription>;
 
 export function bindSubscription(credential: CredentialReader, bound?: SubscriptionSession) {
-  const session = captureSubscription(credential, bound);
+  // An existing binding carries identity, never permission. In-flight calls
+  // revalidate it at each boundary, including the final transport.
+  const session = bound ?? captureSubscription(credential);
   return {
     session,
     check: () => assertSubscription(credential, session),
+    wait: (signal?: AbortSignal) => awaitSubscription(credential, session, signal),
     ready: () => captureSubscription(credential, session),
     fetch: (request?: typeof fetch) => subscriptionFetch(credential, request, session),
   };
@@ -44,7 +47,11 @@ export class SubscriptionPolicy {
       try {
         assertSubscription(credential, this.refusal.session);
         return this.refusal.code;
-      } catch { /* No longer the active registration. */ }
+      } catch (error) {
+        // A private rotation checkpoint cannot revoke a prior policy refusal.
+        // Keep it until the registration or generation actually changes.
+        if (!(error instanceof SubscriptionChanged)) return this.refusal.code;
+      }
     }
     this.refusal = undefined;
   }

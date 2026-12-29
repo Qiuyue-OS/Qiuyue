@@ -11,10 +11,10 @@ export function quotaMessage(until?: number) {
   return `ChatGPT subscription usage limit reached${until ? ' (retry after ' + until + ')' : ''}. See ${USAGE_URL}`;
 }
 
-function retryTime(headers: Headers) {
+function retryTime(headers: Headers, receivedAt: number) {
   const retry = headers.get('retry-after') ?? '';
-  const at = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
-  return Number.isSafeInteger(at) && at > Date.now() && at <= 8.64e15 ? at : undefined;
+  const at = /^\d+$/.test(retry) ? receivedAt + Number(retry) * 1000 : Date.parse(retry);
+  return Number.isSafeInteger(at) && at > 0 && at <= 8.64e15 ? at : undefined;
 }
 
 export interface Cooldown {
@@ -25,13 +25,12 @@ export interface Cooldown {
 
 type RecordDelay = (delay: Cooldown) => Promise<void>;
 
-async function safeError(raw: any, headers: Headers, record: RecordDelay, status?: number) {
+async function safeError(raw: any, retry: number | undefined, record: RecordDelay, status?: number, observedAt = Date.now()) {
   const code = typeof raw?.code === 'string' && codes.has(raw.code) ? raw.code : 'chatgpt_request_failed';
   const param = parameters.has(raw?.param) ? raw.param as string : undefined;
-  const retry = retryTime(headers);
   const quota = limits.has(code);
-  if (quota) await record(retry ? { quotaUntil: retry } : { backoffUntil: Date.now() + 900_000 });
-  else if (code === 'rate_limit_exceeded' || status === 429) await record({ rateLimitUntil: retry ?? Date.now() + 30_000 });
+  if (quota) await record(retry ? { quotaUntil: retry } : { backoffUntil: observedAt + 900_000 });
+  else if (code === 'rate_limit_exceeded' || status === 429) await record({ rateLimitUntil: retry ?? observedAt + 30_000 });
   return {
     code, param, status,
     message: quota ? quotaMessage(retry)
@@ -78,7 +77,7 @@ export function failure(status: number, message: string, code = 'chatgpt_request
 
 // Event data may straddle network chunks, UTF-8 boundaries and CR/LF pairs.
 // Decode only complete events. A partial final record cannot establish success.
-async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers: Headers, record: RecordDelay, token: string) {
+async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: number | undefined, record: RecordDelay, token: string) {
   const decoder = new TextDecoder(), encoder = new TextEncoder();
   let buffer = '';
   while (true) {
@@ -97,7 +96,7 @@ async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers:
       if (typeof type !== 'string' || !/^[a-z0-9_.-]+$/i.test(type)) throw new Error();
       if (!event.type) event.type = type;
       if (type === 'response.failed' || type === 'error' || event.error || event.response?.error) {
-        const error = await safeError(event.response?.error ?? event.error ?? event, headers, record);
+        const error = await safeError(event.response?.error ?? event.error ?? event, retry, record);
         event = type === 'response.failed' ? { type, response: { status: 'failed', error, usage: safeUsage(event.response?.usage) } } : { type: 'error', ...error };
       }
       const reason = event.response?.incomplete_details?.reason;
@@ -116,21 +115,25 @@ async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers:
 }
 
 export async function protectResponse(
-  response: Response, catalog: boolean, check: () => void, record: RecordDelay, token: string,
+  attempt: { response: Response; receivedAt: number; token: string }, catalog: boolean,
+  check: () => Promise<void>, record: RecordDelay, cancel: () => void,
 ) {
+  // Keep the header's original deadline even if verification or body reads take time.
+  const { response, receivedAt, token } = attempt;
+  const retry = retryTime(response.headers, receivedAt);
   const headers = new Headers({ 'x-should-retry': 'false' });
   const id = response.headers.get('x-request-id');
   if (id && /^req_[a-f0-9]{16,64}$/i.test(id) && !id.includes(token)) headers.set('x-request-id', id);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
-    check();
-    const error = await safeError(body?.error ?? body?.detail ?? body, response.headers, record, response.status);
-    check();
+    await check();
+    const error = await safeError(body?.error ?? body?.detail ?? body, retry, record, response.status, receivedAt);
+    await check();
     return Response.json({ error }, { status: response.status >= 400 ? response.status : 502, headers });
   }
   if (catalog) {
     const body = await response.json().catch(() => null);
-    check();
+    await check();
     if (!body || JSON.stringify(body).includes(token)) return failure(502, 'Invalid ChatGPT catalog.');
     return Response.json(body, { headers });
   }
@@ -139,14 +142,14 @@ export async function protectResponse(
     return failure(502, 'Expected a ChatGPT event stream.');
   }
   const reader = response.body.getReader();
-  const stream = events(reader, response.headers, record, token);
+  const stream = events(reader, retry, record, token);
   headers.set('content-type', 'text/event-stream');
   return new Response(new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        check();
+        await check();
         const { done, value } = await stream.next();
-        check();
+        await check();
         if (done) { controller.close(); await reader.cancel(); }
         else controller.enqueue(value);
       } catch {
@@ -154,6 +157,6 @@ export async function protectResponse(
         await reader.cancel().catch(() => {});
       }
     },
-    async cancel() { await reader.cancel().catch(() => {}); },
+    async cancel() { cancel(); await reader.cancel().catch(() => {}); },
   }, { highWaterMark: 0 }), { headers });
 }

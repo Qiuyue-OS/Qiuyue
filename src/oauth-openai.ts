@@ -5,7 +5,7 @@ export { USAGE_URL } from './oauth-response.js';
 import { IdentityUnavailable, ISSUER, verifyIdentity } from './oauth-identity.js';
 import {
   ACCOUNT, CHATGPT, DIRECT_SCOPE, PLAN_DISABLED, REAUTH, RESOURCE, clearTokens, issuedClient, oauthStatus, subscriptionDelays,
-  readOAuth, registrations, updateOAuth, type Account, type CallbackPath,
+  readOAuth, registrations, updateOAuth, withFileLock, type Account, type CallbackPath,
 } from './oauth-store.js';
 
 const AUTHORIZE_URL = ISSUER + '/api/accounts/authorize';
@@ -229,6 +229,26 @@ export function assertSubscription(credential: CredentialReader, session: Subscr
   active(readOAuth(fileFor(credential)), session);
 }
 
+function rotating(doc: ReturnType<typeof readOAuth>, session: SubscriptionSession) {
+  const a = doc.accounts[ACCOUNT];
+  return doc.generation === session.generation && a?.accountId === session.accountId
+    && a.status === 'reauth_required' && !!(a.refreshUnknown || a.pendingRefresh);
+}
+
+/** An in-flight operation can encounter either private checkpoint of a normal
+ * rotation. Join only that writer, never resume a grant or authorize a pending
+ * token. Once the lock is released, an unresolved checkpoint stays unusable. */
+export async function awaitSubscription(credential: CredentialReader, session: SubscriptionSession, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const file = fileFor(credential);
+  const doc = readOAuth(file);
+  if (!rotating(doc, session)) { active(doc, session); return; }
+  await withFileLock(file + '.lock', () => {
+    active(readOAuth(file), session);
+  }, signal);
+  signal?.throwIfAborted();
+}
+
 function reusable(a: Account, force: boolean, rejected?: string) {
   const now = Date.now();
   const valid = a.expiresAt! > now;
@@ -278,14 +298,17 @@ export async function resumeVerification(file: string, accountId: string) {
   return oauthStatus(file);
 }
 
-export async function resolveAccessToken(file: string, options: { force?: boolean; rejected?: string; session?: SubscriptionSession } = {}) {
+export async function resolveAccessToken(file: string, options: { force?: boolean; rejected?: string; session?: SubscriptionSession; signal?: AbortSignal } = {}) {
+  options.signal?.throwIfAborted();
   const doc = readOAuth(file);
   const pending = doc.accounts[ACCOUNT];
   if (pending?.status === 'reauth_required' && (pending.refreshUnknown || pending.pendingRefresh)) {
     // We may have observed a checkpoint during another process's normal rotation.
     // Join its lock, then reuse only a verified result in the captured generation.
     const waiting = options.session ?? { accountId: pending.accountId, generation: doc.generation! };
-    const current = await updateOAuth(file, value => value);
+    if (!rotating(doc, waiting)) throw new SubscriptionChanged('ChatGPT session changed. Start a new request.');
+    const current = await withFileLock(file + '.lock', () => readOAuth(file), options.signal);
+    options.signal?.throwIfAborted();
     if (current.accounts[ACCOUNT]?.status === 'ok') {
       const rotated = available(current, waiting);
       if (rotated.expiresAt! <= Date.now()) throw new InvalidGrant(REAUTH);
@@ -342,7 +365,8 @@ export async function resolveAccessToken(file: string, options: { force?: boolea
       checkpoint();
       if (!(error instanceof InvalidGrant)) throw error;
     }
-  });
+  }, options.signal);
+  options.signal?.throwIfAborted();
   if (!token) {
     const current = readOAuth(file).accounts[ACCOUNT];
     if (current?.accountId === session.accountId && current.status === 'plan_disabled') {
@@ -361,13 +385,13 @@ export function modelKey(name: string, credential: CredentialReader) {
   return 'chatgpt-oauth';
 }
 
-async function recordCooldown(file: string, session: SubscriptionSession, delay: Cooldown) {
+async function recordCooldown(file: string, session: SubscriptionSession, delay: Cooldown, signal: AbortSignal) {
   await updateOAuth(file, doc => {
     const a = active(doc, session);
     for (const key of ['quotaUntil', 'backoffUntil', 'rateLimitUntil'] as const) {
       if (delay[key]) a[key] = Math.max(a[key] ?? 0, delay[key]);
     }
-  });
+  }, signal);
 }
 
 /** Bind once, before the first await. Only an explicit initial HTTP rejection can be retried. */
@@ -376,7 +400,6 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
   try { session = bound ?? captureSubscription(credential); }
   catch (error) { return async () => localError(error); }
   const file = fileFor(credential);
-  const check = () => assertSubscription(credential, session);
   return async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase();
@@ -384,32 +407,41 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
     if (!catalog && !(method === 'POST' && url === RESOURCE + '/responses')) {
       throw new Error('ChatGPT supports only OpenAI GET /v1/models and POST /v1/responses. Use a separate API key.');
     }
-    let token: string;
+    const cancel = new AbortController();
+    const signal = AbortSignal.any([cancel.signal, ...(init?.signal ? [init.signal] : []),
+      ...(input instanceof Request ? [input.signal] : [])]);
+    const check = () => awaitSubscription(credential, session, signal);
     const send = async () => {
-      const current = available(readOAuth(file), session);
+      signal.throwIfAborted();
+      let doc = readOAuth(file);
+      if (rotating(doc, session)) { await check(); doc = readOAuth(file); }
+      const current = available(doc, session);
       if (current.expiresAt! <= Date.now()) throw new InvalidGrant(REAUTH);
-      token = current.accessToken!;
+      const token = current.accessToken!;
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       headers.delete('host');
       headers.set('Authorization', 'Bearer ' + token);
-      const response = await request(input instanceof Request ? input.clone() : url, { ...init, method, headers, redirect: 'error' });
-      try { check(); } catch (error) { await response.body?.cancel(); throw error; }
-      return response;
+      const response = await request(input instanceof Request ? input.clone() : url, { ...init, method, headers, signal, redirect: 'error' });
+      const receivedAt = Date.now();
+      try { await check(); } catch (error) { await response.body?.cancel(); throw error; }
+      return { response, token, receivedAt };
     };
     try {
-      await resolveAccessToken(file, { session });
-      let response = await send();
-      if (response.status === 401) {
-        await response.body?.cancel();
-        if (init?.signal?.aborted || (input instanceof Request && input.signal.aborted)) throw new Error();
-        await resolveAccessToken(file, { session, force: true, rejected: token! });
-        response = await send();
+      await resolveAccessToken(file, { session, signal });
+      let attempt = await send();
+      if (attempt.response.status === 401) {
+        await attempt.response.body?.cancel();
+        await resolveAccessToken(file, { session, signal, force: true, rejected: attempt.token });
+        attempt = await send();
         // A second admission rejection is not a terminal refresh error. It may
         // even refer to a token already rotated by another caller. Report it
         // through the same sanitized boundary without mutating the grant.
       }
-      return await protectResponse(response, catalog, check, delay => recordCooldown(file, session, delay), token!);
-    } catch (error) { return localError(error); }
+      return await protectResponse(attempt, catalog, check, delay => recordCooldown(file, session, delay, signal), () => cancel.abort());
+    } catch (error) {
+      if (signal.aborted) throw new DOMException('ChatGPT request cancelled.', 'AbortError');
+      return localError(error);
+    }
   };
 }
 

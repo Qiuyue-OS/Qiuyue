@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { normalizeContext } from '@earendil-works/pi-ai';
-import { config, event, fixture } from './helpers.js';
+import { config, event, fixture, deferred } from './helpers.js';
 import { runCli } from '../src/cli.js';
 import { Credentials, createRedactionSecretSource, redactKnownValues } from '../src/credentials.js';
 import { ACCOUNT, CHATGPT, RESOURCE, logout, oauthStatus, readOAuth, updateOAuth, withFileLock } from '../src/oauth-store.js';
@@ -57,7 +57,7 @@ async function mock(t: TestContext) {
   const requests: { path: string; key?: string; body: string }[] = [];
   const revoked: URLSearchParams[] = [];
   const state = {
-    jwksDown: false, bodyLost: false, scope, invalid: false, rejected: 0, quota: '', retry: '', earliest: 0,
+    beforeJwks: async () => {}, jwksDown: false, bodyLost: false, scope, invalid: false, rejected: 0, quota: '', retry: '', earliest: 0,
     claims: {} as Record<string, unknown>, badSignature: false, badIssuer: false, revocationStatus: 200,
     errorCode: '', errorStatus: 400, refreshIdentity: false, echo: '', omitTokens: false, badClient: false,
   };
@@ -70,6 +70,7 @@ async function mock(t: TestContext) {
       const issuer = 'https://auth.openai.com';
       return res.end(JSON.stringify({ issuer: state.badIssuer ? 'https://example.invalid' : issuer, jwks_uri: issuer + '/jwks', revocation_endpoint: issuer + '/revoke' }));
     }
+    if (req.url === '/jwks') await state.beforeJwks();
     if (req.url === '/jwks' && state.jwksDown) { res.statusCode = 503; return res.end('private-error'); }
     if (req.url === '/jwks') return res.end(JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jwk' }), alg: 'RS256', kid: 'test' }] }));
     if (req.url === '/revoke') {
@@ -1054,4 +1055,284 @@ test('exit while reading an accepted refresh body persists an unknown rotation a
   await assert.rejects(resolveAccessToken(file));
   assert.equal(grants.length, 1);
   assert.equal((await logout(file)).revocation, 'unconfirmed');
+});
+
+// A real rotating grant with HTTP 200 and a signed replacement, parked exactly
+// between the private verification checkpoint and publication of the result.
+async function heldRotation(t: TestContext) {
+  const f = await mock(t);
+  await f.login();
+  const session = captureSubscription(f.credentials.get);
+  const entered = deferred(), release = deferred();
+  f.state.refreshIdentity = true;
+  f.state.beforeJwks = async () => { entered.resolve(); await release.promise; };
+  f.cleanup.defer(() => release.resolve());
+  const rotate = () => resolveAccessToken(f.file, { session, force: true });
+  return { ...f, session, entered, release, rotate };
+}
+
+const drainReads = () => new Promise<void>(resolve => setImmediate(resolve));
+
+for (const timing of ['during', 'after']) for (const status of [401, 429]) {
+  test(`late catalog HTTP ${status} ${timing} signed renewal keeps one session and the original retry deadline`, async t => {
+    const f = await heldRotation(t);
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const started = deferred(), deliver = deferred();
+    let attempts = 0;
+    const send = subscriptionFetch(f.credentials.get, async (_url, init) => {
+      attempts++;
+      assert.ok(new Headers(init?.headers).get('authorization') === 'Bearer private-access-' + attempts);
+      if (attempts > 1) return Response.json({ models: [] });
+      started.resolve();
+      await deliver.promise;
+      const code = status === 401 ? 'subscription_sharing_invalid_user' : 'subscription_sharing_usage_limit_exceeded';
+      return Response.json({ error: { code } }, { status, headers: { 'retry-after': '120' } });
+    }, f.session);
+    const pending = send(RESOURCE + '/models');
+    await started.promise;
+    const rotation = f.rotate();
+    await f.entered.promise;
+    assert.equal(oauthStatus(f.file).recovery, 'verification_pending');
+    assert.throws(() => assertSubscription(f.credentials.get, f.session));
+    if (timing === 'after') { f.release.resolve(); await rotation; }
+    const receivedAt = Date.now();
+    deliver.resolve();
+    await drainReads();
+    if (timing === 'during') t.mock.timers.tick(45_000);
+    f.release.resolve();
+    await rotation;
+    const result = await pending;
+    assert.equal(result.status, status === 401 ? 200 : 429);
+    assert.equal(attempts, status === 401 ? 2 : 1);
+    assert.equal(f.grants.length, 2);
+    assert.equal(oauthStatus(f.file).quotaUntil, status === 429 ? receivedAt + 120_000 : undefined);
+    assertSubscription(f.credentials.get, f.session);
+  });
+}
+
+test('cancelling a late 401 while verification is pending does not retry or finish another grant', async t => {
+  const f = await heldRotation(t);
+  const started = deferred(), deliver = deferred(), cancelled = new AbortController();
+  let calls = 0;
+  const send = subscriptionFetch(f.credentials.get, async () => {
+    calls++; started.resolve(); await deliver.promise;
+    return new Response(null, { status: 401 });
+  }, f.session);
+  const pending = send(RESOURCE + '/models', { signal: cancelled.signal });
+  await started.promise;
+  const rotation = f.rotate();
+  await f.entered.promise;
+  deliver.resolve();
+  await drainReads();
+  cancelled.abort();
+  try { await assert.rejects(pending, { name: 'AbortError' }); }
+  finally { f.release.resolve(); await rotation; }
+  assert.equal(calls, 1);
+  assert.equal(f.grants.length, 2);
+  assert.equal(oauthStatus(f.file).status, 'ok');
+});
+
+for (const cause of ['same', 'downgrade', 'signature', 'outage']) test(`SSE crossing a held rotation delivers only a verified same grant: ${cause}`, async t => {
+  const f = await heldRotation(t);
+  const readerReady = deferred(), late = deferred();
+  const upstream = new ReadableStream<Uint8Array>({
+    async pull(c) {
+      readerReady.resolve(); await late.promise;
+      c.enqueue(new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed"}}\n\n'));
+      c.close();
+    },
+  }, { highWaterMark: 0 });
+  const send = subscriptionFetch(f.credentials.get, async () =>
+    new Response(upstream, { headers: { 'content-type': 'text/event-stream' } }), f.session);
+  const reply = await send(RESOURCE + '/responses', { method: 'POST' });
+  const reading = reply.text().then(text => text.includes('response.completed'), () => false);
+  await readerReady.promise;
+  if (cause === 'downgrade') f.state.scope = 'openid';
+  if (cause === 'signature') f.state.badSignature = true;
+  if (cause === 'outage') f.state.jwksDown = true;
+  const rotation = f.rotate().then(() => true, () => false);
+  await f.entered.promise;
+  late.resolve();
+  await drainReads();
+  f.release.resolve();
+  assert.equal(await rotation, cause === 'same');
+  assert.equal(await reading, cause === 'same');
+  assert.equal(f.grants.length, 2);
+  if (cause === 'same') assertSubscription(f.credentials.get, f.session);
+  else assert.throws(() => assertSubscription(f.credentials.get, f.session));
+});
+
+for (const [status, code] of [
+  [429, 'subscription_sharing_usage_limit_exceeded'],
+  [403, 'subscription_sharing_user_not_eligible'],
+  [400, 'subscription_sharing_unsupported_capability'],
+  [200, 'subscription_sharing_unsupported_capability'],
+  [200, 'subscription_sharing_usage_limit_exceeded'],
+] as const) test(`a late ${status} ${code} during renewal stops the pending thought without another charge`, async t => {
+  const f = await heldRotation(t);
+  const { cfg, store, tools } = fixture();
+  cfg.model = model;
+  cfg.credentialsFile = f.credentials.paths.file;
+  cfg.limits.tickMs = 90_000;
+  const brain = new PiBrain(cfg, store, tools, undefined, undefined, undefined, f.credentials.get);
+  const runtime = new LifeRuntime(cfg, store, brain);
+  f.cleanup.defer(() => store.close());
+  f.cleanup.defer(() => runtime.stop());
+  const inFlight = deferred(), reply = deferred();
+  const transport = globalThis.fetch;
+  let calls = 0;
+  const requestId = 'req_1234567890abcdef';
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (!String(url).endsWith('/responses')) return transport(url, init);
+    calls++;
+    inFlight.resolve();
+    await reply.promise;
+    const headers = { 'retry-after': '120', 'x-request-id': requestId };
+    const error = { code, param: 'model', message: 'do-not-repeat-provider-text' };
+    if (status !== 200) return Response.json({ error }, { status, headers });
+    return new Response('data: ' + JSON.stringify({ type: 'response.failed', response: { error } }) + '\n\n', {
+      headers: { ...headers, 'content-type': 'text/event-stream' },
+    });
+  });
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  event(store);
+  runtime.start();
+  await inFlight.promise;
+  const rotation = f.rotate();
+  await f.entered.promise;
+  const at = Date.now();
+  reply.resolve();
+  await drainReads();
+  t.mock.timers.tick(15_000);
+  f.release.resolve();
+  await rotation;
+  await runtime.idle();
+  const quota = code === 'subscription_sharing_usage_limit_exceeded';
+  if (quota) {
+    assert.equal(oauthStatus(f.file).quotaUntil, at + 120_000);
+    assert.equal(runtime.inspectTasks().retryAfter, at + 120_000);
+  } else {
+    assert.equal(brain.subscriptionRefusal('thinking'), code);
+    const trace = JSON.stringify(store.logs());
+    assert.ok(trace.includes(requestId) && !trace.includes('do-not-repeat-provider-text'));
+  }
+  t.mock.timers.tick(31_000);
+  await runtime.tick(); await runtime.idle();
+  assert.equal(store.pending(), 1);
+  assert.equal(calls, 1);
+  assert.equal(store.dailyCalls(), 1);
+  assert.equal(f.grants.length, 2);
+  assertSubscription(f.credentials.get, f.session);
+});
+
+test('an interrupted refresh body never releases an older successful result or retries the grant', async t => {
+  const f = await heldRotation(t);
+  const entered = deferred(), deliver = deferred(), accepted = deferred(), finish = deferred();
+  const send = subscriptionFetch(f.credentials.get, async () => {
+    entered.resolve(); await deliver.promise;
+    return Response.json({ models: [{ slug: 'private-result' }] });
+  }, f.session);
+  const pending = send(RESOURCE + '/models');
+  await entered.promise;
+  t.mock.method(globalThis, 'fetch', async () => ({
+    ok: true, async json() { accepted.resolve(); await finish.promise; throw new Error('lost-body'); },
+  }));
+  const rotation = assert.rejects(f.rotate(), /Invalid ChatGPT token response/);
+  await accepted.promise;
+  assert.equal(oauthStatus(f.file).recovery, 'refresh_unknown');
+  deliver.resolve(); await drainReads();
+  finish.resolve(); await rotation;
+  const result = await pending;
+  assert.equal(result.status, 401);
+  assert.doesNotMatch(await result.text(), /private-result|lost-body/);
+  assert.throws(() => assertSubscription(f.credentials.get, f.session));
+  assert.equal(oauthStatus(f.file).recovery, 'refresh_unknown');
+});
+
+test('an SSE error received after the body opens retains its deadline across verification', async t => {
+  const f = await heldRotation(t);
+  const reading = deferred(), deliver = deferred();
+  const data = JSON.stringify({ type: 'error', code: 'subscription_sharing_usage_limit_exceeded', message: 'private-error' });
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      reading.resolve(); await deliver.promise;
+      controller.enqueue(new TextEncoder().encode('event: error\ndata: ' + data + '\n\n'));
+      controller.close();
+    },
+  }, { highWaterMark: 0 });
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now });
+  const send = subscriptionFetch(f.credentials.get, async () => new Response(body, {
+    headers: { 'content-type': 'text/event-stream', 'retry-after': '60' },
+  }), f.session);
+  const response = await send(RESOURCE + '/responses', { method: 'POST' });
+  const contents = response.text();
+  await reading.promise;
+  const rotation = f.rotate();
+  await f.entered.promise;
+  t.mock.timers.tick(10_000);
+  deliver.resolve();
+  await drainReads();
+  t.mock.timers.tick(10_000);
+  f.release.resolve();
+  await rotation;
+  const events = await contents;
+  assert.match(events, /subscription_sharing_usage_limit_exceeded/);
+  assert.doesNotMatch(events, /private-error/);
+  assert.equal(oauthStatus(f.file).quotaUntil, now + 60_000);
+  assert.equal(f.grants.length, 2);
+});
+
+test('an elapsed Retry-After is not restarted when the writer publishes its verified grant', async t => {
+  const f = await heldRotation(t);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const reading = deferred(), deliver = deferred();
+  const send = subscriptionFetch(f.credentials.get, async () => {
+    reading.resolve(); await deliver.promise;
+    return Response.json({ error: { code: 'subscription_sharing_usage_limit_exceeded' } },
+      { status: 429, headers: { 'retry-after': '2' } });
+  }, f.session);
+  const result = send(RESOURCE + '/models');
+  await reading.promise;
+  const rotation = f.rotate();
+  await f.entered.promise;
+  deliver.resolve();
+  await drainReads();
+  t.mock.timers.tick(3000);
+  f.release.resolve();
+  await rotation;
+  assert.equal((await result).status, 429);
+  assert.equal(oauthStatus(f.file).retryAt, undefined);
+  assert.equal(oauthStatus(f.file).quotaExceeded, false);
+});
+
+test('a gate at the final Pi callback keeps a verified same-session refusal with the original diagnostic', async t => {
+  const f = await heldRotation(t);
+  const code = 'subscription_sharing_user_not_eligible';
+  const id = 'req_0123456789abcdef';
+  const backend = createModelBackend(model, f.credentials.get);
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'test', timestamp: Date.now() }] });
+  let rotation: Promise<string> | undefined;
+  let refused: string | undefined;
+  const result = backend.stream(backend.model, context, {
+    ...{ subscriptionSession: f.session, onSubscriptionRefused: (value: string) => { refused = value; } },
+    fetch: async () => new Response('data: ' + JSON.stringify({
+      type: 'response.failed', response: { status: 'failed', error: { code, message: 'private-prose' } },
+    }) + '\n\n', { headers: { 'content-type': 'text/event-stream', 'x-request-id': id } }),
+    async onProviderStreamEvent() {
+      rotation = f.rotate();
+      await f.entered.promise;
+    },
+  }).result();
+  await f.entered.promise;
+  await drainReads();
+  assert.equal(refused, undefined);
+  f.release.resolve();
+  await rotation;
+  const answer = await result;
+  assert.equal(answer.stopReason, 'error');
+  assert.equal(refused, code);
+  assert.ok(answer.errorMessage?.includes(id));
+  assert.doesNotMatch(answer.errorMessage!, /private-prose/);
+  assert.equal(f.grants.length, 2);
 });

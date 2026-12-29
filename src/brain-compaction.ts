@@ -465,6 +465,7 @@ export class ContextCompactor {
     const refused = session && this.policy.blocked(this.host.credential, use.compaction);
     if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
     for (let attempt = 0; sized && !result && attempt <= config.compaction.retries; attempt++) {
+      if (session) await session.wait(signal);
       ensureCurrent(store, thought, signal);
       session?.ready();
       let requestInfo: ModelRequest;
@@ -498,7 +499,7 @@ export class ContextCompactor {
           maxTokens: requestMaxTokens,
         })).result())();
         response = await (background && signal ? waitFor(responseWork, signal) : responseWork);
-        session?.check();
+        if (session) await session.wait(signal);
         finish(response);
       } catch (error) { finish(); throw error; }
       ensureCurrent(store, thought, signal);

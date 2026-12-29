@@ -141,12 +141,18 @@ function tryLock(path: string) {
   }
 }
 
-export async function withFileLock<T>(path: string, fn: (assertOwner: () => void) => T | Promise<T>): Promise<T> {
+export async function withFileLock<T>(path: string, fn: (assertOwner: () => void) => T | Promise<T>, signal?: AbortSignal): Promise<T> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const deadline = performance.now() + 15_000;
   while (performance.now() < deadline) {
+    signal?.throwIfAborted();
     const lock = tryLock(path);
-    if (!lock) { await delay(50 + Math.random() * 100); continue; }
+    if (!lock) {
+      const remaining = deadline - performance.now();
+      if (remaining <= 0) break;
+      await delay(Math.min(50 + Math.random() * 100, remaining), undefined, { signal });
+      continue;
+    }
     try { return await fn(lock.assertOwner); }
     finally { lock.release(); }
   }
@@ -258,7 +264,7 @@ function cleanStaged(file: string, host: string | undefined) {
   }
 }
 
-export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint: () => void) => T | Promise<T>) {
+export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint: () => void) => T | Promise<T>, signal?: AbortSignal) {
   return withFileLock(file + '.lock', async assertOwner => {
     const doc = readOAuth(file);
     cleanStaged(file, doc.extAgentHostId);
@@ -273,7 +279,7 @@ export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint:
     const result = await change(doc, checkpoint);
     checkpoint();
     return result;
-  });
+  }, signal);
 }
 
 export function subscriptionDelays(account?: Account) {

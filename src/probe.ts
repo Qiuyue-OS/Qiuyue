@@ -137,22 +137,25 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     };
   };
 
+  let lastSignal: AbortSignal | undefined;
   const callOnce = async (
     effectiveConfig: ModelConfig,
     context: TranscriptContext,
     callOpts: Partial<SimpleStreamOptions> = {},
   ): Promise<{ reply: AssistantMessage; model: Model<Api>; ms: number }> => {
-    session?.check();
+    const signal = callOpts.signal ?? AbortSignal.timeout(timeoutMs);
+    lastSignal = signal;
+    if (session) await session.wait(signal);
     const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision, subscriptionSession: session?.session });
     const started = Date.now();
     const reply = await stream(model, context, {
       maxRetries: 0,
       cacheRetention: 'none',
       fetch: options.fetch,
-      signal: AbortSignal.timeout(timeoutMs),
       ...callOpts,
+      signal,
     }).result();
-    session?.check();
+    if (session) await session.wait(signal);
     return { reply, model, ms: Date.now() - started };
   };
 
@@ -208,7 +211,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     checks.basic = { status: 'fail', ms: 0, error: error instanceof Error ? error.message : String(error) };
   }
 
-  session?.check();
+  if (session) await session.wait(lastSignal);
   if (!basicOk) {
     return {
       ok: false,
@@ -482,7 +485,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     checks.midConvoTools = skipped('Protocol uses top-level tool declarations (or Interactions API)');
   }
 
-  session?.check();
+  if (session) await session.wait(lastSignal);
   const ok =
     checks.basic.status === 'pass' &&
     checks.tools.status === 'pass' &&

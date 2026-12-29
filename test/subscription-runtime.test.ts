@@ -822,3 +822,94 @@ test('a corrected model on restart consumes the original pending input after a s
     assert.equal(f.store.pending(), 0);
   } finally { await restarted.stop(); }
 });
+
+test('a verified same-session rotation at tool preparation authorizes exactly one delivery', async t => {
+  const f = await brains(t);
+  const entered = deferred(), release = deferred();
+  let rotation: Promise<void> | undefined;
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return response('completed', '', true); });
+  f.main.agent.subscribe(async e => {
+    if (e.type !== 'tool_execution_start') return;
+    rotation = updateOAuth(f.file, async (doc, checkpoint) => {
+      const a = doc.accounts[ACCOUNT]!;
+      a.status = 'reauth_required'; a.refreshUnknown = true; a.scopes = [];
+      delete a.accessToken;
+      checkpoint(); entered.resolve();
+      await release.promise;
+      delete a.refreshUnknown;
+      a.accessToken = 'synthetic-rotated'; a.scopes = [DIRECT_SCOPE]; a.status = 'ok';
+    });
+    await entered.promise;
+  });
+  const run = f.run();
+  const result = run.then(() => 'completed', () => 'failed');
+  await entered.promise;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(f.sends(), 0);
+  release.resolve();
+  await rotation;
+  assert.equal(await result, 'completed');
+  assert.equal(f.sends(), 1);
+  assert.equal(calls, 1);
+  assert.equal(f.store.dailyCalls(), 1);
+  assert.equal(f.store.pending(), 0);
+});
+
+test('a known refusal is not forgotten while its own registration is temporarily unverified', async t => {
+  const f = await brains(t);
+  const code = 'subscription_sharing_user_not_eligible';
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => { calls++; return Response.json({ error: { code } }, { status: 403 }); });
+  const runtime = new LifeRuntime(f.cfg, f.store, f.main);
+  try {
+    event(f.store); runtime.start(); await runtime.idle();
+    assert.equal(f.main.subscriptionRefusal('thinking'), code);
+    await updateOAuth(f.file, (doc, checkpoint) => {
+      const a = doc.accounts[ACCOUNT]!;
+      a.status = 'reauth_required'; a.refreshUnknown = true; a.scopes = [];
+      delete a.accessToken;
+      checkpoint();
+      f.main.subscriptionRefusal('thinking');
+      delete a.refreshUnknown;
+      a.accessToken = 'synthetic-rotated'; a.scopes = [DIRECT_SCOPE]; a.status = 'ok';
+    });
+    await runtime.tick(); await runtime.idle();
+    assert.equal(f.main.subscriptionRefusal('thinking'), code);
+    assert.equal(calls, 1);
+  } finally { await runtime.stop(); }
+});
+
+for (const transition of ['logout', 'switch', 'reauthorize']) test(`a delivery waiting behind a private checkpoint rejects ${transition}`, async t => {
+  const f = await setup(t);
+  const sent = deferred(), reply = deferred(), locked = deferred(), release = deferred();
+  let requests = 0;
+  const listing = remoteModels(profile, async () => {
+    requests++;
+    sent.resolve();
+    await reply.promise;
+    return Response.json({ models: listed });
+  }, f.credential);
+  const rejected = assert.rejects(listing, /session changed/);
+  await sent.promise;
+  const writer = updateOAuth(f.file, async (doc, checkpoint) => {
+    const a = doc.accounts[ACCOUNT]!;
+    a.status = 'reauth_required'; a.refreshUnknown = true; a.scopes = [];
+    delete a.accessToken;
+    checkpoint(); locked.resolve();
+    await release.promise;
+    doc.generation = randomUUID();
+    delete a.refreshUnknown;
+    if (transition === 'logout') { a.status = 'signed_out'; delete a.refreshToken; return; }
+    if (transition === 'switch') a.accountId = 'second';
+    a.accessToken = 'synthetic-new-grant'; a.scopes = [DIRECT_SCOPE]; a.status = 'ok';
+  });
+  await locked.promise;
+  reply.resolve();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  release.resolve();
+  await writer;
+  await rejected;
+  assert.equal(requests, 1);
+  assert.equal(oauthStatus(f.file).quotaExceeded, false);
+});

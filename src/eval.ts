@@ -1405,9 +1405,9 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   for (const item of selectedCases) {
     const attempts = [];
     for (let i = 0; i < runs; i++) {
-      session?.check();
+      if (session) await session.wait();
       attempts.push(await runCase(item));
-      session?.check();
+      if (session) await session.wait();
     }
     const runsPassed = attempts.filter(result => result.passed).length;
     // Keep the trace and failure from the same attempt, even when a later run passes.

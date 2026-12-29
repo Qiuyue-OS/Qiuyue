@@ -428,8 +428,8 @@ export class PiBrain implements Brain {
       sessionId: this.sessionId,
       thinkingBudgets: use.thinking.thinkingBudgets,
       maxRetryDelayMs: use.thinking.maxRetryDelayMs ?? 60_000,
-      streamFn: (target, context, options) => {
-        this.subscriptionSession?.check();
+      streamFn: async (target, context, options) => {
+        if (this.subscriptionSession) await this.subscriptionSession.wait(options?.signal);
         return stream(target, context, {
           ...options,
           ...(this.subscriptionSession && this.policy.options(this.subscriptionSession.session, use.thinking)),
@@ -443,8 +443,8 @@ export class PiBrain implements Brain {
       convertToLlm: messages => toModelMessages(messages, { mergeUsers }),
       // What a thought has loaded is declared from its next turn on; Pi writes the change into the transcript.
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
-      beforeToolCall: async ({ toolCall, args }) => {
-        this.subscriptionSession?.check();
+      beforeToolCall: async ({ toolCall, args }, signal) => {
+        if (this.subscriptionSession) await this.subscriptionSession.wait(signal);
         (isLookup(this.tools, toolCall.name) ? this.lookupCalls : this.otherCalls).add(toolCall.id);
         return (await this.skipStale(toolCall.name, args))
           ?? this.skipSnowball(toolCall.id, toolCall.name)
@@ -575,6 +575,7 @@ export class PiBrain implements Brain {
         }
         this.xray?.prepare(selection, this.observations, this.pendingRecalls);
         store.log('context_budget', { runId: this.runId, owner, ...shrunk.measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
+        if (this.subscriptionSession) await this.subscriptionSession.wait(signal);
         ensureCurrent(store, this.thought, signal);
         // A preemption that came during preparation ends the thought before its call; what preparation did is kept.
         if (this.preempted) this.agent.abort(); else this.startRequest(currentModel, owner === 'main' ? 'thought' : 'review');
@@ -612,7 +613,7 @@ export class PiBrain implements Brain {
     // Pi appends the declaration delta only after this batch. Count earlier
     // loads in the same reply even before they enter the transcript.
     tools.loading.setBudget(() => this.discoveryBudget(false)());
-    this.agent.subscribe(event => {
+    this.agent.subscribe(async event => {
       this.display(monitor => monitor.agentEvent(event));
       if (event.type === 'message_start' && event.message.role === 'observation') {
         if (this.turns > 0 && this.owner === 'main' && !this.thought.lifeOnly) {
@@ -641,7 +642,9 @@ export class PiBrain implements Brain {
         this.inFlightCalls.clear();
         this.inFlightKeys.clear();
         this.batchContinuationKeys.clear();
-        if (!['error', 'aborted'].includes(event.message.stopReason)) this.subscriptionSession?.check();
+        if (this.subscriptionSession && !['error', 'aborted'].includes(event.message.stopReason)) {
+          await this.subscriptionSession.wait(this.controller.signal);
+        }
         this.lastAssistant = event.message;
         this.finishRequest(event.message);
         if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
@@ -670,7 +673,7 @@ export class PiBrain implements Brain {
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
         const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
-        try { this.subscriptionSession?.check(); }
+        try { if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal); }
         catch (error) {
           // Pi has settled the batch, but has not admitted queued steering yet.
           // Preserve only actual actions, never skipped calls or stale model text.
@@ -1021,9 +1024,9 @@ export class PiBrain implements Brain {
     if (this.owner !== 'main' && modelUse(this.config, this.owner).thinking.apiKeyEnv !== CHATGPT) return tools;
     return tools.map(tool => ({
       ...tool,
-      execute: (callId, ...args) => {
+      execute: async (callId, ...args) => {
         // Pi prepares the entire parallel batch before invoking any tool.
-        this.subscriptionSession?.check();
+        if (this.subscriptionSession) await this.subscriptionSession.wait(args[1]);
         if (this.owner !== 'main') return tool.execute(callId, ...args);
         return toolExecution.run({ runId: this.runId, callId }, () => tool.execute(callId, ...args));
       },
@@ -1220,9 +1223,9 @@ export class PiBrain implements Brain {
       const message = await this.message(observation);
       this.controller.signal.throwIfAborted();
       await this.agent.prompt(message);
-      this.subscriptionSession?.check();
+      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       await this.recoverOverflow();
-      this.subscriptionSession?.check();
+      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       // A preempted thought ends without its unfinished call and is saved like any other (ADR-0002).
       if (this.preempted) this.agent.state.messages = this.agent.state.messages.filter(item => !(item.role === 'assistant' && item.stopReason === 'aborted'));
       else if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
@@ -1295,9 +1298,9 @@ export class PiBrain implements Brain {
       const message = await this.message(observation);
       this.controller.signal.throwIfAborted();
       await this.agent.prompt(message);
-      this.subscriptionSession?.check();
+      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       await this.recoverOverflow();
-      this.subscriptionSession?.check();
+      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
       if (this.invalidToolError) throw new Error(this.invalidToolError);
       this.controller.signal.throwIfAborted();
