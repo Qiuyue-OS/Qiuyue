@@ -2,6 +2,7 @@ import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { textTokens } from './context.js';
 import type { Action, Memory } from './domain.js';
 import type { Store } from './store.js';
+import { linkedPersonScopes, type PersonLinkEdge } from './store/person-links.js';
 import { redactActionPayload } from './store/conversations.js';
 
 /** Provenance and deduplication metadata stay in SQLite, available through inspect_actions(id). */
@@ -265,13 +266,26 @@ export function boundRuntimeDelta(params: {
   holding: (memoryIds: string[]) => Set<string>;
   remainingBudget: number;
   primaryImpressionIds?: ReadonlySet<string>;
+  personGroupSplit?: boolean;
 }): BoundedDeltaResult {
   const { current, shown, holding, remainingBudget, primaryImpressionIds } = params;
   let held: Set<string> | undefined;
   let view = current;
   let update: RuntimeSnapshot | undefined;
+  const stillHeld = (ids: string[]) => {
+    if (held) return held;
+    held = holding(ids);
+    if (params.personGroupSplit) {
+      // Withdraw only detached scopes from the live view. Earlier messages keep their original contents.
+      const detached = linkedPersonScopes((shown.personLinks ?? []) as PersonLinkEdge[]);
+      const impressions = (state: RuntimeSnapshot) => ['impressions', 'impressionIndex'].flatMap(key => (state[key] ?? []) as (Entry & { scope: string })[]);
+      for (const item of impressions(current)) detached.delete(item.scope);
+      for (const item of impressions(shown)) if (detached.has(item.scope)) held.delete(item.id);
+    }
+    return held;
+  };
   const trimmed = trimRuntime(current, candidate => {
-    view = carry(candidate, shown, ids => held ??= holding(ids));
+    view = carry(candidate, shown, stillHeld);
     update = runtimeUpdate(view, shown);
     return !update || serializedRuntimeTokens(update) <= remainingBudget;
   }, shown, primaryImpressionIds);

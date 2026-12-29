@@ -2,6 +2,8 @@ import { Type } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import { conversationPolicyMode, type Config } from './config.js';
 import { Store, entryTitle } from './store.js';
+import { parsePersonRef } from './identity.js';
+import type { PersonLinkProvenance } from './store/person-links.js';
 import type { EnvironmentEvent, Memory } from './domain.js';
 import { actionSummary, parseRuntimeMessage, runtimeEvidence } from './runtime-context.js';
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
@@ -57,6 +59,18 @@ export function forReview(tools: ToolSet): ToolSet {
   return tools.only(tool => reviewTools.has(tool.name) || tools.plugins.reviewAllowed(tool.name), 'review');
 }
 
+function recallSubjects(store: Store, subjects: string[]): string[] {
+  const expanded = new Set<string>();
+  for (const subject of subjects) {
+    const ref = subject.startsWith('person:') ? subject.slice('person:'.length) : subject;
+    if (!expanded.has(ref) && parsePersonRef(ref)) {
+      for (const linked of store.linkedPersons(ref)) expanded.add(linked);
+    }
+    expanded.add(subject);
+  }
+  return [...expanded];
+}
+
 export function createTools(config: Config, store: Store, context: () => ThoughtContext, recall?: SemanticRecall, plugins: AppHost = new AppHost([]), redaction: RedactionSecrets = []): ToolSet {
   /** What bounds her own writes; operator corrections pass none. */
   const limits = { ...config.development, experienceChars: config.memory.experienceChars };
@@ -69,11 +83,11 @@ export function createTools(config: Config, store: Store, context: () => Thought
     : 'Use note for personal diary entries and notes.';
   const rememberParams = Type.Object({
     kind: Type.Union(rememberKinds.map(x => Type.Literal(x))),
-    title: Type.Optional(string('Short title you would look for it by; the opening of the content when left out', 200)),
-    description: Type.Optional(string('Optional 30–80 char recall cue summarizing key people, nicknames, abbreviations, topics, and when to recall this memory', 240)),
-    content: string(`Evidence-backed content. For every memory kind, keep source IDs and #xxxxxxxx references out of this content; put them only in sources. Experience: at most ${config.memory.experienceChars} Unicode code points. Habit, practice, or impression: at most ${config.development.entryChars} per entry and ${config.development.scopeChars} in total per kind and scope. Other kinds: 12000.`, 12000),
+    title: Type.Optional(string('Short search title. Defaults to the opening words.', 200)),
+    description: Type.Optional(string('30–80 char recall cue with names, aliases, abbreviations, topics and when to recall', 240)),
+    content: string('Evidence-backed text without source IDs or #xxxxxxxx references.', 12000),
     importance: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: '5 when left out' })),
-    sources: Type.Optional(Type.Array(string('Supporting event or memory ID, copied exactly; short #xxxxxxxx references are accepted here. Left out in a conversation, the messages in front of you; a memory review must give them.', 100), { maxItems: 50 })),
+    sources: Type.Optional(Type.Array(string('Exact event or memory ID or #xxxxxxxx. Defaults to messages in view. Required in review.', 100), { maxItems: 50 })),
     subjects: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })),
     supersedes: Type.Optional(string('ID of the previous memory being updated', 100)),
     scope: Type.Optional(string('global, conversation:<canonical conversation reference>, or person:<canonical person reference>.', 1024)),
@@ -93,6 +107,19 @@ export function createTools(config: Config, store: Store, context: () => Thought
     });
   const runtime = new ToolRuntime(config, store, context, plugins);
   const tool = runtime.jsonTool.bind(runtime);
+  const actorRef = Type.String({ minLength: 1, maxLength: 1024 });
+  const personLinkParams = Type.Object({
+    refA: actorRef, refB: actorRef,
+    reason: Type.String({ minLength: 1, maxLength: 240 }),
+    sources: Type.Optional(Type.Array(string('Event or memory ID. Defaults to triggers.', 100), { maxItems: 50 })),
+  });
+  function provenance(args: { reason: string; sources?: string[] }): PersonLinkProvenance {
+    const reason = args.reason.trim();
+    if (!reason || [...reason].length > 240) throw new Error('Give a reason of 1–240 characters.');
+    const { sources, problems } = store.inspectMemoryWrite({ sources: args.sources?.length ? args.sources : [...context().triggers] });
+    if (problems.length) throw new Error(problems.join('\n'));
+    return { via: 'agent', reason, sourceIds: sources };
+  }
   /** The model the thinking process holding these tools uses; unnamed, media is fetched whatever it takes. */
   let perceiver: Pick<Model<Api>, 'api' | 'input'> | undefined;
   const withPlugins = plugins.bind(runtime);
@@ -192,14 +219,24 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (offset < text.length) context().sources.add(event.id);
       return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }, { executionMode: 'parallel' }),
-    runtime.tool('recall', `Search for long-term understandings, important experiences, or personal notes${recall ? ', by meaning and by exact words such as names, handles, or account IDs' : ''}; historical versions are available. Exact id then ids (up to ${MAX_RECALL_IDS} distinct memories) take precedence over scope, then query. Scope reads one place such as person:<canonical person ref>. Results are an array or a page. Read remainingIds in smaller batches. Continue any entry with a non-null nextOffset using its id and offset.`, Type.Object({
+    tool('link_person', 'Link two observed <platform>:user:<id> actors as one person.', personLinkParams, args => {
+      const result = store.linkPersons(args.refA, args.refB, provenance(args));
+      if (result.created) context().onPersonLinksChanged?.(false);
+      return result;
+    }),
+    tool('unlink_person', 'Remove a direct link. stillLinked indicates another path.', personLinkParams, args => {
+      const result = store.unlinkPersons(args.refA, args.refB, provenance(args));
+      if (result.removed) context().onPersonLinksChanged?.(!result.stillLinked);
+      return result;
+    }),
+    runtime.tool('recall', `Search memories${recall ? ' by meaning and by exact words such as names, handles, or account IDs' : ''}. Priority: id and ids (up to ${MAX_RECALL_IDS} distinct), scope, query. Person scopes and subjects include linked accounts. Retry remainingIds in smaller batches. Continue by id with offset set to nextOffset.`, Type.Object({
       query: Type.Optional(Type.String({ maxLength: 500 })),
       id: Type.Optional(string('ID of one memory to read in full', 100)),
       ids: Type.Optional(Type.Array(string('Memory ID to read in full', 100), { minItems: 1, maxItems: MAX_RECALL_IDS, description: 'Read several memories in one call' })),
       offset: Type.Optional(Type.Integer({ minimum: 0, description: 'Unicode code point position for a single memory, as given by nextOffset' })),
       scope: Type.Optional(string('person:<canonical person ref>, conversation:<canonical conversation ref>, or global', 1024)),
       subjects: Type.Optional(Type.Array(Type.String())),
-      historical: Type.Optional(Type.Boolean()),
+      historical: Type.Optional(Type.Boolean({ description: 'Include earlier versions' })),
     }), async (args, signal) => {
       const requestedIds = [...new Set<string>([...(args.id ? [args.id] : []), ...(args.ids ?? [])])];
       if (requestedIds.length > MAX_RECALL_IDS) throw new Error(`Read at most ${MAX_RECALL_IDS} distinct memory IDs per call, including id. Split the rest into smaller batches.`);
@@ -218,14 +255,18 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (byId) {
         memories = foundById!;
       } else if (args.scope) {
-        memories = store.development([args.scope]);
-      } else if (recall) {
-        const searchResult = await recall.searchWithStatus(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false, signal);
-        memories = searchResult.hits;
-        unindexedHistoricalCount = searchResult.unindexedHistoricalCount;
-        historicalProgressed = searchResult.historicalProgressed;
+        const scopes = args.scope.startsWith('person:') ? store.linkedPersons(args.scope).map(ref => `person:${ref}`) : [args.scope];
+        memories = store.development(scopes);
       } else {
-        memories = store.search(args.query, config.memory.recallLimit, args.subjects ?? [], args.historical ?? false);
+        const subjects = recallSubjects(store, args.subjects ?? []);
+        if (recall) {
+          const searchResult = await recall.searchWithStatus(args.query, config.memory.recallLimit, subjects, args.historical ?? false, signal);
+          memories = searchResult.hits;
+          unindexedHistoricalCount = searchResult.unindexedHistoricalCount;
+          historicalProgressed = searchResult.historicalProgressed;
+        } else {
+          memories = store.search(args.query, config.memory.recallLimit, subjects, args.historical ?? false);
+        }
       }
       ensureCurrent(store, context(), signal);
       const thought = context();
@@ -257,7 +298,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       }
       return jsonResult(result);
     }, { executionMode: 'parallel' }),
-    validatedMemoryTool(Object.assign(tool('remember', `Save or revise a memory or development entry. Supply kind and content (in conversation, sources default to messages in view, title to the opening, importance to 5; reviews must pass explicit record sources). Budgets (Unicode code points): experience ≤${config.memory.experienceChars}; each habit, practice, or impression entry says one thing in at most ${config.development.entryChars} characters and shares ≤${config.development.scopeChars} per kind+scope (excluding supersedes); top-importance impressions up to ${config.development.personChars} chars load in full, rest appear in impressionIndex. Put verbatim source IDs / #xxxxxxxx refs ONLY in sources—never inside content. ${rememberFictionGuidance} Scopes: global (default for habit/practice), conversation:<ref>, or person:<platform>:user:<id> (impression). Revise one entry via supersedes; use find_tools on remember for full field guidance.`, rememberParams, args => {
+    validatedMemoryTool(Object.assign(tool('remember', `Save kind and content or revise one entry via supersedes. Limits in Unicode characters: experience ${config.memory.experienceChars}. Each habit, practice or impression says one thing in at most ${config.development.entryChars} characters, ${config.development.scopeChars} total per kind and scope excluding the replaced entry. Top ${config.development.personChars} impression characters load in full, others by title. ${rememberFictionGuidance} See find_tools for details.`, rememberParams, args => {
       const input = { ...args };
       // What it wrote is in the call; what the revision reached is all the result adds.
       const reach = input.supersedes ? store.revisionReach(input.supersedes) : undefined;

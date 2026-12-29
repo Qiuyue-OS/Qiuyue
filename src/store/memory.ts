@@ -13,6 +13,7 @@ import {
   listItems,
   makeId,
   parse,
+  personLinkTraceSql,
   programEvents,
   recallableSql,
   rerankCandidateSql,
@@ -345,7 +346,12 @@ export class MemoryStore {
       for (const row of this.db.prepare(`SELECT * FROM memories WHERE EXISTS (SELECT 1 FROM json_each(subjects) WHERE instr(lower(value),?)>0)${active} LIMIT 100`).all(term)) candidates.set(String(row.id), row);
       if ([...term].length >= 3) for (const row of this.db.prepare(`SELECT m.* FROM memories m JOIN memories_fts f ON f.id=m.id WHERE memories_fts MATCH ?${active} LIMIT 100`).all(`"${term.replaceAll('"', '""')}"`)) candidates.set(String(row.id), row);
     }
-    for (const subject of subjects) for (const row of this.db.prepare(`SELECT * FROM memories WHERE EXISTS (SELECT 1 FROM json_each(subjects) WHERE value=?)${active}`).all(subject)) candidates.set(String(row.id), row);
+    // A linked group should cost one pass over subjects, regardless of its account count.
+    if (subjects.length) {
+      const rows = this.db.prepare(`SELECT * FROM memories WHERE EXISTS (
+        SELECT 1 FROM json_each(subjects) WHERE value IN (SELECT value FROM json_each(?)))${active}`).iterate(json(subjects));
+      for (const row of rows) candidates.set(String(row.id), row);
+    }
     const now = Date.now();
     return [...candidates.values()].map(row => {
       const memory = readMemoryRow(this.db, row);
@@ -540,9 +546,15 @@ export class MemoryStore {
   }
 
   private forgetEvidence(chosen: Set<string>) {
+    const ids = json([...chosen]);
+    // Links survive forgetting. Scrub their explanations independently of whether the edge still exists.
+    this.db.prepare(`UPDATE person_links SET provenance=NULL WHERE provenance IS NOT NULL AND EXISTS (
+      SELECT 1 FROM json_each(provenance,'$.sourceIds') WHERE value IN (SELECT value FROM json_each(?)))`).run(ids);
+    this.db.prepare(`UPDATE trace SET data=json_remove(data,'$.reason','$.sourceIds')
+      WHERE ${personLinkTraceSql} AND EXISTS (
+        SELECT 1 FROM json_each(trace.data,'$.sourceIds') WHERE value IN (SELECT value FROM json_each(?)))`).run(ids);
     if (!this.db.prepare("SELECT 1 FROM action_resolutions WHERE evidence!='[redacted]' LIMIT 1").get()) return;
     const references = [...chosen].flatMap(id => id.startsWith('e:') ? [id, eventRef(id)] : [id]);
-    const ids = json([...chosen]);
     // Also cover verbatim quotations without a record ID. For short phrases
     // require a quotation or exact match so a single letter cannot erase every audit.
     const texts = this.db.prepare(`SELECT text FROM events WHERE id IN (SELECT value FROM json_each(?1))

@@ -29,6 +29,7 @@ export const transportEventSql = "(coalesce(json_extract(source,'$.attention'),'
 export const nonEphemeralEventSql = "coalesce(json_extract(source,'$.ephemeral'),0)=0 AND kind!='notice:notify:input_status'";
 /** Keep the usage query and its partial index on exactly the same trace kinds. */
 export const modelRequestTraceSql = "kind IN ('model_request_started','model_request_finished')";
+export const personLinkTraceSql = "kind IN ('person_linked','person_unlinked')";
 /** Parameters: whether life wakes may be claimed, then whether the digital life rests. */
 export const claimableSql = `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}))`;
 /** Memories Stage-1 two-stage retrieval may consider: active non-habit/practice entries, including impressions not currently supplied whole. */
@@ -147,7 +148,7 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TRIGGER IF NOT EXISTS memory_recalls_delete AFTER DELETE ON memories BEGIN DELETE FROM memory_recalls WHERE memory_id=old.id; END;
     CREATE TABLE IF NOT EXISTS memory_revisits(memory_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS memory_revisits_delete AFTER DELETE ON memories BEGIN DELETE FROM memory_revisits WHERE memory_id=old.id; END;
-    CREATE TABLE IF NOT EXISTS person_links(person_a TEXT NOT NULL, person_b TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(person_a,person_b), CHECK(person_a < person_b));
+    CREATE TABLE IF NOT EXISTS person_links(person_a TEXT NOT NULL, person_b TEXT NOT NULL, created_at INTEGER NOT NULL, provenance TEXT, PRIMARY KEY(person_a,person_b), CHECK(person_a < person_b));
     CREATE INDEX IF NOT EXISTS person_links_b ON person_links(person_b);
     CREATE TABLE IF NOT EXISTS tombstones(source_key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS wakes(id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, due_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', rest INTEGER NOT NULL DEFAULT 0, watch TEXT);
@@ -175,6 +176,7 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE INDEX IF NOT EXISTS trace_recall_errors ON trace(id,at,data) WHERE kind='recall_error';
     -- Keep the small model usage records together, apart from unrelated trace payloads.
     CREATE INDEX IF NOT EXISTS trace_model_requests ON trace(at,kind,data) WHERE ${modelRequestTraceSql};
+    CREATE INDEX IF NOT EXISTS trace_person_links ON trace(id) WHERE ${personLinkTraceSql};
   `);
   // Additive columns on existing v2 databases. A null chat_action retains legacy receipt-based classification.
   const actionCols = db.prepare("PRAGMA table_info('actions')").all();
@@ -183,6 +185,8 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
   if (!wakeCols.some(col => col.name === 'watch')) db.exec('ALTER TABLE wakes ADD COLUMN watch TEXT');
   const memoryCols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];
   if (!memoryCols.some(col => col.name === 'description')) db.exec('ALTER TABLE memories ADD COLUMN description TEXT');
+  const linkCols = db.prepare("PRAGMA table_info('person_links')").all();
+  if (!linkCols.some(col => col.name === 'provenance')) db.exec('ALTER TABLE person_links ADD COLUMN provenance TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS event_conversation ON events(conversation_ref,at); CREATE INDEX IF NOT EXISTS event_actor ON events(actor_ref,at); CREATE INDEX IF NOT EXISTS action_conversation ON actions(conversation,created_at)');
   // sentMessage runs for every quoted message and lifeWakesSince once a minute while idle; without these each scanned its whole table.
   db.exec("CREATE INDEX IF NOT EXISTS action_message ON actions(json_extract(result,'$.message_id')) WHERE status='success'; CREATE INDEX IF NOT EXISTS event_wakes ON events(at) WHERE kind='wake'; CREATE INDEX IF NOT EXISTS trace_time ON trace(at)");

@@ -4,11 +4,47 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
 import { Store } from '../src/store.js';
 import { canonicalLinkPair, normalizePersonRef } from '../src/store/person-links.js';
 import { controlCommands, handleControl, requestControl } from '../src/control.js';
-import { memoriesInView } from '../src/recall.js';
+import { memoriesInView, SemanticRecall } from '../src/recall.js';
+import { buildRuntimeSnapshot } from '../src/brain-observation.js';
+import { applyRuntimeUpdate, parseRuntimeMessage } from '../src/runtime-context.js';
+import { embeddingConfig, topics } from './embedding-helpers.js';
 import { config, fixture, qqEvent } from './helpers.js';
+
+const A = 'discord:user:7', B = 'telegram:user:42', C = 'qqbot:user:alice', D = 'local:user:visitor';
+const pair = { refA: A, refB: B, reason: 'The two accounts continued the same introduction.' };
+const scope = { scope: `person:${B}` };
+const query = { query: '新番', subjects: [B] };
+function observe(store: Store, actor: string, text: string, room: 'private' | 'group' = 'private', processed = true) {
+  const [platform, , id] = actor.split(':');
+  return store.receive({
+    key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, payload: {},
+    source: {
+      platform: platform!, accountId: '900', instance: `${platform}_main`, actor, own: false, addressed: true, attention: 'normal',
+      conversation: `${platform}:900:${room}:${room === 'group' ? '123' : id}`, conversationType: room,
+    },
+  }, processed)!;
+}
+function acquaintance(store: Store) {
+  const src = observe(store, A, 'Private statement: I drink jasmine tea.');
+  const impression = store.writeMemory({
+    kind: 'impression', scope: `person:${A}`, title: 'Tea', content: 'Likes jasmine tea', importance: 8, sources: [src.id],
+  }, false);
+  return { src, impression };
+}
+async function invoke(f: ReturnType<typeof fixture>, name: string, args: Record<string, unknown>) {
+  f.brain.thought.lifeOnly = false; // Direct calls here simulate a social thought.
+  const tool = f.tools.current().find(item => item.name === name)!;
+  const result = await tool.execute('test', args);
+  const block = result.content[0];
+  assert.ok(block?.type === 'text');
+  return JSON.parse(block.text);
+}
+const changes = (store: Store) => store.logs(100).filter(log => ['person_linked', 'person_unlinked'].includes(log.kind));
+const provenance = (store: Store) => store.db.prepare('SELECT provenance FROM person_links WHERE person_a=? AND person_b=?').get(A, B)?.provenance;
 
 test('person_links validates canonical refs, deduplicates undirected pairs, and resolves cyclic components safely', () => {
   assert.equal(normalizePersonRef('qq:user:123'), 'qq:user:123');
@@ -55,12 +91,13 @@ test('person_links validates canonical refs, deduplicates undirected pairs, and 
   } finally { store.close(); }
 });
 
-test('person link/unlink/list are operator control commands only (ADR-0003) and bump generation when state changes', async () => {
+test('only the main model can link and unlink, and only operator changes bump generation', async () => {
   assert.ok(controlCommands.includes('person'));
   const f = fixture();
   try {
-    // Strictly administrative: never exposed as model tools.
-    assert.ok(!f.tools.current().some(tool => /person.*link|link.*person/i.test(tool.name)));
+    for (const name of ['link_person', 'unlink_person']) {
+      assert.equal(f.tools.declared().find(tool => tool.name === name)?.executionMode, 'sequential');
+    }
     assert.ok(!f.reviewTools.current().some(tool => /person.*link|link.*person/i.test(tool.name)));
 
     const gen0 = f.store.settings().generation;
@@ -107,6 +144,173 @@ test('person link/unlink/list are operator control commands only (ADR-0003) and 
     assert.equal(res.created, true);
     const listed = await requestControl(cfg, { args: ['person', 'list'] }) as { groups: string[][] };
     assert.deepEqual(listed.groups, [['qq:user:10', 'telegram:user:20']]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('links require observed actors, retain original private sources and expose only relevant direct pairs', async () => {
+  const f = fixture();
+  const { store } = f;
+  try {
+    const { src, impression } = acquaintance(store);
+    observe(store, A, `My other account is ${B}`);
+    await assert.rejects(invoke(f, 'link_person', pair), /observed actor/);
+    const b = observe(store, B, 'I also use the other account');
+    f.brain.thought.triggers.add(b.id);
+    store.setSetting('paused', true);
+    await assert.rejects(invoke(f, 'link_person', pair), /paused/);
+    store.setSetting('paused', false);
+    for (const invalid of [{ refA: '7' }, { refB: `person:${A}` }, { reason: ' ' }, { sources: ['m:missing'] }]) {
+      await assert.rejects(invoke(f, 'link_person', { ...pair, ...invalid }), /Invalid person|itself|reason|Source/);
+    }
+    assert.deepEqual(changes(store), []);
+    assert.deepEqual(store.listPersonLinks().links, []);
+    const generation = store.settings().generation;
+    assert.equal((await invoke(f, 'link_person', pair)).created, true);
+    assert.equal(store.settings().generation, generation);
+    assert.deepEqual(JSON.parse(String(provenance(store))), { via: 'agent', reason: pair.reason, sourceIds: [b.id] });
+    assert.deepEqual(memoriesInView(f.cfg, store, undefined, [b]).development, [impression]);
+    assert.equal((await invoke(f, 'recall', query))[0].id, impression.id);
+    store.linkPersons(B, C);
+    store.linkPersons(D, 'discord:user:99');
+    const group = observe(store, B, 'Hello everyone', 'group');
+    const runtime = buildRuntimeSnapshot({ config: f.cfg, store, observations: [group] });
+    assert.deepEqual(runtime.personLinks, [{ personA: A, personB: B }, { personA: C, personB: B }]);
+    assert.deepEqual((runtime.impressions as { conversations: string[] }[])[0]!.conversations, [src.source!.conversation]);
+    const [found] = await invoke(f, 'recall', { id: impression.id });
+    assert.deepEqual([found.scope, found.sources, found.conversations], [`person:${A}`, [src.id], [src.source!.conversation]]);
+    assert.deepEqual(f.sent, []);
+    assert.equal((await invoke(f, 'unlink_person', pair)).stillLinked, false);
+    assert.deepEqual(await invoke(f, 'recall', scope), []);
+    assert.deepEqual(await invoke(f, 'recall', query), []);
+    assert.deepEqual(store.memory(impression.id), impression);
+    assert.equal(store.settings().generation, generation);
+  } finally { store.close(); }
+});
+
+test('unlink removes only a direct edge and reports alternate paths and repeated removals', async () => {
+  const f = fixture();
+  try {
+    for (const ref of [A, B, C]) observe(f.store, ref, 'Hello');
+    for (const [refA, refB] of [[A, B], [B, C], [C, A]]) await invoke(f, 'link_person', { ...pair, refA, refB });
+    assert.deepEqual(await invoke(f, 'unlink_person', pair), { personA: A, personB: B, removed: true, stillLinked: true });
+    assert.deepEqual(await invoke(f, 'unlink_person', pair), { personA: A, personB: B, removed: false, stillLinked: true });
+    assert.equal((await invoke(f, 'unlink_person', { ...pair, refB: C })).stillLinked, false);
+    assert.deepEqual(f.store.linkedPersons(A), [A]);
+    assert.deepEqual(f.store.linkedPersons(B), [B, C]);
+    assert.equal(changes(f.store).length, 5);
+  } finally { f.store.close(); }
+});
+
+test('same thought refreshes reranking, both recall selectors and runtime impressions on link and final unlink', async () => {
+  const store = new Store(':memory:');
+  const cfg = embeddingConfig({ searchThreshold: 0.95, rerank: {
+    enabled: true, baseUrl: 'https://rerank.example/v1', model: 'test', apiKeyEnv: 'MODEL_API_KEY',
+    timeoutMs: 2000, candidates: 18, disableThinking: true, generateDescriptions: false,
+  } });
+  let reranks = 0;
+  const recall = new SemanticRecall(cfg, store, topics(), undefined, {
+    model: 'test', async select() { reranks++; return { selectedIds: [], latencyMs: 1 }; },
+  });
+  const f = fixture(undefined, store, recall);
+  try {
+    const { impression } = acquaintance(store);
+    const weather = observe(store, B, '天气');
+    store.writeMemory({ kind: 'experience', title: '天气', content: '天气很好', importance: 5, sources: [weather.id] }, false);
+    recall.start(); await recall.idle();
+    observe(store, B, '今天天气好吗', 'group', false);
+    await recall.idle();
+    const lookups = () => [call('recall', scope), call('recall', query)];
+    const updates = (messages: Message[]) => messages.flatMap(m => {
+      const update = parseRuntimeMessage(m);
+      return update ? [update] : [];
+    });
+    let history: unknown[] = [];
+    f.faux.setResponses([
+      answer(lookups()),
+      answer(call('link_person', pair)),
+      ctx => {
+        history = updates(ctx.messages);
+        const linked = history.at(-1) as { personLinks: unknown; impressions: { upsert: { id: string }[] } };
+        assert.deepEqual(linked.personLinks, [{ personA: A, personB: B }]);
+        assert.equal(linked.impressions.upsert[0]!.id, impression.id);
+        return answer([...lookups(), call('unlink_person', pair)]);
+      },
+      ctx => {
+        const frames = updates(ctx.messages);
+        assert.deepEqual(frames.slice(0, history.length), history);
+        assert.deepEqual(frames.at(-1)?.personLinks, []);
+        const state = frames.reduce((prev, frame) => applyRuntimeUpdate(prev, frame), {});
+        assert.deepEqual(state.impressions, []);
+        return answer(lookups());
+      },
+      ctx => {
+        const results = ctx.messages.filter(m => m.role === 'toolResult' && m.toolName === 'recall').map(m => {
+          assert.ok(m.role === 'toolResult' && !m.isError && m.content[0]?.type === 'text');
+          return JSON.parse(m.content[0].text).map((entry: { id: string }) => entry.id);
+        });
+        assert.deepEqual(results, [[], [], [impression.id], [impression.id], [], []]);
+        return answer('Done');
+      },
+    ]);
+    await f.brain.run(store.claim(1)!);
+    assert.equal(f.faux.state.callCount, 5);
+    assert.equal(reranks, 3);
+    assert.deepEqual(store.memory(impression.id), impression);
+    assert.deepEqual(f.sent, []);
+  } finally { await recall.stop(); store.close(); }
+});
+
+for (const unlink of [false, true]) test(`forget scrubs link evidence ${unlink ? 'even after unlink' : 'while retaining the edge'}`, async () => {
+  const f = fixture();
+  const { store } = f;
+  try {
+    const { src, impression } = acquaintance(store);
+    const b = observe(store, B, 'My second account');
+    const marker = `basis-${crypto.randomUUID()}`;
+    const args = { ...pair, reason: marker, sources: [impression.id, b.id] };
+    await invoke(f, 'link_person', args);
+    assert.ok(String(provenance(store)).includes(marker));
+    if (unlink) await invoke(f, 'unlink_person', { ...args, sources: [src.id] });
+    assert.equal(changes(store).length, unlink ? 2 : 1);
+    for (const entry of changes(store)) assert.ok(JSON.stringify(entry.data).includes(marker));
+    store.forget(unlink ? src.id : impression.id);
+    assert.equal(provenance(store), unlink ? undefined : null);
+    assert.deepEqual(store.linkedPersons(B), unlink ? [B] : [B, A]);
+    assert.equal(changes(store).length, unlink ? 2 : 1);
+    for (const entry of changes(store)) assert.deepEqual(entry.data, { personA: A, personB: B, via: 'agent' });
+  } finally { store.close(); }
+});
+
+test('old v2 preserves manual links and restarts with the original provenance after a reverse duplicate', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-link-upgrade-'));
+  const file = join(dir, 'life.sqlite');
+  try {
+    const legacy = new Store(file);
+    legacy.linkPersons(C, D);
+    legacy.db.exec('ALTER TABLE person_links DROP COLUMN provenance');
+    legacy.close();
+    const store = new Store(file);
+    try {
+      assert.equal(store.db.prepare('PRAGMA user_version').get()!.user_version, 2);
+      assert.equal(store.db.prepare('SELECT provenance FROM person_links').get()!.provenance, null);
+      assert.deepEqual(store.linkedPersons(D), [D, C]);
+      assert.ok(store.unlinkPersons(D, C).removed);
+      assert.ok(store.linkPersons(D, C).created);
+      const f = fixture(undefined, store);
+      const { src } = acquaintance(store);
+      observe(store, B, 'Hello');
+      const before = changes(store).length;
+      await invoke(f, 'link_person', { ...pair, sources: [src.id] });
+      const duplicate = await invoke(f, 'link_person', { refA: B, refB: A, reason: 'Duplicate' });
+      assert.equal(duplicate.created, false);
+      assert.equal(changes(store).length, before + 1);
+    } finally { store.close(); }
+    const reopened = new Store(file);
+    try {
+      assert.equal(JSON.parse(String(provenance(reopened))).reason, pair.reason);
+      assert.deepEqual(reopened.linkedPersons(B), [B, A]);
+      assert.equal((await invoke(fixture(undefined, reopened), 'recall', query))[0].scope, `person:${A}`);
+    } finally { reopened.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

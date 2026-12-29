@@ -196,9 +196,15 @@ Use these commands with `npm start -- <command> --config config.json` after buil
 | `life on` / `life off` | Enable or disable autonomous life |
 | `memory search <query>` | Search memories and personal notes |
 | `memory show <ID>` | Inspect a memory and its sources |
-| `person link\|unlink\|list` | Manage operator-verified cross-platform person identity links |
+| `person link\|unlink\|list` | Inspect or change links between a person's accounts |
 
 Run `npm start -- help` for all commands, including memory correction and deletion. Restart the daemon after changing core configuration or restart-required apps (`qq-bot`, `telegram`, `discord`).
+
+### Recognizing someone across accounts
+
+The digital life can use `link_person` to connect two accounts it has seen participate and `unlink_person` to correct a mistake. A name or account ID in a message alone does not establish an observed account. Linked accounts share impressions and recall immediately. A private conversation stays private even when the same person appears in a group.
+
+In **Memories & people**, open a person to see direct and indirect links. You can also run `npm start -- person list` to see the pairs and groups. To undo a direct link, use **Unlink** or run `npm start -- person unlink <refA> <refB>` with the listed references. If another path connects the accounts, they still share impressions. Removing the last path separates them without rewriting their memories.
 
 ### Life Snapshot backup and offline restore
 

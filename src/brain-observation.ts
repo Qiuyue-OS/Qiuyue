@@ -5,6 +5,7 @@ import { redactKnownValues } from './credentials.js';
 import { isMedia, mediaTokens, type ContentBlock } from './media.js';
 import { loadEventMedia, mediaLabel } from './tool-runtime.js';
 import { eventRef } from './store.js';
+import { linkedPersonScopes } from './store/person-links.js';
 import { redactActionPayload, redactHeaderFragments } from './store/conversations.js';
 import type { Action, EnvironmentEvent, Memory, MemoryKind, Observation, Wake } from './domain.js';
 import { parseConversationRef } from './identity.js';
@@ -14,7 +15,7 @@ import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
 import { actionSummary, runtimeActions, rankRuntimeImpressions, trimRuntime, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, type RecordEvidence, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
-import { memoriesInView, type Recollection, type SemanticRecall } from './recall.js';
+import { memoriesInView, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
 import { mediaCarriage } from './model-config.js';
 import { RUNTIME_FRAMES, renderLifeWakeSection } from './prompts/runtime-frames.js';
@@ -164,14 +165,18 @@ export function compactMemoryDate(timestamp: number): string {
 }
 
 /** Compact development entry for runtime_data, preserving ID, non-global scope, distinct title, content, and date (ADR-0025/0026). */
-function compactDevelopmentEntry(memory: Memory, clean: (text: string) => string) {
+function compactDevelopmentEntry(memory: Memory, clean: (text: string) => string, linkedScopes: Set<string>) {
   const title = clean(memory.title);
   const content = clean(memory.content);
   const prefix = title.endsWith('…') ? title.slice(0, -1).trim() : title.trim();
   const redundantTitle = Boolean(prefix) && content.trim().startsWith(prefix);
+  // An impression can already be in the warm context when an account is linked later.
+  const showContext = memory.kind === 'impression' && memory.conversations.length > 0
+    && (linkedScopes.has(memory.scope!) || memory.conversations.some(chat => parseConversationRef(chat)?.type === 'private'));
   return {
     id: memory.id,
     ...(memory.scope && memory.scope !== 'global' ? { scope: memory.scope } : {}),
+    ...(showContext ? { conversations: memory.conversations } : {}),
     ...(redundantTitle ? {} : { title }),
     content,
     createdAt: compactMemoryDate(memory.createdAt),
@@ -265,7 +270,7 @@ export function buildRuntimeSnapshot(params: {
   shown?: RuntimeSnapshot;
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
-  memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] };
+  memoryView?: MemoryView;
   actionPerKindCap?: (action: Action) => number | undefined;
 }): RuntimeSnapshot {
   const { config, store, recall, observations, memoryView, actionPerKindCap } = params;
@@ -275,11 +280,12 @@ export function buildRuntimeSnapshot(params: {
   const settings = store.settings();
   // The final cut determines which events still have an observation in view.
   const recent = store.recent(config.memory.recentEvents);
-  const { recalled, development, listed } = memoryView ?? memoriesInView(config, store, recall, observations);
+  const { recalled, development, listed, personLinks = [] } = memoryView ?? memoriesInView(config, store, recall, observations);
+  const linkedScopes = linkedPersonScopes(personLinks);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
   const entries = (kind: MemoryKind) => development
     .filter(memory => memory.kind === kind)
-    .map(memory => compactDevelopmentEntry(memory, clean));
+    .map(memory => compactDevelopmentEntry(memory, clean, linkedScopes));
   const runtime = {
     platformAccounts: store.setting('platformAccounts', {}),
     now: new Date().toISOString(),
@@ -301,6 +307,7 @@ export function buildRuntimeSnapshot(params: {
     actualActions: runtimeActions(store, params.shown, secrets, actionPerKindCap),
     myHabits: entries('habit'),
     practices: entries('practice'),
+    personLinks,
     impressions: entries('impression'),
     impressionIndex: listed.map(memory => ({ id: memory.id, scope: memory.scope, title: clean(memory.title) })),
   };

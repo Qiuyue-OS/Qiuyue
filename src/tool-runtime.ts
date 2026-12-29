@@ -306,6 +306,8 @@ export interface ThoughtContext {
   reviewing?: boolean;
   /** Recheck at dispatch, including writes prepared asynchronously inside a tool. */
   checkTool?: () => void;
+  /** A changed identity graph also changes the answers to earlier person lookups. */
+  onPersonLinksChanged?: (split: boolean) => void;
   reviewMarks?: Map<string, number>;
   /** A review that goes back over old memories (ADR-0027). */
   revisiting?: boolean;

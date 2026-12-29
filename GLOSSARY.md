@@ -229,8 +229,8 @@ An operator-configured boundary (`normal`, `addressed-only`, or `observe-only`) 
 _Avoid_: muting event perception, persona instruction to ignore a group
 
 **Person Link**:
-An operator-confirmed equivalence between canonical person references across different platforms or accounts, allowing impressions and recall to recognize the same contact under one unified Agent without guessing identity from display names.
-_Avoid_: automatic cross-platform profile merging, overwriting platform IDs
+A reversible connection between two canonical person references that the Agent or operator recognizes as the same contact. Connected accounts share impressions and recall while each experience keeps its original actor, evidence, and social context.
+_Avoid_: matching by display name alone, merging profiles, overwriting platform IDs
 
 **Life Snapshot**:
 A portable, integrity-verified backup of a digital life's local state—capturing the SQLite life database, configuration, persona, custom system prompt, gallery drawings, per-instance App data directories, and a static inventory of installed Apps—while strictly excluding `credentialsFile` and secret values. It enables safe backup, migration, and offline restoration without leaking credentials.

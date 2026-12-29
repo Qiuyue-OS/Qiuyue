@@ -36,7 +36,7 @@ import { lockDatabase } from './store/database-lock.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
 import { MemoryStore, type RecallMeta } from './store/memory.js';
 import { ConversationStore, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
-import { PersonLinkStore, type PersonLink } from './store/person-links.js';
+import { PersonLinkStore, type PersonLink, type PersonLinkEdge, type PersonLinkProvenance } from './store/person-links.js';
 
 export {
   actionFingerprint,
@@ -717,9 +717,9 @@ export class Store {
   lastMemoryAt(kind: MemoryKind) { return this.memories.lastMemoryAt(kind); }
 
   // Cross-platform person linking delegates (ADR-0001)
-  linkPersons(refA: string, refB: string) { return this.personLinks.link(refA, refB); }
-  unlinkPersons(refA: string, refB: string) { return this.personLinks.unlink(refA, refB); }
-  linkedPersons(personRef: string) { return this.personLinks.linkedPersons(personRef); }
+  linkPersons(refA: string, refB: string, provenance?: PersonLinkProvenance) { return this.personLinks.link(refA, refB, provenance); }
+  unlinkPersons(refA: string, refB: string, provenance?: PersonLinkProvenance) { return this.personLinks.unlink(refA, refB, provenance); }
+  linkedPersons(personRef: string, direct?: PersonLinkEdge[]) { return this.personLinks.linkedPersons(personRef, direct); }
   listPersonLinks() { return this.personLinks.list(); }
 
   // Conversation, action ledger, and budget delegates

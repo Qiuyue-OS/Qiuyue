@@ -18,7 +18,7 @@ import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
-import { memoriesInView, memoriesInViewAsync, type Recollection, type SemanticRecall } from './recall.js';
+import { memoriesInView, memoriesInViewAsync, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
 import { recalledEntries, type RecallEntry } from './recall-presentation.js';
 import {
   buildObservationMessage,
@@ -32,7 +32,7 @@ import {
 import { ContextCompactor, foldThoughtMessages, type ModelRequest } from './brain-compaction.js';
 
 /** Tools whose own execution checks live state for no-op updates (so A -> B -> A remains allowed in one thought). */
-const stateCheckedTools = new Set(['set_activity', 'update_pursuit']);
+const stateCheckedTools = new Set(['set_activity', 'update_pursuit', 'link_person', 'unlink_person']);
 /** Cross-thought sliding window and silent-only use threshold for blocking runaway non-chat tool loops (ADR-0024). */
 const SNOWBALL_WINDOW = 6;
 const SNOWBALL_THRESHOLD = 4;
@@ -322,6 +322,7 @@ export class PiBrain implements Brain {
   private pendingRecalls = new Map<string, number>();
   /** Cached Stage-2 reranked recollections for the current observation set so multi-turn tool loops do not re-call the reranker. */
   private rerankCache?: { key: string; recalled: Recollection[] };
+  private personGroupSplit = false;
   private turns = 0;
   private runId = '';
   private xray?: ThoughtXray;
@@ -537,6 +538,7 @@ export class PiBrain implements Brain {
           messages.push(frame);
         }
         this.runtimeSnapshot = view;
+        this.personGroupSplit = false;
         const fitted = await fitRequestImages(messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES, currentModel, signal);
         if (fitted.changed) {
           messages = fitted.messages;
@@ -790,7 +792,7 @@ export class PiBrain implements Brain {
     }
     const cycleRuntimeBudget = Math.floor(budget * 0.25);
     const remainingBudget = Math.max(0, Math.min(Math.floor(budget * 0.2), cycleRuntimeBudget - runtimeContextTokens(messages)));
-    return boundRuntimeDelta({ current: runtime, shown, holding: ids => this.store.activeMemories(ids), remainingBudget });
+    return boundRuntimeDelta({ current: runtime, shown, holding: ids => this.store.activeMemories(ids), remainingBudget, personGroupSplit: this.personGroupSplit });
   }
 
   private discoveryBudget(includeUpdate: boolean) {
@@ -912,9 +914,9 @@ export class PiBrain implements Brain {
     if (this.rerankCache?.key === key) {
       const active = this.store.activeMemories(this.rerankCache.recalled.map(item => item.memory.id));
       const recalled = this.rerankCache.recalled.filter(item => active.has(item.memory.id));
-      const { development, listed } = memoriesInView(this.config, this.store, undefined, this.observations);
+      const { development, listed, personLinks } = memoriesInView(this.config, this.store, undefined, this.observations);
       const recalledIds = new Set(recalled.map(item => item.memory.id));
-      return { recalled, development, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
+      return { recalled, development, personLinks, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
     }
     const view = await memoriesInViewAsync(this.config, this.store, this.recall, this.observations, Date.now(), signal);
     this.rerankCache = { key, recalled: view.recalled };
@@ -1004,7 +1006,7 @@ export class PiBrain implements Brain {
     }
     flush();
   }
-  private runtimeContext(thinking = false, memoryView?: { recalled: Recollection[]; development: Memory[]; listed: Memory[] }, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
+  private runtimeContext(thinking = false, memoryView?: MemoryView, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
     return buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
       actionPerKindCap: action => this.isPrimaryChatAction(action) ? undefined : 2,
@@ -1202,7 +1204,14 @@ export class PiBrain implements Brain {
     this.stale.clear(); this.preempted = false;
     this.controller = new AbortController();
     // A thought cites what it had in view, not everything the working context has held since it began (ADR-0017).
-    this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: true };
+    this.thought = {
+      generation, sources: new Set(), triggers: new Set(), lifeOnly: true,
+      onPersonLinksChanged: split => {
+        this.rerankCache = undefined;
+        this.personGroupSplit ||= split;
+        for (const key of this.repeatedCalls) if (key.startsWith('recall:')) this.repeatedCalls.delete(key);
+      },
+    };
     this.readThrough.clear();
     this.readContextProgress.clear();
     if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.secrets);

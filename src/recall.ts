@@ -3,6 +3,7 @@ import { SearchRerankError, type SearchReranker } from './search-rerank.js';
 import type { EnvironmentEvent, Memory } from './domain.js';
 import { errorText, ownEvent } from './domain.js';
 import type { RecallMeta, Store } from './store.js';
+import type { PersonLinkEdge } from './store/person-links.js';
 import { closestLine, unit, type Embedder, type Line, type SemanticSource } from './embedding.js';
 import { safeSlice, snippetAround, type RecallReranker, type RerankCandidate } from './recall-rerank.js';
 export { EmbeddingClient, type Embedder } from './embedding.js';
@@ -144,6 +145,12 @@ export interface SearchWithStatusResult {
 
 /** A memory a thought calls to mind, with the line of it that matched. */
 export interface Recollection { memory: Memory; line: string; similarity: number }
+export interface MemoryView {
+  recalled: Recollection[];
+  development: Memory[];
+  listed: Memory[];
+  personLinks?: PersonLinkEdge[];
+}
 /**
  * Recall by meaning (ADR-0009). Memories are embedded line by line once written, and messages once they arrive,
  * so spontaneous recall only compares vectors and never waits on the embedding model; a message not embedded in time is left out.
@@ -981,9 +988,10 @@ function developmentInView(
   config: Config,
   store: Store,
   observations: EnvironmentEvent[],
-): { development: Memory[]; listed: Memory[]; suppliedPeople: string[] } {
+): Omit<MemoryView, 'recalled'> & { suppliedPeople: string[] } {
   const chats = observations.filter(event => event.kind === 'memory_maintenance').flatMap(event => (event.payload.backlog ?? []) as { conversation: string; since: number; until?: number }[]);
-  const present = observations.filter(event => !ownEvent(event)).flatMap(event => event.source?.actor ? [event.source.actor] : []).reverse();
+  const present = new Set(observations.filter(event => !ownEvent(event)).flatMap(event => event.source?.actor ? [event.source.actor] : []).reverse());
+  const personLinks: PersonLinkEdge[] = [];
   // The limit is on logical people with impressions supplied; linked cross-platform accounts share one logical person slot and budget (ADR-0001).
   const candidates = [...new Set([...present, ...store.impressionsIn(chats, config.development.people)])];
   const groups: string[][] = [];
@@ -991,7 +999,7 @@ function developmentInView(
   for (const person of candidates) {
     if (seen.has(person)) continue;
     let linked: string[];
-    try { linked = store.linkedPersons(person); } catch { linked = [person]; }
+    try { linked = store.linkedPersons(person, present.has(person) ? personLinks : undefined); } catch { linked = [person]; }
     for (const ref of linked) seen.add(ref);
     groups.push(linked);
   }
@@ -1018,7 +1026,7 @@ function developmentInView(
       .filter(memory => memory.scope?.startsWith('person:'))
       .map(memory => store.latestActorName(memory.scope!.slice('person:'.length)) ?? memory.scope!.slice('person:'.length).split(':').at(-1) ?? ''),
   )].filter(Boolean);
-  return { development, listed, suppliedPeople };
+  return { development, listed, suppliedPeople, personLinks };
 }
 
 /**
@@ -1032,10 +1040,10 @@ export function memoriesInView(
   recall: Pick<SemanticRecall, 'recall'> | undefined,
   observations: EnvironmentEvent[],
   now = Date.now(),
-): { recalled: Recollection[]; development: Memory[]; listed: Memory[] } {
+): MemoryView {
   const recalled = recall?.recall(observations, now) ?? [];
-  const { development, listed } = developmentInView(config, store, observations);
-  return { recalled, development, listed };
+  const { development, listed, personLinks } = developmentInView(config, store, observations);
+  return { recalled, development, listed, personLinks };
 }
 
 /**
@@ -1049,12 +1057,12 @@ export async function memoriesInViewAsync(
   observations: EnvironmentEvent[],
   now = Date.now(),
   signal?: AbortSignal,
-): Promise<{ recalled: Recollection[]; development: Memory[]; listed: Memory[] }> {
-  const { development, listed, suppliedPeople } = developmentInView(config, store, observations);
+): Promise<MemoryView> {
+  const { development, listed, suppliedPeople, personLinks } = developmentInView(config, store, observations);
   const suppliedIds = new Set(development.map(memory => memory.id));
   const recalled = recall?.rerankEnabled
     ? await recall.recallWithRerank(observations, suppliedIds, suppliedPeople, now, signal)
     : recall?.recall(observations, now) ?? [];
   const recalledIds = new Set(recalled.map(item => item.memory.id));
-  return { recalled, development, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
+  return { recalled, development, personLinks, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
 }

@@ -196,9 +196,15 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 | `life on` / `life off` | 开启或关闭自主生活 |
 | `memory search <查询>` | 搜索记忆和个人笔记 |
 | `memory show <ID>` | 查看记忆及其来源 |
-| `person link\|unlink\|list` | 管理由运营者确认的跨平台人物标识关联 |
+| `person link\|unlink\|list` | 查看或调整同一个人的账号关联 |
 
 执行 `npm start -- help` 可查看全部命令，包括记忆修正和删除。修改核心配置或需重启类应用（`qq-bot`、`telegram`、`discord`）后需重启常驻进程。
+
+### 跨账号认人
+
+数字生命可根据对话线索，用 `link_person` 自主关联两个实际参与过互动的账号，认错时用 `unlink_person` 纠正。仅在消息里提到昵称或账号 ID 不算见过该账号。关联后，印象和记忆检索立即互通。同一个人出现在群里，也不代表可以公开私聊内容。
+
+在「记忆与人物」打开人物详情，可查看直接关联和传递关联。也可运行 `npm start -- person list` 查看账号对和分组。认错时，点击「解除关联」，或把列出的两个标识填入 `npm start -- person unlink <refA> <refB>`。如果还有其他路径连通两个账号，它们仍共享印象。最后一条路径断开后，各账号恢复独立，原有记忆不变。
 
 ### 生命快照备份与离线恢复
 
