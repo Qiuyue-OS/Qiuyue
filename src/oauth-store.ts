@@ -45,6 +45,7 @@ interface Document {
   saved: Account[];
   extAgentHostId?: string;
   generation?: string;
+  logoutRevision?: string;
   retry?: { clientId: string; callbackPath: CallbackPath };
 }
 
@@ -163,6 +164,8 @@ function parseDocument(doc: any): Document {
       generation: doc.generation, accounts: a ? { [ACCOUNT]: {
         accountId: createHash('sha256').update(a.clientId).digest('hex').slice(0, 32), provider: 'openai', billingMode: 'subscription',
         clientId: a.clientId, extAgentHostId: a.extAgentHostId, callbackPath: a.callbackPath ?? '/auth/openai/callback',
+        // A legacy refresh token is only available to explicit revocation, never inference or refresh.
+        refreshToken: nonempty(a.refreshToken) ? a.refreshToken : undefined,
         scopes: [], updatedAt: Date.now(), status: 'reauth_required',
       } } : {},
     };
@@ -242,11 +245,13 @@ export function oauthStatus(file: string) {
   };
 }
 
-export async function logout(file: string) {
+export async function logout(file: string, accountId?: string) {
   const revocation = await updateOAuth(file, async (doc, checkpoint) => {
-    const account = doc.accounts[ACCOUNT];
+    const account = accountId === undefined ? doc.accounts[ACCOUNT] : registrations(doc).find(a => a.accountId === accountId);
+    if (accountId !== undefined && !account) throw new Error('Unknown ChatGPT account.');
     doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
-    doc.generation = randomUUID();
+    doc.logoutRevision = randomUUID();
+    if (account === doc.accounts[ACCOUNT]) doc.generation = randomUUID();
     if (!account) return 'not_needed';
     const refresh = account.refreshToken;
     // Publish the invalidation before waiting on discovery or revocation.
@@ -258,7 +263,7 @@ export async function logout(file: string) {
     return !refresh ? 'not_needed' : confirmed ? 'confirmed' : 'unconfirmed';
   });
   return {
-    ...oauthStatus(file), revocation,
+    ...oauthStatus(file), revocation, loggedOutAccountId: accountId,
     ...(revocation === 'unconfirmed' ? { warning: 'Remote revocation was not confirmed. Disconnect the app in ChatGPT Settings.' } : {}),
   };
 }

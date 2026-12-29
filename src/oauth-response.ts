@@ -44,7 +44,7 @@ export function failure(status: number, message: string, code = 'chatgpt_request
 
 // Event data may straddle network chunks, UTF-8 boundaries and CR/LF pairs.
 // Decode only complete events. A partial final record cannot establish success.
-async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers: Headers, record: RecordDelay) {
+async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers: Headers, record: RecordDelay, token: string) {
   const decoder = new TextDecoder(), encoder = new TextEncoder();
   let buffer = '';
   while (true) {
@@ -66,7 +66,13 @@ async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers:
         const error = await safeError(event.response?.error ?? event.error ?? event, headers, record);
         event = type === 'response.failed' ? { type, response: { status: 'failed', error } } : { type: 'error', ...error };
       }
-      yield encoder.encode('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+      const reason = event.response?.incomplete_details?.reason;
+      if (reason !== undefined && reason !== 'max_output_tokens' && reason !== 'content_filter') {
+        event.response.incomplete_details = { reason: 'unknown' };
+      }
+      const encoded = JSON.stringify(event);
+      if (encoded.includes(token)) throw new Error('Private data in ChatGPT event.');
+      yield encoder.encode('event: ' + event.type + '\ndata: ' + encoded + '\n\n');
     }
     if (done) return;
   }
@@ -96,7 +102,7 @@ export async function protectResponse(
     return failure(502, 'Expected a ChatGPT event stream.');
   }
   const reader = response.body.getReader();
-  const stream = events(reader, response.headers, record);
+  const stream = events(reader, response.headers, record, token);
   headers.set('content-type', 'text/event-stream');
   return new Response(new ReadableStream<Uint8Array>({
     async pull(controller) {

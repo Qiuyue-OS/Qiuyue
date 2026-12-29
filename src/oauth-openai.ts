@@ -16,6 +16,7 @@ const random = () => randomBytes(32).toString('base64url');
 const terminal = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired',
   'refresh_token_invalidated', 'refresh_token_reused']);
 class InvalidGrant extends Error {}
+class InvalidClient extends Error {}
 class InvalidCode extends Error {}
 class QuotaExceeded extends Error {}
 const validToken = (v: unknown): v is string => typeof v === 'string' && !!v && !/[\s\0]/.test(v);
@@ -34,7 +35,7 @@ async function grant(fields: Record<string, string>, nonce: string, previous?: A
     if (response.status < 500 && response.status !== 429) {
       if (refreshing && terminal.has(code)) throw new InvalidGrant(REAUTH);
       if (!refreshing && code === 'invalid_grant') throw new InvalidCode('Authorization code expired. Start sign-in again.');
-      if (code === 'invalid_client') throw new Error('Invalid ChatGPT client configuration.');
+      if (code === 'invalid_client') throw new InvalidClient('Invalid ChatGPT client configuration.');
     }
     throw new Error(`ChatGPT token request failed (HTTP ${response.status}).`);
   }
@@ -77,6 +78,7 @@ interface Pending {
   sessionId: string;
   file: string;
   generation?: string;
+  logoutRevision?: string;
   accountId?: string;
   clientId?: string;
   extAgentHostId: string;
@@ -108,7 +110,7 @@ export class OpenAILogins {
       doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
       return {
         extAgentHostId: doc.extAgentHostId, accountId: selected?.accountId,
-        clientId: selected?.clientId ?? retry?.clientId, generation: doc.generation,
+        clientId: selected?.clientId ?? retry?.clientId, generation: doc.generation, logoutRevision: doc.logoutRevision,
         callbackPath: selected?.callbackPath ?? retry?.callbackPath ?? preferred,
       };
     });
@@ -141,7 +143,8 @@ export class OpenAILogins {
       || ['state', 'client_id', 'code'].some(key => url.searchParams.getAll(key).length > 1)
       || (pending.clientId && clientId !== pending.clientId)) throw new Error('ChatGPT authorization failed or returned an invalid client ID.');
     await updateOAuth(file, async (doc, checkpoint) => {
-      if (doc.generation !== pending.generation || doc.extAgentHostId !== pending.extAgentHostId || pending.expires <= Date.now()) {
+      if (doc.generation !== pending.generation || doc.logoutRevision !== pending.logoutRevision
+        || doc.extAgentHostId !== pending.extAgentHostId || pending.expires <= Date.now()) {
         throw new Error('ChatGPT account changed or login expired. Start sign-in again.');
       }
       const previous = registrations(doc).find(a => a.clientId === clientId);
@@ -241,7 +244,10 @@ export async function resolveAccessToken(file: string, options: { force?: boolea
 }
 
 export function modelKey(name: string, credential: CredentialReader) {
-  return name === CHATGPT ? resolveAccessToken(fileFor(credential)) : credential(name);
+  // Pi needs a non-sk marker for Responses shaping. Keep the real bearer at the fetch boundary.
+  if (name !== CHATGPT) return credential(name);
+  captureSubscription(credential);
+  return 'chatgpt-oauth';
 }
 
 async function recordCooldown(file: string, session: SubscriptionSession, delay: Cooldown) {
@@ -305,6 +311,7 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
 }
 
 function localError(error: unknown) {
+  if (error instanceof InvalidClient) return failure(400, error.message, 'invalid_client');
   if (error instanceof InvalidGrant) return failure(401, error.message, 'reauth_required');
   if (error instanceof QuotaExceeded) return failure(429, error.message, 'temporarily_unavailable');
   return failure(503, 'ChatGPT service unavailable. Try again later.');

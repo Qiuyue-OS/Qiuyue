@@ -474,7 +474,7 @@ test('invalid code retains issued registration for a fresh attempt, cancellation
 });
 
 test('separate registrations can share a display email and be selected without overwriting another account', async t => {
-  const { sessions, login, state, file, grants, credentials } = await mock(t);
+  const { sessions, login, state, file, grants, credentials, revoked, configPath } = await mock(t);
   const one = await login();
   const bound = captureSubscription(credentials.get);
   const add = await sessions.start(file, 1455, '/auth/callback', { addAccount: true });
@@ -496,6 +496,15 @@ test('separate registrations can share a display email and be selected without o
   assert.equal(oauthStatus(file).accountId, one.accountId);
   assert.equal(grants.at(-1)!.get('client_id'), client);
   assert.ok(readOAuth(file).saved[0]!.accessToken === 'private-access-2');
+  const primary = captureSubscription(credentials.get);
+  const waiting = await sessions.start(file, 1455, undefined, { accountId: two.accountId });
+  await assert.rejects(logout(file, 'missing'));
+  await runCli(['auth', 'openai', 'logout', '--config', configPath, '--account', two.accountId!], { log: () => {} });
+  assert.equal(revoked[0]?.get('token'), 'private-refresh-2');
+  assert.equal(revoked[0]?.get('client_id'), 'oaiapp_new');
+  assertSubscription(credentials.get, primary);
+  assert.equal(readOAuth(file).saved[0]!.status, 'signed_out');
+  await assert.rejects(sessions.complete(file, callback(waiting, false)), /changed/);
 });
 
 test('downgrade on refresh and reauthorization blocks use until explicit plan consent', async t => {
@@ -732,4 +741,66 @@ test('malformed profiles never select a sibling OAuth file and Limited Life cann
   }
   await assert.rejects(runCli(['auth', 'openai', 'logout', '--config', configPath]), /Repair/);
   assert.ok(readFileSync(file, 'utf8') === before && readFileSync(sibling, 'utf8') === before);
+});
+
+test('legacy unsigned login is never used for inference, but can be revoked and reauthorized', async t => {
+  const { sessions, credentials, file, revoked, requests } = await mock(t);
+  const start = await sessions.start(file, 1555);
+  const extAgentHostId = new URL(start.authUrl).searchParams.get('ext_agent_host_id');
+  writeFileSync(file, JSON.stringify({
+    version: 1, extAgentHostId,
+    accounts: { [ACCOUNT]: {
+      provider: 'openai', billingMode: 'subscription', extAgentHostId, clientId: client, callbackPath: '/auth/callback',
+      accessToken: 'old-access', refreshToken: 'old-refresh', accountLabel: 'old-unverified-label',
+      scopes: scope.split(' '), expiresAt: Date.now() + 3600_000, status: 'ok',
+    } },
+  }));
+  assert.equal(oauthStatus(file).status, 'reauth_required');
+  assert.equal(oauthStatus(file).accountLabel, undefined);
+  assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 401);
+  assert.equal(requests.length, 0);
+  assert.equal((await logout(file)).revocation, 'confirmed');
+  assert.equal(revoked[0]?.get('token'), 'old-refresh');
+  const retry = await sessions.start(file, 1655);
+  assert.equal(new URL(retry.authUrl).searchParams.get('client_id'), client);
+  assert.equal(new URL(retry.redirectUri).pathname, '/auth/callback');
+  assert.equal((await sessions.complete(file, callback(retry, false))).status, 'ok');
+});
+
+test('quota and short rate limits expire independently and a new login clears the old cooldown', async t => {
+  const { credentials, login, file, requests, state } = await mock(t);
+  await login();
+  state.retry = '15';
+  state.quota = 'rate_limit_exceeded';
+  const send = subscriptionFetch(credentials.get);
+  assert.equal((await send(RESOURCE + '/models')).status, 429);
+  const status = oauthStatus(file);
+  assert.equal(status.quotaExceeded, false);
+  assert.ok(status.rateLimitUntil! > Date.now());
+  assert.equal((await send(RESOURCE + '/models')).status, 429);
+  assert.equal(requests.length, 1);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.timers.tick(16_000);
+  state.quota = 'subscription_sharing_usage_limit_exceeded';
+  assert.equal((await send(RESOURCE + '/models')).status, 429);
+  assert.equal(requests.length, 2);
+  assert.equal(oauthStatus(file).quotaExceeded, true);
+  assert.ok(oauthStatus(file).quotaUntil! > Date.now());
+  state.quota = '';
+  await login();
+  assert.equal(oauthStatus(file).retryAt, undefined);
+  assert.equal((await send(RESOURCE + '/models')).status, 401);
+  assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 200);
+});
+
+test('refresh cannot switch the verified subject and terminal cleanup retains the registration', async t => {
+  const { login, file, state } = await mock(t);
+  const first = await login();
+  state.refreshIdentity = true;
+  state.claims = { sub: 'other' };
+  await assert.rejects(resolveAccessToken(file, { force: true }), /Sign in again/);
+  const status = oauthStatus(file);
+  assert.equal(status.accountId, first.accountId);
+  assert.equal(status.status, 'reauth_required');
+  assert.ok(!readFileSync(file, 'utf8').includes('private-'));
 });

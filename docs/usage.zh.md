@@ -37,7 +37,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 将 `model`、`review.model` 或 `compaction.model` 设为账号可用的 OpenAI 模型。例如，账号目录提供对应型号时可用 `{"provider":"openai","id":"gpt-4.1","apiKeyEnv":"OPENAI_CHATGPT_OAUTH"}`。API 密钥留空。该保留名只允许向 `https://api.openai.com` 发送 `GET /v1/models` 和流式 `POST /v1/responses`。嵌入、Responses 以外的重排及绘图需要独立凭据。修改模型配置后需重启，登录和令牌刷新在下次请求时生效。
 
-执行 `auth openai logout` 停用当前会话，尝试[远端撤销](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions/)并清除本地令牌。保留注册映射和主机标识供复登。若返回 `revocation=unconfirmed`，请在 ChatGPT 设置中断开应用。若退出中断且状态为 `revoking`，请再次执行退出。
+执行 `auth openai logout` 停用当前会话，尝试[远端撤销](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions/)并清除本地令牌。用 `logout --account <accountId>` 可以直接退出指定注册，无需先切换到该账号。保留注册映射和主机标识供复登。若返回 `revocation=unconfirmed`，请在 ChatGPT 设置中断开应用。若退出中断且状态为 `revoking`，请再次执行退出。
 
 凭据目录相同的配置共享仅所有者可读写的 `credentials.oauth.json`。生命快照排除该文件和附属文件。恢复到其他主机后请在当地重新登录。升级前若普通配置或凭据名为 `credentials.oauth.json` 或 `credentials.oauth.json.*`，请先移至独立路径，更新引用并重新生成快照。冲突的旧快照请先用原版本恢复。预览版未验证身份的登录需要重新授权。回退前请逐个注册退出，并将模型切换至独立配置的 API 密钥，旧版无法读取第二版 OAuth 文件。
 

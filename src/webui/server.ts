@@ -2582,10 +2582,13 @@ export class WebUi {
       if (typeof body.sessionId !== 'string' || typeof body.redirectUrl !== 'string') throw new HttpError(400, 'Expected sessionId and redirectUrl.');
       return this.logins.complete(this.oauthPath(), body.redirectUrl, body.sessionId);
     });
-    this.on('POST', '/api/oauth/openai/logout', () => {
+    this.on('POST', '/api/oauth/openai/logout', ({ body }) => {
+      if (!isPlainObject(body) || (body.accountId !== undefined && typeof body.accountId !== 'string')) {
+        throw new HttpError(400, 'Expected an optional accountId.');
+      }
       const file = this.oauthPath();
       this.logins.clear();
-      return logout(file);
+      return logout(file, body.accountId);
     });
     this.on('PUT', '/api/providers', ({ body }) => ({ providers: this.providers.save(body.providers) }));
     this.on('POST', '/api/providers/models', ({ body }) => {
