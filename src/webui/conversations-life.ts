@@ -1,0 +1,1438 @@
+import { createHash } from 'node:crypto';
+import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { conversationRef, parseConversationRef, type ConversationType } from '../identity.js';
+import { createConfigAppRegistry, type Config } from '../config.js';
+import { DEFAULT_LOCAL_CHAT_APP_ID } from '../init.js';
+import { DrawingLibrary, drawingIdPattern, type GalleryDrawing } from '../apps/gallery/store.js';
+import { redactActionText } from '../store/conversations.js';
+import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
+import { parse } from '../store/schema.js';
+import { LOCAL_VOICE_REF_RE } from './app-media.js';
+
+export type ConversationKeyTuple = readonly [
+  platform: string,
+  instanceId: string,
+  accountId: string,
+  chatType: ConversationType,
+  roomId: string,
+];
+
+export type SpeakerRole = 'owner' | 'resident' | 'peer';
+export type LifeFeedCategory = 'read' | 'create' | 'diary' | 'rest';
+
+export interface SafeMediaDescriptor {
+  kind: 'image' | 'drawing' | 'voice' | 'audio' | 'video' | 'document' | 'file';
+  url?: string;
+  filename?: string | null;
+  mimeType?: string | null;
+  available: boolean;
+  reason?: string;
+}
+
+export interface ConversationCapabilities {
+  canSend: boolean;
+  canUpload: boolean;
+  canXray: boolean;
+}
+
+export interface ConversationSnippet {
+  text: string | null;
+  speakerRole: SpeakerRole;
+  speakerName: string | null;
+  deliveryState: 'success' | 'failed' | 'unknown' | 'pending' | null;
+  hasMedia: boolean;
+}
+
+export interface ConversationListItem {
+  key: string;
+  conversationRef: string;
+  platform: string;
+  instanceId: string;
+  accountId: string;
+  accountAlias: string;
+  chatType: ConversationType;
+  roomId: string;
+  displayName: string | null;
+  pinned: boolean;
+  readOnly: boolean;
+  capabilities: ConversationCapabilities;
+  lastAt: number | null;
+  snippet: ConversationSnippet | null;
+}
+
+export interface ConversationMessageItem {
+  id: string;
+  at: number;
+  speakerRole: SpeakerRole;
+  speakerRef: string | null;
+  speakerName: string | null;
+  text: string;
+  replyTo: { id: string; speakerName: string | null; text: string } | null;
+  media: SafeMediaDescriptor[];
+  delivery: {
+    status: 'success' | 'failed' | 'unknown' | 'pending';
+    actionId: string;
+    needsVerification: boolean;
+  } | null;
+}
+
+export interface LifeFeedItem {
+  id: string;
+  category: LifeFeedCategory;
+  at: number;
+  title: string;
+  summary: string | null;
+  sourceLabel: 'autonomous_life';
+  provenance: {
+    verified: true;
+    triggerKinds: string[];
+  };
+  detail: {
+    recordId: string;
+    text: string;
+  };
+  media: {
+    thumbnailUrl: string;
+    available: boolean;
+  } | null;
+}
+
+export class RevisionMismatchError extends Error {
+  constructor(readonly revision: string, message = 'State changed. Reload from the latest page.') {
+    super(message);
+  }
+}
+
+export class ConversationNotFoundError extends Error {
+  constructor(message = 'Conversation not found.') {
+    super(message);
+  }
+}
+
+export interface ConfiguredChatInstance {
+  instanceId: string;
+  appId: string;
+  platform: string;
+  accountId: string;
+  defaultRoom?: string;
+  defaultSenderId?: string;
+  readOnly: boolean;
+  capabilities: ConversationCapabilities;
+}
+
+const VALID_CHAT_TYPES = new Set<ConversationType>(['private', 'group', 'channel', 'thread']);
+const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
+const MAX_PROVENANCE_DEPTH = 64;
+const MAX_PROVENANCE_NODES = 512;
+const PLATFORM_LABELS: Readonly<Record<string, string>> = {
+  local: 'Local',
+  qqbot: 'QQ',
+  qq: 'QQ',
+  discord: 'Discord',
+  telegram: 'Telegram',
+};
+
+function safeParse<T>(value: unknown, fallback: T): T {
+  try { return parse<T>(value); } catch { return fallback; }
+}
+
+function sha256Short(value: string, len = 24): string {
+  return createHash('sha256').update(value).digest('hex').slice(0, len);
+}
+
+/** Encode `[platform, instanceId, accountId, chatType, roomId]` as canonical URL-safe base64url JSON. */
+export function encodeConversationKey(tuple: ConversationKeyTuple): string {
+  return Buffer.from(JSON.stringify(tuple), 'utf8').toString('base64url');
+}
+
+/** Decode and strictly validate a base64url 5-tuple conversation key. */
+export function decodeConversationKey(raw: string): ConversationKeyTuple | undefined {
+  if (!raw || typeof raw !== 'string' || !/^[A-Za-z0-9_-]{8,1024}$/.test(raw)) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'));
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length !== 5) return undefined;
+  const [platform, instanceId, accountId, chatType, roomId] = parsed;
+  if (
+    typeof platform !== 'string' || !platform
+    || typeof instanceId !== 'string' || !instanceId
+    || typeof accountId !== 'string' || !accountId
+    || typeof chatType !== 'string' || !VALID_CHAT_TYPES.has(chatType as ConversationType)
+    || typeof roomId !== 'string' || !roomId
+  ) return undefined;
+  const tuple: ConversationKeyTuple = [platform, instanceId, accountId, chatType as ConversationType, roomId];
+  // Require canonical encoding so equivalent non-canonical variants cannot bypass lookup/equality checks.
+  if (encodeConversationKey(tuple) !== raw) return undefined;
+  return tuple;
+}
+
+/** Redact secrets and strip query/credential URL patterns so keyed URLs never leak in conversation views. */
+function scrubText(value: unknown, secrets: readonly string[], maxLen = 4000): string {
+  if (typeof value !== 'string') return '';
+  let text = redactActionText(value, secrets);
+  // Strip credentials inside URLs or common signed query params.
+  text = text.replace(/https?:\/\/[^\s"'<>)]+/gi, rawUrl => {
+    try {
+      const parsed = new URL(rawUrl);
+      if (parsed.username || parsed.password) {
+        parsed.username = '';
+        parsed.password = '';
+      }
+      if (parsed.search && /(?:token|key|sig|signature|auth|ex|is|hm|secret|password|credential|bot\d)/i.test(parsed.search)) {
+        return `${parsed.origin}${parsed.pathname}?[redacted]`;
+      }
+      return rawUrl;
+    } catch {
+      return rawUrl;
+    }
+  });
+  return text.length > maxLen ? text.slice(0, maxLen) : text;
+}
+
+function prefixUpperBound(prefix: string): string {
+  if (!prefix) return '\uffff';
+  const last = prefix.charCodeAt(prefix.length - 1);
+  return prefix.slice(0, -1) + String.fromCharCode(last + 1);
+}
+
+interface SqliteDbFingerprint {
+  dbId: string;
+  size: string;
+  mtimeNs: string;
+  changeCounter: number;
+  schemaVersion: number;
+  maxEventRowid: number;
+  maxActionRowid: number;
+}
+
+function readSqliteHeaderStats(dbPath: string): { dbId: string; size: string; mtimeNs: string; changeCounter: number } {
+  if (!dbPath || dbPath === ':memory:' || !existsSync(dbPath)) {
+    return { dbId: '', size: '0', mtimeNs: '0', changeCounter: 0 };
+  }
+  const st = statSync(dbPath, { bigint: true });
+  const dbId = sha256Short(`${st.dev}:${st.ino}:${st.birthtimeNs}`, 16);
+  let changeCounter = 0;
+  try {
+    const fd = openSync(dbPath, 'r');
+    try {
+      const buf = Buffer.alloc(28);
+      const n = readSync(fd, buf, 0, 28, 0);
+      if (n >= 28 && buf.subarray(0, 16).toString('latin1') === 'SQLite format 3\0') {
+        changeCounter = buf.readUInt32BE(24);
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    changeCounter = 0;
+  }
+  return { dbId, size: String(st.size), mtimeNs: String(st.mtimeNs), changeCounter };
+}
+
+function readDbFingerprint(db: DatabaseSync, dbPath: string): SqliteDbFingerprint {
+  const header = readSqliteHeaderStats(dbPath);
+  const schemaVersion = Number(db.prepare('PRAGMA schema_version').get()?.schema_version ?? 0);
+  const maxEventRowid = Number(db.prepare('SELECT coalesce(max(rowid), 0) AS m FROM events').get()?.m ?? 0);
+  const maxActionRowid = Number(db.prepare('SELECT coalesce(max(rowid), 0) AS m FROM actions').get()?.m ?? 0);
+  return { ...header, schemaVersion, maxEventRowid, maxActionRowid };
+}
+
+function computeRevision(
+  db: DatabaseSync,
+  dbPath: string,
+  configHash: string | undefined,
+  instances: readonly ConfiguredChatInstance[],
+): { revision: string; fp: SqliteDbFingerprint } {
+  const fp = readDbFingerprint(db, dbPath);
+  const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
+  const generation = readSetting<number>(db, 'generation', 0);
+  const lastForgetTraceId = Number(
+    db.prepare("SELECT coalesce(max(id), 0) AS id FROM trace WHERE kind='memory_forgotten'").get()?.id ?? 0,
+  );
+  const instancesSig = instances
+    .map(i => [i.instanceId, i.appId, i.platform, i.accountId])
+    .sort((a, b) => a[0]!.localeCompare(b[0]!));
+  const revision = sha256Short(JSON.stringify([
+    configHash ?? '',
+    fp.dbId,
+    fp.schemaVersion,
+    forgetSeq,
+    lastForgetTraceId,
+    generation,
+    instancesSig,
+  ]), 24);
+  return { revision, fp };
+}
+
+interface PaginationCursor {
+  v: 1;
+  kind: 'conv_list' | 'conv_messages' | 'life_feed';
+  revision: string;
+  scope: string; // serialized filter scope, conversation key, or life-feed category
+  at: number;
+  id: string;
+  dbChangeCounterAtIssue: number;
+  dbSizeAtIssue: string;
+  maxEventRowidAtIssue: number;
+  maxActionRowidAtIssue: number;
+  anchorFingerprint: string;
+  prefixCountAtOrBeforeAnchor: number;
+}
+
+function encodeCursor(cursor: PaginationCursor): string {
+  return Buffer.from(JSON.stringify(cursor), 'utf8').toString('base64url');
+}
+
+function decodeCursor(raw: string, expectedKind: PaginationCursor['kind']): PaginationCursor | undefined {
+  if (!raw || typeof raw !== 'string' || !/^[A-Za-z0-9_-]{8,4096}$/.test(raw)) return undefined;
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as Partial<PaginationCursor>;
+    if (
+      parsed.v !== 1
+      || parsed.kind !== expectedKind
+      || typeof parsed.revision !== 'string'
+      || typeof parsed.scope !== 'string'
+      || typeof parsed.at !== 'number' || !Number.isFinite(parsed.at)
+      || typeof parsed.id !== 'string' || !parsed.id
+      || typeof parsed.dbChangeCounterAtIssue !== 'number' || !Number.isSafeInteger(parsed.dbChangeCounterAtIssue)
+      || typeof parsed.dbSizeAtIssue !== 'string'
+      || typeof parsed.maxEventRowidAtIssue !== 'number' || !Number.isSafeInteger(parsed.maxEventRowidAtIssue)
+      || typeof parsed.maxActionRowidAtIssue !== 'number' || !Number.isSafeInteger(parsed.maxActionRowidAtIssue)
+      || typeof parsed.anchorFingerprint !== 'string'
+      || typeof parsed.prefixCountAtOrBeforeAnchor !== 'number' || !Number.isSafeInteger(parsed.prefixCountAtOrBeforeAnchor)
+    ) return undefined;
+    return parsed as PaginationCursor;
+  } catch {
+    return undefined;
+  }
+}
+
+function cursorDbLooksReplaced(cursor: PaginationCursor, fp: SqliteDbFingerprint): boolean {
+  // Normal live appends (in rollback or WAL mode) are strictly monotonic across changeCounter,
+  // main DB file size, and high-water rowids. A rollback/in-place restore regresses at least one.
+  if (fp.changeCounter < cursor.dbChangeCounterAtIssue) return true;
+  if (BigInt(fp.size) < BigInt(cursor.dbSizeAtIssue)) return true;
+  if (fp.maxEventRowid < cursor.maxEventRowidAtIssue) return true;
+  if (fp.maxActionRowid < cursor.maxActionRowidAtIssue) return true;
+  return false;
+}
+
+/** Enumerate currently configured & enabled chat App instances. */
+export function listConfiguredChatInstances(config?: Config): ConfiguredChatInstance[] {
+  if (!config?.apps) return [];
+  let registry: ReturnType<typeof createConfigAppRegistry> | undefined;
+  try { registry = createConfigAppRegistry(config.appsDirectory); } catch { registry = undefined; }
+  const result: ConfiguredChatInstance[] = [];
+  for (const [instanceId, inst] of Object.entries(config.apps)) {
+    if (!inst || !inst.enabled) continue;
+    const entry = registry?.get(inst.app);
+    const isChat = entry
+      ? entry.manifest.category === 'chat'
+      : inst.app === DEFAULT_LOCAL_CHAT_APP_ID || ['discord', 'telegram', 'qq-bot'].includes(inst.app);
+    if (!isChat) continue;
+    const platform = entry?.traits.account?.platform
+      ?? (inst.app === DEFAULT_LOCAL_CHAT_APP_ID ? 'local' : inst.app === 'qq-bot' ? 'qqbot' : inst.app);
+    const accountId = typeof inst.accountId === 'string' && inst.accountId.trim()
+      ? inst.accountId.trim()
+      : platform === 'local' ? 'local' : '';
+    if (!accountId) continue;
+    const isLocal = platform === 'local';
+    const rawDefaultRoom = inst.settings?.defaultRoom;
+    const defaultRoom = isLocal && typeof rawDefaultRoom === 'string' && rawDefaultRoom.trim() ? rawDefaultRoom.trim() : isLocal ? 'main' : undefined;
+    const rawSender = inst.settings?.defaultSenderId;
+    const defaultSenderId = isLocal && typeof rawSender === 'string' && rawSender.trim() ? rawSender.trim() : isLocal ? 'owner' : undefined;
+    result.push({
+      instanceId,
+      appId: inst.app,
+      platform,
+      accountId,
+      ...(defaultRoom ? { defaultRoom } : {}),
+      ...(defaultSenderId ? { defaultSenderId } : {}),
+      readOnly: !isLocal,
+      capabilities: isLocal
+        ? { canSend: true, canUpload: true, canXray: true }
+        : { canSend: false, canUpload: false, canXray: false },
+    });
+  }
+  return result.sort((a, b) => a.instanceId.localeCompare(b.instanceId));
+}
+
+function actionOperation(kind: string): string {
+  const doubleUnder = kind.lastIndexOf('__');
+  if (doubleUnder >= 0) return kind.slice(doubleUnder + 2);
+  const dot = kind.lastIndexOf('.');
+  if (dot >= 0) return kind.slice(dot + 1);
+  const colon = kind.lastIndexOf(':');
+  return colon >= 0 ? kind.slice(colon + 1) : kind;
+}
+
+const SEND_OP_RE = /^(?:reply|createMessage|share|send(?:.+)?(?:msg|message|media(?:group)?|text|link|photo|image|video(?:note)?|voice|audio|file|document|sticker|animation|location|venue|contact|poll|dice)?|forwardMessage|copyMessage|sendGroupMessage|sendC2CMessage|sendChannelMessage|sendDirectMessage)$/i;
+
+function isChatSendAction(kind: string, chatAction: unknown): boolean {
+  if (chatAction === 1) return true;
+  if (chatAction === 0) return false;
+  return SEND_OP_RE.test(actionOperation(kind));
+}
+
+function extractActionMessageId(result: unknown): string | undefined {
+  if (!result || typeof result !== 'object') return undefined;
+  const r = result as Record<string, unknown>;
+  if (r.redacted === true) return undefined;
+  if (typeof r.message_id === 'string' && r.message_id) return r.message_id;
+  if (typeof r.message_id === 'number') return String(r.message_id);
+  if (typeof r.id === 'string' && r.id) return r.id;
+  if (typeof r.id === 'number') return String(r.id);
+  if (Array.isArray(r) && r[0]?.message_id != null) return String(r[0].message_id);
+  if (r.originalResult && typeof r.originalResult === 'object') {
+    const orig = r.originalResult as Record<string, unknown>;
+    if (typeof orig.message_id === 'string' && orig.message_id) return orig.message_id;
+    if (typeof orig.message_id === 'number') return String(orig.message_id);
+    if (typeof orig.id === 'string' && orig.id) return orig.id;
+  }
+  return undefined;
+}
+
+function extractActionText(args: Record<string, unknown>): string {
+  for (const field of ['text', 'content', 'caption', 'message']) {
+    const v = args[field];
+    if (typeof v === 'string' && v.trim()) return v;
+  }
+  if (typeof args.url === 'string' && args.url.trim()) {
+    return typeof args.title === 'string' && args.title.trim() ? `${args.title.trim()}\n${args.url.trim()}` : args.url.trim();
+  }
+  return '';
+}
+
+function extractReplyToId(platform: string, payload: Record<string, any>, args?: Record<string, any>): string | undefined {
+  if (args) {
+    if (typeof args.reply_to === 'string' && args.reply_to.trim()) return args.reply_to.trim();
+    if (typeof args.reply_to_message_id === 'string' || typeof args.reply_to_message_id === 'number') return String(args.reply_to_message_id);
+    const rp = args.reply_parameters as { message_id?: unknown } | undefined;
+    if (rp?.message_id != null) return String(rp.message_id);
+    const mr = args.message_reference as { message_id?: unknown } | undefined;
+    if (mr?.message_id != null) return String(mr.message_id);
+  }
+  if (platform === 'local' && typeof payload.replyTo === 'string' && payload.replyTo) return payload.replyTo;
+  const d = payload.d;
+  if (d && typeof d === 'object') {
+    const refId = d.referenced_message?.id ?? d.message_reference?.message_id;
+    if (refId != null) return String(refId);
+  }
+  const tgMsg = payload.message ?? payload.edited_message ?? payload.channel_post ?? payload.edited_channel_post;
+  if (tgMsg?.reply_to_message?.message_id != null) return String(tgMsg.reply_to_message.message_id);
+  return undefined;
+}
+
+function externalAttachmentDescriptors(platform: string, payload: Record<string, any>): SafeMediaDescriptor[] {
+  const media: SafeMediaDescriptor[] = [];
+  if (platform === 'discord' && Array.isArray(payload.d?.attachments)) {
+    for (const att of payload.d.attachments.slice(0, 10)) {
+      const mime = typeof att?.content_type === 'string' ? att.content_type.split(';')[0]!.trim().toLowerCase() : null;
+      const filename = typeof att?.filename === 'string' ? att.filename : null;
+      const kind: SafeMediaDescriptor['kind'] = mime?.startsWith('image/') ? 'image'
+        : mime?.startsWith('audio/') ? 'audio'
+        : mime?.startsWith('video/') ? 'video'
+        : mime === 'application/pdf' ? 'document' : 'file';
+      media.push({ kind, filename, mimeType: mime, available: false, reason: 'external_media_unavailable' });
+    }
+  } else if (platform === 'telegram') {
+    const m = payload.message ?? payload.edited_message ?? payload.channel_post ?? payload.edited_channel_post;
+    if (m && typeof m === 'object') {
+      if (m.photo) media.push({ kind: 'image', filename: null, mimeType: 'image/jpeg', available: false, reason: 'external_media_unavailable' });
+      if (m.voice) media.push({ kind: 'voice', filename: null, mimeType: m.voice.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
+      if (m.audio) media.push({ kind: 'audio', filename: m.audio.file_name ?? null, mimeType: m.audio.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
+      if (m.video || m.video_note) media.push({ kind: 'video', filename: m.video?.file_name ?? null, mimeType: m.video?.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
+      if (m.document) media.push({ kind: 'document', filename: m.document.file_name ?? null, mimeType: m.document.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
+    }
+  } else if (platform === 'qqbot' && Array.isArray(payload.d?.attachments)) {
+    for (const att of payload.d.attachments.slice(0, 10)) {
+      const mime = typeof att?.content_type === 'string' ? att.content_type.split(';')[0]!.trim().toLowerCase() : null;
+      const filename = typeof att?.filename === 'string' ? att.filename : null;
+      const kind: SafeMediaDescriptor['kind'] = mime?.startsWith('image/') ? 'image'
+        : mime?.startsWith('audio/') ? 'audio'
+        : mime?.startsWith('video/') ? 'video' : 'file';
+      media.push({ kind, filename, mimeType: mime, available: false, reason: 'external_media_unavailable' });
+    }
+  }
+  return media;
+}
+
+function localIncomingMedia(
+  db: DatabaseSync,
+  instanceId: string,
+  chatRef: string,
+  messageId: string | undefined,
+  payload: Record<string, any>,
+  ownersCache: { value?: Record<string, { messageId: string; conversation: string }> },
+): SafeMediaDescriptor[] {
+  if (!messageId || !Array.isArray(payload.images)) return [];
+  const prefix = `local-upload:${instanceId}:`;
+  const result: SafeMediaDescriptor[] = [];
+  for (const image of payload.images.slice(0, 4)) {
+    if (typeof image?.ref !== 'string' || !image.ref.startsWith(prefix)) continue;
+    const token = image.ref.slice(prefix.length);
+    if (!LOCAL_IMAGE_TOKEN.test(token)) continue;
+    ownersCache.value ??= readSetting(db, `app:${instanceId}:uploadOwners`, {});
+    const owner = ownersCache.value[token];
+    if (owner?.messageId === messageId && owner.conversation === chatRef) {
+      result.push({
+        kind: 'image',
+        url: `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/${encodeURIComponent(token)}`,
+        available: true,
+      });
+    }
+  }
+  return result;
+}
+
+function localOutgoingMedia(
+  db: DatabaseSync,
+  instanceId: string,
+  chatRef: string,
+  accountId: string,
+  messageId: string | undefined,
+  at: number,
+  result: Record<string, any>,
+  gallery: DrawingLibrary,
+  voiceCache: { value?: Map<string, { at: number; media?: { ref?: string }[] }> },
+): SafeMediaDescriptor[] {
+  if (!Array.isArray(result.media)) return [];
+  const items: SafeMediaDescriptor[] = [];
+  for (const part of result.media.slice(0, 10)) {
+    const ref = part?.ref;
+    if (typeof ref !== 'string') continue;
+    if (drawingIdPattern.test(ref)) {
+      const drawing = gallery.get(ref);
+      if (drawing && drawing.id === ref && drawing.deletedAt == null) {
+        items.push({
+          kind: 'drawing',
+          url: `/api/gallery/${encodeURIComponent(ref)}/image?thumbnail=true`,
+          available: gallery.available(drawing),
+        });
+      }
+      continue;
+    }
+    if (LOCAL_VOICE_REF_RE.test(ref) && messageId) {
+      if (!voiceCache.value) {
+        const cached = readSetting<{ id: string; at: number; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }[]>(
+          db, `app:${instanceId}:messages`, [],
+        );
+        voiceCache.value = new Map(
+          cached
+            .filter(m => m.direction === 'outgoing' && m.conversation === chatRef && m.senderId === accountId)
+            .map(m => [m.id, m]),
+        );
+      }
+      const entry = voiceCache.value.get(messageId);
+      if (entry?.at === at && entry.media?.some(item => item.ref === ref)) {
+        items.push({
+          kind: 'voice',
+          url: `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/${encodeURIComponent(ref)}`,
+          available: true,
+        });
+      }
+    }
+  }
+  return items;
+}
+
+function belongsToInstance(sourceJson: string | null, instanceId: string): boolean {
+  if (!sourceJson) return true;
+  const source = safeParse<{ instance?: unknown }>(sourceJson, {});
+  if (typeof source.instance === 'string' && source.instance && source.instance !== instanceId) {
+    return false;
+  }
+  return true;
+}
+
+function convListItemFingerprint(item: ConversationListItem): string {
+  return sha256Short(JSON.stringify([item.key, item.pinned, item.chatType, item.roomId, item.accountId, item.instanceId]), 16);
+}
+
+export function listConversationsReadOnly(
+  dbPath: string,
+  config: Config | undefined,
+  configHash: string | undefined,
+  options: { platform?: string; type?: string; q?: string; limit?: number; before?: string; revision?: string; secrets?: readonly string[] },
+): {
+  revision: string;
+  platforms: { platform: string; label: string }[];
+  items: ConversationListItem[];
+  nextBefore: string | null;
+  hasMore: boolean;
+} {
+  const instances = listConfiguredChatInstances(config);
+  const secrets = options.secrets ?? [];
+  const limit = Math.min(Math.max(1, Math.floor(Number(options.limit) || 40)), 100);
+  const platformFilter = options.platform?.trim().toLowerCase() || 'all';
+  const typeFilter = options.type?.trim().toLowerCase() || 'all';
+  const needle = options.q?.trim().toLowerCase() || '';
+  const filterScope = JSON.stringify([platformFilter, typeFilter, needle]);
+
+  const platformsMap = new Map<string, string>();
+  for (const inst of instances) {
+    if (!platformsMap.has(inst.platform)) {
+      platformsMap.set(inst.platform, PLATFORM_LABELS[inst.platform] ?? inst.platform);
+    }
+  }
+  const platforms = [...platformsMap.entries()].map(([platform, label]) => ({ platform, label }));
+
+  if (!existsSync(dbPath)) {
+    const items: ConversationListItem[] = [];
+    if (!options.before) {
+      for (const inst of instances) {
+        if (inst.platform !== 'local' || !inst.defaultRoom) continue;
+        if (platformFilter !== 'all' && platformFilter !== inst.platform) continue;
+        if (typeFilter !== 'all' && typeFilter !== 'private') continue;
+        const chatRef = conversationRef({ platform: inst.platform, accountId: inst.accountId }, 'private', inst.defaultRoom);
+        if (needle && !['local', inst.accountId, inst.instanceId, inst.defaultRoom, 'private'].join('\n').toLowerCase().includes(needle)) continue;
+        items.push({
+          key: encodeConversationKey([inst.platform, inst.instanceId, inst.accountId, 'private', inst.defaultRoom]),
+          conversationRef: chatRef,
+          platform: inst.platform,
+          instanceId: inst.instanceId,
+          accountId: inst.accountId,
+          accountAlias: inst.accountId,
+          chatType: 'private',
+          roomId: inst.defaultRoom,
+          displayName: null,
+          pinned: true,
+          readOnly: false,
+          capabilities: inst.capabilities,
+          lastAt: null,
+          snippet: null,
+        });
+      }
+    }
+    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
+    if (options.revision && options.revision !== revision) throw new RevisionMismatchError(revision);
+    if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
+    return { revision, platforms, items: items.slice(0, limit), nextBefore: null, hasMore: items.length > limit };
+  }
+
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout=2000');
+    db.exec('BEGIN');
+    const { revision, fp } = computeRevision(db, dbPath, configHash, instances);
+
+    if (options.revision && options.revision !== revision) {
+      throw new RevisionMismatchError(revision);
+    }
+
+    let cursor: PaginationCursor | undefined;
+    if (options.before) {
+      cursor = decodeCursor(options.before, 'conv_list');
+      if (!cursor || cursor.scope !== filterScope || cursor.revision !== revision || cursorDbLooksReplaced(cursor, fp)) {
+        throw new RevisionMismatchError(revision, 'Conversation list cursor invalidated. Reload from the first page.');
+      }
+    }
+
+    const latestEventStmt = db.prepare(`
+      SELECT id, at, text, actor_ref, source, payload FROM events
+      WHERE conversation_ref=? AND kind='message'
+      ORDER BY at DESC, rowid DESC LIMIT 4
+    `);
+    const latestActionStmt = db.prepare(`
+      SELECT id, created_at, kind, status, args, result, chat_action FROM actions
+      WHERE conversation=?
+      ORDER BY created_at DESC, rowid DESC LIMIT 4
+    `);
+    const eventRoomsStmt = db.prepare(`
+      SELECT DISTINCT conversation_ref AS ref FROM events
+      WHERE conversation_ref>=? AND conversation_ref<? AND kind='message'
+    `);
+    const actionRoomsStmt = db.prepare(`
+      SELECT DISTINCT conversation AS ref FROM actions
+      WHERE conversation>=? AND conversation<?
+    `);
+
+    const collected: ConversationListItem[] = [];
+    const seenKeys = new Set<string>();
+
+    for (const inst of instances) {
+      if (platformFilter !== 'all' && platformFilter !== inst.platform) continue;
+      const prefix = `${inst.platform}:${encodeURIComponent(inst.accountId)}:`;
+      const upper = prefixUpperBound(prefix);
+
+      const refs = new Set<string>();
+      for (const row of eventRoomsStmt.all(prefix, upper)) {
+        if (typeof row.ref === 'string') refs.add(row.ref);
+      }
+      for (const row of actionRoomsStmt.all(prefix, upper)) {
+        if (typeof row.ref === 'string') refs.add(row.ref);
+      }
+      if (inst.platform === 'local' && inst.defaultRoom) {
+        refs.add(conversationRef({ platform: inst.platform, accountId: inst.accountId }, 'private', inst.defaultRoom));
+      }
+
+      for (const ref of refs) {
+        const parsed = parseConversationRef(ref);
+        if (!parsed || parsed.platform !== inst.platform || parsed.accountId !== inst.accountId) continue;
+        const matchesType =
+          typeFilter === 'all'
+          || (typeFilter === 'private' && parsed.type === 'private')
+          || (typeFilter === 'group' && parsed.type !== 'private')
+          || typeFilter === parsed.type;
+        if (!matchesType) continue;
+
+        const key = encodeConversationKey([inst.platform, inst.instanceId, inst.accountId, parsed.type, parsed.id]);
+        if (seenKeys.has(key)) continue;
+
+        const isPinned = inst.platform === 'local' && parsed.type === 'private' && parsed.id === inst.defaultRoom;
+
+        // Pick newest event belonging to this instance (prevents cross-instance collision on shared account).
+        let latestEv: Record<string, any> | undefined;
+        for (const row of latestEventStmt.all(ref)) {
+          if (belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) {
+            latestEv = row;
+            break;
+          }
+        }
+        // Pick newest chat-send action.
+        let latestAct: Record<string, any> | undefined;
+        for (const row of latestActionStmt.all(ref)) {
+          if (isChatSendAction(String(row.kind), row.chat_action)) {
+            latestAct = row;
+            break;
+          }
+        }
+
+        if (!latestEv && !latestAct && !isPinned) continue;
+
+        const rawName = readConversationName(db, ref);
+        const displayName = rawName ? scrubText(rawName, secrets, 160) : null;
+
+        let lastAt: number | null = null;
+        let snippet: ConversationSnippet | null = null;
+        const evAt = latestEv ? Number(latestEv.at) : -1;
+        const actAt = latestAct ? Number(latestAct.created_at) : -1;
+
+        if (latestAct && actAt >= evAt) {
+          lastAt = actAt;
+          const args = safeParse<Record<string, any>>(latestAct.args, {});
+          const result = latestAct.result ? safeParse<Record<string, any>>(latestAct.result, {}) : {};
+          const rawStatus = String(latestAct.status);
+          const deliveryState: ConversationSnippet['deliveryState'] =
+            rawStatus === 'success' ? 'success'
+            : rawStatus === 'failed' ? 'failed'
+            : rawStatus === 'pending' ? 'pending' : 'unknown';
+          const text = deliveryState === 'unknown'
+            ? null
+            : result?.redacted ? null : scrubText(extractActionText(args), secrets, 160) || null;
+          snippet = {
+            text,
+            speakerRole: 'resident',
+            speakerName: null,
+            deliveryState,
+            hasMedia: Array.isArray(result?.media) && result.media.length > 0,
+          };
+        } else if (latestEv) {
+          lastAt = evAt;
+          const evSource = latestEv.source ? safeParse<Record<string, any>>(latestEv.source, {}) : {};
+          const evPayload = latestEv.payload ? safeParse<Record<string, any>>(latestEv.payload, {}) : {};
+          const isOwn = evSource.own === true;
+          const actorRef = latestEv.actor_ref ? String(latestEv.actor_ref) : null;
+          const isOwner = inst.platform === 'local' && !isOwn && actorRef === `local:user:${inst.defaultSenderId ?? 'owner'}`;
+          const speakerRole: SpeakerRole = isOwn ? 'resident' : isOwner ? 'owner' : 'peer';
+          const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
+            ? evSource.actorName.trim()
+            : actorRef ? readLatestActorName(db, actorRef) : undefined;
+          const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
+            || externalAttachmentDescriptors(inst.platform, evPayload).length > 0;
+          snippet = {
+            text: scrubText(String(latestEv.text ?? ''), secrets, 160) || null,
+            speakerRole,
+            speakerName: rawActorName ? scrubText(rawActorName, secrets, 80) : null,
+            deliveryState: null,
+            hasMedia,
+          };
+        }
+
+        if (needle) {
+          const hay = [
+            displayName ?? '',
+            inst.platform,
+            PLATFORM_LABELS[inst.platform] ?? '',
+            inst.accountId,
+            inst.instanceId,
+            parsed.id,
+            parsed.type,
+          ].join('\n').toLowerCase();
+          if (!hay.includes(needle)) continue;
+        }
+
+        seenKeys.add(key);
+        collected.push({
+          key,
+          conversationRef: ref,
+          platform: inst.platform,
+          instanceId: inst.instanceId,
+          accountId: inst.accountId,
+          accountAlias: inst.accountId,
+          chatType: parsed.type,
+          roomId: parsed.id,
+          displayName,
+          pinned: isPinned,
+          readOnly: inst.readOnly,
+          capabilities: inst.capabilities,
+          lastAt,
+          snippet,
+        });
+      }
+    }
+
+    collected.sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      const tDiff = (b.lastAt ?? -1) - (a.lastAt ?? -1);
+      if (tDiff !== 0) return tDiff;
+      return a.key.localeCompare(b.key);
+    });
+
+    // Apply cursor slicing strictly AFTER filtering & sorting.
+    // Pinned items are kept ONLY on page 1 (!cursor); never repeated on page 2+.
+    let sliceStart = 0;
+    const eligible = collected;
+    if (cursor) {
+      // For conv_list, keyset-compare against (cursor.at, cursor.id) so even if the anchor room
+      // receives a new live message and jumps to the top of page 1, page 2 resumes cleanly without false-409.
+      const isPinnedAnchor = cursor.anchorFingerprint.startsWith('pinned:');
+      const tailItems = eligible.filter(item =>
+        !item.pinned && (
+          isPinnedAnchor
+            ? true
+            : (item.lastAt ?? -1) < cursor!.at || ((item.lastAt ?? -1) === cursor!.at && item.key.localeCompare(cursor!.id) > 0)
+        ),
+      );
+      if (tailItems.length !== cursor.prefixCountAtOrBeforeAnchor && !isPinnedAnchor) {
+        // Also allow normal upward movement ONLY if strictly fewer items remain? No — shrinking tail detects delete/restore.
+        throw new RevisionMismatchError(revision, 'Conversation list changed behind cursor; reload required.');
+      }
+      if (isPinnedAnchor && tailItems.length < cursor.prefixCountAtOrBeforeAnchor) {
+        throw new RevisionMismatchError(revision, 'Conversation list changed behind cursor; reload required.');
+      }
+      const nextList = tailItems;
+      const pageWithExtra = nextList.slice(0, limit + 1);
+      const hasMore = pageWithExtra.length > limit;
+      const items = pageWithExtra.slice(0, limit);
+      let nextBefore: string | null = null;
+      if (hasMore && items.length > 0) {
+        const last = items[items.length - 1]!;
+        const restCount = nextList.length - items.length;
+        nextBefore = encodeCursor({
+          v: 1,
+          kind: 'conv_list',
+          revision,
+          scope: filterScope,
+          at: last.lastAt ?? -1,
+          id: last.key,
+          dbChangeCounterAtIssue: fp.changeCounter,
+          dbSizeAtIssue: fp.size,
+          maxEventRowidAtIssue: fp.maxEventRowid,
+          maxActionRowidAtIssue: fp.maxActionRowid,
+          anchorFingerprint: convListItemFingerprint(last),
+          prefixCountAtOrBeforeAnchor: restCount,
+        });
+      }
+      return { revision, platforms, items, nextBefore, hasMore };
+    }
+
+    const pageWithExtra = eligible.slice(sliceStart, sliceStart + limit + 1);
+    const hasMore = pageWithExtra.length > limit;
+    const items = pageWithExtra.slice(0, limit);
+
+    let nextBefore: string | null = null;
+    if (hasMore && items.length > 0) {
+      const last = items[items.length - 1]!;
+      const restCount = eligible.slice(sliceStart + items.length).filter(item => !item.pinned).length;
+      nextBefore = encodeCursor({
+        v: 1,
+        kind: 'conv_list',
+        revision,
+        scope: filterScope,
+        at: last.lastAt ?? -1,
+        id: last.key,
+        dbChangeCounterAtIssue: fp.changeCounter,
+        dbSizeAtIssue: fp.size,
+        maxEventRowidAtIssue: fp.maxEventRowid,
+        maxActionRowidAtIssue: fp.maxActionRowid,
+        anchorFingerprint: last.pinned ? `pinned:${convListItemFingerprint(last)}` : convListItemFingerprint(last),
+        prefixCountAtOrBeforeAnchor: restCount,
+      });
+    }
+
+    return { revision, platforms, items, nextBefore, hasMore };
+  } finally {
+    db.close();
+  }
+}
+
+function messageItemFingerprint(item: { id: string; at: number; speakerRole: string; text: string; deliveryStatus?: string | null }): string {
+  return sha256Short(JSON.stringify([item.id, item.at, item.speakerRole, item.text, item.deliveryStatus ?? null]), 16);
+}
+
+export function readConversationMessagesReadOnly(
+  dbPath: string,
+  config: Config | undefined,
+  configHash: string | undefined,
+  drawingDir: string,
+  rawKey: string,
+  options: { limit?: number; before?: string; revision?: string; secrets?: readonly string[] },
+): {
+  revision: string;
+  conversation: Omit<ConversationListItem, 'lastAt' | 'snippet' | 'pinned' | 'capabilities' | 'accountAlias'>;
+  items: ConversationMessageItem[];
+  nextBefore: string | null;
+  hasMore: boolean;
+} {
+  const tuple = decodeConversationKey(rawKey);
+  if (!tuple) throw new ConversationNotFoundError('Invalid conversation key.');
+  const [platform, instanceId, accountId, chatType, roomId] = tuple;
+
+  const instances = listConfiguredChatInstances(config);
+  const inst = instances.find(
+    i => i.platform === platform && i.instanceId === instanceId && i.accountId === accountId,
+  );
+  if (!inst) throw new ConversationNotFoundError('Conversation instance is not configured or has been disabled.');
+
+  const chatRef = conversationRef({ platform, accountId }, chatType, roomId);
+  const secrets = options.secrets ?? [];
+  const limit = Math.min(Math.max(1, Math.floor(Number(options.limit) || 40)), 100);
+
+  if (!existsSync(dbPath)) {
+    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
+    if (options.revision && options.revision !== revision) throw new RevisionMismatchError(revision);
+    if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
+    return {
+      revision,
+      conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName: null, readOnly: inst.readOnly },
+      items: [],
+      nextBefore: null,
+      hasMore: false,
+    };
+  }
+
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout=2000');
+    db.exec('BEGIN');
+    const { revision, fp } = computeRevision(db, dbPath, configHash, instances);
+
+    if (options.revision && options.revision !== revision) {
+      throw new RevisionMismatchError(revision);
+    }
+
+    let cursor: PaginationCursor | undefined;
+    if (options.before) {
+      cursor = decodeCursor(options.before, 'conv_messages');
+      if (!cursor || cursor.scope !== rawKey || cursor.revision !== revision || cursorDbLooksReplaced(cursor, fp)) {
+        throw new RevisionMismatchError(revision, 'Conversation cursor invalidated. Reload from the latest page.');
+      }
+    }
+
+    // Read all scoped chat events & actions for this conversation strictly within the composite 5-tuple.
+    const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
+    const ownersCache: { value?: Record<string, { messageId: string; conversation: string }> } = {};
+    const voiceCache: { value?: Map<string, { at: number; media?: { ref?: string }[] }> } = {};
+
+    const actionRows = db.prepare(`
+      SELECT id, created_at, kind, status, args, result, chat_action FROM actions
+      WHERE conversation=?
+      ORDER BY created_at DESC, rowid DESC
+    `).all(chatRef);
+
+    const sentMessageIds = new Set<string>();
+    const allItems: (ConversationMessageItem & { _fp: string })[] = [];
+
+    const byMessageId = new Map<string, { speakerName: string | null; text: string }>();
+
+    for (const row of actionRows) {
+      if (!isChatSendAction(String(row.kind), row.chat_action)) continue;
+      const args = safeParse<Record<string, any>>(row.args, {});
+      const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
+      const msgId = extractActionMessageId(result);
+      const status = String(row.status);
+      if (status === 'success' && msgId) sentMessageIds.add(msgId);
+      const deliveryStatus: 'success' | 'failed' | 'unknown' | 'pending' =
+        status === 'success' ? 'success' : status === 'failed' ? 'failed' : status === 'pending' ? 'pending' : 'unknown';
+      const at = Number(row.created_at);
+      const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
+      const media = inst.platform === 'local'
+        ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, at, result, gallery, voiceCache)
+        : [];
+      const replyId = extractReplyToId(platform, {}, args);
+      if (msgId) byMessageId.set(msgId, { speakerName: null, text: text.slice(0, 120) });
+      const item: ConversationMessageItem = {
+        id: String(row.id),
+        at,
+        speakerRole: 'resident',
+        speakerRef: null,
+        speakerName: null,
+        text,
+        replyTo: replyId ? { id: replyId, speakerName: null, text: '' } : null,
+        media,
+        delivery: {
+          status: deliveryStatus,
+          actionId: String(row.id),
+          needsVerification: deliveryStatus === 'unknown',
+        },
+      };
+      allItems.push({ ...item, _fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus }) });
+    }
+
+    const eventRows = db.prepare(`
+      SELECT id, at, text, actor_ref, source, payload FROM events
+      WHERE conversation_ref=? AND kind='message'
+      ORDER BY at DESC, rowid DESC
+    `).all(chatRef);
+
+    for (const row of eventRows) {
+      if (!belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) continue;
+      const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
+      const evPayload = row.payload ? safeParse<Record<string, any>>(row.payload, {}) : {};
+      const msgId = typeof evSource.messageId === 'string' && evSource.messageId
+        ? evSource.messageId
+        : evPayload.message_id != null ? String(evPayload.message_id) : undefined;
+      const isOwn = evSource.own === true;
+      // Deduplicate own echo if matching successful send action exists.
+      if (isOwn && msgId && sentMessageIds.has(msgId)) continue;
+      const actorRef = row.actor_ref ? String(row.actor_ref) : null;
+      const isOwner = inst.platform === 'local' && !isOwn && actorRef === `local:user:${inst.defaultSenderId ?? 'owner'}`;
+      const speakerRole: SpeakerRole = isOwn ? 'resident' : isOwner ? 'owner' : 'peer';
+      const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
+        ? evSource.actorName.trim()
+        : actorRef ? readLatestActorName(db, actorRef) : undefined;
+      const speakerName = rawActorName ? scrubText(rawActorName, secrets, 80) : null;
+      const text = scrubText(String(row.text ?? ''), secrets, 4000);
+      const media = inst.platform === 'local'
+        ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
+        : externalAttachmentDescriptors(inst.platform, evPayload);
+      const replyId = extractReplyToId(inst.platform, evPayload);
+      if (msgId) byMessageId.set(msgId, { speakerName, text: text.slice(0, 120) });
+      const item: ConversationMessageItem = {
+        id: String(row.id),
+        at: Number(row.at),
+        speakerRole,
+        speakerRef: actorRef,
+        speakerName,
+        text,
+        replyTo: replyId ? { id: replyId, speakerName: null, text: '' } : null,
+        media,
+        delivery: null,
+      };
+      allItems.push({ ...item, _fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus: null }) });
+    }
+
+    // Resolve quote/reply snippets strictly within this conversation's own messages.
+    for (const item of allItems) {
+      if (item.replyTo) {
+        const target = byMessageId.get(item.replyTo.id);
+        if (target) {
+          item.replyTo.speakerName = target.speakerName;
+          item.replyTo.text = target.text;
+        }
+      }
+    }
+
+    // Sort newest-first for deterministic cursor slicing.
+    allItems.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
+
+    let sliceStart = 0;
+    if (cursor) {
+      const anchorIdx = allItems.findIndex(item => item.at === cursor!.at && item.id === cursor!.id);
+      if (anchorIdx < 0) throw new RevisionMismatchError(revision, 'Conversation anchor missing; reload required.');
+      if (allItems[anchorIdx]!._fp !== cursor.anchorFingerprint) {
+        throw new RevisionMismatchError(revision, 'Conversation anchor changed; reload required.');
+      }
+      const prefixCount = allItems.length - anchorIdx;
+      if (prefixCount !== cursor.prefixCountAtOrBeforeAnchor) {
+        throw new RevisionMismatchError(revision, 'Conversation history changed before anchor; reload required.');
+      }
+      sliceStart = anchorIdx + 1;
+    }
+
+    const pageWithExtra = allItems.slice(sliceStart, sliceStart + limit + 1);
+    const hasMore = pageWithExtra.length > limit;
+    const pageNewestFirst = pageWithExtra.slice(0, limit);
+
+    let nextBefore: string | null = null;
+    if (hasMore && pageNewestFirst.length > 0) {
+      const oldest = pageNewestFirst[pageNewestFirst.length - 1]!;
+      const oldestIdx = sliceStart + pageNewestFirst.length - 1;
+      nextBefore = encodeCursor({
+        v: 1,
+        kind: 'conv_messages',
+        revision,
+        scope: rawKey,
+        at: oldest.at,
+        id: oldest.id,
+        dbChangeCounterAtIssue: fp.changeCounter,
+        dbSizeAtIssue: fp.size,
+        maxEventRowidAtIssue: fp.maxEventRowid,
+        maxActionRowidAtIssue: fp.maxActionRowid,
+        anchorFingerprint: oldest._fp,
+        prefixCountAtOrBeforeAnchor: allItems.length - oldestIdx,
+      });
+    }
+
+    // Return oldest-to-newest within the page for direct chronological timeline rendering.
+    const items: ConversationMessageItem[] = pageNewestFirst.reverse().map(({ _fp: _ignored, ...rest }) => rest);
+    const rawName = readConversationName(db, chatRef);
+    const displayName = rawName ? scrubText(rawName, secrets, 160) : null;
+
+    return {
+      revision,
+      conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName, readOnly: inst.readOnly },
+      items,
+      nextBefore,
+      hasMore,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+function isChatOrSocialEventRow(row: Record<string, any>): boolean {
+  const kind = String(row.kind ?? '');
+  if (kind === 'message' || kind.startsWith('notice:') || kind.startsWith('request:')) return true;
+  if (row.conversation_ref != null && String(row.conversation_ref) !== '') return true;
+  if (row.source) {
+    const src = safeParse<Record<string, any>>(row.source, {});
+    if (typeof src.conversation === 'string' && src.conversation) return true;
+    if (src.own === false && typeof src.actor === 'string' && src.actor) return true;
+  }
+  return false;
+}
+
+function isLifeWakeEventRow(row: Record<string, any>): boolean {
+  if (String(row.kind ?? '') !== 'wake') return false;
+  const payload = safeParse<Record<string, any>>(row.payload, {});
+  return payload.wakeKind === 'life';
+}
+
+function createAutonomousDrawingVerifier(db: DatabaseSync, gallery: DrawingLibrary) {
+  const memo = new Map<string, boolean>();
+  const visiting = new Set<string>();
+  const eventStmt = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
+
+  function isAutonomousEventOnly(eventId: string): boolean {
+    const row = eventStmt.get(eventId) as Record<string, any> | undefined;
+    if (!row) return false;
+    return !isChatOrSocialEventRow(row);
+  }
+
+  function isAutonomousDrawing(drawingId: string, depth = 0): boolean {
+    if (memo.has(drawingId)) return memo.get(drawingId)!;
+    if (depth > MAX_PROVENANCE_DEPTH || memo.size >= MAX_PROVENANCE_NODES || visiting.has(drawingId)) return false;
+
+    const drawing = gallery.get(drawingId);
+    if (!drawing || drawing.id !== drawingId || drawing.deletedAt != null) {
+      memo.set(drawingId, false);
+      return false;
+    }
+
+    visiting.add(drawingId);
+    let ok = true;
+    let sawLifeWake = false;
+
+    if (!Array.isArray(drawing.sources) || drawing.sources.length === 0) {
+      ok = false;
+    } else {
+      for (const src of drawing.sources) {
+        if (!src || typeof src.id !== 'string' || !src.id) { ok = false; break; }
+        if (src.conversation) { ok = false; break; }
+        const ev = eventStmt.get(src.id) as Record<string, any> | undefined;
+        if (!ev) { ok = false; break; }
+        if (isChatOrSocialEventRow(ev)) { ok = false; break; }
+        if (isLifeWakeEventRow(ev)) sawLifeWake = true;
+      }
+    }
+
+    if (ok && !sawLifeWake) ok = false;
+
+    if (ok && Array.isArray(drawing.references)) {
+      for (const ref of drawing.references) {
+        if (ref?.drawingId) {
+          if (!isAutonomousDrawing(ref.drawingId, depth + 1)) { ok = false; break; }
+        }
+        if (ref?.eventId) {
+          if (!isAutonomousEventOnly(ref.eventId)) { ok = false; break; }
+        }
+      }
+    }
+
+    visiting.delete(drawingId);
+    memo.set(drawingId, ok);
+    return ok;
+  }
+
+  return isAutonomousDrawing;
+}
+
+function isAutonomousNote(db: DatabaseSync, memoryId: string): boolean {
+  const eventStmt = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
+  const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
+  const visited = new Set<string>();
+  let sawLifeWake = false;
+
+  const stack = [memoryId];
+  while (stack.length > 0) {
+    if (visited.size >= MAX_PROVENANCE_NODES) return false;
+    const id = stack.pop()!;
+    if (visited.has(id)) continue;
+    visited.add(id);
+
+    const children = sourcesStmt.all(id).map(r => String(r.source_id));
+    if (id === memoryId && children.length === 0) return false;
+    for (const srcId of children) {
+      if (srcId.startsWith('e:')) {
+        const ev = eventStmt.get(srcId) as Record<string, any> | undefined;
+        if (!ev) return false;
+        if (isChatOrSocialEventRow(ev)) return false;
+        if (isLifeWakeEventRow(ev)) sawLifeWake = true;
+      } else if (srcId.startsWith('m:')) {
+        stack.push(srcId);
+      } else {
+        return false;
+      }
+    }
+  }
+  return sawLifeWake;
+}
+
+function lifeItemFingerprint(item: LifeFeedItem): string {
+  return sha256Short(JSON.stringify([item.id, item.category, item.at, item.title]), 16);
+}
+
+export function readAutonomousLifeFeed(
+  dbPath: string,
+  config: Config | undefined,
+  configHash: string | undefined,
+  drawingDir: string,
+  options: { category?: string; limit?: number; before?: string; revision?: string; secrets?: readonly string[] },
+): {
+  revision: string;
+  items: LifeFeedItem[];
+  nextBefore: string | null;
+  hasMore: boolean;
+  excludedSummary: { unprovenancedLegacyExcluded: boolean };
+} {
+  const instances = listConfiguredChatInstances(config);
+  const secrets = options.secrets ?? [];
+  const rawCategory = options.category?.trim().toLowerCase() || 'all';
+  const validCategories = new Set(['all', 'read', 'create', 'diary', 'rest']);
+  if (!validCategories.has(rawCategory)) {
+    throw new Error('Invalid category. Use all, read, create, diary, or rest.');
+  }
+  const limit = Math.min(Math.max(1, Math.floor(Number(options.limit) || 4)), 50);
+
+  if (!existsSync(dbPath)) {
+    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
+    if (options.revision && options.revision !== revision) throw new RevisionMismatchError(revision);
+    if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
+    return { revision, items: [], nextBefore: null, hasMore: false, excludedSummary: { unprovenancedLegacyExcluded: true } };
+  }
+
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try {
+    db.exec('PRAGMA busy_timeout=2000');
+    db.exec('BEGIN');
+    const { revision, fp } = computeRevision(db, dbPath, configHash, instances);
+
+    if (options.revision && options.revision !== revision) {
+      throw new RevisionMismatchError(revision);
+    }
+
+    let cursor: PaginationCursor | undefined;
+    if (options.before) {
+      cursor = decodeCursor(options.before, 'life_feed');
+      if (!cursor || cursor.scope !== rawCategory || cursor.revision !== revision || cursorDbLooksReplaced(cursor, fp)) {
+        throw new RevisionMismatchError(revision, 'Life feed cursor invalidated. Reload from the latest page.');
+      }
+    }
+
+    const byId = new Map<string, LifeFeedItem>();
+    const add = (item: LifeFeedItem) => {
+      if (rawCategory !== 'all' && item.category !== rawCategory) return;
+      if (!byId.has(item.id)) byId.set(item.id, item);
+    };
+
+    // 1. Drawings (`create`) — strict recursive provenance check BEFORE LIMIT.
+    if (rawCategory === 'all' || rawCategory === 'create') {
+      const gallery = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? drawingDir);
+      if (gallery.exists()) {
+        const isAutonomousDrawing = createAutonomousDrawingVerifier(db, gallery);
+        for (const row of db.prepare("SELECT id FROM gallery_drawings WHERE json_extract(data,'$.deletedAt') IS NULL").iterate()) {
+          const id = String(row.id);
+          if (!drawingIdPattern.test(id)) continue;
+          if (!isAutonomousDrawing(id)) continue;
+          const work: GalleryDrawing = gallery.get(id)!;
+          add({
+            id,
+            category: 'create',
+            at: Number(work.createdAt),
+            title: scrubText(work.title || 'Untitled work', secrets, 160),
+            summary: null,
+            sourceLabel: 'autonomous_life',
+            provenance: { verified: true, triggerKinds: ['life_wake'] },
+            detail: {
+              recordId: id,
+              text: scrubText(work.description || work.title || '', secrets, 600),
+            },
+            media: {
+              thumbnailUrl: `/api/gallery/${encodeURIComponent(id)}/image?thumbnail=true`,
+              available: gallery.available(work),
+            },
+          });
+        }
+      }
+    }
+
+    // 2. Diaries (`diary`) — active `note` memories with pure life-wake/self source graph.
+    if (rawCategory === 'all' || rawCategory === 'diary') {
+      for (const row of db.prepare("SELECT id, title, content, created_at FROM memories WHERE kind='note' AND active=1 ORDER BY created_at DESC, rowid DESC").iterate()) {
+        const id = String(row.id);
+        if (!isAutonomousNote(db, id)) continue;
+        add({
+          id,
+          category: 'diary',
+          at: Number(row.created_at),
+          title: scrubText(String(row.title || 'Diary entry'), secrets, 160),
+          summary: null,
+          sourceLabel: 'autonomous_life',
+          provenance: { verified: true, triggerKinds: ['life_wake'] },
+          detail: {
+            recordId: id,
+            text: scrubText(String(row.content ?? ''), secrets, 600),
+          },
+          media: null,
+        });
+      }
+    }
+
+    // 3. Rest (`rest`) — autonomous rest plans / wakes.
+    if (rawCategory === 'all' || rawCategory === 'rest') {
+      for (const row of db.prepare("SELECT id, title, due_at, status FROM wakes WHERE rest=1 AND status IN ('done','queued','pending')").iterate()) {
+        const id = `rest:${String(row.id)}`;
+        add({
+          id,
+          category: 'rest',
+          at: Number(row.due_at),
+          title: scrubText(String(row.title || 'Rest'), secrets, 160),
+          summary: null,
+          sourceLabel: 'autonomous_life',
+          provenance: { verified: true, triggerKinds: ['rest_plan'] },
+          detail: {
+            recordId: String(row.id),
+            text: scrubText(String(row.title || ''), secrets, 300),
+          },
+          media: null,
+        });
+      }
+    }
+
+    // 4. Online reading (`read`) — include ONLY if authoritative DB links prove pure `wakeKind='life'` trigger with zero chat triggers.
+    // Historical app:*:* rows without persisted triggerSources / action_triggers / event_derivations stay out cleanly.
+    if (rawCategory === 'all' || rawCategory === 'read') {
+      const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
+      const evCheck = db.prepare('SELECT id, kind, conversation_ref, source, payload FROM events WHERE id=?');
+      const derivOrigins = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
+      for (const row of db.prepare(`
+        SELECT id, at, kind, text, payload FROM events
+        WHERE kind GLOB 'app:*:*'
+          AND kind NOT IN ('app:drawing:drawing', 'app:gallery:drawing')
+          AND coalesce(json_extract(payload, '$.app'), '') NOT IN ('drawing', 'gallery')
+      `).iterate()) {
+        const id = String(row.id);
+        const payload = safeParse<Record<string, any>>(row.payload, {});
+        const origins: string[] = [];
+        if (Array.isArray(payload.triggerSources)) {
+          for (const s of payload.triggerSources) if (typeof s === 'string' && s) origins.push(s);
+        }
+        if (derivOrigins) {
+          for (const d of derivOrigins.all(id)) origins.push(String(d.origin_id));
+        }
+        if (origins.length === 0) continue;
+        let sawLifeWake = false;
+        let valid = true;
+        for (const originId of origins) {
+          const ev = evCheck.get(originId) as Record<string, any> | undefined;
+          if (!ev || isChatOrSocialEventRow(ev)) { valid = false; break; }
+          if (isLifeWakeEventRow(ev)) sawLifeWake = true;
+        }
+        if (!valid || !sawLifeWake) continue;
+        const data = payload.result ?? payload.data ?? payload;
+        const title = typeof data?.title === 'string' && data.title.trim() ? data.title.trim() : String(row.kind);
+        add({
+          id,
+          category: 'read',
+          at: Number(row.at),
+          title: scrubText(title, secrets, 160),
+          summary: null,
+          sourceLabel: 'autonomous_life',
+          provenance: { verified: true, triggerKinds: ['life_wake'] },
+          detail: {
+            recordId: id,
+            text: scrubText(title, secrets, 400),
+          },
+          media: null,
+        });
+      }
+    }
+
+    // Complete filtering + deduplication BEFORE LIMIT / cursor slicing.
+    const sorted = [...byId.values()].sort((a, b) => b.at - a.at || b.id.localeCompare(a.id));
+
+    let sliceStart = 0;
+    if (cursor) {
+      const anchorIdx = sorted.findIndex(item => item.at === cursor!.at && item.id === cursor!.id);
+      if (anchorIdx < 0) throw new RevisionMismatchError(revision, 'Life feed anchor missing; reload required.');
+      if (lifeItemFingerprint(sorted[anchorIdx]!) !== cursor.anchorFingerprint) {
+        throw new RevisionMismatchError(revision, 'Life feed anchor changed; reload required.');
+      }
+      const prefixCount = sorted.length - anchorIdx;
+      if (prefixCount !== cursor.prefixCountAtOrBeforeAnchor) {
+        throw new RevisionMismatchError(revision, 'Life feed changed before anchor; reload required.');
+      }
+      sliceStart = anchorIdx + 1;
+    }
+
+    const pageWithExtra = sorted.slice(sliceStart, sliceStart + limit + 1);
+    const hasMore = pageWithExtra.length > limit;
+    const items = pageWithExtra.slice(0, limit);
+
+    let nextBefore: string | null = null;
+    if (hasMore && items.length > 0) {
+      const oldest = items[items.length - 1]!;
+      const oldestIdx = sliceStart + items.length - 1;
+      nextBefore = encodeCursor({
+        v: 1,
+        kind: 'life_feed',
+        revision,
+        scope: rawCategory,
+        at: oldest.at,
+        id: oldest.id,
+        dbChangeCounterAtIssue: fp.changeCounter,
+        dbSizeAtIssue: fp.size,
+        maxEventRowidAtIssue: fp.maxEventRowid,
+        maxActionRowidAtIssue: fp.maxActionRowid,
+        anchorFingerprint: lifeItemFingerprint(oldest),
+        prefixCountAtOrBeforeAnchor: sorted.length - oldestIdx,
+      });
+    }
+
+    return {
+      revision,
+      items,
+      nextBefore,
+      hasMore,
+      excludedSummary: { unprovenancedLegacyExcluded: true },
+    };
+  } finally {
+    db.close();
+  }
+}
