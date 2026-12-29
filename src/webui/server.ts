@@ -1,5 +1,7 @@
 import { CHATGPT, credentialReady, logout, oauthFile, oauthStatus } from '../oauth-store.js';
 import { OpenAILogins, resumeVerification } from '../oauth-openai.js';
+import { QqOnboarding, type QqCommitResult } from './qq-onboarding.js';
+import { diagnoseBot, sendBotTest } from './bot-diagnostics.js';
 import { oauthProfile, CredentialConflictError, Credentials, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -151,6 +153,18 @@ function chronicleOptions(url: URL) {
 }
 type Handler = (request: { port?: number; url: URL; body: any; params: string[]; session?: LifeSession; obsolete?: () => boolean }) => unknown | Promise<unknown>;
 type Paths = { database: string; socket: string; log: string };
+
+function requireLocalSetup(request: IncomingMessage) {
+  const peer = request.socket.remoteAddress?.replace(/^::ffff:/, '');
+  const host = request.headers.host;
+  const origin = request.headers.origin;
+  if (!(peer === '::1' || peer?.startsWith('127.'))
+    || !host || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
+    || (origin !== undefined && origin !== 'http://' + host)
+    || ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site'] ?? '')) {
+    throw new HttpError(403, 'Local operator access required.');
+  }
+}
 
 function send(response: ServerResponse, status: number, body: string | Buffer, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}) {
   response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Frame-Options': 'DENY', ...headers });
@@ -583,7 +597,7 @@ export class WebUi {
   private readonly startupTokenEnv?: string;
   private readonly onShutdown?: () => void;
   private readonly applyProxy?: (url: string | null) => void;
-  private routes: { method: string; pattern: RegExp; handler: Handler }[] = [];
+  private routes: { method: string; pattern: RegExp; handler: Handler; local: boolean }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
   private lifePage?: { html: string; csp: string };
@@ -661,6 +675,7 @@ export class WebUi {
     const data = resolve(dirname(paths.database), 'webui');
     return {
       paths, owner, reader, mirror, jobs: new ServiceJobs(mirror, reader), chronicle: new ChronicleProcess(paths.database, display),
+      qq: new QqOnboarding(),
       providers: new ProviderProfiles(resolve(data, 'providers.json')),
       pricing: new PricingStore(resolve(data, 'pricing.json')),
       evalHistory: new EvalHistoryStore(resolve(data, 'eval-history.json')),
@@ -668,6 +683,7 @@ export class WebUi {
     };
   }
   private detachProfile() {
+    this.profile.qq.clear();
     this.profile.chronicle.close();
     this.logins.clear();
     this.lifeAccess.clear();
@@ -884,9 +900,122 @@ export class WebUi {
     }
     return null;
   }
-  private on(method: string, path: string, handler: Handler) {
-    this.routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, '([^/]+)')}$`), handler });
+  private on(method: string, path: string, handler: Handler, local = false) {
+    this.routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, '([^/]+)')}$`), handler, local });
   }
+  private async installPackage(source: string, appsDir: string, raw: Record<string, any>) {
+    // ADR-0020: only prebuilt packages, no source build scripts or inherited management tokens.
+    const installed = await installAppPackage(source, {
+      appsDir,
+      ...(this.desktopMeta.bundledAppsDir ? { bundledAppsDir: this.desktopMeta.bundledAppsDir } : {}),
+      allowSourceBuild: false,
+      stripEnvKeys: this.managementTokenEnvNames(raw),
+    });
+    this.inspected = undefined;
+    return installed;
+  }
+
+  private qqIntegrity(appsDir: string) {
+    const lock = readAppsLockfile(appsDir).apps['qq-bot'];
+    const entry = createConfigAppRegistry(appsDir).get('qq-bot');
+    if (!entry || entry.catalogError || lock?.source.kind !== 'builtin-package' || lock.source.ref !== 'qq-bot'
+      || lock.id !== 'qq-bot' || lock.version !== entry.manifest.version
+      || lock.integrity !== computeAppIntegrity(join(appsDir, 'qq-bot'))) {
+      throw new HttpError(409, 'An unmodified official QQ Bot package is required.');
+    }
+    return lock.integrity;
+  }
+
+  private async startQq(body: Record<string, unknown>) {
+    const { hash: base, secretRevision, instanceId: requested } = body;
+    if (typeof base !== 'string' || !base || typeof secretRevision !== 'string' || !secretRevision
+      || (requested !== undefined && typeof requested !== 'string')) {
+      throw new HttpError(400, 'Expected hash, secretRevision and an optional instanceId.');
+    }
+    this.assertBoundProfile();
+    const text = this.files.configText();
+    if (hash(text) !== base) throw new HttpError(409, 'Refresh Apps before connecting.');
+    const raw = this.files.raw(text);
+    const appsDir = resolve(this.files.base, raw.appsDirectory ?? 'apps');
+    let instanceId = requested ?? 'qqbot_main';
+    for (let n = 2; requested === undefined && Object.hasOwn(raw.apps ?? {}, instanceId); n++) instanceId = 'qqbot_' + n;
+    assertValidInstanceId(instanceId, 'qq-bot', true);
+    if (Object.hasOwn(raw.apps ?? {}, instanceId) || this.files.credentials().revision !== secretRevision) {
+      throw new HttpError(409, 'Refresh Apps and credentials before connecting.');
+    }
+    if (!lstatSync(join(appsDir, 'qq-bot'), { throwIfNoEntry: false })) {
+      const bundled = this.desktopMeta.bundledAppsDir;
+      if (!bundled || !existsSync(join(bundled, 'qq-bot', 'app.json'))) {
+        throw new HttpError(409, 'Install the official QQ Bot package first.');
+      }
+      await this.installPackage('qq-bot', appsDir, raw);
+      // This installer only writes the package and its lock. It never produces a new config hash.
+      this.files.guardConfig(base);
+      if (this.files.credentials().revision !== secretRevision) throw new HttpError(409, 'Refresh credentials before connecting.');
+    }
+    const integrity = this.qqIntegrity(appsDir);
+    const owner = this.profile;
+    return owner.qq.start((accountId, secret) => {
+      // Same synchronous conditional-write boundary as /instances and /secrets.
+      if (owner !== this.profile || this.changingProfile || this.reopenRequired) return { state: 'failed', code: 'conflict' };
+      try {
+        this.assertBoundProfile();
+        if (integrity !== this.qqIntegrity(appsDir)) return { state: 'failed', code: 'conflict' };
+        return this.saveQq(instanceId, accountId, secret, base, secretRevision);
+      } catch (error) {
+        if (!(error instanceof HttpError || error instanceof ConflictError || error instanceof CredentialConflictError)) {
+          return { state: 'failed', code: 'save_failed' };
+        }
+        return { state: 'failed', code: 'conflict' };
+      }
+    });
+  }
+
+  private qqKeyUsed(current: ReturnType<WebUi['current']>, name: string) {
+    return this.credentialUsage(current).usedBy.has(name) || explicitAppCredentialNames(current.raw.apps).includes(name);
+  }
+
+  private saveQq(instanceId: string, accountId: string, secret: string, base: string, revision: string): QqCommitResult {
+    const current = this.current();
+    const tokenEnv = 'QQ_BOT_SECRET_' + accountId;
+    const conflict = { state: 'failed', code: 'conflict' } as const;
+    if (!current.config || current.configHash !== base || Object.hasOwn(current.config.apps, instanceId)
+      || Object.values(current.config.apps).some(app => app.app === 'qq-bot' && app.accountId === accountId)
+      || this.qqKeyUsed(current, tokenEnv)) return conflict;
+    const credentials = new Credentials({ file: current.config.credentialsFile });
+    if (credentials.revision !== revision || credentials.list([tokenEnv]).some(item => item.name === tokenEnv && item.source !== 'missing')) {
+      return conflict;
+    }
+    const instance = buildAppInstancePayload('qq-bot', undefined, {
+      enabled: true, accountId, tokenEnv, settings: { authMode: 'oauth2', receive: 'websocket' },
+    }, true);
+    const next = { ...current.raw, apps: { ...current.raw.apps, [instanceId]: instance } };
+    this.files.check(next);
+    this.files.guardConfig(base);
+    const written = credentials.set(tokenEnv, secret, revision);
+    const saved = { state: 'saved', instanceId, accountId, restartRequired: true } as const;
+    this.inspected = undefined;
+    try {
+      if (new Credentials(credentials.paths).revision !== written) return { state: 'failed', code: 'check_credentials' };
+      this.files.saveConfig(next, base);
+      return saved;
+    } catch {
+      // saveConfig can also fail while snapshotting *after* replacing config.json.
+      const uncertain = { state: 'failed', code: 'check_credentials' } as const;
+      try {
+        const after = this.current();
+        const latest = new Credentials(credentials.paths);
+        if (!after.config || after.config.credentialsFile !== credentials.paths.file
+          || latest.revision !== written || latest.get(tokenEnv) !== secret) return uncertain;
+        if (after.configHash === hash(JSON.stringify(next, null, 2) + '\n')) return saved;
+        if (Object.hasOwn(after.config.apps, instanceId) || this.qqKeyUsed(after, tokenEnv)) return uncertain;
+        this.files.guardConfig(after.configHash);
+        latest.remove(tokenEnv, written);
+        return { state: 'failed', code: 'save_failed' };
+      } catch { return uncertain; }
+    }
+  }
+
   private async probeDaemon(requireOfflineProof = false) {
     // A daemon can answer across container PID namespaces, including while
     // starting up (ready=false). A local PID alone may belong to the WebUI.
@@ -1001,6 +1130,7 @@ export class WebUi {
       return this.updateChecker.check(url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true');
     });
     this.on('POST', '/api/desktop/shutdown', async () => {
+      this.profile.qq.clear();
       this.jobs.close();
       if (this.managedDaemon) {
         await this.managedDaemon.close();
@@ -1039,19 +1169,7 @@ export class WebUi {
         baseDir,
         typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
       );
-      // Strictly offline-safe static install inside WebUI (ADR-0020): never execute source build scripts,
-      // and strip all management token env vars before invoking external tools (tar/git/npm).
-      const result = await installAppPackage(body.source.trim(), {
-        appsDir,
-        ...(this.desktopMeta.bundledAppsDir ? { bundledAppsDir: this.desktopMeta.bundledAppsDir } : {}),
-        allowSourceBuild: false,
-        stripEnvKeys: this.managementTokenEnvNames(raw),
-      });
-      this.inspected = undefined;
-      return {
-        appsDir,
-        installed: result,
-      };
+      return { appsDir, installed: await this.installPackage(body.source.trim(), appsDir, raw) };
     });
     this.on('POST', '/api/apps/packages/upgrade', async ({ body }) => {
       if (!isPlainObject(body) || body.confirm !== true || !Array.isArray(body.targets)
@@ -2461,6 +2579,35 @@ export class WebUi {
       return { messageId: result.messageId };
     });
 
+    this.on('POST', '/api/apps/qq-bot/qr', ({ body }) => {
+      if (!isPlainObject(body)) throw new HttpError(400, 'Expected QQ setup options.');
+      return this.startQq(body);
+    }, true);
+    for (const method of ['GET', 'DELETE']) {
+      this.on(method, '/api/apps/qq-bot/qr/:id', ({ params }) => {
+        const result = this.profile.qq.snapshot(params[0]!, method === 'DELETE');
+        if (!result) throw new HttpError(404, 'Unknown QQ setup session.');
+        return result;
+      }, true);
+    }
+    for (const platform of ['discord', 'telegram'] as const) {
+      this.on('POST', '/api/apps/' + platform + '/diagnose', ({ body }) => {
+        if (typeof body?.token !== 'string' || (body.intents !== undefined
+          && (!Number.isInteger(body.intents) || body.intents < 0 || body.intents > 131071))) {
+          throw new HttpError(400, 'Expected token and optional intents.');
+        }
+        return diagnoseBot(platform, body.token.trim(), body.intents);
+      }, true);
+      this.on('POST', '/api/apps/' + platform + '/test-message', ({ body, obsolete }) => {
+        if (typeof body?.token !== 'string' || typeof body.accountId !== 'string' || typeof body.targetId !== 'string') {
+          throw new HttpError(400, 'Expected token, accountId and targetId.');
+        }
+        return sendBotTest(platform, body.token.trim(), body.accountId, body.targetId, () => {
+          this.assertBoundProfile();
+          return Boolean(obsolete?.()) || this.reader.paused();
+        });
+      }, true);
+    }
     this.on('GET', '/api/apps', listApps);
     this.on('GET', '/api/plugins', listApps);
     this.on('POST', '/api/apps/reload', reloadApps);
@@ -3238,6 +3385,7 @@ export class WebUi {
       for (const route of this.routes) {
         const match = route.method === method && route.pattern.exec(url.pathname);
         if (!match) continue;
+        if (route.local) requireLocalSetup(request);
         const limit = url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
           : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
         const body = method === 'GET' ? {} : await readBody(request, limit);
@@ -3309,6 +3457,7 @@ export class WebUi {
     return new Promise((done, fail) => { server.once('error', fail); server.listen(port, host, () => done(server)); });
   }
   close() {
+    this.profile.qq.clear();
     this.profile.chronicle.close();
     this.snapshots.close();
     this.mirror.close();
@@ -3316,6 +3465,7 @@ export class WebUi {
     void this.managedDaemon?.close();
   }
   async closeAsync() {
+    this.profile.qq.clear();
     this.profile.chronicle.close();
     this.snapshots.close();
     this.mirror.close();

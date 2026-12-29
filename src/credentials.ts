@@ -179,7 +179,10 @@ export class Credentials {
     const changes = history.map(change => change.action === 'remove'
       ? { name: change.name, at: change.at, action: 'disable', removed: true }
       : change);
-    writePrivate(this.paths.file, JSON.stringify({ version: 1, credentials, changes }, null, 2) + '\n');
+    const text = JSON.stringify({ version: 1, credentials, changes }, null, 2) + '\n';
+    writePrivate(this.paths.file, text);
+    // A caller compensating a later config failure must compare against our own write.
+    return createHash('sha256').update(text).digest('hex');
   }
 
   /** Convert early v1 deletion records without requiring an unrelated secret change. */
@@ -201,7 +204,7 @@ export class Credentials {
     }
     const credentials = { ...this.#saved.credentials, [name]: value };
     const change: Change = { name, at: Date.now(), action: value === null ? 'disable' : 'set' };
-    this.write(revision, credentials, [...this.#saved.changes, change].slice(-100));
+    return this.write(revision, credentials, [...this.#saved.changes, change].slice(-100));
   }
 
   /** Remove a stored entry (such as a disabled or unused key) from the credential file. */

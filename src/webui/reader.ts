@@ -555,6 +555,7 @@ export class LifeReader {
     }, undefined);
     return snapshot ? snapshot.value : view(report, uiLanguage);
   }
+  paused() { return this.read(db => readSetting<boolean>(db, 'paused', false), false); }
   daemon(): { pid: number; startedAt?: number } | undefined { return this.read(db => readSetting<{ pid: number; startedAt?: number }>(db, 'daemon'), undefined); }
   /** The working context the next start would continue, if its identity and the current management generation still match. */
   workingContext() { return this.read(db => readWorkingContextMeta(db), undefined); }
