@@ -1,5 +1,4 @@
-import { CHATGPT } from './oauth-store.js';
-import { subscriptionFetch } from './oauth-openai.js';
+import { requireIndependentKey } from './subscription.js';
 import type { CredentialReader } from './credentials.js';
 import type { Config } from './config.js';
 import {
@@ -19,9 +18,9 @@ export class EmbeddingClient implements Embedder {
   constructor(private config: Config['embedding'], private request: typeof fetch = fetch, private credential: CredentialReader = environmentCredential) {}
   get model() { return this.config.model; }
   async embed(texts: string[], signal?: AbortSignal): Promise<Float32Array[]> {
+    requireIndependentKey(this.config.apiKeyEnv, 'embeddings');
     const key = this.credential(this.config.apiKeyEnv);
-    const request = this.config.apiKeyEnv === CHATGPT ? subscriptionFetch(this.credential, this.request) : this.request;
-    const response = await request(`${this.config.baseUrl.replace(/\/+$/, '')}/embeddings`, {
+    const response = await this.request(`${this.config.baseUrl.replace(/\/+$/, '')}/embeddings`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
       body: JSON.stringify({ model: this.config.model, input: texts }),

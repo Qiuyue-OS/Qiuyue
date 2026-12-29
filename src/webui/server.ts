@@ -90,7 +90,7 @@ import {
   resolveSafeSnapshotDir,
 } from './fs-guards.js';
 import { inspectConfig } from './inspect.js';
-import { ProviderProfiles, catalog, remoteModels, testEmbedding, testModel, type ProviderProfile } from './providers.js';
+import { ProviderProfiles, catalog, remoteModelList, testEmbedding, testModel, type ProviderProfile } from './providers.js';
 import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow } from './reader.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
@@ -2621,7 +2621,7 @@ export class WebUi {
       const credential = ephemeralKey && targetEnv
         ? (name: string) => (name === targetEnv ? ephemeralKey : baseCred(name))
         : baseCred;
-      return remoteModels(profile, fetch, credential).then(models => ({ models }));
+      return remoteModelList(profile, fetch, credential);
     });
     this.on('GET', '/api/catalog', ({ url }) => catalog(url.searchParams.get('provider') ?? undefined));
     this.on('POST', '/api/test/model', ({ body }) => {

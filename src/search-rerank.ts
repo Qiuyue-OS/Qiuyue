@@ -1,3 +1,4 @@
+import { requireIndependentKey } from './subscription.js';
 import type { Config, SearchRerankApi } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import type { Memory } from './domain.js';
@@ -34,6 +35,7 @@ function orderOf(payload: unknown, count: number, api: SearchRerankApi): number[
 export function createSearchReranker(config: Config, credential: CredentialReader, request: typeof fetch = fetch): SearchReranker | undefined {
   const settings = config.embedding.searchRerank;
   if (!config.embedding.enabled || !settings?.enabled) return undefined;
+  requireIndependentKey(settings.apiKeyEnv, 'search reranking');
   return async (query, candidates, signal) => {
     const key = credential(settings.apiKeyEnv);
     if (!key) throw new SearchRerankError('Missing search rerank credential.');

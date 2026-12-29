@@ -587,7 +587,6 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       store,
       host,
       semantics: recall,
-      drawing: { oauthCredential: credentials.get },
       embedding: config.embedding,
       baseDir: configDir,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(activeConfig, configDir),

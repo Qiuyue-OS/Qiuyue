@@ -1,3 +1,4 @@
+import { requireIndependentKey } from './subscription.js';
 import type { RecallRerankConfig, RerankThinkingFormat } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import type { Memory } from './domain.js';
@@ -180,6 +181,7 @@ export class ChatRerankClient implements RecallReranker {
     private readonly request: typeof fetch = fetch,
     private readonly credential: CredentialReader = environmentCredential,
   ) {
+    requireIndependentKey(config.apiKeyEnv, 'recall reranking');
     this.thinkingFormat = config.thinkingFormat
       ?? (new URL(config.baseUrl).hostname === 'api.deepseek.com' ? 'thinking' : 'enable_thinking');
   }

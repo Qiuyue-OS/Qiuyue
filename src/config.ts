@@ -1,4 +1,4 @@
-import { CHATGPT, RESOURCE } from './oauth-store.js';
+import { requireIndependentKey } from './subscription.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -351,6 +351,7 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
 
     if (enabled) {
       if (entry.id === 'drawing') {
+        requireIndependentKey(tokenEnv ?? mergedSettings.apiKeyEnv, 'image generation or editing');
         validateDrawingEndpoint(mergedSettings.baseUrl, mergedSettings.model);
       } else if (entry.id === 'web-search') {
         const provider = typeof mergedSettings.provider === 'string' ? mergedSettings.provider : 'deepseek';
@@ -414,9 +415,6 @@ export function appCredentials(
         instance.tokenEnv
         ?? (typeof instance.settings.apiKeyEnv === 'string' && instance.settings.apiKeyEnv ? instance.settings.apiKeyEnv : undefined)
         ?? DEFAULT_DRAWING_TOKEN_ENV;
-      if (tokenEnv === CHATGPT && instance.settings.baseUrl !== undefined && instance.settings.baseUrl !== RESOURCE) {
-        problems.push('ChatGPT drawing requires ' + RESOURCE);
-      }
       problems.push(...drawingCredentialProblems({ enabled: true, tokenEnv }, credential));
     } else if (instance.app === 'web-search') {
       const provider = typeof instance.settings.provider === 'string' ? instance.settings.provider : undefined;
@@ -721,7 +719,7 @@ export function loadConfig(path: string): Config {
 
   const embedding = config.embedding;
   if (embedding.enabled) {
-    if (embedding.apiKeyEnv === CHATGPT && embedding.baseUrl !== RESOURCE) throw new Error('ChatGPT embeddings require ' + RESOURCE);
+    requireIndependentKey(embedding.apiKeyEnv, 'embeddings');
     let url: URL | undefined;
     try { url = new URL(embedding.baseUrl); } catch { /* reported below */ }
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
@@ -776,6 +774,7 @@ export function loadConfig(path: string): Config {
     if (typeof search.apiKeyEnv !== 'string' || ((search.enabled || search.apiKeyEnv !== '') && !CREDENTIAL_ENV_PATTERN.test(search.apiKeyEnv))) {
       throw new Error('embedding.searchRerank.apiKeyEnv must be an environment variable name.');
     }
+    if (search.enabled) requireIndependentKey(search.apiKeyEnv, 'search reranking');
     embedding.searchRerank = search;
   }
   const rerank = embedding.rerank!;
@@ -799,6 +798,7 @@ export function loadConfig(path: string): Config {
     throw new Error('embedding.rerank.candidates must be an integer from 4 to 40.');
   }
   if (rerank.enabled) {
+    requireIndependentKey(rerank.apiKeyEnv, 'recall reranking');
     let url: URL | undefined;
     try { url = new URL(rerank.baseUrl); } catch { /* reported below */ }
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {

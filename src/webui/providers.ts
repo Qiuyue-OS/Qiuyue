@@ -1,5 +1,5 @@
 import { CHATGPT, RESOURCE, subscription } from '../oauth-store.js';
-import { subscriptionFetch } from '../oauth-openai.js';
+import { bindSubscription } from '../subscription.js';
 import { checkCredentialName, environmentCredential, type CredentialReader } from '../credentials.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { writeAtomic } from './files.js';
@@ -75,11 +75,21 @@ export class ProviderProfiles {
 const trimmed = (url: string) => url.replace(/\/+$/, '');
 /** The model IDs an endpoint offers, from its /models listing. */
 export async function remoteModels(profile: ProviderProfile, request: typeof fetch = fetch, credential: CredentialReader = environmentCredential): Promise<string[]> {
+  return (await remoteModelList(profile, request, credential)).models;
+}
+
+export async function remoteModelList(profile: ProviderProfile, request: typeof fetch, credential: CredentialReader) {
   const entries = await remoteModelEntries(profile, request, credential);
-  return entries.map(item => item.id).sort();
+  const models = entries.map(item => item.id);
+  if (profile.apiKeyEnv !== CHATGPT) return { models: models.sort() };
+  return {
+    ...subscription(profile.apiKeyEnv), models,
+    modelEntries: entries.map(({ id, displayName }) => ({ slug: id, display_name: displayName ?? id })),
+  };
 }
 
 export interface RemoteModelEntry {
+  displayName?: string;
   id: string;
   pricing?: Record<string, unknown>;
   model_info?: Record<string, unknown>;
@@ -89,8 +99,20 @@ export interface RemoteModelEntry {
 /** Keep optional prices on the server. The model picker only exposes IDs. */
 export async function remoteModelEntries(profile: ProviderProfile, request: typeof fetch, credential: CredentialReader, signal = AbortSignal.timeout(15_000)): Promise<RemoteModelEntry[]> {
   checkProfile(profile);
+  if (profile.apiKeyEnv === CHATGPT) {
+    const session = bindSubscription(credential);
+    const response = await session.fetch(request)(RESOURCE + '/models', { method: 'GET', signal, redirect: 'error' });
+    session.check();
+    if (!response.ok) throw new Error(`The ChatGPT model list could not be read (HTTP ${response.status}). Check your account and plan access.`);
+    const body = await response.json() as { models?: { slug?: unknown; display_name?: unknown; visibility?: unknown }[] };
+    session.check();
+    if (!Array.isArray(body?.models)) throw new Error('ChatGPT did not return a model list.');
+    return body.models.flatMap(item => {
+      if (item?.visibility !== 'list' || typeof item.slug !== 'string' || !item.slug.trim()) return [];
+      return [{ id: item.slug, displayName: typeof item.display_name === 'string' && item.display_name.trim() ? item.display_name : item.slug }];
+    });
+  }
   const key = credential(profile.apiKeyEnv);
-  if (profile.apiKeyEnv === CHATGPT) request = subscriptionFetch(credential, request);
   if (profile.api === 'google-generative-ai' || profile.api === 'google-interactions') {
     // Match the generation adapter: baseUrl already includes the API version (usually /v1beta).
     const url = new URL(`${trimmed(profile.baseUrl)}/models`);
@@ -162,7 +184,7 @@ export async function testModel(
 export async function testEmbedding(config: Config['embedding'], credential: CredentialReader = environmentCredential) {
   const started = Date.now();
   const [vector] = await new EmbeddingClient(config, fetch, credential).embed(['连接测试']);
-  return { ...subscription(config.apiKeyEnv), ms: Date.now() - started, dimensions: vector!.length };
+  return { ms: Date.now() - started, dimensions: vector!.length };
 }
 
 export interface CatalogVisionProvider {
