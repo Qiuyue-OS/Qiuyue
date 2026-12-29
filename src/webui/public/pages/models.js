@@ -220,6 +220,23 @@ function subscriptionRoles(raw) {
   ].filter(Boolean).join(t(', ', '、'));
 }
 
+function planRoleLabel(form) {
+  const roles = subscriptionRoles(form.draft);
+  const { daemon, status, config } = form.overview ?? {};
+  // Readiness of the selected account alone says nothing about the running
+  // service. Its billing marker describes the primary model only.
+  const saved = !form.dirty && !form.stale && config?.valid && config.hash === form.hash;
+  if (saved && daemon?.running && daemon.changed?.includes('config')) {
+    return t(`Pending restart · ChatGPT plan for ${roles}`, `待重启 · ${roles}将使用 ChatGPT 订阅`);
+  }
+  if (saved && daemon?.running && daemon.startedAt && daemon.changed?.length === 0
+    && status?.ready && (status.billingMode === 'subscription') === isPlan(form.raw.model)
+    && form.session?.ready()) {
+    return t(`Using ChatGPT plan for ${roles}`, `正在使用 ChatGPT 订阅 · ${roles}`);
+  }
+  return t(`Selected for ${roles}. Restart to apply saved changes.`, `已为${roles}选择订阅，保存后重启生效。`);
+}
+
 function ModelEditor({ form, profiles, path = 'model', title = t('Primary model', '主模型'), help = t('For everyday conversation and thinking. Choose a model that supports images.', '负责日常对话与思考，需要支持看图。'), requireVision = true, resolvedUse, compatKeysByApi }) {
   const model = form.get(path) ?? {};
   const listId = `${path.replaceAll('.', '-')}-models`;
@@ -294,7 +311,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
       ${form.activePath === path ? html`<${ChatGPTPanel} session=${form.session} />` : null}
       <${PlanModels} id=${listId + '-id'} session=${form.session} catalog=${catalog.data?.models} value=${subscription ? model.id : ''}
         onChange=${selectPlanModel} disabled=${catalog.loading} requireVision=${requireVision} />
-      <div class="small muted">${subscription ? t(`Selected for ${subscriptionRoles(form.draft)}. Restart to apply saved changes.`, `已为${subscriptionRoles(form.draft)}选择订阅，保存后重启生效。`)
+      <div class="small muted plan-roles">${subscription ? planRoleLabel(form)
         : t('Choosing a model changes this role’s draft.', '选择订阅模型后才会修改此角色的草稿。')}</div>
     ` : html`
     <div class="model-choice row wrap">
@@ -550,7 +567,7 @@ export function ModelsPage(props) {
   return configured.current ? html`<${ConfiguredModels} ...${props} />` : html`<${SetupSignIn} overview=${props.overview} />`;
 }
 
-function ConfiguredModels({ subtab, refresh, overview }) {
+function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const [tab, setTab] = useSection('models', subtab, VALID_MODEL_TABS);
   const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }), [], { retainOnError: true });
@@ -583,7 +600,7 @@ function ConfiguredModels({ subtab, refresh, overview }) {
   const list = profiles.data.providers.filter(profile => !isPlan(profile));
   const assignments = resolved.data;
   const available = id => session?.ready() && session.view.entries?.some(entry => entry.slug === id);
-  Object.assign(form, { session, version, activePath, preview: previewActive ? preview : null, previewPlan, available });
+  Object.assign(form, { session, version, activePath, overview, stale, preview: previewActive ? preview : null, previewPlan, available });
   if (needsIndependentKey(form.draft)) form.blocked ||= independentKeyMessage();
   if (overview?.onboarding?.configExists === false) form.blocked ||= t('Check configuration.', '请修复配置。');
   if (changedPlans.length) {

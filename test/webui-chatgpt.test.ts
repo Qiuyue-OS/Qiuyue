@@ -1,4 +1,9 @@
 import { deferred } from './helpers.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { LifeReader } from '../src/webui/reader.js';
+import { assertMixedUsage, mixedPricing, seedMixedUsage } from './webui-chatgpt-usage.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate } from 'node:timers/promises';
@@ -7,7 +12,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html, setLang } from '../src/webui/public/lib.js';
 import { createPlanSession, validCallback, validStart } from '../src/webui/public/chatgpt-session.js';
-import { ChatGPTPanel, Estimate } from '../src/webui/public/chatgpt.js';
+import { ChatGPTPanel, Estimate, PlanStatus } from '../src/webui/public/chatgpt.js';
 import { CHATGPT, planModel, needsIndependentKey } from '../src/webui/public/setup-models.js';
 import { AnalyticsPage } from '../src/webui/public/pages/analytics.js';
 import { ModelsPage } from '../src/webui/public/pages/models.js';
@@ -448,23 +453,83 @@ test('connection pricing preserves zero, unknown currency, small positives and s
   assert.equal(await price({}), '');
 });
 
-test('usage distinguishes mixed rows and retains old groups when modelGroups is missing', async t => {
-  const row = { ...estimate, owner: 'main', purpose: 'thought', provider: 'openai', model: 'one', calls: 1, measuredCalls: 1, totalTokens: 100 };
-  const old = { ...row, billingMode: undefined, model: 'old' };
-  const data: any = { groups: [row, old], modelGroups: [row, old], topRequests: [{ ...row, callId: 'test', estimatedCost: null }, { ...old, callId: 'other' }],
-    currency: 'USD', totals: { totalTokens: 200 }, total: 2, cacheHealth: {}, series: [], byPurpose: [], cost: { total: 0, currency: 'USD', coveredCalls: 2 } };
-  const { show, mount, click } = dom(t, path => path.startsWith('/api/model-usage') ? data : { currency: 'USD', models: {} });
+test('mixed billing keeps both rows, one authoritative purpose total and both daily points', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'mixed-usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const database = join(dir, 'usage.db');
+  const now = Date.UTC(2026, 11, 28, 9);
+  seedMixedUsage(database, now);
+  const reader = new LifeReader(database);
+  const usage = (window: '24h' | '7d' | '30d', pricing = mixedPricing) => reader.modelUsage(now, { pricing, window });
+  const mixed = usage('7d');
+  assertMixedUsage(mixed);
+  assertMixedUsage(usage('30d'));
+  let data: Partial<typeof mixed> = mixed;
+  const { show, mount, click } = dom(t, path => path.startsWith('/api/model-usage') ? data : mixedPricing);
   await show(html`<${AnalyticsPage} />`);
   assert.match(mount.textContent!, /Combined estimates include/);
-  assert.equal(mount.querySelectorAll('td .plan-estimate').length, 2);
-  for (const line of mount.querySelectorAll('tr')) if (line.textContent?.includes('old')) assert.ok(!line.querySelector('.plan-estimate'));
-  delete data.modelGroups;
-  data.topRequests = [];
+  assert.match(mount.querySelector('.stats')!.textContent!, /3\.00K.*1\.80K.*600.*600.*\$0\.012.*2 priced calls/);
+  const purpose = () => mount.querySelector('.purpose-tile')!;
+  assert.match(purpose().textContent!, /100% of tokens.*3\.00K.*2 calls.*25\.0%.*\$0\.012/);
+  assert.match(purpose().textContent!, /Includes ChatGPT plan.*API-equivalent/);
+  assert.equal(mount.querySelectorAll('.purpose-tile .plan-estimate').length, 1);
+  for (const table of mount.querySelectorAll('.plan-usage')) {
+    assert.equal(table.querySelectorAll('tbody tr').length, 2);
+    assert.equal(table.querySelectorAll('td .plan-estimate').length, 1);
+    for (const row of table.querySelectorAll('tbody tr')) assert.match(row.textContent!, /\$0\.0060/);
+  }
+  const titles = () => [...mount.querySelectorAll('.chart-col title')].map(node => node.textContent!);
+  assert.equal(titles().filter(text => /1 call, 1,500 tokens.*\$0\.0060/.test(text)).length, 2);
+  assert.doesNotMatch(mount.textContent!, /1 calls|9999/);
+  data = usage('24h');
+  await click('Refresh');
+  assert.match(purpose().textContent!, /1\.50K/);
+  assert.equal(purpose().querySelector('.row.mono span')!.textContent, '1 call');
+  assert.equal(mount.querySelectorAll('.stat-sub')[1]!.textContent, '1 priced call');
+  assert.doesNotMatch(mount.textContent!, /1 (priced )?calls|Combined estimates/);
+
+  // Older projections have groups without rates and no per-model estimates.
+  // Aggregate amounts must still come from the server.
+  const { modelGroups: _, ...legacy } = mixed;
+  data = { ...legacy, topRequests: [] };
   await click('Refresh');
   assert.equal(mount.querySelectorAll('td .plan-estimate').length, 1);
-  data.groups = [old];
+  assert.match(purpose().textContent!, /2 calls.*\$0\.012/);
+  data = { ...data, groups: mixed.groups.map(({ billingMode, ...row }) => row) };
   await click('Refresh');
   assert.doesNotMatch(mount.textContent!, /API-equivalent/);
+});
+
+test('model usage preserves missing, zero and tiny subscription estimates, including non-USD totals', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'usage-rates-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const database = join(dir, 'usage.db');
+  const now = Date.UTC(2026, 11, 28, 9);
+  seedMixedUsage(database, now);
+  const reader = new LifeReader(database);
+  const report = (input?: number) => reader.modelUsage(now, { window: '24h', pricing: { currency: 'CNY',
+    models: input == null ? {} : { 'openai/gpt-4.1': { input, cacheRead: 0, cacheWrite: 0, output: 0 } } } });
+  let data = report();
+  const { show, mount, click } = dom(t, path => path.startsWith('/api/model-usage') ? data : { currency: 'CNY', models: {} });
+  await show(html`<${AnalyticsPage} />`);
+  for (const [input, expected] of [[undefined, '—'], [0, '¥0.00'], [.00025, '¥0.000000225']] as const) {
+    data = report(input);
+    await click('Refresh');
+    assert.equal(mount.querySelectorAll('.stat-value')[1]!.textContent, expected);
+    for (const cell of mount.querySelectorAll('.plan-usage tbody tr td:last-child')) assert.equal(cell.textContent, expected);
+    assert.ok(mount.querySelector('.purpose-tile')!.textContent!.includes(expected));
+    assert.doesNotMatch(mount.textContent!, /9999/);
+  }
+});
+
+test('quota and temporary wait notices separate the retry time from the sentence', async t => {
+  const { show, mount } = dom(t);
+  for (const quotaExceeded of [true, false]) {
+    const session = { view: { status: { retryAt: Date.UTC(2026, 11, 28, 9), quotaExceeded } } };
+    await show(html`<${PlanStatus} session=${session} />`);
+    assert.match(mount.textContent!, /(?:reached|paused)\. Try after /);
+    assert.equal(Boolean(mount.querySelector('.primary')), quotaExceeded);
+  }
 });
 
 test('eval history marks only subscription entries and does not replay the suite', async t => {
@@ -609,4 +674,34 @@ test('leaving the OpenAI method invalidates a late start even when another role 
   assert.equal(opens(), 0);
   assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')?.value, 'SAVED_KEY');
   assert.ok(!calls.some(c => c.method === 'PUT'));
+});
+
+test('a plan draft or pending restart cannot masquerade as the running model roles', async t => {
+  const { show, click, mount, update, select } = dom(t, path => {
+    if (path === '/api/config') {
+      const raw = { model: { provider: 'openai', id: 'a-known', apiKeyEnv: CHATGPT },
+        review: { model: { provider: 'openai', id: 'a-known', apiKeyEnv: 'REVIEW_KEY' } } };
+      return { raw, effective: raw, hash: 'h' };
+    }
+  });
+  const state = { config: { valid: true, hash: 'h' }, daemon: { running: true, changed: [] as string[], startedAt: 100 },
+    status: { ready: true, billingMode: 'subscription' } };
+  const page = (overview = state, stale = false) => show(html`<${ModelsPage} overview=${overview} stale=${stale} />`);
+  const label = () => mount.querySelector('.plan-roles')!.textContent!;
+  await page();
+  await update(() => {});
+  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  assert.match(label(), /Using ChatGPT plan for Primary, Primary compaction/);
+  assert.doesNotMatch(label(), /Review/);
+  await page({ ...state, daemon: { ...state.daemon, changed: ['config'] } });
+  assert.match(label(), /Pending restart/);
+  assert.doesNotMatch(label(), /Using/);
+  await page(state, true);
+  assert.doesNotMatch(label(), /Using/);
+  await page({ ...state, status: { ready: true, billingMode: '' } });
+  assert.doesNotMatch(label(), /Using/);
+  await page();
+  await select('#model-models-id', 'z-new');
+  assert.match(label(), /Selected for/);
+  assert.doesNotMatch(label(), /Using/);
 });

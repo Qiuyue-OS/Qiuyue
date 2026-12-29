@@ -1253,6 +1253,7 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 .chart-card .svg-chart-wrap { width: 100%; overflow: hidden; margin-top: auto; }
 .svg-chart-wrap { width: 100%; overflow: hidden; }
 .svg-chart { width: 100%; height: auto; display: block; }
+.svg-chart[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .chart-grid { stroke: var(--line); stroke-width: 1; }
 .chart-grid.dashed { stroke-dasharray: 4 4; stroke: var(--line-strong); }
 .chart-axis { fill: var(--muted); font: 10.5px var(--mono); }

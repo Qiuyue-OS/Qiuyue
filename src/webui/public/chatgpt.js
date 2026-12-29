@@ -123,7 +123,7 @@ export function PlanStatus({ session, onRepair }) {
     ${unconfirmed ? html`<div role="alert" class="note warn">${t('Remote sign-out unconfirmed. Disconnect the app in ChatGPT settings.', '远端退出未确认，请在 ChatGPT 设置中断开此应用。')}</div>` : null}
     ${status?.quotaExceeded || retry ? html`<div class="note warn row wrap">
       <span>${status.quotaExceeded ? t('ChatGPT plan or app limit reached.', '已达到 ChatGPT 订阅或应用限额。') : t('Requests are temporarily paused.', '请求暂时受限。')}
-        ${retry ? t('Try after ', '可重试时间 ') + new Date(retry).toLocaleString(t('en', 'zh-CN')) : ''}</span>
+        ${retry ? t(' Try after ', '可重试时间 ') + new Date(retry).toLocaleString(t('en', 'zh-CN')) : ''}</span>
       <${UsageLink} primary=${status.quotaExceeded} />
     </div>` : null}
     ${view.notice || view.listError ? html`<div role="status" class="small">${view.listError || view.notice}</div>` : null}`;

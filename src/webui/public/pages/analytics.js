@@ -6,6 +6,11 @@ import { Icon } from '../icons.js';
 import { UsageLink, planLabel } from '../chatgpt.js';
 
 const subscription = row => row.billingMode === 'subscription';
+const callsLabel = count => t(`${number(count)} ${count === 1 ? 'call' : 'calls'}`, `${number(count)} 次`);
+// Match the server's purpose buckets. The groups identify the billing paths
+// behind each bucket, but never replace its authoritative counts or amount.
+const purposeOf = row => row.purpose === 'compaction' ? 'compaction'
+  : row.owner === 'review' || row.purpose === 'review' ? 'review' : 'thought';
 function Billing({ row }) {
   return subscription(row) ? html`<span class="plan-estimate">${planLabel()}</span>` : null;
 }
@@ -33,24 +38,26 @@ function TokenCostChart({ series, currency, hasCost }) {
   const [mode, setMode] = useState('tokens');
   const [hoverIdx, setHoverIdx] = useState(null);
   const showCost = mode === 'cost' && hasCost;
-  const W = 620, H = 224, padL = 52, padR = 16, padT = 18, padB = 32;
+  const maxVal = Math.max(0, ...series.map(p => showCost ? (p.estimatedCost ?? 0) : p.totalTokens)) || 1;
+  const padL = showCost ? Math.max(52, 12 + 7 * money(maxVal / 4, currency).length) : 52;
+  const W = 620, H = 224, padR = 16, padT = 18, padB = 32;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const maxVal = Math.max(
-    1,
-    ...series.map(p => showCost ? (p.estimatedCost ?? 0) : p.totalTokens),
-  );
   const step = labelStep(series.length);
   const barSlot = series.length ? plotW / series.length : plotW;
   const barW = Math.max(4, Math.min(28, barSlot * 0.66));
-  const active = hoverIdx != null ? series[hoverIdx] : null;
+  const active = series[hoverIdx] ?? series.findLast(point => point.calls);
   const ticks = [0, 0.25, 0.5, 0.75, 1];
+  const move = event => {
+    const index = series.indexOf(active);
+    const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: series.length - 1 }[event.key];
+    if (next == null) return;
+    event.preventDefault();
+    setHoverIdx(Math.max(0, Math.min(next, series.length - 1)));
+  };
 
   return html`<${Card} class="chart-card"
     title=${showCost ? t('Estimated cost trend', '估算费用趋势') : t('Token volume trend', 'Token 用量趋势')}
-    subtitle=${active
-      ? html`<span class="mono">${active.bucket} · ${number(active.calls)} ${t('calls', '次')} · ${t('in', '入')} ${compactNumber(active.input)} · ${t('cache', '缓存')} ${compactNumber(active.cacheRead)} · ${t('out', '出')} ${compactNumber(active.output)}${active.estimatedCost != null ? ` · ${money(active.estimatedCost, currency)}` : ''}</span>`
-      : undefined}
     actions=${html`<div class="segmented">
       <button type="button" class=${!showCost ? 'active' : ''} onClick=${() => setMode('tokens')}>${t('Tokens', 'Tokens')}</button>
       <button type="button" class=${showCost ? 'active' : ''} disabled=${!hasCost} title=${hasCost ? '' : t('Configure pricing rates to chart cost', '设置模型计费单价后可按费用绘图')} onClick=${() => setMode('cost')}>${t('Cost', '费用')}</button>
@@ -60,7 +67,8 @@ function TokenCostChart({ series, currency, hasCost }) {
         title=${t('No recorded calls in this window', '当前时间窗内暂无调用记录')}
         description=${t('Switch to 7d / 30d or wait for model activity.', '切换到 7 天 / 30 天窗口，或等待模型调用产生数据。')} />` : html`
       <div class="svg-chart-wrap">
-        <svg viewBox=${`0 0 ${W} ${H}`} class="svg-chart" role="img" aria-label=${showCost ? t('Estimated cost bar chart', '估算费用柱状图') : t('Token usage stacked bar chart', 'Token 堆叠柱状图')}>
+        <svg viewBox=${`0 0 ${W} ${H}`} class="svg-chart" role="img" tabIndex="0" aria-describedby="usage-point"
+          onKeyDown=${move} onBlur=${() => setHoverIdx(null)} aria-label=${showCost ? t('Estimated cost bar chart', '估算费用柱状图') : t('Token usage stacked bar chart', 'Token 堆叠柱状图')}>
           ${ticks.map(ratio => {
             const y = padT + plotH * (1 - ratio);
             const val = maxVal * ratio;
@@ -72,7 +80,7 @@ function TokenCostChart({ series, currency, hasCost }) {
           ${series.map((point, idx) => {
             const xCenter = padL + idx * barSlot + barSlot / 2;
             const x = xCenter - barW / 2;
-            const isHover = hoverIdx === idx;
+            const isHover = active === point;
             let bars;
             if (showCost) {
               const h = ((point.estimatedCost ?? 0) / maxVal) * plotH;
@@ -95,11 +103,14 @@ function TokenCostChart({ series, currency, hasCost }) {
               <rect x=${padL + idx * barSlot} y=${padT} width=${barSlot} height=${plotH} class="chart-hit" />
               ${bars}
               ${idx % step === 0 || idx === series.length - 1 ? html`<text x=${xCenter} y=${H - 10} text-anchor="middle" class="chart-axis">${point.label}</text>` : null}
-              <title>${`${point.bucket}: ${point.calls} calls, ${number(point.totalTokens)} tokens${point.estimatedCost != null ? `, ${money(point.estimatedCost, currency)}` : ''}`}</title>
+              <title>${`${point.bucket}: ${callsLabel(point.calls)}, ${number(point.totalTokens)} tokens${point.estimatedCost != null ? `, ${money(point.estimatedCost, currency)}` : ''}`}</title>
             </g>`;
           })}
         </svg>
       </div>
+      ${active ? html`<div id="usage-point" class="mono small muted" role="status">
+        ${active.bucket} · ${callsLabel(active.calls)} · ${t('in', '入')} ${compactNumber(active.input)} · ${t('cache', '缓存')} ${compactNumber(active.cacheRead)} · ${t('out', '出')} ${compactNumber(active.output)}${hasCost ? ` · ${money(active.estimatedCost, currency)}` : ''}
+      </div>` : null}
       ${!showCost ? html`<div class="chart-legend">
         <span><i class="swatch bar-cache"></i>${t('Cache read', '缓存命中读')}</span>
         <span><i class="swatch bar-input"></i>${t('Uncached input + write', '未缓存输入 + 写入')}</span>
@@ -371,14 +382,14 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
   </div>`;
 }
 
-export function AnalyticsPage({ subtab } = {}) {
+export function AnalyticsPage({ subtab, overview } = {}) {
   const [tab, setTab] = useSection('analytics', subtab, ['trends', 'pricing']);
   const [win, setWin] = useState('7d');
   const usage = useAsync(signal => api(`/api/model-usage?window=${win}`, { signal }), [win]);
   const pricing = useAsync(() => api('/api/pricing'));
 
   const data = usage.data;
-  const modelGroups = data?.modelGroups ?? data?.groups ?? [];
+  const modelGroups = data?.modelGroups?.length ? data.modelGroups : data?.groups ?? [];
   const billingRows = [...(data?.groups ?? []), ...modelGroups, ...(data?.topRequests ?? [])];
   const withPlan = billingRows.some(subscription);
   const mixed = withPlan && billingRows.some(row => !subscription(row));
@@ -399,6 +410,7 @@ export function AnalyticsPage({ subtab } = {}) {
         ${[['24h', t('24 hours', '24 小时')], ['7d', t('7 days', '7 天')], ['30d', t('30 days', '30 天')]].map(([id, label]) => html`
           <button type="button" class=${win === id ? 'active' : ''} onClick=${() => setWin(id)}>${label}</button>`)}
       </div>
+      ${!withPlan && (overview?.status?.billingMode === 'subscription' || overview?.context?.models?.uses?.some(subscription)) ? html`<${UsageLink} />` : null}
       <button class="ghost" disabled=${usage.loading} onClick=${usage.reload}>${t('Refresh', '刷新')}</button>
     <//>
 
@@ -440,8 +452,8 @@ export function AnalyticsPage({ subtab } = {}) {
           value=${data.cost ? money(data.cost.total, data.cost.currency) : '—'}
           badge=${!data.cost ? html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rates', '配置单价')}</button>` : html`<${Badge}>${data.cost.currency}<//>`}
           sub=${data.cost
-            ? t(`${data.cost.coveredCalls} priced calls${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} unpriced` : ''}`, `已估算 ${data.cost.coveredCalls} 次${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} 次无单价` : ''}`)
-            : t('Configure per-1M rates to compute spend', '设置每百万 token 单价以计算费用')} />
+            ? t(`${data.cost.coveredCalls} priced ${data.cost.coveredCalls === 1 ? 'call' : 'calls'}${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} unpriced` : ''}`, `已估算 ${data.cost.coveredCalls} 次${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} 次无单价` : ''}`)
+            : t('Set rates per million tokens for estimates', '设置每百万 token 单价以估算费用')} />
         <${StatTile} label=${t('Cache-hit rate', '缓存命中率')}
           kind=${data.cacheHealth.dropWarning ? 'warn' : data.cacheHealth.overallRate >= 0.55 ? 'ok' : ''}
           value=${percent(data.cacheHealth.overallRate)}
@@ -463,6 +475,8 @@ export function AnalyticsPage({ subtab } = {}) {
         <div class="purpose-grid">
           ${data.byPurpose.map(item => {
             const share = data.totals.totalTokens ? item.totalTokens / data.totals.totalTokens : 0;
+            const rows = modelGroups.filter(row => purposeOf(row) === item.purpose);
+            const includesPlan = rows.some(subscription);
             return html`<div key=${item.purpose} class="purpose-tile">
               <div class="row between wrap">
                 <${Badge} kind=${purposeTone(item.purpose)}>${purposeName(item.purpose)}<//>
@@ -471,10 +485,12 @@ export function AnalyticsPage({ subtab } = {}) {
               <div class="purpose-value mono">${compactNumber(item.totalTokens)} <small class="muted">tokens</small></div>
               <div class="meter"><span style=${`width:${Math.round((item.totalTokens / totalPurposeTokens) * 100)}%`}></span></div>
               <div class="row between small muted mono">
-                <span>${number(item.calls)} ${t('calls', '次')}</span>
+                <span>${callsLabel(item.calls)}</span>
                 <span>${t('Cache', '缓存')} ${percent(item.cacheHitRate)}</span>
                 <span>${item.estimatedCost != null ? money(item.estimatedCost, data.currency) : '—'}</span>
               </div>
+              ${includesPlan ? html`<span class="plan-estimate">${rows.every(subscription) ? planLabel()
+                : t('Includes ChatGPT plan usage at API-equivalent rates', '含订阅额度的 API 等价估算')}</span>` : null}
             </div>`;
           })}
         </div>
@@ -485,8 +501,8 @@ export function AnalyticsPage({ subtab } = {}) {
         ${modelGroups.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} style="margin-top:0"><table class="table small">
           <thead><tr>${modelColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${modelGroups.map(row => html`<tr>
-            <td data-label=${modelColumns[0]}><strong>${purposeName(row.purpose === 'compaction' ? 'compaction' : row.owner === 'review' ? 'review' : 'thought')}</strong><div class="mono muted">${row.provider}/${row.model}</div><${Billing} row=${row} /></td>
-            <td data-label=${modelColumns[1]} class="mono nowrap">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} errors`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
+            <td data-label=${modelColumns[0]}><strong>${purposeName(purposeOf(row))}</strong><div class="mono muted">${row.provider}/${row.model}</div><${Billing} row=${row} /></td>
+            <td data-label=${modelColumns[1]} class="mono nowrap">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} ${row.errors === 1 ? 'error' : 'errors'}`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
             <td data-label=${modelColumns[2]} class="mono nowrap">${row.measuredCalls ? number(row.input) : '—'}</td>
             <td data-label=${modelColumns[3]} class="mono nowrap">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
             <td data-label=${modelColumns[4]} class="mono nowrap">${row.measuredCalls ? number(row.output) : '—'}${row.reasoning !== null ? html`<div class="muted">${t('reasoning', '推理')}: ${number(row.reasoning)}</div>` : null}</td>
