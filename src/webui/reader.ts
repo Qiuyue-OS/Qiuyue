@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { inspectChronicleMedia, unrelatedHeader } from './chronicle-media.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
 import { developmentKinds, isDevelopment, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
@@ -1757,17 +1758,27 @@ function lifeHistory(db: DatabaseSync, unrelatedMedia: Set<string>, range?: DayR
       ${hasPlans ? `OR (json_extract(message,'$.role')='assistant' AND instr(message,'"finish_activity"'))` : ''}`;
   const largeRecord = db.prepare(`SELECT message FROM context_records WHERE rowid=? AND (${relevant})`);
   const calls: { rowid: number; id: string; plan: string }[] = [];
-  for (const row of db.prepare(`SELECT rowid,at,id,${large} AS large,
-      CASE WHEN ${large} THEN substr(message,1,256) ELSE message END AS message FROM context_records
+  const records = db.prepare(`SELECT rowid,at,id,octet_length(message) AS bytes,
+      CASE WHEN NOT (${large}) THEN message END AS message FROM context_records
     WHERE (${large} AND id NOT IN (SELECT value FROM json_each(?)))
       OR (NOT (${large}) AND message NOT GLOB '{"role":"observation",*' AND message NOT GLOB '{"role":"user",*'
         AND (${relevant}))
-    ORDER BY at,rowid`).iterate(JSON.stringify([...unrelatedMedia]))) {
+    ORDER BY at,rowid`).all(JSON.stringify([...unrelatedMedia]));
+  const candidates: [number, string][] = [];
+  let bytes = 0;
+  for (const row of records) {
+    if (row.message !== null || !/^ctx:[a-f0-9]{64}$/.test(String(row.id))) continue;
+    if (candidates.length + unrelatedMedia.size >= 16384) break;
+    candidates.push([Number(row.rowid), String(row.id)]);
+    bytes += Number(row.bytes);
+  }
+  if (bytes >= 8 * 1024 * 1024) inspectChronicleMedia(db.location(), candidates, unrelatedMedia);
+  const header = db.prepare('SELECT substr(message,1,256) AS prefix FROM context_records WHERE rowid=?');
+  for (const row of records) {
     let raw = row.message;
-    if (row.large) {
-      const prefix = String(raw);
-      const tool = /^\{"role":"toolResult",(?:"toolCallId":"[^"\\]*",)?"toolName":"([^"\\]+)",/.exec(prefix)?.[1];
-      if (/^\{"role":"(?:observation|user)",/.test(prefix) || (tool && !['schedule_activity', 'finish_activity', 'update_pursuit', 'set_activity'].includes(tool))) {
+    if (raw === null) {
+      if (unrelatedMedia.has(String(row.id))) continue;
+      if (unrelatedHeader(String(header.get(row.rowid!)?.prefix))) {
         // contextRecordId addresses the message itself. Remember only unrelated
         // content IDs, never rowids, results, sources or a page of history.
         const id = String(row.id);

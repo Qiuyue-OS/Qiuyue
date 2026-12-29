@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import fs, { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
@@ -16,6 +16,7 @@ import { loadConfig } from '../src/config.js';
 import { requestControl } from '../src/control.js';
 import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { Store } from '../src/store.js';
+import { inspectChronicleMedia } from '../src/webui/chronicle-media.js';
 import { html } from '../src/webui/public/lib.js';
 import { ChroniclePage } from '../src/webui/public/pages/chronicle.js';
 import { LifeReader } from '../src/webui/reader.js';
@@ -239,7 +240,7 @@ test('the picker can skip old images on subsequent reads without hiding large or
     toolName: 'set_activity', isError: false });
   insert.run('ctx:' + 'b'.repeat(64), halfPast, activity('Earlier'), JSON.stringify([wake.id]));
   reader.chronicleDays();
-  const reads = t.mock.method(StatementSync.prototype, 'iterate');
+  const reads = t.mock.method(StatementSync.prototype, 'all');
   const card = reader.chronicle().items.find(item => item.kind === 'life_wake');
   reads.mock.restore();
   assert.ok(card?.kind === 'life_wake' && card.activity === 'Earlier');
@@ -249,6 +250,56 @@ test('the picker can skip old images on subsequent reads without hiding large or
   assert.ok(updated?.kind === 'life_wake' && updated.activity === 'Later');
   store.forget(wake.id);
   assert.ok(!reader.chronicle().items.some(item => item.kind === 'life_wake'));
+});
+
+test('large archive hints require matching content IDs and fail open without a Python reader', t => {
+  const { database, store } = fixture(t);
+  const media = 'ctx:' + 'a'.repeat(64), result = 'ctx:' + 'b'.repeat(64), other = 'ctx:' + 'c'.repeat(64);
+  const insert = store.db.prepare('INSERT INTO context_records VALUES (?,?,?,?)');
+  // Leave both new rows in the WAL. A reader of just the main file would miss them.
+  store.db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+  const image = insert.run(media, halfPast, JSON.stringify({ role: 'observation', content: [{ type: 'image', data: 'x'.repeat(128 * 1024) }] }), '[]');
+  const tool = insert.run(result, halfPast, JSON.stringify({ role: 'toolResult', toolName: 'set_activity', content: [] }), '[]');
+  const rows: [number, string][] = [[Number(image.lastInsertRowid), other], [Number(tool.lastInsertRowid), result], [Number(image.lastInsertRowid), media]];
+  const ids = new Set<string>();
+  const python = process.env.QIUYUE_SQLITE_PYTHON;
+  try {
+    process.env.QIUYUE_SQLITE_PYTHON = join(dirname(database), 'missing-python');
+    inspectChronicleMedia(database, rows, ids);
+    assert.equal(ids.size, 0);
+  } finally {
+    if (python === undefined) delete process.env.QIUYUE_SQLITE_PYTHON;
+    else process.env.QIUYUE_SQLITE_PYTHON = python;
+  }
+  inspectChronicleMedia(database, rows, ids);
+  assert.ok(!ids.has(other) && !ids.has(result));
+  if (python && process.platform === 'linux') assert.deepEqual([...ids], [media]);
+});
+
+test('a large list of remaining plans still closes a cross-midnight rest at the successful finish time', t => {
+  const { reader, store } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: midnight - 3_600_000 });
+  const rest = store.schedule('Sleep', 'life', halfPast + 3_600_000, [], true);
+  const result = (toolName: string, value: unknown) => store.archiveContext([{
+    role: 'toolResult', toolCallId: toolName, toolName, isError: false, timestamp: Date.now(),
+    content: [{ type: 'text', text: JSON.stringify(value) }],
+  }], []);
+  result('schedule_activity', rest);
+  for (let i = 0; i < 50; i++) store.schedule('文'.repeat(950), 'life', halfPast + 60_000 + i);
+  t.mock.timers.setTime(halfPast);
+  store.finishWake(rest.id, 'done');
+  store.db.prepare('INSERT INTO context_records VALUES (?,?,?,?)').run(randomUUID(), halfPast, JSON.stringify({
+    role: 'assistant', content: [{ type: 'toolCall', name: 'finish_activity', id: 'finish_activity', arguments: { id: rest.id } }],
+  }), '[]');
+  assert.ok(Buffer.byteLength(JSON.stringify(store.wakes())) > 128 * 1024);
+  result('finish_activity', store.wakes());
+  t.mock.timers.setTime(halfPast + 2 * 3_600_000);
+  assert.equal(reader.chronicleDays().length, 2);
+  for (const [date, hours] of [['2026-07-01', 1], [day, 0.5]] as const) {
+    const report = reader.chronicle({ day: date });
+    assert.equal(report.summary.stats.restHoursEstimate, hours);
+    assert.ok(report.items.some(item => item.kind === 'rest' && item.endAt === halfPast));
+  }
 });
 
 test('successful cross-app shares and message receipts count as replies only once in the target conversation', t => {
