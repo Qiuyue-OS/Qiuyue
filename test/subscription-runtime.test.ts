@@ -183,6 +183,55 @@ test('Pi sends only Responses payloads with developer instructions and additiona
   assert.equal(bodies.at(-1).max_output_tokens, 123);
 });
 
+test('Pi and OpenAI stream headerless subscription deltas before EOF and require completion', { timeout: 10_000 }, async t => {
+  const { credential } = await setup(t);
+  const backend = createModelBackend(selected, credential);
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'test', timestamp: 1 }] });
+  for (const end of ['completed', 'incomplete', 'eof', 'failed', 'invalid']) {
+    let calls = 0, done = 0, errors = 0, observed = 0, text = '';
+    const marker = randomUUID(), delta = deferred();
+    const stream = backend.stream(backend.model, context, {
+      fetch: async (url, init) => {
+        calls++;
+        assert.ok(String(url) === RESOURCE + '/responses' && init?.method === 'POST');
+        if (end === 'invalid') return new Response(Buffer.from('<html>' + marker));
+        const upstream = response(end, end === 'incomplete' ? 'max_output_tokens' : 'subscription_sharing_unsupported_capability');
+        if (end !== 'completed') return new Response(upstream.body);
+        // Withhold the terminal events until Pi has delivered text to its caller.
+        const data = await upstream.text();
+        const split = data.indexOf('event: response.output_item.done');
+        return new Response(new ReadableStream({ async start(c) {
+          c.enqueue(Buffer.from(data.slice(0, split)));
+          await delta.promise;
+          c.enqueue(Buffer.from(data.slice(split)));
+          c.close();
+        } }));
+      },
+      onProviderStreamEvent() { observed++; },
+    });
+    for await (const event of stream) {
+      if (event.type === 'text_delta') { text += event.delta; delta.resolve(); }
+      if (event.type === 'done') done++;
+      if (event.type === 'error') errors++;
+    }
+    const result = await stream.result();
+    assert.deepEqual([calls, done, errors], end === 'completed' ? [1, 1, 0] : [1, 0, 1]);
+    assert.equal(observed, end === 'invalid' ? 0 : end === 'eof' ? 4 : 5);
+    if (end === 'completed') {
+      assert.equal(result.stopReason, 'stop');
+      assert.ok(text === 'OK' && result.content.length === 1 && result.content[0]?.type === 'text' && result.content[0].text === text);
+      assert.equal(result.usage.totalTokens, 110);
+    } else {
+      assert.equal(result.stopReason, 'error');
+      assert.equal(result.content.length, 0);
+      const expected = { failed: 'subscription_sharing_unsupported_capability', incomplete: 'incomplete',
+        eof: 'without response.completed', invalid: 'HTTP 502' }[end];
+      assert.ok(expected && result.errorMessage?.includes(expected));
+      assert.ok(!JSON.stringify(result).includes(marker) && !JSON.stringify(result).includes('synthetic-private'));
+    }
+  }
+});
+
 test('only response.completed succeeds, errors do not echo supplier text and never replay a partial stream', async t => {
   const { credential, file } = await setup(t);
   let calls = 0;
@@ -487,7 +536,7 @@ test('a parallel limit blocks new calls but does not invalidate a completed resu
   assert.equal(f.store.dailyCalls(), 1);
 });
 
-test('response failures publish only safe diagnostics, persist the provider hint and preserve measured counts', async t => {
+for (const header of [false, true]) test(`response failures preserve safe diagnostics, cooldown and usage, SSE header=${header}`, async t => {
   const f = await brains(t);
   const requestId = 'req_0123456789abcdef';
   const code = 'subscription_sharing_usage_limit_exceeded';
@@ -496,8 +545,8 @@ test('response failures publish only safe diagnostics, persist the provider hint
     usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 10, extra: 'synthetic-first' },
       output_tokens: 10, output_tokens_details: { reasoning_tokens: 3 }, echo: 'synthetic-first' },
   } });
-  t.mock.method(globalThis, 'fetch', async () => new Response('data: ' + data + '\r\n\r\n', {
-    headers: { 'content-type': 'text/event-stream', 'retry-after': '120', 'x-request-id': requestId },
+  t.mock.method(globalThis, 'fetch', async () => new Response(Buffer.from('data: ' + data + '\r\n\r\n'), {
+    headers: { ...(header && { 'content-type': 'text/event-stream' }), 'retry-after': '120', 'x-request-id': requestId },
   }));
   await assert.rejects(f.run, error => {
     const diagnostic = String(error);
@@ -687,15 +736,15 @@ for (const [status, code] of [
   });
 }
 
-test('SSE error and HTTP 503 retain safe provider diagnostics before the SDK can discard them', async t => {
+for (const header of [false, true]) test(`SSE error and HTTP 503 retain safe provider diagnostics, SSE header=${header}`, async t => {
   const f = await setup(t);
   const id = 'req_aabbccdd11223344';
   const code = 'subscription_sharing_usage_unavailable';
   const detail = { code, param: 'tools', message: 'synthetic-first' };
   let stream = true;
   t.mock.method(globalThis, 'fetch', async () => stream
-    ? new Response('event: error\ndata: ' + JSON.stringify({ type: 'error', ...detail }) + '\n\n', {
-      headers: { 'content-type': 'text/event-stream', 'x-request-id': id },
+    ? new Response(Buffer.from('event: error\ndata: ' + JSON.stringify({ type: 'error', ...detail }) + '\n\n'), {
+      headers: { ...(header && { 'content-type': 'text/event-stream' }), 'x-request-id': id },
     })
     : Response.json({ error: detail }, { status: 503, headers: { 'x-request-id': id } }));
   const verify = (error: unknown) => {

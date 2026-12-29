@@ -424,7 +424,7 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
       const response = await request(input instanceof Request ? input.clone() : url, { ...init, method, headers, signal, redirect: 'error' });
       const receivedAt = Date.now();
       try { await check(); } catch (error) { await response.body?.cancel(); throw error; }
-      return { response, token, receivedAt };
+      return { response, token, receivedAt, signal };
     };
     try {
       await resolveAccessToken(file, { session, signal });

@@ -75,25 +75,73 @@ export function failure(status: number, message: string, code = 'chatgpt_request
   return Response.json({ error: { status, code, message } }, { status, headers: { 'x-should-retry': 'false' } });
 }
 
+// Count UTF-8 body bytes through the first data event's blank line, including
+// leading comments and empty events. Later events have the usual stream limits.
+const prefixBytes = 64 * 1024;
+
+// Missing media type needs both a known event and its corresponding payload.
+function isResponsesEvent(type: string, event: any) {
+  if (!event || typeof event !== 'object' || Array.isArray(event)) return false;
+  const response = event.response;
+  const hasError = (value: any) => typeof value?.code === 'string' || typeof value?.message === 'string';
+  switch (type) {
+    case 'response.created':
+    case 'response.in_progress':
+    case 'response.queued':
+      return response?.status === 'in_progress' || response?.status === 'queued' || (typeof response?.id === 'string' && !!response.id);
+    case 'response.completed': return response?.status === 'completed';
+    case 'response.incomplete': return response?.status === 'incomplete';
+    case 'response.failed': return response?.status === 'failed' || hasError(response?.error);
+    case 'error': return hasError(event.error ?? event);
+    case 'response.output_item.added':
+    case 'response.output_item.done': return typeof event.item?.type === 'string';
+    case 'response.content_part.added':
+    case 'response.content_part.done': return typeof event.part?.type === 'string';
+    case 'response.output_text.delta':
+    case 'response.reasoning_summary_text.delta':
+    case 'response.reasoning_text.delta':
+    case 'response.refusal.delta':
+    case 'response.custom_tool_call_input.delta':
+    case 'response.function_call_arguments.delta': return typeof event.delta === 'string';
+    default: return false;
+  }
+}
+
 // Event data may straddle network chunks, UTF-8 boundaries and CR/LF pairs.
 // Decode only complete events. A partial final record cannot establish success.
-async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: number | undefined, record: RecordDelay, token: string) {
-  const decoder = new TextDecoder(), encoder = new TextEncoder();
-  let buffer = '';
+async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: number | undefined, record: RecordDelay, token: string, probe: boolean) {
+  const decoder = new TextDecoder('utf-8', { fatal: probe }), encoder = new TextEncoder();
+  let buffer = '', endings = '', inspected = 0;
   while (true) {
     const { done, value } = await reader.read();
-    buffer += decoder.decode(value, { stream: !done });
-    const rows = buffer.split(/\r\n\r\n|\n\n|\r\r/);
-    buffer = rows.pop()!;
-    if (buffer.length > 32 * 1024 * 1024) throw new Error('Oversized ChatGPT event.');
-    for (const row of rows) {
-      const lines = row.split(/\r\n|\r|\n/);
-      const data = lines.filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-      if (!data) continue;
-      if (data === '[DONE]') { yield encoder.encode('data: [DONE]\n\n'); return; }
+    if (done) return;
+    let start = 0;
+    for (let i = 0; i < value.length; i++) {
+      if (probe && ++inspected > prefixBytes) throw new Error('Oversized ChatGPT event prefix.');
+      const byte = value[i];
+      if (byte !== 10 && byte !== 13) { endings = ''; continue; }
+      endings += byte === 10 ? '\n' : '\r';
+      if (!/\r\n\r\n|\n\n|\r\r/.test(endings)) continue;
+      endings = '';
+
+      // Stop at this blank line. The generator retains the unread suffix of
+      // the chunk, even when it is much larger than the entire probe budget.
+      buffer += decoder.decode(value.subarray(start, i + 1), { stream: true });
+      start = i + 1;
+      const lines = buffer.split(/\r\n|\r|\n/);
+      buffer = '';
+      if (probe && lines.some(line => line && !/^(?:event|data|id|retry)?:/.test(line))) throw new Error();
+      const fields = lines.filter(line => line.startsWith('data:'));
+      if (!fields.length) continue;
+      const data = fields.map(line => line.slice(5).trimStart()).join('\n');
+      if (!probe && !data) continue;
+      if (!probe && data === '[DONE]') { yield encoder.encode('data: [DONE]\n\n'); return; }
       let event = JSON.parse(data);
-      const type = event?.type ?? lines.find(line => line.startsWith('event:'))?.slice(6).trim();
+      const name = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
+      const type = event?.type ?? name;
       if (typeof type !== 'string' || !/^[a-z0-9_.-]+$/i.test(type)) throw new Error();
+      if (probe && ((name && name !== type) || !isResponsesEvent(type, event))) throw new Error();
+      probe = false;
       if (!event.type) event.type = type;
       if (type === 'response.failed' || type === 'error' || event.error || event.response?.error) {
         const error = await safeError(event.response?.error ?? event.error ?? event, retry, record);
@@ -110,16 +158,18 @@ async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: n
       const prefix = event.type === 'error' ? '' : 'event: ' + event.type + '\n';
       yield encoder.encode(prefix + 'data: ' + encoded + '\n\n');
     }
-    if (done) return;
+    if (probe && inspected >= prefixBytes) throw new Error('Oversized ChatGPT event prefix.');
+    buffer += decoder.decode(value.subarray(start), { stream: true });
+    if (buffer.length > 32 * 1024 * 1024) throw new Error('Oversized ChatGPT event.');
   }
 }
 
 export async function protectResponse(
-  attempt: { response: Response; receivedAt: number; token: string }, catalog: boolean,
+  attempt: { response: Response; receivedAt: number; token: string; signal?: AbortSignal }, catalog: boolean,
   check: () => Promise<void>, record: RecordDelay, cancel: () => void,
 ) {
   // Keep the header's original deadline even if verification or body reads take time.
-  const { response, receivedAt, token } = attempt;
+  const { response, receivedAt, token, signal } = attempt;
   const retry = retryTime(response.headers, receivedAt);
   const headers = new Headers({ 'x-should-retry': 'false' });
   const id = response.headers.get('x-request-id');
@@ -137,26 +187,52 @@ export async function protectResponse(
     if (!body || JSON.stringify(body).includes(token)) return failure(502, 'Invalid ChatGPT catalog.');
     return Response.json(body, { headers });
   }
-  if (!response.body || !response.headers.get('content-type')?.toLowerCase().startsWith('text/event-stream')) {
-    await response.body?.cancel();
+  const contentType = response.headers.get('content-type')?.trim();
+  if (!response.body || (contentType && !/^text\/event-stream\s*(?:;|$)/i.test(contentType))) {
+    await response.body?.cancel().catch(() => {});
     return failure(502, 'Expected a ChatGPT event stream.');
   }
   const reader = response.body.getReader();
-  const stream = events(reader, retry, record, token);
+  const stream = events(reader, retry, record, token, !contentType);
+  let first: Uint8Array | undefined;
+  let released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    signal?.removeEventListener('abort', release);
+    first = undefined;
+    void reader.cancel().catch(() => {});
+    reader.releaseLock();
+    void stream.return();
+  }
+  if (signal?.aborted) { release(); signal.throwIfAborted(); }
+  signal?.addEventListener('abort', release, { once: true });
+  if (!contentType) {
+    // Reuse the sanitized first event exactly once. Recheck the session both
+    // after the probe and on the first pull, which may happen much later.
+    const result = await stream.next().catch(() => undefined);
+    try { await check(); } catch (error) { release(); throw error; }
+    if (!result || result.done) {
+      release();
+      return failure(502, `Expected a ChatGPT event stream within ${prefixBytes} bytes.`);
+    }
+    first = result.value;
+  }
   headers.set('content-type', 'text/event-stream');
   return new Response(new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
         await check();
-        const { done, value } = await stream.next();
+        const value = first ?? (await stream.next()).value;
+        first = undefined;
         await check();
-        if (done) { controller.close(); await reader.cancel(); }
-        else controller.enqueue(value);
+        if (value) controller.enqueue(value);
+        else { controller.close(); release(); }
       } catch {
         controller.error(new Error('Invalid or interrupted ChatGPT stream. Check the account and try again.'));
-        await reader.cancel().catch(() => {});
+        release();
       }
     },
-    async cancel() { cancel(); await reader.cancel().catch(() => {}); },
+    cancel() { cancel(); release(); },
   }, { highWaterMark: 0 }), { headers });
 }

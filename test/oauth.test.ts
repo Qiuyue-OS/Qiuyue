@@ -668,6 +668,161 @@ test('exact subscription method and URL allowlist applies before any credential-
   assert.equal(requests.length, 0);
 });
 
+const created = 'data: {"type":"response.created","response":{"status":"in_progress"}}\n\n';
+const completed = 'data: {"type":"response.completed","response":{"status":"completed"}}\n\n';
+
+for (const contentType of [undefined, ' \t ']) test(`subscription SSE accepts a ${contentType ? 'blank' : 'missing'} Content-Type`, async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  const text = '秋月🌙';
+  const first = { type: 'response.output_text.delta', delta: text };
+  const bytes = Buffer.from('\r\n: ping\r\n\r\nevent: ' + first.type + '\r\ndata: ' + JSON.stringify(first) + '\r\n\r\n' + completed);
+  const body = new ReadableStream<Uint8Array>({ start(c) {
+    for (const byte of bytes) c.enqueue(Uint8Array.of(byte));
+    c.close();
+  } });
+  const send = subscriptionFetch(credentials.get, async () =>
+    new Response(body, { headers: contentType === undefined ? {} : { 'content-type': contentType } }));
+  const result = await send(RESOURCE + '/responses', { method: 'POST' });
+  assert.equal(result.status, 200);
+  assert.equal(result.headers.get('content-type'), 'text/event-stream');
+  const data = (await result.text()).split('\n').filter(line => line.startsWith('data:'));
+  assert.equal(data.length, 2);
+  assert.ok(data[0] === 'data: ' + JSON.stringify(first) && data[1] === completed.trim());
+  assert.equal(body.locked, false);
+});
+
+test('subscription SSE requires a complete Responses event and never overrides an explicit media type', async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  const marker = randomUUID();
+  const invalid = [
+    '', '<html>' + marker, JSON.stringify({ type: 'response.completed' }), 'event: response.created\n\n', ': ping\n\n',
+    'data: [DONE]\n\n', 'data: {}\n\n', 'data: []\n\n', 'data: null\n\n', 'data: ' + marker + '\n\n',
+    'data: {"type":"response.created"}\n\n', 'data: {"type":"response.unrelated"}\n\n', completed.trimEnd() + '\n',
+    completed.trimEnd() + '\r\n\r', 'data: {"type":"response.output_text.delta","delta":42}\n\n',
+    'data:\n\n' + completed, 'data: {"type":"other"}\n\n' + completed, 'event: unrelated\n' + completed,
+    '<html>\n\n' + completed, Buffer.concat([Buffer.from([58, 255, 10, 10]), Buffer.from(completed)]),
+  ];
+  for (const input of invalid) {
+    const send = subscriptionFetch(credentials.get, async () =>
+      new Response(Buffer.from(input), { headers: { 'x-request-id': marker, 'x-should-retry': 'true' } }));
+    const result = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.equal(result.status, 502);
+    assert.equal(result.headers.get('x-should-retry'), 'false');
+    assert.ok(!result.headers.has('x-request-id') && !(await result.text()).includes(marker));
+  }
+  for (const type of ['application/json', 'text/plain', 'text/html', 'text/event-stream-extra']) {
+    let reads = 0, cancels = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) { reads++; c.enqueue(Buffer.from(completed)); c.close(); },
+      cancel() { cancels++; },
+    }, { highWaterMark: 0 });
+    const send = subscriptionFetch(credentials.get, async () => new Response(body, { headers: { 'content-type': type } }));
+    const result = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.deepEqual([result.status, reads, cancels], [502, 0, 1]);
+  }
+});
+
+test('only the prefix through the first event is limited to 64 KiB, measured in UTF-8 bytes', async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  const suffix = 'data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: 'a'.repeat(128 * 1024) }) + '\n\n';
+  for (const separator of ['\n', '\r\n', '\r']) for (const extra of ['', ' ']) {
+    const head = (': 月\n\n' + created).replaceAll('\n', separator);
+    const padded = ' '.repeat(64 * 1024 - Buffer.byteLength(head));
+    const body = Buffer.from(':' + padded + extra + head.slice(1) + suffix + completed);
+    const send = subscriptionFetch(credentials.get, async () => new Response(body));
+    const result = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.equal(result.status, extra ? 502 : 200);
+    if (!extra) {
+      const data = (await result.text()).split('\n').filter(line => line.startsWith('data:'));
+      assert.ok(data.length === 3 && data[0] === created.trim() && data[1] === suffix.trim() && data[2] === completed.trim());
+    }
+  }
+});
+
+test('subscription SSE probes once, stays demand-driven and releases the upstream reader on cancellation', async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  for (const type of [undefined, 'Text/Event-Stream; charset=utf-8']) {
+    let reads = 0, cancels = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) { reads++; c.enqueue(Buffer.from(created + completed)); },
+      cancel() { cancels++; },
+    }, { highWaterMark: 0 });
+    const send = subscriptionFetch(credentials.get, async () => new Response(body, { headers: type ? { 'content-type': type } : {} }));
+    const result = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.equal(reads, type ? 0 : 1);
+    const reader = result.body!.getReader();
+    for (let i = 0; i < 2; i++) assert.equal((await reader.read()).done, false);
+    assert.equal(reads, 1);
+    await reader.cancel();
+    assert.equal(cancels, 1);
+    assert.equal(body.locked, false);
+  }
+});
+
+for (const phase of ['probe', 'stream']) test(`subscription SSE handles abort and read errors during ${phase}`, async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  for (const abort of [true, false]) {
+    const stop = new AbortController(), reading = deferred();
+    const marker = randomUUID();
+    let cancels = 0, reads = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (phase === 'stream' && reads++ === 0) return c.enqueue(Buffer.from(created));
+        reading.resolve();
+        if (!abort) c.error(new Error(marker));
+      },
+      cancel() { cancels++; },
+    }, { highWaterMark: 0 });
+    const send = subscriptionFetch(credentials.get, async () => new Response(body));
+    const pending = send(RESOURCE + '/responses', { method: 'POST', signal: stop.signal });
+    const outcome = pending.then(async reply => ({ status: reply.status, text: await reply.text() }))
+      .catch((error: Error) => ({ status: error.name, text: error.message }));
+    await reading.promise;
+    if (abort) stop.abort(marker);
+    const result = await outcome;
+    assert.equal(result.status, phase === 'stream' ? 'Error' : abort ? 'AbortError' : 502);
+    assert.ok(!result.text.includes(marker));
+    assert.equal(cancels, Number(abort));
+    assert.equal(body.locked, false);
+  }
+});
+
+test('subscription SSE rechecks the account before delivering the buffered event', async t => {
+  const { login, credentials, file } = await mock(t);
+  await login();
+  let cancels = 0;
+  const body = new ReadableStream<Uint8Array>({
+    start(c) { c.enqueue(Buffer.from(completed)); },
+    cancel() { cancels++; },
+  });
+  const send = subscriptionFetch(credentials.get, async () => new Response(body));
+  const reply = await send(RESOURCE + '/responses', { method: 'POST' });
+  assert.equal(reply.status, 200);
+  await updateOAuth(file, doc => { doc.accounts[ACCOUNT]!.accountId = randomUUID(); });
+  await assert.rejects(reply.text(), /Invalid or interrupted ChatGPT stream/);
+  assert.equal(cancels, 1);
+  assert.equal(body.locked, false);
+});
+
+test('a headerless subscription stream rejects an echoed credential in the first or a later data event', async t => {
+  const { login, credentials, file } = await mock(t);
+  await login();
+  const echo = readOAuth(file).accounts[ACCOUNT]!.accessToken!;
+  const leaked = 'data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: echo }) + '\n\n';
+  for (const prefix of ['', created]) {
+    const send = subscriptionFetch(credentials.get, async () => new Response(Buffer.from(prefix + leaked + completed)));
+    const reply = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.equal(reply.status, prefix ? 200 : 502);
+    if (prefix) await assert.rejects(reply.text(), error => !String(error).includes(echo));
+    else assert.ok(!(await reply.text()).includes(echo));
+  }
+});
+
 test('SSE failures use exact codes, distinguish local backoff, and reject stale streams', async t => {
   const { login, credentials, file } = await mock(t);
   await login();
@@ -1133,20 +1288,21 @@ test('cancelling a late 401 while verification is pending does not retry or fini
   assert.equal(oauthStatus(f.file).status, 'ok');
 });
 
-for (const cause of ['same', 'downgrade', 'signature', 'outage']) test(`SSE crossing a held rotation delivers only a verified same grant: ${cause}`, async t => {
+for (const header of [false, true]) for (const cause of ['same', 'downgrade', 'signature', 'outage'])
+test(`SSE crossing a held rotation delivers only a verified same grant: ${cause}, SSE header=${header}`, async t => {
   const f = await heldRotation(t);
   const readerReady = deferred(), late = deferred();
   const upstream = new ReadableStream<Uint8Array>({
     async pull(c) {
       readerReady.resolve(); await late.promise;
-      c.enqueue(new TextEncoder().encode('data: {"type":"response.completed","response":{"status":"completed"}}\n\n'));
+      c.enqueue(Buffer.from(completed));
       c.close();
     },
   }, { highWaterMark: 0 });
   const send = subscriptionFetch(f.credentials.get, async () =>
-    new Response(upstream, { headers: { 'content-type': 'text/event-stream' } }), f.session);
-  const reply = await send(RESOURCE + '/responses', { method: 'POST' });
-  const reading = reply.text().then(text => text.includes('response.completed'), () => false);
+    new Response(upstream, header ? { headers: { 'content-type': 'text/event-stream' } } : {}), f.session);
+  const reading = send(RESOURCE + '/responses', { method: 'POST' })
+    .then(reply => reply.text()).then(text => text.includes('response.completed'), () => false);
   await readerReady.promise;
   if (cause === 'downgrade') f.state.scope = 'openid';
   if (cause === 'signature') f.state.badSignature = true;
