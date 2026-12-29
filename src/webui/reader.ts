@@ -1,4 +1,4 @@
-import { subscription } from '../oauth-store.js';
+import { CHATGPT, subscription } from '../oauth-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -10,7 +10,7 @@ import { developmentKinds, isDevelopment, OPENING_LIFE_WAKES, type DevelopmentKi
 import { residentDisplayName, type Config } from '../config.js';
 import { rehydratePendingImages, type ContextCheckpoint, type PendingImageRef } from '../context.js';
 import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
-import { DEFAULT_TIME_ZONE, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
+import { DEFAULT_TIME_ZONE, dayStartMs, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
 import { readLifeHistory } from './life/history.js';
 import {
@@ -28,9 +28,10 @@ import {
   readWorkingContextMeta,
   type UsageGroup,
 } from '../store/queries.js';
-import { nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
+import { modelRequestTraceSql, nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
 import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, redactHeaderFragments, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, roundUsageCost, subscriptionEstimate, type PricingConfig } from './workbench.js';
+import type { RuntimeError } from './diagnostics.js';
 
 export type AnalyticsWindow = '24h' | '7d' | '30d';
 
@@ -413,12 +414,80 @@ function previewText(value: unknown, secrets: readonly string[]) {
   return clean.length > 96 ? clean.slice(0, 95) + '…' : clean;
 }
 
+/** Match the charged attempts to the same ordered request updates for analytics and the daily limit. */
+function* modelCalls(db: DatabaseSync, since: number, now: number) {
+  const startedAtByCall = new Map<string, number>();
+  const requests = new Map<string, Record<string, any>>();
+  for (const row of readModelRequestTraces(db, since - 3_600_000)) {
+    const item = safeParse<Record<string, any>>(row.data, {});
+    if (typeof item.callId !== 'string') continue;
+    if (row.kind === 'model_request_started' && !startedAtByCall.has(item.callId)) {
+      startedAtByCall.set(item.callId, Number(row.at));
+    }
+    requests.set(item.callId, { ...requests.get(item.callId), ...item });
+  }
+  for (const row of db.prepare('SELECT id, at FROM calls WHERE at>=? AND at<=? ORDER BY at ASC').iterate(since, now)) {
+    const callId = String(row.id);
+    yield { callId, callAt: Number(row.at), item: requests.get(callId), startedAt: startedAtByCall.get(callId) };
+  }
+}
+
+function measured(usage: Record<string, number> | undefined) {
+  return usage && ['input', 'output', 'cacheRead', 'cacheWrite'].every(field => Number.isFinite(usage[field]) && usage[field]! >= 0);
+}
+
+function requestCost(item: Record<string, any>, pricing?: PricingConfig) {
+  const { provider = 'unknown', model = 'unknown', usage, billingMode } = item;
+  return billingMode === 'subscription'
+    ? subscriptionEstimate(pricing, provider, model, usage, usage.cost?.total).estimatedCost
+    : pricing ? estimateUsageCost(pricing, provider, model, usage) : null;
+}
+
+interface Projection {
+  activeDays: number;
+  projectedMonthlyCost: number | null;
+  projectedMonthlySubscriptionEquivalent: number | null;
+}
+
+/** Reuse completed local days during today's calls. Never project from a partial or unpriced day. */
+function budgetCosts(db: DatabaseSync, today: number, now: number, timeZone: string, pricing: PricingConfig, previous?: Projection) {
+  const days = [];
+  let start = today;
+  for (let i = 0; i <= (previous ? 0 : 7); i++) {
+    days.push({ start, api: 0, equivalent: 0, priced: 0, unpriced: 0 });
+    start = dayStartMs(start - 1, timeZone);
+  }
+  let index = days.length - 1;
+  for (const { callAt, item } of modelCalls(db, days[index]!.start, now)) {
+    while (index > 0 && callAt >= days[index - 1]!.start) index--;
+    const day = days[index]!;
+    const cost = item && measured(item.usage) ? requestCost(item, pricing) : null;
+    if (!item || cost === null) { day.unpriced++; continue; }
+    day.priced++;
+    if (item.billingMode === 'subscription') day.equivalent += cost;
+    else day.api += cost;
+  }
+  const current = days[0]!;
+  const active = days.slice(1).filter(day => day.priced && !day.unpriced);
+  const project = (field: 'api' | 'equivalent') => active.length < 3 ? null
+    : roundUsageCost(active.reduce((sum, day) => sum + day[field], 0) * 30 / active.length);
+  return {
+    apiCostToday: current.priced ? roundUsageCost(current.api) : null,
+    subscriptionEquivalentToday: current.priced ? roundUsageCost(current.equivalent) : null,
+    unpricedCallsToday: current.unpriced,
+    projection: previous ?? {
+      activeDays: active.length, projectedMonthlyCost: project('api'), projectedMonthlySubscriptionEquivalent: project('equivalent'),
+    },
+  };
+}
+
 /**
  * Reads the life database without the daemon lease and never writes to it, so the page can look while the daemon runs or after it stops.
  * Shares read-only SQL queries with Store via src/store/queries.ts; changes to memory go through management commands (ADR-0003, ADR-0020).
  */
 export class LifeReader {
   private unrelatedMedia?: ChronicleArchive;
+  private budgetCache?: { history: string; latest: string; costs: ReturnType<typeof budgetCosts> };
   constructor(private path: string, private chronicleConfig: ChronicleConfig | (() => ChronicleConfig) = {}) {}
   private read<T>(work: (db: DatabaseSync) => T, fallback: T): T {
     if (!existsSync(this.path)) return fallback;
@@ -1100,6 +1169,59 @@ export class LifeReader {
     }, []);
   }
 
+  /** Polling overview should not reconstruct model usage on every refresh. */
+  budget(config: Config | undefined, pricing: PricingConfig, now = Date.now()) {
+    const timeZone = config?.timeZone ?? DEFAULT_TIME_ZONE;
+    const today = dayStartMs(now, timeZone);
+    const limit = config?.limits.modelCallsPerDay ?? null;
+    const empty = {
+      modelCallsToday: 0, modelCallsPerDayLimit: limit, remainingCalls: limit, currency: pricing.currency,
+      apiCostToday: null as number | null, subscriptionEquivalentToday: null as number | null, unpricedCallsToday: 0,
+      activeDays: 0, projectedMonthlyCost: null as number | null, projectedMonthlySubscriptionEquivalent: null as number | null,
+    };
+    return this.read(db => {
+      db.exec('BEGIN');
+      const modelCallsToday = Number(db.prepare('SELECT count(*) AS n FROM calls WHERE at>=?').get(today)!.n);
+      // Trace insertion order, rather than the clock, determines the last update.
+      const last = db.prepare(`SELECT max(id) AS id FROM trace WHERE ${modelRequestTraceSql} AND at>=? AND at<?`);
+      const history = JSON.stringify([timeZone, today, pricing, last.get(today - 8 * 86_400_000, today)!.id]);
+      const latest = JSON.stringify([modelCallsToday, last.get(today, now + 1)!.id]);
+      if (this.budgetCache?.history !== history || this.budgetCache.latest !== latest) {
+        const previous = this.budgetCache?.history === history ? this.budgetCache.costs.projection : undefined;
+        this.budgetCache = { history, latest, costs: budgetCosts(db, today, now, timeZone, pricing, previous) };
+      }
+      const { projection, ...costs } = this.budgetCache.costs;
+      return { ...empty, modelCallsToday, remainingCalls: limit === null ? null : Math.max(0, limit - modelCallsToday), ...costs, ...projection };
+    }, empty);
+  }
+
+  recentErrors(config?: Config): RuntimeError[] {
+    return this.read(db => {
+      // Bound work on busy installations, even when all recent runs succeeded.
+      const rows = db.prepare(`SELECT at, kind, data FROM trace WHERE id > (SELECT max(id) - 256 FROM trace)
+        AND kind IN ('thought_error','runtime_error','review_stopped','consolidation_stopped','recall_error',
+          'chatgpt_quota_cooldown','chatgpt_unavailable')
+        ORDER BY id DESC LIMIT 6`).all();
+      return rows.flatMap<RuntimeError>(row => {
+        const data = safeParse<{ reason?: string; message?: string; retryAfter?: number }>(row.data, {});
+        if (data.reason === 'task_cancelled') return [];
+        const source = String(row.kind);
+        const at = Number(row.at);
+        if (source === 'chatgpt_quota_cooldown' || source === 'chatgpt_unavailable') {
+          const quotaExceeded = source === 'chatgpt_quota_cooldown';
+          return [{ at, source, target: 'main', billingMode: 'subscription', quotaExceeded, retryAt: data.retryAfter,
+            message: quotaExceeded ? 'Subscription quota exhausted.' : 'Subscription unavailable.' }];
+        }
+        if (typeof data.message !== 'string') return [];
+        const target = source === 'thought_error' ? 'main' : source === 'review_stopped' ? 'review'
+          : source === 'consolidation_stopped' ? 'compaction' : source === 'recall_error' ? 'recall' : 'runtime';
+        const model = target === 'main' ? config?.model : target === 'review' ? config?.review?.model ?? config?.model
+          : target === 'compaction' ? config?.compaction.model ?? config?.model : undefined;
+        return [{ at, source, target, message: data.message, billingMode: model ? model.apiKeyEnv === CHATGPT ? 'subscription' : 'api' : undefined }];
+      }).slice(0, 5);
+    }, []);
+  }
+
   /** Extended model usage analytics: 24h/7d/30d windows, daily/hourly series, purpose breakdown, cache-hit health, top requests, and optional cost estimates. */
   modelUsage(now = Date.now(), options: { window?: AnalyticsWindow; pricing?: PricingConfig } = {}): ModelUsageReport {
     const window: AnalyticsWindow = options.window === '7d' || options.window === '30d' ? options.window : '24h';
@@ -1107,18 +1229,6 @@ export class LifeReader {
     return this.read(db => {
       const spanMs = window === '30d' ? 30 * 86_400_000 : window === '7d' ? 7 * 86_400_000 : 86_400_000;
       const since = now - spanMs;
-      const traceLookback = since - 3_600_000;
-
-      const startedAtByCall = new Map<string, number>();
-      const requests = new Map<string, Record<string, any>>();
-      for (const row of readModelRequestTraces(db, traceLookback)) {
-        const item = safeParse<Record<string, any>>(row.data, {});
-        if (typeof item.callId !== 'string') continue;
-        if (row.kind === 'model_request_started' && !startedAtByCall.has(item.callId)) {
-          startedAtByCall.set(item.callId, Number(row.at));
-        }
-        requests.set(item.callId, { ...requests.get(item.callId), ...item, _traceAt: Number(row.at) });
-      }
 
       // Build continuous time-series buckets for the requested window.
       const buckets = new Map<string, UsageSeriesPoint>();
@@ -1177,11 +1287,8 @@ export class LifeReader {
       let totalCost = 0;
       const topCandidates: TopUsageRequest[] = [];
 
-      for (const row of db.prepare('SELECT id, at FROM calls WHERE at>=? AND at<=? ORDER BY at ASC').all(since, now)) {
+      for (const { callId, callAt, item, startedAt } of modelCalls(db, since, now)) {
         total++;
-        const callId = String(row.id);
-        const callAt = Number(row.at);
-        const item = requests.get(callId);
         if (!item) { unclassified++; continue; }
 
         const owner = String(item.owner ?? 'main');
@@ -1220,7 +1327,7 @@ export class LifeReader {
         else { group.unfinished++; totals.unfinished++; }
 
         const usage = item.usage;
-        if (!usage || !['input', 'output', 'cacheRead', 'cacheWrite'].every(field => Number.isFinite(usage[field]) && usage[field] >= 0)) {
+        if (!measured(usage)) {
           group.unknownUsage++;
           totals.unknownUsage++;
           continue;
@@ -1247,10 +1354,7 @@ export class LifeReader {
         totals.totalTokens += reqTotal;
         if (reasoning !== null) totals.reasoning = (totals.reasoning ?? 0) + reasoning;
 
-        const counts = { input, cacheRead, cacheWrite, output };
-        const reqCost = billing.billingMode
-          ? subscriptionEstimate(pricing, provider, model, counts, usage.cost?.total).estimatedCost
-          : pricing ? estimateUsageCost(pricing, provider, model, counts) : null;
+        const reqCost = requestCost(item, pricing);
         if (reqCost !== null) {
           coveredCalls++;
           totalCost += reqCost;
@@ -1269,7 +1373,6 @@ export class LifeReader {
           seriesBucket.totalTokens += reqTotal;
         }
 
-        const startedAt = startedAtByCall.get(callId);
         const finishedAt = Number.isFinite(item.finishedAt) ? Number(item.finishedAt) : undefined;
         const durationMs = startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt ? finishedAt - startedAt : null;
 

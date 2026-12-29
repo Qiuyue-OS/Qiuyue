@@ -42,6 +42,13 @@ export const customApiCompatSchemas = {
 } as const;
 export type CustomApi = keyof typeof customApiCompatSchemas;
 export type DeferredToolsMode = 'auto' | 'always' | 'in-place-only' | 'never';
+/** Explicit keyless mode for custom OpenAI-compatible servers. Never read this as a credential. */
+export const LOCAL_NO_AUTH = 'QIUYUE_LOCAL_NO_AUTH';
+
+export function localModelBaseUrl(value: string) {
+  const base = value.trim().replace(/\/+$/, '').replace(/\/v1\/models$/, '/v1');
+  return /^https?:\/\/[^/]+$/i.test(base) ? base + '/v1' : base;
+}
 
 const thinkingLevels: ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const cacheRetentions: CacheRetention[] = ['none', 'short', 'long'];
@@ -291,6 +298,9 @@ export function rejectCredentialHeaders(headers: unknown) {
 export function validateModelConfig(config: ModelConfig) {
   for (const field of ['id', 'provider', 'apiKeyEnv'] as const) if (typeof config[field] !== 'string' || !config[field].trim()) throw new Error(`model.${field} must not be empty.`);
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.apiKeyEnv)) throw new Error('model.apiKeyEnv must be a credential name.');
+  if (config.apiKeyEnv === LOCAL_NO_AUTH && config.api !== 'openai-completions') {
+    throw new Error('Keyless models require a custom OpenAI-compatible chat completions endpoint.');
+  }
   if (config.apiKeyEnv === CHATGPT && (config.provider !== 'openai' || (config.api && config.api !== 'openai-responses')
     || (config.baseUrl !== undefined && config.baseUrl !== RESOURCE))) {
     throw new Error('ChatGPT requires openai, openai-responses and https://api.openai.com/v1.');

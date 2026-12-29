@@ -6,14 +6,18 @@ import { existsSync, readFileSync } from 'node:fs';
 import { writeAtomic } from './files.js';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { Type } from 'typebox';
 import { CREDENTIAL_ENV_PATTERN } from '../app-manifest.js';
 import { DRAWING_MANIFEST } from '../apps/drawing/index.js';
 import type { Config } from '../config.js';
+import { LOCAL_NO_AUTH, localModelBaseUrl } from '../model-config.js';
 import { compatKeysForApi, createModelBackend, supportedThinkingLevels, validateModelConfig, type ModelConfig } from '../model.js';
 import { EmbeddingClient } from '../embedding.js';
 import { hash } from './files.js';
 import { subscriptionEstimate, type PricingConfig } from './workbench.js';
 import { credentialTarget, firstCredentialName, trimCredentialName } from './public/credential-target.js';
+import { RED_PNG_BASE64 } from '../probe.js';
+import { scrubDiagnosticText } from './diagnostics.js';
 
 export const providerApis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions'] as const;
 /**
@@ -30,6 +34,7 @@ function checkProfile(profile: ProviderProfile) {
   try { url = new URL(profile.baseUrl); } catch { /* reported below */ }
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error(`${profile.name}: the base URL must be HTTP/HTTPS without credentials, query parameters, or a fragment.`);
   checkCredentialName(profile.apiKeyEnv);
+  if (profile.apiKeyEnv === LOCAL_NO_AUTH && profile.api !== 'openai-completions') throw new Error('Keyless models require openai-completions.');
   if (profile.apiKeyEnv === CHATGPT && (profile.api !== 'openai-responses' || profile.baseUrl !== RESOURCE)) throw new Error('ChatGPT requires OpenAI Responses at ' + RESOURCE);
   if (profile.compat !== undefined && (!profile.compat || typeof profile.compat !== 'object' || Array.isArray(profile.compat))) throw new Error(`${profile.name}: compat must be an object.`);
 }
@@ -83,6 +88,7 @@ export async function remoteModels(profile: ProviderProfile, request: typeof fet
 export async function remoteModelList(profile: ProviderProfile, request: typeof fetch, credential: CredentialReader) {
   const entries = await remoteModelEntries(profile, request, credential);
   const models = entries.map(item => item.id);
+  if (profile.apiKeyEnv === LOCAL_NO_AUTH) return { models: models.sort(), baseUrl: localModelBaseUrl(profile.baseUrl) };
   if (profile.apiKeyEnv !== CHATGPT) return { models: models.sort() };
   return {
     ...subscription(profile.apiKeyEnv), models,
@@ -113,7 +119,7 @@ export async function remoteModelEntries(profile: ProviderProfile, request: type
       return [{ id: item.slug, displayName: typeof item.display_name === 'string' && item.display_name.trim() ? item.display_name : item.slug }];
     });
   }
-  const key = credential(profile.apiKeyEnv);
+  const key = profile.apiKeyEnv === LOCAL_NO_AUTH ? undefined : credential(profile.apiKeyEnv);
   if (profile.api === 'google-generative-ai' || profile.api === 'google-interactions') {
     // Match the generation adapter: baseUrl already includes the API version (usually /v1beta).
     const url = new URL(`${trimmed(profile.baseUrl)}/models`);
@@ -139,23 +145,63 @@ export async function remoteModelEntries(profile: ProviderProfile, request: type
   }
   const anthropic = profile.api === 'anthropic-messages';
   const headers: Record<string, string> = anthropic ? { 'anthropic-version': '2023-06-01', ...(key ? { 'x-api-key': key } : {}) } : (key ? { Authorization: `Bearer ${key}` } : {});
-  const base = trimmed(profile.baseUrl);
+  const base = profile.apiKeyEnv === LOCAL_NO_AUTH ? localModelBaseUrl(profile.baseUrl) : trimmed(profile.baseUrl);
   // A base URL may stop before /v1, as the main model's often does.
   const urls = base.endsWith('/v1') ? [`${base}/models`] : [`${base}/models`, `${base}/v1/models`];
+  // Local servers often serve a web app (HTTP 200 HTML) on unversioned paths.
+  if (!anthropic && new URL(base).pathname === '/') urls.reverse();
   let failure = '';
   for (const url of urls) {
     const response = await request(url, { headers, signal, redirect: 'error' });
-    if (!response.ok) { failure = `HTTP ${response.status} from ${url}`; continue; }
-    const body = await response.json() as { data?: RemoteModelEntry[] };
+    if (!response.ok) {
+      failure = `HTTP ${response.status} from ${url}`;
+      if (response.status !== 404) break;
+      continue;
+    }
+    const body = await response.json().catch(error => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    }) as { data?: RemoteModelEntry[] } | null;
     if (!Array.isArray(body?.data)) { failure = `${url} did not return a model list.`; continue; }
     return body.data.filter(item => typeof item?.id === 'string' && item.id);
   }
   throw new Error(`The model list could not be read: ${failure}.`);
 }
 
-/** Valid 32x32 solid red RGB PNG (96 bytes) used to verify that custom endpoints accept image inputs when requireVision is set. */
-export const VISION_PROBE_PNG_BASE64 =
-  'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJ0lEQVR42u3NsQkAAAjAsP7/tF7hIASyp6lTCQQCgUAgEAgEgi/BAjLD/C5w/SM9AAAAAElFTkSuQmCC';
+export const setupEnvironmentKeys = [
+  'DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY',
+  'OPENROUTER_API_KEY', 'MOONSHOT_API_KEY', 'DASHSCOPE_API_KEY', 'ZHIPU_API_KEY',
+];
+
+/** Auto-discovery only talks to fixed loopback addresses, without credentials or redirects. */
+export async function localProbes(request: typeof fetch = fetch, environment: NodeJS.ProcessEnv = process.env) {
+  const env = Object.fromEntries(setupEnvironmentKeys.map(name => [name, Boolean(environment[name]?.trim())]));
+  const signal = AbortSignal.timeout(1200);
+  const probes = await Promise.all([
+    { id: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1' },
+    { id: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1' },
+  ].map(async target => {
+    try {
+      const entries = await remoteModelEntries({
+        ...target, name: target.id, api: 'openai-completions', apiKeyEnv: LOCAL_NO_AUTH,
+      }, request, () => undefined, signal);
+      const models = [...new Set(entries.map(entry => entry.id.trim()).filter(Boolean))].slice(0, 100);
+      return { ...target, reachable: true, models };
+    } catch {
+      return { ...target, reachable: false, models: [] };
+    }
+  }));
+  return { probes, env, keylessApiKeyEnv: LOCAL_NO_AUTH };
+}
+
+/** Explicit environment reuse during setup is limited to the catalog's original endpoint and key. */
+export async function allowsSetupEnvironment(model: Record<string, unknown>) {
+  if (model.api || model.baseUrl || typeof model.apiKeyEnv !== 'string' || !setupEnvironmentKeys.includes(model.apiKeyEnv)
+    || !environmentCredential(model.apiKeyEnv)?.trim()) return false;
+  return (await catalogVisionProviders()).some(entry => entry.id === model.provider && entry.apiKeyEnv === model.apiKeyEnv);
+}
+
+export const VISION_PROBE_PNG_BASE64 = RED_PNG_BASE64;
 
 /** Send one short request to a model configuration and report what came back. */
 export async function testModel(
@@ -167,21 +213,47 @@ export async function testModel(
   validateModelConfig(config);
   const { model, stream } = createModelBackend(config, credential, options);
   const started = Date.now();
-  const shouldProbeImage = options.probeImage ?? Boolean(options.requireVision !== false && config.api);
+  const shouldProbeImage = options.probeImage ?? options.requireVision !== false;
   const userContent = shouldProbeImage
     ? [
       { type: 'text' as const, text: 'ping' },
       { type: 'image' as const, mimeType: 'image/png', data: VISION_PROBE_PNG_BASE64 },
     ]
     : 'ping';
-  const context = normalizeContext({ systemPrompt: 'This is a connection test. Reply with OK.', messages: [{ role: 'user', content: userContent, timestamp: started }] });
+  const context = normalizeContext({
+    systemPrompt: shouldProbeImage ? 'Connection test. Call probe_ok once.' : 'This is a connection test. Reply with OK.',
+    tools: shouldProbeImage ? [{ name: 'probe_ok', description: 'Confirm the test.', parameters: Type.Object({}) }] : undefined,
+    messages: [{ role: 'user', content: userContent, timestamp: started }],
+  });
   const reasoning = config.thinkingLevel === 'off' ? undefined : config.thinkingLevel;
-  const reply = await stream(model, context, { maxTokens: Math.min(reasoning ? 4096 : 1024, model.maxTokens), reasoning, signal: AbortSignal.timeout(timeoutMs) }).result();
-  if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? `The model stopped: ${reply.stopReason}.`);
+  let httpStatus: number | undefined;
+  let retryAt: number | undefined;
+  const reply = await stream(model, context, {
+    maxTokens: Math.min(reasoning ? 4096 : 1024, model.maxTokens), reasoning,
+    signal: AbortSignal.timeout(timeoutMs), maxRetries: 0, cacheRetention: 'none',
+    onResponse: response => {
+      httpStatus = response.status;
+      const retry = response.headers['retry-after'];
+      if (retry) retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+    },
+  }).result();
+  if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
+    const message = reply.errorMessage ?? `The model stopped: ${reply.stopReason}.`;
+    throw Object.assign(new Error(message), { status: httpStatus, retryAt, name: reply.stopReason === 'aborted' ? 'AbortError' : 'Error' });
+  }
   const text = reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
   const estimate: Partial<ReturnType<typeof subscriptionEstimate>> = config.apiKeyEnv === CHATGPT
     ? subscriptionEstimate(options.pricing, model.provider, model.id, reply.usage, reply.usage.cost.total) : {};
-  return { ...subscription(config.apiKeyEnv), ...estimate, ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage };
+  const toolCall = reply.content.some(block => block.type === 'toolCall' && block.name === 'probe_ok');
+  const ms = Date.now() - started;
+  return {
+    billingMode: config.apiKeyEnv === CHATGPT ? 'subscription' : 'api', ...estimate,
+    ok: true, ms, latencyMs: ms, authOk: true, upstreamStatus: httpStatus ?? null,
+    text: scrubDiagnosticText(text, config.apiKeyEnv === LOCAL_NO_AUTH ? [] : [credential(config.apiKeyEnv) ?? '']).slice(0, 500),
+    stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage,
+    vision: shouldProbeImage ? 'accepted' : 'untested',
+    toolCalling: !shouldProbeImage ? 'untested' : toolCall ? 'verified' : 'unconfirmed',
+  };
 }
 
 export async function testEmbedding(config: Config['embedding'], credential: CredentialReader = environmentCredential) {

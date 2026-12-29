@@ -1,0 +1,317 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { loadConfig } from '../src/config.js';
+import { modelReadiness } from '../src/model.js';
+import { LOCAL_NO_AUTH } from '../src/model-config.js';
+import { Store } from '../src/store.js';
+import { classifyError, diagnoseError } from '../src/webui/diagnostics.js';
+import { localProbes } from '../src/webui/providers.js';
+import { LifeReader } from '../src/webui/reader.js';
+import { WebUi } from '../src/webui/server.js';
+import { normalizePricing } from '../src/webui/workbench.js';
+import { deferred } from './helpers.js';
+
+const secret = 'private-model-credential';
+const token = 'private-management-token';
+
+async function setup(t: TestContext, managed = false) {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-setup-'));
+  const path = join(dir, 'config.json');
+  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  raw.model = { provider: 'openai', id: 'gpt-4.1', apiKeyEnv: 'SETUP_TEST_KEY' };
+  raw.identity.name = 'Private Name';
+  raw.timeZone = 'Asia/Shanghai';
+  raw.life.enabled = false;
+  raw.limits.modelCallsPerDay = 10;
+  writeFileSync(path, JSON.stringify(raw));
+  writeFileSync(join(dir, raw.personaFile), 'Private persona text');
+  const credentials = join(dir, 'credentials.json');
+  writeFileSync(credentials, JSON.stringify({ version: 1, credentials: { SETUP_TEST_KEY: secret }, changes: [] }));
+  const paths = WebUi.paths(path);
+  const store = new Store(paths.database);
+  const ui = new WebUi(path, token, paths, { managed });
+  const server = await ui.listen('127.0.0.1', 0);
+  t.after(async () => {
+    await ui.closeAsync();
+    server.closeAllConnections();
+    server.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  const send = fetch;
+  async function call(route: string, data?: unknown, authenticated = true) {
+    const res = await send(base + route, {
+      method: data ? 'POST' : 'GET',
+      headers: { Authorization: authenticated ? 'Bearer ' + token : '', 'Content-Type': 'application/json' },
+      body: data ? JSON.stringify(data) : undefined,
+    });
+    return { status: res.status, body: await res.json() as any };
+  }
+  return { call, path, store, raw, credentials };
+}
+
+test('local discovery starts both loopback requests together, limits IDs and returns only environment booleans', async () => {
+  const requests: string[] = [];
+  const signals: AbortSignal[] = [];
+  const pending = deferred<Response>();
+  const probing = localProbes(async (url, init) => {
+    requests.push(String(url));
+    assert.equal(init?.redirect, 'error');
+    assert.equal(new Headers(init?.headers).has('authorization'), false);
+    signals.push(init!.signal!);
+    if (requests.length === 1) return pending.promise;
+    return Response.json({ data: [{ id: 'qwen' }, {}, { id: 'qwen' }, { id: '  ' }] });
+  }, { DEEPSEEK_API_KEY: secret, OPENAI_API_KEY: '  ', UNKNOWN_SECRET: 'never shared' });
+  assert.deepEqual(requests, ['http://127.0.0.1:11434/v1/models', 'http://127.0.0.1:1234/v1/models']);
+  assert.ok(signals[0] instanceof AbortSignal && signals[0] === signals[1]);
+  pending.resolve(Response.json({ data: Array.from({ length: 120 }, (_, i) => ({ id: 'model-' + i })) }));
+  const data = await probing;
+  assert.equal(data.probes[0]!.models.length, 100);
+  assert.deepEqual(data.probes[1], { id: 'lmstudio', baseUrl: 'http://127.0.0.1:1234/v1', reachable: true, models: ['qwen'] });
+  assert.deepEqual(data.env, {
+    DEEPSEEK_API_KEY: true, OPENAI_API_KEY: false, ANTHROPIC_API_KEY: false, GEMINI_API_KEY: false,
+    OPENROUTER_API_KEY: false, MOONSHOT_API_KEY: false, DASHSCOPE_API_KEY: false, ZHIPU_API_KEY: false,
+  });
+  assert.ok(!JSON.stringify(data).includes(secret));
+});
+
+test('a hanging server times out without suppressing the healthy local server or receiving a cloud credential', async () => {
+  let timedOut = false;
+  const headers: string[][] = [];
+  const result = await localProbes(async (url, options) => {
+    headers.push([...new Headers(options?.headers).keys()]);
+    if (String(url).includes(':1234')) return Response.json({ data: [{ id: 'local' }] });
+    return new Promise<Response>((_, reject) => {
+      const limit = setTimeout(() => reject(new Error('Probe did not abort within the deadline')), 2500);
+      options!.signal!.addEventListener('abort', () => {
+        clearTimeout(limit);
+        timedOut = true;
+        reject(options!.signal!.reason);
+      });
+    });
+  }, { OPENAI_API_KEY: secret, LOCAL_API_KEY: secret, [LOCAL_NO_AUTH]: secret });
+  assert.ok(timedOut);
+  assert.deepEqual(headers, [[], []]);
+  assert.equal(result.probes[0]!.reachable, false);
+  assert.deepEqual(result.probes[1]!.models, ['local']);
+});
+
+test('HTTP and transport diagnostics use five categories and preserve unknown errors with scrubbed bounded detail', () => {
+  for (const [category, cases] of Object.entries({
+    auth: [{ status: 401, message: 'HTTP 500 timed out' }, 'HTTP 403 Forbidden'], quota_or_rate_limit: ['402: Payment required', 'API error (429): no credit'],
+    not_found: ['HTTP 404'], server_error: [{ statusCode: 503 }, '500 Internal Server Error'],
+    network: ['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'fetch failed', 'UND_ERR_CONNECT_TIMEOUT', 'request timed out',
+      new DOMException('Stopped', 'AbortError'), { cause: { code: 'ECONNRESET' } }],
+    unknown: ['invalid model', 'vendor code 401', 'HTTP 400 invalid input', 'HTTP 422 timeout setting'],
+  })) {
+    for (const input of cases) assert.equal(classifyError(input), category, String(input));
+  }
+  const info = diagnoseError('HTTP 429\nAuthorization: Bearer raw-access\n' + secret + ' user@example.com https://url.test/?token=hidden\n' + 'x'.repeat(900),
+    [secret], { target: 'model' });
+  assert.equal(info.upstreamStatus, 429);
+  assert.ok(info.hint.en && info.hint.zh && info.rawDetail.length <= 600);
+  assert.doesNotMatch(JSON.stringify(info), /raw-access|private-model|user@example|hidden/);
+});
+
+test('custom keyless discovery, one real Pi tool and image request, save and startup readiness never use an API key', async t => {
+  const { call, path, credentials } = await setup(t, true);
+  const hits: { url: string; auth?: string; body: string }[] = [];
+  let status = 200;
+  const endpoint = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    hits.push({ url: req.url!, auth: req.headers.authorization, body });
+    if (status !== 200) {
+      res.writeHead(status, { 'content-type': 'application/json', 'retry-after': '60' });
+      return res.end(JSON.stringify({ error: { message: 'denied ephemeral-value ' + secret } }));
+    }
+    if (req.url === '/v1/models') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      return res.end(JSON.stringify({ data: [{ id: 'test-vision' }] }));
+    }
+    const delta = { role: 'assistant', tool_calls: [{ index: 0, id: 'call_test', type: 'function', function: { name: 'probe_ok', arguments: '{}' } }] };
+    const event = { id: 'test', object: 'chat.completion.chunk', model: 'test-vision', choices: [{ index: 0, delta, finish_reason: 'tool_calls' }] };
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: ' + JSON.stringify(event) + '\n\ndata: [DONE]\n\n');
+  });
+  endpoint.listen(0, '127.0.0.1');
+  await once(endpoint, 'listening');
+  t.after(() => { endpoint.closeAllConnections(); endpoint.close(); });
+  const baseUrl = 'http://127.0.0.1:' + (endpoint.address() as AddressInfo).port;
+  const before = readFileSync(credentials, 'utf8');
+  const provider = { id: 'test', name: 'vLLM', api: 'openai-completions', apiKeyEnv: LOCAL_NO_AUTH, baseUrl };
+  const configHash = (await call('/api/config')).body.hash;
+  const secretRevision = (await call('/api/secrets')).body.revision;
+  const listing = await call('/api/providers/models', { provider, configHash, secretRevision });
+  assert.deepEqual(listing.body, { models: ['test-vision'], baseUrl: baseUrl + '/v1' });
+  const model = { provider: 'vLLM', id: 'test-vision', apiKeyEnv: LOCAL_NO_AUTH, api: provider.api,
+    baseUrl, input: ['text', 'image'], contextWindow: 128000, maxTokens: 8192 };
+  const check = await call('/api/test/model', { model, requireVision: true, configHash, secretRevision });
+  assert.equal(check.status, 200, JSON.stringify(check.body));
+  assert.equal(check.body.ok, true);
+  assert.equal(check.body.authOk, true);
+  assert.equal(check.body.vision, 'accepted');
+  assert.equal(check.body.toolCalling, 'verified');
+  assert.equal(check.body.latencyMs, check.body.ms);
+  assert.deepEqual(hits.map(hit => [hit.url, hit.auth]), [['/v1/models', undefined], ['/v1/chat/completions', undefined]]);
+  assert.match(hits[1]!.body, /data:image\/png;base64,/);
+  assert.match(hits[1]!.body, /probe_ok/);
+  const saved = await call('/api/onboarding/model', { model, hash: configHash, secretRevision });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.equal(saved.body.config.raw.model.baseUrl, baseUrl + '/v1');
+  assert.equal(readFileSync(credentials, 'utf8'), before);
+  assert.deepEqual(modelReadiness(loadConfig(path), () => undefined).problems, []);
+  assert.equal((await call('/api/overview')).body.onboarding.modelReady, true);
+  assert.equal((await call('/api/test/model', { model: { ...model, input: ['text'] } })).status, 400);
+  assert.equal(hits.length, 2);
+  for (const code of [401, 429, 503]) {
+    status = code;
+    const result = await call('/api/test/model', { model: { ...model, apiKeyEnv: 'CUSTOM_TEST_KEY' }, apiKey: 'ephemeral-value' });
+    assert.equal(result.status, 400);
+    assert.equal(result.body.upstreamStatus, code);
+    assert.equal(result.body.errorCategory, code === 401 ? 'auth' : code === 429 ? 'quota_or_rate_limit' : 'server_error');
+    assert.equal(result.body.authOk, code === 401 ? false : null);
+    assert.equal(result.body.billingMode, 'api');
+    assert.ok(result.body.retryAt > Date.now());
+    assert.doesNotMatch(JSON.stringify(result.body), /ephemeral-value|private-model-credential/);
+  }
+  assert.equal(hits.length, 5, 'no automatic retries');
+  status = 401;
+  const unavailable = await call('/api/providers/models', { provider });
+  assert.equal(unavailable.status, 400);
+  assert.equal(unavailable.body.errorCategory, 'auth');
+  const full = await call('/api/probe/model', { model: { ...model, apiKeyEnv: 'CUSTOM_TEST_KEY' }, apiKey: 'ephemeral-value' });
+  assert.equal(full.status, 200);
+  assert.equal(full.body.ok, false);
+  assert.equal(full.body.category, 'auth');
+  assert.doesNotMatch(JSON.stringify(full.body), /ephemeral-value|private-model-credential/);
+  const started = await call('/api/service', { action: 'start' });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal((await call('/api/diagnostics/bundle')).body.daemon.ready, true);
+});
+
+test('environment reuse requires the original catalog route and never copies the key to disk', async t => {
+  const original = process.env.DEEPSEEK_API_KEY;
+  process.env.DEEPSEEK_API_KEY = 'synthetic-environment-key';
+  t.after(() => {
+    if (original === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = original;
+  });
+  const { call, credentials } = await setup(t);
+  const before = readFileSync(credentials, 'utf8');
+  const configHash = (await call('/api/config')).body.hash;
+  const secretRevision = (await call('/api/secrets')).body.revision;
+  const model = { provider: 'deepseek', id: 'deepseek-flash', apiKeyEnv: 'DEEPSEEK_API_KEY' };
+  const request = { model, useEnvironment: true, secretRevision, configHash, hash: configHash };
+  const hits: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    hits.push(String(url));
+    if (String(url).includes('127.0.0.1')) throw new TypeError('fetch failed');
+    assert.equal(new Headers(options.headers).get('authorization'), 'Bearer synthetic-environment-key');
+    return Response.json({ error: { message: 'synthetic-environment-key' } }, { status: 403 });
+  });
+  const setupData = (await call('/api/setup/local-probes')).body;
+  assert.equal(setupData.env.DEEPSEEK_API_KEY, true);
+  assert.equal(setupData.keylessApiKeyEnv, LOCAL_NO_AUTH);
+  assert.ok(setupData.probes.every((p: any) => !p.reachable && !p.models.length));
+  assert.doesNotMatch(JSON.stringify(setupData), /synthetic-environment-key/);
+  const wrong = { ...request, model: { ...model, baseUrl: 'http://127.0.0.1:1234/v1' } };
+  for (const route of ['/api/test/model', '/api/onboarding/model']) assert.equal((await call(route, wrong)).status, 409);
+  assert.equal(hits.length, 2);
+  const check = await call('/api/test/model', request);
+  assert.equal(check.status, 400);
+  assert.equal(check.body.upstreamStatus, 403);
+  assert.equal(check.body.category, 'auth');
+  assert.doesNotMatch(JSON.stringify(check.body), /synthetic-environment-key/);
+  assert.equal(hits.length, 3);
+  assert.equal((await call('/api/onboarding/model', request)).status, 200);
+  assert.equal(readFileSync(credentials, 'utf8'), before);
+});
+
+test('budget splits mixed calls on the same model at configured midnight, preserving fractional catalog equivalents', async t => {
+  const { path, store } = await setup(t);
+  const reader = new LifeReader(WebUi.paths(path).database);
+  const config = loadConfig(path);
+  const pricing = normalizePricing({ currency: 'USD', models: { 'openai/gpt-4.1': { input: 2 } } });
+  const now = Date.parse('2026-12-30T00:30:00+08:00');
+  const midnight = now - 1_800_000;
+  const day = 86_400_000;
+  let next = 0;
+  const add = (at: number, id: string, plan = false) => {
+    const callId = 'call' + ++next;
+    store.db.prepare('INSERT INTO calls VALUES (?, ?, ?)').run(callId, at, 'run');
+    const info = { callId, model: id, provider: 'openai', billingMode: plan ? 'subscription' : undefined, status: 'success',
+      usage: { input: 500000, output: 0, cacheRead: 0, cacheWrite: 0, cost: { total: 0.00000023 } } };
+    store.db.prepare('INSERT INTO trace(at,kind,data) VALUES (?, ?, ?)').run(at, 'model_request_finished', JSON.stringify(info));
+  };
+  for (const at of [midnight - 1, midnight - 2 * day, midnight - 8 * day]) add(at, 'gpt-4.1');
+  assert.equal(reader.budget(config, pricing, now).projectedMonthlyCost, null);
+  add(midnight - 3 * day, 'gpt-4.1');
+  add(midnight, 'gpt-4.1');
+  add(midnight + 1, 'gpt-4.1', true);
+  add(midnight + 2, 'catalog-only', true);
+  add(midnight + 3, 'unpriced-api');
+  assert.deepEqual(reader.budget(config, pricing, now), {
+    modelCallsToday: 4, modelCallsPerDayLimit: 10, remainingCalls: 6, currency: 'USD',
+    apiCostToday: 1, subscriptionEquivalentToday: 1.00000023, unpricedCallsToday: 1,
+    activeDays: 3, projectedMonthlyCost: 30, projectedMonthlySubscriptionEquivalent: 0,
+  });
+  assert.equal(reader.budget(config, normalizePricing({ currency: 'CNY', models: {} }), now).subscriptionEquivalentToday, null);
+  assert.equal(reader.budget(config, normalizePricing({ currency: 'USD', models: {} }), now).subscriptionEquivalentToday, 0.00000046);
+});
+
+test('operator diagnostics export only selected IDs and categories, without service messages or identity data', async t => {
+  const { call, store, path } = await setup(t);
+  for (const route of ['/api/diagnostics/bundle', '/api/setup/local-probes']) assert.equal((await call(route, undefined, false)).status, 401);
+  store.log('thought_error', { message: 'HTTP 401 ' + secret + ' ' + token + ' alice@example.com chat content Private Name' });
+  store.log('review_stopped', { reason: 'task_cancelled', message: 'cancelled' });
+  const overview = (await call('/api/overview')).body;
+  assert.equal(overview.budget.modelCallsPerDayLimit, 10);
+  assert.equal(overview.runtimeErrors.length, 1);
+  assert.equal(overview.runtimeErrors[0].errorCategory, 'auth');
+  assert.doesNotMatch(overview.runtimeErrors[0].rawDetail, /private-model|private-management|alice@example/);
+  const diagnostic = await call('/api/diagnostics/bundle');
+  assert.equal(diagnostic.status, 200);
+  assert.equal(diagnostic.body.configValid, true);
+  assert.equal(diagnostic.body.nodeVersion, process.version);
+  assert.deepEqual(diagnostic.body.model, { provider: 'openai', id: 'gpt-4.1' });
+  assert.ok(diagnostic.body.enabledAppIds.includes('gallery'));
+  assert.ok(!diagnostic.body.enabledAppIds.includes('drawing'));
+  assert.equal(diagnostic.body.daemon.running, false);
+  assert.equal(diagnostic.body.recentErrors[0].errorCategory, 'auth');
+  assert.doesNotMatch(JSON.stringify(diagnostic.body), /private|alice|content|persona|chat|credentials|\.sqlite|\.json|rawDetail/i);
+  writeFileSync(path, '{ invalid JSON containing private details');
+  const invalid = (await call('/api/diagnostics/bundle')).body;
+  assert.equal(invalid.configValid, false);
+  assert.equal(invalid.model, null);
+  assert.doesNotMatch(JSON.stringify(invalid), /private|alice/i);
+});
+
+test('home paths, query values, authorization and nested chat payloads stay out of details, logs and the bundle', async t => {
+  const { call, store, path } = await setup(t);
+  const marker = 'DO_NOT_SHARE';
+  const message = [
+    'HTTP 503 /home/DO_NOT_SHARE/config.json',
+    '/models?context=DO_NOT_SHARE',
+    'Authorization: Bearer DO_NOT_SHARE',
+    'HTTP 401 {"error":{"message":"DO_NOT_SHARE","request":{"messages":[{"content":"DO_NOT_SHARE"}]}}}',
+  ].join('\n');
+  writeFileSync(WebUi.paths(path).log, message);
+  store.log('runtime_error', { message, body: { messages: [{ content: marker }] } });
+  const error = (await call('/api/overview')).body.runtimeErrors[0];
+  assert.equal(error.errorCategory, 'server_error');
+  assert.ok(error.safeDetail.includes('HTTP 503'));
+  assert.ok(!JSON.stringify(error).includes(marker));
+  for (const route of ['/api/logs', '/api/diagnostics/bundle']) {
+    const result = await call(route);
+    assert.equal(result.status, 200);
+    assert.doesNotMatch(JSON.stringify(result.body), /DO_NOT_SHARE|manifest|files|backupDir|snapshotDir|databaseBytes/);
+  }
+});

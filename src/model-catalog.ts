@@ -8,6 +8,8 @@ import {
   atModelPath,
   effectiveThinkingLevel,
   independentModelUses,
+  LOCAL_NO_AUTH,
+  localModelBaseUrl,
   modelBudget,
   modelUse,
   supportedThinkingLevels,
@@ -160,7 +162,8 @@ export function resolveModelWithInfo(config: ModelConfig, options: { requireVisi
     const priced = config.apiKeyEnv === CHATGPT ? builtinModels().getModel('openai', config.id) : undefined;
     model = {
       provider: config.provider, id: config.id, name: config.id,
-      api: config.api, baseUrl: config.baseUrl!, input: config.input as Model<Api>['input'],
+      api: config.api, baseUrl: config.apiKeyEnv === LOCAL_NO_AUTH ? localModelBaseUrl(config.baseUrl!) : config.baseUrl!,
+      input: config.input as Model<Api>['input'],
       contextWindow: config.contextWindow!, maxTokens: config.maxTokens!, reasoning: config.reasoning ?? false,
       cost: priced?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       ...(mergedCompat ? { compat: mergedCompat as Model<Api>['compat'] } : {}),
@@ -276,7 +279,7 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
           addsToolsInPlace: addsToolsInPlace(model),
         });
       } catch (error) { problems.push(`${owner} ${purpose}: ${error instanceof Error ? error.message : String(error)}`); }
-      if (credential && !credentialReady(selected.apiKeyEnv, credential)) {
+      if (credential && selected.apiKeyEnv !== LOCAL_NO_AUTH && !credentialReady(selected.apiKeyEnv, credential)) {
         if (selected.apiKeyEnv === CHATGPT) {
           const disabled = credential.oauthFile && oauthStatus(credential.oauthFile).status === 'plan_disabled';
           problems.push(disabled ? PLAN_DISABLED : REAUTH);

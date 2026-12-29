@@ -13,6 +13,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
 import { modelBudget, modelReadiness, modelUse, resolveModel } from '../model.js';
+import { LOCAL_NO_AUTH, localModelBaseUrl } from '../model-config.js';
 import { probeModel } from '../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js';
 import { assertIdleEndpoint, ControlProfileError } from '../control-connection.js';
@@ -93,7 +94,8 @@ import {
   resolveSafeSnapshotDir,
 } from './fs-guards.js';
 import { inspectConfig } from './inspect.js';
-import { ProviderProfiles, catalog, remoteModelList, testEmbedding, testModel, type ProviderProfile } from './providers.js';
+import { ProviderProfiles, allowsSetupEnvironment, catalog, localProbes, remoteModelList, setupEnvironmentKeys, testEmbedding, testModel, type ProviderProfile } from './providers.js';
+import { diagnoseError, diagnosticBundle, safeDetail, safeTraceData } from './diagnostics.js';
 import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow, type ChronicleConfig } from './reader.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
@@ -127,7 +129,13 @@ const loginAssets = new Set(['/app/style.css', '/app/favicon.svg', '/app/login.j
 
 /** Percent-decoding that answers a malformed sequence with nothing, which its caller refuses, rather than with an exception that becomes a 500. */
 const decoded = (value: string) => { try { return decodeURIComponent(value); } catch { return undefined; } };
-class HttpError extends Error { constructor(readonly status: number, message: string) { super(message); } }
+class HttpError extends Error {
+  constructor(readonly status: number, message: string, readonly details?: Record<string, unknown>) { super(message); }
+}
+
+function errorStatus(error: unknown) {
+  return error instanceof HttpError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError || error instanceof ControlProfileError ? 409 : 400;
+}
 
 const REOPEN_MESSAGE = 'Profile paths changed. Close and reopen WebUI before continuing. / 数据路径已变化，请关闭并重新启动管理页进程。';
 function contextWindow(config?: Config) {
@@ -1059,7 +1067,105 @@ export class WebUi {
     return { target, revision, viewKey, config, raw, history, scope, drawing: drawing && !!config?.apps.drawing?.enabled };
   }
 
+  private runtimeErrors(service: unknown, config?: Config) {
+    const errors = this.reader.recentErrors(config);
+    if (isPlainObject(service)) {
+      const message = service.lastError ?? service.error;
+      if (typeof message === 'string' && message) errors.unshift({ at: null, source: 'service', target: 'service', message });
+    }
+    return errors;
+  }
+
+  /** All three model checks enforce the wizard's endpoint and credential binding. */
+  private async modelCheck(body: any, operation: 'list' | 'test' | 'probe') {
+    const started = Date.now();
+    const profile = body?.provider as ProviderProfile;
+    const target = operation === 'list' ? profile : body?.model;
+    const ephemeralKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
+    const anonymous = target?.apiKeyEnv === LOCAL_NO_AUTH;
+    const subscription = target?.apiKeyEnv === CHATGPT;
+    let key: string | undefined;
+    let oauthPath: string | undefined;
+    const diagnostic = (error: unknown) => {
+      let plan;
+      try { if (oauthPath) plan = oauthStatus(oauthPath); } catch { /* Keep the original failure. */ }
+      return diagnoseError(error instanceof HttpError ? error.message : error,
+        [key ?? '', ephemeralKey, ...this.#seenSecrets, this.token], {
+          target: operation === 'list' ? 'models' : 'model', billingMode: subscription ? 'subscription' : 'api',
+          retryAt: plan?.retryAt, quotaExceeded: plan?.quotaExceeded,
+        });
+    };
+    try {
+      if (!isPlainObject(target)) throw new HttpError(400, 'A model or provider configuration is required.');
+      if (anonymous && ephemeralKey) throw new HttpError(400, 'Leave the API key empty for a keyless endpoint.');
+      const environment = operation !== 'list' && body.useEnvironment === true;
+      if (environment && (ephemeralKey || !await allowsSetupEnvironment(body.model))) {
+        throw new ConflictError('Choose the matching built-in provider to use this environment key.');
+      }
+      const configHash = typeof body.configHash === 'string' ? body.configHash : undefined;
+      const secretRevision = typeof body.secretRevision === 'string' ? body.secretRevision : undefined;
+      if (configHash !== undefined) this.files.guardConfig(configHash);
+      const creds = this.files.credentials();
+      if (subscription) oauthPath = creds.get.oauthFile;
+      if (secretRevision !== undefined && secretRevision !== creds.revision) {
+        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before testing.');
+      }
+      if (!anonymous && !subscription && !ephemeralKey && !environment && (configHash !== undefined || secretRevision !== undefined)) {
+        const candidate = operation !== 'list' ? target : {
+          ...profile, provider: typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : profile.name,
+        };
+        let savedModel;
+        try { savedModel = this.files.raw().model; } catch { /* No binding can be verified. */ }
+        if (!modelTargetAllowsCredentialReuse(savedModel, candidate)) {
+          throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
+        }
+      }
+      const name = typeof target.apiKeyEnv === 'string' ? target.apiKeyEnv : '';
+      key = anonymous || subscription ? undefined : ephemeralKey || creds.get(name);
+      const credential = ephemeralKey ? (requested: string) => requested === name ? ephemeralKey : undefined : creds.get;
+      if (operation === 'list') return await remoteModelList(profile, fetch, credential);
+      if (operation === 'probe') {
+        const result = await probeModel(body.model, {
+          credential, requireVision: body.requireVision !== false, checkMidConvoTools: body.checkMidConvoTools !== false,
+        });
+        const { basic, vision, tools, compactionOff } = result.checks;
+        const firstFailed = [basic, vision, tools, compactionOff].find(check => check.status === 'fail' && check.error);
+        const failure = !result.ok && firstFailed ? diagnostic(firstFailed.error) : undefined;
+        const secrets = [key ?? '', ...this.#seenSecrets, this.token];
+        for (const check of Object.values(result.checks)) {
+          if (check.error) check.error = safeDetail(check.error, secrets);
+          if (check.detail) check.detail = safeDetail(check.detail, secrets);
+        }
+        return { ...result, ...failure };
+      }
+      return await testModel(body.model, 60_000, credential, {
+        requireVision: body.requireVision !== false,
+        ...(subscription ? { pricing: this.pricing.read() } : {}),
+      });
+    } catch (error) {
+      const details = diagnostic(error);
+      throw new HttpError(errorStatus(error), details.rawDetail, {
+        ok: false, ...details, latencyMs: Date.now() - started,
+        authOk: details.errorCategory === 'auth' ? false : null,
+        vision: 'untested', toolCalling: 'untested',
+      });
+    }
+  }
+
   private register() {
+    this.on('GET', '/api/setup/local-probes', () => localProbes());
+    this.on('GET', '/api/diagnostics/bundle', async () => {
+      try {
+        const current = this.current();
+        const daemon = await this.probeDaemon();
+        const service = await this.resolveServiceBackend(current.raw)?.state();
+        return diagnosticBundle(current.config, daemon, this.runtimeErrors(service, current.config), this.allKnownSecrets(current),
+          this.mirror.connected ? this.mirror.status?.model : undefined);
+      } catch {
+        // File and database errors may contain home directories or configuration excerpts.
+        throw new HttpError(400, 'Could not prepare a sanitized diagnostic bundle.');
+      }
+    });
     this.on('GET', '/api/overview', async () => {
       const { raw, config, configHash, error } = this.current();
       const serviceBackend = this.resolveServiceBackend(raw);
@@ -1070,6 +1176,11 @@ export class WebUi {
       const personaFile = (() => { try { return this.files.personaPath(raw); } catch { return undefined; } })();
       const credentials = this.files.credentials();
       const changed = changedSince(startedAt, { config: this.files.configPath, persona: personaFile, prompt: this.files.activePromptPath(raw), credentials: credentials.paths.file });
+      const service = serviceBackend ? await serviceBackend.state() : null;
+      const errors = this.runtimeErrors(service, config);
+      const secrets = errors.length ? this.allKnownSecrets({ raw, config }, credentials) : [];
+      const runtimeErrors = errors.map(({ at, source, message, ...context }) => ({ at, source, ...diagnoseError(message, secrets, context) }));
+      const budget = this.reader.budget(config, this.pricing.read());
       const onboarding = this.onboardingSummary(raw, config, {
         daemonRunning: running,
         personaPath: personaFile,
@@ -1092,7 +1203,9 @@ export class WebUi {
         // A pending config edit may give an existing tool namespace a different meaning.
         instanceMeta: config && !changed.includes('config')
           ? Object.entries(config.apps).map(([instanceId, instance]) => ({ instanceId, appId: instance.app })) : [],
-        service: serviceBackend ? await serviceBackend.state() : null,
+        service: service && 'lastError' in service && service.lastError
+          ? { ...service, lastError: safeDetail(service.lastError, secrets) } : service,
+        runtimeErrors, budget,
         desktop: this.desktopInfoPayload(),
         live: { connected: this.mirror.connected, message: this.mirror.message },
         status: status && redactStatusActions(status, () => this.allKnownSecrets({ raw, config }, credentials)),
@@ -1288,7 +1401,7 @@ export class WebUi {
         throw error;
       }
     });
-    this.on('POST', '/api/onboarding/model', ({ body }) => {
+    this.on('POST', '/api/onboarding/model', async ({ body }) => {
       if (!existsSync(this.files.configPath)) {
         throw new HttpError(409, 'config.json does not exist yet. Initialize starter files first.');
       }
@@ -1307,10 +1420,16 @@ export class WebUi {
         throw new HttpError(400, 'Reload the credential list before saving.');
       }
 
+      const environment = body.useEnvironment === true;
+      if (environment && (apiKey || !await allowsSetupEnvironment(body.model))) {
+        throw new ConflictError('Choose the matching built-in provider to use this environment key.');
+      }
       // 1. Validate config version and full candidate config BEFORE touching either file.
       this.files.guardConfig(baseHash);
       const raw = this.files.raw();
-      const nextRaw = { ...raw, model: body.model };
+      const model = body.model.apiKeyEnv === LOCAL_NO_AUTH && typeof body.model.baseUrl === 'string'
+        ? { ...body.model, baseUrl: localModelBaseUrl(body.model.baseUrl) } : body.model;
+      const nextRaw = { ...raw, model };
       const validated = this.files.check(nextRaw);
 
       // 2. Always load & validate credentials.json BEFORE writing config.json — even on the
@@ -1321,7 +1440,9 @@ export class WebUi {
       if (secretRevision !== creds.revision) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
       }
-      if (keyName === CHATGPT) {
+      if (keyName === LOCAL_NO_AUTH) {
+        if (apiKey) throw new HttpError(400, 'Leave the API key empty for a keyless endpoint.');
+      } else if (keyName === CHATGPT) {
         if (apiKey || !credentialReady(keyName, creds.get)) throw new HttpError(400, 'Sign in with ChatGPT and leave the API key empty.');
       } else if (apiKey) {
         const existingEntry = creds.list([keyName]).find(entry => entry.name === keyName);
@@ -1335,7 +1456,7 @@ export class WebUi {
         if (!creds.get(keyName)) {
           throw new HttpError(400, `${keyName} is not set. Enter an API key before saving.`);
         }
-        if (!modelTargetAllowsCredentialReuse(raw.model, validated.model)) {
+        if (!environment && !modelTargetAllowsCredentialReuse(raw.model, validated.model)) {
           throw new ConflictError('Saved model endpoint or credential binding changed. Enter the API key for this endpoint.');
         }
       }
@@ -1441,7 +1562,15 @@ export class WebUi {
       );
     });
     this.on('DELETE', '/api/service/job', () => this.jobs.cancel() ?? null);
-    this.on('GET', '/api/logs', ({ url }) => ({ text: tail(this.paths.log, Math.min(Math.max(1, Number(url.searchParams.get('lines')) || 200), 2000)), trace: this.reader.trace(Math.min(Math.max(1, Number(url.searchParams.get('trace')) || 50), 500)) }));
+    this.on('GET', '/api/logs', ({ url }) => {
+      const secrets = this.allKnownSecrets();
+      const lines = tail(this.paths.log, Math.min(Math.max(1, Number(url.searchParams.get('lines')) || 200), 2000));
+      const trace = this.reader.trace(Math.min(Math.max(1, Number(url.searchParams.get('trace')) || 50), 500));
+      return {
+        text: lines.split('\n').map(line => safeDetail(line, secrets)).join('\n'),
+        trace: trace.map(row => ({ ...row, data: safeTraceData(row.data, secrets) })),
+      };
+    });
     this.on('GET', '/api/events/recent', ({ url }) => ({ items: this.reader.recentEvents(Math.min(Math.max(1, Number(url.searchParams.get('limit')) || 40), 150)) }));
     this.on('GET', '/api/model-usage', ({ url }) => {
       const rawWindow = url.searchParams.get('window');
@@ -2771,80 +2900,10 @@ export class WebUi {
       return logout(file, body.accountId);
     });
     this.on('PUT', '/api/providers', ({ body }) => ({ providers: this.providers.save(body.providers) }));
-    this.on('POST', '/api/providers/models', ({ body }) => {
-      const profile = body.provider as ProviderProfile;
-      const ephemeralKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;
-      const configHash = typeof body.configHash === 'string' ? body.configHash : undefined;
-      const secretRevision = typeof body.secretRevision === 'string' ? body.secretRevision : undefined;
-      if (configHash !== undefined) {
-        this.files.guardConfig(configHash);
-      }
-      const creds = this.files.credentials();
-      if (secretRevision !== undefined && secretRevision !== creds.revision) {
-        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before listing models.');
-      }
-      if (!ephemeralKey && (configHash !== undefined || secretRevision !== undefined) && isPlainObject(profile)) {
-        let raw: Record<string, any> = {};
-        try { raw = this.files.raw(); } catch { /* handled below */ }
-        const candidateModel = {
-          provider: typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : profile.name,
-          api: profile.api,
-          baseUrl: profile.baseUrl,
-          apiKeyEnv: profile.apiKeyEnv,
-        };
-        if (profile.apiKeyEnv !== CHATGPT && !modelTargetAllowsCredentialReuse(raw.model, candidateModel)) {
-          throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
-        }
-      }
-      const baseCred = creds.get;
-      const targetEnv = typeof profile?.apiKeyEnv === 'string' && profile.apiKeyEnv.trim() ? profile.apiKeyEnv.trim() : undefined;
-      const credential = ephemeralKey && targetEnv
-        ? (name: string) => (name === targetEnv ? ephemeralKey : baseCred(name))
-        : baseCred;
-      return remoteModelList(profile, fetch, credential);
-    });
+    this.on('POST', '/api/providers/models', ({ body }) => this.modelCheck(body, 'list'));
     this.on('GET', '/api/catalog', ({ url }) => catalog(url.searchParams.get('provider') ?? undefined));
-    this.on('POST', '/api/test/model', ({ body }) => {
-      const ephemeralKey = typeof body.apiKey === 'string' && body.apiKey.trim() ? body.apiKey.trim() : undefined;
-      const targetEnv = typeof body.model?.apiKeyEnv === 'string' && body.model.apiKeyEnv.trim() ? body.model.apiKeyEnv.trim() : undefined;
-      const configHash = typeof body.configHash === 'string' ? body.configHash : undefined;
-      const secretRevision = typeof body.secretRevision === 'string' ? body.secretRevision : undefined;
-
-      // When optimistic-concurrency tokens are provided (e.g. onboarding wizard reusing a saved key),
-      // reject stale tabs or mismatched custom endpoint/credential bindings BEFORE sending any outbound request (R02).
-      if (configHash !== undefined) {
-        this.files.guardConfig(configHash);
-      }
-      const creds = this.files.credentials();
-      if (secretRevision !== undefined && secretRevision !== creds.revision) {
-        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before testing.');
-      }
-      if (!ephemeralKey && (configHash !== undefined || secretRevision !== undefined)) {
-        if (isPlainObject(body.model)) {
-          let raw: Record<string, any> = {};
-          try { raw = this.files.raw(); } catch { /* handled below */ }
-          if (body.model.apiKeyEnv !== CHATGPT && !modelTargetAllowsCredentialReuse(raw.model, body.model)) {
-            throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
-          }
-        }
-      }
-
-      const baseCred = creds.get;
-      const credential = ephemeralKey && targetEnv
-        ? (name: string) => (name === targetEnv ? ephemeralKey : baseCred(name))
-        : baseCred;
-      return testModel(body.model, 60_000, credential, {
-        requireVision: body.requireVision !== false,
-        ...(targetEnv === CHATGPT ? { pricing: this.pricing.read() } : {}),
-      });
-    });
-    this.on('POST', '/api/probe/model', ({ body }) => {
-      return probeModel(body.model, {
-        credential: this.files.credentials().get,
-        requireVision: body.requireVision !== false,
-        checkMidConvoTools: body.checkMidConvoTools !== false,
-      });
-    });
+    this.on('POST', '/api/test/model', ({ body }) => this.modelCheck(body, 'test'));
+    this.on('POST', '/api/probe/model', ({ body }) => this.modelCheck(body, 'probe'));
     this.on('GET', '/api/eval/cases', ({ url }) => {
       const role = url.searchParams.get('role') === 'review' ? 'review' : 'main';
       const source = role === 'review' ? builtinReviewEvalCases : builtinEvalCases;
@@ -3055,7 +3114,7 @@ export class WebUi {
     const modelKeyEnv = typeof mainModel?.apiKeyEnv === 'string' && mainModel.apiKeyEnv.trim()
       ? mainModel.apiKeyEnv.trim()
       : 'MODEL_API_KEY';
-    const modelKeySet = credentialReady(modelKeyEnv, info.credentials.get);
+    const modelKeySet = modelKeyEnv === LOCAL_NO_AUTH || credentialReady(modelKeyEnv, info.credentials.get);
     const modelProblems = info.context?.models?.problems ?? [];
     const modelReady = Boolean(config && modelConfigured && modelKeySet && modelProblems.length === 0);
 
@@ -3169,6 +3228,7 @@ export class WebUi {
   private allKnownSecrets(current = this.current(), credentials = this.files.credentials(), usage = this.credentialUsage(current, { forDisplay: false })) {
     const names = new Set<string>([
       ...this.managementTokenEnvNames(current.raw),
+      ...setupEnvironmentKeys,
       ...usage.fallbackNames,
       ...usage.usedBy.keys(),
     ]);
@@ -3197,7 +3257,7 @@ export class WebUi {
     return {
       file: credentials.paths.file,
       revision: credentials.revision,
-      entries: credentials.list([...displayNames]).filter(item => (item.name !== CHATGPT || item.source === 'file') && !hidden.has(item.name)).map(item => ({
+      entries: credentials.list([...displayNames]).filter(item => (item.name !== CHATGPT && item.name !== LOCAL_NO_AUTH || item.source === 'file') && !hidden.has(item.name)).map(item => ({
         ...item,
         usedBy: [...new Set(usedBy.get(item.name) ?? [])],
         appRefs: refsByName.get(item.name) ?? [],
@@ -3406,8 +3466,8 @@ export class WebUi {
       }
       throw new HttpError(404, 'Unknown API.');
     } catch (error) {
-      const status = error instanceof HttpError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError || error instanceof ControlProfileError ? 409 : 400;
-      send(response, status, JSON.stringify({ error: session ? 'Life request unavailable.' : errorText(error) }));
+      const details = !session && error instanceof HttpError ? error.details : undefined;
+      send(response, errorStatus(error), JSON.stringify({ error: session ? 'Life request unavailable.' : errorText(error), ...details }));
     }
   }
   /** Server-sent events from the shared live subscription; a viewer too slow to keep up is let go. */

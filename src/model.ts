@@ -18,7 +18,7 @@ import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generati
 import { GEMINI_INTERACTIONS, geminiInteractionsApi } from './gemini-interactions.js';
 import type { CustomApi, ModelConfig } from './model-config.js';
 import { resolveModel } from './model-catalog.js';
-import { mediaCarriage } from './model-config.js';
+import { LOCAL_NO_AUTH, mediaCarriage } from './model-config.js';
 import { outboundMessages } from './media.js';
 
 export {
@@ -83,6 +83,16 @@ export function withMedia<S extends (target: Model<any>, context: any, options?:
   }) as S;
 }
 
+// Pi's OpenAI adapter requires a nonempty API key even for an unauthenticated server.
+// Remove the adapter's placeholder before sending the request over the wire.
+function keylessFetch(request: typeof fetch = fetch): typeof fetch {
+  return (input, init) => {
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    headers.delete('authorization');
+    return request(input, { ...init, headers, redirect: 'error' });
+  };
+}
+
 export function createModelBackend(config: ModelConfig, credential: CredentialReader = environmentCredential, resolveOptions?: { requireVision?: boolean } & SubscriptionOptions) {
   const model = resolveModel(config, resolveOptions);
   const models = config.api ? createModels() : builtinModels();
@@ -97,7 +107,8 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
   const stream: typeof models.streamSimple = (target, context, options?: ModelsSimpleStreamOptions & SubscriptionOptions) => {
     // Pi selects ChatGPT request shaping from a non-sk key. Only the pinned fetch sends a real bearer.
     const oauth = config.apiKeyEnv === CHATGPT;
-    const apiKey = oauth ? 'chatgpt-oauth' : options?.apiKey ?? credential(config.apiKeyEnv);
+    const keyless = config.apiKeyEnv === LOCAL_NO_AUTH;
+    const apiKey = oauth ? 'chatgpt-oauth' : keyless ? 'unused' : options?.apiKey ?? credential(config.apiKeyEnv);
     if (!apiKey) throw new Error(`Missing credential ${config.apiKeyEnv}.`);
     // Some adapters add a reasoning budget to maxTokens. Keep reasoning inside the caller's total reserve.
     const capped = options?.maxTokens === undefined ? target : { ...target, maxTokens: Math.min(options.maxTokens, target.maxTokens) };
@@ -117,6 +128,7 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
     const thinkingBudgets = config.thinkingBudgets || options?.thinkingBudgets ? { ...(config.thinkingBudgets ?? {}), ...(options?.thinkingBudgets ?? {}) } : undefined;
     const request = {
       ...options,
+      ...(keyless ? { fetch: keylessFetch(options?.fetch) } : {}),
       apiKey,
       reasoning,
       cacheRetention: options?.cacheRetention ?? defaultCacheRetention,
