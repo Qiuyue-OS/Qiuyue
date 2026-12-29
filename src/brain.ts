@@ -431,10 +431,15 @@ export class PiBrain implements Brain {
       thinkingBudgets: use.thinking.thinkingBudgets,
       maxRetryDelayMs: use.thinking.maxRetryDelayMs ?? 60_000,
       streamFn: async (target, context, options) => {
-        if (this.subscriptionSession) await this.subscriptionSession.wait(options?.signal);
+        const session = this.subscriptionSession;
+        if (session) await session.wait(options?.signal);
+        // Snapshot only current-run observations in Pi's prepared input. Queued steering
+        // and earlier checkpoints are not new input. Record these IDs only at HTTP dispatch.
+        const batches = session?.deepSeekGeneration ? this.pendingRequest.flatMap(message =>
+          message.role === 'observation' && this.seen.has(message.batchId) ? [message.batchId] : []) : undefined;
         return stream(target, context, {
           ...options,
-          ...(this.subscriptionSession && this.policy.options(this.subscriptionSession, use.thinking)),
+          ...(session && this.policy.options(session, use.thinking, batches)),
           sessionId: options?.sessionId ?? this.sessionId,
           cacheRetention: options?.cacheRetention ?? use.thinking.cacheRetention ?? 'short',
           maxTokens: Math.min(modelUse(config, owner).limits.outputReserveTokens, target.maxTokens),
@@ -1258,10 +1263,14 @@ export class PiBrain implements Brain {
     catch (error) {
       outcome = this.controller.signal.aborted ? 'interrupted' : 'error';
       // An operator's stop discards the thought (ADR-0002); a failed call undoes nothing the thought already did (ADR-0024).
-      if (outcome === 'interrupted' || !this.keepCompleted(generation)) this.revert(rollback, generation);
+      const committed = outcome === 'interrupted' ? undefined : this.keepCompleted(generation);
+      if (!committed) this.revert(rollback, generation);
       const session = this.subscriptionSession;
-      if (!this.completed && session && !session.session && session.binding.dispatched) {
-        try { session.check(); } catch { throw new DeepSeekTurnInterrupted(this.runId); }
+      if (session && !session.session) {
+        const pending = [...session.sentBatches].filter(id => !committed?.has(id));
+        if (pending.length) {
+          try { session.check(); } catch { throw new DeepSeekTurnInterrupted(this.runId, pending); }
+        }
       }
       throw error;
     }
@@ -1475,9 +1484,9 @@ export class PiBrain implements Brain {
     };
   }
   /** Save a failed thought as it stood after its last completed turn (ADR-0024). */
-  private keepCompleted(generation: number): boolean {
+  private keepCompleted(generation: number): Set<string> | undefined {
     const completed = this.completed;
-    if (!completed || this.store.settings().generation !== generation) return false;
+    if (!completed || this.store.settings().generation !== generation) return;
     try {
       this.restore({ identity: this.identity, generation, messages: completed.messages, sources: completed.sources, pendingInputs: completed.pendingInputs, anchor: completed.anchor });
       ensureCurrent(this.store, this.thought);
@@ -1485,8 +1494,8 @@ export class PiBrain implements Brain {
       this.store.saveContext(this.checkpoint(), completed.seen, this.compactions.slice(0, completed.compactions));
       this.store.log('thought_turns_kept', { runId: this.runId, turns: completed.turns, batches: completed.seen.length });
       this.seen.clear();
-      return true;
-    } catch { return false; }
+      return new Set(completed.seen);
+    } catch { return undefined; }
   }
   /** Persist an idle replacement without acknowledging events or changing an active thought's bookkeeping. */
   private saveIdleContext(messages: AgentMessage[], records: Record<string, unknown>[]) {

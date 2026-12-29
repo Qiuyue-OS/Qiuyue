@@ -228,7 +228,7 @@ export class LifeRuntime {
               this.store.setSetting('paused', true);
               this.store.bumpGeneration(true);
               this.store.log('thought_interrupted', {
-                reason: 'deepseek_account_changed', runId: error.runId, batchId: observation.batchId, message: error.message,
+                reason: 'deepseek_account_changed', runId: error.runId, batchId: error.batchIds[0], batchIds: error.batchIds, message: error.message,
               });
             });
             this.abort();

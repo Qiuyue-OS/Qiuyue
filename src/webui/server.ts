@@ -1098,12 +1098,17 @@ export class WebUi {
 
   /** A newly saved role is used on the next daemon start, even if the draft was never tested. */
   private async checkModelBindings(candidate: Config) {
-    const { raw } = this.current();
+    const { raw, config } = this.current();
     const credentials = new Credentials({ file: candidate.credentialsFile });
-    for (const model of [candidate.model, candidate.review?.model, candidate.compaction.model]) {
-      if (!model || model.apiKeyEnv === LOCAL_NO_AUTH || model.apiKeyEnv === CHATGPT || !credentials.get(model.apiKeyEnv)) continue;
-      if (!this.providers.hasBinding(raw, model) && (this.providers.hasSavedKey(raw, model.apiKeyEnv)
-        || !await allowsSetupEnvironment(model))) throw new ConflictError(bindingConflict);
+    const previous = [config?.model, config?.review?.model, config?.compaction.model];
+    for (const [index, model] of [candidate.model, candidate.review?.model, candidate.compaction.model].entries()) {
+      if (!model || model.apiKeyEnv === LOCAL_NO_AUTH || accountSource(model.apiKeyEnv) || !credentials.get(model.apiKeyEnv)) continue;
+      if (this.providers.hasBinding(raw, model)) continue;
+      // A repair may remove the conflicting role, but may not switch this role
+      // to a stale provider just because the proposed result would be unique.
+      if (config?.credentialsFile === candidate.credentialsFile && isDeepStrictEqual(model, previous[index])
+        && this.providers.hasBinding(candidate, model)) continue;
+      if (this.providers.hasSavedKey(raw, model.apiKeyEnv) || !await allowsSetupEnvironment(model)) throw new ConflictError(bindingConflict);
     }
   }
 
@@ -1113,7 +1118,7 @@ export class WebUi {
     if (accountSource(target.apiKeyEnv)) return;
     const raw = this.files.raw();
     if (setupEnvironment && !this.providers.hasSavedKey(raw, target.apiKeyEnv)) return;
-    if (!this.providers.hasBinding(raw, target, listingId)) throw new ConflictError(bindingConflict);
+    if (!this.providers.hasBinding(raw, target, { listingId })) throw new ConflictError(bindingConflict);
   }
 
   /** All three model checks enforce the wizard's endpoint and credential binding. */
@@ -3034,8 +3039,13 @@ export class WebUi {
       const saved = this.providers.list(raw);
       const providers = this.providers.save(body.providers, profile => {
         if (profile.apiKeyEnv === LOCAL_NO_AUTH || (!accountSource(profile.apiKeyEnv) && !credentials.get(profile.apiKeyEnv))) return;
-        if (!saved.some(old => isDeepStrictEqual(old, profile))) requireRevision(credentials, body.secretRevision);
-        if (!accountSource(profile.apiKeyEnv) && !this.providers.hasBinding(raw, { ...profile, provider: profile.name })) throw new ConflictError(bindingConflict);
+        const retained = saved.some(old => isDeepStrictEqual(old, profile));
+        if (!retained) requireRevision(credentials, body.secretRevision);
+        if (accountSource(profile.apiKeyEnv)) return;
+        const target = { ...profile, provider: profile.name };
+        // Removing a conflicting entry may leave an unchanged provider as the sole destination.
+        if (!this.providers.hasBinding(raw, target, { providers: saved })
+          && !(retained && this.providers.hasBinding(raw, target, { providers: body.providers }))) throw new ConflictError(bindingConflict);
       });
       return { providers };
     });

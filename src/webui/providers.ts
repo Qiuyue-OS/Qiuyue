@@ -34,6 +34,19 @@ function endpoint(baseUrl?: string) {
   return baseUrl ? new URL(baseUrl).href.replace(/\/+$/, '') : '';
 }
 
+// A built-in DeepSeek model can override only its address. Its protocol is
+// still Chat Completions, just as in an explicit listing profile.
+function normalizedTarget(target: ModelTarget) {
+  const implicit = target.provider === 'deepseek' && target.api === undefined;
+  return {
+    provider: target.provider,
+    api: implicit ? 'openai-completions' : target.api,
+    baseUrl: endpoint(target.baseUrl ?? (implicit ? API : undefined)),
+  };
+}
+
+type BindingOptions = { listingId?: string; providers?: ProviderProfile[] };
+
 /** The embedding and drawing editors list models by role, while seeded profiles use the host name. */
 function auxiliaryTarget(raw: Record<string, any>, role: string): ModelTarget | undefined {
   if (role === 'embedding' && raw.embedding?.enabled === true) {
@@ -67,11 +80,13 @@ function checkProfile(profile: ProviderProfile) {
 export class ProviderProfiles {
   constructor(private path: string) {}
 
-  private *savedTargets(raw: Record<string, any>): Generator<ModelTarget> {
+  private *savedTargets(raw: Record<string, any>, options: BindingOptions = {}): Generator<ModelTarget> {
     for (const model of [raw.model, raw.review?.model, raw.compaction?.model]) {
       if (model) yield { provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', ...model };
     }
-    for (const profile of this.list(raw)) yield { ...profile, provider: profile.name };
+    for (const profile of options.providers ?? this.list(raw)) yield { ...profile, provider: profile.name };
+    const auxiliary = options.listingId && auxiliaryTarget(raw, options.listingId);
+    if (auxiliary) yield auxiliary;
   }
 
   hasSavedKey(raw: Record<string, any>, key: string) {
@@ -79,38 +94,42 @@ export class ProviderProfiles {
     return false;
   }
 
+  /** A name is reusable only when all persisted references agree on the wire
+   * destination. Keep aliases for matching, but do not equate implicit routes
+   * from unrelated catalogs whose endpoint or protocol is not specified. */
+  private uniqueBinding(raw: Record<string, any>, key: string, options?: BindingOptions) {
+    const providers = new Set<string>();
+    let first: ReturnType<typeof normalizedTarget> | undefined;
+    for (const target of this.savedTargets(raw, options)) {
+      if (target.apiKeyEnv !== key) continue;
+      const current = normalizedTarget(target);
+      first ??= current;
+      if (current.baseUrl !== first.baseUrl || current.api !== first.api
+        || ((!first.api || !first.baseUrl) && current.provider !== first.provider)) return;
+      providers.add(current.provider);
+    }
+    return first && { ...first, providers };
+  }
+
   /** Caller hints can narrow a saved destination. They never establish one. */
   walletBinding(raw: Record<string, any>, key: string, query: URLSearchParams) {
-    const targets = [...this.savedTargets(raw)].filter(t => t.apiKeyEnv === key);
-    if (!targets.length || [LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(key)) return false;
+    if ([LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(key)) return false;
     try {
-      const official = (target: ModelTarget) => {
-        if (!target.api && target.provider !== 'deepseek') return false;
-        const base = target.baseUrl ? endpoint(target.baseUrl) : !target.api ? API : '';
-        return (base === API || base === API + '/v1') && (!target.api || target.api === 'openai-completions');
-      };
-      if (!targets.every(official)) return false;
-      return targets.some(t => (!query.has('provider') || query.get('provider') === t.provider)
-        && (!query.has('api') || query.get('api') === (t.api ?? 'openai-completions'))
-        && (!query.has('baseUrl') || endpoint(query.get('baseUrl')!) === endpoint(t.baseUrl || API)));
+      const saved = this.uniqueBinding(raw, key);
+      return !!saved && saved.api === 'openai-completions' && (saved.baseUrl === API || saved.baseUrl === API + '/v1')
+        && (!query.has('provider') || saved.providers.has(query.get('provider')!))
+        && (!query.has('api') || query.get('api') === saved.api)
+        && (!query.has('baseUrl') || endpoint(query.get('baseUrl')!) === saved.baseUrl);
     } catch { return false; }
   }
 
   /** Only persisted targets bind a credential. A model ID can change on the same endpoint. */
-  hasBinding(raw: Record<string, any>, target: ModelTarget, listingId?: string) {
-    // The built-in DeepSeek route omits both fields, while its /models profile spells them out.
-    const explicit = (t: ModelTarget) => t.provider === 'deepseek' && t.api === undefined && !t.baseUrl
-      ? { ...t, api: 'openai-completions', baseUrl: API } : t;
-    const selected = explicit(target);
-    const matches = (model: ModelTarget) => {
-      const saved = explicit(model);
-      if (saved.provider !== selected.provider || saved.apiKeyEnv !== selected.apiKeyEnv || saved.api !== selected.api) return false;
-      try { return endpoint(saved.baseUrl) === endpoint(selected.baseUrl); }
-      catch { return false; }
-    };
-    for (const saved of this.savedTargets(raw)) if (matches(saved)) return true;
-    const auxiliary = listingId && auxiliaryTarget(raw, listingId);
-    return !!auxiliary && matches(auxiliary);
+  hasBinding(raw: Record<string, any>, target: ModelTarget, options?: BindingOptions) {
+    try {
+      const saved = this.uniqueBinding(raw, target.apiKeyEnv, options);
+      const selected = normalizedTarget(target);
+      return !!saved && saved.providers.has(selected.provider) && saved.api === selected.api && saved.baseUrl === selected.baseUrl;
+    } catch { return false; }
   }
 
   /** The saved list; before the first save, one drawn from the endpoints the configuration already uses. */

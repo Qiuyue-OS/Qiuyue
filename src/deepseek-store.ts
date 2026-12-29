@@ -25,9 +25,9 @@ export function validGrant(grant: DeepSeekGrant) {
 export class DeepSeekError extends Error {
   constructor(readonly status: 400 | 409 | 422 | 502, message: string) { super(message); }
 }
-/** A billed request was already sent, but none of its turns could be committed. */
+/** One or more observations reached a prior account without a committed turn. */
 export class DeepSeekTurnInterrupted extends Error {
-  constructor(readonly runId: string) { super('DeepSeek session changed. Resume to retry pending input with the selected account.'); }
+  constructor(readonly runId: string, readonly batchIds: string[]) { super('DeepSeek session changed. Resume to retry pending input with the selected account.'); }
 }
 export const changed = () => new DeepSeekError(409, 'DeepSeek session changed. Check the current account.');
 export const unavailable = () => new DeepSeekError(502, 'DeepSeek did not return a valid response.');
@@ -80,11 +80,8 @@ export function bindDeepSeek(credential: CredentialReader, generation?: string) 
     if (current?.generation !== selected || !current?.token) throw changed();
   };
   check();
-  let dispatched = false;
   return {
     generation: selected, check, ready: check,
-    markDispatched: () => { dispatched = true; },
-    get dispatched() { return dispatched; },
     wait: async (signal?: AbortSignal) => { signal?.throwIfAborted(); check(); },
   };
 }

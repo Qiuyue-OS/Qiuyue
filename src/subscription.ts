@@ -24,7 +24,8 @@ export function bindModelSession(credential: CredentialReader, name: string, par
   if (name === CHATGPT) return { ...bindSubscription(credential, parent?.session), deepSeekGeneration: undefined };
   if (name === DEEPSEEK) {
     const binding = bindDeepSeek(credential, parent?.deepSeekGeneration);
-    return { session: undefined, deepSeekGeneration: binding.generation, binding, check: binding.check, ready: binding.ready, wait: binding.wait };
+    return { session: undefined, deepSeekGeneration: binding.generation, sentBatches: new Set<string>(),
+      check: binding.check, ready: binding.ready, wait: binding.wait };
   }
 }
 type BoundModelSessionRef = { session?: SubscriptionSession; deepSeekGeneration?: string };
@@ -47,9 +48,12 @@ export function bindSubscription(credential: CredentialReader, bound?: Subscript
 export class SubscriptionPolicy {
   private refusal?: { session: SubscriptionSession; model: string; code: string };
 
-  options(bound: BoundModelSession, model: ModelConfig): SubscriptionOptions {
+  options(bound: BoundModelSession, model: ModelConfig, batches?: readonly string[]): SubscriptionOptions {
     const session = bound.session;
-    if (!session) return { deepSeekGeneration: bound.deepSeekGeneration, onDeepSeekDispatch: bound.binding.markDispatched };
+    if (!session) return {
+      deepSeekGeneration: bound.deepSeekGeneration,
+      onDeepSeekDispatch: batches && (() => { for (const id of batches) bound.sentBatches.add(id); }),
+    };
     const key = JSON.stringify(model);
     return {
       subscriptionSession: session,

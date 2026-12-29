@@ -866,3 +866,260 @@ test('explicit environment setup cannot move an existing gateway binding to Deep
   assert.equal((await f.call('/api/config')).hash, config.hash);
   assert.equal(hits, 0);
 });
+
+const officialProfile = { ...profile, name: keyModel.provider, apiKeyEnv: keyModel.apiKeyEnv };
+const gatewayModel = { ...keyModel, provider: 'gateway', id: 'vision', api: 'openai-completions',
+  baseUrl: 'http://127.0.0.1:20211/v1', input: ['text', 'image'], contextWindow: 128000, maxTokens: 8192 };
+
+function captureKeyRequests(t: TestContext) {
+  const calls: { url: string; authorization: string | null }[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    calls.push({ url: String(url), authorization: new Headers(options.headers).get('authorization') });
+    if (String(url).endsWith('/models')) return Response.json({ data: [{ id: model.id }] });
+    if (String(url).endsWith('/user/balance')) return Response.json({ is_available: true, balance_infos: [] });
+    const delta = { role: 'assistant', tool_calls: [{ index: 0, id: 'probe', type: 'function', function: { name: 'report_color', arguments: '{"color":"red"}' } }] };
+    return new Response('data: ' + JSON.stringify({ choices: [{ index: 0, delta, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+  });
+  return calls;
+}
+
+for (const existing of [false, true]) test('a saved official provider cannot reuse a new gateway key, prior key: ' + existing, async t => {
+  const f = await web(t);
+  const calls = captureKeyRequests(t);
+  const initial = f.credentials();
+  if (existing) {
+    await f.call('/api/onboarding/model', { hash: (await f.call('/api/config')).hash, model: keyModel,
+      apiKey: 'prior-official', secretRevision: initial.revision });
+  } else initial.remove(keyModel.apiKeyEnv, initial.revision);
+  await f.call('/api/providers', { providers: [officialProfile], secretRevision: f.credentials().revision }, 'PUT');
+  await f.call('/api/onboarding/model', { hash: (await f.call('/api/config')).hash, model: gatewayModel,
+    apiKey: 'gateway-only', secretRevision: f.credentials().revision });
+  const { raw, hash } = await f.call('/api/config');
+  const secretRevision = f.credentials().revision;
+  assert.equal(raw.model.baseUrl, gatewayModel.baseUrl);
+  assert.equal(f.credentials().get(keyModel.apiKeyEnv), 'gateway-only');
+  const providerFile = join(f.dir, 'data/webui/providers.json');
+  const snapshot = () => [f.path, f.file, providerFile].map(path => readFileSync(path, 'utf8'));
+  const before = snapshot();
+  const denied = async (path: string, data?: object, method = data ? 'POST' : 'GET') => {
+    const result = await f.call(path, data && { ...data, secretRevision }, method, 409);
+    assert.equal(result.code, 'credential_binding_mismatch');
+    assert.equal(result.secretRevision, secretRevision);
+  };
+  await denied('/api/deepseek/balance?source=apiKey&secretRevision=' + secretRevision);
+  await denied('/api/test/model', { model: keyModel });
+  await denied('/api/providers/models', { provider: officialProfile });
+  await denied('/api/probe/model', { model: keyModel });
+  for (const route of ['/api/eval/model', '/api/eval/run']) {
+    await denied(route, { model: keyModel, caseIds: ['silence_technical_chatter'] });
+  }
+  await denied('/api/onboarding/model', { model: keyModel, hash });
+  await denied('/api/config', { raw: { ...raw, model: keyModel }, hash }, 'PUT');
+  await denied('/api/providers', { providers: [officialProfile] }, 'PUT');
+  await denied('/api/test/model', { model: gatewayModel });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(snapshot(), before);
+  // A temporary key authorizes only this request. Removing the stale provider restores unique reuse.
+  await f.call('/api/test/model', { model: keyModel, apiKey: 'temporary-official' });
+  assert.deepEqual(snapshot(), before);
+  await f.call('/api/providers', { providers: [], secretRevision }, 'PUT');
+  await f.call('/api/test/model', { model: gatewayModel, secretRevision });
+  assert.deepEqual(calls, [
+    { url: API + '/chat/completions', authorization: 'Bearer temporary-official' },
+    { url: gatewayModel.baseUrl + '/chat/completions', authorization: 'Bearer gateway-only' },
+  ]);
+});
+
+test('official root and /v1 overrides infer the same protocol, while separately named gateway keys stay independent', async t => {
+  const f = await web(t);
+  const calls = captureKeyRequests(t);
+  for (const baseUrl of [undefined, API + '/', API + '/v1']) {
+    const selected = { ...keyModel, baseUrl };
+    const provider = { ...officialProfile, baseUrl: baseUrl ?? API };
+    const { hash } = await f.call('/api/config');
+    const saved = await f.call('/api/onboarding/model', { hash, secretRevision: f.credentials().revision, model: selected, apiKey: 'official' });
+    const secretRevision = saved.secrets.revision;
+    await f.call('/api/providers/models', { provider, secretRevision });
+    await f.call('/api/test/model', { model: selected, secretRevision });
+    await f.call('/api/deepseek/balance?source=apiKey&secretRevision=' + secretRevision);
+    assert.equal(calls.length, 3);
+    assert.ok(calls.every(c => c.url.startsWith(API + '/') && c.authorization === 'Bearer official'));
+    calls.length = 0;
+  }
+  const provider = { ...officialProfile, baseUrl: API + '/v1' };
+  await f.call('/api/providers', { providers: [provider], secretRevision: f.credentials().revision }, 'PUT');
+  const gateway = { ...gatewayModel, apiKeyEnv: 'CUSTOM_GATEWAY_KEY' };
+  await f.call('/api/onboarding/model', { hash: (await f.call('/api/config')).hash, model: gateway,
+    apiKey: 'gateway', secretRevision: f.credentials().revision });
+  const secretRevision = f.credentials().revision;
+  await f.call('/api/providers/models', { provider, secretRevision });
+  await f.call('/api/test/model', { model: gateway, secretRevision });
+  assert.deepEqual(calls, [
+    { url: API + '/v1/models', authorization: 'Bearer official' },
+    { url: gateway.baseUrl + '/chat/completions', authorization: 'Bearer gateway' },
+  ]);
+});
+
+for (const scenario of ['switch', 'logout', 'steady', 'network', 'queued']) {
+  test('DeepSeek steering tracks only sent batches across checkpoints and restart: ' + scenario, { timeout: 15000 }, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const f = await web(t);
+    f.login('first-grant');
+    const cfg = config();
+    cfg.database = WebUi.paths(f.path).database;
+    cfg.credentialsFile = f.file;
+    cfg.model = model;
+    cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
+    cfg.apps.gallery!.enabled = false;
+    const marker = 'later-' + randomUUID();
+    const calls: { account: string; later: boolean }[] = [];
+    let sends = 0, reads = 0, state = '';
+    const firstSent = deferred(), finishFirst = deferred(), parsed = deferred(), finishSecond = deferred();
+    function open() {
+      const store = new Store(cfg.database);
+      let brain!: PiBrain;
+      const tools = createTools(cfg, store, { execute: async () => ({ message_id: -(++sends) }) }, () => brain.thought);
+      brain = new PiBrain(cfg, store, tools, undefined, undefined, undefined, f.credentials().get);
+      brain.agent.subscribe(e => {
+        if (e.type === 'tool_execution_end' && e.toolName === 'read_event' && !e.isError) reads++;
+        if (calls.length === 2 && e.type === 'message_update' && e.assistantMessageEvent.type === 'toolcall_end') parsed.resolve();
+      });
+      return new LifeRuntime(cfg, store, brain);
+    }
+    let rt = open();
+    const first = event(rt.store, 'first-' + randomUUID(), 100);
+    const queue = async () => {
+      const second = event(rt.store, marker, 200);
+      await rt.tick();
+      await rt['steering'];
+      assert.equal(rt.store.event(second.id)?.status, 'processing');
+      return second;
+    };
+    const switchAccount = async () => {
+      const attempt = await f.start();
+      const response = await f.local(attempt.redirectUri + '?code=next&state=' + state, { redirect: 'manual' });
+      assert.equal(response.status, 302);
+    };
+    t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+      if (url.endsWith('/auth_init')) { state = JSON.parse(String(options.body)).state; return init(); }
+      if (url.endsWith('/auth_exchange')) return exchange();
+      if (url.endsWith('/users/logout')) return envelope(null);
+      assert.equal(url, messagesUrl);
+      const auth = new Headers(options.headers).get('x-dsh-auth-token');
+      calls.push({ account: auth === 'first-grant' ? 'A' : auth === token ? 'B' : 'unexpected', later: String(options.body).includes(marker) });
+      if (calls.length === 1) {
+        firstSent.resolve();
+        await finishFirst.promise;
+        return sse('read_event', { id: first.id });
+      }
+      if (calls.length > 2) return toolReply();
+      const data = await toolReply().text();
+      const split = data.indexOf('event: message_delta');
+      return new Response(new ReadableStream({
+        async start(controller) {
+          controller.enqueue(Buffer.from(data.slice(0, split)));
+          await finishSecond.promise;
+          if (controller.desiredSize === null) return;
+          if (scenario === 'network') return controller.error(new Error('connection reset'));
+          controller.enqueue(Buffer.from(data.slice(split)));
+          controller.close();
+        },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    });
+    const switched = scenario === 'switch' || scenario === 'logout';
+    const queued = scenario === 'queued';
+    rt.start();
+    try {
+      await firstSent.promise;
+      const arrived = queued ? undefined : await queue();
+      finishFirst.resolve();
+      await Promise.race([parsed.promise, rt.idle().then(() => assert.fail('Expected a second tool call'))]);
+      const second = arrived ?? await queue();
+      assert.deepEqual(calls, [{ account: 'A', later: false }, { account: 'A', later: !queued }]);
+      assert.equal(reads, 1);
+      if (scenario === 'switch' || queued) await switchAccount();
+      if (scenario === 'logout') await f.call(prefix + 'logout', { secretRevision: f.credentials().revision });
+      finishSecond.resolve();
+      await rt.idle();
+      if (scenario === 'logout') await switchAccount();
+      assert.equal(rt.store.event(first.id)?.status, 'processed');
+      assert.equal(rt.store.event(second.id)?.status, scenario === 'steady' ? 'processed' : 'pending');
+      assert.equal(sends, scenario === 'steady' ? 1 : 0);
+      assert.equal(rt.store.settings().paused, switched);
+      const advance = async () => { t.mock.timers.tick(36_000); await rt.tick(); await rt.idle(); };
+      await advance();
+      if (switched) {
+        const logs = rt.store.logs(100);
+        const latest = logs.find(row => row.kind === 'observation_entered')?.data as { batchId: string };
+        const stopped = logs.find(row => row.kind === 'thought_interrupted')?.data as { batchIds: string[] };
+        assert.deepEqual(stopped.batchIds, [latest.batchId], 'only the later observation is uncommitted');
+        assert.equal(calls.length, 2);
+        assert.equal(sends, 0);
+        await rt.stop();
+        rt.store.close();
+        rt = open();
+        rt.start();
+        await advance();
+        assert.equal(rt.store.settings().paused, true);
+        assert.equal(rt.store.event(first.id)?.status, 'processed');
+        assert.equal(rt.store.event(second.id)?.status, 'pending');
+        assert.equal(calls.length, 2);
+        assert.equal(sends, 0);
+        rt.control('resume');
+        await advance();
+      }
+      await advance();
+      assert.deepEqual(calls.slice(2), scenario === 'steady' ? [] : [{ account: scenario === 'network' ? 'A' : 'B', later: true }]);
+      assert.equal(reads, 1);
+      assert.equal(sends, 1);
+      assert.equal(rt.store.event(second.id)?.status, 'processed');
+      assert.equal(rt.store.pending(), 0);
+    } finally {
+      finishFirst.resolve();
+      finishSecond.resolve();
+      await rt.stop();
+      rt.store.close();
+    }
+  });
+}
+
+test('path or protocol conflicts disable reuse until the conflicting provider is removed', async t => {
+  const f = await web(t);
+  const calls = captureKeyRequests(t);
+  const alias = { ...officialProfile, name: 'alternate', id: 'other', baseUrl: 'https://API.DeepSeek.com:443/' };
+  for (const conflict of [{ ...alias, baseUrl: API + '/v1' }, { ...alias, api: 'anthropic-messages' }]) {
+    const creds = f.credentials();
+    creds.remove(keyModel.apiKeyEnv, creds.revision);
+    await f.call('/api/providers', { providers: [officialProfile, alias, { ...conflict, id: 'conflict' }] }, 'PUT');
+    const current = f.credentials();
+    current.set(keyModel.apiKeyEnv, key, current.revision);
+    const secretRevision = f.credentials().revision;
+    for (const route of ['/api/deepseek/balance?source=apiKey&secretRevision=' + secretRevision, '/api/test/model']) {
+      const post = route.endsWith('/model');
+      const result = await f.call(route, post ? { model: keyModel, secretRevision } : undefined, post ? 'POST' : 'GET', 409);
+      assert.equal(result.code, 'credential_binding_mismatch');
+    }
+    assert.equal(calls.length, 0);
+    await f.call('/api/providers', { providers: [officialProfile, alias], secretRevision }, 'PUT');
+    await f.call('/api/providers/models', { provider: alias, secretRevision });
+    assert.deepEqual(calls.splice(0), [{ url: alias.baseUrl.replace(/\/$/, '') + '/v1/models', authorization: 'Bearer ' + key }]);
+  }
+});
+
+test('removing a conflicting role restores a retained target without authorizing a different one', async t => {
+  const f = await web(t);
+  const calls = captureKeyRequests(t);
+  const raw = (await f.call('/api/config')).raw;
+  writeFileSync(f.path, JSON.stringify({ ...raw, model: keyModel, review: { model: gatewayModel } }));
+  const config = await f.call('/api/config');
+  const secretRevision = f.credentials().revision;
+  const conflict = await f.call('/api/test/model', { model: keyModel, secretRevision }, 'POST', 409);
+  assert.equal(conflict.code, 'credential_binding_mismatch');
+  const switched = await f.call('/api/config', { hash: config.hash, raw: { ...raw, model: gatewayModel }, secretRevision }, 'PUT', 409);
+  assert.equal(switched.code, 'credential_binding_mismatch');
+  assert.deepEqual(calls, []);
+  await f.call('/api/config', { hash: config.hash, raw: { ...raw, model: keyModel }, secretRevision }, 'PUT');
+  await f.call('/api/test/model', { model: keyModel, secretRevision });
+  assert.deepEqual(calls, [{ url: API + '/chat/completions', authorization: 'Bearer ' + key }]);
+});
