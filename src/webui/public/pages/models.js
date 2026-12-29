@@ -1,6 +1,9 @@
+import { CHATGPT, isPlan, planModel, needsIndependentKey } from '../setup-models.js';
+import { ChatGPTPanel, Estimate, PlanMethod, PlanModels, UsageLink, independentKeyMessage } from '../chatgpt.js';
+import { useChatGPT } from '../chatgpt-session.js';
 import { credentialTarget } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, confirmAction, ConfigField, failed, html, jsonError, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
+import { api, Badge, Card, confirmAction, ConfigField, failed, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
 const gemini = api => api === 'google-generative-ai' || api === 'google-interactions';
@@ -43,6 +46,7 @@ function ModelList({ models, id, value }) {
   return html`<datalist id=${id}>${matches.map(model => html`<option key=${model} value=${model} />`)}</datalist>`;
 }
 async function listModels(profile, set) {
+  if (isPlan(profile)) return;
   try {
     const { models } = await api('/api/providers/models', { method: 'POST', body: { provider: profile }, timeout: 65_000 });
     if (set(models)) toast(t(`${models.length} models`, `${models.length} 个模型`), 'ok');
@@ -52,6 +56,7 @@ async function listModels(profile, set) {
 function ProbePanel({ probe, onApply }) {
   if (!probe || probe.running) return null;
   if (probe.error) return html`<p class="note error">${probe.error}</p>`;
+  const subscription = probe.billingMode === 'subscription';
   const labels = {
     basic: t('Connectivity', '基础连通'),
     compactionOff: t('Compaction (off)', '压缩（关闭思考）'),
@@ -68,13 +73,14 @@ function ProbePanel({ probe, onApply }) {
   return html`<div class=${`note ${probe.ok ? 'ok' : 'warn'}`}>
     <div class="row wrap">
       <strong>${probe.ok ? t('Capability probe passed', '能力探测通过') : t('Capability probe found issues', '能力探测发现兼容问题')}</strong>
+      ${subscription ? html`<${Badge} kind="info">${t('ChatGPT plan', 'ChatGPT 订阅')}<//>` : null}
       ${probe.inheritedFrom ? html`<${Badge} kind="info">${t('Template', '模板')}: ${probe.inheritedFrom}<//>` : null}
       ${hasSuggestions && onApply ? html`<button class="primary tiny" onClick=${() => onApply(probe)}>${t('Apply suggested settings', '一键应用建议配置')}</button>` : null}
     </div>
     <div class="stack small">
       ${Object.entries(probe.checks ?? {}).map(([key, check]) => html`<div class="row wrap">
         <${Badge} kind=${check.status === 'pass' ? 'ok' : check.status === 'fail' ? 'warn' : ''}>${labels[key] ?? key}: ${check.status}<//>
-        <span class="muted">${check.ms ? `${check.ms} ms · ` : ''}${check.error ?? check.detail ?? ''}</span>
+        <span class="muted">${check.ms ? `${check.ms} ms · ` : ''}${subscription && check.error ? t('Check model and tool support.', '请检查模型与工具支持情况。') : check.error ?? check.detail ?? ''}</span>
       </div>`)}
     </div>
     ${(probe.notes ?? []).length ? html`<div class="stack small">${probe.notes.map(note => html`<div>• ${note}</div>`)}</div>` : null}
@@ -102,7 +108,7 @@ function ProviderEditor({ profile, secrets, compatKeysByApi, onSave, onClose, bu
   };
   const save = () => { try { const { compat: _old, ...rest } = draft; const value = parsed(); onSave({ ...rest, ...(value ? { compat: value } : {}) }); } catch (error) { failed(error); } };
   return html`<${Modal} busy=${busy} title=${profile.name ? t(`Provider: ${profile.name}`, `供应商：${profile.name}`) : t('New provider', '新供应商')} onClose=${onClose}
-    footer=${html`<button class="ghost" disabled=${busy} onClick=${() => listModels(draft, setModels)}>${t('Test: list models', '测试：获取模型列表')}</button><button class="primary" disabled=${busy} onClick=${save}>${busy ? t('Saving…', '保存中…') : t('Save provider', '保存供应商')}</button>`}>
+    footer=${html`<button class="ghost" disabled=${busy || isPlan(draft)} onClick=${() => listModels(draft, setModels)}>${t('Test: list models', '测试：获取模型列表')}</button><button class="primary" disabled=${busy} onClick=${save}>${busy ? t('Saving…', '保存中…') : t('Save provider', '保存供应商')}</button>`}>
     <fieldset disabled=${busy} class="fields form-group">
       <div class="field"><div class="field-label"><label>${t('Name', '名称')}</label></div><input value=${draft.name} onInput=${event => field('name', event.currentTarget.value)} /></div>
       <div class="field"><div class="field-label"><label>API</label></div><select value=${draft.api} onChange=${event => changeApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select></div>
@@ -110,7 +116,7 @@ function ProviderEditor({ profile, secrets, compatKeysByApi, onSave, onClose, bu
         ${gemini(draft.api) ? html`<div class="field-help">${geminiBaseHelp()}</div>` : null}</div>
       <div class="field"><div class="field-label"><label>${t('Credential name', '凭据名称')}</label></div><input list="secret-names" value=${draft.apiKeyEnv} onInput=${event => field('apiKeyEnv', event.currentTarget.value)} spellcheck="false" />
         <datalist id="secret-names">${secrets.map(secret => html`<option value=${secret.name} />`)}</datalist>
-        <div class="field-help">${secrets.find(secret => secret.name === draft.apiKeyEnv)?.set ? html`<${Badge} kind="ok">${t('set', '已设置')}<//>` : html`<${Badge} kind="warn">${t('not set — add it under credentials', '未设置——请在下方凭据中添加')}<//>`}</div></div>
+        <div class="field-help">${isPlan(draft) ? 'ChatGPT' : secrets.find(secret => secret.name === draft.apiKeyEnv)?.set ? html`<${Badge} kind="ok">${t('set', '已设置')}<//>` : html`<${Badge} kind="warn">${t('not set — add it under credentials', '未设置——请在下方凭据中添加')}<//>`}</div></div>
       <div class="field wide"><div class="field-label"><label>compat</label></div><textarea class="mono" rows="5" value=${compat} placeholder=${'{ "supportsDeveloperRole": false }'} onInput=${event => setCompat(event.currentTarget.value)}></textarea>
         <div class="field-help">${gemini(draft.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Options for gateways that differ from the reference API, copied into a custom model with the endpoint.', '用于与标准接口有差异的网关，选用此供应商时会随地址一起填入自定义模型。')}</div></div>
     </fieldset>
@@ -139,7 +145,7 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
     <p class="muted small">${t('Save reusable API endpoints to quick-fill model settings.', '保存常用中转站或自定义端点，配置模型时可一键填入。')}</p>
     ${list.length ? html`<div class="table-wrap"><table class="table"><thead><tr><th>${t('Name', '名称')}</th><th>API</th><th>${t('Base URL', '接口地址')}</th><th>${t('Key', '密钥')}</th><th>${t('Used by', '使用中')}</th><th></th></tr></thead><tbody>
       ${list.map(profile => html`<tr><td class="nowrap"><strong>${profile.name}</strong></td><td class="small nowrap">${profile.api}</td><td class="mono small">${profile.baseUrl}</td>
-        <td class="mono small"><div class="row wrap badge-group"><span>${profile.apiKeyEnv}</span>${secrets.find(secret => secret.name === profile.apiKeyEnv)?.set ? html`<${Badge} kind="ok">✓<//>` : html`<${Badge} kind="warn">${t('missing', '缺失')}<//>`}</div></td>
+        <td class="mono small"><div class="row wrap badge-group"><span>${profile.apiKeyEnv}</span>${isPlan(profile) ? 'ChatGPT' : secrets.find(secret => secret.name === profile.apiKeyEnv)?.set ? html`<${Badge} kind="ok">✓<//>` : html`<${Badge} kind="warn">${t('missing', '缺失')}<//>`}</div></td>
         <td><div class="row wrap badge-group">${uses(profile).map(name => html`<${Badge} kind="info">${name}<//>`)}</div></td>
         <td class="nowrap"><button class="ghost tiny" onClick=${() => setEditing(profile)}>${t('Edit', '编辑')}</button><button class="ghost tiny danger" onClick=${async () => await confirmAction(t(`Remove ${profile.name}?`, `删除 ${profile.name}？`), t('Remove', '删除'), true) && save(list.filter(item => item.id !== profile.id))}>${t('Remove', '删除')}</button></td></tr>`)}
     </tbody></table></div>` : html`<p class="muted">${t('No providers yet.', '还没有供应商。')}</p>`}
@@ -170,21 +176,29 @@ function useModelAssignments(draft, credentialRevision) {
   return result.key === key ? result : {};
 }
 
+function modelRequest(form, model, requireVision, probe = false) {
+  const path = probe ? '/api/probe/model' : '/api/test/model';
+  const body = { model, requireVision };
+  if (!isPlan(model)) return api(path, { method: 'POST', timeout: probe ? 0 : 65_000, body });
+  return form.session.run(path, { ...body, configHash: form.hash, secretRevision: form.credentialRevision }, form.version, probe ? 180_000 : 65_000);
+}
+
 function ModelRole({ form, profiles, path, title, help, targets = [], resolvedUse, compatKeysByApi }) {
   const independent = form.get(path) !== undefined;
   const requireVision = path !== 'compaction.model';
-  const [test, setTest] = useTargetResult([targets, independent, form.credentialRevision]);
-  const run = async target => {
+  const [test, setTest] = useTargetResult([targets, independent, form.credentialRevision, form.version]);
+  const [, execute] = useOperation();
+  const run = target => execute('test', async () => {
     setTest({ running: true });
-    try { setTest(await api('/api/test/model', { method: 'POST', timeout: 65_000, body: { model: target.model, requireVision } })); }
+    try { setTest(await modelRequest(form, target.model, requireVision)); }
     catch (error) { setTest({ error: error.message }); }
-  };
+  });
   return html`<div class="stack">
     <${Card} title=${title}>
       <p class="muted small">${help}</p>
       <label class="check"><input type="checkbox" checked=${independent} disabled=${!independent && !targets.length} onChange=${event => { setTest(null); form.set(path, event.currentTarget.checked ? structuredClone(targets[0].model) : undefined); }} />${t('Configure independently', '独立配置')}</label>
-      ${!independent ? targets.length ? html`<div class="stack">${targets.map(target => html`<div class="row wrap"><span>${target.label} · ${t('following', '跟随')} <code>${target.source}</code>: <strong>${target.model.provider}/${target.model.id}</strong> · <code>${target.model.apiKeyEnv}</code></span><button class="ghost tiny" disabled=${test?.running} onClick=${() => run(target)}>${t('Test connection', '测试连接')}</button></div>`)}</div>` : html`<p class="muted small">${t('Effective models appear after the configuration is valid.', '配置有效后会显示实际使用的模型。')}</p>` : null}
-      ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${test.ms} ms · ${test.text || test.stopReason}</p>` : null}
+      ${!independent ? targets.length ? html`<div class="stack">${targets.map(target => html`<div class="row wrap"><span>${target.label} · ${t('following', '跟随')} <code>${target.source}</code>: <strong>${target.model.provider}/${target.model.id}</strong> · ${isPlan(target.model) ? html`<${Badge}>${t('ChatGPT plan', 'ChatGPT 订阅')}<//> <${UsageLink} />` : html`<code>${target.model.apiKeyEnv}</code>`}</span><button class="ghost tiny" disabled=${test?.running || isPlan(target.model) && !form.available(target.model.id)} onClick=${() => run(target)}>${t('Test connection', '测试连接')}</button></div>`)}</div>` : html`<p class="muted small">${t('Effective models appear after the configuration is valid.', '配置有效后会显示实际使用的模型。')}</p>` : null}
+      ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${test.ms} ms · ${test.billingMode === 'subscription' ? t('Connected', '连接成功') : test.text || test.stopReason} <${Estimate} result=${test} /></p>` : null}
     <//>
     ${independent ? html`<${ModelEditor} form=${form} profiles=${profiles} path=${path} title=${title} requireVision=${requireVision} resolvedUse=${resolvedUse} compatKeysByApi=${compatKeysByApi} help=${requireVision
       ? t('Set a separate model, endpoint, key and reasoning level. Restarting keeps the primary working context.', '单独设置模型、端点、凭据和推理强度。重启后保留主思考的工作上下文。')
@@ -192,17 +206,47 @@ function ModelRole({ form, profiles, path, title, help, targets = [], resolvedUs
   </div>`;
 }
 
+function subscriptionRoles(raw) {
+  const main = isPlan(raw.model);
+  const review = isPlan(raw.review?.model ?? raw.model);
+  const summary = raw.compaction?.model;
+  const mainSummary = summary ? isPlan(summary) : main;
+  const reviewSummary = summary ? isPlan(summary) : review;
+  return [
+    main && t('Primary', '主对话'),
+    review && t('Review', '复盘'),
+    mainSummary && reviewSummary ? t('Compaction', '压缩')
+      : mainSummary ? t('Primary compaction', '主对话压缩') : reviewSummary && t('Review compaction', '复盘压缩'),
+  ].filter(Boolean).join(t(', ', '、'));
+}
+
 function ModelEditor({ form, profiles, path = 'model', title = t('Primary model', '主模型'), help = t('For everyday conversation and thinking. Choose a model that supports images.', '负责日常对话与思考，需要支持看图。'), requireVision = true, resolvedUse, compatKeysByApi }) {
   const model = form.get(path) ?? {};
   const listId = `${path.replaceAll('.', '-')}-models`;
   const custom = Boolean(model.api);
-  const target = [model, form.credentialRevision];
+  const subscription = isPlan(model);
+  const plan = subscription || form.preview === path && model.provider === 'openai';
+  const prior = useRef(null);
+  const target = [model, form.credentialRevision, form.version, plan];
+  const [, execute] = useOperation();
   const [models, setModels] = useTargetResult([model.provider, model.baseUrl, model.apiKeyEnv, model.api, form.credentialRevision]);
   const [test, setTest] = useTargetResult(target);
   const [probe, setProbe] = useTargetResult(target);
-  const providers = useAsync(() => custom ? Promise.resolve(null) : api('/api/catalog'), [custom]);
-  const catalog = useAsync(() => custom || !model.provider ? Promise.resolve(null) : api(`/api/catalog?provider=${encodeURIComponent(model.provider)}`), [custom, model.provider]);
+  const providers = useAsync(() => custom && !subscription ? Promise.resolve(null) : api('/api/catalog'), [custom, subscription]);
+  const catalog = useAsync(() => custom && !plan || !model.provider ? Promise.resolve(null) : api(`/api/catalog?provider=${encodeURIComponent(model.provider)}`), [custom, model.provider, plan]);
   const setModel = next => form.set(path, next);
+  const method = enabled => {
+    form.previewPlan(enabled ? path : null);
+    if (!enabled && subscription) {
+      setModel(prior.current?.hash === form.hash ? prior.current.model : { provider: 'openai', id: '', apiKeyEnv: 'OPENAI_API_KEY' });
+    }
+  };
+  const selectPlanModel = id => {
+    if (!subscription) prior.current = { hash: form.hash, model };
+    form.previewPlan(null);
+    setModel(planModel(id, catalog.data?.models, model, requireVision));
+  };
+  const unavailable = plan && (!subscription || !form.available(model.id));
   const toCatalog = () => { const { api: _a, baseModel: _bm, input: _i, contextWindow: _c, maxTokens: _m, reasoning: _r, compat: _p, baseUrl: _b, ...rest } = model; setModel(rest); };
   const toCustom = () => setModel({ ...model, api: 'openai-completions', baseUrl: model.baseUrl ?? '', input: requireVision ? ['text', 'image'] : ['text'], contextWindow: model.contextWindow ?? 131072, maxTokens: model.maxTokens ?? 32768 });
   const pick = profile => {
@@ -215,14 +259,13 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     const { compat: _old, ...rest } = model;
     setModel({ ...rest, api: nextApi, ...(cleaned ? { compat: cleaned } : {}) });
   };
-  const run = async () => {
-    setTest({ running: true });
-    try { setTest(await api('/api/test/model', { method: 'POST', timeout: 65_000, body: { model, requireVision } })); } catch (error) { setTest({ error: error.message }); }
-  };
-  const runProbe = async () => {
-    setProbe({ running: true });
-    try { setProbe(await api('/api/probe/model', { method: 'POST', body: { model, requireVision } })); } catch (error) { setProbe({ error: error.message }); }
-  };
+  const run = (probe = false) => execute(probe ? 'probe' : 'test', async () => {
+    if (unavailable) return;
+    const set = probe ? setProbe : setTest;
+    set({ running: true });
+    try { set(await modelRequest(form, model, requireVision, probe)); }
+    catch (error) { set({ error: error.message }); }
+  });
   const applyProbe = report => {
     const next = { ...model };
     const suggestedCompat = filterCompat(report.api, { ...(model.compat ?? {}), ...(report.suggestedCompat ?? {}) }, compatKeysByApi);
@@ -239,13 +282,21 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   const keyName = model.apiKeyEnv || resolvedUse?.apiKeyEnv || 'MODEL_API_KEY';
   const credential = form.credentials.find(entry => entry.name === keyName);
   return html`<${Card} class="model-editor" title=${title} subtitle=${help} actions=${html`
-    <button class="ghost" onClick=${runProbe} disabled=${probe?.running || test?.running}>${probe?.running ? t('Probing…', '探测中…') : t('Probe capabilities', '探测能力')}</button>
-    <button class="primary" onClick=${run} disabled=${test?.running || probe?.running}>${test?.running ? t('Testing…', '测试中…') : t('Send a test request', '发送测试请求')}</button>`}>
+    <button class="ghost" onClick=${() => run(true)} disabled=${unavailable || probe?.running || test?.running}>${probe?.running ? t('Probing…', '探测中…') : t('Probe capabilities', '探测能力')}</button>
+    <button class="primary" onClick=${() => run()} disabled=${unavailable || test?.running || probe?.running}>${test?.running ? t('Testing…', '测试中…') : t('Send a test request', '发送测试请求')}</button>`}>
     ${resolvedUse?.inheritedFrom ? html`<div class="row wrap small"><${Badge} kind="info">${t('Inherited catalog template', '自动继承内置目录模板')}: ${resolvedUse.inheritedFrom}<//>
       ${resolvedUse.effectiveThinkingLevel && resolvedUse.thinkingLevel !== resolvedUse.effectiveThinkingLevel ? html`<${Badge} kind="warn">${t(`Effective thinking: ${resolvedUse.effectiveThinkingLevel}`, `实际思考强度：${resolvedUse.effectiveThinkingLevel}`)}<//>` : null}
     </div>` : null}
-    ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${t(`Answered in ${test.ms} ms`, `${test.ms} 毫秒内回复`)}: <span class="mono">${test.text || t('(no text)', '（无文字）')}</span> · ${test.stopReason}</p>` : null}
-    <${ProbePanel} probe=${probe} onApply=${applyProbe} />
+    ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${t(`Answered in ${test.ms} ms`, `${test.ms} 毫秒内回复`)}: <span class="mono">${test.billingMode === 'subscription' ? t('Connected', '连接成功') : test.text || t('(no text)', '（无文字）')}</span>${test.billingMode === 'subscription' ? '' : ` · ${test.stopReason}`} <${Estimate} result=${test} /></p>` : null}
+    <${ProbePanel} probe=${probe} onApply=${subscription ? null : applyProbe} />
+    ${subscription || model.provider === 'openai' ? html`<${PlanMethod} selected=${plan} onChange=${method} />` : null}
+    ${plan ? html`
+      ${form.activePath === path ? html`<${ChatGPTPanel} session=${form.session} />` : null}
+      <${PlanModels} id=${listId + '-id'} session=${form.session} catalog=${catalog.data?.models} value=${subscription ? model.id : ''}
+        onChange=${selectPlanModel} disabled=${catalog.loading} requireVision=${requireVision} />
+      <div class="small muted">${subscription ? t(`Selected for ${subscriptionRoles(form.draft)}. Restart to apply saved changes.`, `已为${subscriptionRoles(form.draft)}选择订阅，保存后重启生效。`)
+        : t('Choosing a model changes this role’s draft.', '选择订阅模型后才会修改此角色的草稿。')}</div>
+    ` : html`
     <div class="model-choice row wrap">
       <label class="check"><input type="radio" name=${listId + '-source'} checked=${!custom} onChange=${toCatalog} />${t('Built-in catalog', '内置模型')}</label>
       <label class="check"><input type="radio" name=${listId + '-source'} checked=${custom} onChange=${toCustom} />${t('Custom endpoint', '自定义接口')}</label>
@@ -272,6 +323,8 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
             : html`<button type="button" onClick=${() => form.editKey(credential ?? { name: keyName })}>${credential?.set ? t('Replace key', '更换密钥') : t('Set key', '填写密钥')}</button>`}
         </div>
       </div>
+    </div>`}
+    <div class="fields">
       <div class="field"><div class="field-label"><label for=${listId + '-thinking'}>${t('Thinking level', '思考强度')}</label></div>
         <select id=${listId + '-thinking'} value=${currentThinking} onChange=${event => { const value = event.currentTarget.value; const next = { ...model }; if (value) next.thinkingLevel = value; else delete next.thinkingLevel; setModel(next); }}>
           <option value="">${t('(off / model default)', '（关闭 / 模型默认）')}</option>
@@ -286,24 +339,24 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
       </div>
     </div>
     ${providers.error || catalog.error ? html`<${Loading} state=${providers.error ? providers : catalog} />` : null}
-    <details class="advanced-model">
-      <summary>${t('Advanced settings', '高级设置')}<span>${t('Key name, limits & compatibility', '凭据名称、用量限制与兼容性')}</span></summary>
+    ${!plan || subscription && custom ? html`<details class="advanced-model">
+      <summary>${t('Advanced settings', '高级设置')}<span>${subscription ? t('Model capabilities', '模型能力') : t('Key name, limits & compatibility', '凭据名称、用量限制与兼容性')}</span></summary>
       <div class="fields">
-        <${ConfigField} form=${form} path=${`${path}.apiKeyEnv`} label=${t('Credential name', '凭据名称')} help=${t('Enter the name only. Save the value with Set key.', '这里只填名称，密钥值请通过「填写密钥」保存。')} />
+        ${!subscription ? html`<${ConfigField} form=${form} path=${`${path}.apiKeyEnv`} label=${t('Credential name', '凭据名称')} help=${t('Enter the name only. Save the value with Set key.', '这里只填名称，密钥值请通过「填写密钥」保存。')} />` : null}
       ${custom ? html`
         <div class="field"><div class="field-label"><label>${t('Input', '输入能力')}</label></div><div class="row">
           ${['text', 'image', 'audio', 'video', 'pdf'].map(kind => html`<label class="check"><input type="checkbox" checked=${input.includes(kind)} onChange=${event => setModel({ ...model, input: event.currentTarget.checked ? [...new Set([...input, kind])] : input.filter(item => item !== kind) })} />${kind}</label>`)}</div></div>
         <${ConfigField} form=${form} path=${`${path}.contextWindow`} type="int" label=${t('Context window (tokens)', '上下文窗口（tokens）')} />
         <${ConfigField} form=${form} path=${`${path}.maxTokens`} type="int" label=${t('Largest output (tokens)', '最大输出（tokens）')} />
         <${ConfigField} form=${form} path=${`${path}.reasoning`} type="bool" label=${t('Reasoning model', '推理模型')} />` : null}
-        ${custom ? html`<${ConfigField} form=${form} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder=${t('provider/model-id', '供应商/模型 ID')} help=${t('Override automatic catalog template matching.', '覆盖自动匹配的内置目录模板。')} />` : null}
+        ${!subscription ? html`${custom ? html`<${ConfigField} form=${form} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder=${t('provider/model-id', '供应商/模型 ID')} help=${t('Override automatic catalog template matching.', '覆盖自动匹配的内置目录模板。')} />` : null}
         <${ConfigField} form=${form} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
         ${path !== 'compaction.model' ? html`<${ConfigField} form=${form} path=${`${path}.deferredTools`} type="select" options=${deferredModes} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Loads seldom-used tools on demand.', '按需加载低频工具。')} />` : null}
         <${ConfigField} form=${form} path=${`${path}.maxRetries`} type="int" placeholder="2" label=${t('Transient retries', '瞬时错误重试次数')} help=${t('Automatic retries on 429/5xx/network errors (0–10, default 2).', '遇到 429/5xx/网络波动时的自动重试次数（0–10，默认 2）。')} />
         <${ConfigField} form=${form} path=${`${path}.mergeConsecutiveUsers`} type="bool" label=${t('Merge consecutive user turns', '合并连续用户消息')} help=${t('Enable for gateways that reject back-to-back user messages.', '当网关拒绝连续 user 消息时开启。')} />
-        <${ConfigField} form=${form} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Optional gateway compatibility overrides.', '可选的网关兼容参数覆盖。')} />
+        <${ConfigField} form=${form} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Optional gateway compatibility overrides.', '可选的网关兼容参数覆盖。')} />` : null}
       </div>
-    </details>
+    </details>` : null}
   <//>`;
 }
 
@@ -315,12 +368,13 @@ function Endpoint({ form, profiles, section, title, help, fields, testable }) {
   const [test, setTest] = useTargetResult([current, form.credentialRevision]);
   const pick = profile => form.set(section, { ...form.draft[section], baseUrl: profile.baseUrl, apiKeyEnv: profile.apiKeyEnv });
   const run = async () => {
+    if (isPlan(current)) return;
     setTest({ running: true });
     try { setTest(await api(`/api/test/${section}`, { method: 'POST', body: { [section]: current } })); } catch (error) { setTest({ error: error.message }); }
   };
   return html`<${Card} title=${title} actions=${html`<${FromProvider} profiles=${profiles.filter(profile => profile.api !== 'google-generative-ai')} onPick=${pick} />
-      <button class="ghost" onClick=${() => listModels({ id: section, name: section, api: 'openai-completions', baseUrl: current.baseUrl, apiKeyEnv: current.apiKeyEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
-      ${testable ? html`<button onClick=${run} disabled=${test?.running}>${t('Test', '测试')}</button>` : null}`}>
+      <button class="ghost" disabled=${isPlan(current)} onClick=${() => listModels({ id: section, name: section, api: 'openai-completions', baseUrl: current.baseUrl, apiKeyEnv: current.apiKeyEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
+      ${testable ? html`<button disabled=${isPlan(current) || test?.running} onClick=${run}>${t('Test', '测试')}</button>` : null}`}>
     <p class="muted small">${help}</p>
     ${test && !test.running ? test.error ? html`<p class="note error">${test.error}</p>` : html`<p class="note ok">${t(`${test.dimensions} dimensions in ${test.ms} ms`, `${test.ms} 毫秒，${test.dimensions} 维`)}</p>` : null}
     <div class="fields">
@@ -345,6 +399,7 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
   const rename = name => setOpen({ ...editing, name });
   const write = (name, next) => run('save', async () => {
     setError(null);
+    if (name?.trim() === CHATGPT) { setError(new Error(t('Use ChatGPT sign-in instead.', '请使用 ChatGPT 登录。'))); return; }
     try {
       const saved = await api('/api/secrets', { method: 'PUT', timeout: 30_000, body: { name, value: next, revision: secrets.data.revision } });
       if (!saved?.revision || !Array.isArray(saved.entries)) throw new Error(t('Check the saved credential before trying again.', '请核对凭据状态后再决定是否重试。'));
@@ -386,7 +441,7 @@ function Secrets({ secrets, refresh, active, editing, setOpen }) {
     <details class="file-location"><summary>${t('Credential file', '凭据文件')}</summary><code>${secrets.data.file}</code></details>
     ${!editing ? warning : null}
     <div class="table-wrap credential-table-wrap"><table class="table credential-table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>
-      ${secrets.data.entries.map(secret => html`<tr><td class="mono nowrap">${secret.name}</td><td><div class="row wrap badge-group">${secret.usedBy.map(use => html`<${Badge}>${use}<//>`)}</div></td>
+      ${secrets.data.entries.filter(secret => secret.name !== CHATGPT).map(secret => html`<tr><td class="mono nowrap">${secret.name}</td><td><div class="row wrap badge-group">${secret.usedBy.map(use => html`<${Badge}>${use}<//>`)}</div></td>
         <td class="nowrap">${secret.set ? html`<span class="mono">${secret.value}</span>`
           : secret.source === 'file'
             ? html`<${Badge} kind="warn">${t('disabled', '已停用')}<//>`
@@ -440,7 +495,7 @@ function DrawingAppEndpoint({ form, profiles }) {
 
   return html`<${Card} title=${t('Drawing app endpoint', '画图应用接口')}
     actions=${html`<${FromProvider} profiles=${profiles.filter(profile => profile.api !== 'google-generative-ai')} onPick=${pick} />
-      <button class="ghost" onClick=${() => listModels({ id: 'drawing', name: 'drawing', api: 'openai-completions', baseUrl: curSettings.baseUrl, apiKeyEnv: tokenEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
+      <button class="ghost" disabled=${tokenEnv === CHATGPT} onClick=${() => listModels({ id: 'drawing', name: 'drawing', api: 'openai-completions', baseUrl: curSettings.baseUrl, apiKeyEnv: tokenEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
       <a class="button ghost tiny" href="#/apps">${t('Manage in Apps ↗', '在应用页管理 ↗')}</a>`}>
     <p class="muted small">${t('OpenAI-compatible image generation and editing endpoint.', '兼容 OpenAI 格式的生图与修图接口。')}</p>
     <div class="fields">
@@ -480,21 +535,65 @@ function DrawingAppEndpoint({ form, profiles }) {
 
 const VALID_MODEL_TABS = ['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials'];
 
-export function ModelsPage({ subtab, refresh, overview }) {
+function SetupSignIn({ overview }) {
+  const session = useChatGPT({ enabled: true, setup: true, directory: false, overview });
+  return html`<${Card} title=${t('Sign in with ChatGPT', '使用 ChatGPT 订阅登录')}>
+    <${ChatGPTPanel} session=${session} />
+    <a href="#/overview">${t('Initialize from Overview first', '先到总览创建配置')}</a>
+  <//>`;
+}
+
+export function ModelsPage(props) {
+  // Never drop an existing draft or silently enter initial setup after file loss.
+  const configured = useRef(false);
+  if (props.overview?.onboarding?.configExists !== false) configured.current = true;
+  return configured.current ? html`<${ConfiguredModels} ...${props} />` : html`<${SetupSignIn} overview=${props.overview} />`;
+}
+
+function ConfiguredModels({ subtab, refresh, overview }) {
   const [tab, setTab] = useSection('models', subtab, VALID_MODEL_TABS);
   const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }), [], { retainOnError: true });
   const [editing, editKey] = useState(null);
+  const [preview, previewPlan] = useState(null);
   const form = { ...useConfigDraft(), credentialRevision: secrets.data?.revision, credentials: secrets.data?.entries ?? [], editKey };
   useUnsavedChanges(form.dirty);
   const catalogMeta = useAsync(() => api('/api/catalog'));
-  const resolved = useModelAssignments(form.draft, secrets.data?.revision);
-  if (overview?.onboarding?.configExists === false) return html`<p class="note"><a href="#/overview">${t('Initialize from Overview first', '先到总览创建配置')}</a></p>`;
+  const paths = ['model', 'review.model', 'compaction.model'];
+  const activePath = { main: 'model', review: 'review.model', compaction: 'compaction.model' }[tab];
+  const previewActive = preview && preview === activePath && form.get(preview)?.provider === 'openai';
+  const plans = paths.filter(path => isPlan(form.get(path)));
+  const changedPlans = plans.filter(path => JSON.stringify(form.get(path)) !== JSON.stringify(getPath(form.raw, path)));
+  const inheritsPlan = activePath && !form.get(activePath) && (tab === 'review'
+    ? isPlan(form.get('model')) : isPlan(form.get('model')) || isPlan(form.get('review.model')));
+  const showingPlan = Boolean(previewActive || inheritsPlan || plans.includes(activePath));
+  const session = useChatGPT({ enabled: Boolean(form.raw && form.credentialRevision && (showingPlan || changedPlans.length)),
+    configHash: form.hash, secretRevision: form.credentialRevision, scope: showingPlan ? tab : 'draft', overview });
+  const version = session?.view.version;
+  const resolved = useModelAssignments(form.draft, [secrets.data?.revision, version, session?.view.status?.status]);
+  useEffect(() => { previewPlan(null); }, [tab, form.hash]);
+  if (form.state.error || profiles.error && !profiles.data || secrets.error && !secrets.data) return html`
+    <${Loading} state=${form.state.error ? form.state : profiles.error ? profiles : secrets} />
+    <a href="#/config/raw">${t('Open configuration', '打开配置')}</a>`;
   if (form.state.data && !form.raw) return html`<p class="note error">${t('The configuration file needs repair.', '请先修复配置文件。')} <a href="#/config/raw">${t('Open configuration', '打开配置')}</a></p>`;
   if (!form.state.data || !profiles.data || !secrets.data) return html`<${Loading} state=${!form.state.data ? form.state : !profiles.data ? profiles : secrets} />`;
   if (!form.draft) return html`<${Loading} state=${form.state} />`;
-  const list = profiles.data.providers;
+  // Saved subscription profiles are never quick-fill API credentials (including
+  // those synthesized by the server for a custom subscription model).
+  const list = profiles.data.providers.filter(profile => !isPlan(profile));
   const assignments = resolved.data;
+  const available = id => session?.ready() && session.view.entries?.some(entry => entry.slug === id);
+  Object.assign(form, { session, version, activePath, preview: previewActive ? preview : null, previewPlan, available });
+  if (needsIndependentKey(form.draft)) form.blocked ||= independentKeyMessage();
+  if (overview?.onboarding?.configExists === false) form.blocked ||= t('Check configuration.', '请修复配置。');
+  if (changedPlans.length) {
+    form.saveTarget = version;
+    form.beforeSave = () => session.ensure(version);
+    if (!changedPlans.every(path => available(form.get(path).id))) {
+      form.blocked ||= t('Check the selected ChatGPT models.', '请核对所选的 ChatGPT 模型。');
+    }
+  }
+  if (previewActive && !isPlan(form.get(activePath))) form.blocked ||= t('Choose a ChatGPT model or return to API Key.', '请选择订阅模型或返回 API Key。');
   const compatKeysByApi = catalogMeta.data?.compatKeysByApi;
   const uses = assignments?.readiness?.uses ?? [];
   const mainUse = uses.find(item => item.owner === 'main' && item.purpose === 'thought');
@@ -504,7 +603,7 @@ export function ModelsPage({ subtab, refresh, overview }) {
   const summaryTargets = assignments ? ['main', 'review'].map(owner => ({ label: owner === 'main' ? t('Primary context', '主思考上下文') : t('Review context', '复盘上下文'), model: { ...assignments[owner].compaction, thinkingLevel: assignments[owner].compactionThinkingLevel }, source: assignments[owner].compactionSource })) : [];
   return html`
     <${PageHeader} title=${t('Models & credentials', '模型与凭据')}
-      description=${t('Tests use current settings and may incur charges. Restart to apply saved changes.', '测试使用当前设置，可能收费。保存后重启生效。')}>
+      description=${t('Tests use the selected plan or API key. Restart to apply saved changes.', '测试使用所选的订阅或 API 密钥。保存后重启生效。')}>
       <a class="button ghost" href="#/workbench/eval">${t('Evaluate models', '模型评测')} ↗</a>
     <//>
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
@@ -513,7 +612,12 @@ export function ModelsPage({ subtab, refresh, overview }) {
       ['embedding', t('Embeddings', '向量检索')], ['drawing', t('Drawing', '画图模型')],
     ]} />
     ${[profiles, secrets].map(state => state.error ? html`<${Loading} state=${state} />` : null)}
-    ${resolved.error ? html`<p class="note error">${resolved.error.message}</p>` : assignments?.readiness.problems.length ? html`<div class="note warn">${assignments.readiness.problems.map(problem => html`<div>${problem}</div>`)}</div>` : null}
+    ${inheritsPlan ? html`<${ChatGPTPanel} session=${session} />` : null}
+    ${needsIndependentKey(form.draft) ? html`<p class="note warn">${independentKeyMessage()} <a href="#/config/raw">${t('Open configuration', '打开配置')}</a></p>` : null}
+    ${resolved.error ? html`<p class="note error">${resolved.error.message}</p>` : assignments?.readiness.problems.length
+      ? html`<div class="note warn">${plans.length && session?.view.status?.status !== 'ok'
+        ? t('Check the ChatGPT account and model settings before starting.', '启动前请检查 ChatGPT 账号和模型配置。')
+        : assignments.readiness.problems.map(problem => html`<div>${problem}</div>`)}</div>` : null}
     ${assignments?.readiness.warnings?.length ? html`<div class="note warn">${assignments.readiness.warnings.map(warning => html`<div>${warning}</div>`)}</div>` : null}
     <div hidden=${tab !== 'providers'}><${Providers} profiles=${profiles} secrets=${secrets.data.entries} form=${form} assignments=${assignments} compatKeysByApi=${compatKeysByApi} /></div>
     <div hidden=${tab !== 'main'}><${ModelEditor} form=${form} profiles=${list} resolvedUse=${mainUse} compatKeysByApi=${compatKeysByApi} /></div>

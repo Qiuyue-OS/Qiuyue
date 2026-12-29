@@ -30,13 +30,18 @@ export async function openDataDir() {
   return invokeDesktop('open_data_dir');
 }
 
-export async function openExternalUrl(url) {
+export async function openExternalUrl(url, { privateUrl = false } = {}) {
   if (!url) return;
   if (isDesktopShell()) {
     try {
       await invokeDesktop('open_external_url', { url });
       return;
-    } catch (err) { failed(err); return; }
+    } catch (err) {
+      // Opener errors can contain the entire URL. Never expose a sign-in request in a toast.
+      if (privateUrl) return false;
+      failed(err);
+      return;
+    }
   }
   window.open(url, '_blank', 'noopener,noreferrer');
 }

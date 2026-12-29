@@ -3,6 +3,12 @@ import {
   api, Badge, Card, confirmAction, compactNumber, duration, EmptyState, failed, fullDate, html, Loading, money, number, PageHeader, percent, StatTile, Tabs, t, toast, useAsync, useEffect, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
+import { UsageLink, planLabel } from '../chatgpt.js';
+
+const subscription = row => row.billingMode === 'subscription';
+function Billing({ row }) {
+  return subscription(row) ? html`<span class="plan-estimate">${planLabel()}</span>` : null;
+}
 
 const purposeName = purpose => ({
   thought: t('Primary thinking', '主思考'),
@@ -373,7 +379,18 @@ export function AnalyticsPage({ subtab } = {}) {
 
   const data = usage.data;
   const modelGroups = data?.modelGroups ?? data?.groups ?? [];
+  const billingRows = [...(data?.groups ?? []), ...modelGroups, ...(data?.topRequests ?? [])];
+  const withPlan = billingRows.some(subscription);
+  const mixed = withPlan && billingRows.some(row => !subscription(row));
   const observedModels = [...new Set(modelGroups.map(g => `${g.provider}/${g.model}`))];
+  const modelColumns = [
+    t('Purpose / model', '用途 / 模型'), t('Attempts', '调用'), t('Uncached input', '未缓存输入'), t('Cache read / write', '缓存读 / 写'),
+    t('Output', '输出'), t('Cache hit', '缓存命中'), t('Est. cost', '估算费用'),
+  ];
+  const requestColumns = [
+    t('Time', '时间'), t('Purpose', '用途'), t('Model', '模型'), t('Total tokens', '总 Tokens'),
+    t('In / Cache / Out', '入 / 缓存 / 出'), t('Cache hit', '命中率'), t('Latency', '耗时'), t('Est. cost', '估算费用'),
+  ];
   const totalPurposeTokens = Math.max(1, ...(data?.byPurpose ?? []).map(p => p.totalTokens));
 
   return html`
@@ -411,10 +428,14 @@ export function AnalyticsPage({ subtab } = {}) {
         </div>
       </div>` : null}
 
+      ${withPlan ? html`<div class="row between wrap plan-summary">
+        <strong>${mixed ? t('Combined estimates include ChatGPT plan usage at equivalent API rates.', '混合汇总含 ChatGPT 订阅额度的 API 等价估算。') : planLabel()}</strong>
+        <${UsageLink} />
+      </div>` : null}
       <div class="stats">
         <${StatTile} label=${t('Total tokens', '总 Token 用量')} value=${compactNumber(data.totals.totalTokens)}
           sub=${t(`In ${compactNumber(data.totals.input)} · Cache ${compactNumber(data.totals.cacheRead)} · Out ${compactNumber(data.totals.output)}`, `入 ${compactNumber(data.totals.input)} · 缓存 ${compactNumber(data.totals.cacheRead)} · 出 ${compactNumber(data.totals.output)}`)} />
-        <${StatTile} label=${t('Estimated cost', '估算费用')}
+        <${StatTile} label=${mixed ? t('Combined estimate', '合计估算') : withPlan ? t('API-equivalent estimate', 'API 等价估算') : t('Estimated cost', '估算费用')}
           kind=${data.cost ? 'info' : ''}
           value=${data.cost ? money(data.cost.total, data.cost.currency) : '—'}
           badge=${!data.cost ? html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rates', '配置单价')}</button>` : html`<${Badge}>${data.cost.currency}<//>`}
@@ -461,49 +482,32 @@ export function AnalyticsPage({ subtab } = {}) {
 
       <${Card} title=${t('Breakdown by model & purpose', '按模型与用途汇总')}
         actions=${html`<button class="ghost tiny" onClick=${() => setTab('pricing')}>${t('Edit pricing rates', '编辑单价')}</button>`}>
-        ${modelGroups.length ? html`<div class="table-wrap" style="margin-top:0"><table class="table small">
-          <thead><tr>
-            <th>${t('Purpose / model', '用途 / 模型')}</th>
-            <th>${t('Attempts', '调用')}</th>
-            <th>${t('Uncached input', '未缓存输入')}</th>
-            <th>${t('Cache read / write', '缓存读 / 写')}</th>
-            <th>${t('Output', '输出')}</th>
-            <th>${t('Cache hit', '缓存命中')}</th>
-            <th>${t('Est. cost', '估算费用')}</th>
-          </tr></thead>
+        ${modelGroups.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} style="margin-top:0"><table class="table small">
+          <thead><tr>${modelColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${modelGroups.map(row => html`<tr>
-            <td><strong>${purposeName(row.purpose === 'compaction' ? 'compaction' : row.owner === 'review' ? 'review' : 'thought')}</strong><div class="mono muted">${row.provider}/${row.model}</div></td>
-            <td class="mono nowrap">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} errors`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
-            <td class="mono nowrap">${row.measuredCalls ? number(row.input) : '—'}</td>
-            <td class="mono nowrap">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
-            <td class="mono nowrap">${row.measuredCalls ? number(row.output) : '—'}${row.reasoning !== null ? html`<div class="muted">${t('reasoning', '推理')}: ${number(row.reasoning)}</div>` : null}</td>
-            <td class="mono nowrap">${percent(row.cacheHitRate)}</td>
-            <td class="mono nowrap">${row.estimatedCost != null ? money(row.estimatedCost, data.currency) : html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rate', '设单价')}</button>`}</td>
+            <td data-label=${modelColumns[0]}><strong>${purposeName(row.purpose === 'compaction' ? 'compaction' : row.owner === 'review' ? 'review' : 'thought')}</strong><div class="mono muted">${row.provider}/${row.model}</div><${Billing} row=${row} /></td>
+            <td data-label=${modelColumns[1]} class="mono nowrap">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} errors`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
+            <td data-label=${modelColumns[2]} class="mono nowrap">${row.measuredCalls ? number(row.input) : '—'}</td>
+            <td data-label=${modelColumns[3]} class="mono nowrap">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
+            <td data-label=${modelColumns[4]} class="mono nowrap">${row.measuredCalls ? number(row.output) : '—'}${row.reasoning !== null ? html`<div class="muted">${t('reasoning', '推理')}: ${number(row.reasoning)}</div>` : null}</td>
+            <td data-label=${modelColumns[5]} class="mono nowrap">${percent(row.cacheHitRate)}</td>
+            <td data-label=${modelColumns[6]} class="mono nowrap">${row.estimatedCost != null ? money(row.estimatedCost, data.currency) : subscription(row) ? '—' : html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rate', '设单价')}</button>`}</td>
           </tr>`)}</tbody>
         </table></div>` : html`<p class="muted small">${t('No classified model attempts in this time window.', '当前时间窗内尚无按用途记录的模型请求。')}</p>`}
       <//>
 
       <${Card} title=${t('Heaviest thoughts & requests', '高开销调用排行')} subtitle=${t('Top 15 requests in this window ranked by estimated cost or total tokens.', '按估算费用或总 token 数排列的前 15 次请求。')}>
-        ${data.topRequests.length ? html`<div class="table-wrap" style="margin-top:0"><table class="table small">
-          <thead><tr>
-            <th>${t('Time', '时间')}</th>
-            <th>${t('Purpose', '用途')}</th>
-            <th>${t('Model', '模型')}</th>
-            <th>${t('Total tokens', '总 Tokens')}</th>
-            <th>${t('In / Cache / Out', '入 / 缓存 / 出')}</th>
-            <th>${t('Cache hit', '命中率')}</th>
-            <th>${t('Latency', '耗时')}</th>
-            <th>${t('Est. cost', '估算费用')}</th>
-          </tr></thead>
+        ${data.topRequests.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} style="margin-top:0"><table class="table small">
+          <thead><tr>${requestColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${data.topRequests.map(req => html`<tr key=${req.callId}>
-            <td class="mono nowrap">${fullDate(req.at)}</td>
-            <td class="nowrap"><${Badge} kind=${purposeTone(req.purpose)}>${purposeName(req.purpose)}<//></td>
-            <td class="mono">${req.provider}/${req.model}</td>
-            <td class="mono nowrap"><strong>${number(req.totalTokens)}</strong></td>
-            <td class="mono muted nowrap">${compactNumber(req.input)} / ${compactNumber(req.cacheRead)} / ${compactNumber(req.output)}</td>
-            <td class="mono nowrap">${percent(req.cacheHitRate)}</td>
-            <td class="mono muted nowrap">${req.durationMs != null ? duration(req.durationMs) : '—'}</td>
-            <td class="mono nowrap">${req.estimatedCost != null ? money(req.estimatedCost, data.currency) : '—'}</td>
+            <td data-label=${requestColumns[0]} class="mono nowrap">${fullDate(req.at)}</td>
+            <td data-label=${requestColumns[1]} class="nowrap"><${Badge} kind=${purposeTone(req.purpose)}>${purposeName(req.purpose)}<//></td>
+            <td data-label=${requestColumns[2]} class="mono">${req.provider}/${req.model}<${Billing} row=${req} /></td>
+            <td data-label=${requestColumns[3]} class="mono nowrap"><strong>${number(req.totalTokens)}</strong></td>
+            <td data-label=${requestColumns[4]} class="mono muted nowrap">${compactNumber(req.input)} / ${compactNumber(req.cacheRead)} / ${compactNumber(req.output)}</td>
+            <td data-label=${requestColumns[5]} class="mono nowrap">${percent(req.cacheHitRate)}</td>
+            <td data-label=${requestColumns[6]} class="mono muted nowrap">${req.durationMs != null ? duration(req.durationMs) : '—'}</td>
+            <td data-label=${requestColumns[7]} class="mono nowrap">${req.estimatedCost != null ? money(req.estimatedCost, data.currency) : '—'}</td>
           </tr>`)}</tbody>
         </table></div>` : html`<p class="muted small">${t('No measured requests yet.', '还没有记录到带 token 用量的请求。')}</p>`}
       <//>

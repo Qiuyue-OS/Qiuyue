@@ -1,0 +1,612 @@
+import { deferred } from './helpers.js';
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { html, setLang } from '../src/webui/public/lib.js';
+import { createPlanSession, validCallback, validStart } from '../src/webui/public/chatgpt-session.js';
+import { ChatGPTPanel, Estimate } from '../src/webui/public/chatgpt.js';
+import { CHATGPT, planModel, needsIndependentKey } from '../src/webui/public/setup-models.js';
+import { AnalyticsPage } from '../src/webui/public/pages/analytics.js';
+import { ModelsPage } from '../src/webui/public/pages/models.js';
+import { OnboardingWizard } from '../src/webui/public/onboarding-wizard.js';
+import { WorkbenchPage } from '../src/webui/public/pages/workbench.js';
+
+const root = '/api/oauth/openai/';
+const statusPath = root + 'status';
+const directory = '/api/providers/models';
+const modelTest = '/api/test/model';
+const estimate = { billingMode: 'subscription', priceSource: 'catalog', currency: 'USD', estimatedCost: 0.00000023 };
+const models = [{ slug: 'z-new', display_name: 'First choice' }, { slug: 'a-known', display_name: 'Second choice' }];
+const listed = { billingMode: 'subscription', models: models.map(e => e.slug), modelEntries: models };
+const signed = (id = 'a', state = 'ok', recovery?: string) => ({
+  billingMode: 'subscription', accountId: id, status: state, recovery, planEnabled: state === 'ok',
+  accounts: [id, id === 'a' ? 'b' : 'a'].map((accountId, index) => ({
+    accountId, accountLabel: 'Same label', status: index ? 'ok' : state, active: !index, recovery: index ? undefined : recovery,
+  })), quotaExceeded: false, registrationPending: false,
+});
+const out = { billingMode: 'subscription', status: 'signed_out', accounts: [], planEnabled: false };
+function login(path = '/auth/openai/callback') {
+  const redirectUri = 'http://127.0.0.1:7788' + path;
+  const state = 'fixture-state';
+  const query = new URLSearchParams({ state, redirect_uri: redirectUri });
+  return { authUrl: 'https://auth.openai.com/api/accounts/authorize?' + query,
+    redirectUri, supportsManualPaste: true, sessionId: 'fixture-session' };
+}
+const paste = () => login().redirectUri + '?state=fixture-state&code=fixture-code';
+const sensitive = /fixture-(state|session|code|key)|accounts\/authorize|auth\/openai\/callback|unsafe-echo/;
+const error = (status: number) => Object.assign(new Error('unsafe-echo'), { status });
+type Handler = (path: string, body?: any) => any;
+function fixture(t: TestContext, setup = false) {
+  const pending = new Map<string, Handler>();
+  const calls: string[] = [];
+  const bodies = new Map<string, any>();
+  const state: any = { status: signed(), opens: 0, hash: 'h' };
+  const request = async (path: string, options: any) => {
+    calls.push(path);
+    if (options.body) bodies.set(path, options.body);
+    if (pending.has(path)) return pending.get(path)!(path, options.body);
+    switch (path) {
+      case '/api/config': return { raw: {}, hash: state.hash };
+      case '/api/overview': return { onboarding: { configExists: false } };
+      case statusPath: return structuredClone(state.status);
+      case root + 'start': return login();
+      case directory: return listed;
+      default: throw error(400);
+    }
+  };
+  const session = createPlanSession({ request, notify() {}, setup, configHash: 'h', secretRevision: 's',
+    open: async () => { state.opens++; return false; } } as any);
+  t.after(() => session.dispose());
+  const count = (path: string) => calls.filter(c => c === path).length;
+  return { session, view: session.view as any, state, pending, bodies, count, calls };
+}
+
+test('only the official destination and the exact bound loopback callback are accepted', () => {
+  for (const path of ['/auth/openai/callback', '/auth/callback']) {
+    const data = login(path);
+    assert.ok(validStart(data));
+    assert.ok(validCallback(data, paste().replace('/auth/openai/callback', path)));
+    for (const host of ['auth.openai.com.example', 'user@auth.openai.com', 'auth.openai.com:444']) {
+      assert.ok(!validStart({ ...data, authUrl: data.authUrl.replace('auth.openai.com', host) }));
+    }
+    for (const unsafe of ['http:', 'javascript:', 'data:']) assert.ok(!validStart({ ...data, authUrl: data.authUrl.replace('https:', unsafe) }));
+    assert.ok(!validStart({ ...data, redirectUri: data.redirectUri.replace('127.0.0.1', 'localhost') }));
+  }
+  for (const value of [paste() + '#fragment', paste() + '&state=x', paste() + '&code=x', paste().replace('fixture-state', 'wrong'),
+    paste().replace('7788', '8888'), paste().replace('127.0.0.1', 'example.org')]) assert.ok(!validCallback(login(), value));
+});
+
+test('an old active account, changed expiry, late directory and reentry cannot confirm a new account', async t => {
+  const { session, view, pending, state, count, bodies } = fixture(t);
+  const old = deferred<any>();
+  pending.set(directory, () => old.promise);
+  await session.refresh();
+  const other = fixture(t);
+  await other.session.refresh();
+  await Promise.all([session.operate('start', { addAccount: true }), session.operate('start', { addAccount: true }),
+    other.session.operate('start', { accountId: 'b' })]);
+  assert.equal(count(root + 'start') + other.count(root + 'start'), 1);
+  assert.equal(state.opens, 1);
+  assert.deepEqual(bodies.get(root + 'start'), { addAccount: true });
+  state.status.expiresAt = Date.now() + 5000;
+  await session.refresh();
+  assert.equal(view.waiting, true);
+  assert.equal(view.entries, null);
+  pending.set(directory, () => ({ ...listed, models: [], modelEntries: [] }));
+  state.status = signed('b');
+  await session.refresh();
+  old.resolve(listed);
+  await setImmediate();
+  assert.equal(view.status.accountId, 'b');
+  assert.equal(view.waiting, false);
+  assert.deepEqual(view.entries, []);
+  assert.equal(count(directory), 2);
+  assert.equal(count(modelTest), 0);
+  assert.doesNotMatch(JSON.stringify(view), sensitive);
+});
+
+test('same-account restarts, cancellation, unmount and ten-minute expiry discard pending requests', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100 });
+  const { session, state, count, view, pending } = fixture(t);
+  await session.refresh();
+  await setImmediate();
+  const slow = deferred<any>();
+  pending.set(root + 'start', () => slow.promise);
+  const first = session.operate('start', { accountId: 'a' });
+  await setImmediate();
+  session.cancel();
+  await setImmediate();
+  pending.delete(root + 'start');
+  await session.operate('start', { accountId: 'a' });
+  slow.resolve(login());
+  await first;
+  assert.equal(state.opens, 1);
+  state.status.registrationPending = false;
+  await session.refresh();
+  assert.ok(view.waiting);
+  t.mock.timers.tick(600_000);
+  await setImmediate();
+  assert.ok(!view.waiting && !view.canPaste);
+  assert.equal(count(root + 'complete'), 0);
+  assert.equal(state.opens, 1);
+  const late = deferred<any>();
+  pending.set(root + 'start', () => late.promise);
+  const third = session.operate('start', { accountId: 'a' });
+  await setImmediate();
+  session.dispose();
+  late.resolve(login());
+  await third;
+  assert.equal(state.opens, 1);
+});
+
+test('manual completion races automatic callbacks safely and never replays an ambiguous result', async t => {
+  const { session, state, pending, count, bodies, view } = fixture(t);
+  state.status = out;
+  await session.refresh();
+  await session.operate('start');
+  const complete = root + 'complete';
+  await session.operate('paste', { redirectUrl: 'invalid' });
+  assert.equal(count(complete), 0);
+  pending.set(complete, () => { state.status = signed('b'); throw error(400); });
+  await Promise.all([session.operate('paste', { redirectUrl: paste() }), session.operate('paste', { redirectUrl: paste() })]);
+  await setImmediate();
+  assert.equal(count(complete), 1);
+  assert.deepEqual(Object.keys(bodies.get(complete)).sort(), ['redirectUrl', 'sessionId']);
+  assert.ok(bodies.get(complete).redirectUrl === paste() && bodies.get(complete).sessionId === login().sessionId);
+  assert.equal(view.status.accountId, 'b');
+  assert.doesNotMatch(JSON.stringify(view), sensitive);
+  await session.operate('start', { accountId: 'a' });
+  state.status = signed('a');
+  await session.operate('paste', { redirectUrl: paste() });
+  assert.equal(count(complete), 1);
+  assert.equal(view.status.accountId, 'a');
+});
+
+test('initial setup signs out an explicit inactive ID and keeps an unconfirmed warning with active A', async t => {
+  const { session, state, pending, bodies, view, count } = fixture(t, true);
+  pending.set(root + 'logout', () => {
+    state.status.accounts[1].status = 'signed_out';
+    return { ...state.status, loggedOutAccountId: 'b', revocation: 'unconfirmed' };
+  });
+  await session.refresh();
+  await session.operate('logout', { accountId: 'b' });
+  assert.deepEqual(bodies.get(root + 'logout'), { accountId: 'b' });
+  assert.ok(view.unconfirmed);
+  assert.equal(view.status.accountId, 'a');
+  await session.operate('logout', {});
+  assert.equal(count(root + 'logout'), 1);
+  state.status.accounts[1].status = 'revoking';
+  await session.refresh();
+  await session.operate('start', { accountId: 'b' });
+  assert.equal(count(root + 'start'), 0);
+  pending.set(root + 'logout', () => ({ ...state.status, loggedOutAccountId: 'b', revocation: 'not_needed' }));
+  await session.operate('logout', { accountId: 'b' });
+  assert.equal(count(root + 'logout'), 2);
+  assert.ok(view.unconfirmed);
+});
+
+for (const recovery of ['verification_pending', 'refresh_unknown']) {
+  test(recovery + ' rechecks once and only offers explicit recovery when persistent', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { session, state, pending, count, view, bodies } = fixture(t);
+    state.status = signed('a', 'reauth_required', recovery);
+    await session.refresh();
+    assert.deepEqual(view.checking, ['a']);
+    state.status = signed();
+    t.mock.timers.tick(1500);
+    await setImmediate();
+    assert.ok(session.ready());
+    assert.equal(count(directory), 1);
+    state.status = signed('a', 'reauth_required', recovery);
+    await session.refresh();
+    t.mock.timers.tick(1500);
+    await setImmediate();
+    const reads = count(statusPath);
+    t.mock.timers.tick(60_000);
+    await setImmediate();
+    assert.equal(count(statusPath), reads);
+    assert.equal(view.checking.length, 0);
+    assert.equal(count(root + 'start') + count(root + 'complete') + count(modelTest), 0);
+    pending.set(root + 'complete', () => { throw error(400); });
+    await session.operate('verify', { accountId: 'a' });
+    if (recovery === 'verification_pending') {
+      assert.deepEqual(bodies.get(root + 'complete'), { accountId: 'a', retryVerification: true });
+      assert.equal(count(root + 'complete'), 1);
+    } else assert.equal(count(root + 'complete'), 0);
+    assert.doesNotMatch(JSON.stringify(view), sensitive);
+  });
+}
+
+test('stale status reads, changes of profile and management access fail closed before opening or writing', async t => {
+  const { session, pending, state, view, count } = fixture(t);
+  const old = deferred<any>();
+  pending.set(statusPath, () => old.promise);
+  const first = session.refresh();
+  pending.delete(statusPath);
+  state.status = signed('b', 'plan_disabled');
+  await session.refresh();
+  old.resolve(signed());
+  await first;
+  assert.equal(view.status.accountId, 'b');
+  assert.equal(count(directory), 0);
+  state.hash = 'elsewhere';
+  await session.operate('start', { accountId: 'b', reconsent: true });
+  assert.equal(view.fault, 409);
+  state.hash = 'h';
+  for (const code of [400, 401, 403, 503]) {
+    pending.set(statusPath, () => { throw error(code); });
+    await session.refresh();
+    await session.operate('logout', { accountId: 'b' });
+    assert.equal(view.fault, code);
+    assert.equal(view.status, null);
+    assert.equal(count(root + 'logout') + count(root + 'start'), 0);
+  }
+  pending.delete(statusPath);
+  await session.refresh();
+  await session.operate('start', { accountId: 'b', reconsent: true });
+  assert.equal(count(root + 'start'), 1);
+});
+
+test('retryAt is milliseconds, quota and shorter rate limits only check status during the wait', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1_800_000_000_000 });
+  const { session, state, count } = fixture(t);
+  for (const quotaExceeded of [false, true]) {
+    state.status = { ...signed(), quotaExceeded, retryAt: Date.now() + 3000 };
+    await session.refresh({ force: true });
+    assert.ok(!session.ready());
+    t.mock.timers.tick(2900);
+    await setImmediate();
+    assert.equal(count(directory), 0);
+    assert.equal(count(modelTest), 0);
+  }
+  state.status = signed();
+  t.mock.timers.tick(200);
+  await setImmediate();
+  assert.equal(count(directory), 1);
+  assert.ok(session.ready());
+});
+
+test('model timeouts, eligibility denial and 503 recheck status without key fallback or retry', async t => {
+  const { session, pending, view, count, bodies } = fixture(t);
+  await session.refresh();
+  await setImmediate();
+  for (const code of [400, 503, 400]) {
+    pending.set(modelTest, () => { throw error(code); });
+    await assert.rejects(session.run(modelTest, { model: planModel('a-known', [{ id: 'a-known' }], null) }, view.version),
+      (e: Error) => !sensitive.test(e.message));
+    assert.equal(view.status.status, 'ok');
+    assert.equal(view.status.quotaExceeded, false);
+    assert.equal(bodies.get(modelTest).model.apiKeyEnv, CHATGPT);
+    assert.ok(!('apiKey' in bodies.get(modelTest)));
+  }
+  assert.equal(count(modelTest), 3);
+  assert.equal(count(root + 'start') + count(root + 'complete'), 0);
+});
+
+test('subscription models discard old endpoint parameters and require independent non-chat credentials', () => {
+  const existing = { provider: 'openai', apiKeyEnv: 'SAVED_KEY', samplingParams: { temperature: 1 }, baseUrl: 'https://gateway.invalid' };
+  assert.deepEqual(planModel('known', [{ id: 'known' }], existing), { provider: 'openai', id: 'known', apiKeyEnv: CHATGPT });
+  const custom = planModel('custom', [], existing) as any;
+  assert.equal(custom.api, 'openai-responses');
+  assert.equal(custom.baseUrl, 'https://api.openai.com/v1');
+  assert.ok(custom.input.includes('image') && custom.contextWindow >= custom.maxTokens && !custom.samplingParams);
+  const forbidden = { enabled: true, apiKeyEnv: CHATGPT };
+  for (const embedding of [forbidden, { rerank: forbidden }, { searchRerank: forbidden }]) assert.ok(needsIndependentKey({ embedding }));
+  assert.ok(needsIndependentKey({ apps: { drawing: { tokenEnv: CHATGPT } } }));
+  assert.ok(!needsIndependentKey({ apps: { drawing: { enabled: false, tokenEnv: CHATGPT } } }));
+});
+
+function dom(t: TestContext, handler: Handler = () => undefined) {
+  const { document, window } = parseHTML('<html><body><main></main></body></html>');
+  const mount = document.querySelector('main')!;
+  const writes: string[] = [];
+  const storage = { setItem(k: string, v: string) { writes.push([k, v].join('=')); }, getItem() { return null; }, removeItem() {} };
+  const calls: { path: string; method: string; body: any }[] = [];
+  let opens = 0;
+  const globals = { document, window, addEventListener() {}, removeEventListener() {}, localStorage: storage, sessionStorage: storage,
+    fetch: async (path: string, options: RequestInit) => {
+      assert.ok(path.startsWith('/api/') && !sensitive.test(path));
+      const body = options.body ? JSON.parse(String(options.body)) : undefined;
+      calls.push({ path, method: options.method!, body });
+      const data = await handler(path, body);
+      if (data instanceof Response) return data;
+      if (data) return Response.json(data);
+      if (path === '/api/catalog') return Response.json({ providers: ['openai'] });
+      if (path === '/api/catalog?provider=openai') return Response.json({ models: [{ id: 'a-known', input: ['text', 'image'] }] });
+      if (path === '/api/persona/starters') return Response.json({ starters: [] });
+      if (path === '/api/secrets') return Response.json({ revision: 's', entries: [] });
+      if (path === '/api/providers') return Response.json({ providers: [] });
+      if (path === '/api/config' && !body) return Response.json({ raw: settings, effective: settings, hash: 'h' });
+      if (path === '/api/models/resolve') return Response.json({ readiness: { problems: [] }, main: {}, review: {} });
+      if (path === statusPath) return Response.json(signed());
+      if (path === directory) return Response.json(listed);
+      if (path === modelTest) return Response.json({ ...estimate, ms: 10, stopReason: 'stop', usage: { cost: { total: 999 } } });
+      return Response.json({ error: 'unsafe-echo' }, { status: 400 });
+    } };
+  const original = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  const previousOpen = window.open;
+  window.open = (() => { opens++; return null; }) as any;
+  setLang('en');
+  t.after(() => {
+    render(null, mount);
+    window.open = previousOpen;
+    for (const key of Object.keys(globals)) {
+      if (original[key]) Object.defineProperty(globalThis, key, original[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const settings = { model: { provider: 'openai', id: 'a-known', apiKeyEnv: 'SAVED_KEY' }, embedding: { enabled: false }, uiLanguage: 'en' };
+  const update = async (change: () => void) => {
+    await act(async () => { change(); await setImmediate(); });
+    await act(async () => { await setImmediate(); });
+  };
+  const click = async (text: string) => update(() => {
+    const button = [...document.querySelectorAll('button')].find(item => item.textContent?.trim().startsWith(text) && !item.closest('[hidden]'));
+    assert.ok(button && !button.disabled, 'Expected active button ' + text);
+    button.click();
+  });
+  const select = (id: string, value: string) => update(() => {
+    const element = document.querySelector<HTMLSelectElement>(id)!;
+    assert.ok(element && !element.disabled);
+    Object.defineProperty(element, 'value', { configurable: true, value });
+    element.dispatchEvent(new window.Event('change'));
+  });
+  const show = (content: ReturnType<typeof html>) => update(() => render(content, mount));
+  return { document, window, mount, click, select, show, update, calls, settings, writes, opens: () => opens };
+}
+
+test('manual paste is opt-in, cleared synchronously, redacted on failure and abandoned on unmount', async t => {
+  const { session, state, pending, count } = fixture(t);
+  state.status = out;
+  const { show, mount, click, update, writes } = dom(t);
+  await session.refresh();
+  await session.operate('start');
+  await show(html`<${ChatGPTPanel} session=${session} />`);
+  assert.equal(mount.querySelector('input'), null);
+  await click('Paste return');
+  const input = mount.querySelector('input')!;
+  const late = deferred<any>();
+  pending.set(root + 'complete', () => late.promise);
+  input.value = paste();
+  await click('Confirm');
+  assert.ok(!input.value);
+  await update(() => { late.resolve(Promise.reject(error(400))); });
+  assert.equal(count(root + 'complete'), 1);
+  assert.ok(!sensitive.test(mount.innerHTML + writes.join()) && !sensitive.test(JSON.stringify(session.view)));
+});
+
+test('wizard isolates unsaved API keys, uses display labels in order and saves the slug with both revisions', async t => {
+  const { show, settings, mount, click, select, window, calls, update, writes } = dom(t, (path, body) => {
+    if (path === '/api/onboarding/model') return { config: { raw: { ...settings, model: body.model }, hash: 'next' }, secrets: { entries: [], revision: 's' } };
+  });
+  const overview = { lang: 'en', onboarding: { configExists: true, modelReady: false } };
+  await show(html`<${OnboardingWizard} overview=${overview} />`);
+  const key = mount.querySelector<HTMLInputElement>('#wizard-api-key')!;
+  await update(() => { key.value = 'fixture-key'; key.dispatchEvent(new window.Event('input')); });
+  await click('Sign in with ChatGPT');
+  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  assert.deepEqual([...mount.querySelectorAll('.plan-models option')].slice(1).map(option => option.textContent), ['First choice', 'Second choice']);
+  await click('API Key');
+  assert.ok(mount.querySelector<HTMLInputElement>('#wizard-api-key')!.value === 'fixture-key');
+  await click('Sign in with ChatGPT');
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
+  await select('#wizard-model-id', 'a-known');
+  await click('Test connection');
+  assert.match(mount.textContent!, /API-equivalent estimate.*USD.*Catalog rate/);
+  assert.doesNotMatch(mount.textContent!, /999/);
+  await click('Save & continue');
+  const model = { provider: 'openai', id: 'a-known', apiKeyEnv: CHATGPT };
+  assert.ok(!sensitive.test(JSON.stringify(calls) + writes.join()));
+  assert.deepEqual(calls.find(c => c.path === modelTest)?.body, { model, requireVision: true, configHash: 'h', secretRevision: 's' });
+  assert.deepEqual(calls.find(c => c.path === '/api/onboarding/model')?.body, { model, hash: 'h', secretRevision: 's' });
+  assert.deepEqual(calls.find(c => c.path === directory)?.body, {
+    provider: { id: 'openai-plan', name: 'OpenAI', api: 'openai-responses', baseUrl: 'https://api.openai.com/v1', apiKeyEnv: CHATGPT },
+    configHash: 'h', secretRevision: 's',
+  });
+  assert.equal(calls.filter(c => c.path === modelTest).length, 1);
+});
+
+test('model editor retains the API draft and discards test results that cross accounts, with no credential writes', async t => {
+  let active = signed('a');
+  const late = deferred<any>();
+  const { show, mount, click, select, calls, update } = dom(t, path => {
+    if (path === statusPath) return active;
+    if (path === modelTest) return late.promise;
+    if (path === '/api/probe/model') return { billingMode: 'subscription', ok: true, checks: {} };
+  });
+  await show(html`<${ModelsPage} />`);
+  await click('Sign in with ChatGPT');
+  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  await select('#model-models-id', 'z-new');
+  await click('Probe capabilities');
+  assert.match(mount.textContent!, /Capability probe passed/);
+  await click('Send a test request');
+  active = signed('b');
+  await click('Refresh status');
+  await update(() => late.resolve({ ...estimate, ms: 10101 }));
+  assert.doesNotMatch(mount.textContent!, /10101|Capability probe passed/);
+  await click('API Key');
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')?.value, 'SAVED_KEY');
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path === '/api/onboarding/model'));
+  assert.equal(calls.filter(c => c.path === modelTest).length, 1);
+});
+
+test('connection pricing preserves zero, unknown currency, small positives and source, never usage.cost', async t => {
+  const { show, mount } = dom(t);
+  const price = async (data: any) => {
+    await show(html`<${Estimate} result=${{ ...data, usage: { cost: { total: 777 } } }} />`);
+    assert.doesNotMatch(mount.textContent!, /777/);
+    return mount.textContent!;
+  };
+  assert.match(await price({ ...estimate, estimatedCost: 0, priceSource: 'configured' }), /\$0\.00 USD · Configured rate/);
+  assert.match(await price(estimate), /0\.00000023 USD · Catalog rate/);
+  assert.match(await price({ ...estimate, estimatedCost: null, currency: 'CNY', priceSource: null }), /— CNY$/);
+  assert.equal(await price({}), '');
+});
+
+test('usage distinguishes mixed rows and retains old groups when modelGroups is missing', async t => {
+  const row = { ...estimate, owner: 'main', purpose: 'thought', provider: 'openai', model: 'one', calls: 1, measuredCalls: 1, totalTokens: 100 };
+  const old = { ...row, billingMode: undefined, model: 'old' };
+  const data: any = { groups: [row, old], modelGroups: [row, old], topRequests: [{ ...row, callId: 'test', estimatedCost: null }, { ...old, callId: 'other' }],
+    currency: 'USD', totals: { totalTokens: 200 }, total: 2, cacheHealth: {}, series: [], byPurpose: [], cost: { total: 0, currency: 'USD', coveredCalls: 2 } };
+  const { show, mount, click } = dom(t, path => path.startsWith('/api/model-usage') ? data : { currency: 'USD', models: {} });
+  await show(html`<${AnalyticsPage} />`);
+  assert.match(mount.textContent!, /Combined estimates include/);
+  assert.equal(mount.querySelectorAll('td .plan-estimate').length, 2);
+  for (const line of mount.querySelectorAll('tr')) if (line.textContent?.includes('old')) assert.ok(!line.querySelector('.plan-estimate'));
+  delete data.modelGroups;
+  data.topRequests = [];
+  await click('Refresh');
+  assert.equal(mount.querySelectorAll('td .plan-estimate').length, 1);
+  data.groups = [old];
+  await click('Refresh');
+  assert.doesNotMatch(mount.textContent!, /API-equivalent/);
+});
+
+test('eval history marks only subscription entries and does not replay the suite', async t => {
+  const entry = { runId: 'one', modelId: 'one', billingMode: 'subscription', provider: 'openai', role: 'main', score: 1, passed: 1, total: 1, results: [] };
+  const { show, mount, calls, click, update } = dom(t, path => {
+    if (path === '/api/eval/history') return { entries: [entry, { ...entry, runId: 'two', billingMode: undefined }] };
+    if (path === '/api/eval/cases?role=main') return { role: 'main', cases: [{ id: 'case' }] };
+    if (path === '/api/eval/run') return { entry, report: entry };
+    if (path === '/api/config') return { raw: { model: { provider: 'openai', apiKeyEnv: CHATGPT } }, hash: 'h' };
+  });
+  await show(html`<${WorkbenchPage} overview=${{}} live=${{}} subtab="eval" />`);
+  const lines = mount.querySelectorAll('.eval-run-item');
+  assert.match(lines[0]!.textContent!, /ChatGPT plan/);
+  assert.doesNotMatch(lines[1]!.textContent!, /ChatGPT plan/);
+  await update(() => {});
+  await click('Run 1');
+  assert.equal(calls.filter(c => c.path === '/api/eval/run').length, 1);
+});
+
+test('initial setup can log out an inactive account by ID without reading a sibling configuration', async t => {
+  const status = signed();
+  const { show, mount, click, select, calls } = dom(t, (path, body) => {
+    if (path === statusPath) return status;
+    if (path === '/api/overview') return { onboarding: { configExists: false } };
+    if (path === root + 'logout') {
+      status.accounts[1]!.status = 'signed_out';
+      return { ...status, revocation: 'unconfirmed', loggedOutAccountId: body.accountId };
+    }
+  });
+  await show(html`<${ModelsPage} overview=${{ onboarding: { configExists: false } }} />`);
+  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  await select('.plan-actions select', 'b');
+  await click('Sign out');
+  assert.deepEqual(calls.filter(c => c.path === root + 'logout').map(c => c.body), [{ accountId: 'b' }]);
+  assert.match(mount.textContent!, /Remote sign-out unconfirmed/);
+  assert.match(mount.textContent!, /Current · #1/);
+  assert.ok(!calls.some(c => ['/api/config', '/api/secrets', directory, modelTest].includes(c.path)));
+});
+
+test('inactive verification does not switch the active account and never includes a callback', async t => {
+  const { session, state, count, bodies, view, pending } = fixture(t);
+  Object.assign(state.status.accounts[1], { status: 'reauth_required', recovery: 'verification_pending' });
+  await session.refresh();
+  await setImmediate();
+  await session.refresh();
+  pending.set(root + 'complete', () => { state.status = signed('a'); return state.status; });
+  await session.operate('verify', { accountId: 'b' });
+  assert.deepEqual(bodies.get(root + 'complete'), { retryVerification: true, accountId: 'b' });
+  assert.equal(count(root + 'start'), 0);
+  assert.equal(view.status.accountId, 'a');
+  assert.equal(view.status.accounts[1].status, 'ok');
+});
+
+test('only a pending revocation permits another explicit logout after the transport loses the result', async t => {
+  const { session, state, count, pending, view } = fixture(t);
+  await session.refresh();
+  await setImmediate();
+  pending.set(root + 'logout', () => { throw new TypeError('unsafe-echo'); });
+  await session.operate('logout', { accountId: 'b' });
+  await session.operate('logout', { accountId: 'b' });
+  assert.equal(count(root + 'logout'), 1);
+  assert.ok(view.unconfirmed);
+  state.status.accounts[1].status = 'revoking';
+  await session.refresh();
+  await session.operate('logout', { accountId: 'b' });
+  assert.equal(count(root + 'logout'), 2);
+});
+
+test('a newer same-account directory takes precedence over a late response and a revoked session blocks further tests', async t => {
+  const { session, pending, view, count } = fixture(t);
+  const old = deferred<any>();
+  pending.set(directory, () => old.promise);
+  await session.refresh();
+  pending.set(directory, () => ({ ...listed, modelEntries: [] }));
+  await session.refresh({ force: true });
+  await setImmediate();
+  old.resolve(listed);
+  await setImmediate();
+  assert.deepEqual(view.entries, []);
+  assert.equal(count(directory), 2);
+  pending.set(statusPath, () => { throw error(403); });
+  await assert.rejects(session.run(modelTest, {}, view.version));
+  assert.equal(view.fault, 403);
+  assert.equal(count(modelTest), 0);
+});
+
+test('the operator can retry a pending registration with an empty body and reopen only the current attempt', async t => {
+  const { session, state, bodies, count } = fixture(t);
+  state.status.registrationPending = true;
+  await session.refresh();
+  await setImmediate();
+  await session.operate('start');
+  assert.deepEqual(bodies.get(root + 'start'), {});
+  await session.openBrowser();
+  assert.equal(state.opens, 2);
+  assert.equal(count(root + 'start'), 1);
+  state.hash = 'different';
+  await session.openBrowser();
+  assert.equal(state.opens, 2);
+  assert.equal(count(root + 'complete'), 0);
+});
+
+test('a failed desktop opener cannot expose sensitive data to a toast or a log', async t => {
+  const { document, window, show, click, calls, writes, update } = dom(t, path => {
+    if (path === statusPath) return out;
+    if (path === root + 'start') return login();
+  });
+  const { Toasts } = await import('../src/webui/public/lib.js');
+  let opens = 0, logged = false;
+  for (const method of ['error', 'warn', 'log'] as const) t.mock.method(console, method, (...args: unknown[]) => {
+    if (sensitive.test(args.join())) logged = true;
+  });
+  const shell = window as any;
+  shell.__TAURI_INTERNALS__ = { invoke: () => { opens++; throw new Error(login().authUrl); } };
+  t.after(() => { delete shell.__TAURI_INTERNALS__; });
+  await show(html`<div><${ModelsPage} /><${Toasts} /></div>`);
+  await click('Sign in with ChatGPT');
+  await update(() => {});
+  await click('Continue with ChatGPT');
+  assert.equal(opens, 1);
+  assert.equal(calls.filter(c => c.path === root + 'start').length, 1);
+  assert.ok(!logged && !sensitive.test(document.body.innerHTML + writes.join()));
+  assert.match(document.body.textContent!, /Could not open the browser/);
+});
+
+test('leaving the OpenAI method invalidates a late start even when another role uses a plan', async t => {
+  const late = deferred<any>();
+  const raw = { model: { provider: 'openai', id: 'a-known', apiKeyEnv: 'SAVED_KEY' },
+    review: { model: { provider: 'openai', id: 'a-known', apiKeyEnv: CHATGPT } } };
+  const { show, click, calls, update, opens, mount } = dom(t, path => {
+    if (path === '/api/config') return { raw, effective: raw, hash: 'h' };
+    if (path === statusPath) return out;
+    if (path === root + 'start') return late.promise;
+  });
+  await show(html`<${ModelsPage} />`);
+  await click('Sign in with ChatGPT');
+  await update(() => {});
+  await click('Continue with ChatGPT');
+  await click('API Key');
+  await update(() => late.resolve(login()));
+  assert.equal(calls.filter(c => c.path === root + 'start').length, 1);
+  assert.equal(opens(), 0);
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')?.value, 'SAVED_KEY');
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+});

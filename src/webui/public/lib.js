@@ -25,7 +25,7 @@ export function jsonError(error) {
 
 // Short reads should recover from a stalled connection. Long jobs (eval, backup,
 // package installs, reloads) have their own budgets and must not be replayed.
-export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0, reloadOnSignOut = true } = {}) {
+export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0, reloadOnSignOut = true, sensitive = false } = {}) {
   const send = method !== 'GET';
   const controller = new AbortController();
   const abort = () => controller.abort(signal.reason);
@@ -38,6 +38,7 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
   ));
   try {
     const response = await fetch(path, {
+      ...(sensitive ? { mode: 'same-origin', redirect: 'error', cache: 'no-store', referrerPolicy: 'same-origin' } : {}),
       method, headers: send ? { 'Content-Type': 'application/json' } : {},
       body: send ? JSON.stringify(body ?? {}) : undefined,
       ...(signal || timeout ? { signal: controller.signal } : {}),
@@ -47,7 +48,7 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       throw Object.assign(new Error(t('Signed out', '已退出登录')), { status: 401 });
     }
     const data = await response.json().catch(() => undefined);
-    if (!response.ok) throw Object.assign(new Error(data?.error || `HTTP ${response.status}`), { status: response.status });
+    if (!response.ok) throw Object.assign(new Error((!sensitive && data?.error) || `HTTP ${response.status}`), { status: response.status });
     if (data === undefined) throw send ? unconfirmed() : new Error(t('Unexpected response from the server.', '服务返回了无法读取的内容。'));
     return data;
   } catch (error) {
@@ -147,6 +148,7 @@ export function money(value, currency = 'USD') {
   if (value == null || !Number.isFinite(Number(value))) return '—';
   const n = Number(value);
   const symbol = currency === 'CNY' || currency === 'RMB' || currency === 'JPY' ? '¥' : currency === 'EUR' ? '€' : currency === 'GBP' ? '£' : currency === 'USD' ? '$' : `${currency} `;
+  if (n > 0 && n < 0.0001) return `${symbol}${n.toLocaleString('en-US', { maximumSignificantDigits: 4, useGrouping: false })}`;
   const decimals = n === 0 ? 2 : n < 0.01 ? 4 : n < 1 ? 3 : 2;
   return `${symbol}${n.toFixed(decimals)}`;
 }
@@ -579,7 +581,7 @@ export function SaveBar({ form, onSaved, savedMessage }) {
   const [busy, run] = useOperation();
   const [error, setError] = useState(null);
   const [conflict, setConflict] = useState(false);
-  const review = !form.blocked && checked?.draft === form.draft && checked?.hash === form.hash ? checked : null;
+  const review = !form.blocked && checked?.draft === form.draft && checked?.hash === form.hash && checked?.target === form.saveTarget ? checked : null;
   const discard = () => { form.discard(); setChecked(null); setError(null); };
   if (!form.dirty && !review && !conflict) return null;
   const open = () => run('check', async () => {
@@ -587,13 +589,14 @@ export function SaveBar({ form, onSaved, savedMessage }) {
     setError(null);
     try {
       const result = await api('/api/config/check', { method: 'POST', body: { raw: form.draft }, timeout: 20_000 });
-      setChecked({ ...result, draft: form.draft, hash: form.hash });
+      setChecked({ ...result, draft: form.draft, hash: form.hash, target: form.saveTarget });
     } catch (err) { setError(err); }
   });
   const save = () => run('save', async () => {
     if (!review?.valid) return;
     setError(null);
     try {
+      if (form.beforeSave) await form.beforeSave();
       const result = await api('/api/config', { method: 'PUT', body: { raw: review.draft, hash: review.hash }, timeout: 30_000 });
       form.accept(review.draft, result);
       setChecked(null);

@@ -1,11 +1,13 @@
 import { Icon } from './icons.js';
+import { ChatGPTPanel, Estimate, PlanMethod, PlanModels, independentKeyMessage } from './chatgpt.js';
+import { useChatGPT } from './chatgpt-session.js';
 import { api, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
 
 import { useUnsavedChanges } from './navigation.js';
 import { ImportPersona, ProfileMotif } from './onboarding-persona.js';
 import { BACKUPS_ROUTE, initialStepFor, openStarterChat, setupLanguage, writeSavedWizardStep } from './setup-flow.js';
 import {
-  BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, OPEN_PLATFORM_PRESETS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
+  CHATGPT, isPlan, needsIndependentKey, planModel, BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, OPEN_PLATFORM_PRESETS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
   FEATURED_ORDER_ZH, FEATURED_ORDER_EN, deriveCustomApiKeyEnv, isLocalEndpoint, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
 } from './setup-models.js';
 
@@ -57,7 +59,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   // Step 2: vision model & credentials (all effective target fields live in draft state)
   const [presetId, setPresetId] = useState(initialBootstrap.id);
-  const [catalogModels, setCatalogModels] = useState([]);
+  const [capabilities, setCapabilities] = useState(null);
+  const catalogModels = (capabilities ?? []).filter(item => item.input?.includes('image'));
+  const [plan, selectPlan] = useState(false);
+  const [planPick, pickPlan] = useState(null);
   const [remoteModelList, setRemoteModelList] = useState([]);
   const [fetchingRemoteModels, setFetchingRemoteModels] = useState(false);
   const [modelId, setModelId] = useState(initialBootstrap.defaultModel);
@@ -192,6 +197,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     ? configSnap.raw.model
     : null;
 
+  const openAI = preset.id === 'openai';
+  const subscription = openAI && plan;
+  const session = useChatGPT({ enabled: step === 2 && subscription && modelSnapshotsLoaded && !conflict,
+    configHash: configSnap?.hash, secretRevision: secretsSnap?.revision, overview });
+  const planVersion = session?.view.version;
+  const planId = planPick ? (planPick.version === planVersion ? planPick.id : '') : isPlan(savedModel) ? savedModel.id : '';
+  const planReady = session?.ready() && capabilities && session.view.entries?.some(entry => entry.slug === planId)
+    && !capabilities.some(item => item.id === planId && !item.input?.includes('image'));
+  const currentResult = testResult?.seq === draftSeqRef.current && (!subscription || testResult.version === planVersion) ? testResult : null;
   const usesDerivedKeyEnv = preset.custom && preset.id !== 'ollama';
   const effectiveProvider = preset.custom ? (customProviderName.trim() || preset.provider) : preset.provider;
   const effectiveBaseUrl = preset.custom ? normalizeBaseUrl(customBaseUrl) : normalizeBaseUrl(builtinBaseUrl);
@@ -267,7 +281,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const openPlatformFeatured = Boolean(
       openPlatform && (raw.uiLanguage === 'zh' ? FEATURED_ORDER_ZH : FEATURED_ORDER_EN).includes(openPlatform.id),
     );
-    if (localOllama || (m.api && m.baseUrl)) {
+    selectPlan(isPlan(m));
+    pickPlan(null);
+    if (isPlan(m)) {
+      const matched = builtinList.find(item => item.provider === 'openai') ?? toBuiltinPreset(initialBootstrap);
+      setPresetId('openai');
+      setActiveApiKeyEnv('OPENAI_API_KEY');
+      setBuiltinBaseUrl('');
+      setModelId(matched.defaultModel);
+    } else if (localOllama || (m.api && m.baseUrl)) {
       const matched = localOllama
         ? SPECIAL_CUSTOM_PRESETS.find(item => item.id === 'ollama')
         : openPlatformFeatured
@@ -404,7 +426,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     } else {
       void fetchBuiltinVisionProviders();
     }
-    return () => { readSeq.current++; };
+    return () => { readSeq.current++; draftSeqRef.current++; };
   }, []);
 
   // Prefer catalog defaults once loaded, without resetting an edited endpoint.
@@ -416,7 +438,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   useEffect(() => {
     if (step !== 2 || !modelSnapshotsLoaded || preset.custom) {
-      setCatalogModels([]);
+      setCapabilities(null);
       return;
     }
     let cancelled = false;
@@ -425,7 +447,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       .then(data => {
         if (cancelled) return;
         const visionOnly = (data?.models ?? []).filter(item => Array.isArray(item.input) && item.input.includes('image'));
-        setCatalogModels(visionOnly);
+        setCapabilities(data?.models ?? []);
         const keepExisting = savedModel?.provider === preset.provider && savedModel.id === modelId;
         if (!keepExisting && draftSeqRef.current === reqSeq && visionOnly.length && !visionOnly.some(item => item.id === modelId)) {
           const preferred = visionOnly.find(item => item.id === preset.defaultModel) ?? visionOnly[0];
@@ -435,7 +457,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         }
       })
       .catch(() => {
-        if (!cancelled && draftSeqRef.current === reqSeq) setCatalogModels([]);
+        if (!cancelled) setCapabilities([]);
       });
     return () => { cancelled = true; };
   }, [step, preset.id, modelSnapshotsLoaded]);
@@ -528,6 +550,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const next = allPresets.find(item => item.id === nextId);
     if (!next) return;
     setRevealKey(false);
+    selectPlan(false);
+    pickPlan(null);
     setPresetId(next.id);
     setShowLocalSettings(false);
     setModelId(next.defaultModel);
@@ -545,7 +569,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
     // Never overwrite a configured Ollama key with the local placeholder.
     setApiKey(next.id === 'ollama' && !savedKeyMap.get(next.apiKeyEnv) ? 'ollama' : '');
-    setCatalogModels([]);
+    setCapabilities(null);
     setRemoteModelList([]);
     bumpDraft();
   };
@@ -601,6 +625,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const validateTarget = ({ requireModel = true } = {}) => {
+    if (subscription) {
+      if (needsIndependentKey(configSnap?.raw)) throw new Error(independentKeyMessage());
+      if (!planReady) throw new Error(t('Choose an available ChatGPT model.', '请选择可用的 ChatGPT 模型。'));
+      return;
+    }
+    if (effectiveApiKeyEnv === CHATGPT) throw new Error(t('Choose ChatGPT under OpenAI to use a subscription.', '请在 OpenAI 下选择 ChatGPT 订阅。'));
     if (preset.custom && !validEndpoint(customBaseUrl.trim())) {
       setErrorField('wizard-base-url');
       throw new Error(t('Enter an HTTP or HTTPS endpoint without login details.', '请填写以 http:// 或 https:// 开头、且不含登录信息的接口地址。'));
@@ -671,6 +701,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const buildSelectedModelConfig = (existingModel = {}) => {
+    if (subscription) return planModel(planId, capabilities, existingModel);
+    if (isPlan(existingModel)) existingModel = {};
     const trimmedId = modelId.trim();
     if (!trimmedId) throw new Error(t('Please enter or select a vision-capable model ID.', '请选择或填写一个支持看图的模型 ID。'));
     const preserved = existingModel && typeof existingModel === 'object' ? { ...existingModel } : {};
@@ -842,8 +874,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const snapCfg = snaps.cfg;
       const snapSecrets = snaps.secrets;
       const model = buildSelectedModelConfig(snapCfg?.raw?.model);
-      const trimmedKey = apiKey.trim();
-      const result = await api('/api/test/model', {
+      const trimmedKey = subscription ? '' : apiKey.trim();
+      const result = subscription
+        ? await session.run('/api/test/model', { model, requireVision: true, configHash: snapCfg.hash, secretRevision: snapSecrets.revision }, planVersion)
+        : await api('/api/test/model', {
         method: 'POST', timeout: 65_000,
         body: {
           model,
@@ -854,8 +888,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         },
       });
       if (draftSeqRef.current !== reqSeq) return;
-      if (!result || result.error || result.ok === false) {
-        throw new Error(result?.error || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
+      if (!result || result.error || result.ok === false || (subscription && result.billingMode !== 'subscription')) {
+        throw new Error((!subscription && result?.error) || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
       }
       if (preset.id === 'ollama' && !result.visionProbed) {
         throw new Error(t('The image probe was not confirmed.', '未能确认图片视觉探测结果。'));
@@ -865,10 +899,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         : '';
       setTestResult({
         ok: true,
-        vision: Boolean(result.visionProbed),
+        vision: Boolean(result.visionProbed), version: planVersion,
+        estimate: subscription ? { billingMode: result.billingMode, currency: result.currency, estimatedCost: result.estimatedCost, priceSource: result.priceSource } : null,
         seq: reqSeq,
         secretRevision: trimmedKey ? null : (snapSecrets?.revision ?? null),
-        reply: `${result?.text || t('Connected successfully!', '连接成功！')}${visionNote}`,
+        reply: `${(!subscription && result?.text) || t('Connected successfully!', '连接成功！')}${visionNote}`,
       });
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
@@ -880,7 +915,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         : preset.custom && looksLikeNoVision
           ? t('This model appears to be text-only. Choose a vision-capable model.', '该模型似乎仅支持纯文本，请选择支持看图的模型。') + ' ' + detail
           : detail;
-      setTestResult({ ok: false, seq: reqSeq, secretRevision: null, error });
+      setTestResult({ ok: false, seq: reqSeq, version: planVersion, secretRevision: null, error });
     }
   });
 
@@ -889,7 +924,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setError('');
     try {
       validateTarget();
-      const currentTest = testResult?.seq === draftSeqRef.current ? testResult : null;
+      const currentTest = currentResult;
       if (currentTest && !currentTest.ok) {
         throw new Error(t(
           'The last connection/vision test failed. Please choose a vision-capable model or fix the endpoint and test again.',
@@ -902,7 +937,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (!snapCfg?.raw) throw new Error(t('Configuration is not ready yet.', '配置文件尚未初始化完成。'));
 
       const model = buildSelectedModelConfig(snapCfg.raw.model);
-      const trimmedKey = apiKey.trim();
+      const trimmedKey = subscription ? '' : apiKey.trim();
       if (preset.id === 'ollama' && !currentTest) {
         throw new Error(t(
           'Use Test connection to verify image input before saving this Ollama model.',
@@ -910,7 +945,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         ));
       }
 
-      const saved = await api('/api/onboarding/model', {
+      const saved = subscription
+        ? await session.run('/api/onboarding/model', { model, hash: snapCfg.hash, secretRevision: snapSecrets.revision }, planVersion, 30_000)
+        : await api('/api/onboarding/model', {
         method: 'POST', timeout: 30_000,
         body: {
           model,
@@ -1009,12 +1046,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
   });
 
-  const handleSkip = async (backups = false) => {
+  const handleSkip = async (backups = false, repair = false) => {
     if (locked) return;
     if (unsaved && !await confirmAction(t('Leave setup and discard unsaved input?', '离开向导并放弃未保存的输入？'), t('Discard and leave', '放弃并离开'), true)) return;
     clearWizardProgress();
     onSkip?.();
     if (backups) location.hash = BACKUPS_ROUTE;
+    if (repair) location.hash = '#/config/raw';
   };
 
   const steps = [t('Identity', '初次见面'), t('Model', '选择模型'), t('Start', '开启生活')];
@@ -1024,7 +1062,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     start: t('Starting the service…', '正在启动服务…'),
     verify: t('Checking Local Chat…', '正在检查本地对话…'),
   };
-  const currentTest = testResult?.seq === draftSeqRef.current ? testResult : null;
+  const currentTest = currentResult;
   const problem = error || currentTest?.error;
   const fieldError = id => errorField === id && problem ? html`<p class="error small" role="alert" id=${id + '-error'}>${problem}</p>` : null;
   const feedback = html`
@@ -1042,6 +1080,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     <div class=${`note small ${snapshotLoadError ? 'error' : 'info'}`} role=${snapshotLoadError ? 'alert' : 'status'} tabIndex="-1">
       ${snapshotLoadError
         ? html`${t('Unable to load your settings. ', '暂时无法读取现有设置。')}${snapshotLoadError}
+          <button type="button" class="link" disabled=${locked} onClick=${() => handleSkip(false, true)}>${t('Open configuration', '打开配置')}</button>
           <button type="button" class="link" onClick=${retryLoadModelSnapshots} disabled=${locked}>${t('Retry', '重试读取')}</button>`
         : t('Reading your settings…', '正在读取现有设置…')}
     </div>` : null;
@@ -1275,6 +1314,16 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </button>`)}
       </div>
       ${preset.custom && !ollama ? customEndpoint() : null}
+      ${openAI ? html`<${PlanMethod} selected=${subscription} disabled=${step2Locked} onChange=${next => {
+        selectPlan(next); pickPlan(null); setRevealKey(false); bumpDraft();
+      }} />` : null}
+      ${subscription ? html`
+        <${ChatGPTPanel} session=${session} disabled=${step2Locked} onRepair=${event => { event.preventDefault(); void handleSkip(false, true); }} />
+        <${PlanModels} session=${session} id="wizard-model-id" catalog=${capabilities} value=${planId}
+          disabled=${step2Locked || !capabilities} onChange=${id => { pickPlan({ id, version: planVersion }); bumpDraft(); }} />
+        <p class="small muted">${t('Tests and conversations use your ChatGPT plan. OpenAI may receive messages, memories and images.',
+          '测试和对话将使用订阅额度。OpenAI 可能收到消息、记忆和图片。')}</p>
+      ` : html`
       <div class="meeting-privacy">
         <${Icon} name="shield" />
         <div>
@@ -1321,6 +1370,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ${fieldError('wizard-model-id')}
         </div>
       </div>
+      `}
       ${ollama ? html`
         <details class="wizard-advanced" open=${showLocalSettings || needsLocalSettings} onToggle=${event => setShowLocalSettings(event.currentTarget.open)}>
           <summary>${t('Ollama address and key', 'Ollama 地址与密钥')}</summary>
@@ -1330,16 +1380,16 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
         </details>` : null}
       ${overview?.desktop?.desktop ? proxyFields() : null}
-      ${currentTest?.ok ? html`<p role="status" class="wizard-progress note ok">✓ ${currentTest.reply}</p>` : null}
+      ${currentTest?.ok ? html`<p role="status" class="wizard-progress note ok">✓ ${currentTest.reply} <${Estimate} result=${currentTest.estimate} /></p>` : null}
       ${feedback}
     </div>
     <footer class="wizard-foot">
       ${back}
       <div class="row wrap">
-        <button type="button" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleTestModel}>
+        <button type="button" disabled=${step2Locked || fetchingRemoteModels || (subscription && !planReady)} onClick=${handleTestModel}>
           ${busy === 'test' ? t('Testing…', '测试中…') : t('Test connection', '测试连接')}
         </button>
-        <button type="button" class="primary" disabled=${step2Locked || fetchingRemoteModels} onClick=${handleStep2Next}>
+        <button type="button" class="primary" disabled=${step2Locked || fetchingRemoteModels || (subscription && !planReady)} onClick=${handleStep2Next}>
           ${busy === 'save-model' ? t('Saving…', '保存中…') : t('Save & continue', '保存并继续')} <${Icon} name="arrow" />
         </button>
       </div>
@@ -1371,7 +1421,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div><dt><${Icon} name="pulse" />${t('Runtime service', '常驻服务')}</dt>
             <dd>${running && overview.status?.paused ? t('Paused', '已暂停') : running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : externalService ? t('Managed externally', '由外部命令启动') : t('Not started', '尚未启动')}</dd></div>
         </dl>
-        ${!externalService && !local ? html`<p class="meeting-privacy">
+        ${isPlan(model) ? html`<p class="meeting-privacy">${t('This model will use your ChatGPT plan after startup.', '启动后此模型将使用 ChatGPT 订阅额度。')}</p>` : !externalService && !local ? html`<p class="meeting-privacy">
           <${Icon} name="shield" />${t('While running, this model may send context to the provider and incur charges, even between chats.',
             '运行时，模型可能在两次聊天之间调用在线服务，发送上下文并产生费用。')}
         </p>` : null}

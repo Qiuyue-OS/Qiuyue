@@ -1,5 +1,34 @@
 import { CREDENTIAL_ENV_RE } from './credential-target.js';
 
+export const CHATGPT = 'OPENAI_CHATGPT_OAUTH';
+export const planProvider = {
+  id: 'openai-plan', name: 'OpenAI', api: 'openai-responses',
+  baseUrl: 'https://api.openai.com/v1', apiKeyEnv: CHATGPT,
+};
+export const isPlan = model => typeof model?.apiKeyEnv === 'string' && model.apiKeyEnv.trim() === CHATGPT;
+
+// The account directory controls availability. The built-in catalog only supplies
+// capabilities. An unfamiliar slug needs a full custom Responses configuration.
+export function planModel(id, catalog, previous, requireVision = true) {
+  const model = { provider: 'openai', id, apiKeyEnv: CHATGPT };
+  const builtin = catalog?.find(entry => entry.id === id);
+  if (isPlan(previous) && previous.id === id) {
+    const { samplingParams, ...saved } = previous;
+    if (saved.api) return { ...saved, ...model, api: planProvider.api, baseUrl: planProvider.baseUrl };
+    if (builtin) return { ...saved, ...model };
+  }
+  if (builtin) return model;
+  return { ...model, api: planProvider.api, baseUrl: planProvider.baseUrl,
+    input: requireVision ? ['text', 'image'] : ['text'], contextWindow: 131072, maxTokens: 32768, reasoning: false };
+}
+
+export function needsIndependentKey(raw) {
+  const embedding = raw?.embedding;
+  return [embedding, embedding?.rerank, embedding?.searchRerank].some(item => item?.enabled && isPlan(item))
+    || Object.entries(raw?.apps ?? {}).some(([id, app]) => (app?.app ?? id) === 'drawing'
+      && app?.enabled !== false && isPlan({ apiKeyEnv: app?.tokenEnv || app?.settings?.apiKeyEnv }));
+}
+
 /**
  * Concise display labels for well-known built-in catalog providers.
  * Actual provider list, fresh default vision models, and credential env names

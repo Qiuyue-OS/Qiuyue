@@ -1,6 +1,9 @@
 import { useSection } from '../navigation.js';
+import { isPlan } from '../setup-models.js';
+import { PlanStatus, UsageLink } from '../chatgpt.js';
+import { useChatGPT } from '../chatgpt-session.js';
 import {
-  ago, api, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useState,
+  ago, api, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useOperation, useRef, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
@@ -16,13 +19,23 @@ const categoryTone = cat => ({
   tools: 'warn',
 })[cat] ?? '';
 
-function EvalWorkbench() {
+const evalBilling = entry => entry.billingMode === 'subscription' ? ' · ' + t('ChatGPT plan', 'ChatGPT 订阅') : '';
+
+function EvalWorkbench({ overview }) {
   const [role, setRole] = useState('main');
   const casesState = useAsync(signal => api(`/api/eval/cases?role=${encodeURIComponent(role)}`, { signal }), [role]);
   const historyState = useAsync(signal => api('/api/eval/history', { signal }));
   const [selectedCases, setSelectedCases] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [running, execute] = useOperation();
+  const config = useAsync(signal => api('/api/config', { signal }), [overview?.config?.hash]);
+  const raw = config.data?.raw;
+  const model = role === 'review' ? raw?.review?.model ?? raw?.model : raw?.model;
+  const session = useChatGPT({ enabled: isPlan(model), configHash: config.data?.hash, scope: role, directory: false, overview });
+  const current = useRef();
+  const version = JSON.stringify([role, config.data?.hash, session?.view.version]);
+  current.current = version;
+  useLayoutEffect(() => () => { current.current = null; }, []);
   const [activeId, setActiveId] = useState(null);
   const [compareId, setCompareId] = useState(null);
 
@@ -54,20 +67,22 @@ function EvalWorkbench() {
     });
   };
 
-  const runEval = async () => {
+  const runEval = () => execute('eval', async () => {
     const validIds = new Set(allCases.map(c => c.id));
     const picked = (selectedCases ?? []).filter(id => validIds.has(id));
     if (!picked.length) { failed(new Error(t('Select at least one eval case.', '请至少选择一个评测用例。'))); return; }
-    setRunning(true);
     try {
-      const { entry } = await api('/api/eval/run', { method: 'POST', body: { role, caseIds: picked } });
+      const body = { role, caseIds: picked };
+      const { entry } = session ? await session.run('/api/eval/run', { ...body, model }, session.view.version, 0)
+        : await api('/api/eval/run', { method: 'POST', body });
+      if (current.current !== version) return;
       await historyState.reload();
+      if (current.current !== version) return;
       setActiveId(entry.runId);
       if (entries[0]) setCompareId(entries[0].runId);
       toast(t(`Eval finished: ${entry.passed}/${entry.total} passed (${percent(entry.score, 0)}).`, `评测完成：${entry.passed}/${entry.total} 通过（${percent(entry.score, 0)}）。`), entry.ok ? 'ok' : 'info');
-    } catch (error) { failed(error); }
-    finally { setRunning(false); }
-  };
+    } catch (error) { if (current.current === version) failed(error); }
+  });
 
   const removeRun = async runId => {
     if (!await confirmAction(t('Remove this eval report from history?', '从历史记录中删除这份评测报告？'))) return;
@@ -95,15 +110,19 @@ function EvalWorkbench() {
 
   return html`<div class="stack">
     <${Card} title=${t('Run behavioral evaluation', '运行行为回归评测')}
-      subtitle=${t('Tests call your configured model and may incur charges. Chat messages are simulated. Reports stay local.', '评测会调用已配置的模型，可能产生费用。聊天消息为模拟发送，报告保存在本机。')}
+      subtitle=${session ? t('Evaluation uses your ChatGPT plan.', '评测将使用 ChatGPT 订阅额度。') : t('Tests call your configured model and may incur charges. Chat messages are simulated. Reports stay local.', '评测会调用已配置的模型，可能产生费用。聊天消息为模拟发送，报告保存在本机。')}
       actions=${html`
         <div class="segmented" role="group" aria-label=${t('Model role', '模型角色')}>
-          <button type="button" class=${role === 'main' ? 'active' : ''} onClick=${() => setRole('main')}>${t('Main (main)', '主思考（main）')}</button>
-          <button type="button" class=${role === 'review' ? 'active' : ''} onClick=${() => setRole('review')}>${t('Review (review)', '记忆复盘（review）')}</button>
+          <button type="button" disabled=${Boolean(running)} class=${role === 'main' ? 'active' : ''} onClick=${() => setRole('main')}>${t('Main (main)', '主思考（main）')}</button>
+          <button type="button" disabled=${Boolean(running)} class=${role === 'review' ? 'active' : ''} onClick=${() => setRole('review')}>${t('Review (review)', '记忆复盘（review）')}</button>
         </div>
-        <button class="primary" disabled=${running || !casesLoadedForRole || !selectedCases.length} onClick=${runEval}>
+        <button class="primary" disabled=${Boolean(running || config.loading || !raw || (session && !session.ready()) || !casesLoadedForRole || !selectedCases.length)} onClick=${runEval}>
           ${running ? t('Running suite…', '评测执行中…') : t(`Run ${selectedCases.length} cases`, `运行 ${selectedCases.length} 个用例`)}
         </button>`}>
+      ${config.error || config.data && !raw ? html`<a href="#/config/raw">${t('Check configuration', '修复配置')}</a>` : null}
+      ${session ? html`<${PlanStatus} session=${session} />
+        <div class="row wrap"><a href="#/models">${t('Check ChatGPT account', '查看 ChatGPT 账号')}</a>
+          ${!session.view.status?.quotaExceeded && !session.view.status?.retryAt ? html`<${UsageLink} />` : null}</div>` : null}
       ${!casesLoadedForRole ? html`<${Loading} state=${casesState} />` : html`
         <div class="row between wrap">
           <div class="row wrap">
@@ -147,7 +166,7 @@ function EvalWorkbench() {
               return html`<div key=${entry.runId} class=${`eval-run-item ${isSelected ? 'active' : ''}`}>
                 <div class="row between wrap">
                   <button type="button" class="link" onClick=${() => setActiveId(entry.runId)}>
-                    <strong>${entry.provider}/${entry.modelId}</strong>
+                    <strong>${entry.provider}/${entry.modelId}${evalBilling(entry)}</strong>
                   </button>
                   <span class="row">
                     <${Badge} kind=${entry.ok ? 'ok' : entry.score >= 0.7 ? 'warn' : 'bad'}>${entry.passed}/${entry.total} · ${percent(entry.score, 0)}<//>
@@ -169,8 +188,8 @@ function EvalWorkbench() {
 
       <${Card} title=${baseline && active ? t('Side-by-side comparison', '双次评测对比') : active ? t('Run details', '评测明细') : t('Report details', '报告详情')}
         subtitle=${baseline && active
-          ? html`<span class="mono">${baseline.provider}/${baseline.modelId} (${percent(baseline.score, 0)}) → ${active.provider}/${active.modelId} (${percent(active.score, 0)})</span>`
-          : active ? html`<span class="mono">${active.provider}/${active.modelId} · ${active.role} · ${fullDate(active.at)}</span>` : null}
+          ? html`<span class="mono">${baseline.provider}/${baseline.modelId}${evalBilling(baseline)} (${percent(baseline.score, 0)}) → ${active.provider}/${active.modelId}${evalBilling(active)} (${percent(active.score, 0)})</span>`
+          : active ? html`<span class="mono">${active.provider}/${active.modelId}${evalBilling(active)} · ${active.role} · ${fullDate(active.at)}</span>` : null}
         actions=${baseline ? html`<button class="ghost tiny" onClick=${() => setCompareId(null)}>${t('Exit diff', '退出对比')}</button>` : null}>
         ${!active ? html`<p class="muted small">${t('Select a report to see results, tool calls and replies.', '选择评测记录，查看各项结果、工具调用和回复。')}</p>`
           : baseline ? html`<div class="table-wrap" style="margin-top:0"><table class="table small">
@@ -1050,7 +1069,7 @@ export function WorkbenchPage({ overview, live, subtab, refresh }) {
       ['replay', t('Replay drafts & export', '回放样本')],
     ]} />
     ${tab === 'health' ? html`<${HealthTab} key=${overview?.configPath} revision=${revision} overview=${overview} refresh=${refresh} />` : null}
-    ${tab === 'eval' ? html`<${EvalWorkbench} />` : null}
+    ${tab === 'eval' ? html`<${EvalWorkbench} overview=${overview} />` : null}
     ${tab === 'replay' ? html`<${ReplayWorkbench} />` : null}
   `;
 }
