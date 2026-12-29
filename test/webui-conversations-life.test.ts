@@ -1222,3 +1222,146 @@ test('P2 #1 scale: 520+ old chat-commissioned drawings do not cap or hide newer 
     await env.close();
   }
 });
+
+test('P1 QQ perf: 3,000 nameless QQ C2C messages stay fast, bounded, complete (0 dup/miss), with per-request negative cache', async () => {
+  const env = await createEnv();
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const chat = conversationRef({ platform: 'qqbot', accountId: '10001' }, 'private', 'peer01');
+    const actor = personRef('qqbot', 'peer01');
+    const n = 3000;
+    db.exec('BEGIN');
+    for (let i = 0; i < n; i++) {
+      insertEvent(db, {
+        id: `e:qqc2c-${String(i).padStart(5, '0')}`,
+        at: 1_000_000 + i * 1000,
+        text: `synth message ${i}`,
+        conversation: chat,
+        actor,
+        source: { instance: 'qq_day', platform: 'qqbot', accountId: '10001', conversation: chat, actor, own: false, messageId: `q-${i}` },
+      });
+    }
+    db.exec('COMMIT');
+
+    const plan = db.prepare(`EXPLAIN QUERY PLAN SELECT rowid, id, at, text, actor_ref, source, payload FROM events WHERE conversation_ref=? AND kind='message' ORDER BY at DESC, rowid DESC LIMIT ?`).all(chat, 48);
+    assert.ok(JSON.stringify(plan).includes('event_conversation'), `expected event_conversation index scan, got ${JSON.stringify(plan)}`);
+    db.close();
+
+    const key = encodeConversationKey(['qqbot', 'qq_day', '10001', 'private', 'peer01']);
+    const t0 = performance.now();
+    const p1 = await env.req(`/api/conversations/${key}/messages?limit=40`);
+    const dt1 = performance.now() - t0;
+    assert.equal(p1.status, 200);
+    assert.equal(p1.json.items.length, 40);
+    assert.equal(p1.json.hasMore, true);
+    assert.ok(dt1 < 500, `first page of 3,000 nameless QQ C2C must be fast, got ${dt1.toFixed(1)}ms`);
+    assert.equal(p1.json.items[0].speakerName, null);
+
+    // Concurrent /api/life probe while reading page 2
+    const t1 = performance.now();
+    const [p2, lifeRes] = await Promise.all([
+      env.req(`/api/conversations/${key}/messages?limit=40&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`),
+      env.req('/api/life'),
+    ]);
+    const dt2 = performance.now() - t1;
+    assert.equal(p2.status, 200);
+    assert.equal(lifeRes.status, 200);
+    assert.ok(dt2 < 500, `second page + concurrent /api/life must be fast, got ${dt2.toFixed(1)}ms`);
+
+    // Walk ALL 3,000 rows end-to-end: exact count, 0 duplicates, 0 misses
+    const seen = new Set<string>([...p1.json.items, ...p2.json.items].map((x: any) => x.id));
+    let cur = p2.json;
+    while (cur.hasMore) {
+      const next = await env.req(`/api/conversations/${key}/messages?limit=100&before=${encodeURIComponent(cur.nextBefore)}&revision=${encodeURIComponent(cur.revision)}`);
+      assert.equal(next.status, 200);
+      for (const item of next.json.items) {
+        assert.ok(!seen.has(item.id), `duplicate item ${item.id} across pages`);
+        seen.add(item.id);
+      }
+      cur = next.json;
+    }
+    assert.equal(seen.size, n, `expected exact ${n} unique items across full pagination`);
+
+    // Verify negative cache is NOT reused across requests: once actorName appears, next request immediately reflects it.
+    const dbName = new DatabaseSync(env.dbPath);
+    dbName.prepare("UPDATE events SET source=json_set(source,'$.actorName','PeerNamed') WHERE id='e:qqc2c-02999'").run();
+    dbName.close();
+    const afterNamed = await env.req(`/api/conversations/${key}/messages?limit=40`);
+    assert.equal(afterNamed.status, 200);
+    assert.equal(afterNamed.json.items.at(-1).speakerName, 'PeerNamed');
+  } finally {
+    await env.close();
+  }
+});
+
+test('cross-page echo dedup, on-demand cross-page quotes, edited latest version & cross-chat non-binding', async () => {
+  const env = await createEnv();
+  try {
+    env.writeConfig(cfg => {
+      cfg.apps.tg_main = { app: 'telegram', enabled: true, accountId: '30001', settings: {} };
+    });
+    const db = new DatabaseSync(env.dbPath);
+    const groupA = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '-100');
+    const groupB = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '-200');
+    const alice = personRef('telegram', 'alice');
+
+    // Message 88 in Group A: v1 then edited v2
+    insertEvent(db, {
+      id: 'e:ga-88-v1', at: 1000, text: 'A-v1', conversation: groupA, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, actorName: 'Alice', own: false, messageId: '88' },
+    });
+    insertEvent(db, {
+      id: 'e:ga-88-v2', at: 1100, text: 'A-v2', conversation: groupA, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, actorName: 'Alice', own: false, messageId: '88' },
+    });
+    // Message 88 in Group B
+    insertEvent(db, {
+      id: 'e:gb-88', at: 1050, text: 'B-private', conversation: groupB, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupB, actorName: 'AliceB', own: false, messageId: '88' },
+    });
+    // Cross-page echo pair: echo event older (1200) vs successful send action newer (1300) straddling limit=2 page boundary
+    insertEvent(db, {
+      id: 'e:ga-echo-90', at: 1200, text: 'Echo text 90', conversation: groupA, actor: personRef('telegram', '30001'),
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, own: true, messageId: '90' },
+    });
+    insertAction(db, {
+      id: 'a:ga-send-90', kind: 'tg_main__sendMessage', at: 1300, conversation: groupA, status: 'success',
+      args: { text: 'Echo text 90' }, result: { message_id: 90 },
+    });
+    // Local reply to Group A's edited message 88 -> MUST show A-v2 (not A-v1)
+    insertEvent(db, {
+      id: 'e:ga-reply-local', at: 1400, text: 'Replying to edited 88', conversation: groupA, actor: alice,
+      source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, actorName: 'Alice', own: false, messageId: '91' },
+      payload: { message: { message_id: 91, reply_to_message: { message_id: 88, chat: { id: -100 } } } },
+    });
+    // Action in Group A explicitly referencing Group B's chat_id -200 message 88 -> MUST NOT bind to Group A's A-v1/A-v2!
+    insertAction(db, {
+      id: 'a:ga-reply-cross', kind: 'tg_main__sendMessage', at: 1500, conversation: groupA, status: 'success',
+      args: { text: 'Cross chat reply', reply_parameters: { chat_id: -200, message_id: 88 } },
+      result: { message_id: 92 },
+    });
+    db.close();
+
+    const keyA = encodeConversationKey(['telegram', 'tg_main', '30001', 'group', '-100']);
+    const collected: any[] = [];
+    let res = await env.req(`/api/conversations/${keyA}/messages?limit=2`);
+    assert.equal(res.status, 200);
+    collected.push(...res.json.items);
+    while (res.json.hasMore) {
+      res = await env.req(`/api/conversations/${keyA}/messages?limit=2&before=${encodeURIComponent(res.json.nextBefore)}&revision=${encodeURIComponent(res.json.revision)}`);
+      assert.equal(res.status, 200);
+      collected.push(...res.json.items);
+    }
+
+    // Echo event e:ga-echo-90 MUST be deduplicated even across page boundaries!
+    assert.ok(!collected.some(x => x.id === 'e:ga-echo-90'), 'echo event must be deduped across page boundary');
+    assert.equal(collected.filter(x => x.id === 'a:ga-send-90').length, 1);
+
+    const localReply = collected.find(x => x.id === 'e:ga-reply-local');
+    assert.equal(localReply.replyTo?.text, 'A-v2', 'quote must resolve latest edited version A-v2');
+    const crossReply = collected.find(x => x.id === 'a:ga-reply-cross');
+    assert.equal(crossReply.replyTo?.text, '', 'explicit cross-chat reply must NOT bind to Group A message 88');
+  } finally {
+    await env.close();
+  }
+});
