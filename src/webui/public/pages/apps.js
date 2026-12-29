@@ -1,4 +1,6 @@
 import { CHATGPT } from '../setup-models.js';
+import { BotChecks, useAccountDraft } from '../bot-checks.js';
+import { QqScanModal, QqSavedModal, qqIpHint } from '../qq-qr.js';
 import { distinctNames } from '../feed-model.js';
 import {
   CREDENTIAL_ENV_RE,
@@ -580,6 +582,7 @@ function InstanceCredentialField({
   openTrigger = 0,
   secretCtx,
   onSecretSaved,
+  draft,
 }) {
   const effectiveTokenEnv = target.effective;
   return html`<div class="field">
@@ -589,11 +592,12 @@ function InstanceCredentialField({
     </div>
     <input id=${id} class="mono" list="apps-secret-names" spellcheck="false" value=${tokenEnv}
       readOnly=${target.legacySettingsOnly} placeholder=${target.fallback || 'APP_TOKEN'}
-      onInput=${event => setTokenEnv(event.currentTarget.value)} />
+      onInput=${event => { draft?.account.clearAuto(); setTokenEnv(event.currentTarget.value); }} />
     ${hint ? html`<div class="field-help warn">${hint}</div>` : null}
     ${effectiveTokenEnv ? html`<${InlineSecretControl}
       key=${target.key}
       envName=${effectiveTokenEnv}
+      draft=${['discord', 'telegram'].includes(draft?.platform) ? draft : null}
       secretCtx=${{ ...secretCtx, onSecretSaved: onSecretSaved ?? secretCtx?.onSecretSaved }}
       tokenFormat=${tokenFormat}
       required=${required}
@@ -619,6 +623,7 @@ function StartupPolicyField({ id, essentialMode, setEssentialMode, defaultEssent
 function InlineSecretControl({
   envName,
   secretCtx,
+  draft,
   tokenFormat = '',
   required = false,
   openTrigger = 0,
@@ -687,6 +692,7 @@ function InlineSecretControl({
       }
       const saved = await api('/api/secrets', {
         method: 'PUT',
+        sensitive: Boolean(draft),
         timeout: 30_000,
         body: { name: trimmedName, value: trimmedVal, revision },
       });
@@ -756,23 +762,28 @@ function InlineSecretControl({
           placeholder=${secretPlaceholder(trimmedName, tokenFormat)}
           value=${value}
           disabled=${Boolean(busy)}
-          onInput=${event => { setValue(event.currentTarget.value); if (err) setErr(''); }}
+          onInput=${event => {
+            draft?.account.clearAuto();
+            setValue(event.currentTarget.value);
+            if (err) setErr('');
+          }}
           onKeyDown=${event => {
             if (event.key === 'Enter') {
               event.preventDefault();
               saveSecret();
             }
           }} />
-        <button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); setReveal(!reveal); }}>
+        ${!draft && html`<button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); setReveal(!reveal); }}>
           ${reveal ? t('Hide', '隐藏') : t('Show', '显示')}
-        </button>
+        </button>`}
         <button type="button" class="primary tiny" disabled=${Boolean(busy) || !value.trim()} onClick=${event => { event.stopPropagation(); saveSecret(); }}>
           ${busy === 'save-secret' ? t('Saving…', '保存中…') : t('Save secret', '保存密钥')}
         </button>
-        <button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); setOpen(false); setValue(''); setReveal(false); setErr(''); setConflict(false); }}>
+        <button type="button" class="ghost tiny" disabled=${Boolean(busy)} onClick=${event => { event.stopPropagation(); draft?.account.clearAuto(); setOpen(false); setValue(''); setReveal(false); setErr(''); setConflict(false); }}>
           ${t('Cancel', '取消')}
         </button>
       </div>
+      ${draft && html`<${BotChecks} draft=${draft} token=${value} disabled=${Boolean(busy)} paused=${secretCtx.paused} />`}
       ${tokenFormat === 'id-token' ? html`<div class="small muted">${t('Use <bot_id>:<token> from @BotFather. Saved in the local credential file and masked after saving.', '使用 @BotFather 提供的 <机器人数字ID>:<密钥>。存入本地凭据文件，保存后不显示完整密钥。')}</div>`
         : html`<div class="small muted">${t(`Stored as ${trimmedName} in the local credential file and masked in the panel.`, `以 ${trimmedName} 存入本地凭据文件，保存后不显示完整密钥。`)}</div>`}
       ${err ? html`<div class="row wrap small error" role="alert" style="gap:8px">
@@ -1493,7 +1504,8 @@ function InstanceEditorModal({
   const traits = template?.traits ?? instance.traits ?? {};
   const manifest = template?.manifest;
   const [enabled, setEnabled] = useState(initialEnabled !== undefined ? Boolean(initialEnabled) : Boolean(instance.enabled));
-  const [accountId, setAccountId] = useState(instance.accountId ?? '');
+  const account = useAccountDraft(instance.accountId ?? '');
+  const { accountId, setAccountId } = account;
   const [tokenEnv, setTokenEnv] = useState(instance.rawTokenEnv ?? '');
   const [essentialMode, setEssentialMode] = useState(
     instance.essentialOverride === null || instance.essentialOverride === undefined
@@ -1571,7 +1583,7 @@ function InstanceEditorModal({
     }
   });
 
-  return html`<${Modal} wide busy=${saving}
+  return html`<${Modal} class="app-instance" wide busy=${saving}
     title=${`${instance.name} · ${instance.instanceId}`}
     onClose=${dismiss}
     footer=${html`
@@ -1623,6 +1635,7 @@ function InstanceEditorModal({
 
       ${showTokenEnv ? html`<${InstanceCredentialField}
         id="edit-token-env"
+        draft=${{ platform: instance.appId, instanceId: instance.instanceId, account, settings, enabled, essentialMode, configHash }}
         idPrefix=${`edit-${instance.instanceId}`}
         tokenEnv=${tokenEnv}
         setTokenEnv=${setTokenEnv}
@@ -1678,6 +1691,7 @@ function AddInstanceModal({
   configHash: initialHash,
   onClose,
   onCreated,
+  onScan,
 }) {
   const secretMap = secretCtx?.secretMap;
   const [configHash] = useState(initialHash);
@@ -1687,7 +1701,8 @@ function AddInstanceModal({
 
   const [instanceId, setInstanceId] = useState(() => template ? suggestInstanceId(template.id, takenIds, template.manifest) : '');
   const [enabled, setEnabled] = useState(true);
-  const [accountId, setAccountId] = useState('');
+  const account = useAccountDraft();
+  const { accountId, setAccountId } = account;
   const [tokenEnv, setTokenEnv] = useState(() => template?.traits?.account?.defaultTokenEnv ?? '');
   const [essentialMode, setEssentialMode] = useState('default');
   const validation = useJsonValidation();
@@ -1765,7 +1780,7 @@ function AddInstanceModal({
     }
   });
 
-  return html`<${Modal} wide busy=${saving}
+  return html`<${Modal} class="app-instance" wide busy=${saving}
     title=${t('Add app instance', '添加应用实例')}
     onClose=${onClose}
     footer=${html`
@@ -1808,6 +1823,11 @@ function AddInstanceModal({
       ${template ? html`
         <div class="app-modal-section">
           <h3>${t('2. Instance identity & credentials', '2. 实例标识与凭据')}</h3>
+          ${template.id === 'qq-bot' && html`<div class="row wrap qq-entry small">
+            <button type="button" class="primary" disabled=${saving || Boolean(idError)}
+              onClick=${() => onScan(instanceId.trim(), configHash)}>${t('Scan QR', '扫码接入')}</button>
+            <span class="muted">${t('Use defaults, or configure manually below.', '扫码使用默认设置，也可在下方手动配置。')}</span>
+          </div>`}
           ${template.category === 'chat' && html`<div class="row wrap small">
             <${ParticipationLink} app=${template} beforeCreate />
             ${t('You can set group rules before creating this instance.', '可以在创建实例之前设置群聊参与方式。')}
@@ -1853,6 +1873,7 @@ function AddInstanceModal({
 
             ${showTokenEnv ? html`<${InstanceCredentialField}
               id="add-token-env"
+              draft=${{ platform: template.id, instanceId, account, settings, enabled, essentialMode, configHash }}
               idPrefix=${`add-${template.id}`}
               tokenEnv=${tokenEnv}
               setTokenEnv=${setTokenEnv}
@@ -2970,7 +2991,7 @@ function DeleteInstanceModal({ instance, configHash: initialHash, onClose, onDel
   <//>`;
 }
 
-export function AppsPage({ overview, live, refresh, subtab } = {}) {
+export function AppsPage({ overview, live, refresh, subtab, stale } = {}) {
   const info = useAsync(signal => api('/api/apps', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
@@ -2987,12 +3008,22 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const [lastReloadResult, setLastReloadResult] = useState(null);
   const [editing, setEditing] = useState(null); // { instance, initialError? }
   const [addingAppId, setAddingAppId] = useState(null); // string | '' (open wizard) | null
+  const [scan, setScan] = useState(null);
+  const [qqSaved, setQqSaved] = useState(null);
   const [permInstance, setPermInstance] = useState(null);
   const [viewingInstance, setViewingInstance] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const openedSubtabRef = useRef('');
 
-  const modalOpen = Boolean(editing || addingAppId !== null || permInstance || viewingInstance || deleting);
+  const modalOpen = Boolean(editing || addingAppId !== null || scan || permInstance || viewingInstance || deleting);
+
+  // History can switch Apps subtabs without unmounting this page.
+  useLayoutEffect(() => {
+    if (scan) {
+      setScan(null);
+      setAddingAppId(null);
+    }
+  }, [subtab]);
 
   useEffect(() => {
     if (!subtab?.startsWith('view:')) {
@@ -3040,6 +3071,8 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
   const takenIds = new Set(instances.filter(inst => inst.configured).map(inst => inst.instanceId));
   const secretEntries = secrets.data?.entries ?? [];
   const secretMap = new Map(secretEntries.map(entry => [entry.name, entry]));
+  const paused = (live?.connected ? live.status?.paused : undefined) ?? overview?.status?.paused;
+  const scanQq = (instanceId, hash = data.configHash) => setScan({ instanceId, hash, secretRevision: secrets.data?.revision });
 
   const countsByCategory = Object.fromEntries(CATEGORIES.map(cat => [cat, 0]));
   countsByCategory.all = instances.length;
@@ -3438,7 +3471,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
               </button>
             ` : null}
           </div>
-          ${inst.error ? html`<div class="note error small">${inst.error}</div>` : null}
+          ${inst.error ? html`<div class="note error small">${(inst.appId === 'qq-bot' && qqIpHint(inst.error)) || inst.error}</div>` : null}
           ${inst.description ? html`<p class="app-description">${inst.description}</p>` : null}
         </article>`;
       })}
@@ -3482,6 +3515,8 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
                     onClick=${() => handleUninstallPackage(tpl.id, item.name, instanceCount)}>
                     ${uninstallingPkg === tpl.id ? t('Removing…', '卸载中…') : t('Uninstall', '卸载应用包')}
                   </button>` : null}
+                  ${tpl.id === 'qq-bot' && html`<button type="button" class="tiny" disabled=${writePending}
+                    onClick=${() => scanQq()}>${t('Scan QR', '扫码接入')}</button>`}
                   ${tpl.traits.multiInstance
                     ? html`<button type="button" class="primary tiny" disabled=${writePending} onClick=${() => setAddingAppId(tpl.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
                     : html`<button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => handleConfigureSingleton(tpl)}>${instanceCount ? t('Configure', '配置') : t('Enable', '启用')}</button>`}
@@ -3504,6 +3539,8 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
             <p class="small muted clamp" style="margin:6px 0 10px">${item.description || t('Official Qiuyue OS App package.', '秋月 OS 官方应用包。')}</p>
             <div class="row between wrap" style="margin-top:auto">
               <span class="mono small muted">${pkg.id}</span>
+              ${pkg.id === 'qq-bot' && pkgData?.bundledOffline && html`<button type="button" class="tiny" disabled=${writePending}
+                onClick=${() => scanQq()}>${t('Scan QR', '扫码接入')}</button>`}
               ${pkgData?.bundledOffline
                 ? html`<button type="button" class="primary tiny" disabled=${Boolean(installingPkg)} onClick=${() => installSource(pkg.id)}>
                     ${installingPkg === pkg.id ? t('Installing…', '安装中…') : t('Install', '一键安装')}
@@ -3551,6 +3588,7 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       takenIds=${takenIds}
       initialAppId=${addingAppId}
       secretCtx=${{
+        paused,
         secretMap,
         secretRevision: secrets.data?.revision ?? '',
         onSecretSaved: saved => secrets.set(saved),
@@ -3558,13 +3596,29 @@ export function AppsPage({ overview, live, refresh, subtab } = {}) {
       }}
       configHash=${data.configHash}
       onClose=${() => setAddingAppId(null)}
+      onScan=${scanQq}
       onCreated=${reloadAllData} />` : null}
+
+    ${scan && html`<${QqScanModal} initial=${scan} onClose=${verify => {
+        setScan(null);
+        // The catalog shortcut can install a bundled package before scanning.
+        if (verify || !scan.instanceId) void reloadAllData();
+      }}
+      onSaved=${saved => {
+        setScan(null);
+        setAddingAppId(null);
+        setQqSaved(saved);
+        void reloadAllData();
+      }} />`}
+    ${qqSaved && html`<${QqSavedModal} saved=${qqSaved} apps=${data} overview=${overview} live=${live}
+      stale=${stale || Boolean(info.error)} refresh=${reloadAllData} onClose=${() => setQqSaved(null)} />`}
 
     ${editing ? html`<${InstanceEditorModal}
       instance=${editing.instance}
       initialEnabled=${editing.initialEnabled}
       template=${templateMap.get(editing.instance.appId)}
       secretCtx=${{
+        paused,
         secretMap,
         secretRevision: secrets.data?.revision ?? '',
         onSecretSaved: saved => secrets.set(saved),

@@ -1,4 +1,4 @@
-import { api, ContextNote, failed, html, Modal, t, toast, useOperation } from './lib.js';
+import { api, ContextNote, html, Modal, t, toast, useOperation } from './lib.js';
 
 export const reasonLabel = reason => ({
   thinking: t('a thought is under way', '正在思考'),
@@ -29,7 +29,7 @@ export function pendingRestartTitle(changed, canManage = true) {
     : t('Restart needed — externally managed, restart manually', '待重启 — 外部托管进程，请手动重启服务');
 }
 
-export function useServiceAction({ overview, refresh, state, stale, onStarted } = {}) {
+export function useServiceAction({ overview, refresh, state, stale, onStarted, notify = toast } = {}) {
   const [busy, run] = useOperation();
   const waiting = ['waiting', 'running'].includes(overview?.job?.state);
   const locked = Boolean(busy || waiting || stale || state?.transitioning);
@@ -39,9 +39,9 @@ export function useServiceAction({ overview, refresh, state, stale, onStarted } 
       const result = await api('/api/service', { method: 'POST', body: { action, whenIdle }, timeout: 35_000 });
       if (action === 'start') {
         if (!result?.started) throw new Error(t('Start not confirmed. Check service status.', '尚未确认启动，请查看服务状态。'));
-        toast(t('Service started.', '服务已启动。'), 'ok');
+        notify(t('Service started.', '服务已启动。'), 'ok');
       } else if (result?.state === 'waiting') {
-        toast(
+        notify(
           action === 'restart'
             ? t('Restart scheduled; waiting for current work to finish.', '已安排重启，将等当前思考和整理完成后执行。')
             : t('Stop scheduled; waiting for current work to finish.', '已安排停止，将等当前思考和整理完成后执行。'),
@@ -52,7 +52,7 @@ export function useServiceAction({ overview, refresh, state, stale, onStarted } 
           ? t('Restart could not complete.', '重启未能完成。')
           : t('Stop could not complete.', '停止未能完成。')));
       } else {
-        toast(
+        notify(
           action === 'restart'
             ? t('Restarting the service…', '正在重启服务…')
             : t('Stopping the service…', '正在停止服务…'),
@@ -61,7 +61,7 @@ export function useServiceAction({ overview, refresh, state, stale, onStarted } 
       }
       return result;
     } catch (error) {
-      failed(error);
+      notify(error?.message ?? error, 'error');
     } finally {
       await refresh?.();
     }

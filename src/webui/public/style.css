@@ -2086,6 +2086,8 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
 }
 .app-template-card .ui-icon { color: var(--accent); flex: none; }
 
+.app-instance .modal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.app-instance .modal-body { overflow: auto; margin: -4px; padding: 4px; }
 .app-picker-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3945,6 +3947,18 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   flex: 1 1 220px;
   min-width: 0;
 }
+.bot-checks {
+  display: grid;
+  gap: 8px;
+  border-block-start: 1px solid var(--line);
+  padding-block: 10px 4px;
+}
+.bot-checks input { flex: 1 1 148px; min-width: 0; }
+.qq-entry { margin-bottom: 12px; }
+.qq-dialog .modal { width: min(420px, 100%); }
+.qq-scan { text-align: center; }
+.qq-scan svg { display: block; width: min(248px, 100%); margin: 0 auto 14px; }
+.qq-scan .muted { margin-top: 4px; font-variant-numeric: tabular-nums; }
 .app-cred-guard {
   display: flex;
   flex-direction: column;
