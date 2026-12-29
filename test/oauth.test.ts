@@ -721,16 +721,17 @@ test('subscription SSE requires a complete Responses event and never overrides a
     const send = subscriptionFetch(credentials.get, async () => new Response(body, { headers: { 'content-type': type } }));
     const result = await send(RESOURCE + '/responses', { method: 'POST' });
     assert.deepEqual([result.status, reads, cancels], [502, 0, 1]);
+    assert.ok((await result.text()).includes('sse=content_type'));
   }
 });
 
-test('only the prefix through the first event is limited to 64 KiB, measured in UTF-8 bytes', async t => {
+test('the first SSE data object must begin within 64 KiB of UTF-8 body bytes', async t => {
   const { login, credentials } = await mock(t);
   await login();
   const suffix = 'data: ' + JSON.stringify({ type: 'response.output_text.delta', delta: 'a'.repeat(128 * 1024) }) + '\n\n';
   for (const separator of ['\n', '\r\n', '\r']) for (const extra of ['', ' ']) {
     const head = (': 月\n\n' + created).replaceAll('\n', separator);
-    const padded = ' '.repeat(64 * 1024 - Buffer.byteLength(head));
+    const padded = ' '.repeat(64 * 1024 - Buffer.byteLength(head.slice(0, head.indexOf('{') + 1)));
     const body = Buffer.from(':' + padded + extra + head.slice(1) + suffix + completed);
     const send = subscriptionFetch(credentials.get, async () => new Response(body));
     const result = await send(RESOURCE + '/responses', { method: 'POST' });
@@ -739,6 +740,65 @@ test('only the prefix through the first event is limited to 64 KiB, measured in 
       const data = (await result.text()).split('\n').filter(line => line.startsWith('data:'));
       assert.ok(data.length === 3 && data[0] === created.trim() && data[1] === suffix.trim() && data[2] === completed.trim());
     }
+  }
+});
+
+test('a prefix boundary can fall inside a data field name or a multibyte code point', async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  for (const suffix of ['\r\nda', '月']) {
+    const lead = 'data: {"response":{"instructions":"';
+    const padding = 'x'.repeat(65536 - Buffer.byteLength(lead) - (suffix === '月' ? 1 : 6));
+    const frame = lead + padding + (suffix === '月' ? '月' : '') + '",\r\ndata: "status":"in_progress"},"type":"response.in_progress"}\r\n\r\n';
+    const send = subscriptionFetch(credentials.get, async () => new Response(Buffer.from(frame + completed)));
+    const result = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.equal(result.status, 200);
+    const data = (await result.text()).split('\n').filter(line => line.startsWith('data:'));
+    assert.ok(data.length === 2 && JSON.parse(data[0]!.slice(5)).response.instructions === padding + (suffix === '月' ? '月' : ''));
+  }
+});
+
+test('headerless SSE bounds the first complete event separately and only reports safe rejection categories', async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  const marker = randomUUID();
+  const frame = (size: number) => {
+    const lead = 'data: {"response":{"instructions":"月';
+    const end = '","status":"queued"},"type":"response.queued"}\r\n\r\n';
+    return lead + 'x'.repeat(size - Buffer.byteLength(lead + end)) + end;
+  };
+  const limit = 2 * 1024 * 1024;
+  for (const [input, reason] of [
+    [frame(limit), ''], [frame(limit + 1), 'first_event_limit'],
+    [':'.repeat(65536) + created, 'prefix_limit'], ['<html>' + marker + '\n\n', 'unrecognized'],
+    ['data: {"type":"other"}\n\n', 'unrecognized'], ['data: {' + marker + '\n\n', 'parse_error'],
+    [frame(100_000).trimEnd(), 'early_eof'], [frame(100_000).replace('queued', marker).replace('response.queued', marker), 'unrecognized'],
+  ] as const) {
+    let reads = 0, cancelled = 0;
+    const source = new ReadableStream<Uint8Array>({
+      pull(c) {
+        reads++;
+        if (reads === 1) c.enqueue(Buffer.from(input + (reason ? '' : completed)));
+        else c.close();
+      },
+      cancel() { cancelled++; },
+    }, { highWaterMark: 0 });
+    const send = subscriptionFetch(credentials.get, async () => new Response(source));
+    const result = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.equal(result.status, reason ? 502 : 200);
+    assert.equal(result.headers.get('x-should-retry'), 'false');
+    const text = await result.text();
+    if (reason) {
+      assert.ok(text.includes('sse=' + reason) && text.includes('upstream=200 media=missing') && !text.includes(marker));
+      if (reason.endsWith('_limit')) {
+        assert.deepEqual([reads, cancelled], [1, 1]);
+        assert.ok(text.includes('bytes=' + (reason === 'prefix_limit' ? 65536 : limit)));
+      }
+    } else {
+      const data = text.split('\n').filter(line => line.startsWith('data:'));
+      assert.ok(data.length === 2 && data[0] === input.trim() && data[1] === completed.trim());
+    }
+    assert.equal(source.locked, false);
   }
 });
 
@@ -787,6 +847,7 @@ for (const phase of ['probe', 'stream']) test(`subscription SSE handles abort an
     const result = await outcome;
     assert.equal(result.status, phase === 'stream' ? 'Error' : abort ? 'AbortError' : 502);
     assert.ok(!result.text.includes(marker));
+    if (!abort && phase === 'probe') assert.ok(result.text.includes('sse=read_error'));
     assert.equal(cancels, Number(abort));
     assert.equal(body.locked, false);
   }

@@ -75,9 +75,31 @@ export function failure(status: number, message: string, code = 'chatgpt_request
   return Response.json({ error: { status, code, message } }, { status, headers: { 'x-should-retry': 'false' } });
 }
 
-// Count UTF-8 body bytes through the first data event's blank line, including
-// leading comments and empty events. Later events have the usual stream limits.
+// Both budgets count UTF-8 bytes from the start of the body. A Responses
+// event can carry the full tool schemas and instructions before its type.
+// An early SSE data object only earns more space, never admission.
 const prefixBytes = 64 * 1024;
+const firstEventBytes = 2 * 1024 * 1024;
+type Probe = { bytes: number };
+type Rejection = 'content_type' | 'prefix_limit' | 'first_event_limit' | 'unrecognized'
+  | 'parse_error' | 'early_eof' | 'read_error' | 'processing_error';
+
+class InvalidStream extends Error {
+  constructor(readonly reason: Rejection) { super(); }
+}
+
+function eventFields(frame: string, probe: boolean) {
+  const lines = frame.split(/\r\n|\r|\n/);
+  // The prefix checkpoint can split a field name. Validate only terminated
+  // lines here. At an event boundary the final (unterminated) line is empty.
+  if (probe && lines.some((line, i) => i < lines.length - 1 && line && !/^(?:event|data|id|retry)?:/.test(line))) {
+    throw new InvalidStream('unrecognized');
+  }
+  const fields = lines.filter(line => line.startsWith('data:'));
+  const data = fields.length ? fields.map(line => line.slice(5).trimStart()).join('\n') : undefined;
+  const name = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
+  return { data, name };
+}
 
 // Missing media type needs both a known event and its corresponding payload.
 function isResponsesEvent(type: string, event: any) {
@@ -109,39 +131,50 @@ function isResponsesEvent(type: string, event: any) {
 
 // Event data may straddle network chunks, UTF-8 boundaries and CR/LF pairs.
 // Decode only complete events. A partial final record cannot establish success.
-async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: number | undefined, record: RecordDelay, token: string, probe: boolean) {
-  const decoder = new TextDecoder('utf-8', { fatal: probe }), encoder = new TextEncoder();
-  let buffer = '', endings = '', inspected = 0;
+async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: number | undefined, record: RecordDelay, token: string, probe?: Probe) {
+  const decoder = new TextDecoder('utf-8', { fatal: !!probe }), encoder = new TextEncoder();
+  function decode(bytes: Uint8Array) {
+    try { return decoder.decode(bytes, { stream: true }); }
+    catch { throw new InvalidStream('parse_error'); }
+  }
+  let buffer = '', endings = '';
   while (true) {
-    const { done, value } = await reader.read();
-    if (done) return;
+    const { done, value } = await reader.read().catch(() => { throw new InvalidStream('read_error'); });
+    if (done) {
+      if (probe && buffer) eventFields(buffer + '\n', true);
+      return;
+    }
     let start = 0;
     for (let i = 0; i < value.length; i++) {
-      if (probe && ++inspected > prefixBytes) throw new Error('Oversized ChatGPT event prefix.');
+      if (probe && ++probe.bytes === prefixBytes) {
+        buffer += decode(value.subarray(start, i + 1));
+        start = i + 1;
+        const { data } = eventFields(buffer, true);
+        if (!data?.trimStart().startsWith('{')) throw new InvalidStream('prefix_limit');
+      }
       const byte = value[i];
-      if (byte !== 10 && byte !== 13) { endings = ''; continue; }
-      endings += byte === 10 ? '\n' : '\r';
-      if (!/\r\n\r\n|\n\n|\r\r/.test(endings)) continue;
+      if (byte === 10 || byte === 13) endings += byte === 10 ? '\n' : '\r';
+      else endings = '';
+      const boundary = endings.length >= 2 && /\r\n\r\n|\n\n|\r\r/.test(endings);
+      if (probe && probe.bytes >= firstEventBytes && !boundary) throw new InvalidStream('first_event_limit');
+      if (!boundary) continue;
       endings = '';
 
       // Stop at this blank line. The generator retains the unread suffix of
       // the chunk, even when it is much larger than the entire probe budget.
-      buffer += decoder.decode(value.subarray(start, i + 1), { stream: true });
+      buffer += decode(value.subarray(start, i + 1));
       start = i + 1;
-      const lines = buffer.split(/\r\n|\r|\n/);
+      const { data, name } = eventFields(buffer, !!probe);
       buffer = '';
-      if (probe && lines.some(line => line && !/^(?:event|data|id|retry)?:/.test(line))) throw new Error();
-      const fields = lines.filter(line => line.startsWith('data:'));
-      if (!fields.length) continue;
-      const data = fields.map(line => line.slice(5).trimStart()).join('\n');
-      if (!probe && !data) continue;
+      if (data === undefined || (!probe && !data)) continue;
       if (!probe && data === '[DONE]') { yield encoder.encode('data: [DONE]\n\n'); return; }
-      let event = JSON.parse(data);
-      const name = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
+      let event;
+      try { event = JSON.parse(data); }
+      catch { throw new InvalidStream('parse_error'); }
       const type = event?.type ?? name;
-      if (typeof type !== 'string' || !/^[a-z0-9_.-]+$/i.test(type)) throw new Error();
-      if (probe && ((name && name !== type) || !isResponsesEvent(type, event))) throw new Error();
-      probe = false;
+      if (typeof type !== 'string' || !/^[a-z0-9_.-]+$/i.test(type)) throw new InvalidStream('unrecognized');
+      if (probe && ((name && name !== type) || !isResponsesEvent(type, event))) throw new InvalidStream('unrecognized');
+      probe = undefined;
       if (!event.type) event.type = type;
       if (type === 'response.failed' || type === 'error' || event.error || event.response?.error) {
         const error = await safeError(event.response?.error ?? event.error ?? event, retry, record);
@@ -152,14 +185,13 @@ async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: n
         event.response.incomplete_details = { reason: 'unknown' };
       }
       const encoded = JSON.stringify(event);
-      if (encoded.includes(token)) throw new Error('Private data in ChatGPT event.');
+      if (encoded.includes(token)) throw new InvalidStream('unrecognized');
       // The OpenAI SDK throws on an SSE event named "error" before Pi's
       // observer sees it. Keep the typed JSON and use the default SSE event.
       const prefix = event.type === 'error' ? '' : 'event: ' + event.type + '\n';
       yield encoder.encode(prefix + 'data: ' + encoded + '\n\n');
     }
-    if (probe && inspected >= prefixBytes) throw new Error('Oversized ChatGPT event prefix.');
-    buffer += decoder.decode(value.subarray(start), { stream: true });
+    buffer += decode(value.subarray(start));
     if (buffer.length > 32 * 1024 * 1024) throw new Error('Oversized ChatGPT event.');
   }
 }
@@ -188,12 +220,17 @@ export async function protectResponse(
     return Response.json(body, { headers });
   }
   const contentType = response.headers.get('content-type')?.trim();
+  const probe = contentType ? undefined : { bytes: 0 };
+  function rejected(reason: Rejection) {
+    const media = contentType === undefined ? 'missing' : contentType ? 'declared' : 'blank';
+    return failure(502, `Expected a ChatGPT event stream. sse=${reason} upstream=${response.status} media=${media} inspected_bytes=${probe?.bytes ?? 0}`);
+  }
   if (!response.body || (contentType && !/^text\/event-stream\s*(?:;|$)/i.test(contentType))) {
     await response.body?.cancel().catch(() => {});
-    return failure(502, 'Expected a ChatGPT event stream.');
+    return rejected(response.body ? 'content_type' : 'early_eof');
   }
   const reader = response.body.getReader();
-  const stream = events(reader, retry, record, token, !contentType);
+  const stream = events(reader, retry, record, token, probe);
   let first: Uint8Array | undefined;
   let released = false;
   function release() {
@@ -207,14 +244,15 @@ export async function protectResponse(
   }
   if (signal?.aborted) { release(); signal.throwIfAborted(); }
   signal?.addEventListener('abort', release, { once: true });
-  if (!contentType) {
+  if (probe) {
     // Reuse the sanitized first event exactly once. Recheck the session both
     // after the probe and on the first pull, which may happen much later.
-    const result = await stream.next().catch(() => undefined);
+    const result = await stream.next().catch(error =>
+      error instanceof InvalidStream ? error : new InvalidStream('processing_error'));
     try { await check(); } catch (error) { release(); throw error; }
-    if (!result || result.done) {
+    if (result instanceof InvalidStream || result.done) {
       release();
-      return failure(502, `Expected a ChatGPT event stream within ${prefixBytes} bytes.`);
+      return rejected(result instanceof InvalidStream ? result.reason : 'early_eof');
     }
     first = result.value;
   }

@@ -227,9 +227,53 @@ test('Pi and OpenAI stream headerless subscription deltas before EOF and require
       const expected = { failed: 'subscription_sharing_unsupported_capability', incomplete: 'incomplete',
         eof: 'without response.completed', invalid: 'HTTP 502' }[end];
       assert.ok(expected && result.errorMessage?.includes(expected));
+      if (end === 'invalid') assert.ok(result.errorMessage?.includes('sse=unrecognized'));
       assert.ok(!JSON.stringify(result).includes(marker) && !JSON.stringify(result).includes('synthetic-private'));
     }
   }
+});
+
+test('a resident thought can receive its tool declarations in a large headerless first event', async t => {
+  const f = await setup(t);
+  const cfg = config();
+  cfg.credentialsFile = f.credentialsFile;
+  cfg.database = join(f.dir, 'life.sqlite');
+  cfg.model = { ...selected, api: 'openai-responses', baseUrl: RESOURCE, input: ['text', 'image'], contextWindow: 262144, maxTokens: 8192 };
+  cfg.apps.discord_main!.enabled = cfg.apps.telegram_main!.enabled = true;
+  const store = new Store(cfg.database);
+  f.cleanup.defer(() => store.close());
+  let main!: PiBrain, calls = 0, actions = 0, large = false;
+  const tools = createTools(cfg, store, { execute: async () => { actions++; throw new Error(); } }, () => main.thought);
+  main = new PiBrain(cfg, store, tools, undefined, undefined, undefined, f.credential);
+  let text = '', finishes = 0, executions = 0;
+  main.agent.subscribe(e => {
+    if (e.type === 'message_update' && e.assistantMessageEvent.type === 'text_delta') text += e.assistantMessageEvent.delta;
+    if (e.type === 'message_end' && e.message.role === 'assistant' && e.message.stopReason === 'stop') finishes++;
+    if (e.type === 'tool_execution_start') executions++;
+  });
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls++;
+    assert.ok(String(url) === RESOURCE + '/responses' && init.method === 'POST');
+    const { input } = JSON.parse(String(init.body));
+    const declarations = input.find((item: { type: string }) => item.type === 'additional_tools').tools;
+    assert.equal(declarations.length, tools.declared().length);
+    // A Response can contain all tool schemas. Neither the event type nor the
+    // response status is guaranteed to precede them in the serialized JSON.
+    const first = { response: { tools: declarations, status: 'in_progress', id: 'resp_1', output: [] }, type: 'response.created' };
+    const frame = Buffer.from('data: ' + JSON.stringify(first) + '\r\n\r\n');
+    large = frame.length > 64 * 1024;
+    const rest = (await response().text()).split('\n\n').slice(1).join('\n\n');
+    return new Response(new ReadableStream({ start(c) {
+      c.enqueue(frame.subarray(0, 65535));
+      c.enqueue(Buffer.concat([frame.subarray(65535), Buffer.from(rest)]));
+      c.close();
+    } }));
+  });
+  for (let i = 0; i < 12; i++) event(store, 'x'.repeat(8192));
+  const success = await main.run(store.claim(20)!).then(() => true, () => false);
+  assert.deepEqual([large, calls, actions, executions], [true, 1, 0, 0]);
+  assert.ok(success && text === 'OK');
+  assert.equal(finishes, 1);
 });
 
 test('only response.completed succeeds, errors do not echo supplier text and never replay a partial stream', async t => {
