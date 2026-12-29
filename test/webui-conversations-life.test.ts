@@ -1248,25 +1248,72 @@ test('P1 QQ perf: 3,000 nameless QQ C2C messages stay fast, bounded, complete (0
     db.close();
 
     const key = encodeConversationKey(['qqbot', 'qq_day', '10001', 'private', 'peer01']);
-    const t0 = performance.now();
-    const p1 = await env.req(`/api/conversations/${key}/messages?limit=40`);
-    const dt1 = performance.now() - t0;
-    assert.equal(p1.status, 200);
-    assert.equal(p1.json.items.length, 40);
-    assert.equal(p1.json.hasMore, true);
-    assert.ok(dt1 < 500, `first page of 3,000 nameless QQ C2C must be fast, got ${dt1.toFixed(1)}ms`);
-    assert.equal(p1.json.items[0].speakerName, null);
+    // Instrument DatabaseSync.prepare to assert strictly bounded SQL reads & single negative-cached name lookup.
+    let nameQueries = 0;
+    let eventRowsRead = 0;
+    let actionRowsRead = 0;
+    const origPrepare = DatabaseSync.prototype.prepare;
+    DatabaseSync.prototype.prepare = function (sql: string) {
+      const s = String(sql);
+      const stmt = origPrepare.call(this, sql);
+      const origAll = stmt.all.bind(stmt);
+      const origGet = stmt.get.bind(stmt);
+      const isName = s.includes('actorName') && s.includes('WHERE actor_ref=?');
+      const isEvData = s.includes('FROM events') && s.includes('conversation_ref=?') && !s.toLowerCase().includes('select count(*)') && !s.includes('actorName');
+      const isActData = s.includes('FROM actions') && s.includes('conversation=?') && !s.toLowerCase().includes('select count(*)');
+      stmt.all = (...args: any[]) => {
+        if (isName) nameQueries++;
+        const res = origAll(...args);
+        if (isEvData) eventRowsRead += res.length;
+        if (isActData) actionRowsRead += res.length;
+        return res;
+      };
+      stmt.get = (...args: any[]) => {
+        if (isName) nameQueries++;
+        const res = origGet(...args);
+        if (isEvData && res) eventRowsRead += 1;
+        if (isActData && res) actionRowsRead += 1;
+        return res;
+      };
+      return stmt;
+    };
+    let p1: any;
+    let p2: any;
+    let lifeRes: any;
+    let dt1 = 0;
+    let dt2 = 0;
+    try {
+      const t0 = performance.now();
+      p1 = await env.req(`/api/conversations/${key}/messages?limit=40`);
+      dt1 = performance.now() - t0;
+      assert.equal(p1.status, 200);
+      assert.equal(p1.json.items.length, 40);
+      assert.equal(p1.json.hasMore, true);
+      assert.ok(dt1 < 500, `first page of 3,000 nameless QQ C2C must be fast, got ${dt1.toFixed(1)}ms`);
+      assert.equal(p1.json.items[0].speakerName, null);
+      assert.equal(nameQueries, 1, `expected single negative-cached name lookup on page 1, got ${nameQueries}`);
+      assert.ok(eventRowsRead <= 64, `expected bounded event rows read on page 1, got ${eventRowsRead}`);
+      assert.equal(actionRowsRead, 0);
 
-    // Concurrent /api/life probe while reading page 2
-    const t1 = performance.now();
-    const [p2, lifeRes] = await Promise.all([
-      env.req(`/api/conversations/${key}/messages?limit=40&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`),
-      env.req('/api/life'),
-    ]);
-    const dt2 = performance.now() - t1;
-    assert.equal(p2.status, 200);
-    assert.equal(lifeRes.status, 200);
-    assert.ok(dt2 < 500, `second page + concurrent /api/life must be fast, got ${dt2.toFixed(1)}ms`);
+      // Concurrent /api/life probe while reading page 2
+      nameQueries = 0;
+      eventRowsRead = 0;
+      actionRowsRead = 0;
+      const t1 = performance.now();
+      [p2, lifeRes] = await Promise.all([
+        env.req(`/api/conversations/${key}/messages?limit=40&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`),
+        env.req('/api/life'),
+      ]);
+      dt2 = performance.now() - t1;
+      assert.equal(p2.status, 200);
+      assert.equal(lifeRes.status, 200);
+      assert.ok(dt2 < 500, `second page + concurrent /api/life must be fast, got ${dt2.toFixed(1)}ms`);
+      assert.equal(nameQueries, 1, `expected single negative-cached name lookup on page 2, got ${nameQueries}`);
+      assert.ok(eventRowsRead <= 64, `expected bounded event rows read on page 2, got ${eventRowsRead}`);
+      assert.equal(actionRowsRead, 0);
+    } finally {
+      DatabaseSync.prototype.prepare = origPrepare;
+    }
 
     // Walk ALL 3,000 rows end-to-end: exact count, 0 duplicates, 0 misses
     const seen = new Set<string>([...p1.json.items, ...p2.json.items].map((x: any) => x.id));
