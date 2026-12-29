@@ -797,3 +797,104 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
     await env.close();
   }
 });
+
+test('untitled external DM peer name resolution & pre-pagination q search across accounts', async () => {
+  const env = await createEnv();
+  try {
+    env.writeConfig(cfg => {
+      cfg.apps.tg_west = { app: 'telegram', enabled: true, accountId: '30001', settings: {} };
+      cfg.apps.tg_east = { app: 'telegram', enabled: true, accountId: '30002', settings: {} };
+      delete cfg.apps.tg_main;
+    });
+
+    const db = new DatabaseSync(env.dbPath);
+    const westDm = conversationRef({ platform: 'telegram', accountId: '30001' }, 'private', '108');
+    const eastDm = conversationRef({ platform: 'telegram', accountId: '30002' }, 'private', '108');
+    const eastUnnamedDm = conversationRef({ platform: 'telegram', accountId: '30002' }, 'private', '209');
+    const westSecretDm = conversationRef({ platform: 'telegram', accountId: '30001' }, 'private', '310');
+
+    // Dual-account untitled private chats with "小满" (no conversationName)
+    insertEvent(db, {
+      id: 'e:tg-west-dm-1', at: 1000, text: '西岸的私聊',
+      conversation: westDm, actor: personRef('telegram', '88'),
+      source: { instance: 'tg_west', platform: 'telegram', accountId: '30001', conversation: westDm, actorName: '小满', own: false, messageId: '1' },
+      payload: { message: { message_id: 1, chat: { id: 108, type: 'private' }, from: { id: 88, first_name: '小满' }, text: '西岸的私聊' } },
+    });
+    // Qiuyue replies LAST on westDm (own event + outgoing action) — displayName MUST remain "小满"!
+    insertEvent(db, {
+      id: 'e:tg-west-dm-own', at: 1200, text: '好呀，周六见。',
+      conversation: westDm, actor: personRef('telegram', '30001'),
+      source: { instance: 'tg_west', platform: 'telegram', accountId: '30001', conversation: westDm, actorName: '秋月', own: true, messageId: '2' },
+    });
+    insertAction(db, {
+      id: 'a:tg-west-reply', kind: 'tg_west__sendMessage', at: 1250,
+      conversation: westDm, status: 'success',
+      args: { text: '好呀，周六见。' },
+      result: { message_id: 2 },
+    });
+
+    insertEvent(db, {
+      id: 'e:tg-east-dm-1', at: 1100, text: '东岸的私聊',
+      conversation: eastDm, actor: personRef('telegram', '88'),
+      source: { instance: 'tg_east', platform: 'telegram', accountId: '30002', conversation: eastDm, actorName: '小满', own: false, messageId: '1' },
+      payload: { message: { message_id: 1, chat: { id: 108, type: 'private' }, from: { id: 88, first_name: '小满' }, text: '东岸的私聊' } },
+    });
+
+    // Unnamed DM on east account with only own event + person_link -> displayName MUST stay null & NOT match q=小满
+    insertEvent(db, {
+      id: 'e:tg-east-unnamed', at: 1300, text: '自己先打个招呼',
+      conversation: eastUnnamedDm, actor: personRef('telegram', '30002'),
+      source: { instance: 'tg_east', platform: 'telegram', accountId: '30002', conversation: eastUnnamedDm, actorName: '秋月', own: true, messageId: '1' },
+    });
+    db.prepare('INSERT INTO person_links(person_a, person_b, created_at) VALUES (?, ?, ?)').run(
+      personRef('telegram', '209'), personRef('telegram', '88'), 1000,
+    );
+
+    // Embedded secret in peer name must be redacted
+    insertEvent(db, {
+      id: 'e:tg-west-secret', at: 1400, text: 'hi',
+      conversation: westSecretDm, actor: personRef('telegram', '310'),
+      source: { instance: 'tg_west', platform: 'telegram', accountId: '30001', conversation: westSecretDm, actorName: 'Bob sk-synthetic-secret-value-999', own: false, messageId: '1' },
+    });
+
+    // Seed 10 newer conversations so both "小满" DMs fall past page 1 when limit=5
+    for (let i = 1; i <= 10; i++) {
+      const ref = conversationRef({ platform: 'discord', accountId: '200011234567890123' }, 'channel', String(5000 + i));
+      insertEvent(db, {
+        id: `e:newer-dm-${i}`, at: 5000 + i * 10, text: `newer ${i}`,
+        conversation: ref, actor: personRef('discord', 'u1'),
+        source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: ref, conversationName: `Newer ${i}`, actorName: 'U1', own: false },
+      });
+    }
+    db.close();
+
+    // Pre-pagination search finds BOTH accounts' untitled "小满" DMs even with limit=5
+    const found = await env.req(`/api/conversations?type=private&q=${encodeURIComponent('小满')}&limit=5`);
+    assert.equal(found.status, 200);
+    assert.equal(found.json.items.length, 2, 'must return both west and east untitled DMs');
+    const accounts = found.json.items.map((x: any) => x.accountId).sort();
+    assert.deepEqual(accounts, ['30001', '30002']);
+    for (const item of found.json.items) {
+      assert.equal(item.displayName, '小满');
+      const detail = await env.req(`/api/conversations/${item.key}/messages?limit=20`);
+      assert.equal(detail.status, 200);
+      assert.equal(detail.json.conversation.displayName, '小满');
+    }
+
+    // Unnamed DM stays displayName: null, and secret peer name is scrubbed
+    const allPrivate = await env.req('/api/conversations?type=private&limit=40');
+    assert.equal(allPrivate.status, 200);
+    const unnamedKey = encodeConversationKey(['telegram', 'tg_east', '30002', 'private', '209']);
+    const unnamedItem = allPrivate.json.items.find((x: any) => x.key === unnamedKey);
+    assert.equal(unnamedItem.displayName, null);
+    const secretKey = encodeConversationKey(['telegram', 'tg_west', '30001', 'private', '310']);
+    const secretItem = allPrivate.json.items.find((x: any) => x.key === secretKey);
+    assert.ok(!secretItem.displayName.includes('sk-synthetic-secret-value-999'));
+    // Local Chat default DM stays pinned & displayName: null
+    const localMain = allPrivate.json.items.find((x: any) => x.platform === 'local');
+    assert.equal(localMain.pinned, true);
+    assert.equal(localMain.displayName, null);
+  } finally {
+    await env.close();
+  }
+});
