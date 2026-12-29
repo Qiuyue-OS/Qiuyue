@@ -277,8 +277,8 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
       return {
         kind: 'replied',
         tone: 'ok',
-        label: t('Action completed', '已完成回应'),
-        detail: lastDone.summary || t('The latest thought completed an external action.', '最近一轮思考已完成对外行动。'),
+        label: t('Thought ended', '本轮思考结束'),
+        detail: t('Check the action record for its outcome.', '请在行动记录中核对结果。'),
       };
     }
   }

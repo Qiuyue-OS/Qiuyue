@@ -1,0 +1,387 @@
+import { useId } from 'preact/hooks';
+import { api, html, t, time, useLayoutEffect, useRef, useState } from '../lib.js';
+import { Icon } from '../icons.js';
+import { TechnicalDetails } from '../technical-details.js';
+import { useUnsavedChanges } from '../navigation.js';
+import { useCurrentLive } from './chronicle.js';
+import { runtimeState } from '../runtime-state.js';
+import { AppViewModal, buildLocalChatInstance } from './apps.js';
+import { LocalChatComposer, ReplySummary, ThoughtXray, useChatScroll } from '../local-chat.js';
+import { computeRoomReplyStatus } from '../reply-status.js';
+import { MemoryDetailModal } from '../memory-modals.js';
+import { nonempty, ReadNotice, sameConversation, useProjection, validConversation, validTime } from '../projection.js';
+
+const chatType = type => ({
+  private: t('Private', '私聊'), group: t('Group', '群聊'), channel: t('Channel', '频道'), thread: t('Thread', '话题'),
+})[type] || t('Conversation', '对话');
+const nameOf = (name, ...ids) => nonempty(name) && !ids.includes(name) && !/^\d{8,}$/.test(name)
+  && !/^[a-z]+:[^\s]+:/i.test(name) ? name : '';
+const platformName = ({ platform, label }) => platform === 'local' ? t('Local', '本地') : label || t('Chat app', '聊天应用');
+const waiting = status => ['unknown', 'partial', 'pending'].includes(status);
+const verifyLabel = () => t('Needs verification', '待核实');
+
+function speaker(message, identity) {
+  if (message.speakerRole === 'resident') return identity;
+  const name = nameOf(message.speakerName, message.speakerRef);
+  if (message.speakerRole === 'owner') return t('You', '我');
+  return name || t('Participant', '会话成员');
+}
+
+function snippet(room, identity) {
+  const last = room.snippet;
+  if (!last) return t('No messages yet', '还没有消息');
+  if (waiting(last.deliveryState)) return verifyLabel();
+  if (last.deliveryState === 'failed') return t('Failed to send', '发送失败');
+  const summary = last.text || (last.hasMedia ? t('[Attachment]', '[附件]') : '');
+  return summary ? speaker(last, identity) + t(': ', '：') + summary : t('Message recorded', '有消息记录');
+}
+
+function Face({ name, resident, group }) {
+  return html`<span aria-hidden="true" class="conversation-face">
+    ${resident && /^(秋月|qiuyue)$/i.test(name)
+      ? html`<img src="/app/life/portrait.webp" alt="" />`
+      : group ? html`<${Icon} name="people" />` : [...name][0]}
+  </span>`;
+}
+
+// Number otherwise indistinguishable accounts and rooms for this page only.
+// Display labels never participate in selection, authorization, or dispatch.
+function describe(room, platform, identity, numbers, duplicated) {
+  const ordinal = (map, value) => {
+    if (!map.has(value)) map.set(value, map.size + 1);
+    return map.get(value);
+  };
+  const alias = nameOf(room.accountAlias, room.instanceId, room.accountId);
+  const n = ordinal(numbers.accounts, room.instanceId);
+  const numbered = t(`Account ${n}`, `账号 ${n}`);
+  const account = alias ? duplicated ? `${alias} · ${numbered}` : alias : numbered;
+  const resident = room.platform === 'local' && room.chatType === 'private';
+  const group = room.chatType !== 'private';
+  const title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef)
+    || (resident && room.pinned ? identity : `${chatType(room.chatType)} ${ordinal(numbers.rooms, room.key)}`);
+  const meta = [platform, account, chatType(room.chatType)].join(' · ');
+  return { room, title, resident, group, platform, meta };
+}
+
+function localTarget(overview, room) {
+  if (room.platform !== 'local' || room.readOnly !== false || room.capabilities?.canSend !== true
+    || !['private', 'group'].includes(room.chatType) || !/^[a-zA-Z0-9_-]{1,64}$/.test(room.roomId)) return null;
+  const instance = buildLocalChatInstance(overview.onboarding, room.instanceId);
+  if (!instance || instance.accountId !== room.accountId
+    || overview.onboarding.localChatInstances.filter(i => i.enabled && i.accountId === room.accountId).length !== 1) return null;
+  return instance;
+}
+
+function ConversationList({ filters, update, platforms, rows, selected, select, data, drafts, identity, locked,
+  listRef, onOpenLocalChat, localReady }) {
+  const { q, type, platform } = filters;
+  const filtered = q || type !== 'all' || platform !== 'all';
+  return html`<aside class="conversation-list" aria-label=${t('Conversations', '对话')}>
+    <div class="conversation-filters">
+      <div class="row between">
+        <h1>${t('Conversations', '对话')}</h1>
+        <select value=${platform} aria-label=${t('Platform', '筛选平台')} disabled=${locked}
+          onChange=${e => update({ ...filters, platform: e.currentTarget.value })}>
+          <option value="all">${t('All platforms', '全部平台')}</option>
+          ${platforms.map(item => html`<option key=${item.platform} value=${item.platform}>${platformName(item)}</option>`)}
+        </select>
+      </div>
+      <label class="search-field"><${Icon} name="search" />
+        <input type="search" maxlength="100" autocomplete="off" value=${q} disabled=${locked}
+          aria-label=${t('Find conversations', '搜索会话')} placeholder=${t('Find conversations', '搜索会话')}
+          onInput=${event => update({ ...filters, q: event.currentTarget.value })} />
+      </label>
+      <div class="conversation-types" role="group" aria-label=${t('Chat type', '会话类型')}>
+        ${['all', 'private', 'group'].map(id => html`<button key=${id} class="ghost" type="button" aria-pressed=${type === id}
+          disabled=${locked} onClick=${() => update({ ...filters, type: id })}>${id === 'all' ? t('All', '全部') : chatType(id)}</button>`)}
+      </div>
+    </div>
+    <div ref=${listRef} class="conversation-rows">
+      ${!data.page ? html`<${ReadNotice} error=${data.error} retry=${data.reload} />` : rows.length ? rows.map(row => {
+        const { room, title, meta } = row;
+        return html`<button key=${room.key} type="button" class="conversation-row" aria-pressed=${selected === room.key}
+          disabled=${locked} onClick=${() => select(room.key)}>
+          <${Face} name=${title} resident=${row.resident} group=${row.group} />
+          <span class="conversation-lines">
+            <span class="conversation-title"><strong dir="auto">${title}</strong>
+              ${room.pinned && row.resident && html`<span class="pinned">${t('Pinned', '置顶')}</span>`}
+              ${room.lastAt && html`<time title=${time(room.lastAt)}>${time(room.lastAt, false)}</time>`}
+            </span>
+            <small>${meta}</small>
+            <span class="conversation-snippet" dir="auto">${drafts.has(room.key)
+              ? html`<b>${t('Draft', '草稿')}</b>` : snippet(room, identity)}</span>
+          </span>
+        </button>`;
+      }) : html`<div class="read-notice"><p>${filtered ? t('No matching conversations', '没找到匹配的对话') : t('No conversations yet', '暂无对话')}</p>
+        ${filtered ? html`<button class="ghost tiny" onClick=${() => update(defaults)}>${t('Reset filters', '清除筛选')}</button>`
+          : html`<a href="#/apps">${t('Apps & accounts', '应用与账号')}</a>`}</div>`}
+      ${data.page?.hasMore ? html`<button type="button" class="ghost" onClick=${data.more} disabled=${data.loading}>
+        ${t('More conversations', '更多对话')}</button>` : null}
+      ${data.error?.status === 404 && localReady ? html`<button class="ghost" onClick=${onOpenLocalChat}>
+        <${Icon} name="chat" />${t('Open Local Chat', '打开本地对话')}</button>` : null}
+    </div>
+  </aside>`;
+}
+
+function Receipt({ item, group }) {
+  const delivery = item.delivery;
+  const verify = delivery?.needsVerification || waiting(delivery?.status);
+  const outcome = verify ? verifyLabel() : delivery?.status === 'failed' ? t('Send failed', '发送失败')
+    : delivery?.status === 'success' ? t('Receipt recorded', '有回执') : '';
+  const summary = html`<time title=${time(item.at)} dateTime=${new Date(item.at).toISOString()}>${time(item.at, false)}</time>
+    ${outcome && html`<span class=${verify ? 'verify' : ''}>${outcome}</span>`}`;
+  return html`<div class="message-record">
+    <${TechnicalDetails} group=${group} summary=${summary} fields=${[
+      [t('Record ID', '记录编号'), item.id], [t('Speaker', '发言人标识'), item.speakerRef],
+      [t('Action ID', '行动编号'), delivery?.actionId], [t('Result', '结果'), delivery?.status],
+    ]} />
+    ${verify && html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>`}
+  </div>`;
+}
+
+function Message({ item, identity, group, media }) {
+  const mine = item.speakerRole === 'owner';
+  const name = speaker(item, identity);
+  return html`<article class=${`conversation-message${mine ? ' mine' : ''}`} data-message=${item.id}>
+    ${!mine && html`<${Face} name=${name} resident=${item.speakerRole === 'resident'} />`}
+    <div class="message-content">
+      <strong class="message-author" dir="auto">${name}</strong>
+      ${item.text && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
+      ${media}
+      <${Receipt} item=${item} group=${group} />
+    </div>
+  </article>`;
+}
+
+const defaults = { q: '', platform: 'all', type: 'all' };
+
+function Thread({ row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
+  onDirty, locks, invalidate, loaded }) {
+  const { title, meta, room, platform } = row;
+  const group = useId();
+  const info = useId();
+  const [xray, setXray] = useState(false);
+  const [manage, setManage] = useState(false);
+  const [memoryId, setMemoryId] = useState('');
+  const [error, setError] = useState('');
+  const [sent, setSent] = useState(null);
+  const header = useRef(null);
+  const { sending, reading } = locks;
+  const locked = sending || reading;
+  const path = `/api/conversations/${encodeURIComponent(room.key)}/messages?` + new URLSearchParams({ limit: '40', revision });
+  // Uploading and dispatching use the existing local endpoint. Recheck the
+  // selected binding just before each step, including after a slow upload.
+  const verifyTarget = async () => {
+    const current = await api(path, { sensitive: true });
+    if (current?.revision !== revision || current.conversation?.readOnly !== false || !sameConversation(room, current.conversation)) {
+      throw Object.assign(new Error(), { status: 409 });
+    }
+  };
+  const history = useProjection({
+    path, history: true, overview,
+    validate: data => data.revision === revision && sameConversation(room, data.conversation)
+      && room.readOnly === data.conversation.readOnly && data.items.every(item => nonempty(item?.id) && validTime(item.at)
+        && ['owner', 'resident', 'peer'].includes(item.speakerRole)),
+    onInvalid: invalidate, onChange: loaded,
+  });
+  const { page } = history;
+  const items = page?.items ?? [];
+  const scroll = useChatScroll(positions, room.key, items.at(-1)?.id);
+  const instance = localTarget(overview, room);
+  const canChat = instance && page && runtimeState(overview, live).ready;
+  const canInspect = canChat && room.capabilities.canXray === true;
+  useLayoutEffect(() => { header.current?.focus?.({ preventScroll: true }); }, []);
+  const last = items.at(-1);
+  const status = instance && page ? computeRoomReplyStatus({
+    overview, live, instance, roomId: room.roomId, roomType: room.chatType, lastSent: sent,
+  }) : null;
+  const needsCheck = last?.delivery?.needsVerification || waiting(last?.delivery?.status);
+  const showStatus = status && !error && !needsCheck && !['idle', 'replied'].includes(status.kind);
+  const sentMessage = result => {
+    setSent(result);
+    scroll.latest();
+    reloadList();
+    history.reload();
+  };
+  const [search, setSearch] = useState(false);
+  const [query, setQuery] = useState('');
+  const shown = query ? items.filter(item => item.text?.toLowerCase().includes(query.trim().toLowerCase())) : items;
+  return html`<section class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>
+    <header class="thread-head">
+      <button class="icon ghost conversation-back" aria-label=${t('Back to conversations', '返回对话列表')}
+        disabled=${locked} onClick=${back}><${Icon} name="previous" /></button>
+      <${Face} name=${title} resident=${row.resident} group=${row.group} />
+      <div class="conversation-lines" ref=${header} tabindex="-1">
+        <${TechnicalDetails} group=${info}
+          summary=${html`<h2 dir="auto">${title}</h2><small>${meta}</small>`}
+          fields=${[[t('Instance', '实例标识'), room.instanceId], [t('Account', '账号标识'), room.accountId],
+            [t('Conversation', '会话标识'), room.conversationRef]]} />
+      </div>
+      <button class="icon ghost" aria-pressed=${search} aria-label=${t('Search loaded messages', '搜索已加载的消息')}
+        onClick=${() => { setQuery(''); setSearch(!search); setXray(false); }}><${Icon} name="search" /></button>
+      ${canInspect && html`<button type="button" class="ghost tiny local-chat-xray-toggle" aria-expanded=${xray}
+        aria-label=${t('Thought X-Ray', '思考透视')} onClick=${() => setXray(!xray)}>
+        <${Icon} name="pulse" /><span>${t('Thought X-Ray', '思考透视')}</span>
+      </button>`}
+      ${canChat && html`<button class="icon ghost" type="button" disabled=${locked}
+        title=${t('Local rooms and group simulation', '本地房间与模拟群聊')} aria-label=${t('Local rooms and group simulation', '本地房间与模拟群聊')}
+        onClick=${() => setManage(true)}><${Icon} name="people" /></button>`}
+    </header>
+    <div class="thread-body">
+      ${search && html`<input type="search" class="thread-search" autoFocus value=${query}
+        aria-label=${t('Search loaded messages', '搜索已加载的消息')} placeholder=${t('Search loaded messages', '搜索已加载的消息')}
+        onInput=${e => setQuery(e.currentTarget.value)} />`}
+      ${showStatus && html`<div class=${`local-chat-status tone-${status.tone || 'neutral'}`} data-reply-kind=${status.kind} role="status">
+        <${ReplySummary} status=${status} busy=${live?.status?.busy} />
+      </div>`}
+      ${!page ? html`<${ReadNotice} error=${history.error} retry=${history.reload} />`
+        : html`<div class="thread-middle">
+          <div class="thread-stream" role="log" tabindex="0" aria-label=${t('Messages', '聊天记录')}
+            ref=${scroll.ref} onScroll=${scroll.remember}>
+            <div class="thread-timeline">
+              ${page.hasMore && html`<button type="button" class="ghost tiny thread-more" disabled=${history.loading}
+                onClick=${history.more}>${t('Earlier messages', '更早的消息')}</button>`}
+              ${shown.length ? shown.map(item => html`<${Message} key=${item.id} item=${item} identity=${identity} group=${group}
+                media=${item.media?.length ? html`<span class="small muted">${t('Attachment unavailable', '附件不可预览')}</span>` : null} />`)
+                : html`<div class="read-notice">${query ? t('No matches in loaded messages', '已加载的消息中没有匹配内容') : t('No messages yet', '暂无消息')}</div>`}
+            </div>
+          </div>
+          ${scroll.away && html`<button class="thread-latest tiny" onClick=${scroll.latest}>↓ ${t('Latest', '回到最新')}</button>`}
+        </div>`}
+      ${canChat ? html`<div class="thread-dock">
+        <${LocalChatComposer} compact roomId=${room.roomId} group=${row.group} instance=${instance}
+          draftKey=${room.key} drafts=${drafts} onDirty=${onDirty} ...${locks}
+          canUpload=${room.capabilities.canUpload === true} conversationRef=${room.conversationRef} verifyTarget=${verifyTarget}
+          blocked=${manage} onInvalid=${invalidate} onSent=${sentMessage} error=${error} setError=${setError} />
+      </div>` : page ? html`<footer class="thread-readonly"><${Icon} name="memory" />
+        ${instance ? t('Start the service to chat', '启动服务后即可聊天') : t(`Read only · ${platform}`, `仅供查看 · ${platform}`)}
+      </footer>` : null}
+    </div>
+    ${canInspect && xray && html`<${ThoughtXray} live=${live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />`}
+    ${canInspect && memoryId && html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />`}
+    ${canChat && manage && html`<${AppViewModal} instance=${instance} overview=${overview} live=${live} refresh=${refresh}
+      onClose=${() => { setManage(false); reloadList(); }} />`}
+  </section>`;
+}
+
+function useNarrow() {
+  const [query] = useState(() => globalThis.matchMedia?.('(max-width: 760px)'));
+  const [narrow, set] = useState(Boolean(query?.matches));
+  useLayoutEffect(() => {
+    const resize = () => set(query.matches);
+    query?.addEventListener?.('change', resize);
+    return () => query?.removeEventListener?.('change', resize);
+  }, [query]);
+  return narrow;
+}
+
+function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidate, loaded, preferences }) {
+  const [filters, update] = useState(preferences.filters);
+  const [choice, choose] = useState(preferences.choice);
+  const [dirty, setDirty] = useState(false);
+  const [reading, setReading] = useState(false);
+  const [sending, setSending] = useState(false);
+  const locked = sending || reading;
+  const drafts = useRef(new Map()).current;
+  const positions = useRef(new Map()).current;
+  const numbers = useRef({ accounts: new Map(), rooms: new Map() }).current;
+  const listRef = useRef(null);
+  const platforms = useRef([]);
+  const narrow = useNarrow();
+  const direct = subtab === 'local';
+  const mobileThread = narrow && (subtab === 'thread' || direct);
+  const identity = overview.identityName || t('Digital Life', '数字生命');
+  const primary = buildLocalChatInstance(overview.onboarding);
+  const { q, platform, type } = filters;
+  useUnsavedChanges(dirty || locked, sending
+    ? t('Delivery is unconfirmed. Leave and discard drafts? Check the conversation before resending.',
+      '发送结果待核实。确定离开并放弃草稿？请先核对记录再决定是否重发。')
+    : t('Discard unsent drafts and leave conversations?', '离开对话并放弃未发送的草稿？'));
+  const params = new URLSearchParams({ platform, type, limit: '40' });
+  if (q.trim()) params.set('q', q.trim());
+  const data = useProjection({
+    path: '/api/conversations?' + params, overview, delay: q ? 180 : 0,
+    validate: page => Array.isArray(page.platforms) && page.platforms.every(item => nonempty(item?.platform))
+      && page.items.every(room => validConversation(room) && (room.lastAt == null || validTime(room.lastAt)))
+      && new Set(page.items.map(room => room.key)).size === page.items.length,
+    onInvalid: status => { if (status !== 404 || preferences.available) invalidate(status); },
+    onChange: page => {
+      preferences.available = true;
+      platforms.current = page.platforms;
+    },
+  });
+  const items = data.page?.items ?? [];
+  const aliases = new Map();
+  for (const room of items) {
+    const alias = room.accountAlias;
+    if (!aliases.has(alias)) aliases.set(alias, room.instanceId);
+    else if (aliases.get(alias) !== room.instanceId) aliases.set(alias, null);
+  }
+  const rows = items.map(room => describe(room,
+    platformName(platforms.current.find(item => item.platform === room.platform) || room),
+    identity, numbers, aliases.get(room.accountAlias) === null));
+  const pinned = rows.find(({ room }) => room.pinned && room.platform === 'local' && room.chatType === 'private'
+    && room.instanceId === primary?.instanceId && room.accountId === primary.accountId && room.roomId === primary.settings.defaultRoom);
+  if (pinned && pinned !== rows[0]) rows.unshift(...rows.splice(rows.indexOf(pinned), 1));
+  const selected = choice ? rows.find(row => row.room.key === choice) : direct ? pinned : pinned || rows[0];
+  const open = selected && (!narrow || mobileThread);
+  const previous = useRef(false);
+  useLayoutEffect(() => {
+    if (previous.current && !mobileThread) listRef.current?.querySelector('[aria-pressed=true]')?.focus?.({ preventScroll: true });
+    previous.current = mobileThread;
+  }, [mobileThread]);
+  const select = key => {
+    if (locked) return;
+    preferences.choice = key;
+    choose(key);
+    if (narrow) location.hash = '#/conversations/thread';
+  };
+  const back = () => { if (!locked) location.hash = '#/conversations'; };
+  const change = next => {
+    if (locked) return;
+    preferences.choice = '';
+    preferences.filters = next;
+    choose('');
+    update(next);
+    if (listRef.current) listRef.current.scrollTop = 0;
+    if (direct) location.hash = '#/conversations';
+  };
+  const localReady = primary && runtimeState(overview, live).ready;
+  const detail = Boolean(open);
+  return html`<div class=${`conversation-layout${detail ? ' has-detail' : ''}`}>
+    <${ConversationList} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
+      selected=${selected?.room.key} select=${select} data=${data} drafts=${drafts} identity=${identity} locked=${locked}
+      listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady} />
+    ${detail ? html`<${Thread} key=${JSON.stringify([selected.room.key, data.page.revision])}
+      row=${selected} revision=${data.page.revision} overview=${overview} live=${live} refresh=${refresh}
+      reloadList=${data.reload} identity=${identity} back=${back} drafts=${drafts} positions=${positions}
+      locks=${{ sending, setSending, reading, setReading }} onDirty=${setDirty} invalidate=${invalidate} loaded=${loaded} />`
+      : html`<div class="thread-placeholder"><${Icon} name="chat" />${t('Select a conversation', '选择一个对话')}</div>`}
+  </div>`;
+}
+
+export function ConversationsPage({ overview, live: snapshot, stale, ...props }) {
+  const { live, revision } = useCurrentLive(overview, snapshot);
+  const scope = JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, revision]);
+  return html`<${ConversationSession} key=${scope} ...${props} overview=${overview} live=${live} stale=${stale} />`;
+}
+
+function ConversationSession({ overview, live, stale, ...props }) {
+  const preferences = useRef({ choice: '', filters: defaults, available: false });
+  const [generation, reset] = useState(0);
+  const [error, setError] = useState(null);
+  const retried = useRef(false);
+  const reload = () => { setError(null); reset(n => n + 1); };
+  const invalidate = status => {
+    if (status === 409 && !retried.current) {
+      retried.current = true;
+      reload();
+    } else {
+      preferences.current = { choice: '', filters: defaults, available: true };
+      setError({ status });
+    }
+  };
+  if (stale || !overview.config.valid || error) return html`<${ReadNotice} error=${error || {}} retry=${error && reload} />`;
+  return html`<${Directory} key=${generation} preferences=${preferences.current}
+    ...${props} overview=${overview} live=${live} invalidate=${invalidate} loaded=${() => { retried.current = false; }} />`;
+}

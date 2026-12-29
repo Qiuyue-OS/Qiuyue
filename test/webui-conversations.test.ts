@@ -1,0 +1,199 @@
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import { setImmediate } from 'node:timers/promises';
+import { deferred } from './helpers.js';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { act } from 'preact/test-utils';
+import { html } from '../src/webui/public/lib.js';
+import { ConversationsPage } from '../src/webui/public/pages/conversations.js';
+import { Overview } from '../src/webui/public/pages/overview.js';
+
+const live = { connected: true, status: {}, items: [] };
+const overview = {
+  config: { valid: true, hash: 'cfg' }, daemon: { running: true, changed: [] }, identityName: 'Fixture',
+  forgetRevision: { dbId: 'db', forgetSeq: 0, lastForgetTraceId: 0 },
+  status: { ready: true, paused: false }, activity: {}, counts: {},
+  onboarding: { localChatInstalled: true, localChatInstances: [
+    { instanceId: 'home', accountId: 'owner', enabled: true, defaultRoom: 'main' },
+  ], configExists: true, personaExists: true, configValid: true, modelReady: true, hasEnabledChat: true, hasEvents: true },
+};
+const room = {
+  key: 'opaque/a + b', conversationRef: 'local:owner:private:main', platform: 'local', accountId: 'owner',
+  instanceId: 'home', roomId: 'main', chatType: 'private', pinned: true, readOnly: false,
+  capabilities: { canSend: true, canUpload: true, canXray: true },
+};
+const other = {
+  ...room, key: 'other', platform: 'other', instanceId: 'private_slot', conversationRef: 'other:owner:private:main',
+  displayName: 'Other app', pinned: false, readOnly: true,
+};
+const list = { revision: 'r', platforms: [{ platform: 'local', label: 'Local' }, { platform: 'other', label: 'Other app' }], items: [room, other] };
+const message = { id: 'same', at: 1000, speakerRole: 'resident', text: 'First' };
+const history = { revision: 'r', conversation: room, items: [message], hasMore: true, nextBefore: 'older/page' };
+const messagesPath = '/api/conversations/opaque%2Fa%20%2B%20b/messages?limit=40&revision=r';
+
+function mount(t: TestContext, fetch: (path: string, init: RequestInit) => Response | Promise<Response>) {
+  const { window, document } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const globals = { window, document, addEventListener() {}, removeEventListener() {} };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, globals);
+  t.mock.method(globalThis, 'fetch', fetch);
+  t.after(() => {
+    render(null, root);
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const show = async (node: ReturnType<typeof html>) => {
+    await act(() => render(node, root));
+    await act(() => setImmediate());
+    await act(() => setImmediate());
+  };
+  const chat = (state = overview, snapshot: unknown = live) =>
+    show(html`<${ConversationsPage} overview=${state} live=${snapshot} />`);
+  const click = async (selector: string) => {
+    const element = root.querySelector<HTMLElement>(selector);
+    assert.ok(element, selector);
+    await act(async () => { element.click(); await setImmediate(); });
+    await act(() => setImmediate());
+  };
+  return { root, show, chat, click, window };
+}
+
+test('conversation keys stay opaque, a mismatched response cannot open a composer or expose history, and a new app is read-only', async t => {
+  const paths: string[] = [];
+  const { chat, root, click } = mount(t, (url, init) => {
+    assert.equal(init.method, 'GET');
+    paths.push(url);
+    if (url.startsWith('/api/conversations?')) return Response.json(list);
+    if (url === messagesPath) return Response.json({ ...history, conversation: { ...room, accountId: 'different' } });
+    return Response.json({ ...history, conversation: other, items: [
+      { ...message, text: 'Remote only', delivery: { status: 'success', needsVerification: true, actionId: 'a-hidden' } },
+    ] });
+  });
+  await chat();
+  assert.deepEqual(paths, ['/api/conversations?platform=all&type=all&limit=40', messagesPath]);
+  assert.ok(root.querySelector('[role=alert]'), root.textContent!);
+  assert.doesNotMatch(root.textContent!, /First|opaque|private_slot/);
+  assert.equal(root.querySelector('.local-chat-composer'), null);
+  await click('.conversation-row:nth-child(2)');
+  assert.match(root.textContent!, /Remote only.*Needs verification.*Check receipts.*Read only/s);
+  assert.doesNotMatch(root.textContent!, /Receipt recorded|a-hidden|Delivered|Technical details/);
+  assert.equal(root.querySelector('.local-chat-composer, .local-chat-xray-toggle'), null);
+});
+
+for (const cause of ['forget', 'database', 'config', 'live']) {
+  test('late history and cursors are discarded across ' + cause, async t => {
+    let replaced = false;
+    const gate = deferred<Response>();
+    const paths: string[] = [];
+    const { chat, root, click } = mount(t, path => {
+      paths.push(path);
+      if (path.startsWith('/api/conversations?')) return Response.json(list);
+      if (path.includes('before=')) return gate.promise;
+      return Response.json(replaced ? { ...history, items: [{ ...message, text: 'New scope' }], hasMore: false } : history);
+    });
+    await chat();
+    assert.match(root.textContent!, /First/);
+    await click('.thread-more');
+    assert.equal(paths.at(-1), messagesPath + '&before=older%2Fpage');
+    replaced = true;
+    const next = structuredClone(overview);
+    if (cause === 'forget') next.forgetRevision.forgetSeq++;
+    if (cause === 'database') next.forgetRevision.dbId = 'replacement';
+    if (cause === 'config') next.config.hash = 'config-2';
+    await chat(next, cause === 'live' ? { ...live, items: [{ id: 'trace:7', type: 'system', title: 'memory_forgotten' }] } : live);
+    await act(async () => {
+      gate.resolve(Response.json({ ...history, items: [{ ...message, id: 'late', text: 'Stale result' }], hasMore: false }));
+      await setImmediate();
+    });
+    assert.match(root.textContent!, /New scope/);
+    assert.doesNotMatch(root.textContent!, /First|Stale result|Earlier messages/);
+    assert.equal(paths.filter(path => path.includes('before=')).length, 1);
+  });
+}
+
+test('the legacy Local Chat fallback is offered only when the directory API is absent', async t => {
+  let available = false;
+  const { chat, root, click } = mount(t, path => !available || !path.startsWith('/api/conversations?')
+    ? Response.json({ error: 'do not disclose' }, { status: 404 }) : Response.json(list));
+  await chat();
+  assert.match(root.textContent!, /Open Local Chat/);
+  available = true;
+  await click('.read-notice button');
+  assert.doesNotMatch(root.textContent!, /Open Local Chat|do not disclose/);
+  assert.equal(root.querySelector('.conversation-row, .thread-dock'), null);
+});
+
+test('only the verified life projection can populate either feed, including on errors and when chat dominates the live buffer', async t => {
+  const paths: string[] = [];
+  const item = { category: 'read', at: 900, id: 'record-1', title: 'Autonomous reading', provenance: { verified: true } };
+  const { root, show, click } = mount(t, path => {
+    paths.push(path);
+    if (path.includes('before=')) return Response.json({ revision: 'r', items: [{ ...item, id: 'older', title: 'Earlier reading' }] });
+    if (path.includes('category=create')) return Response.json({ revision: 'r', items: [
+      { ...item, title: 'Commissioned drawing', category: 'create', provenance: { verified: false } },
+    ] });
+    if (path.includes('category=diary')) return Response.json({ error: 'private text' }, { status: 503 });
+    return Response.json({ revision: 'r', items: [item], hasMore: true, nextBefore: 'cursor' });
+  });
+  const snapshot = { ...live, items: Array.from({ length: 300 }, (_, index) => ({
+    id: 'e:' + index, type: 'environment', eventKind: 'message', at: index, text: 'Incoming chat',
+  })) };
+  const display = (tab: string) => show(html`<${Overview} overview=${overview} live=${snapshot} subtab=${tab} />`);
+  await display('now');
+  assert.match(root.textContent!, /Autonomous reading/);
+  assert.doesNotMatch(root.textContent!, /Incoming chat|Recent actions/);
+  await display('timeline');
+  await click('.autonomous-feed button.ghost');
+  assert.match(root.textContent!, /Autonomous reading.*Earlier reading/s);
+  await click('.feed-filters button:nth-child(3)');
+  assert.ok(root.querySelector('.read-notice[role=alert]'));
+  await click('.feed-filters button:nth-child(4)');
+  assert.doesNotMatch(root.textContent!, /Incoming chat|private text|Commissioned drawing|Earlier reading/);
+  assert.deepEqual(paths, [
+    '/api/life-feed?category=all&limit=4', '/api/life-feed?category=all&limit=30',
+    '/api/life-feed?category=all&limit=30&before=cursor&revision=r',
+    '/api/life-feed?category=create&limit=30', '/api/life-feed?category=diary&limit=30',
+  ]);
+});
+
+for (const result of ['revoked', 'unconfirmed', 'wrong target']) {
+  test('Local Chat verifies the selected room before sending and does not retry ' + result, async t => {
+    const writes: string[] = [];
+    let submitting = false;
+    const { chat, root, window } = mount(t, (path, options) => {
+      if (options.method === 'POST') {
+        writes.push(path);
+        return result === 'unconfirmed' ? Response.json({ ok: true }) : Response.json({
+          ok: true, messageId: 'm-1', roomType: 'private', roomId: 'elsewhere', conversation: 'local:owner:private:elsewhere',
+        });
+      }
+      if (path.startsWith('/api/conversations?')) return Response.json(list);
+      if (submitting && result === 'revoked') return Response.json({}, { status: 403 });
+      return Response.json(history);
+    });
+    await chat();
+    const textarea = root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')!;
+    await act(() => {
+      textarea.value = 'Draft';
+      textarea.dispatchEvent(new window.Event('input'));
+    });
+    submitting = true;
+    const form = root.querySelector('form.local-chat-composer')!;
+    await act(async () => {
+      for (let n = 0; n < 2; n++) form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+      await setImmediate();
+    });
+    if (result === 'revoked') {
+      assert.deepEqual(writes, []);
+      assert.equal(root.querySelector('.conversation-row, .thread-dock, .thread-stream'), null);
+    } else {
+      assert.deepEqual(writes, ['/api/apps/home/local-chat']);
+      assert.equal(textarea.value, 'Draft');
+      assert.match(root.textContent!, /Delivery is unconfirmed/);
+    }
+  });
+}

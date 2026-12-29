@@ -1,7 +1,7 @@
 import { CHATGPT } from '../setup-models.js';
 import { BotChecks, useAccountDraft } from '../bot-checks.js';
 import { QqScanModal, QqSavedModal, qqIpHint } from '../qq-qr.js';
-import { distinctNames } from '../feed-model.js';
+import { LocalChatComposer, LocalChatMedia, ThoughtXray, ReplySummary, useChatScroll } from '../local-chat.js';
 import {
   CREDENTIAL_ENV_RE,
   credentialTarget,
@@ -14,12 +14,10 @@ import { openExternalUrl } from '../desktop-bridge.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { Markdown } from '../markdown.js';
-import { actionLabel } from '../action-labels.js';
-import { TechnicalDetails, numberedFields } from '../technical-details.js';
+import { TechnicalDetails } from '../technical-details.js';
 import { MemoryDetailModal } from '../memory-modals.js';
-import { computeRoomReplyStatus, hasChatReceipt, thoughtXrayRuns } from '../reply-status.js';
+import { computeRoomReplyStatus, hasChatReceipt } from '../reply-status.js';
 import { useCurrentLive } from './chronicle.js';
-import { ContextBudgetStrip } from '../token-breakdown.js';
 import {
   api,
   Badge,
@@ -2022,280 +2020,6 @@ export function notifyAppReload(result) {
   }
 }
 
-function readChatImage(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve({ filename: file.name, mimeType: file.type, url: reader.result });
-    reader.onerror = () => reject(new Error(t('Could not read this image.', '无法读取这张图片。')));
-    reader.readAsDataURL(file);
-  });
-}
-
-function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError, drafts, onDirty, reading, setReading }) {
-  const saved = drafts.get(roomId);
-  const [senderName, setSenderName] = useState(saved?.senderName ?? instance.settings?.defaultSenderName ?? '');
-  const [speaker, setSpeaker] = useState(saved?.speaker ?? 0);
-  const [people, setPeople] = useState(() => saved?.people ?? [
-    { senderId: 'alice', senderName: 'Alice' }, { senderId: 'bob', senderName: 'Bob' },
-    { senderId: 'owner', senderName: t('Me', '我') },
-  ]);
-  const [addressed, setAddressed] = useState(saved?.addressed ?? false);
-  const [text, setText] = useState(saved?.text ?? '');
-  const [images, setImages] = useState(saved?.images ?? []);
-  const [dragging, setDragging] = useState(false);
-  const textareaRef = useRef(null);
-  // Drafts exist only inside this instance's open view. Keep each sender
-  // and attachment with its room, separate from the server's message history.
-  useLayoutEffect(() => {
-    if (text || images.length) drafts.set(roomId, { senderName, speaker, people, addressed, text, images });
-    else drafts.delete(roomId);
-    onDirty(drafts.size > 0);
-  }, [roomId, senderName, speaker, people, addressed, text, images, drafts, onDirty]);
-  useLayoutEffect(() => {
-    const el = textareaRef.current;
-    if (!el || typeof el.scrollHeight !== 'number' || !el.style) return;
-    el.style.height = 'auto';
-    if (el.scrollHeight > 0) el.style.height = `${Math.min(168, Math.max(44, el.scrollHeight))}px`;
-  }, [text, roomId]);
-  const picker = useRef(null);
-  const busy = useRef(false);
-  const disabled = reading || sending;
-  const person = people[speaker];
-  const changePerson = (field, value) => {
-    setPeople(people.map((entry, i) => i === speaker ? { ...entry, [field]: value } : entry));
-    setError('');
-  };
-  const attach = async files => {
-    if (busy.current || !files?.length) return;
-    if (files.length + images.length > 4) return setError(t('Choose up to four images per message.', '每条消息最多选择 4 张图片。'));
-    const selected = [...files];
-    if (selected.some(file => !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024)) {
-      return setError(t('Use PNG, JPEG, WebP or GIF images up to 5 MB each.', '仅支持 PNG、JPEG、WebP 或 GIF，每张最多 5 MB。'));
-    }
-    busy.current = true;
-    setReading(true);
-    setError('');
-    try {
-      const loaded = await Promise.all(selected.map(readChatImage));
-      setImages(prev => [...prev, ...loaded]);
-    } catch (err) { setError(err.message); }
-    finally { busy.current = false; setReading(false); }
-  };
-  const send = async event => {
-    event.preventDefault();
-    if (busy.current || (!text.trim() && !images.length)) return;
-    if (group && (!/^[a-zA-Z0-9_-]{1,64}$/.test(person.senderId.trim()) || !person.senderName.trim()
-      || people.some((entry, i) => i !== speaker && entry.senderId.trim() === person.senderId.trim()))) {
-      return setError(t('Each speaker needs a name and a unique ID using letters, digits, _ or -.', '请为每位群友填写昵称和不同的 ID，ID 仅可用英文字母、数字、_ 或 -。'));
-    }
-    busy.current = true;
-    setSending(true);
-    setError('');
-    const url = `/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`;
-    try {
-      const uploadTokens = [];
-      for (const image of images) {
-        const { token } = await api(`${url}/uploads`, {
-          method: 'POST',
-          body: { filename: image.filename, mimeType: image.mimeType, dataBase64: image.url.split(',')[1] },
-        });
-        uploadTokens.push(token);
-      }
-      const result = await api(url, {
-        method: 'POST', body: {
-          text: text.trim(), roomId,
-          ...(group ? { roomType: 'group', addressed, senderId: person.senderId.trim(), senderName: person.senderName.trim() }
-            : { roomType: 'private', ...(senderName.trim() ? { senderName: senderName.trim() } : {}) }),
-          ...(uploadTokens.length ? { uploadTokens } : {}),
-        },
-      });
-      if (!result?.messageId) {
-        throw new Error(t('Delivery is unconfirmed. Check the conversation before resending.', '尚未确认是否送达，请先查看对话记录再决定是否重发。'));
-      }
-      setText('');
-      setImages([]);
-      await onSent(result);
-    } catch (err) { setError(err.message); }
-    finally { busy.current = false; setSending(false); }
-  };
-  return html`<form class=${`local-chat-composer${group ? ' is-group' : ''}${dragging ? ' is-dragging' : ''}`} onSubmit=${send}
-    onDragOver=${event => { event.preventDefault(); if (!dragging) setDragging(true); }}
-    onDragLeave=${event => { if (event.currentTarget === event.target) setDragging(false); }}
-    onDrop=${event => { event.preventDefault(); setDragging(false); attach(event.dataTransfer?.files); }}>
-    ${group ? html`<div class="local-chat-group">
-      <div class="row between wrap">
-        <div class="local-chat-speakers" role="group" aria-label=${t('Speaker', '选择发言人')}>
-          ${people.map((entry, i) => html`<button key=${i} type="button" class="ghost tiny" disabled=${disabled}
-            aria-pressed=${speaker === i} title=${`${entry.senderName} (${entry.senderId})`} onClick=${() => { setSpeaker(i); setError(''); }}>
-            ${entry.senderName || '…'} <span class=${entry.senderName && !people.some(other => other !== entry && other.senderName === entry.senderName) ? 'mono speaker-id' : 'mono'}>(${entry.senderId})</span>
-          </button>`)}
-        </div>
-        <label class="row small local-chat-mention-toggle"><input type="checkbox" name="addressed" checked=${addressed} disabled=${disabled}
-          onChange=${event => setAddressed(event.currentTarget.checked)} />${t('@Mention', '@TA（点名）')}</label>
-      </div>
-      <div class="local-chat-identity">
-        <label>${t('Sender ID', '发言人 ID')}<input name="senderId" value=${person.senderId} maxlength="64" disabled=${disabled}
-          onInput=${event => changePerson('senderId', event.currentTarget.value)} /></label>
-        <label>${t('Name', '昵称')}<input name="senderName" value=${person.senderName} maxlength="64" disabled=${disabled}
-          onInput=${event => changePerson('senderName', event.currentTarget.value)} /></label>
-      </div>
-    </div>` : null}
-    ${error ? html`<p class="note error small local-chat-composer-error" role="alert">${error}</p>` : null}
-    ${images.length ? html`<div class="local-chat-attachments">
-      ${images.map((image, index) => html`<div key=${index}>
-        <img src=${image.url} alt=${image.filename} />
-        <button type="button" class="tiny" aria-label=${t(`Remove ${image.filename}`, `移除 ${image.filename}`)}
-          disabled=${disabled} onClick=${() => { setImages(images.filter((_, i) => i !== index)); setError(''); }}>×</button>
-      </div>`)}
-    </div>` : null}
-    <div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
-      <textarea ref=${textareaRef} rows="2" value=${text} maxlength="4000" disabled=${sending}
-        placeholder=${t('Write a message, drop an image or paste here…', '输入消息、拖入图片或在这里粘贴…')}
-        aria-label=${t('Local chat message', '本地对话消息')}
-        onpaste=${event => {
-          const files = event.clipboardData?.files;
-          if (files?.length) { event.preventDefault(); attach(files); }
-        }}
-        onInput=${event => { setText(event.currentTarget.value); if (error) setError(''); }}
-        onKeyDown=${event => { if ((event.metaKey || event.ctrlKey) && event.key === 'Enter' && !event.isComposing) send(event); }}></textarea>
-    </div>
-    <div class="local-chat-composer-bar">
-      <div class="local-chat-composer-tools">
-        <input ref=${picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple
-          onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
-        <button class="ghost tiny local-chat-attach-btn" type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}
-          aria-label=${t(`Add images ${images.length}/4`, `选图 ${images.length}/4`)}>
-          <${Icon} name="attachment" /><span><span class="attach-label">${t('Add images', '选图')} </span>${images.length}/4</span>
-        </button>
-        <span class="local-chat-target" title=${roomId}>${group ? t('Group', '群聊') : t('Private', '私聊')} · <span class="mono">${roomId}</span></span>
-        ${!group ? html`<label class="local-chat-sender-pill" title=${t('Sender name (optional)', '发送者昵称（可选）')}>
-          <${Icon} name="persona" />
-          <input type="text" value=${senderName} maxlength="64" disabled=${disabled}
-            placeholder=${t('Sender', '昵称')} aria-label=${t('Sender name', '发送者昵称')}
-            onInput=${event => setSenderName(event.currentTarget.value)} />
-        </label>` : null}
-      </div>
-      <div class="local-chat-composer-submit">
-        <span class="local-chat-hint">${t('5 MB each · Ctrl/⌘ + Enter', '每张 5 MB · Ctrl/⌘ + Enter')}</span>
-        <button type="submit" class="primary tiny local-chat-send-btn" disabled=${disabled || (!text.trim() && !images.length)}>
-          ${sending ? t('Sending…', '发送中…') : t('Send message', '发送消息')}
-        </button>
-      </div>
-    </div>
-  </form>`;
-}
-
-function LocalChatMedia({ item, instanceId, onPreview }) {
-  const media = Array.isArray(item.media) ? item.media : item.mediaRef ? [{ ref: item.mediaRef }] : [];
-  if (!media.length) return null;
-  const route = `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/`;
-  const prefix = `local-upload:${instanceId}:`;
-  return html`<div class="local-chat-media">
-    ${media.map(({ ref, filename }, index) => {
-      if (typeof ref !== 'string') return null;
-      if (/^voice:[a-f0-9-]{36}$/i.test(ref)) {
-        return html`<audio key=${index} controls preload="none" src=${route + encodeURIComponent(ref)}></audio>`;
-      }
-      // Construct same-origin previews from canonical refs only. Never embed a caller-supplied URI or local path.
-      const drawing = /^drawing:[a-f0-9-]{36}$/i.test(ref);
-      const token = ref.startsWith(prefix) ? ref.slice(prefix.length) : '';
-      const url = drawing ? `/api/gallery/${encodeURIComponent(ref)}/image`
-        : /^[a-f0-9-]{36}\.(png|jpe?g|gif|webp)$/i.test(token) ? route + token : '';
-      if (!url) return null;
-      const label = filename || (drawing ? t('Drawing', '画作') : t('Chat image', '聊天图片'));
-      return html`<button key=${index} class="local-chat-image" type="button" aria-label=${t(`Enlarge ${label}`, `放大查看 ${label}`)}
-        onClick=${() => onPreview({ url, label })}>
-        <img src=${drawing ? `${url}?thumbnail=true` : url} alt=${label} loading="lazy" />
-      </button>`;
-    })}
-  </div>`;
-}
-
-function ThoughtXray({ live, overview, onMemory, inspecting }) {
-  const items = live?.connected ? live.items : undefined;
-  const cards = useMemo(() => thoughtXrayRuns(items), [items]);
-  const names = new Map();
-  for (const item of items ?? []) if (item.source && item.sourceName) names.set(item.source, item.sourceName);
-  const chat = distinctNames(cards.flatMap(card => card.conversations.map(ref => [ref, names.get(ref)])));
-  const embeddingDisabled = overview?.config?.embedding?.enabled === false
-    || overview?.embedding?.enabled === false;
-  const results = {
-    acted: ['ok', t('Thought completed with action', '本轮已采取行动')],
-    silent: ['', t('Chose silence', '主动保持沉默')],
-    preempted: ['warn', t('Preempted by a new message', '被新消息打断重想')],
-    error: ['bad', t('Execution error', '执行出错')],
-    interrupted: ['warn', t('Interrupted', '已中断')],
-    unknown: ['warn', t('Outcome unconfirmed', '结果待确认')],
-  };
-  const labels = { habits: t('Habit', '习惯'), practices: t('Practice', '惯例'), impressions: t('Impression', '印象') };
-  const openMemory = memory => html`<button type="button" class="link" onClick=${() => onMemory(memory.id)}>${memory.title || t('View related memory', '查看关联记忆')}</button>`;
-  return html`<aside class="thought-xray" id="thought-xray" aria-label=${t('Thought X-Ray', '思考透视窗')}>
-    <header class="thought-xray-head">
-      <div class="thought-xray-title"><${Icon} name="pulse" /><strong>${t('Thought X-Ray', '思考透视窗')}</strong></div>
-      <p class="thought-xray-count muted small">${t('Last 5 thoughts', '最近 5 轮思考')}</p>
-    </header>
-    <div class="thought-xray-body">
-      ${live?.connected ? html`<${ContextBudgetStrip} live=${live} />` : null}
-      ${!cards.length ? html`<p class="thought-xray-empty small" role="status">${live?.connected
-        ? t('No thought details yet.', '暂无思考记录。')
-        : t('Connection lost. Thought X-Ray will refresh after reconnecting.', '连接已断开，思考透视窗将在重连后刷新。')}</p>` : null}
-      ${cards.map(card => {
-        const [tone, label] = results[card.outcome] ?? ['info', t('Thinking…', '正在思考…')];
-        return html`<article class="thought-xray-card" data-outcome=${card.outcome ?? 'prepared'} key=${card.runId}>
-          <div class="row between wrap">
-            <${Badge} kind=${tone}>${label}<//>
-            <time class="mono muted small">${time(card.at)}</time>
-          </div>
-          ${card.outcome === 'unknown' ? html`<a class="small" href="#/workbench/health">${t('Check action receipts →', '前往健康诊断核查回执 →')}</a>` : null}
-          ${card.conversations.length ? html`<div class="muted small">${card.conversations.map(ref => chat(ref, names.get(ref))).join(' / ')}</div>` : null}
-          <section class="thought-xray-recall">
-            <h4>${t('Spontaneous recall', '自动唤醒的记忆')}</h4>
-            ${card.recalled.length ? card.recalled.map(memory => html`<div key=${memory.id}>
-              <div class="row between wrap">
-                ${openMemory(memory)}
-                ${memory.similarity != null ? html`<span class="mono muted small" title=${t('Similarity', '相似度')}>${Math.round(memory.similarity * 100)}%</span>` : null}
-              </div>
-              ${memory.matchedLine ? html`<p class="muted small">${memory.matchedLine}</p>` : null}
-            </div>`) : embeddingDisabled ? html`<div class="thought-xray-hint small muted">
-              <span>${t(
-                'Semantic search is disabled. Enable embeddings to see spontaneous memory recall for each thought.',
-                '未启用向量检索，启用后可在此查看每轮自动唤醒的记忆。',
-              )}</span>
-              <a href="#/models/embedding">${t('Configure →', '前往配置 →')}</a>
-            </div>` : html`<span class="muted small">${t('No recall shown', '暂无召回记录')}</span>`}
-          </section>
-          <section>
-            <h4>${t('Active development', '在场生效的自我成长')}</h4>
-            <div class="row wrap">
-              ${card.growth.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${labels[entry.kind]} · ${entry.title}</span>`)}
-              ${card.pursuits.map(entry => html`<span class="thought-xray-chip" key=${entry.id}>${t('Pursuit', '追求')} · ${entry.title}</span>`)}
-              ${!card.growth.length && !card.pursuits.length ? html`<span class="muted small">${t('None shown', '暂无生效条目')}</span>` : null}
-            </div>
-            ${card.impressionIndexCount ? html`<span class="muted small">${t(`${card.impressionIndexCount} indexed impressions`, `另有 ${card.impressionIndexCount} 条印象索引`)}</span>` : null}
-          </section>
-          <section>
-            <h4>${t('Tools invoked', '本轮发起的调用')}</h4>
-            <div class="row wrap">
-              ${card.actionKinds.length ? card.actionKinds.map(name => html`<span class="thought-xray-chip" key=${name}>${actionLabel(name, overview?.instanceMeta)}</span>`)
-                : html`<span class="muted small">${card.outcome ? t('No tools used', '未调用工具') : t('Waiting for the result…', '等待本轮结果…')}</span>`}
-            </div>
-            ${card.memoriesWritten.length ? html`<h4>${t('New memories', '新写入的记忆')}</h4>` : null}
-            ${card.memoriesWritten.map(memory => html`<div class="row" key=${memory.id}><${Icon} name="memory" />${openMemory(memory)}</div>`)}
-            ${card.outcome && !card.memoriesWritten.length ? html`<span class="muted small">${t('No new memories', '未写入新记忆')}</span>` : null}
-          </section>
-          <${TechnicalDetails} key=${inspecting} fields=${[
-            ...numberedFields(t('Tool', '工具名'), card.actionKinds),
-            ...numberedFields(t('Conversation', '会话标识'), card.conversations),
-            [t('Thought ID', '思考编号'), card.runId],
-            ...numberedFields(t('Event ID', '事件编号'), card.observationEventIds),
-          ]} />
-          ${card.outcome ? html`<footer class="small mono muted">${t(`${card.requestCount} model request${card.requestCount === 1 ? '' : 's'}`, `${card.requestCount} 次模型请求`)} · ${card.durationMs} ms</footer>` : null}
-        </article>`;
-      })}
-    </div>
-  </aside>`;
-}
-
 /** Read-only Workspace file viewer modal (`GET /api/apps/:instanceId/read?path=...`). */
 function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
   const [content, setContent] = useState('');
@@ -2435,9 +2159,9 @@ function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
 }
 
 /** Declarative App View modal (`GET /api/apps/:instanceId/view/:viewId`) + Local Chat composer. */
-export function buildLocalChatInstance(onboarding) {
+export function buildLocalChatInstance(onboarding, instanceId) {
   const primary = onboarding?.localChatInstalled
-    ? (onboarding.localChatInstances?.find(inst => inst.enabled) ?? null)
+    ? (onboarding.localChatInstances?.find(inst => inst.enabled && (instanceId == null || inst.instanceId === instanceId)) ?? null)
     : null;
   if (!primary) return null;
   return {
@@ -2480,7 +2204,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const [roomInput, setRoomInput] = useState(defaultRoom);
   const [appliedRoom, setAppliedRoom] = useState(isLocalChat ? defaultRoom : '');
   const [groupRooms, setGroupRooms] = useState([]);
-  const [xrayOpen, setXrayOpen] = useState(() => isLocalChat && Boolean(globalThis.matchMedia?.('(min-width: 1000px)').matches));
+  const [xrayOpen, setXrayOpen] = useState(false);
   const [preview, setPreview] = useState(null);
   const [readingFile, setReadingFile] = useState(null);
   const [memoryId, setMemoryId] = useState('');
@@ -2503,7 +2227,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
   const [resuming, setResuming] = useState(false);
   const [reloadingInstance, setReloadingInstance] = useState(false);
   const [showFilter, setShowFilter] = useState(false);
-  const chatStreamRef = useRef(null);
+  const positions = useRef(new Map()).current;
 
   const activeView = views.find(v => v.id === activeViewId) ?? views[0];
 
@@ -2526,21 +2250,18 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
     if (appliedQuery.trim()) params.set('query', appliedQuery.trim());
     if (isLocalChat && appliedRoom.trim()) params.set('roomId', appliedRoom.trim());
     const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`, { signal });
-    return { revision, viewId: activeView.id, query: appliedQuery, data: response.data };
+    return { revision, room: appliedRoom, viewId: activeView.id, query: appliedQuery, data: response.data };
   }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat, disconnected, revision]);
 
   // useAsync keeps the last result while loading. Never display an earlier revision.
-  const payload = !invalidated && viewState.data?.revision === revision
-    && (isLocalChat || (viewState.data.viewId === activeView?.id && viewState.data.query === appliedQuery))
+  const payload = !invalidated && viewState.data && viewState.data.revision === revision
+    && viewState.data.room === appliedRoom && viewState.data.viewId === activeView?.id && viewState.data.query === appliedQuery
     ? viewState.data.data : undefined;
   const currentRoom = !isLocalChat || !payload?.roomId || payload.roomId === appliedRoom;
   const items = currentRoom && Array.isArray(payload?.items) ? payload.items : [];
   const displayItems = useMemo(() => (isLocalChat ? [...items].reverse() : items), [isLocalChat, items]);
   const latestItemId = items[0]?.id ?? '';
-  useEffect(() => {
-    if (!isLocalChat || !chatStreamRef.current) return;
-    chatStreamRef.current.scrollTop = chatStreamRef.current.scrollHeight;
-  }, [isLocalChat, appliedRoom, items.length, latestItemId]);
+  const scroll = useChatScroll(positions, JSON.stringify([revision, appliedRoom, appliedQuery]), latestItemId);
   const total = typeof payload?.total === 'number' ? payload.total : items.length;
   const totalBytes = typeof payload?.totalBytes === 'number' ? payload.totalBytes : null;
   const rooms = isLocalChat && Array.isArray(payload?.rooms) ? payload.rooms.filter(r => typeof r === 'string' && r) : [];
@@ -2665,6 +2386,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
   const messageSent = async result => {
     if (detailRevision.current !== revision) return;
+    scroll.latest();
     if (result?.messageId) setLastSentByRoom(prev => ({
       ...prev, [appliedRoom]: { ...result, roomId: appliedRoom },
     }));
@@ -2727,7 +2449,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       if (workspacePath) setReadingFile({ path: workspacePath, title: item.title || workspacePath });
     };
 
-    return html`<article key=${item.id}
+    return html`<article key=${item.id} data-message=${isLocalChat ? item.id : undefined}
       class=${`app-view-item app-view-list-item${isLocalChat ? (isOutgoing ? ' is-outgoing' : ' is-incoming') : ''}${workspacePath ? ' is-readable' : ''}`}
       onClick=${workspacePath ? openWorkspaceFile : undefined}>
       <div class="row between wrap" style="gap:8px;align-items:flex-start">
@@ -2844,9 +2566,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
       <div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
         <div class="row wrap" style="gap:8px;min-width:0">
           <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
-          <strong>${replyStatus.label}</strong>
-          ${replyStatus.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
-          ${replyStatus.detail ? html`<span class="small">${replyStatus.detail}</span>` : null}
+          <${ReplySummary} status=${replyStatus} busy=${live?.status?.busy} />
         </div>
         ${replyStatus.kind === 'paused' && overview?.daemon?.running && live?.connected !== false ? html`
           <button type="button" class="primary tiny" disabled=${resuming} onClick=${handleResume}>
@@ -2866,7 +2586,7 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
                 ${emptyStateNode}
                 ${showInlineGuide ? localChatGuide('is-inline') : null}
               </div>`
-            : html`<div ref=${chatStreamRef} class=${`app-view-container layout-${activeView?.layout ?? 'list'} local-chat-stream`}>
+            : html`<div ref=${scroll.ref} onScroll=${scroll.remember} tabindex="0" class=${`app-view-container layout-${activeView?.layout ?? 'list'} local-chat-stream`}>
                 <div class="local-chat-stream-inner">
                   ${displayItems.map(renderItem)}
                 </div>
@@ -2922,8 +2642,8 @@ function AppView({ instance, onClose, live, overview, refresh, onReloaded, revis
 
   return html`<${Modal} wide class=${isLocalChat ? 'local-chat-modal' : ''}
     title=${isLocalChat ? viewTitle : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
-    ariaLabel=${isLocalChat ? `${viewTitle} · ${instance.instanceId}` : undefined}
-    headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge mono">${instance.instanceId}</span>` : null}
+    ariaLabel=${isLocalChat ? viewTitle : undefined}
+    headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge">${t('Local Chat', '本地对话')}</span>` : null}
     headerActions=${localChatHeaderActions}
     onClose=${preview ? () => setPreview(null) : readingFile ? () => setReadingFile(null) : memoryId ? () => setMemoryId('') : closeView}
     footer=${isLocalChat ? null : html`
