@@ -1,3 +1,5 @@
+import { API, DEEPSEEK, GRANT, unavailable } from '../deepseek-store.js';
+import { deepSeekCatalog } from '../deepseek-http.js';
 import { CHATGPT, RESOURCE, subscription } from '../oauth-store.js';
 import { subscriptionHttpError } from '../oauth-response.js';
 import { bindSubscription } from '../subscription.js';
@@ -26,7 +28,7 @@ export const providerApis = ['openai-completions', 'openai-responses', 'anthropi
  */
 export interface ProviderProfile { id: string; name: string; api: typeof providerApis[number]; baseUrl: string; apiKeyEnv: string; compat?: Record<string, unknown> }
 
-type ModelTarget = Pick<ModelConfig, 'provider' | 'apiKeyEnv' | 'api' | 'baseUrl'>;
+export type ModelTarget = Pick<ModelConfig, 'provider' | 'apiKeyEnv' | 'api' | 'baseUrl'>;
 
 function endpoint(baseUrl?: string) {
   return baseUrl ? new URL(baseUrl).href.replace(/\/+$/, '') : '';
@@ -54,6 +56,9 @@ function checkProfile(profile: ProviderProfile) {
   try { url = new URL(profile.baseUrl); } catch { /* reported below */ }
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error(`${profile.name}: the base URL must be HTTP/HTTPS without credentials, query parameters, or a fragment.`);
   checkCredentialName(profile.apiKeyEnv);
+  if (profile.apiKeyEnv === GRANT || (profile.apiKeyEnv === DEEPSEEK
+    && !((profile.api === 'anthropic-messages' && profile.baseUrl === API + '/anthropic')
+      || (profile.api === 'openai-completions' && profile.baseUrl === API)))) throw new Error('Select the official DeepSeek endpoint.');
   if (profile.apiKeyEnv === LOCAL_NO_AUTH && profile.api !== 'openai-completions') throw new Error('Keyless models require openai-completions.');
   if (profile.apiKeyEnv === CHATGPT && (profile.api !== 'openai-responses' || profile.baseUrl !== RESOURCE)) throw new Error('ChatGPT requires OpenAI Responses at ' + RESOURCE);
   if (profile.compat !== undefined && (!profile.compat || typeof profile.compat !== 'object' || Array.isArray(profile.compat))) throw new Error(`${profile.name}: compat must be an object.`);
@@ -62,19 +67,50 @@ function checkProfile(profile: ProviderProfile) {
 export class ProviderProfiles {
   constructor(private path: string) {}
 
+  private *savedTargets(raw: Record<string, any>): Generator<ModelTarget> {
+    for (const model of [raw.model, raw.review?.model, raw.compaction?.model]) {
+      if (model) yield { provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', ...model };
+    }
+    for (const profile of this.list(raw)) yield { ...profile, provider: profile.name };
+  }
+
+  hasSavedKey(raw: Record<string, any>, key: string) {
+    for (const target of this.savedTargets(raw)) if (target.apiKeyEnv === key) return true;
+    return false;
+  }
+
+  /** Caller hints can narrow a saved destination. They never establish one. */
+  walletBinding(raw: Record<string, any>, key: string, query: URLSearchParams) {
+    const targets = [...this.savedTargets(raw)].filter(t => t.apiKeyEnv === key);
+    if (!targets.length || [LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(key)) return false;
+    try {
+      const official = (target: ModelTarget) => {
+        if (!target.api && target.provider !== 'deepseek') return false;
+        const base = target.baseUrl ? endpoint(target.baseUrl) : !target.api ? API : '';
+        return (base === API || base === API + '/v1') && (!target.api || target.api === 'openai-completions');
+      };
+      if (!targets.every(official)) return false;
+      return targets.some(t => (!query.has('provider') || query.get('provider') === t.provider)
+        && (!query.has('api') || query.get('api') === (t.api ?? 'openai-completions'))
+        && (!query.has('baseUrl') || endpoint(query.get('baseUrl')!) === endpoint(t.baseUrl || API)));
+    } catch { return false; }
+  }
+
   /** Only persisted targets bind a credential. A model ID can change on the same endpoint. */
   hasBinding(raw: Record<string, any>, target: ModelTarget, listingId?: string) {
-    const matches = (saved: ModelTarget) => {
-      if (saved.provider !== target.provider || saved.apiKeyEnv !== target.apiKeyEnv || saved.api !== target.api) return false;
-      try { return endpoint(saved.baseUrl) === endpoint(target.baseUrl); }
+    // The built-in DeepSeek route omits both fields, while its /models profile spells them out.
+    const explicit = (t: ModelTarget) => t.provider === 'deepseek' && t.api === undefined && !t.baseUrl
+      ? { ...t, api: 'openai-completions', baseUrl: API } : t;
+    const selected = explicit(target);
+    const matches = (model: ModelTarget) => {
+      const saved = explicit(model);
+      if (saved.provider !== selected.provider || saved.apiKeyEnv !== selected.apiKeyEnv || saved.api !== selected.api) return false;
+      try { return endpoint(saved.baseUrl) === endpoint(selected.baseUrl); }
       catch { return false; }
     };
-    for (const model of [raw.model, raw.review?.model, raw.compaction?.model]) {
-      if (model && matches({ provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', ...model })) return true;
-    }
+    for (const saved of this.savedTargets(raw)) if (matches(saved)) return true;
     const auxiliary = listingId && auxiliaryTarget(raw, listingId);
-    if (auxiliary && matches(auxiliary)) return true;
-    return this.list(raw).some(profile => matches({ ...profile, provider: profile.name }));
+    return !!auxiliary && matches(auxiliary);
   }
 
   /** The saved list; before the first save, one drawn from the endpoints the configuration already uses. */
@@ -141,6 +177,11 @@ export interface RemoteModelEntry {
 /** Keep optional prices on the server. The model picker only exposes IDs. */
 export async function remoteModelEntries(profile: ProviderProfile, request: typeof fetch, credential: CredentialReader, signal = AbortSignal.timeout(15_000)): Promise<RemoteModelEntry[]> {
   checkProfile(profile);
+  if (profile.apiKeyEnv === DEEPSEEK) {
+    const builtin = builtinModels().getModels('deepseek').map(model => model.id);
+    const ids = await deepSeekCatalog(credential, request, signal, builtin);
+    return ids.map(id => ({ id }));
+  }
   if (profile.apiKeyEnv === CHATGPT) {
     const session = bindSubscription(credential);
     const response = await session.fetch(request)(RESOURCE + '/models', { method: 'GET', signal, redirect: 'error' });
@@ -247,16 +288,19 @@ export async function testModel(
   validateModelConfig(config);
   const { model, stream } = createModelBackend(config, credential, options);
   const started = Date.now();
-  const shouldProbeImage = options.probeImage ?? options.requireVision !== false;
+  const probeTools = model.provider === 'deepseek' && model.id === 'deepseek-flash'
+    && (config.apiKeyEnv === DEEPSEEK || model.baseUrl === API);
+  const shouldProbeImage = probeTools || (options.probeImage ?? options.requireVision !== false);
   const userContent = shouldProbeImage
     ? [
-      { type: 'text' as const, text: 'ping' },
+      { type: 'text' as const, text: probeTools ? 'Call report_color with the color of the image in English.' : 'ping' },
       { type: 'image' as const, mimeType: 'image/png', data: VISION_PROBE_PNG_BASE64 },
     ]
     : 'ping';
   const context = normalizeContext({
-    systemPrompt: shouldProbeImage ? 'Connection test. Call probe_ok once.' : 'This is a connection test. Reply with OK.',
-    tools: shouldProbeImage ? [{ name: 'probe_ok', description: 'Confirm the test.', parameters: Type.Object({}) }] : undefined,
+    systemPrompt: probeTools ? 'Use the provided tool once. Do not reply with text.' : shouldProbeImage ? 'Connection test. Call probe_ok once.' : 'This is a connection test. Reply with OK.',
+    tools: probeTools ? [{ name: 'report_color', description: 'Report the dominant image color.',
+      parameters: Type.Object({ color: Type.String() }) }] : shouldProbeImage ? [{ name: 'probe_ok', description: 'Confirm the test.', parameters: Type.Object({}) }] : undefined,
     messages: [{ role: 'user', content: userContent, timestamp: started }],
   });
   const reasoning = config.thinkingLevel === 'off' ? undefined : config.thinkingLevel;
@@ -272,19 +316,26 @@ export async function testModel(
     },
   }).result();
   if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
+    if (config.apiKeyEnv === DEEPSEEK) throw unavailable();
     const message = reply.errorMessage ?? `The model stopped: ${reply.stopReason}.`;
     throw Object.assign(new Error(message), { status: httpStatus, retryAt, name: reply.stopReason === 'aborted' ? 'AbortError' : 'Error' });
   }
-  const text = reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
+  if (probeTools) {
+    const call = reply.content.find(block => block.type === 'toolCall');
+    if (reply.stopReason !== 'toolUse' || call?.name !== 'report_color' || String(call.arguments.color).trim().toLowerCase() !== 'red') {
+      throw new Error('DeepSeek did not confirm both image input and tool calling.');
+    }
+  }
+  const text = probeTools ? 'OK' : reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
   const estimate: Partial<ReturnType<typeof subscriptionEstimate>> = config.apiKeyEnv === CHATGPT
     ? subscriptionEstimate(options.pricing, model.provider, model.id, reply.usage, reply.usage.cost.total) : {};
-  const toolCall = reply.content.some(block => block.type === 'toolCall' && block.name === 'probe_ok');
+  const toolCall = probeTools || reply.content.some(block => block.type === 'toolCall' && block.name === 'probe_ok');
   const ms = Date.now() - started;
   return {
     billingMode: config.apiKeyEnv === CHATGPT ? 'subscription' : 'api', ...estimate,
     ok: true, ms, latencyMs: ms, authOk: true, upstreamStatus: httpStatus ?? null,
     text: scrubDiagnosticText(text, config.apiKeyEnv === LOCAL_NO_AUTH ? [] : [credential(config.apiKeyEnv) ?? '']).slice(0, 500),
-    stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage,
+    stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage, ...(probeTools && { toolsProbed: true }),
     vision: shouldProbeImage ? 'accepted' : 'untested',
     toolCalling: !shouldProbeImage ? 'untested' : toolCall ? 'verified' : 'unconfirmed',
   };

@@ -1,3 +1,4 @@
+import { DEEPSEEK, deepSeekStore } from './deepseek-store.js';
 import { ISSUER, revokeSession } from './oauth-identity.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
@@ -139,6 +140,14 @@ function tryLock(path: string) {
     db.close();
     if ((error as { errcode?: number }).errcode !== 5) throw error;
   }
+}
+
+/** Serialize the revision check and rename across WebUI and daemon writers. */
+export function withCredentialLock(file: string, write: () => void) {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  const lock = tryLock(oauthFile(file) + '.deepseek.lock');
+  if (!lock) throw new Error('Credentials are being updated. Reload before saving.');
+  try { lock.assertOwner(); write(); } finally { lock.release(); }
 }
 
 export async function withFileLock<T>(path: string, fn: (assertOwner: () => void) => T | Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -346,6 +355,9 @@ export async function logout(file: string, accountId?: string) {
 }
 
 export function credentialReady(name: string, credential: CredentialReader) {
+  if (name === DEEPSEEK) {
+    try { return deepSeekStore(credential).grant?.status === 'ok'; } catch { return false; }
+  }
   return name === CHATGPT ? !!credential.oauthFile && oauthStatus(credential.oauthFile).status === 'ok' : !!credential(name);
 }
 

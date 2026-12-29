@@ -1,5 +1,6 @@
-import { CHATGPT, subscription } from './oauth-store.js';
-import { bindSubscription, SubscriptionPolicy, type BoundSubscription } from './subscription.js';
+import { DEEPSEEK, DeepSeekTurnInterrupted } from './deepseek-store.js';
+import { CHATGPT, credentialReady, subscription } from './oauth-store.js';
+import { bindModelSession, SubscriptionPolicy, type BoundModelSession } from './subscription.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
@@ -353,7 +354,7 @@ export class PiBrain implements Brain {
   private preemptions = 0;
   private callStartedAt = 0;
   private activeRequest?: ModelRequest;
-  private subscriptionSession?: BoundSubscription;
+  private subscriptionSession?: BoundModelSession;
   private readonly policy = new SubscriptionPolicy();
   /** Only ledger outcomes from the current turn's own tool invocations. */
   private readonly actionCalls = new Set<string>();
@@ -433,14 +434,14 @@ export class PiBrain implements Brain {
         if (this.subscriptionSession) await this.subscriptionSession.wait(options?.signal);
         return stream(target, context, {
           ...options,
-          ...(this.subscriptionSession && this.policy.options(this.subscriptionSession.session, use.thinking)),
+          ...(this.subscriptionSession && this.policy.options(this.subscriptionSession, use.thinking)),
           sessionId: options?.sessionId ?? this.sessionId,
           cacheRetention: options?.cacheRetention ?? use.thinking.cacheRetention ?? 'short',
           maxTokens: Math.min(modelUse(config, owner).limits.outputReserveTokens, target.maxTokens),
         });
       },
       // Resolve the subscription bearer only in the bound HTTP transport, never in Agent options.
-      getApiKey: () => use.thinking.apiKeyEnv === CHATGPT ? undefined : credential(use.thinking.apiKeyEnv), toolExecution: 'parallel', steeringMode: 'all',
+      getApiKey: () => [CHATGPT, DEEPSEEK].includes(use.thinking.apiKeyEnv) ? undefined : credential(use.thinking.apiKeyEnv), toolExecution: 'parallel', steeringMode: 'all',
       convertToLlm: messages => toModelMessages(messages, { mergeUsers }),
       // What a thought has loaded is declared from its next turn on; Pi writes the change into the transcript.
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
@@ -734,7 +735,9 @@ export class PiBrain implements Brain {
 
   subscriptionRefusal(purpose: 'thinking' | 'compaction') {
     const policy = purpose === 'thinking' ? this.policy : this.compactor.policy;
-    return policy.blocked(this.credential, modelUse(this.config, this.owner)[purpose]);
+    const selected = modelUse(this.config, this.owner)[purpose];
+    if (selected.apiKeyEnv === DEEPSEEK && !credentialReady(DEEPSEEK, this.credential)) return 'deepseek_login_required';
+    return policy.blocked(this.credential, selected);
   }
 
   /** A preempted thought takes no more steering while it winds down. */
@@ -1023,7 +1026,7 @@ export class PiBrain implements Brain {
 
   private declaredTools(): AgentTool[] {
     const tools = this.tools.declared();
-    if (this.owner !== 'main' && modelUse(this.config, this.owner).thinking.apiKeyEnv !== CHATGPT) return tools;
+    if (this.owner !== 'main' && ![CHATGPT, DEEPSEEK].includes(modelUse(this.config, this.owner).thinking.apiKeyEnv)) return tools;
     return tools.map(tool => ({
       ...tool,
       execute: async (callId, ...args) => {
@@ -1219,8 +1222,7 @@ export class PiBrain implements Brain {
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
     let unsubscribe: (() => void) | undefined;
     try {
-      this.subscriptionSession = modelUse(this.config, this.owner).thinking.apiKeyEnv === CHATGPT
-        ? bindSubscription(this.credential) : undefined;
+      this.subscriptionSession = bindModelSession(this.credential, modelUse(this.config, this.owner).thinking.apiKeyEnv);
       if (this.subscriptionSession) {
         this.thought.checkTool = this.subscriptionSession.check;
         unsubscribe = this.store.subscribe(notice => {
@@ -1257,6 +1259,10 @@ export class PiBrain implements Brain {
       outcome = this.controller.signal.aborted ? 'interrupted' : 'error';
       // An operator's stop discards the thought (ADR-0002); a failed call undoes nothing the thought already did (ADR-0024).
       if (outcome === 'interrupted' || !this.keepCompleted(generation)) this.revert(rollback, generation);
+      const session = this.subscriptionSession;
+      if (!this.completed && session && !session.session && session.binding.dispatched) {
+        try { session.check(); } catch { throw new DeepSeekTurnInterrupted(this.runId); }
+      }
       throw error;
     }
     finally {
@@ -1302,8 +1308,8 @@ export class PiBrain implements Brain {
     this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, reviewMarks: new Map(), ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };
     this.store.log('review_started', { runId: this.runId, eventIds: observation.events.map(event => event.id) });
     try {
-      this.subscriptionSession = modelUse(this.config, this.owner).thinking.apiKeyEnv === CHATGPT
-        ? bindSubscription(this.credential) : undefined;
+      this.subscriptionSession = bindModelSession(this.credential, modelUse(this.config, this.owner).thinking.apiKeyEnv);
+      if (this.subscriptionSession) this.thought.checkTool = this.subscriptionSession.check;
       const message = await this.message(observation);
       this.controller.signal.throwIfAborted();
       await this.agent.prompt(message);
@@ -1318,6 +1324,7 @@ export class PiBrain implements Brain {
       this.store.log('review_finished', { runId: this.runId, calls: this.turns });
     }
     finally {
+      delete this.thought.checkTool;
       this.subscriptionSession = undefined;
       delete this.thought.recallBudget;
       this.pendingRecalls.clear();

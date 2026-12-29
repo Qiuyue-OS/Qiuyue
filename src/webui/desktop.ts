@@ -4,7 +4,9 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { errorText } from '../domain.js';
 import { isFfmpegAvailable, resolveBundledAppsDir } from '../platform-io.js';
+import { readAppVersion } from '../version.js';
 import { writeAtomic } from './files.js';
+export { readAppVersion } from '../version.js';
 
 export type ProxyMode = 'system' | 'manual' | 'direct';
 
@@ -71,24 +73,7 @@ export const SENSITIVE_SHELL_ENV_KEYS = [
   'WEBUI_TOKEN',
 ] as const;
 
-let cachedPackageVersion: string | undefined;
 let cachedFfmpeg: boolean | undefined;
-
-export function readAppVersion(): string {
-  if (cachedPackageVersion) return cachedPackageVersion;
-  try {
-    const pkgPath = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json');
-    const parsed = JSON.parse(readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-    if (typeof parsed.version === 'string' && parsed.version.trim()) {
-      cachedPackageVersion = parsed.version.trim();
-      return cachedPackageVersion;
-    }
-  } catch {
-    // Fall back when package.json cannot be read.
-  }
-  cachedPackageVersion = '0.0.0';
-  return cachedPackageVersion;
-}
 
 export function detectFfmpegCached(): boolean {
   if (cachedFfmpeg === undefined) {

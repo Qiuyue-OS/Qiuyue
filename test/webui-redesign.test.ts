@@ -433,15 +433,17 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
   await once(mockModelServer, 'listening');
   const mockPort = (mockModelServer.address() as AddressInfo).port;
   try {
+    const model = {
+      provider: 'mock-eval', id: 'eval-v1', apiKeyEnv: 'MODEL_API_KEY', api: 'openai-completions',
+      baseUrl: `http://127.0.0.1:${mockPort}/v1`, input: ['text', 'image'], contextWindow: 65536, maxTokens: 4096, reasoning: false,
+    };
+    const { raw } = (await call('/api/config')).body;
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...raw, model }));
     const run = await call('/api/eval/run', {
       method: 'POST',
       body: {
-        role: 'main',
+        role: 'main', model, secretRevision: (await call('/api/secrets')).body.revision,
         caseIds: ['silence_technical_chatter'],
-        model: {
-          provider: 'mock-eval', id: 'eval-v1', apiKeyEnv: 'MODEL_API_KEY', api: 'openai-completions',
-          baseUrl: `http://127.0.0.1:${mockPort}/v1`, input: ['text', 'image'], contextWindow: 65536, maxTokens: 4096, reasoning: false,
-        },
       },
     });
     assert.equal(run.status, 200);

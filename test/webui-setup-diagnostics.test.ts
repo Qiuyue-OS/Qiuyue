@@ -96,17 +96,19 @@ test('model listing, testing, probing and saving cannot move a saved key between
   const profile = (model: typeof saved) => ({ id: 'model', name: model.provider, api: model.api, baseUrl: model.baseUrl, apiKeyEnv: model.apiKeyEnv });
   writeFileSync(credentials, JSON.stringify({ version: 1, credentials: { CUSTOM_API_KEY: 'key-for-b' }, changes: [] }));
   writeFileSync(path, JSON.stringify({ ...raw, model: local, review: { model: saved } }));
+  const secretRevision = (await call('/api/secrets')).body.revision;
   const checks = async (model: typeof saved, apiKey?: string) => {
-    const listing = await call('/api/providers/models', { provider: profile(model), apiKey });
-    const test = await call('/api/test/model', { model, apiKey });
-    const probe = await call('/api/probe/model', { model, apiKey, checkMidConvoTools: false });
+    const revision = model.apiKeyEnv === LOCAL_NO_AUTH || apiKey ? undefined : secretRevision;
+    const listing = await call('/api/providers/models', { provider: profile(model), apiKey, secretRevision: revision });
+    const test = await call('/api/test/model', { model, apiKey, secretRevision: revision });
+    const probe = await call('/api/probe/model', { model, apiKey, secretRevision: revision, checkMidConvoTools: false });
     if (listing.status === 200) assert.deepEqual(listing.body.models, ['vision']);
     if (test.status === 200) assert.equal(test.body.ok, true);
     if (probe.status === 200) assert.equal(probe.body.ok, true);
     return [listing.status, test.status, probe.status];
   };
 
-  // The Models page sends these requests without wizard revision tokens.
+  // Even a current credential revision cannot authorize a different target.
   const denied = await checks(switched);
   assert.deepEqual(a.headers, [], 'no mismatched request should reach A');
   assert.deepEqual(denied, [409, 409, 409]);
@@ -122,11 +124,10 @@ test('model listing, testing, probing and saving cannot move a saved key between
   assert.deepEqual(await checks(switched, 'fresh-for-a'), [200, 200, 200]);
   assert.ok(a.headers.length >= 3 && a.headers.every(header => header === 'Bearer fresh-for-a'));
   const { hash, raw: current } = (await call('/api/config')).body;
-  const secretRevision = (await call('/api/secrets')).body.revision;
   assert.equal((await call('/api/onboarding/model', { model: switched, hash, secretRevision })).status, 409);
   assert.equal((await call('/api/config/check', { raw: { ...current, model: switched } })).body.valid, false);
-  assert.equal((await put('/api/config', { raw: { ...current, model: switched }, hash })).status, 409);
-  assert.equal((await put('/api/providers', { providers: [profile(switched)] })).status, 409);
+  assert.equal((await put('/api/config', { raw: { ...current, model: switched }, hash, secretRevision })).status, 409);
+  assert.equal((await put('/api/providers', { providers: [profile(switched)], secretRevision })).status, 409);
   assert.deepEqual(loadConfig(path).model, local);
   assert.deepEqual(JSON.parse(readFileSync(credentials, 'utf8')).credentials, { CUSTOM_API_KEY: 'key-for-b' });
 
@@ -135,7 +136,7 @@ test('model listing, testing, probing and saving cannot move a saved key between
   a.headers.length = 0;
   assert.deepEqual(await checks(switched), [409, 409, 409]);
   assert.deepEqual(a.headers, []);
-  assert.equal((await put('/api/config', { raw: { ...raw, model: switched }, hash: (await call('/api/config')).body.hash })).status, 409);
+  assert.equal((await put('/api/config', { raw: { ...raw, model: switched }, secretRevision, hash: (await call('/api/config')).body.hash })).status, 409);
 });
 
 test('local discovery starts both loopback requests together, limits IDs and returns only environment booleans', async () => {

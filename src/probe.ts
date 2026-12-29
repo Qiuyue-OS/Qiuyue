@@ -1,5 +1,5 @@
-import { CHATGPT, subscription } from './oauth-store.js';
-import { bindSubscription } from './subscription.js';
+import { subscription } from './oauth-store.js';
+import { bindModelSession } from './subscription.js';
 import { Type } from 'typebox';
 import {
   createInitialSystemMessage,
@@ -120,7 +120,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
   const requireVision = options.requireVision ?? true;
   const timeoutMs = options.timeoutMs ?? 45_000;
   const resolvedInfo = resolveModelWithInfo(config, { requireVision });
-  const session = config.apiKeyEnv === CHATGPT ? bindSubscription(credential) : undefined;
+  const session = bindModelSession(credential, config.apiKeyEnv);
   const suggestedCompat: Record<string, unknown> = {};
   const suggestedOptions: ProbeReport['suggestedOptions'] = {};
   const notes: string[] = [];
@@ -146,7 +146,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     const signal = callOpts.signal ?? AbortSignal.timeout(timeoutMs);
     lastSignal = signal;
     if (session) await session.wait(signal);
-    const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision, subscriptionSession: session?.session });
+    const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision, subscriptionSession: session?.session, deepSeekGeneration: session?.deepSeekGeneration });
     const started = Date.now();
     const reply = await stream(model, context, {
       maxRetries: 0,

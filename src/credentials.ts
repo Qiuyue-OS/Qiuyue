@@ -1,5 +1,6 @@
 import { rejectOAuthPath } from './credential-guard.js';
-import { CHATGPT, oauthFile, oauthSecrets, readOAuth } from './oauth-store.js';
+import { GRANT, changed, deepSeekReserved, deepSeekStore, registerDeepSeek, validGrant, type DeepSeekProfile, type DeepSeekGrant } from './deepseek-store.js';
+import { CHATGPT, oauthFile, oauthSecrets, readOAuth, withCredentialLock } from './oauth-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -20,8 +21,8 @@ export function redactKnownValues(text: string, secrets: readonly string[]) {
   for (const secret of secrets) if (secret) text = text.replaceAll(secret, '<REDACTED>');
   return text;
 }
-export const environmentCredential: CredentialReader = name => process.env[name];
-export type CredentialPaths = { file: string };
+export const environmentCredential: CredentialReader = name => deepSeekReserved(name) ? undefined : process.env[name];
+export type CredentialPaths = { file: string; configPath?: string };
 type Change = { name: string; at: number; action: 'set' | 'disable' | 'remove' | 'migrate'; removed?: true };
 type SavedCredentials = { version: 1; credentials: Record<string, string | null>; changes: Change[] };
 export class CredentialConflictError extends Error {}
@@ -43,7 +44,7 @@ export function checkCredentialName(name: string) {
 export function credentialPaths(configPath: string, file: unknown = 'credentials.json'): CredentialPaths {
   if (typeof file !== 'string' || !file.trim()) throw new Error('credentialsFile must be a non-empty file path.');
   const base = dirname(resolve(configPath));
-  const paths = { file: resolve(base, file) };
+  const paths = { file: resolve(base, file), configPath: resolve(configPath) };
   rejectOAuthPath(paths.file);
   rejectOAuthPath(resolve(configPath));
   if (resolve(configPath) === paths.file) throw new Error('credentialsFile must be separate from config.json.');
@@ -74,6 +75,8 @@ export function oauthProfile(path: string, requireConfig = false): { file: strin
 export class Credentials {
   #environment: NodeJS.ProcessEnv;
   #saved: SavedCredentials;
+  // Outside the v1 credentials map so even pre-OAuth readers cannot export it as a key.
+  #grant?: DeepSeekGrant;
   #fileText: string;
   readonly revision: string;
   constructor(readonly paths: CredentialPaths, environment: NodeJS.ProcessEnv = process.env) {
@@ -93,6 +96,12 @@ export class Credentials {
           || !Array.isArray(data.changes)
         ) {
           throw new Error();
+        }
+        if (data[GRANT] !== undefined) {
+          const stat = lstatSync(paths.file);
+          if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
+            || !validGrant(data[GRANT])) throw new Error();
+          this.#grant = data[GRANT];
         }
         for (const [name, value] of Object.entries(data.credentials)) {
           checkCredentialName(name);
@@ -125,6 +134,37 @@ export class Credentials {
       throw new Error(`The credential file is empty: ${paths.file}.`);
     }
     this.revision = createHash('sha256').update(this.#fileText).digest('hex');
+    // Re-read persisted bytes at delivery boundaries without reconstructing the environment per SSE event.
+    let latest: Credentials = this;
+    let profileText: string | undefined;
+    let profile: DeepSeekProfile | undefined;
+    registerDeepSeek(this.get, keyName => {
+      if (paths.configPath) {
+        try {
+          const text = readFileSync(paths.configPath, 'utf8');
+          if (profileText !== text) {
+            const raw = JSON.parse(text);
+            if (!raw || typeof raw !== 'object' || Array.isArray(raw)
+              || credentialPaths(paths.configPath, raw.credentialsFile).file !== paths.file) throw changed();
+            const configPath = resolve(paths.configPath);
+            const database = resolve(dirname(configPath), raw.database ?? 'data/life.sqlite');
+            const socket = resolve(dirname(configPath), raw.socket ?? 'data/control.sock');
+            if (profile && (profile.database !== database || profile.socket !== socket)) throw changed();
+            profile = { configPath, database, socket, file: resolve(paths.file), configHash: createHash('sha256').update(text).digest('hex') };
+            profileText = text;
+          }
+        } catch { throw changed(); }
+      }
+      if (readText(paths.file) !== latest.#fileText) latest = new Credentials(paths, this.#environment);
+      const current = latest;
+      return {
+        file: paths.file, profile, grant: current.#grant, revision: current.revision, key: current.get(keyName),
+        save: (grant, beforeWrite) => {
+          if (!validGrant(grant)) throw new Error('Invalid DeepSeek credential.');
+          current.write(current.revision, current.#saved.credentials, current.#saved.changes, grant, beforeWrite);
+        },
+      };
+    });
   }
 
   private source(name: string): 'environment' | 'file' | 'missing' {
@@ -134,6 +174,7 @@ export class Credentials {
   }
 
   readonly get: CredentialReader = name => {
+    if (deepSeekReserved(name)) return;
     switch (this.source(name)) {
       case 'environment':
         return this.#environment[name] || undefined;
@@ -152,13 +193,14 @@ export class Credentials {
       const value = this.get(name);
       if (value) values.add(value);
     }
+    if (this.#grant?.token) values.add(this.#grant.token);
     for (const token of oauthSecrets(this.get.oauthFile)) values.add(token);
     return values;
   }
 
   list(names: string[] = []) {
     const all = new Set([...names, ...Object.keys(this.#saved.credentials)]);
-    return [...all].sort().map(name => {
+    return [...all].filter(name => !deepSeekReserved(name)).sort().map(name => {
       const value = this.get(name);
       const source = this.source(name);
       return {
@@ -171,16 +213,20 @@ export class Credentials {
     });
   }
 
-  private write(revision: string, credentials: SavedCredentials['credentials'], history: Change[]) {
-    if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
-      throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
-    }
+  private write(revision: string, credentials: SavedCredentials['credentials'], history: Change[], grant = this.#grant, beforeWrite?: () => void) {
     // Older v1 readers reject unknown actions, but accept extra metadata.
     const changes = history.map(change => change.action === 'remove'
       ? { name: change.name, at: change.at, action: 'disable', removed: true }
       : change);
-    const text = JSON.stringify({ version: 1, credentials, changes }, null, 2) + '\n';
-    writePrivate(this.paths.file, text);
+    const text = JSON.stringify({ version: 1, credentials, changes, [GRANT]: grant }, null, 2) + '\n';
+    const publish = () => {
+      if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
+        throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
+      }
+      beforeWrite?.();
+      writePrivate(this.paths.file, text);
+    };
+    withCredentialLock(this.paths.file, publish);
     // A caller compensating a later config failure must compare against our own write.
     return createHash('sha256').update(text).digest('hex');
   }
@@ -196,6 +242,7 @@ export class Credentials {
   set(name: string, value: string | null, revision: string) {
     if (name === CHATGPT && value !== null) throw new Error('Use ChatGPT sign-in instead of saving this reserved credential.');
     checkCredentialName(name);
+    if (deepSeekReserved(name)) throw new Error('Use DeepSeek account settings.');
     if (this.source(name) === 'environment') {
       throw new Error(`${name} is managed by the external environment; change it there and restart.`);
     }
@@ -210,6 +257,7 @@ export class Credentials {
   /** Remove a stored entry (such as a disabled or unused key) from the credential file. */
   remove(name: string, revision: string) {
     checkCredentialName(name);
+    if (deepSeekReserved(name)) throw new Error('Use DeepSeek account settings.');
     if (this.source(name) === 'environment') {
       throw new Error(`${name} is managed by the external environment; change it there and restart.`);
     }
@@ -330,7 +378,13 @@ export function redactionSecrets(config: CredentialConfigShape | undefined, cred
   const values = typeof credentials === 'function'
     ? new Set(names.map(credentials).filter((value): value is string => Boolean(value)))
     : credentials.valuesForRedaction(names);
-  if (typeof credentials === 'function') for (const token of oauthSecrets(credentials.oauthFile)) values.add(token);
+  if (typeof credentials === 'function') {
+    for (const token of oauthSecrets(credentials.oauthFile)) values.add(token);
+    try {
+      const token = deepSeekStore(credentials).grant?.token;
+      if (token) values.add(token);
+    } catch { /* A plain key reader has no account store. */ }
+  }
   for (const value of extra) if (value) values.add(value);
   return [...values].sort((a, b) => b.length - a.length);
 }

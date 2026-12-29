@@ -1,3 +1,4 @@
+import { API, DEEPSEEK, GRANT } from './deepseek-store.js';
 import { CHATGPT, RESOURCE } from './oauth-store.js';
 import {
   clampThinkingLevel,
@@ -300,6 +301,11 @@ export function validateModelConfig(config: ModelConfig) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.apiKeyEnv)) throw new Error('model.apiKeyEnv must be a credential name.');
   if (config.apiKeyEnv === LOCAL_NO_AUTH && config.api !== 'openai-completions') {
     throw new Error('Keyless models require a custom OpenAI-compatible chat completions endpoint.');
+  }
+  if (config.apiKeyEnv === GRANT || (config.apiKeyEnv === DEEPSEEK && (config.provider !== 'deepseek'
+    || config.api !== undefined || (config.baseUrl !== undefined && config.baseUrl !== API)
+    || !builtinModels().getModel('deepseek', config.id)))) {
+    throw new Error('DeepSeek account login requires a built-in DeepSeek model at https://api.deepseek.com.');
   }
   if (config.apiKeyEnv === CHATGPT && (config.provider !== 'openai' || (config.api && config.api !== 'openai-responses')
     || (config.baseUrl !== undefined && config.baseUrl !== RESOURCE))) {

@@ -1,3 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
+import { DEEPSEEK, DeepSeekError, confirmedDeepSeekReader, signIn } from '../deepseek-store.js';
+import { deepSeekBalance } from '../deepseek-http.js';
+import { DeepSeekLogins, loopbackOrigin } from '../oauth-deepseek.js';
 import { CHATGPT, credentialReady, logout, oauthFile, oauthStatus } from '../oauth-store.js';
 import { OpenAILogins, resumeVerification } from '../oauth-openai.js';
 import { QqOnboarding, type QqCommitResult } from './qq-onboarding.js';
@@ -96,7 +100,7 @@ import {
   resolveSafeSnapshotDir,
 } from './fs-guards.js';
 import { inspectConfig } from './inspect.js';
-import { ProviderProfiles, allowsSetupEnvironment, catalog, localProbes, remoteModelList, setupEnvironmentKeys, testEmbedding, testModel, type ProviderProfile } from './providers.js';
+import { ProviderProfiles, allowsSetupEnvironment, catalog, localProbes, remoteModelList, setupEnvironmentKeys, testEmbedding, testModel, type ModelTarget, type ProviderProfile } from './providers.js';
 import { diagnoseError, diagnosticBundle, safeDetail, safeTraceData } from './diagnostics.js';
 import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow, type ChronicleConfig } from './reader.js';
@@ -138,7 +142,7 @@ class HttpError extends Error {
 }
 
 function errorStatus(error: unknown) {
-  return error instanceof HttpError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError || error instanceof ControlProfileError ? 409 : 400;
+  return error instanceof HttpError || error instanceof DeepSeekError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError || error instanceof ControlProfileError ? 409 : 400;
 }
 
 const REOPEN_MESSAGE = 'Profile paths changed. Close and reopen WebUI before continuing. / 数据路径已变化，请关闭并重新启动管理页进程。';
@@ -163,7 +167,7 @@ function chronicleOptions(url: URL) {
     includeImages: flag('includeImages', false),
   };
 }
-type Handler = (request: { port?: number; url: URL; body: any; params: string[]; session?: LifeSession; obsolete?: () => boolean }) => unknown | Promise<unknown>;
+type Handler = (request: { origin?: string; port?: number; url: URL; body: any; params: string[]; session?: LifeSession; obsolete?: () => boolean }) => unknown | Promise<unknown>;
 type Paths = { database: string; socket: string; log: string };
 
 function requireLocalSetup(request: IncomingMessage) {
@@ -361,6 +365,34 @@ function officialPackageUpdates(bundledDir: string | null, appsDir: string, inst
 }
 
 const bindingConflict = 'Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.';
+const accountSource = (name: string) => name === DEEPSEEK || name === CHATGPT;
+class ModelRevisionConflict extends CredentialConflictError {
+  constructor(readonly revision: string) { super('Credentials changed since this page loaded. Reload before continuing.'); }
+}
+function requireRevision(credentials: Credentials, revision: unknown) {
+  if (revision !== credentials.revision) throw new ModelRevisionConflict(credentials.revision);
+}
+function modelConflictCode(error: unknown) {
+  if (error instanceof CredentialConflictError) return 'secret_revision_mismatch';
+  if (error instanceof DeepSeekError) return 'session_changed';
+  if (error instanceof ConflictError && error.message === bindingConflict) return 'credential_binding_mismatch';
+  return 'config_changed';
+}
+
+function checkPaidRoles(previous: Config | undefined, candidate: Config, credentials: Credentials, revision: unknown) {
+  const roles = (c: Config) => (['main', 'review'] as const).flatMap(owner => {
+    const use = modelUse(c, owner);
+    return [{ model: use.thinking, source: use.thinkingSource }, { model: use.compaction, source: use.compactionSource }];
+  });
+  const old = previous && roles(previous);
+  for (const [i, role] of roles(candidate).entries()) {
+    const name = role.model.apiKeyEnv;
+    if (name === LOCAL_NO_AUTH || (!accountSource(name) && !credentials.get(name))) continue;
+    if (previous?.credentialsFile === candidate.credentialsFile && isDeepStrictEqual(role, old?.[i])) continue;
+    requireRevision(credentials, revision);
+    if (name === DEEPSEEK && !credentialReady(name, credentials.get)) throw signIn();
+  }
+}
 
 function isHealthAppsReport(value: unknown): value is HealthAppsReport {
   return isPlainObject(value)
@@ -591,6 +623,12 @@ export class WebUi {
   private page?: { html: string; csp: string };
   private lifePage?: { html: string; csp: string };
   private readonly logins = new OpenAILogins();
+  private readonly deepSeek = new DeepSeekLogins();
+  private deepSeekTarget() {
+    // Never select the repair UI's default credential file on an invalid profile.
+    const raw = this.files.raw();
+    return { credential: this.files.credentials().get, locale: raw.uiLanguage === 'zh' ? 'zh_CN' as const : 'en_US' as const };
+  }
   private configured: boolean;
   private oauthTarget(requireConfig = false) {
     this.configured ||= existsSync(this.files.configPath);
@@ -673,6 +711,7 @@ export class WebUi {
   }
   private detachProfile() {
     this.profile.qq.clear();
+    this.deepSeek.clear();
     this.profile.chronicle.close();
     this.logins.clear();
     this.lifeAccess.clear();
@@ -1063,8 +1102,18 @@ export class WebUi {
     const credentials = new Credentials({ file: candidate.credentialsFile });
     for (const model of [candidate.model, candidate.review?.model, candidate.compaction.model]) {
       if (!model || model.apiKeyEnv === LOCAL_NO_AUTH || model.apiKeyEnv === CHATGPT || !credentials.get(model.apiKeyEnv)) continue;
-      if (!this.providers.hasBinding(raw, model) && !await allowsSetupEnvironment(model)) throw new ConflictError(bindingConflict);
+      if (!this.providers.hasBinding(raw, model) && (this.providers.hasSavedKey(raw, model.apiKeyEnv)
+        || !await allowsSetupEnvironment(model))) throw new ConflictError(bindingConflict);
     }
+  }
+
+  private requireModelSource(credentials: Credentials, target: ModelTarget, revision: unknown, listingId?: string, setupEnvironment = false) {
+    if (target.apiKeyEnv === LOCAL_NO_AUTH) return;
+    if (accountSource(target.apiKeyEnv) || credentials.get(target.apiKeyEnv)) requireRevision(credentials, revision);
+    if (accountSource(target.apiKeyEnv)) return;
+    const raw = this.files.raw();
+    if (setupEnvironment && !this.providers.hasSavedKey(raw, target.apiKeyEnv)) return;
+    if (!this.providers.hasBinding(raw, target, listingId)) throw new ConflictError(bindingConflict);
   }
 
   /** All three model checks enforce the wizard's endpoint and credential binding. */
@@ -1075,6 +1124,7 @@ export class WebUi {
     const ephemeralKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
     const anonymous = target?.apiKeyEnv === LOCAL_NO_AUTH;
     const subscription = target?.apiKeyEnv === CHATGPT;
+    const account = subscription || target?.apiKeyEnv === DEEPSEEK;
     let key: string | undefined;
     let oauthPath: string | undefined;
     const diagnostic = (error: unknown) => {
@@ -1101,18 +1151,16 @@ export class WebUi {
       if (secretRevision !== undefined && secretRevision !== creds.revision) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before testing.');
       }
-      // Revision tokens detect stale edits. Their absence never authorizes sending a stored key.
-      if (!anonymous && !subscription && !ephemeralKey && !environment) {
+      if (!ephemeralKey) {
         const candidate = operation !== 'list' ? body.model : {
           ...profile, provider: typeof body.providerId === 'string' && body.providerId.trim() ? body.providerId.trim() : profile.name,
         };
-        if (!this.providers.hasBinding(this.current().raw, candidate, operation === 'list' ? profile.id : undefined)) {
-          throw new ConflictError(bindingConflict);
-        }
+        this.requireModelSource(creds, candidate, secretRevision, operation === 'list' ? profile.id : undefined, environment);
       }
       const name = typeof target.apiKeyEnv === 'string' ? target.apiKeyEnv : '';
-      key = anonymous || subscription ? undefined : ephemeralKey || creds.get(name);
-      const credential = subscription ? creds.get : (requested: string) => requested === name ? key : undefined;
+      key = anonymous || account ? undefined : ephemeralKey || creds.get(name);
+      const credential = target.apiKeyEnv === DEEPSEEK ? confirmedDeepSeekReader(creds.get, creds.revision)
+        : subscription ? creds.get : (requested: string) => requested === name ? key : undefined;
       if (operation === 'list') return await remoteModelList(profile, fetch, credential);
       if (operation === 'probe') {
         const result = await probeModel(body.model, {
@@ -1135,7 +1183,7 @@ export class WebUi {
     } catch (error) {
       const details = diagnostic(error);
       throw new HttpError(errorStatus(error), details.rawDetail, {
-        ok: false, ...details, latencyMs: Date.now() - started,
+        ok: false, ...details, ...(errorStatus(error) === 409 && { code: modelConflictCode(error) }), latencyMs: Date.now() - started,
         authOk: details.errorCategory === 'auth' ? false : null,
         vision: 'untested', toolCalling: 'untested',
       });
@@ -1406,9 +1454,7 @@ export class WebUi {
       const secretRevision = typeof body.secretRevision === 'string' && body.secretRevision.trim()
         ? body.secretRevision.trim()
         : undefined;
-      if (!secretRevision) {
-        throw new HttpError(400, 'Reload the credential list before saving.');
-      }
+      if (!secretRevision) throw new CredentialConflictError('Reload the credential list before saving.');
 
       const environment = body.useEnvironment === true;
       if (environment && (apiKey || !await allowsSetupEnvironment(body.model))) {
@@ -1432,6 +1478,9 @@ export class WebUi {
       }
       if (keyName === LOCAL_NO_AUTH) {
         if (apiKey) throw new HttpError(400, 'Leave the API key empty for a keyless endpoint.');
+      } else if (keyName === DEEPSEEK) {
+        if (body.apiKey !== undefined) throw new HttpError(400, 'Leave the API key out for DeepSeek login.');
+        if (!credentialReady(keyName, creds.get)) throw signIn();
       } else if (keyName === CHATGPT) {
         if (apiKey || !credentialReady(keyName, creds.get)) throw new HttpError(400, 'Sign in with ChatGPT and leave the API key empty.');
       } else if (apiKey) {
@@ -1446,7 +1495,7 @@ export class WebUi {
         if (!creds.get(keyName)) {
           throw new HttpError(400, `${keyName} is not set. Enter an API key before saving.`);
         }
-        if (!environment && !this.providers.hasBinding(raw, validated.model)) throw new ConflictError(bindingConflict);
+        this.requireModelSource(creds, validated.model, secretRevision, undefined, environment);
       }
 
       this.files.saveConfig(nextRaw, baseHash);
@@ -1745,12 +1794,22 @@ export class WebUi {
       // after the bad path has already replaced the operator's configuration.
       this.files.guardConfig(body.hash);
       const candidate = this.files.check(body.raw);
+      // A signed-out role must not prevent unrelated repairs or switching back to a key.
+      const previous = this.current().config;
+      const checkSelection = () => {
+        const creds = new Credentials({ file: candidate.credentialsFile });
+        checkPaidRoles(previous, candidate, creds, body.secretRevision);
+      };
+      checkSelection();
       const baseHash = body.hash ?? hash(existsSync(this.files.configPath) ? this.files.configText() : '');
       await this.checkModelBindings(candidate);
       const { config, context } = await this.switchProfile(candidate, () => {
+        checkSelection();
         const reader = sameConfigPath(candidate.database, this.paths.database) ? this.reader : new LifeReader(candidate.database);
         const context = this.continuity(candidate, reader);
-        return { config: this.files.saveConfig(body.raw, baseHash), context };
+        const config = this.files.saveConfig(body.raw, baseHash);
+        if (previous?.credentialsFile !== config.credentialsFile) this.deepSeek.clear();
+        return { config, context };
       });
       // Return the same safe settings as GET, with the hash of this write.
       // A second GET could race the next edit or read another session's file.
@@ -2920,6 +2979,32 @@ export class WebUi {
     });
 
     this.on('GET', '/api/providers', () => ({ providers: this.providers.list(this.files.raw()) }));
+    this.on('GET', '/api/oauth/deepseek/status', () => this.deepSeek.status(this.deepSeekTarget().credential));
+    this.on('POST', '/api/oauth/deepseek/start', ({ body, origin }) => {
+      if (!origin || typeof body?.configHash !== 'string') throw new HttpError(400, 'Reload the configuration.');
+      this.files.guardConfig(body.configHash);
+      const { credential, locale } = this.deepSeekTarget();
+      this.allKnownSecrets();
+      requireRevision(this.files.credentials(), body.secretRevision);
+      return this.deepSeek.start(credential, origin, locale, body.secretRevision, body.configHash);
+    });
+    this.on('POST', '/api/oauth/deepseek/cancel', ({ body }) => this.deepSeek.cancel(this.deepSeekTarget().credential, body?.sessionId));
+    this.on('POST', '/api/oauth/deepseek/logout', ({ body }) => {
+      const { credential, locale } = this.deepSeekTarget();
+      this.allKnownSecrets();
+      requireRevision(this.files.credentials(), body?.secretRevision);
+      return this.deepSeek.logout(credential, locale, body?.secretRevision);
+    });
+    this.on('GET', '/api/deepseek/balance', ({ url }) => {
+      const query = url.searchParams;
+      const source = query.get('source');
+      const credentials = this.files.credentials();
+      requireRevision(credentials, query.get('secretRevision'));
+      const key = query.get('apiKeyEnv') ?? 'DEEPSEEK_API_KEY';
+      if (source === 'apiKey' && !this.providers.walletBinding(this.files.raw(), key, query)) throw new ConflictError(bindingConflict);
+      const { locale } = this.deepSeekTarget();
+      return deepSeekBalance(credentials.get, source, locale, key, credentials.revision);
+    });
     this.on('GET', '/api/oauth/openai/status', () => oauthStatus(this.oauthTarget().file));
     this.on('POST', '/api/oauth/openai/start', ({ port, body }) => {
       const { file, setupId } = this.oauthTarget();
@@ -2946,9 +3031,11 @@ export class WebUi {
     this.on('PUT', '/api/providers', ({ body }) => {
       const raw = this.files.raw();
       const credentials = this.files.credentials();
+      const saved = this.providers.list(raw);
       const providers = this.providers.save(body.providers, profile => {
-        if (profile.apiKeyEnv === LOCAL_NO_AUTH || profile.apiKeyEnv === CHATGPT || !credentials.get(profile.apiKeyEnv)) return;
-        if (!this.providers.hasBinding(raw, { ...profile, provider: profile.name })) throw new ConflictError(bindingConflict);
+        if (profile.apiKeyEnv === LOCAL_NO_AUTH || (!accountSource(profile.apiKeyEnv) && !credentials.get(profile.apiKeyEnv))) return;
+        if (!saved.some(old => isDeepStrictEqual(old, profile))) requireRevision(credentials, body.secretRevision);
+        if (!accountSource(profile.apiKeyEnv) && !this.providers.hasBinding(raw, { ...profile, provider: profile.name })) throw new ConflictError(bindingConflict);
       });
       return { providers };
     });
@@ -2971,7 +3058,7 @@ export class WebUi {
       if (!this.evalHistory.remove(id)) throw new HttpError(404, 'Eval history entry not found.');
       return { removed: true, runId: id };
     });
-    const evaluate = ({ body }: { body: any }) => {
+    const evaluate = ({ body, origin }: Parameters<Handler>[0]) => {
       const current = this.current();
       const { config } = current;
       if (!config) throw new HttpError(400, 'Fix configuration errors before running behavioral evaluation.');
@@ -2979,13 +3066,20 @@ export class WebUi {
       this.allKnownSecrets(current, credentials);
       const liveSecrets = createRedactionSecretSource(() => config, credentials.paths, credentials);
       const role = body.role === 'review' ? 'review' : 'main';
+      const target = body.model || modelUse(config, role).thinking;
+      if (target.apiKeyEnv === DEEPSEEK && !origin) throw new HttpError(400, 'Use a local loopback address.');
+      if (typeof body.configHash === 'string') this.files.guardConfig(body.configHash);
+      const inline = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+      if (inline && (accountSource(target.apiKeyEnv) || target.apiKeyEnv === LOCAL_NO_AUTH)) throw new HttpError(400, 'Leave the API key empty.');
+      if (!inline) this.requireModelSource(credentials, target, body.secretRevision);
       const caseIds = Array.isArray(body.caseIds) ? body.caseIds.map(String) : undefined;
       return evalModel({
         config,
         role,
         ...(body.model ? { modelOverride: body.model } : {}),
-        credential: credentials.get,
-        redactionSecrets: () => this.rememberSecrets(liveSecrets()),
+        credential: target.apiKeyEnv === DEEPSEEK ? confirmedDeepSeekReader(credentials.get, credentials.revision)
+          : inline ? name => name === target.apiKeyEnv ? inline : undefined : credentials.get,
+        redactionSecrets: () => this.rememberSecrets(inline ? [...liveSecrets(), inline] : liveSecrets()),
         ...(caseIds?.length ? { caseIds } : {}),
       });
     };
@@ -3335,6 +3429,18 @@ export class WebUi {
   async handle(request: IncomingMessage, response: ServerResponse, host: string) {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (!this.allowedHost(request, host)) return send(response, 421, 'Unknown host.', 'text/plain; charset=utf-8');
+    if (request.method === 'GET' && url.pathname === '/oauth/callback') {
+      if (this.reopenRequired || this.changingProfile) return send(response, 409, 'Profile unavailable.', 'text/plain');
+      if (!this.authorized(request) && this.lifeAccess.find(request.headers.cookie)) return send(response, 403, 'Operator access required.', 'text/plain');
+      this.activeRequests++;
+      try {
+        const origin = loopbackOrigin(request.headers.host, request.socket.remoteAddress);
+        const next = await this.deepSeek.complete(this.deepSeekTarget().credential, origin, new URL(request.url!, origin));
+        return send(response, 302, '', 'text/plain', { Location: next });
+      } catch {
+        return send(response, 400, 'DeepSeek sign-in failed. Check the operator page.', 'text/plain');
+      } finally { this.activeRequests--; }
+    }
     // Browser redirects carry no operator cookie. Only a pending operator-created state can authorize this hop.
     if (request.method === 'GET' && ['/auth/openai/callback', '/auth/callback'].includes(url.pathname)) {
       if (this.reopenRequired || this.changingProfile) return send(response, 409, 'Profile unavailable.', 'text/plain');
@@ -3510,7 +3616,18 @@ export class WebUi {
           this.oauthTarget();
           if (body.apiKey) throw new HttpError(400, 'Leave the API key empty for ChatGPT.');
         }
-        const result = await route.handler({ port: request.socket.localPort, url, body, params: match.slice(1), session, obsolete: () => response.destroyed });
+        let origin: string | undefined;
+        const evalConfig = !body?.model && (url.pathname === '/api/eval/run' || url.pathname === '/api/eval/model')
+          ? this.current().config : undefined;
+        const accountModel = body?.model?.apiKeyEnv === DEEPSEEK || body?.provider?.apiKeyEnv === DEEPSEEK
+          || (evalConfig && modelUse(evalConfig, body?.role === 'review' ? 'review' : 'main').thinking.apiKeyEnv === DEEPSEEK);
+        if (accountModel || url.pathname.startsWith('/api/oauth/deepseek/') || url.pathname === '/api/deepseek/balance') {
+          origin = loopbackOrigin(request.headers.host, request.socket.remoteAddress);
+          if (request.headers.origin && request.headers.origin !== origin) throw new HttpError(403, 'Cross-site requests are refused.');
+          if (accountModel && body.apiKey !== undefined) throw new HttpError(400, 'Leave the API key out for DeepSeek login.');
+          if (accountModel) this.deepSeekTarget();
+        }
+        const result = await route.handler({ origin, port: request.socket.localPort, url, body, params: match.slice(1), session, obsolete: () => response.destroyed });
         if (result instanceof BinaryMedia) {
           // An asynchronous voice lookup may have raced a forget or a revoke.
           if (session) this.visibleMedia(session, requestedPath);
@@ -3521,7 +3638,16 @@ export class WebUi {
       throw new HttpError(404, 'Unknown API.');
     } catch (error) {
       const details = !session && error instanceof HttpError ? error.details : undefined;
-      send(response, errorStatus(error), JSON.stringify({ error: session ? 'Life request unavailable.' : errorText(error), ...details }));
+      const status = errorStatus(error);
+      const conflict = !session && status === 409 && /^\/api\/(?:config$|onboarding\/model$|providers(?:\/models)?$|(?:test|probe)\/model$|eval\/(?:run|model)$|deepseek\/balance$|oauth\/deepseek\/)/.test(url.pathname);
+      let secretRevision: string | undefined;
+      if (conflict) {
+        try { secretRevision = error instanceof ModelRevisionConflict ? error.revision : this.files.credentials().revision; }
+        catch { /* A damaged profile may be the reason for the conflict. */ }
+      }
+      send(response, status, JSON.stringify({ error: session ? 'Life request unavailable.' : errorText(error), ...details,
+        ...(conflict && { code: details?.code ?? modelConflictCode(error), secretRevision }),
+      }));
     }
   }
   /** Server-sent events from the shared live subscription; a viewer too slow to keep up is let go. */
@@ -3572,6 +3698,7 @@ export class WebUi {
   }
   close() {
     this.profile.qq.clear();
+    this.deepSeek.clear();
     this.profile.chronicle.close();
     this.snapshots.close();
     this.mirror.close();
@@ -3580,6 +3707,7 @@ export class WebUi {
   }
   async closeAsync() {
     this.profile.qq.clear();
+    this.deepSeek.clear();
     this.profile.chronicle.close();
     this.snapshots.close();
     this.mirror.close();

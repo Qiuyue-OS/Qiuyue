@@ -589,7 +589,11 @@ test('checking and saving a new credential path use the candidate file and never
   writeFileSync(join(dir, 'config.json'), JSON.stringify(damaged));
   const latest = (await call('/api/config')).body;
   assert.equal((await call('/api/config/check', { method: 'POST', body: { raw: before.raw } })).body.valid, true);
-  const repaired = await call('/api/config', { method: 'PUT', body: { hash: latest.hash, raw: before.raw } });
+  const target = new Credentials(credentialPaths(join(dir, 'config.json'), before.raw.credentialsFile));
+  const stale = await call('/api/config', { method: 'PUT', body: { hash: latest.hash, raw: before.raw } });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.secretRevision, target.revision);
+  const repaired = await call('/api/config', { method: 'PUT', body: { hash: latest.hash, raw: before.raw, secretRevision: target.revision } });
   assert.equal(repaired.status, 200);
   assert.equal((await call('/api/overview')).body.config.valid, true);
   assert.equal(readFileSync(join(dir, 'damaged.json'), 'utf8'), '{broken');
@@ -901,7 +905,7 @@ test('page connection tests and model listings immediately use the same file cre
     assert.equal(saved.status, 200);
     assert.equal((await call('/api/test/embedding', { method: 'POST', body: { embedding: raw.embedding } })).status, 200);
     for (const provider of [profile, { ...profile, id: 'embedding', name: 'embedding' }]) {
-      assert.equal((await call('/api/providers/models', { method: 'POST', body: { provider } })).status, 200);
+      assert.equal((await call('/api/providers/models', { method: 'POST', body: { provider, secretRevision: saved.body.revision } })).status, 200);
     }
     const startup = new Credentials(credentialPaths(join(dir, 'config.json')));
     assert.deepEqual(authorizations, Array(3).fill(`Bearer ${startup.get(profile.apiKeyEnv)}`));
@@ -1349,6 +1353,7 @@ test('the page probes a model endpoint using managed credentials and returns cap
       method: 'POST',
       body: {
         requireVision: false,
+        secretRevision: (await call('/api/secrets')).body.revision,
         model: {
           provider: 'probe-gw', id: 'text-probe-model', apiKeyEnv: 'PROBE_KEY', api: 'openai-completions',
           baseUrl: `http://127.0.0.1:${port}/v1`, input: ['text'], contextWindow: 65536, maxTokens: 4096, reasoning: false,
@@ -1421,7 +1426,10 @@ test('both WebUI eval endpoints use the effective key and hide overridden and ro
     for (const route of ['/api/eval/model', '/api/eval/run']) {
       rotated = route.endsWith('/model') ? 'rotatedEvalOne' : 'rotatedEvalTwo';
       body.model.provider = 'eval-gw-' + rotated;
-      const evaluated = await call(route, { method: 'POST', body });
+      const config = (await call('/api/config')).body;
+      writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config.raw, model: body.model }));
+      const secretRevision = (await call('/api/secrets')).body.revision;
+      const evaluated = await call(route, { method: 'POST', body: { ...body, secretRevision } });
       assert.equal(evaluated.status, 200);
       assert.ok(authorized);
       assert.ok(!JSON.stringify(evaluated.body).includes('eval-secret'), `${route} exposed the saved value`);
@@ -1431,7 +1439,7 @@ test('both WebUI eval endpoints use the effective key and hide overridden and ro
       assert.equal(report.ok, true);
       assert.equal(report.passed, 1);
       assert.equal(report.results[0].id, 'silence_technical_chatter');
-      const unmatched = await call(route, { method: 'POST', body: { ...body, caseIds: ['eval-secret'] } });
+      const unmatched = await call(route, { method: 'POST', body: { ...body, secretRevision: (await call('/api/secrets')).body.revision, caseIds: ['eval-secret'] } });
       assert.ok(unmatched.status >= 400);
       assert.doesNotMatch(JSON.stringify(unmatched.body), /eval-secret/);
     }

@@ -1,3 +1,4 @@
+import { DeepSeekTurnInterrupted } from './deepseek-store.js';
 import { CHATGPT, oauthFile, oauthStatus } from './oauth-store.js';
 import { SubscriptionChanged, USAGE_URL } from './oauth-openai.js';
 import type { Config } from './config.js';
@@ -220,6 +221,19 @@ export class LifeRuntime {
         this.work = this.brain.run(observation).catch(error => {
           // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
           const now = this.store.settings();
+          // Do not let the ordinary ADR-0024 retry silently bill another account. The
+          // existing durable pause keeps input pending across restarts until operator resume.
+          if (error instanceof DeepSeekTurnInterrupted && now.generation === settings.generation) {
+            this.store.transaction(() => {
+              this.store.setSetting('paused', true);
+              this.store.bumpGeneration(true);
+              this.store.log('thought_interrupted', {
+                reason: 'deepseek_account_changed', runId: error.runId, batchId: observation.batchId, message: error.message,
+              });
+            });
+            this.abort();
+            return;
+          }
           if (error instanceof SubscriptionChanged || thoughtState.cancelled || now.paused || now.generation !== settings.generation) {
             this.store.log('thought_interrupted', { message: errorText(error), ...(thoughtState.cancelled ? { reason: 'task_cancelled' } : {}) });
             return;

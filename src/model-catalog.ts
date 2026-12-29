@@ -1,3 +1,4 @@
+import { API, DEEPSEEK } from './deepseek-store.js';
 import { CHATGPT, RESOURCE, REAUTH, PLAN_DISABLED, oauthStatus, credentialReady, subscription } from './oauth-store.js';
 import type { CredentialReader } from './credentials.js';
 import type { Api, AnthropicMessagesCompat, Model, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
@@ -197,6 +198,10 @@ export function resolveModelWithInfo(config: ModelConfig, options: { requireVisi
 
   if (!model) throw new Error('The specified model is not in the Pi model catalog; use the models command to check, or configure model.api, baseUrl, input, contextWindow, and maxTokens for a custom model.');
   if (config.apiKeyEnv === CHATGPT) model = { ...model, provider: 'openai', api: 'openai-responses', baseUrl: RESOURCE };
+  if (config.apiKeyEnv === DEEPSEEK) {
+    // Use the catalog's vision, context and pricing, but not its OpenAI wire options.
+    model = { ...model, api: 'anthropic-messages', baseUrl: API + '/anthropic', compat: { forceAdaptiveThinking: true } };
+  }
   if (requireVision && !model.input.includes('image')) throw new Error('Image understanding is required; select a model that supports image input.');
   validateMediaInput(model);
   if ((config.thinkingLevel ?? 'off') !== 'off' && !model.reasoning) throw new Error('model.thinkingLevel requires a reasoning model; for a custom model, set model.reasoning to true.');

@@ -1,5 +1,5 @@
-import { CHATGPT, subscription } from './oauth-store.js';
-import { bindSubscription } from './subscription.js';
+import { subscription } from './oauth-store.js';
+import { bindModelSession } from './subscription.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { stripVTControlCharacters } from 'node:util';
@@ -1241,8 +1241,8 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   const selectedModel = options.modelOverride ?? modelUse(options.config, role).thinking;
   const credential = options.credential ?? environmentCredential;
   const timeoutMs = options.timeoutMs ?? 90_000;
-  const session = selectedModel.apiKeyEnv === CHATGPT ? bindSubscription(credential) : undefined;
-  const backend = options.backend ?? createModelBackend(selectedModel, credential, { subscriptionSession: session?.session });
+  const session = bindModelSession(credential, selectedModel.apiKeyEnv);
+  const backend = options.backend ?? createModelBackend(selectedModel, credential, { subscriptionSession: session?.session, deepSeekGeneration: session?.deepSeekGeneration });
   const clean = reportSanitizer(options.config, selectedModel, credential, options.redactionSecrets);
 
   const defaultCases = role === 'review' ? builtinReviewEvalCases : builtinEvalCases;

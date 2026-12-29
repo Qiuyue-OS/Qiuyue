@@ -947,7 +947,7 @@ for (const echo of ['http', 'sse']) test(`${echo} provider errors never forward 
   const server = await app.listen('127.0.0.1', 0);
   cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
   const response = await realFetch('http://127.0.0.1:' + (server.address() as { port: number }).port + '/api/test/model', {
-    method: 'POST', headers: { authorization: 'Bearer operator', 'content-type': 'application/json' }, body: JSON.stringify({ model }),
+    method: 'POST', headers: { authorization: 'Bearer operator', 'content-type': 'application/json' }, body: JSON.stringify({ model, secretRevision: credentials.revision }),
   });
   assert.equal(response.status, 400);
   const body = await response.text();

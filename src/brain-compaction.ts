@@ -1,5 +1,5 @@
-import { CHATGPT, subscription } from './oauth-store.js';
-import { bindSubscription, SubscriptionPolicy, type BoundSubscription } from './subscription.js';
+import { subscription } from './oauth-store.js';
+import { bindModelSession, SubscriptionPolicy, type BoundModelSession } from './subscription.js';
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normalizeContext, type AssistantMessage, type Message, type Model, type TextContent } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
@@ -51,7 +51,7 @@ export interface ModelRequest {
 }
 
 interface BackgroundCompaction {
-  session?: BoundSubscription;
+  session?: BoundModelSession;
   identity: string;
   thought: ThoughtContext;
   runId: string;
@@ -117,7 +117,7 @@ export interface CompactionHost {
   readonly summaryBackend?: { model: Model<any>; stream: StreamFn };
   getIdentity(): string;
   getSessionId(): string;
-  getSubscription(): BoundSubscription | undefined;
+  getSubscription(): BoundModelSession | undefined;
   getThought(): ThoughtContext;
   getRunId(): string;
   getCompactions(): Record<string, unknown>[];
@@ -459,8 +459,8 @@ export class ContextCompactor {
     };
     let result: ReturnType<typeof replacement>; let truncated = false; let transient = false;
     let failure = 'The history to consolidate exceeds the context budget; a continuity summary cannot be generated safely.';
-    const session = sized && use.compaction.apiKeyEnv === CHATGPT
-      ? bindSubscription(this.host.credential, background ? undefined : this.host.getSubscription()?.session) : undefined;
+    const session = sized ? bindModelSession(this.host.credential, use.compaction.apiKeyEnv,
+      background ? undefined : this.host.getSubscription()) : undefined;
     if (background) background.session = session;
     const refused = session && this.policy.blocked(this.host.credential, use.compaction);
     if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
@@ -489,7 +489,7 @@ export class ContextCompactor {
         // without busting the same-route prompt cache on the first attempt.
         const toolChoice = !sameRoute || attempt > 0 ? 'none' as const : undefined;
         const responseWork = (async () => (await stream(model, normalizeContext({ messages: toModelMessages(portable, { mergeUsers: compactionMergeUsers }) }), {
-          ...(session && this.policy.options(session.session, use.compaction)),
+          ...(session && this.policy.options(session, use.compaction)),
           apiKey: session ? undefined : this.host.credential(use.compaction.apiKeyEnv),
           reasoning: effectiveCompactionLevel === 'off' ? undefined : effectiveCompactionLevel,
           sessionId: sameRoute ? this.host.getSessionId() : undefined,

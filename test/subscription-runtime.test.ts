@@ -74,7 +74,7 @@ test('subscription picker uses visible slugs and display names in account order,
   const pick = async () => {
     const result = await local('http://127.0.0.1:' + port + '/api/providers/models', {
       method: 'POST', headers: { authorization: 'Bearer test-operator', 'content-type': 'application/json' },
-      body: JSON.stringify({ provider: profile }),
+      body: JSON.stringify({ provider: profile, secretRevision: new Credentials({ file: join(dir, 'credentials.json') }).revision }),
     });
     assert.equal(result.status, 200);
     return result.json();

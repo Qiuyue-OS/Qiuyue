@@ -1,19 +1,33 @@
 import type { CredentialReader } from './credentials.js';
 import type { ModelConfig } from './model-config.js';
+import { bindDeepSeek, DEEPSEEK, deepSeekReserved } from './deepseek-store.js';
 import { CHATGPT } from './oauth-store.js';
 import { assertSubscription, awaitSubscription, captureSubscription, SubscriptionChanged, subscriptionFetch, type SubscriptionSession } from './oauth-openai.js';
 
 export function requireIndependentKey(name: unknown, purpose: string) {
+  if (deepSeekReserved(name)) throw new Error(`DeepSeek account login does not support ${purpose}. Configure an independent API key.`);
   if (name === CHATGPT) throw new Error(`ChatGPT subscription does not support ${purpose}. Configure an independent API key or disable this feature.`);
 }
 
 /** Pass only the frozen registration and generation through Pi, never tokens or a credential reader. */
 export interface SubscriptionOptions {
   subscriptionSession?: SubscriptionSession;
+  deepSeekGeneration?: string;
+  onDeepSeekDispatch?: () => void;
   onSubscriptionRefused?: (code: string) => void;
 }
 
-export type BoundSubscription = ReturnType<typeof bindSubscription>;
+export type BoundModelSession = NonNullable<ReturnType<typeof bindModelSession>>;
+
+/** A thought, evaluation or compaction owns the same account until its last tool and result. */
+export function bindModelSession(credential: CredentialReader, name: string, parent?: BoundModelSessionRef) {
+  if (name === CHATGPT) return { ...bindSubscription(credential, parent?.session), deepSeekGeneration: undefined };
+  if (name === DEEPSEEK) {
+    const binding = bindDeepSeek(credential, parent?.deepSeekGeneration);
+    return { session: undefined, deepSeekGeneration: binding.generation, binding, check: binding.check, ready: binding.ready, wait: binding.wait };
+  }
+}
+type BoundModelSessionRef = { session?: SubscriptionSession; deepSeekGeneration?: string };
 
 export function bindSubscription(credential: CredentialReader, bound?: SubscriptionSession) {
   // An existing binding carries identity, never permission. In-flight calls
@@ -33,7 +47,9 @@ export function bindSubscription(credential: CredentialReader, bound?: Subscript
 export class SubscriptionPolicy {
   private refusal?: { session: SubscriptionSession; model: string; code: string };
 
-  options(session: SubscriptionSession, model: ModelConfig): SubscriptionOptions {
+  options(bound: BoundModelSession, model: ModelConfig): SubscriptionOptions {
+    const session = bound.session;
+    if (!session) return { deepSeekGeneration: bound.deepSeekGeneration, onDeepSeekDispatch: bound.binding.markDispatched };
     const key = JSON.stringify(model);
     return {
       subscriptionSession: session,
