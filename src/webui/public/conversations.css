@@ -19,11 +19,17 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 
 .read-notice, .thread-placeholder { display: grid; justify-items: center; gap: 10px; margin: auto; text-align: center; color: var(--muted); padding: 26px 16px; }
 .read-notice p { margin: 0; }
+.card.autonomous-feed { --feed-gutter: 24px; padding: 0 var(--feed-gutter) 8px; }
+.autonomous-feed > .card-head { padding: 14px 0; border-bottom: 1px solid var(--line); gap: 6px; flex-wrap: nowrap; }
+.autonomous-feed .card-head > .row { flex: none; }
+.autonomous-feed .card-head-title { flex: 1 1 auto; min-width: 0; }
 .autonomous-feed .feed-heading { flex-wrap: wrap; }
+.autonomous-feed .feed-filters { margin-top: 12px; }
+.autonomous-feed .feed-day { margin: 14px 0 2px; }
 .autonomous-feed .feed-heading small { font-size: 11px; color: var(--muted); font-weight: 500; }
 .autonomous-feed .moment { border-bottom: 1px solid var(--line); }
 .autonomous-feed .moment:last-child { border: none; }
-.autonomous-feed .moment-feed { gap: 0; }
+.autonomous-feed .moment-feed { padding: 0; }
 .moment .record-row > summary { padding-block: 14px; }
 .moment .tech-fields { margin: 0 0 14px; }
 .moment .tech-fields p { white-space: pre-wrap; }
@@ -92,7 +98,10 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .thread-stream { height: 100%; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; scrollbar-width: thin; }
 .thread-stream:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .thread-timeline { max-width: 900px; min-height: 100%; margin-inline: auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 14px; }
-.thread-more { align-self: center; }
+.thread-more, .thread-stamp { align-self: center; }
+.thread-stamp { margin-top: 4px; }
+.conversation-message.joined { margin-top: -7px; }
+.conversation-message.joined:not(.mine) { padding-left: 42px; }
 .thread-latest { position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); border-radius: 20px; box-shadow: var(--shadow-sm); }
 .conversation-message { display: flex; align-items: start; gap: 10px; overflow-wrap: anywhere; }
 .conversation-message.mine { justify-content: end; }
@@ -116,15 +125,21 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .thread-dock .local-chat-speakers .speaker-id { display: none; }
 .thread-dock .speaker-editor summary { margin: 0; }
 .thread-dock .local-chat-identity { margin-top: 5px; }
-.thread-dock .local-chat-send-btn { height: 34px; min-width: 62px; }
-.thread-dock .local-chat-composer-bar, .thread-dock .local-chat-composer-tools { flex-wrap: nowrap; }
-.thread-dock .local-chat-sender-pill input { width: 78px; }
+.thread-dock .local-chat-sender-pill, .current-sender { align-self: flex-start; margin: 10px 12px 0; }
+.current-sender { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.composer-line { display: flex; gap: 6px; align-items: end; padding: 6px; }
+.composer-line button { flex: none; width: 42px; height: 42px; min-height: 42px; border-radius: 12px; padding: 0; }
+.composer-line button .ui-icon { width: 21px; height: 21px; }
+.composer-line .local-chat-send-btn .ui-icon { transform: rotate(-90deg); }
+.composer-line .local-chat-send-btn:disabled { color: var(--muted); background: var(--panel-3); border-color: transparent; opacity: 1; }
+.composer-line .local-chat-composer-fields { flex: 1; min-width: 0; }
+.composer-line .local-chat-composer-fields textarea { font-size: 15px; line-height: 1.5; padding: 10px 6px; border-radius: 12px; }
 
 @media (max-width: 1260px) {
   .conversation-workspace .content { padding: 12px; }
   .conversation-thread.inspecting { grid-template-columns: minmax(0, 1fr); }
   .conversation-thread.inspecting .thread-body { display: none; }
-  .thread-head .local-chat-xray-toggle span, .thread-dock .local-chat-hint, .thread-dock .attach-label { display: none; }
+  .thread-head .local-chat-xray-toggle span { display: none; }
   .thread-head { padding: 10px 14px; gap: 6px; }
   .thread-dock { padding: 8px 12px 12px; }
   .conversation-filters h1 { font-size: 16px; }
@@ -141,18 +156,38 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
   .thread-head .conversation-lines h2 { font-size: 15px; }
   .thread-head button:is(.icon, .local-chat-xray-toggle) { padding: 0; height: 34px; width: 32px; justify-content: center; flex: none; }
   .thread-timeline { padding: 14px 12px; gap: 10px; }
-  .thread-dock { padding: 5px 10px calc(9px + env(safe-area-inset-bottom)); }
-  .thread-dock textarea { font-size: 16px; }
+  .thread-dock { padding: 7px 8px calc(7px + env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); }
+  .thread-dock .local-chat-composer:not(.is-dragging) { background: transparent; border: none; box-shadow: none; }
+  .composer-line { gap: 5px; padding: 2px; }
+  .composer-line button { border-radius: 50%; }
+  .composer-line .local-chat-composer-fields textarea { background: var(--panel-2); padding-inline: 14px; font-size: 16px; border-radius: 21px; }
+  .composer-line .local-chat-composer-fields textarea:focus-visible { outline: 1px solid var(--accent); }
+  .card.autonomous-feed { --feed-gutter: 14px; }
+  .autonomous-feed .card-head { padding: 10px 0; }
+  .autonomous-feed .feed-heading { gap: 6px; }
+  .autonomous-feed button.feed-all { padding-inline: 7px; gap: 4px; }
+  .autonomous-feed .feed-filters { gap: 2px; }
+  .autonomous-feed .feed-filters button { padding: 6px 7px; }
+  .autonomous-feed .moment-summary { gap: 9px; }
+  .autonomous-feed .moment-icon { width: 30px; height: 30px; }
+  .autonomous-feed .moment .record-row > summary { padding-block: 12px; }
+  .conversation-message.joined { margin-top: -4px; }
   .thread-dock .local-chat-sender-pill { min-width: 0; }
   .thread-dock .local-chat-sender-pill input { width: 100%; min-width: 0; }
   .thread-body .local-chat-status { margin: 6px 10px 0; max-height: 18%; }
   .message-content { max-width: 84%; }
   .conversation-bubble { font-size: 14px; padding: 9px 12px; }
 }
+@media (max-width: 410px) {
+  .autonomous-feed:lang(en) .feed-heading small { flex-basis: 100%; padding-left: 25px; }
+}
 @media (max-width: 360px) {
   .thread-head .conversation-face { display: none; }
-  .moment-summary { gap: 6px; }
-  .moment-icon { width: 26px; height: 26px; }
+  .card.autonomous-feed { --feed-gutter: 12px; }
+  .autonomous-feed .moment-summary { gap: 7px; }
+  .autonomous-feed .moment-icon { width: 26px; height: 26px; }
+  .autonomous-feed .feed-filters button { padding-inline: 5px; }
+  .autonomous-feed .feed-heading { font-size: 15px; }
 }
 
 .thread-head { align-items: flex-start; max-height: 38dvh; overflow-y: auto; }

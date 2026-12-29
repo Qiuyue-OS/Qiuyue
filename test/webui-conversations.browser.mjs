@@ -35,7 +35,8 @@ async function run(width, lang, colorScheme) {
   const failures = [], writes = [], reads = [];
   const txt = (en, zh) => lang === 'zh' ? zh : en;
   const name = txt('Qiuyue', '秋月');
-  const now = Date.now();
+  // Avoid crossing midnight when comparing the gap and group markers.
+  const now = new Date().setHours(18, 5, 0, 0);
   const overview = {
     lang, identityName: name, config: { valid: true, hash: 'config' }, daemon: { running: true, changed: [], startedAt: now - 500_000 },
     status: { paused: false, lifeEnabled: true, ready: true, actions: [], memories: 12, pendingEvents: 0, modelCallsToday: 2 },
@@ -70,6 +71,7 @@ async function run(width, lang, colorScheme) {
   const localMessages = [
     ['owner', txt('Are you still at the bookshop?', '还在书店吗？')],
     ['resident', txt('Yes. The rain has just stopped.', '在啊。外面的雨刚停。')],
+    ['resident', txt('The window is open.', '窗户也打开了。')],
     ['owner', txt('I will walk over after work.', '下班后我从河边走过来。')],
     ['resident', rooms[0].snippet.text],
   ];
@@ -114,7 +116,7 @@ async function run(width, lang, colorScheme) {
     }
     if (room.key === slow) { stalled(); await release.promise; }
     const items = room.key === 'home' ? localMessages.map(([speakerRole, text], i) => ({
-      id: 'm' + i, at: now + i * 10000, speakerRole, text, media: [],
+      id: 'm' + i, at: now + i * 10000 + (i >= 3 ? 600000 : 0), speakerRole, text, media: [],
     })) : [
       { id: 'e:1', at: now - 20000, speakerRole: 'peer', speakerName: txt('Xiaoman', '小满'), text: room.snippet.text,
         media: [{ available: false, url: 'https://example.invalid/secret_account_' }] },
@@ -144,14 +146,24 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('.moment').count(), 4);
     assert.ok(!reads.some(path => path.startsWith('/api/events/recent')));
     await capture('overview');
+    const feed = page.locator('.autonomous-feed');
+    await feed.evaluate(el => el.scrollIntoView({ block: 'center' }));
+    const head = await feed.locator('.feed-heading').boundingBox();
+    const all = await feed.locator('.feed-all').boundingBox();
+    assert.ok(Math.abs(head.y + head.height / 2 - all.y - all.height / 2) < 4);
+    if (mobile) await capture('recent');
     await page.locator('.autonomous-feed .feed-all').click();
     await page.locator('.autonomous-feed .feed-filters').waitFor();
     const records = page.locator('.moment summary');
+    await records.nth(3).waitFor();
+    assert.equal((await feed.locator('.feed-filters').boundingBox()).x, (await records.first().boundingBox()).x);
+    await capture('activity');
     await records.first().press('Enter');
     await visible('private-record-0');
     await records.nth(1).press('Space');
     await visible('private-record-1');
     assert.equal(await page.locator('.moment details[open]').count(), 1);
+    await capture('expanded');
     await records.nth(1).click();
     assert.equal(await page.locator('.moment details[open]').count(), 0);
     await page.locator('.autonomous-feed .feed-filters button').nth(2).click();
@@ -161,7 +173,37 @@ async function run(width, lang, colorScheme) {
     await input.waitFor();
     assert.equal(await page.locator('.conversation-message.mine').count(), 2);
     assert.equal(await page.locator('.thought-xray').count(), 0);
+    assert.equal(await page.locator('.message-author').count(), 0);
+    assert.equal(await page.locator('.thread-stamp').count(), 2);
+    assert.equal(await page.locator('.conversation-message.joined').count(), 1);
+    assert.equal(await page.locator('.thread-dock input[type=text]').count(), 0);
+    const dock = page.locator('.thread-dock');
+    const initialHeight = (await dock.boundingBox()).height;
+    if (mobile) assert.ok(initialHeight >= 60 && initialHeight <= 72, 'dock height ' + initialHeight);
+    const [picker, body, send] = await Promise.all(['.local-chat-attach-btn', 'textarea', '.local-chat-send-btn']
+      .map(selector => dock.locator(selector).boundingBox()));
+    assert.ok(picker.x < body.x && body.x < send.x && Math.abs(picker.y - send.y) < 4 && Math.abs(body.y - send.y) < 4);
+    assert.doesNotMatch(await page.locator('.thread-head').innerText(), /Account 1|账号 1/);
     await capture('local');
+    await page.locator('.thread-head summary').press('Enter');
+    await page.locator('.message-record time').first().waitFor();
+    assert.equal(await page.locator('.message-record time').count(), localMessages.length);
+    await page.locator('.thread-head summary').press('Space');
+    await page.locator('.sender-toggle').click();
+    await dock.locator('input[type=text]').fill('Sunny');
+    await page.locator('.sender-toggle').click();
+    await visible(txt('Sending as', '发言人') + ' · Sunny');
+    await input.fill('First');
+    await input.press('Shift+Enter');
+    await input.pressSequentially('Next');
+    assert.ok((await dock.boundingBox()).height > initialHeight);
+    await input.fill('More words '.repeat(80));
+    assert.ok((await input.boundingBox()).height <= 168);
+    await input.fill('');
+    await page.locator('.sender-toggle').click();
+    await dock.locator('input[type=text]').fill(txt('Sky', '云舟'));
+    await page.locator('.sender-toggle').click();
+    assert.equal((await dock.boundingBox()).height, initialHeight);
     await input.fill('draft only');
     await page.locator('.thread-dock input[type=file]').setInputFiles({
       name: 'test.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRnkAAAAASUVORK5CYII=', 'base64'),
@@ -174,6 +216,9 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('.thread-dock, .local-chat-composer').count(), 0);
     assert.equal(writes.length, 0);
     await capture('external');
+    const residentName = page.locator('.conversation-message.mine .message-author');
+    assert.equal(await residentName.innerText(), name);
+    assert.equal(await page.locator('.conversation-message:not(.mine) .message-author').innerText(), txt('Xiaoman', '小满'));
     await page.locator('.conversation-bubble').first().click();
     assert.equal(await page.locator('.message-record details[open]').count(), 0);
     assert.ok(await page.locator('.message-record a[href="#/workbench/health"]').count());
@@ -190,6 +235,12 @@ async function run(width, lang, colorScheme) {
     await page.locator('.conversation-bubble').filter({ hasText: 'draft only' }).waitFor();
     assert.equal(writes.length, 2);
     assert.equal(writes[1][1].roomId, 'main');
+    if (mobile) await back();
+    await row(3).click();
+    await page.locator('.thread-readonly').waitFor();
+    assert.equal(await residentName.innerText(), name);
+    await capture('private');
+    assert.equal(await page.locator('.thread-dock').count(), 0);
     if (mobile) await back();
     await row(4).click();
     const stream = page.locator('.thread-stream');
@@ -256,7 +307,7 @@ async function run(width, lang, colorScheme) {
       assert.equal(await page.locator('.conversation-row, .thread-stream, .thread-dock').count(), 0);
     }
     assert.deepEqual(failures, []);
-    console.log(JSON.stringify({ width, lang, colorScheme, writes: writes.map(([path]) => path), failures }));
+    console.log(JSON.stringify({ width, lang, colorScheme, initialHeight, writes: writes.map(([path]) => path), failures }));
   } catch (error) {
     console.error((await page.locator('body').innerText()).slice(-1100), failures);
     throw error;

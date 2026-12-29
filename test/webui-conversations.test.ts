@@ -197,3 +197,33 @@ for (const result of ['revoked', 'unconfirmed', 'wrong target']) {
     }
   });
 }
+
+test('private chats group one speaker until a day boundary or ten-minute gap, without folding receipt risks', async t => {
+  const midnight = new Date(2026, 9, 20).getTime();
+  const offsets = [-1000, 1000, 2000, 602000, 604000];
+  const states = ['success', 'pending', 'failed', 'partial', 'unknown'];
+  const items = offsets.map((n, i) => ({ ...message, at: midnight + n, id: 'id-' + i, delivery: { status: states[i] } }));
+  const { chat, root } = mount(t, path => Response.json(path.startsWith('/api/conversations?') ? list : { ...history, items }));
+  await chat();
+  assert.equal(root.querySelectorAll('.thread-stamp').length, 3);
+  assert.equal(root.querySelectorAll('.conversation-message.joined').length, 2);
+  assert.equal(root.querySelectorAll('.conversation-message .conversation-face').length, 3);
+  assert.equal(root.querySelectorAll('.message-author, .message-record time').length, 0);
+  assert.equal(root.querySelectorAll('.message-record a').length, 2);
+  assert.match(root.textContent!, /Sending….*Send failed.*Needs verification/s);
+  for (const node of root.querySelectorAll('.conversation-message')) assert.match(node.getAttribute('aria-label')!, /Fixture.*2026/);
+});
+
+test('a peer with the resident name cannot change sides or inherit the resident identity', async t => {
+  const remote = { ...other, readOnly: true };
+  const items = ['peer', 'resident', 'peer'].map((speakerRole, i) => ({
+    ...message, at: 1000 + i, id: 'm-' + i, speakerRole, speakerName: 'Fixture',
+  }));
+  const { chat, root } = mount(t, path => Response.json(path.startsWith('/api/conversations?')
+    ? { ...list, items: [remote] } : { ...history, conversation: remote, items }));
+  await chat();
+  const nodes = [...root.querySelectorAll('.conversation-message')];
+  assert.deepEqual(nodes.map(node => node.classList.contains('mine')), [false, true, false]);
+  assert.equal(nodes[1]!.querySelector('.message-author')?.textContent, 'Fixture');
+  assert.equal(root.querySelector('.local-chat-composer'), null);
+});

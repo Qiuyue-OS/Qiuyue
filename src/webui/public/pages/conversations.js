@@ -20,10 +20,10 @@ const platformName = ({ platform, label }) => platform === 'local' ? t('Local', 
 const waiting = status => ['unknown', 'partial', 'pending'].includes(status);
 const verifyLabel = () => t('Needs verification', '待核实');
 
-function speaker(message, identity) {
+function speaker(message, identity, local) {
   if (message.speakerRole === 'resident') return identity;
   const name = nameOf(message.speakerName, message.speakerRef);
-  if (message.speakerRole === 'owner') return t('You', '我');
+  if (local && message.speakerRole === 'owner') return name || t('You', '我');
   return name || t('Participant', '会话成员');
 }
 
@@ -33,7 +33,13 @@ function snippet(room, identity) {
   if (waiting(last.deliveryState)) return verifyLabel();
   if (last.deliveryState === 'failed') return t('Failed to send', '发送失败');
   const summary = last.text || (last.hasMedia ? t('[Attachment]', '[附件]') : '');
-  return summary ? speaker(last, identity) + t(': ', '：') + summary : t('Message recorded', '有消息记录');
+  if (!summary) return t('Message recorded', '有消息记录');
+  const local = room.platform === 'local';
+  if (room.chatType === 'private') {
+    if (local && last.speakerRole === 'owner') return t('You: ', '我：') + summary;
+    if (local && last.speakerRole === 'resident' || !local && last.speakerRole === 'peer') return summary;
+  }
+  return speaker(last, identity, local) + t(': ', '：') + summary;
 }
 
 function Face({ name, resident, group }) {
@@ -46,7 +52,7 @@ function Face({ name, resident, group }) {
 
 // Number otherwise indistinguishable accounts and rooms for this page only.
 // Display labels never participate in selection, authorization, or dispatch.
-function describe(room, platform, identity, numbers, duplicated) {
+function describe(room, platform, identity, numbers, duplicated, singleLocal) {
   const ordinal = (map, value) => {
     if (!map.has(value)) map.set(value, map.size + 1);
     return map.get(value);
@@ -59,7 +65,7 @@ function describe(room, platform, identity, numbers, duplicated) {
   const group = room.chatType !== 'private';
   const title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef)
     || (resident && room.pinned ? identity : `${chatType(room.chatType)} ${ordinal(numbers.rooms, room.key)}`);
-  const meta = [platform, account, chatType(room.chatType)].join(' · ');
+  const meta = [platform, room.platform === 'local' && singleLocal ? '' : account, chatType(room.chatType)].filter(Boolean).join(' · ');
   return { room, title, resident, group, platform, meta };
 }
 
@@ -123,13 +129,16 @@ function ConversationList({ filters, update, platforms, rows, selected, select, 
   </aside>`;
 }
 
-function Receipt({ item, group }) {
+function Receipt({ item, group, inspecting }) {
   const delivery = item.delivery;
-  const verify = delivery?.needsVerification || waiting(delivery?.status);
-  const outcome = verify ? verifyLabel() : delivery?.status === 'failed' ? t('Send failed', '发送失败')
+  const pending = delivery?.status === 'pending' && !delivery.needsVerification;
+  const verify = delivery?.needsVerification || !pending && waiting(delivery?.status);
+  const failed = delivery?.status === 'failed';
+  if (!inspecting && !pending && !failed && !verify) return null;
+  const outcome = verify ? verifyLabel() : pending ? t('Sending…', '发送中…') : failed ? t('Send failed', '发送失败')
     : delivery?.status === 'success' ? t('Receipt recorded', '有回执') : '';
-  const summary = html`<time title=${time(item.at)} dateTime=${new Date(item.at).toISOString()}>${time(item.at, false)}</time>
-    ${outcome && html`<span class=${verify ? 'verify' : ''}>${outcome}</span>`}`;
+  const summary = html`${inspecting && html`<time dateTime=${new Date(item.at).toISOString()}>${time(item.at)}</time>`}
+    ${outcome && html`<span class=${verify || failed ? 'verify' : ''}>${outcome}</span>`}`;
   return html`<div class="message-record">
     <${TechnicalDetails} group=${group} summary=${summary} fields=${[
       [t('Record ID', '记录编号'), item.id], [t('Speaker', '发言人标识'), item.speakerRef],
@@ -139,18 +148,32 @@ function Receipt({ item, group }) {
   </div>`;
 }
 
-function Message({ item, identity, group, media }) {
-  const mine = item.speakerRole === 'owner';
-  const name = speaker(item, identity);
-  return html`<article class=${`conversation-message${mine ? ' mine' : ''}`} data-message=${item.id}>
-    ${!mine && html`<${Face} name=${name} resident=${item.speakerRole === 'resident'} />`}
-    <div class="message-content">
-      <strong class="message-author" dir="auto">${name}</strong>
-      ${item.text && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
-      ${media}
-      <${Receipt} item=${item} group=${group} />
-    </div>
-  </article>`;
+// A peer's name is not evidence that two messages came from the same person.
+function sameSpeaker(a, b) {
+  if (a.speakerRole !== b.speakerRole) return false;
+  if (a.speakerRef || b.speakerRef) return a.speakerRef === b.speakerRef && a.speakerName === b.speakerName;
+  return a.speakerRole !== 'peer' && a.speakerName === b.speakerName;
+}
+
+function Message({ item, previous, identity, group, media, local, compactNames, inspecting }) {
+  const resident = item.speakerRole === 'resident';
+  const right = local ? item.speakerRole === 'owner' : resident;
+  const name = speaker(item, identity, local);
+  const date = new Date(item.at);
+  const stamp = !previous || item.at - previous.at >= 600_000 || date.toDateString() !== new Date(previous.at).toDateString();
+  const joined = !stamp && sameSpeaker(previous, item);
+  const label = `${name} · ${date.toLocaleString(t('en-US', 'zh-CN'))}`;
+  return html`${stamp && html`<time class="thread-stamp" dateTime=${date.toISOString()}>${time(item.at, false)}</time>`}
+    <article class=${`conversation-message${right ? ' mine' : ''}${joined ? ' joined' : ''}`}
+      data-message=${item.id} aria-label=${label} title=${label}>
+      ${!right && !joined && html`<${Face} name=${name} resident=${resident} />`}
+      <div class="message-content">
+        ${!compactNames && !joined && html`<strong class="message-author" dir="auto">${name}</strong>`}
+        ${item.text && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
+        ${media}
+        <${Receipt} item=${item} group=${group} inspecting=${inspecting} />
+      </div>
+    </article>`;
 }
 
 const defaults = { q: '', platform: 'all', type: 'all' };
@@ -162,6 +185,8 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
   const info = useId();
   const [xray, setXray] = useState(false);
   const [manage, setManage] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
+  const [editSender, setEditSender] = useState(false);
   const [memoryId, setMemoryId] = useState('');
   const [error, setError] = useState('');
   const [sent, setSent] = useState(null);
@@ -191,6 +216,10 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
   const canChat = instance && page && runtimeState(overview, live).ready;
   const canInspect = canChat && room.capabilities.canXray === true;
   useLayoutEffect(() => { header.current?.focus?.({ preventScroll: true }); }, []);
+  const local = room.platform === 'local';
+  const owners = items.filter(item => item.speakerRole === 'owner');
+  const compactNames = local && !row.group && !items.some(item => item.speakerRole === 'peer')
+    && owners.every(owner => sameSpeaker(owners[0], owner));
   const last = items.at(-1);
   const status = instance && page ? computeRoomReplyStatus({
     overview, live, instance, roomId: room.roomId, roomType: room.chatType, lastSent: sent,
@@ -211,8 +240,9 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
       <button class="icon ghost conversation-back" aria-label=${t('Back to conversations', '返回对话列表')}
         disabled=${locked} onClick=${back}><${Icon} name="previous" /></button>
       <${Face} name=${title} resident=${row.resident} group=${row.group} />
-      <div class="conversation-lines" ref=${header} tabindex="-1">
-        <${TechnicalDetails} group=${info}
+      <div class="conversation-lines" ref=${header} tabindex="-1"
+        title=${t('Conversation details, timestamps and receipts', '对话信息、消息时间与回执')}>
+        <${TechnicalDetails} group=${info} onExpand=${setInspecting}
           summary=${html`<h2 dir="auto">${title}</h2><small>${meta}</small>`}
           fields=${[[t('Instance', '实例标识'), room.instanceId], [t('Account', '账号标识'), room.accountId],
             [t('Conversation', '会话标识'), room.conversationRef]]} />
@@ -223,6 +253,9 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
         aria-label=${t('Thought X-Ray', '思考透视')} onClick=${() => setXray(!xray)}>
         <${Icon} name="pulse" /><span>${t('Thought X-Ray', '思考透视')}</span>
       </button>`}
+      ${canChat && !row.group && html`<button class="icon ghost sender-toggle" type="button" disabled=${locked}
+        aria-expanded=${editSender} title=${t('Sender name', '发送者昵称')} aria-label=${t('Sender name', '发送者昵称')}
+        onClick=${() => { setXray(false); setEditSender(!editSender); }}><${Icon} name="persona" /></button>`}
       ${canChat && html`<button class="icon ghost" type="button" disabled=${locked}
         title=${t('Local rooms and group simulation', '本地房间与模拟群聊')} aria-label=${t('Local rooms and group simulation', '本地房间与模拟群聊')}
         onClick=${() => setManage(true)}><${Icon} name="people" /></button>`}
@@ -241,7 +274,8 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
             <div class="thread-timeline">
               ${page.hasMore && html`<button type="button" class="ghost tiny thread-more" disabled=${history.loading}
                 onClick=${history.more}>${t('Earlier messages', '更早的消息')}</button>`}
-              ${shown.length ? shown.map(item => html`<${Message} key=${item.id} item=${item} identity=${identity} group=${group}
+              ${shown.length ? shown.map((item, index) => html`<${Message} key=${item.id} item=${item} previous=${shown[index - 1]}
+                identity=${identity} group=${group} local=${local} compactNames=${compactNames} inspecting=${inspecting}
                 media=${item.media?.length ? html`<span class="small muted">${t('Attachment unavailable', '附件不可预览')}</span>` : null} />`)
                 : html`<div class="read-notice">${query ? t('No matches in loaded messages', '已加载的消息中没有匹配内容') : t('No messages yet', '暂无消息')}</div>`}
             </div>
@@ -249,7 +283,7 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
           ${scroll.away && html`<button class="thread-latest tiny" onClick=${scroll.latest}>↓ ${t('Latest', '回到最新')}</button>`}
         </div>`}
       ${canChat ? html`<div class="thread-dock">
-        <${LocalChatComposer} compact roomId=${room.roomId} group=${row.group} instance=${instance}
+        <${LocalChatComposer} compact editSender=${editSender} showSender=${!compactNames} roomId=${room.roomId} group=${row.group} instance=${instance}
           draftKey=${room.key} drafts=${drafts} onDirty=${onDirty} ...${locks}
           canUpload=${room.capabilities.canUpload === true} conversationRef=${room.conversationRef} verifyTarget=${verifyTarget}
           blocked=${manage} onInvalid=${invalidate} onSent=${sentMessage} error=${error} setError=${setError} />
@@ -317,9 +351,10 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
     if (!aliases.has(alias)) aliases.set(alias, room.instanceId);
     else if (aliases.get(alias) !== room.instanceId) aliases.set(alias, null);
   }
+  const singleLocal = overview.onboarding?.localChatInstances?.filter(instance => instance.enabled).length === 1;
   const rows = items.map(room => describe(room,
     platformName(platforms.current.find(item => item.platform === room.platform) || room),
-    identity, numbers, aliases.get(room.accountAlias) === null));
+    identity, numbers, aliases.get(room.accountAlias) === null, singleLocal));
   const pinned = rows.find(({ room }) => room.pinned && room.platform === 'local' && room.chatType === 'private'
     && room.instanceId === primary?.instanceId && room.accountId === primary.accountId && room.roomId === primary.settings.defaultRoom);
   if (pinned && pinned !== rows[0]) rows.unshift(...rows.splice(rows.indexOf(pinned), 1));

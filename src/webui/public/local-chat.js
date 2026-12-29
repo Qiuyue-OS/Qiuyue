@@ -16,7 +16,7 @@ function readChatImage(file) {
 }
 
 export function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError, drafts, onDirty, reading, setReading, draftKey = roomId,
-  blocked = false, compact = false, canUpload = true, conversationRef, onInvalid, verifyTarget }) {
+  blocked = false, compact = false, editSender = false, showSender = false, canUpload = true, conversationRef, onInvalid, verifyTarget }) {
   const saved = drafts.get(draftKey);
   const [senderName, setSenderName] = useState(saved?.senderName ?? instance.settings?.defaultSenderName ?? '');
   const [speaker, setSpeaker] = useState(saved?.speaker ?? 0);
@@ -122,6 +122,42 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
         : t('Could not prepare this message. Check the room and attachments.', '未提交消息，请检查房间和附件。'));
     } finally { busy.current = false; setSending(false); }
   };
+  const attachButton = canUpload ? html`<input ref=${picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple
+      onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
+    <button class="ghost tiny local-chat-attach-btn" title=${t('Add images', '选图')} type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}
+      aria-label=${t(`Add images ${images.length}/4`, `选图 ${images.length}/4`)}>
+      <${Icon} name=${compact ? 'gallery' : 'attachment'} />${!compact && html`<span><span class="attach-label">${t('Add images', '选图')} </span>${images.length}/4</span>`}
+    </button>` : null;
+  const nickname = html`<label class="local-chat-sender-pill" title=${t('Sender name (optional)', '发送者昵称（可选）')}>
+      <${Icon} name="persona" />
+      <input type="text" value=${senderName} maxlength="64" disabled=${disabled}
+        placeholder=${t('Sender', '昵称')} aria-label=${t('Sender name', '发送者昵称')}
+        onKeyDown=${event => { if (compact && event.key === 'Enter' && !event.isComposing) event.preventDefault(); }}
+        onInput=${event => setSenderName(event.currentTarget.value)} />
+    </label>`;
+  const sendButton = html`<button type="submit" class="primary tiny local-chat-send-btn"
+      aria-label=${compact ? sending ? t('Sending…', '发送中…') : t('Send', '发送') : undefined} disabled=${disabled || (!text.trim() && !images.length)}>
+      ${compact ? html`<${Icon} name=${sending ? 'clock' : 'arrow'} />` : sending ? t('Sending…', '发送中…') : t('Send message', '发送消息')}
+    </button>`;
+  const message = html`<div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
+      <textarea ref=${textareaRef} rows=${compact ? 1 : 2} value=${text} maxlength="4000" disabled=${blocked || sending}
+        placeholder=${compact ? t('Message…', '说点什么…') : t('Write a message, drop an image or paste here…', '输入消息、拖入图片或在这里粘贴…')}
+        aria-label=${t('Local chat message', '本地对话消息')}
+        onpaste=${event => {
+          const files = event.clipboardData?.files;
+          if (files?.length) { event.preventDefault(); attach(files); }
+        }}
+        onInput=${event => { setText(event.currentTarget.value); if (error) setError(''); }}
+        oncompositionstart=${() => { composing.current = true; }}
+        oncompositionend=${() => { composing.current = false; }}
+        onKeyDown=${event => {
+          if (event.key !== 'Enter' || event.isComposing || composing.current || event.keyCode === 229 || event.shiftKey) return;
+          if (!compact && !event.ctrlKey && !event.metaKey) return;
+          event.preventDefault();
+          if (!event.repeat) send(event);
+        }}></textarea>
+    </div>`;
+  const customName = senderName.trim() && senderName.trim() !== instance.settings?.defaultSenderName;
   return html`<form class=${`local-chat-composer${group ? ' is-group' : ''}${dragging ? ' is-dragging' : ''}`} onSubmit=${send}
     onDragOver=${event => { event.preventDefault(); if (!dragging) setDragging(true); }}
     onDragLeave=${event => { if (event.currentTarget === event.target) setDragging(false); }}
@@ -155,47 +191,24 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
           disabled=${disabled} onClick=${() => { setImages(images.filter((_, i) => i !== index)); setError(''); }}>×</button>
       </div>`)}
     </div>` : null}
-    <div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
-      <textarea ref=${textareaRef} rows="2" value=${text} maxlength="4000" disabled=${blocked || sending}
-        placeholder=${t('Write a message, drop an image or paste here…', '输入消息、拖入图片或在这里粘贴…')}
-        aria-label=${t('Local chat message', '本地对话消息')}
-        onpaste=${event => {
-          const files = event.clipboardData?.files;
-          if (files?.length) { event.preventDefault(); attach(files); }
-        }}
-        onInput=${event => { setText(event.currentTarget.value); if (error) setError(''); }}
-        oncompositionstart=${() => { composing.current = true; }}
-        oncompositionend=${() => { composing.current = false; }}
-        onKeyDown=${event => {
-          if (event.key !== 'Enter' || event.isComposing || composing.current || event.keyCode === 229 || event.shiftKey) return;
-          if (!compact && !event.ctrlKey && !event.metaKey) return;
-          event.preventDefault();
-          if (!event.repeat) send(event);
-        }}></textarea>
-    </div>
+    ${compact ? html`
+      ${!group && (editSender ? nickname : (showSender || customName) ? html`<span class="current-sender">
+        ${t('Sending as', '发言人')} · ${senderName.trim() || instance.settings?.defaultSenderName || t('You', '我')}
+      </span>` : null)}
+      <div class="composer-line">${attachButton}${message}${sendButton}</div>` : html`
+    ${message}
     <div class="local-chat-composer-bar">
       <div class="local-chat-composer-tools">
-        ${canUpload ? html`<input ref=${picker} type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden multiple
-          onChange=${event => { attach(event.currentTarget.files); event.currentTarget.value = ''; }} />
-        <button class="ghost tiny local-chat-attach-btn" type="button" disabled=${disabled || images.length >= 4} onClick=${() => picker.current.click()}
-          aria-label=${t(`Add images ${images.length}/4`, `选图 ${images.length}/4`)}>
-          <${Icon} name="attachment" /><span><span class="attach-label">${t('Add images', '选图')} </span>${images.length}/4</span>
-        </button>` : null}
-        ${!compact && html`<span class="local-chat-target" title=${roomId}>${group ? t('Group', '群聊') : t('Private', '私聊')} · <span class="mono">${roomId}</span></span>`}
-        ${!group ? html`<label class="local-chat-sender-pill" title=${t('Sender name (optional)', '发送者昵称（可选）')}>
-          <${Icon} name="persona" />
-          <input type="text" value=${senderName} maxlength="64" disabled=${disabled}
-            placeholder=${t('Sender', '昵称')} aria-label=${t('Sender name', '发送者昵称')}
-            onInput=${event => setSenderName(event.currentTarget.value)} />
-        </label>` : null}
+        ${attachButton}
+        <span class="local-chat-target" title=${roomId}>${group ? t('Group', '群聊') : t('Private', '私聊')} · <span class="mono">${roomId}</span></span>
+        ${!group && nickname}
       </div>
       <div class="local-chat-composer-submit">
-        <span class="local-chat-hint">${compact ? t('Shift + Enter for a new line', 'Shift + Enter 换行') : t('5 MB each · Ctrl/⌘ + Enter', '每张 5 MB · Ctrl/⌘ + Enter')}</span>
-        <button type="submit" class="primary tiny local-chat-send-btn" disabled=${disabled || (!text.trim() && !images.length)}>
-          ${sending ? t('Sending…', '发送中…') : compact ? t('Send', '发送') : t('Send message', '发送消息')}
-        </button>
+        <span class="local-chat-hint">${t('5 MB each · Ctrl/⌘ + Enter', '每张 5 MB · Ctrl/⌘ + Enter')}</span>
+        ${sendButton}
       </div>
     </div>
+    `}
   </form>`;
 }
 
