@@ -2505,3 +2505,43 @@ test('preflight protects the current policy and full template before a role chan
   assert.equal(restored.settings().activity, 'initial activity');
   restored.close();
 });
+
+test('legacy OAuth path collisions fail before backup, preview or replacement', t => {
+  const { dir, cfg, configPath } = setupWorkspace();
+  const store = new Store(cfg.database);
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const original = readFileSync(configPath, 'utf8');
+  const legacy = join(backupDir, 'config.json');
+  const target = join(dir, 'new', 'config.json');
+  for (const name of ['credentials.oauth.json', 'Credentials.OAuth.JSON.lock', 'credentials.oauth.json.lock.guard', 'credentials.oauth.json.1234.tmp']) {
+    const changed = JSON.stringify({ ...JSON.parse(original), credentialsFile: 'old/' + name });
+    writeFileSync(configPath, changed);
+    assert.throws(() => loadConfig(configPath), /reserved for OAuth/);
+    assert.throws(() => createBackup(configPath, cfg), /reserved for OAuth/);
+    writeFileSync(legacy, changed);
+    assert.throws(() => inspectBackup(backupDir), /reserved for OAuth/);
+    for (const dryRun of [true, false]) {
+      assert.throws(() => restoreBackup(backupDir, target, { dryRun }), /reserved for OAuth/);
+      assert.equal(existsSync(target), false);
+    }
+  }
+});
+
+test('OAuth sidecars stay out of snapshots and safety copies and survive restore', t => {
+  const { dir, cfg, configPath } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new Store(cfg.database);
+  const app = join(cfg.appsDataDirectory, 'fixture');
+  mkdirSync(app, { recursive: true });
+  const paths = ['', '.lock', '.lock.guard', '.1234.tmp'].map(ext => join(app, 'credentials.oauth.json' + ext));
+  for (const file of paths) writeFileSync(file, 'SYNTHETIC_MARKER');
+  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+  store.close();
+  const { safetyBackupDir } = restoreBackup(backupDir, configPath);
+  for (const file of paths) assert.equal(readFileSync(file, 'utf8'), 'SYNTHETIC_MARKER');
+  for (const root of [backupDir, safetyBackupDir!]) {
+    for (const file of collectFiles(root)) assert.ok(!readFileSync(join(root, file)).includes('SYNTHETIC_MARKER'));
+  }
+});

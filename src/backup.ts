@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { createCredentialGuard, isSensitiveFilename, assertNotCredentialDocument, readOperatorText } from './credential-guard.js';
+import { createCredentialGuard, rejectOAuthPath, isSensitiveFilename, assertNotCredentialDocument, readOperatorText } from './credential-guard.js';
 export { createCredentialGuard } from './credential-guard.js';
 import {
   closeSync,
@@ -912,6 +912,7 @@ function checkSnapshotConfig(raw: Record<string, unknown>) {
   if (prompt !== undefined && (typeof prompt !== 'string' || !prompt.trim() || prompt.trim() !== prompt || prompt.includes('\0'))) {
     throw new Error('Invalid systemPromptFile path.');
   }
+  if (typeof raw.credentialsFile === 'string') rejectOAuthPath(raw.credentialsFile);
   if (raw.credentialsFile !== undefined && (typeof raw.credentialsFile !== 'string' || !raw.credentialsFile.trim())) {
     throw new Error('Cannot determine credentialsFile for this snapshot.');
   }
@@ -1431,6 +1432,7 @@ function inspectContents(snapshotDir: string) {
   const raw = normalizedSnapshot.raw;
   configBytes = normalizedSnapshot.configBytes;
   const normalizedPaths = normalizedSnapshot.normalizedPaths;
+  checkSnapshotConfig(raw);
   validateSnapshotPrompts(resolvedSnapshotDir, manifest, raw);
   const credentialPath = (source: string, subtree: string) => {
     const file = typeof raw.credentialsFile === 'string' ? raw.credentialsFile : 'credentials.json';

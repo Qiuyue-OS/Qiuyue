@@ -240,8 +240,9 @@ export function isFfmpegAvailable(): boolean {
 export function writePrivate(path: string, text: string) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const temp = `${path}.${randomUUID()}.tmp`;
+  const fd = openSync(temp, 'wx', 0o600);
   try {
-    writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
+    try { writeFileSync(fd, text); } finally { closeSync(fd); }
     setPrivateMode(temp, 0o600);
     replaceFileAtomic(temp, path);
   } finally {

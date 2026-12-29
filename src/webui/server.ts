@@ -3010,7 +3010,7 @@ export class WebUi {
     return {
       file: credentials.paths.file,
       revision: credentials.revision,
-      entries: credentials.list([...displayNames]).filter(item => item.name !== CHATGPT && !hidden.has(item.name)).map(item => ({
+      entries: credentials.list([...displayNames]).filter(item => (item.name !== CHATGPT || item.source === 'file') && !hidden.has(item.name)).map(item => ({
         ...item,
         usedBy: [...new Set(usedBy.get(item.name) ?? [])],
         appRefs: refsByName.get(item.name) ?? [],

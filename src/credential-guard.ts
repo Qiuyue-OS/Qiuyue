@@ -2,8 +2,19 @@ import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'nod
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { stripWindowsVerbatimPrefix } from './platform-io.js';
 
+export function isOAuthFilename(name: string): boolean {
+  return /^credentials\.oauth\.json(?:\..*)?$/i.test(name);
+}
+
+/** Also used on normalized snapshot paths before any target files are touched. */
+export function rejectOAuthPath(path: string) {
+  if (isOAuthFilename(win32.basename(path))) {
+    throw new Error('credentials.oauth.json and its sidecars are reserved for OAuth. Move the ordinary file and update the configuration first.');
+  }
+}
+
 export function isSensitiveFilename(name: string): boolean {
-  return /^(?:credentials(?:\.[^/\\]+)?\.json(?:\.lock|\.[\da-f-]+\.tmp)?|\.env(?:\..+)?)$/i.test(name);
+  return isOAuthFilename(name) || /^(?:credentials(?:\.[^/\\]+)?\.json(?:\.lock|\.[\da-f-]+\.tmp)?|\.env(?:\..+)?)$/i.test(name);
 }
 
 function resolveThroughExistingAncestor(resolved: string): string {

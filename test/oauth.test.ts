@@ -3,7 +3,7 @@ import { probeModel } from '../src/probe.js';
 import { inspectHealth } from '../src/health.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -163,15 +163,21 @@ test('missing direct grant is rejected, earliest refresh respected and invalid_g
   assert.equal(oauthStatus(file).status, 'reauth_required');
 });
 
-test('dead PID and timed out locks recover, concurrent processes rotate only once', async t => {
+test('live locks survive wall clock jumps, dead PID recovery and concurrent processes rotate only once', async t => {
   const { file, login, grants, base } = await mock(t);
   await login();
   const lock = file + '.lock';
-  for (const [pid, startedAt] of [[2147483647, Date.now()], [process.pid, Date.now() - 31_000]]) {
-    writeFileSync(lock, JSON.stringify({ pid, startedAt, nonce: 'old' }));
-    await withFileLock(lock, () => assert.notEqual(JSON.parse(readFileSync(lock, 'utf8')).nonce, 'old'));
-    assert.ok(!existsSync(lock));
-  }
+  const live = JSON.stringify({ pid: process.pid, startedAt: Date.now() - 31_000, nonce: randomUUID() });
+  writeFileSync(lock, live);
+  let entered = false;
+  const waiting = withFileLock(lock, () => { entered = true; });
+  await new Promise(resolve => setTimeout(resolve, 175));
+  assert.equal(entered, false);
+  assert.equal(readFileSync(lock, 'utf8'), live);
+  rmSync(lock);
+  await waiting;
+  assert.equal(entered, true);
+  writeFileSync(lock, JSON.stringify({ pid: 2147483647, startedAt: Date.now(), nonce: randomUUID() }));
   await updateOAuth(file, doc => { doc.accounts[ACCOUNT]!.expiresAt = Date.now(); });
   const script = `
     import { resolveAccessToken } from './src/oauth-openai.ts';
@@ -179,6 +185,7 @@ test('dead PID and timed out locks recover, concurrent processes rotate only onc
     globalThis.fetch = (url, init) => request(process.argv[2] + new URL(url).pathname, init);
     console.log(await resolveAccessToken(process.argv[1]));
   `;
+  writeFileSync(lock, JSON.stringify({ pid: 2147483647, startedAt: Date.now(), nonce: randomUUID() }));
   const workers = Array.from({ length: 3 }, () => promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, file, base]));
   const results = await Promise.all(workers);
   assert.deepEqual(results.map(r => r.stdout.trim()), Array(3).fill('private-access-2'));
@@ -354,4 +361,20 @@ test('only operators start WebUI login, callback and manual completion are singl
   assert.doesNotMatch(status, /private-|accessToken|refreshToken|secret-code/);
   assert.equal(JSON.parse(status).billingMode, 'subscription');
   assert.equal((await (await call('logout', {})).json()).status, 'signed_out');
+});
+
+test('unknown lock contents, loose permissions and reserved API key writes fail closed', async t => {
+  const { file, credentials, login, sessions } = await mock(t);
+  await login();
+  const lock = file + '.lock';
+  const unknown = JSON.stringify({ version: 1, credentials: {}, changes: [] });
+  writeFileSync(lock, unknown);
+  await assert.rejects(sessions.start(file, 1455), /lock file/);
+  assert.equal(readFileSync(lock, 'utf8'), unknown);
+  assert.throws(() => credentials.set(CHATGPT, 'ordinary', credentials.revision), /reserved/);
+  if (process.platform !== 'win32') {
+    const { chmodSync } = await import('node:fs');
+    chmodSync(file, 0o644);
+    assert.throws(() => readOAuth(file), /private/);
+  }
 });

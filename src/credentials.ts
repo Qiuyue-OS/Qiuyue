@@ -1,4 +1,5 @@
-import { oauthFile, oauthSecrets } from './oauth-store.js';
+import { rejectOAuthPath } from './credential-guard.js';
+import { CHATGPT, oauthFile, oauthSecrets } from './oauth-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -43,7 +44,8 @@ export function credentialPaths(configPath: string, file: unknown = 'credentials
   if (typeof file !== 'string' || !file.trim()) throw new Error('credentialsFile must be a non-empty file path.');
   const base = dirname(resolve(configPath));
   const paths = { file: resolve(base, file) };
-  if ([paths.file, resolve(configPath)].includes(oauthFile(paths.file))) throw new Error('credentials.oauth.json is reserved for OAuth.');
+  rejectOAuthPath(paths.file);
+  rejectOAuthPath(resolve(configPath));
   if (resolve(configPath) === paths.file) throw new Error('credentialsFile must be separate from config.json.');
   return paths;
 }
@@ -55,6 +57,7 @@ export class Credentials {
   #fileText: string;
   readonly revision: string;
   constructor(readonly paths: CredentialPaths, environment: NodeJS.ProcessEnv = process.env) {
+    rejectOAuthPath(paths.file);
     Object.defineProperty(this.get, 'oauthFile', { value: oauthFile(paths.file) });
     this.#environment = { ...environment };
     this.#fileText = readText(paths.file);
@@ -168,6 +171,7 @@ export class Credentials {
 
   /** Null records an explicit operator decision to disable a file credential. */
   set(name: string, value: string | null, revision: string) {
+    if (name === CHATGPT && value !== null) throw new Error('Use ChatGPT sign-in instead of saving this reserved credential.');
     checkCredentialName(name);
     if (this.source(name) === 'environment') {
       throw new Error(`${name} is managed by the external environment; change it there and restart.`);

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { writePrivate } from './platform-io.js';
@@ -37,7 +38,11 @@ interface Document {
 }
 
 function readLock(path: string) {
-  try { return readFileSync(path, 'utf8'); }
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024) throw new Error('Invalid OAuth lock file.');
+    return readFileSync(path, 'utf8');
+  }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
   }
@@ -48,29 +53,47 @@ function removeIfOwned(path: string, owner: string) {
   catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 }
 
-function stale(path: string, text: string) {
+function deadOwner(text: string) {
+  if (!text) return false; // The exclusive creator may still be writing.
   let meta;
-  try { meta = JSON.parse(text); } catch { /* A new lock can still be empty. */ }
-  const started = Number.isFinite(meta?.startedAt) ? meta.startedAt : statSync(path, { throwIfNoEntry: false })?.mtimeMs;
-  if (started !== undefined && Date.now() - started > 30_000) return true;
-  if (Number.isSafeInteger(meta?.pid) && meta.pid > 0) {
-    try { process.kill(meta.pid, 0); }
-    catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
+  try { meta = JSON.parse(text); } catch { /* report without quoting the file */ }
+  if (!Number.isSafeInteger(meta?.pid) || meta.pid <= 0 || !Number.isFinite(meta.startedAt)
+    || typeof meta.nonce !== 'string' || !/^[a-f0-9-]{36}$/i.test(meta.nonce) || Object.keys(meta).length !== 3) {
+    throw new Error('Unrecognized OAuth lock file. Check the credential directory.');
   }
+  try { process.kill(meta.pid, 0); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
   return false;
 }
 
-/** Serialize rotating grants across processes. Token requests have a shorter timeout than the lease. */
+// Only competing reapers need arbitration. Keep an empty sidecar inode and use
+// SQLite's OS lock (released even on a crash) across the read/unlink pair.
+function recover(path: string, owner: string) {
+  const guard = path + '.guard';
+  try { closeSync(openSync(guard, 'wx', 0o600)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
+  const stat = lstatSync(guard);
+  if (!stat.isFile() || stat.size || stat.nlink !== 1) throw new Error('Unrecognized OAuth recovery file.');
+  const db = new DatabaseSync(guard);
+  try {
+    db.exec('PRAGMA busy_timeout=100; BEGIN EXCLUSIVE');
+    removeIfOwned(path, owner);
+  } catch (error) {
+    if ((error as { errcode?: number }).errcode !== 5) throw error;
+  } finally { db.close(); }
+}
+
+/** A slow or suspended owner may still be rotating tokens. Never take its lock by age. */
 export async function withFileLock<T>(path: string, fn: (assertOwner: () => void) => T | Promise<T>): Promise<T> {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline) {
+  const deadline = performance.now() + 15_000;
+  while (performance.now() < deadline) {
     let fd;
     try { fd = openSync(path, 'wx', 0o600); }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       const owner = readLock(path);
-      if (owner !== undefined && stale(path, owner)) removeIfOwned(path, owner);
+      if (owner !== undefined && deadOwner(owner)) recover(path, owner);
       else await delay(50 + Math.random() * 100);
       continue;
     }
@@ -91,6 +114,8 @@ export function oauthFile(credentialsFile: string) {
 
 export function readOAuth(file: string): Document {
   try {
+    const stat = lstatSync(file);
+    if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
     const doc = JSON.parse(readFileSync(file, 'utf8'));
     const a = doc?.accounts?.[ACCOUNT];
     if ((doc?.extAgentHostId !== undefined && !/^urn:uuid:[a-f0-9-]{36}$/i.test(doc.extAgentHostId))
