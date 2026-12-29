@@ -551,6 +551,56 @@ function belongsToInstance(sourceJson: string | null, instanceId: string): boole
   return true;
 }
 
+/** Resolve a verified peer display name for an untitled external private chat, strictly scoped to this conversation_ref + instance + non-own incoming events. */
+function readScopedExternalDmPeerName(
+  db: DatabaseSync,
+  chatRef: string,
+  instanceId: string,
+): string | undefined {
+  const rows = db.prepare(`
+    SELECT source, payload FROM events
+    WHERE conversation_ref=? AND kind='message'
+      AND coalesce(json_extract(source,'$.own'), 0)=0
+      AND (json_extract(source,'$.actorName') IS NOT NULL
+        OR json_extract(payload,'$.sender') IS NOT NULL)
+    ORDER BY at DESC, rowid DESC LIMIT 16
+  `).all(chatRef) as Record<string, any>[];
+  for (const row of rows) {
+    if (!belongsToInstance(row.source == null ? null : String(row.source), instanceId)) continue;
+    const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
+    if (evSource.own === true) continue;
+    if (typeof evSource.actorName === 'string' && evSource.actorName.trim()) {
+      return evSource.actorName.trim();
+    }
+    const evPayload = row.payload ? safeParse<Record<string, any>>(row.payload, {}) : {};
+    const sender = evPayload.sender;
+    if (sender && typeof sender === 'object') {
+      const candidate = typeof sender.card === 'string' && sender.card.trim()
+        ? sender.card.trim()
+        : typeof sender.nickname === 'string' && sender.nickname.trim()
+          ? sender.nickname.trim()
+          : undefined;
+      if (candidate) return candidate;
+    }
+  }
+  return undefined;
+}
+
+function resolveConversationDisplayName(
+  db: DatabaseSync,
+  chatRef: string,
+  platform: string,
+  instanceId: string,
+  chatType: ConversationType,
+  secrets: readonly string[],
+): string | null {
+  const explicit = readConversationName(db, chatRef);
+  const rawName = explicit ?? (platform !== 'local' && chatType === 'private'
+    ? readScopedExternalDmPeerName(db, chatRef, instanceId)
+    : undefined);
+  return rawName ? scrubText(rawName, secrets, 160) : null;
+}
+
 function convListItemFingerprint(item: ConversationListItem): string {
   return sha256Short(JSON.stringify([item.key, item.pinned, item.chatType, item.roomId, item.accountId, item.instanceId]), 16);
 }
@@ -706,8 +756,7 @@ export function listConversationsReadOnly(
 
         if (!latestEv && !latestAct && !isPinned) continue;
 
-        const rawName = readConversationName(db, ref);
-        const displayName = rawName ? scrubText(rawName, secrets, 160) : null;
+        const displayName = resolveConversationDisplayName(db, ref, inst.platform, inst.instanceId, parsed.type, secrets);
 
         let lastAt: number | null = null;
         let snippet: ConversationSnippet | null = null;
@@ -1083,8 +1132,7 @@ export function readConversationMessagesReadOnly(
 
     // Return oldest-to-newest within the page for direct chronological timeline rendering.
     const items: ConversationMessageItem[] = pageNewestFirst.reverse().map(({ _fp: _ignored, ...rest }) => rest);
-    const rawName = readConversationName(db, chatRef);
-    const displayName = rawName ? scrubText(rawName, secrets, 160) : null;
+    const displayName = resolveConversationDisplayName(db, chatRef, platform, instanceId, chatType, secrets);
 
     return {
       revision,
