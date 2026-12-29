@@ -2667,7 +2667,10 @@ export class WebUi {
       const credential = ephemeralKey && targetEnv
         ? (name: string) => (name === targetEnv ? ephemeralKey : baseCred(name))
         : baseCred;
-      return testModel(body.model, 60_000, credential, { requireVision: body.requireVision !== false });
+      return testModel(body.model, 60_000, credential, {
+        requireVision: body.requireVision !== false,
+        ...(targetEnv === CHATGPT ? { pricing: this.pricing.read() } : {}),
+      });
     });
     this.on('POST', '/api/probe/model', ({ body }) => {
       return probeModel(body.model, {

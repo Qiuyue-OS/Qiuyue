@@ -1,5 +1,5 @@
 import { CHATGPT, subscription } from './oauth-store.js';
-import { bindSubscription, type BoundSubscription } from './subscription.js';
+import { bindSubscription, SubscriptionPolicy, type BoundSubscription } from './subscription.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
@@ -75,6 +75,7 @@ function coversInterval(ranges: readonly [number, number][], start: number, end:
 
 export interface Brain {
   readonly streaming: boolean;
+  subscriptionRefusal?(purpose: 'thinking' | 'compaction'): string | undefined;
   readonly thought: ThoughtContext;
   run(observation: Observation): Promise<void>;
   review(observation: Observation): Promise<void>;
@@ -352,6 +353,7 @@ export class PiBrain implements Brain {
   private callStartedAt = 0;
   private activeRequest?: ModelRequest;
   private subscriptionSession?: BoundSubscription;
+  private readonly policy = new SubscriptionPolicy();
   /** Only ledger outcomes from the current turn's own tool invocations. */
   private readonly actionCalls = new Set<string>();
   /** The thought as it stood after its last completed turn, which a later failed call does not undo (ADR-0024). */
@@ -430,7 +432,7 @@ export class PiBrain implements Brain {
         this.subscriptionSession?.check();
         return stream(target, context, {
           ...options,
-          ...(this.subscriptionSession && { subscriptionSession: this.subscriptionSession.session }),
+          ...(this.subscriptionSession && this.policy.options(this.subscriptionSession.session, use.thinking)),
           sessionId: options?.sessionId ?? this.sessionId,
           cacheRetention: options?.cacheRetention ?? use.thinking.cacheRetention ?? 'short',
           maxTokens: Math.min(modelUse(config, owner).limits.outputReserveTokens, target.maxTokens),
@@ -723,6 +725,11 @@ export class PiBrain implements Brain {
         store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
+  }
+
+  subscriptionRefusal(purpose: 'thinking' | 'compaction') {
+    const policy = purpose === 'thinking' ? this.policy : this.compactor.policy;
+    return policy.blocked(this.credential, modelUse(this.config, this.owner)[purpose]);
   }
 
   /** A preempted thought takes no more steering while it winds down. */

@@ -29,7 +29,7 @@ import {
 } from '../store/queries.js';
 import { nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
 import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, redactHeaderFragments, type UnknownActionQuery } from '../store/conversations.js';
-import { estimateUsageCost, roundUsageCost, type PricingConfig } from './workbench.js';
+import { estimateUsageCost, roundUsageCost, subscriptionEstimate, type PricingConfig } from './workbench.js';
 
 export type AnalyticsWindow = '24h' | '7d' | '30d';
 
@@ -1207,10 +1207,10 @@ export class LifeReader {
         totals.totalTokens += reqTotal;
         if (reasoning !== null) totals.reasoning = (totals.reasoning ?? 0) + reasoning;
 
-        const configuredCost = pricing ? estimateUsageCost(pricing, provider, model, { input, cacheRead, cacheWrite, output }, billing.billingMode) : null;
-        const catalogCost = billing.billingMode && (!pricing || pricing.currency === 'USD') && Number.isFinite(usage.cost?.total) && usage.cost.total > 0
-          ? Number(usage.cost.total) : null;
-        const reqCost = configuredCost ?? catalogCost;
+        const counts = { input, cacheRead, cacheWrite, output };
+        const reqCost = billing.billingMode
+          ? subscriptionEstimate(pricing, provider, model, counts, usage.cost?.total).estimatedCost
+          : pricing ? estimateUsageCost(pricing, provider, model, counts) : null;
         if (reqCost !== null) {
           coveredCalls++;
           totalCost += reqCost;

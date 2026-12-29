@@ -644,3 +644,181 @@ test('a stale multi-tool turn keeps only dispatched actions, leaving new steerin
     assert.equal(f.sends(), 1);
   } finally { release.resolve(); await rt.stop(); }
 });
+
+for (const [status, code] of [
+  [403, 'subscription_sharing_user_not_eligible'],
+  [400, 'subscription_sharing_unsupported_capability'],
+  [503, 'subscription_sharing_usage_unavailable'],
+] as const) {
+  test(`automatic subscription recovery distinguishes HTTP ${status} without consuming unrelated budgets`, async t => {
+    const f = await brains(t, true);
+    f.cfg.limits.tickMs = 100_000;
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    let attempts = 0, reviews = 0;
+    t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+      const key = new Headers(init.headers).get('authorization');
+      if (key === 'Bearer sk-synthetic') { reviews++; return response(); }
+      attempts++;
+      if (key === 'Bearer synthetic-second' || (status === 503 && attempts > 1)) return response();
+      return Response.json({ error: { code, message: 'synthetic-first', param: 'model' } }, { status });
+    });
+    const rt = new LifeRuntime(f.cfg, f.store, f.main, f.reviewer);
+    try {
+      const original = event(f.store);
+      rt.start(); await rt.idle();
+      for (let i = 0; i < 2; i++) {
+        t.mock.timers.tick(31_000); await rt.tick(); await rt.idle();
+      }
+      assert.equal(attempts, status === 503 ? 2 : 1);
+      assert.equal(f.store.dailyCalls(), attempts);
+      assert.equal(f.store.event(original.id)?.status, status === 503 ? 'processed' : 'pending');
+      assert.equal(oauthStatus(f.file).status, 'ok');
+      if (status !== 503) {
+        f.cfg.memory.reflectionEveryEvents = 1;
+        f.store.setSetting('substantiveProcessedTotal', 4);
+        await rt.tick(); await rt.idle();
+        assert.equal(reviews, 1);
+        await f.switchAccount('second');
+        await rt.tick(); await rt.idle();
+        assert.equal(attempts, 2);
+        assert.equal(f.store.pending(), 0);
+      }
+    } finally { await rt.stop(); }
+  });
+}
+
+test('SSE error and HTTP 503 retain safe provider diagnostics before the SDK can discard them', async t => {
+  const f = await setup(t);
+  const id = 'req_aabbccdd11223344';
+  const code = 'subscription_sharing_usage_unavailable';
+  const detail = { code, param: 'tools', message: 'synthetic-first' };
+  let stream = true;
+  t.mock.method(globalThis, 'fetch', async () => stream
+    ? new Response('event: error\ndata: ' + JSON.stringify({ type: 'error', ...detail }) + '\n\n', {
+      headers: { 'content-type': 'text/event-stream', 'x-request-id': id },
+    })
+    : Response.json({ error: detail }, { status: 503, headers: { 'x-request-id': id } }));
+  const verify = (error: unknown) => {
+    const text = String(error);
+    assert.ok(text.includes(code) && text.includes(id) && text.includes('tools'));
+    if (!stream) assert.match(text, /503/);
+    assert.doesNotMatch(text, /synthetic-first|without response.completed/);
+    return true;
+  };
+  await assert.rejects(testModel(selected, 5000, f.credential), verify);
+  stream = false;
+  await assert.rejects(testModel(selected, 5000, f.credential), verify);
+  await assert.rejects(remoteModels(profile, fetch, f.credential), verify);
+});
+
+test('subscription trial estimate follows configured prices and currency with explicit provenance', async t => {
+  const f = await setup(t);
+  t.mock.method(globalThis, 'fetch', async () => response());
+  const rates = { input: 4, output: 16, cacheRead: 1, cacheWrite: 0 };
+  const trial = (currency: string, models: Record<string, typeof rates>) =>
+    testModel(selected, 5000, f.credential, { pricing: { currency, models } });
+  const catalog = await trial('USD', {});
+  assert.equal(catalog.estimatedCost, .000265);
+  assert.equal(catalog.currency, 'USD');
+  assert.equal(catalog.priceSource, 'catalog');
+  const priced = await trial('USD', { 'openai/gpt-4.1': rates });
+  assert.equal(priced.estimatedCost, .00053);
+  assert.equal(priced.priceSource, 'configured');
+  const missing = await trial('CNY', {});
+  assert.equal(missing.estimatedCost, null);
+  assert.equal(missing.currency, 'CNY');
+  assert.equal(missing.priceSource, null);
+});
+
+for (const newer of [false, true]) test(`repeated 401 keeps the active grant and safe diagnostic, concurrent rotation=${newer}`, async t => {
+  const f = await setup(t);
+  const id = 'req_fedcba9876543210';
+  let grants = 0, calls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    if (String(url).endsWith('/oauth/token')) {
+      grants++;
+      return Response.json({ access_token: 'synthetic-rotation', refresh_token: 'synthetic-renewed', scope: DIRECT_SCOPE, expires_in: 3600 });
+    }
+    if (++calls === 2 && newer) await updateOAuth(f.file, doc => { doc.accounts[ACCOUNT]!.accessToken = 'synthetic-latest'; });
+    if (calls > 2) {
+      assert.ok(new Headers(init.headers).get('authorization') === 'Bearer synthetic-' + (newer ? 'latest' : 'rotation'));
+      return response();
+    }
+    return Response.json({ error: { code: 'subscription_sharing_invalid_user', message: 'synthetic-rotation' } },
+      { status: 401, headers: { 'x-request-id': id } });
+  });
+  await assert.rejects(testModel(selected, 5000, f.credential), error => {
+    const text = String(error);
+    assert.ok(text.includes('401') && text.includes(id) && text.includes('subscription_sharing_invalid_user'));
+    assert.doesNotMatch(text, /sign in again|synthetic-/i);
+    return true;
+  });
+  assert.equal(calls, 2);
+  assert.equal(oauthStatus(f.file).status, 'ok');
+  assert.equal((await testModel(selected, 5000, f.credential)).stopReason, 'stop');
+  assert.equal(grants, 1);
+});
+
+test('with the main plan paused, idle compaction still uses only its explicitly selected independent key', async t => {
+  const f = await setup(t);
+  const cfg = config();
+  cfg.credentialsFile = f.credentialsFile;
+  cfg.model = selected;
+  cfg.limits.contextTokens = 64000;
+  Object.assign(cfg.compaction, { idleAfterMs: 0, contextTokens: 131072, keepRecentTokens: 1500,
+    summaryMaxTokens: 512, model: { ...selected, id: 'gpt-4.1-mini', apiKeyEnv: 'PAID' } });
+  const store = new Store(':memory:');
+  f.cleanup.defer(() => store.close());
+  let main!: PiBrain;
+  const tools = createTools(cfg, store, { execute: async () => { throw new Error('unexpected'); } }, () => main.thought);
+  main = new PiBrain(cfg, store, tools, undefined, undefined, undefined, f.credential);
+  let attempts = 0;
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    if (++attempts > 5) {
+      assert.ok(new Headers(init.headers).get('authorization') === 'Bearer sk-synthetic');
+      assert.equal(JSON.parse(String(init.body)).model, 'gpt-4.1-mini');
+    }
+    return response();
+  });
+  for (let i = 0; i < 5; i++) {
+    event(store, 'context ' + i + ' repeat'.repeat(2000));
+    await main.run(store.claim(20)!);
+  }
+  cfg.compaction.idleRatio = .001;
+  await updateOAuth(f.file, doc => { doc.accounts[ACCOUNT]!.quotaUntil = Date.now() + 60_000; });
+  const rt = new LifeRuntime(cfg, store, main);
+  try {
+    rt.start(); await rt.idle(); await rt.tick(); await rt.idle();
+    assert.equal(attempts, 6);
+    assert.ok(store.logs().some(log => log.kind === 'context_summary_completed'));
+  } finally { await rt.stop(); }
+});
+
+test('a corrected model on restart consumes the original pending input after a structured SSE capability refusal', async t => {
+  const f = await brains(t);
+  let calls = 0;
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    calls++;
+    return JSON.parse(String(init.body)).model === selected.id
+      ? response('failed', 'subscription_sharing_unsupported_capability') : response();
+  });
+  event(f.store);
+  const first = new LifeRuntime(f.cfg, f.store, f.main);
+  try {
+    first.start(); await first.idle();
+    t.mock.timers.tick(31_000); await first.tick(); await first.idle();
+    assert.equal(calls, 1);
+    assert.equal(f.store.pending(), 1);
+  } finally { await first.stop(); }
+  f.cfg.model = { ...selected, id: 'gpt-4.1-mini' };
+  let brain!: PiBrain;
+  const tools = createTools(f.cfg, f.store, { execute: async () => { throw new Error('unexpected'); } }, () => brain.thought);
+  brain = new PiBrain(f.cfg, f.store, tools, undefined, undefined, undefined, f.credential);
+  const restarted = new LifeRuntime(f.cfg, f.store, brain);
+  try {
+    restarted.start(); await restarted.idle();
+    assert.equal(calls, 2);
+    assert.equal(f.store.pending(), 0);
+  } finally { await restarted.stop(); }
+});

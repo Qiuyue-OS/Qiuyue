@@ -404,17 +404,9 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
         if (init?.signal?.aborted || (input instanceof Request && input.signal.aborted)) throw new Error();
         await resolveAccessToken(file, { session, force: true, rejected: token! });
         response = await send();
-        if (response.status === 401) {
-          await response.body?.cancel();
-          await updateOAuth(file, doc => {
-            const a = active(doc, session);
-            if (a.accessToken === token) {
-              clearTokens(a, 'reauth_required');
-              doc.generation = randomUUID();
-            }
-          });
-          return failure(401, REAUTH);
-        }
+        // A second admission rejection is not a terminal refresh error. It may
+        // even refer to a token already rotated by another caller. Report it
+        // through the same sanitized boundary without mutating the grant.
       }
       return await protectResponse(response, catalog, check, delay => recordCooldown(file, session, delay), token!);
     } catch (error) { return localError(error); }

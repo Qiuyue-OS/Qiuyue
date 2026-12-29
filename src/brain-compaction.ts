@@ -1,5 +1,5 @@
 import { CHATGPT, subscription } from './oauth-store.js';
-import { bindSubscription, type BoundSubscription } from './subscription.js';
+import { bindSubscription, SubscriptionPolicy, type BoundSubscription } from './subscription.js';
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normalizeContext, type AssistantMessage, type Message, type Model, type TextContent } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
@@ -153,6 +153,7 @@ function serializedPayloadBytes(messages: readonly AgentMessage[]): number {
 
 /** Working-context shrinking, continuity summarization, background idle consolidation, and overflow recovery. */
 export class ContextCompactor {
+  readonly policy = new SubscriptionPolicy();
   private background?: BackgroundCompaction;
   constructor(private readonly host: CompactionHost) {}
 
@@ -461,6 +462,8 @@ export class ContextCompactor {
     const session = sized && use.compaction.apiKeyEnv === CHATGPT
       ? bindSubscription(this.host.credential, background ? undefined : this.host.getSubscription()?.session) : undefined;
     if (background) background.session = session;
+    const refused = session && this.policy.blocked(this.host.credential, use.compaction);
+    if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
     for (let attempt = 0; sized && !result && attempt <= config.compaction.retries; attempt++) {
       ensureCurrent(store, thought, signal);
       session?.ready();
@@ -485,7 +488,7 @@ export class ContextCompactor {
         // without busting the same-route prompt cache on the first attempt.
         const toolChoice = !sameRoute || attempt > 0 ? 'none' as const : undefined;
         const responseWork = (async () => (await stream(model, normalizeContext({ messages: toModelMessages(portable, { mergeUsers: compactionMergeUsers }) }), {
-          ...(session && { subscriptionSession: session.session }),
+          ...(session && this.policy.options(session.session, use.compaction)),
           apiKey: session ? undefined : this.host.credential(use.compaction.apiKeyEnv),
           reasoning: effectiveCompactionLevel === 'off' ? undefined : effectiveCompactionLevel,
           sessionId: sameRoute ? this.host.getSessionId() : undefined,

@@ -130,9 +130,9 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
     if (target.provider !== model.provider || target.api !== model.api || target.baseUrl !== model.baseUrl || target.id !== model.id) {
       throw new Error('ChatGPT requires the configured OpenAI Responses model.');
     }
-    const { subscriptionSession, ...piOptions } = request;
+    const { subscriptionSession, onSubscriptionRefused, ...piOptions } = request;
     return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions,
-      safe => models.streamSimple(capped, context, safe));
+      safe => models.streamSimple(capped, context, safe), onSubscriptionRefused);
   };
   return { model, stream };
 }

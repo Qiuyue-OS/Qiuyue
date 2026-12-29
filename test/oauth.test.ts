@@ -274,9 +274,17 @@ test('OpenAI Responses strips unsupported settings, retries 401 once and preserv
   assert.equal(tested.text, 'OK');
   assert.ok(tested.usage.cost.total > 0);
   state.rejected = 2;
-  await assert.rejects(testModel(model, 10_000, credentials.get), /Sign in again/);
+  await assert.rejects(testModel(model, 10_000, credentials.get), /HTTP 401/);
   assert.equal(grants.length, 3);
   assert.equal(requests.length, 5);
+  assert.equal(oauthStatus(file).status, 'ok');
+  assert.equal(readOAuth(file).accounts[ACCOUNT]?.accessToken, 'private-access-3');
+  // Only a failed refresh confirming unusable credentials requires another sign-in.
+  state.invalid = true;
+  state.rejected = 1;
+  await assert.rejects(testModel(model, 10_000, credentials.get), /Sign in again/);
+  assert.equal(grants.length, 4);
+  assert.equal(requests.length, 6);
   assert.equal(oauthStatus(file).status, 'reauth_required');
 });
 

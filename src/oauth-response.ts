@@ -37,7 +37,9 @@ async function safeError(raw: any, headers: Headers, record: RecordDelay, status
     message: quota ? quotaMessage(retry)
       : code === 'rate_limit_exceeded' || status === 429 ? 'ChatGPT rate limited this request. Try again later.'
       : code === 'subscription_sharing_usage_unavailable' ? 'ChatGPT usage is temporarily unavailable. Try again later.'
-      : `ChatGPT request failed${status ? ' (HTTP ' + status + ')' : ''}. Check model access and request settings.`,
+      : code === 'subscription_sharing_user_not_eligible' ? 'ChatGPT plan usage is unavailable for this account or workspace. Check eligibility before retrying.'
+      : code === 'subscription_sharing_unsupported_capability' ? 'ChatGPT does not support this capability. Correct the request settings before retrying.'
+      : 'ChatGPT request failed. Check model access and request settings.',
   };
 }
 
@@ -60,14 +62,14 @@ function safeUsage(raw: any) {
 export type FailedUsage = ReturnType<typeof safeUsage>;
 
 /** Accept only messages rebuilt by protectResponse or the local grant transport. */
-export function subscriptionDiagnostic(error: { code?: string; message: string; param?: string }, requestId?: string | null) {
-  return [error.message, error.code, error.param, requestId].filter(Boolean).join(' ');
+export function subscriptionDiagnostic(error: { code?: string; message: string; param?: string; status?: number }, requestId?: string | null) {
+  return [error.message, error.status && `HTTP ${error.status}`, error.code, error.param, requestId].filter(Boolean).join(' ');
 }
 
 export async function subscriptionHttpError(response: Response) {
   const body = await response.json().catch(() => undefined);
-  return body?.error ? subscriptionDiagnostic(body.error, response.headers.get('x-request-id'))
-    : `ChatGPT request failed (HTTP ${response.status}).`;
+  const error = body?.error ?? { status: response.status, message: 'ChatGPT request failed.' };
+  return { code: error.code as string | undefined, message: subscriptionDiagnostic(error, response.headers.get('x-request-id')) };
 }
 
 export function failure(status: number, message: string, code = 'chatgpt_request_failed') {
@@ -104,7 +106,10 @@ async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers:
       }
       const encoded = JSON.stringify(event);
       if (encoded.includes(token)) throw new Error('Private data in ChatGPT event.');
-      yield encoder.encode('event: ' + event.type + '\ndata: ' + encoded + '\n\n');
+      // The OpenAI SDK throws on an SSE event named "error" before Pi's
+      // observer sees it. Keep the typed JSON and use the default SSE event.
+      const prefix = event.type === 'error' ? '' : 'event: ' + event.type + '\n';
+      yield encoder.encode(prefix + 'data: ' + encoded + '\n\n');
     }
     if (done) return;
   }

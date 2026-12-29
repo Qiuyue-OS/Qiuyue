@@ -184,17 +184,18 @@ export class LifeRuntime {
       // Events received above (due wakes) are stamped after `now`; time them against a later clock.
       let checkedAt = Date.now();
       const idle = !this.work && pending.first === undefined && checkedAt - this.settledAt >= this.config.compaction.idleAfterMs;
-      const blocked = this.subscriptionPause(this.config.model.apiKeyEnv);
+      const blocked = this.subscriptionPause(this.config.model.apiKeyEnv) || this.brain.subscriptionRefusal?.('thinking');
       if (now < this.retryAfter) return;
-      if (this.reviewer && !this.subscriptionPause((this.config.review?.model ?? this.config.model).apiKeyEnv)) {
+      if (this.reviewer && !this.reviewer.subscriptionRefusal?.('thinking')
+        && !this.subscriptionPause((this.config.review?.model ?? this.config.model).apiKeyEnv)) {
         this.startReview(idle || (!!blocked && !this.work), now);
         if (idle) this.startRevisit(now);
       }
-      if (blocked) return;
       if (this.work && !this.brain.streaming) return;
-      if (idle && settings.lifeEnabled && this.offerFreeTime(now)) { pending = this.store.pendingTiming(settings.lifeEnabled, resting, now); checkedAt = Date.now(); }
-      if (!this.ready(pending, checkedAt, resting)) {
+      if (!blocked && idle && settings.lifeEnabled && this.offerFreeTime(now)) { pending = this.store.pendingTiming(settings.lifeEnabled, resting, now); checkedAt = Date.now(); }
+      if (blocked || !this.ready(pending, checkedAt, resting)) {
         if (idle && !this.consolidated && !this.consolidating && pending.first === undefined
+          && !this.brain.subscriptionRefusal?.('compaction')
           && !this.subscriptionPause((this.config.compaction.model ?? this.config.model).apiKeyEnv)) this.consolidate();
         return;
       }
@@ -227,7 +228,8 @@ export class LifeRuntime {
             });
             return;
           }
-          this.store.log('thought_error', { message: errorText(error) }); this.retryAfter = Date.now() + 30_000;
+          this.store.log('thought_error', { message: errorText(error) });
+          if (!this.brain.subscriptionRefusal?.('thinking')) this.retryAfter = Date.now() + 30_000;
         }).finally(() => {
           if (timeout !== undefined) clearTimeout(timeout);
           this.store.releaseClaims(); this.work = undefined;
@@ -311,7 +313,7 @@ export class LifeRuntime {
       finished?.();
     }).catch(error => {
       const paused = this.subscriptionPause((this.config.review?.model ?? this.config.model).apiKeyEnv);
-      const retry = error instanceof SubscriptionChanged || paused ? 0 : Date.now() + 600_000;
+      const retry = error instanceof SubscriptionChanged || paused || reviewer.subscriptionRefusal?.('thinking') ? 0 : Date.now() + 600_000;
       if (kind === 'review') this.reviewAfter = retry;
       else this.revisitAfter = retry;
       this.store.log('review_stopped', { message: errorText(error), ...(reviewState.cancelled ? { reason: 'task_cancelled' } : {}) });
@@ -377,6 +379,7 @@ export class LifeRuntime {
     this.consolidated = true; this.consolidationGeneration = this.store.settings().generation;
     this.activeCompaction = compactionState;
     this.consolidating = this.brain.consolidate().catch(error => {
+      if (this.brain.subscriptionRefusal?.('compaction')) this.consolidated = false;
       this.store.log('consolidation_stopped', { message: errorText(error), ...(compactionState.cancelled ? { reason: 'task_cancelled' } : {}) });
     }).finally(() => {
       this.consolidating = undefined;

@@ -58,6 +58,7 @@ function failedUsage(model: Model<Api>, raw: FailedUsage): Usage | undefined {
 export function streamSubscription(
   credential: CredentialReader, model: string, bound: SubscriptionSession | undefined, options: ModelsSimpleStreamOptions,
   start: (options: ModelsSimpleStreamOptions) => AssistantMessageEventStream,
+  onRefused?: (code: string) => void,
 ) {
   const session = bindSubscription(credential, bound);
   let requestId: string | null = null;
@@ -65,6 +66,7 @@ export function streamSubscription(
   let completed = false;
   let failedCounts: Usage | undefined;
   let failure: string | undefined;
+  let refusal: string | undefined;
   const source = start({
     ...options,
     maxRetries: 0,
@@ -74,7 +76,11 @@ export function streamSubscription(
       catch { failure = invalidPayload; throw new Error(invalidPayload); }
       const response = await send(input, { ...init, body });
       requestId = response.headers.get('x-request-id');
-      if (!response.ok) failure = await subscriptionHttpError(response.clone());
+      if (!response.ok) {
+        const error = await subscriptionHttpError(response.clone());
+        failure = error.message;
+        if (response.status === 400 || response.status === 403) refusal = error.code;
+      }
       return response;
     },
     onProviderStreamEvent: async (event, target) => {
@@ -85,6 +91,7 @@ export function streamSubscription(
         if (event.type === 'response.failed' || event.type === 'error') {
           failedCounts = failedUsage(target, result?.usage as FailedUsage);
           const error = record(result?.error) ? result.error : event;
+          refusal = typeof error.code === 'string' ? error.code : undefined;
           failure = typeof error.message === 'string' ? subscriptionDiagnostic({
             message: error.message, code: typeof error.code === 'string' ? error.code : undefined,
             param: typeof error.param === 'string' ? error.param : undefined,
@@ -101,7 +108,11 @@ export function streamSubscription(
         output.push(event);
         continue;
       }
-      try { session.check(); } catch { failure ??= 'ChatGPT session changed. Start a new request.'; }
+      try { session.check(); }
+      catch { refusal = undefined; failure ??= 'ChatGPT session changed. Start a new request.'; }
+      if (refusal === 'subscription_sharing_user_not_eligible' || refusal === 'subscription_sharing_unsupported_capability') {
+        onRefused?.(refusal);
+      }
       if (event.type === 'done' && completed && !failure) output.push(event);
       else {
         // Upstream messages can echo credentials. Only expose fixed local diagnostics.

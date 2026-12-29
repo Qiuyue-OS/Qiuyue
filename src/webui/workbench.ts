@@ -79,6 +79,19 @@ export function estimateUsageCost(
   return billingMode === 'subscription' ? roundUsageCost(total) : Math.round(total * 1_000_000) / 1_000_000;
 }
 
+export function subscriptionEstimate(
+  pricing: PricingConfig | undefined, provider: string, model: string,
+  usage: { input: number; cacheRead: number; cacheWrite: number; output: number }, catalogCost?: number,
+) {
+  const currency = pricing?.currency ?? 'USD';
+  const configured = pricing && estimateUsageCost(pricing, provider, model, usage, 'subscription');
+  if (configured != null) return { currency, estimatedCost: configured, priceSource: 'configured' as const };
+  if (currency === 'USD' && catalogCost !== undefined && Number.isFinite(catalogCost) && catalogCost > 0) {
+    return { currency, estimatedCost: catalogCost, priceSource: 'catalog' as const };
+  }
+  return { currency, estimatedCost: null, priceSource: null };
+}
+
 /** Operator-owned per-1M token pricing rates, stored under data/webui/pricing.json (ADR-0020). */
 export class PricingStore {
   constructor(private readonly path: string) {}

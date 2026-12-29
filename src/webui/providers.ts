@@ -12,6 +12,7 @@ import type { Config } from '../config.js';
 import { compatKeysForApi, createModelBackend, supportedThinkingLevels, validateModelConfig, type ModelConfig } from '../model.js';
 import { EmbeddingClient } from '../embedding.js';
 import { hash } from './files.js';
+import { subscriptionEstimate, type PricingConfig } from './workbench.js';
 import { credentialTarget, firstCredentialName, trimCredentialName } from './public/credential-target.js';
 
 export const providerApis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions'] as const;
@@ -103,7 +104,7 @@ export async function remoteModelEntries(profile: ProviderProfile, request: type
   if (profile.apiKeyEnv === CHATGPT) {
     const session = bindSubscription(credential);
     const response = await session.fetch(request)(RESOURCE + '/models', { method: 'GET', signal, redirect: 'error' });
-    if (!response.ok) throw new Error(await subscriptionHttpError(response));
+    if (!response.ok) throw new Error((await subscriptionHttpError(response)).message);
     const body = await response.json() as { models?: { slug?: unknown; display_name?: unknown; visibility?: unknown }[] };
     session.check();
     if (!Array.isArray(body?.models)) throw new Error('ChatGPT did not return a model list.');
@@ -161,7 +162,7 @@ export async function testModel(
   config: ModelConfig,
   timeoutMs = 60_000,
   credential: CredentialReader = environmentCredential,
-  options: { requireVision?: boolean; probeImage?: boolean } = {},
+  options: { requireVision?: boolean; probeImage?: boolean; pricing?: PricingConfig } = {},
 ) {
   validateModelConfig(config);
   const { model, stream } = createModelBackend(config, credential, options);
@@ -178,8 +179,8 @@ export async function testModel(
   const reply = await stream(model, context, { maxTokens: Math.min(reasoning ? 4096 : 1024, model.maxTokens), reasoning, signal: AbortSignal.timeout(timeoutMs) }).result();
   if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? `The model stopped: ${reply.stopReason}.`);
   const text = reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
-  const estimate = config.apiKeyEnv === CHATGPT
-    ? { estimatedCost: reply.usage.cost.total > 0 ? reply.usage.cost.total : null } : {};
+  const estimate: Partial<ReturnType<typeof subscriptionEstimate>> = config.apiKeyEnv === CHATGPT
+    ? subscriptionEstimate(options.pricing, model.provider, model.id, reply.usage, reply.usage.cost.total) : {};
   return { ...subscription(config.apiKeyEnv), ...estimate, ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage };
 }
 
