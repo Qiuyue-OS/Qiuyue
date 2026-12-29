@@ -104,9 +104,9 @@ export function assertNotCredentialDocument(text: string): void {
   if (!trimmed.startsWith('{')) return;
   let value: unknown;
   try { value = JSON.parse(trimmed); } catch { return; }
-  if (value && typeof value === 'object' && 'version' in value && value.version === 1 &&
+  if (value && typeof value === 'object' && 'version' in value && (value.version === 1 || value.version === 2) &&
     (('credentials' in value && value.credentials && typeof value.credentials === 'object' && !Array.isArray(value.credentials))
-      || ('accounts' in value && value.accounts && typeof value.accounts === 'object' && 'openai-chatgpt' in value.accounts))) {
+      || ('accounts' in value && value.accounts && typeof value.accounts === 'object' && ('openai-chatgpt' in value.accounts || 'extAgentHostId' in value)))) {
     throw new Error('Choose a text file separate from credentials.');
   }
 }

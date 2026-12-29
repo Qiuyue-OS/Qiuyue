@@ -50,6 +50,22 @@ export function credentialPaths(configPath: string, file: unknown = 'credentials
   return paths;
 }
 
+/** Only an installation with no configuration can use the setup default.
+ * Repair-mode fallback must never switch a destructive action to another profile. */
+export function oauthPathForConfig(path: string) {
+  rejectOAuthPath(path);
+  let text: string;
+  try { text = readFileSync(path, 'utf8'); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return oauthFile(credentialPaths(path).file);
+    throw new Error('Cannot read configuration for ChatGPT sign-in.');
+  }
+  let raw;
+  try { raw = JSON.parse(text); } catch { /* no JSON excerpts */ }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Repair the configuration before managing ChatGPT sign-in.');
+  return oauthFile(credentialPaths(path, raw.credentialsFile).file);
+}
+
 /** One immutable view of credentials. Only names, sources and masked values leave the management API. */
 export class Credentials {
   #environment: NodeJS.ProcessEnv;

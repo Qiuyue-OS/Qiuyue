@@ -1,6 +1,6 @@
 import { CHATGPT, credentialReady, logout, oauthFile, oauthStatus } from '../oauth-store.js';
 import { OpenAILogins } from '../oauth-openai.js';
-import { CredentialConflictError, Credentials, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
+import { oauthPathForConfig, CredentialConflictError, Credentials, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { sameConfigPath, setPrivateMode } from '../platform-io.js';
@@ -587,7 +587,7 @@ export class WebUi {
   private page?: { html: string; csp: string };
   private lifePage?: { html: string; csp: string };
   private readonly logins = new OpenAILogins();
-  private oauthPath() { return oauthFile(this.files.credentials().paths.file); }
+  private oauthPath() { return oauthPathForConfig(this.files.configPath); }
   private readonly lifeAccess = new LifeAccess();
   constructor(configPath: string, private token: string, paths: Paths, options: WebUiOptions = {}) {
     this.files = new OperatorFiles(configPath);
@@ -2577,14 +2577,15 @@ export class WebUi {
 
     this.on('GET', '/api/providers', () => ({ providers: this.providers.list(this.files.raw()) }));
     this.on('GET', '/api/oauth/openai/status', () => oauthStatus(this.oauthPath()));
-    this.on('POST', '/api/oauth/openai/start', ({ port, body }) => this.logins.start(this.oauthPath(), body.port ?? port));
+    this.on('POST', '/api/oauth/openai/start', ({ port, body }) => this.logins.start(this.oauthPath(), body.port ?? port, '/auth/openai/callback', body));
     this.on('POST', '/api/oauth/openai/complete', ({ body }) => {
       if (typeof body.sessionId !== 'string' || typeof body.redirectUrl !== 'string') throw new HttpError(400, 'Expected sessionId and redirectUrl.');
       return this.logins.complete(this.oauthPath(), body.redirectUrl, body.sessionId);
     });
     this.on('POST', '/api/oauth/openai/logout', () => {
+      const file = this.oauthPath();
       this.logins.clear();
-      return logout(this.oauthPath());
+      return logout(file);
     });
     this.on('PUT', '/api/providers', ({ body }) => ({ providers: this.providers.save(body.providers) }));
     this.on('POST', '/api/providers/models', ({ body }) => {
@@ -3041,7 +3042,8 @@ export class WebUi {
       if (this.reopenRequired || this.changingProfile) return send(response, 409, 'Profile unavailable.', 'text/plain');
       this.activeRequests++;
       try {
-        await this.logins.complete(this.oauthPath(), 'http://' + request.headers.host + url.pathname + url.search);
+        const signed = await this.logins.complete(this.oauthPath(), 'http://' + request.headers.host + url.pathname + url.search);
+        if (!signed.planEnabled) return send(response, 200, '<!doctype html><title>ChatGPT</title>Signed in. ChatGPT plan usage is disabled. You may close this page.', types['.html']);
         return send(response, 200, '<!doctype html><title>ChatGPT</title>Signed in to ChatGPT. You may close this page.', types['.html']);
       } catch {
         return send(response, 400, '<!doctype html><title>ChatGPT</title>ChatGPT sign-in failed. Try again from the operator page.', types['.html']);
@@ -3200,6 +3202,13 @@ export class WebUi {
         const limit = url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
           : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
         const body = method === 'GET' ? {} : await readBody(request, limit);
+        // The repair UI can fall back to default credentials on malformed JSON.
+        // Subscription calls must never silently select that sibling profile.
+        if ((body?.provider?.apiKeyEnv === CHATGPT || body?.model?.apiKeyEnv === CHATGPT)
+          && ['/api/providers/models', '/api/test/model', '/api/probe/model', '/api/eval/model', '/api/eval/run'].includes(url.pathname)) {
+          this.oauthPath();
+          if (body.apiKey) throw new HttpError(400, 'Leave the API key empty for ChatGPT.');
+        }
         const result = await route.handler({ port: request.socket.localPort, url, body, params: match.slice(1), session });
         if (result instanceof BinaryMedia) {
           // An asynchronous voice lookup may have raced a forget or a revoke.

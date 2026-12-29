@@ -1,4 +1,5 @@
-import { randomUUID } from 'node:crypto';
+import { ISSUER, revokeSession } from './oauth-identity.js';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { dirname, join } from 'node:path';
@@ -12,29 +13,57 @@ export const DIRECT_SCOPE = 'chatgpt.tokens.use.direct';
 export const ACCOUNT = 'openai-chatgpt';
 export const REAUTH = 'Sign in again with ChatGPT using qiuyue auth openai login.';
 
+export type CallbackPath = '/auth/openai/callback' | '/auth/callback';
+export const issuedClient = (v: unknown): v is string => typeof v === 'string' && /^oaiapp_[\w-]{1,240}$/.test(v);
 export interface Account {
+  accountId: string;
   provider: 'openai';
   billingMode: 'subscription';
   clientId: string;
   extAgentHostId: string;
-  callbackPath?: '/auth/openai/callback' | '/auth/callback';
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number;
+  callbackPath: CallbackPath;
+  issuer?: string;
+  subject?: string;
+  nonce?: string;
+  accessToken?: string;
+  refreshToken?: string;
+  expiresAt?: number;
   earliestRefreshAt?: number;
   scopes: string[];
   accountLabel?: string;
   plan?: string;
   updatedAt: number;
-  status: 'ok' | 'reauth_required';
+  status: 'ok' | 'plan_disabled' | 'reauth_required' | 'signed_out' | 'revoking';
   quotaUntil?: number;
+  backoffUntil?: number;
+  rateLimitUntil?: number;
 }
 
 interface Document {
-  version: 1;
+  version: 2;
   accounts: { [ACCOUNT]?: Account };
+  saved: Account[];
   extAgentHostId?: string;
   generation?: string;
+  retry?: { clientId: string; callbackPath: CallbackPath };
+}
+
+export function registrations(doc: Document) {
+  const active = doc.accounts[ACCOUNT];
+  return active ? [active, ...doc.saved] : doc.saved;
+}
+
+export function clearTokens(a: Account, status: 'reauth_required' | 'signed_out') {
+  a.status = status;
+  a.scopes = [];
+  delete a.accessToken;
+  delete a.refreshToken;
+  delete a.expiresAt;
+  delete a.earliestRefreshAt;
+  delete a.nonce;
+  delete a.quotaUntil;
+  delete a.backoffUntil;
+  delete a.rateLimitUntil;
 }
 
 function readLock(path: string) {
@@ -112,61 +141,126 @@ export function oauthFile(credentialsFile: string) {
   return join(dirname(credentialsFile), 'credentials.oauth.json');
 }
 
+const hostId = (s: unknown) => typeof s === 'string' && /^urn:uuid:[a-f0-9-]{36}$/i.test(s);
+const validPath = (s: unknown) => s === '/auth/openai/callback' || s === '/auth/callback';
+const nonempty = (s: unknown): s is string => typeof s === 'string' && !!s && !/[\s\0]/.test(s);
+
+function parseDocument(doc: any): Document {
+  if (!doc?.accounts || typeof doc.accounts !== 'object' || Array.isArray(doc.accounts)
+    || Object.keys(doc.accounts).some(k => k !== ACCOUNT)
+    || (doc.extAgentHostId !== undefined && !hostId(doc.extAgentHostId))) throw new Error();
+  const a = doc.accounts[ACCOUNT];
+  if (doc.version === 1) {
+    // The preview decoded display metadata without authenticating it. Keep only
+    // registration coordinates and require a new verified sign-in before use.
+    if (a !== undefined && (a?.provider !== 'openai' || a.billingMode !== 'subscription'
+      || !issuedClient(a.clientId) || !hostId(a.extAgentHostId)
+      || (a.callbackPath !== undefined && !validPath(a.callbackPath)))) throw new Error();
+    if ((!a && !doc.extAgentHostId) || (a && doc.extAgentHostId && a.extAgentHostId !== doc.extAgentHostId)
+      || Object.keys(doc).some(k => !['version', 'accounts', 'generation', 'extAgentHostId'].includes(k))) throw new Error();
+    return {
+      version: 2, extAgentHostId: doc.extAgentHostId ?? a.extAgentHostId, saved: [],
+      generation: doc.generation, accounts: a ? { [ACCOUNT]: {
+        accountId: createHash('sha256').update(a.clientId).digest('hex').slice(0, 32), provider: 'openai', billingMode: 'subscription',
+        clientId: a.clientId, extAgentHostId: a.extAgentHostId, callbackPath: a.callbackPath ?? '/auth/openai/callback',
+        scopes: [], updatedAt: Date.now(), status: 'reauth_required',
+      } } : {},
+    };
+  }
+  if ((ACCOUNT in doc.accounts && !a) || doc.version !== 2 || !Array.isArray(doc.saved) || !hostId(doc.extAgentHostId)
+    || (doc.generation !== undefined && !nonempty(doc.generation))
+    || (doc.retry !== undefined && (!issuedClient(doc.retry?.clientId) || !validPath(doc.retry.callbackPath)))) throw new Error();
+  const ids = new Set(), clients = new Set();
+  for (const account of registrations(doc)) {
+    if (!account || account.provider !== 'openai' || account.billingMode !== 'subscription'
+      || !issuedClient(account.clientId) || !nonempty(account.accountId)
+      || ids.has(account.accountId) || clients.has(account.clientId)
+      || account.extAgentHostId !== doc.extAgentHostId || !validPath(account.callbackPath)
+      || !['ok', 'plan_disabled', 'reauth_required', 'signed_out', 'revoking'].includes(account.status)
+      || !Array.isArray(account.scopes) || !account.scopes.every(nonempty)
+      || [account.accessToken, account.refreshToken].some(v => v !== undefined && !nonempty(v))
+      || [account.expiresAt, account.earliestRefreshAt, account.quotaUntil, account.backoffUntil, account.rateLimitUntil]
+        .some(v => v !== undefined && !Number.isFinite(v))
+      || [account.accountLabel, account.plan, account.subject].some(v => v !== undefined && typeof v !== 'string')
+      || (['ok', 'plan_disabled'].includes(account.status)
+        && (!doc.generation || account.issuer !== ISSUER || !account.subject?.trim() || !nonempty(account.nonce)))
+      || (account.status === 'ok' && (!account.scopes.includes(DIRECT_SCOPE)
+        || !account.accessToken || !account.refreshToken || !account.expiresAt))) throw new Error();
+    ids.add(account.accountId);
+    clients.add(account.clientId);
+  }
+  if (clients.has(doc.retry?.clientId)) throw new Error();
+  return doc;
+}
+
 export function readOAuth(file: string): Document {
   try {
     const stat = lstatSync(file);
     if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
-    const doc = JSON.parse(readFileSync(file, 'utf8'));
-    const a = doc?.accounts?.[ACCOUNT];
-    if ((doc?.extAgentHostId !== undefined && !/^urn:uuid:[a-f0-9-]{36}$/i.test(doc.extAgentHostId))
-      || doc?.version !== 1 || !doc.accounts || typeof doc.accounts !== 'object' || Array.isArray(doc.accounts)
-      || (a !== undefined && (a?.provider !== 'openai' || a.billingMode !== 'subscription'
-        || !['ok', 'reauth_required'].includes(a.status) || !Number.isFinite(a.expiresAt)
-        || !Array.isArray(a.scopes) || !a.scopes.includes(DIRECT_SCOPE)
-        || ![a.clientId, a.extAgentHostId, a.accessToken, a.refreshToken].every(v => typeof v === 'string' && v && !/[\s\0]/.test(v))
-        || !/^oaiapp_[\w-]+$/.test(a.clientId) || !/^urn:uuid:[a-f0-9-]{36}$/i.test(a.extAgentHostId)
-        || (a.callbackPath !== undefined && !['/auth/callback', '/auth/openai/callback'].includes(a.callbackPath))
-        || (a.earliestRefreshAt !== undefined && !Number.isFinite(a.earliestRefreshAt))
-        || (a.quotaUntil !== undefined && !Number.isFinite(a.quotaUntil))
-        || [a.accountLabel, a.plan].some(v => v !== undefined && typeof v !== 'string')))) throw new Error();
-    return doc;
+    return parseDocument(JSON.parse(readFileSync(file, 'utf8')));
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, accounts: {} };
-    throw new Error('Cannot read the private ChatGPT OAuth file.');
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 2, accounts: {}, saved: [] };
+    throw new Error('Cannot read the private ChatGPT OAuth file. Check the file and owner-only permissions.');
   }
 }
 
-export function updateOAuth<T>(file: string, change: (doc: Document) => T | Promise<T>) {
+export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint: () => void) => T | Promise<T>) {
   return withFileLock(file + '.lock', async assertOwner => {
     const doc = readOAuth(file);
-    const original = JSON.stringify(doc);
-    const result = await change(doc);
-    if (original !== JSON.stringify(doc)) {
+    let original = JSON.stringify(doc);
+    const checkpoint = () => {
+      if (original === JSON.stringify(doc)) return;
       assertOwner();
+      parseDocument(doc);
       writePrivate(file, JSON.stringify(doc, null, 2) + '\n');
-    }
+      original = JSON.stringify(doc);
+    };
+    const result = await change(doc, checkpoint);
+    checkpoint();
     return result;
   });
 }
 
 export function oauthStatus(file: string) {
-  const account = readOAuth(file).accounts[ACCOUNT];
-  const quotaUntil = account?.quotaUntil && account.quotaUntil > Date.now() ? account.quotaUntil : undefined;
+  const doc = readOAuth(file);
+  const account = doc.accounts[ACCOUNT];
+  const future = (v?: number) => v && v > Date.now() ? v : undefined;
+  const quotaUntil = future(account?.quotaUntil);
+  const backoffUntil = future(account?.backoffUntil);
+  const rateLimitUntil = future(account?.rateLimitUntil);
   return {
-    billingMode: 'subscription', status: account?.status ?? 'signed_out',
-    accountLabel: account?.accountLabel, plan: account?.plan, clientIdPrefix: account?.clientId.slice(0, 12),
+    billingMode: 'subscription' as const, status: account?.status ?? 'signed_out',
+    accountId: account?.accountId, accountLabel: account?.accountLabel, plan: account?.plan,
+    clientIdPrefix: account?.clientId.slice(0, 12), planEnabled: account?.status === 'ok',
+    accounts: registrations(doc).map(a => ({
+      accountId: a.accountId, accountLabel: a.accountLabel, plan: a.plan, active: a === account, status: a.status,
+    })),
+    registrationPending: !!doc.retry,
     expiresAt: account?.expiresAt, earliestRefreshAt: account?.earliestRefreshAt,
-    quotaExceeded: !!quotaUntil, quotaUntil,
+    quotaExceeded: !!(quotaUntil || backoffUntil), quotaUntil, backoffUntil, rateLimitUntil,
+    retryAt: Math.max(quotaUntil ?? 0, backoffUntil ?? 0, rateLimitUntil ?? 0) || undefined,
   };
 }
 
 export async function logout(file: string) {
-  await updateOAuth(file, doc => {
-    doc.extAgentHostId ??= doc.accounts[ACCOUNT]?.extAgentHostId;
-    delete doc.accounts[ACCOUNT];
+  const revocation = await updateOAuth(file, async (doc, checkpoint) => {
+    const account = doc.accounts[ACCOUNT];
+    doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
     doc.generation = randomUUID();
+    if (!account) return 'not_needed';
+    const refresh = account.refreshToken;
+    // Publish the invalidation before waiting on discovery or revocation.
+    // A process interrupted here can resume logout but cannot send any requests.
+    account.status = 'revoking';
+    checkpoint();
+    const confirmed = refresh && await revokeSession(account.clientId, refresh);
+    clearTokens(account, 'signed_out');
+    return !refresh ? 'not_needed' : confirmed ? 'confirmed' : 'unconfirmed';
   });
-  return oauthStatus(file);
+  return {
+    ...oauthStatus(file), revocation,
+    ...(revocation === 'unconfirmed' ? { warning: 'Remote revocation was not confirmed. Disconnect the app in ChatGPT Settings.' } : {}),
+  };
 }
 
 export function credentialReady(name: string, credential: CredentialReader) {
@@ -179,8 +273,7 @@ export function subscription(name?: string) {
 
 export function oauthSecrets(file?: string) {
   if (file) try {
-    const a = readOAuth(file).accounts[ACCOUNT];
-    if (a) return [a.accessToken, a.refreshToken];
+    return registrations(readOAuth(file)).flatMap(a => [a.accessToken, a.refreshToken].filter(nonempty));
   } catch { /* A file being repaired must not disable existing filters. */ }
   return [];
 }

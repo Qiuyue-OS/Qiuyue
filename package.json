@@ -51,6 +51,7 @@
     "@mozilla/readability": "0.6.0",
     "@qiuyue-os/app-sdk": "file:sdk/app-sdk",
     "htm": "3.1.1",
+    "jose": "6.3.1",
     "linkedom": "0.18.15",
     "markdown-it": "15.0.3",
     "preact": "10.28.2",

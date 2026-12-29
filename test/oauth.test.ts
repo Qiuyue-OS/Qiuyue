@@ -1,9 +1,12 @@
+import { createBackup } from '../src/backup.js';
+import { handleControl } from '../src/control.js';
 import { evalModel } from '../src/eval.js';
 import { probeModel } from '../src/probe.js';
 import { inspectHealth } from '../src/health.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { SignJWT } from 'jose';
+import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -15,8 +18,8 @@ import { normalizeContext } from '@earendil-works/pi-ai';
 import { config, event, fixture } from './helpers.js';
 import { runCli } from '../src/cli.js';
 import { Credentials, createRedactionSecretSource, redactKnownValues } from '../src/credentials.js';
-import { ACCOUNT, CHATGPT, RESOURCE, oauthStatus, readOAuth, updateOAuth, withFileLock } from '../src/oauth-store.js';
-import { OpenAILogins, resolveAccessToken } from '../src/oauth-openai.js';
+import { ACCOUNT, CHATGPT, RESOURCE, logout, oauthStatus, readOAuth, updateOAuth, withFileLock } from '../src/oauth-store.js';
+import { OpenAILogins, resolveAccessToken, captureSubscription, assertSubscription, subscriptionFetch } from '../src/oauth-openai.js';
 import { createModelBackend, modelReadiness } from '../src/model.js';
 import { PiBrain } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
@@ -24,7 +27,7 @@ import { Store } from '../src/store.js';
 import { readModelUsage } from '../src/store/queries.js';
 import { WebUi } from '../src/webui/server.js';
 import { LifeReader } from '../src/webui/reader.js';
-import { remoteModelEntries, testModel } from '../src/webui/providers.js';
+import { testModel } from '../src/webui/providers.js';
 import { EmbeddingClient } from '../src/embedding.js';
 import { ImageClient } from '../src/apps/drawing/index.js';
 
@@ -32,9 +35,13 @@ const model = { provider: 'openai', id: 'gpt-4.1', apiKeyEnv: CHATGPT };
 const scope = 'openid profile email offline_access resource.invoke chatgpt.tokens.use.direct';
 const client = 'oaiapp_123456789abcdefgh';
 const realFetch = globalThis.fetch;
+const signing = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const nonces = new Map<string, string>();
 function callback(start: { authUrl: string; redirectUri: string }, first = true) {
   const state = new URL(start.authUrl).searchParams.get('state');
-  return start.redirectUri + '?state=' + state + '&code=secret-code' + (first ? '&client_id=' + client : '');
+  const code = 'secret-code-' + randomUUID();
+  nonces.set(code, new URL(start.authUrl).searchParams.get('nonce')!);
+  return start.redirectUri + '?state=' + state + '&code=' + code + (first ? '&client_id=' + client : '');
 }
 
 async function mock(t: TestContext) {
@@ -45,19 +52,46 @@ async function mock(t: TestContext) {
   const file = credentials.get.oauthFile!;
   const grants: URLSearchParams[] = [];
   const requests: { path: string; key?: string; body: string }[] = [];
-  const state = { scope, invalid: false, rejected: 0, quota: '', retry: '', earliest: 0 };
+  const revoked: URLSearchParams[] = [];
+  const state = {
+    scope, invalid: false, rejected: 0, quota: '', retry: '', earliest: 0,
+    claims: {} as Record<string, unknown>, badSignature: false, badIssuer: false, revocationStatus: 200,
+    errorCode: '', errorStatus: 400, refreshIdentity: false, echo: '', omitTokens: false, badClient: false,
+  };
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = Buffer.concat(chunks).toString();
     res.setHeader('content-type', 'application/json');
+    if (req.url === '/.well-known/openid-configuration') {
+      const issuer = 'https://auth.openai.com';
+      return res.end(JSON.stringify({ issuer: state.badIssuer ? 'https://example.invalid' : issuer, jwks_uri: issuer + '/jwks', revocation_endpoint: issuer + '/revoke' }));
+    }
+    if (req.url === '/jwks') return res.end(JSON.stringify({ keys: [{ ...signing.publicKey.export({ format: 'jwk' }), alg: 'RS256', kid: 'test' }] }));
+    if (req.url === '/revoke') {
+      revoked.push(new URLSearchParams(body));
+      res.statusCode = state.revocationStatus;
+      return res.end();
+    }
     if (req.url === '/api/accounts/oauth/token') {
       grants.push(new URLSearchParams(body));
       if (state.invalid) { res.statusCode = 400; return res.end('{"error":"invalid_grant"}'); }
-      const claims = { email: 'user@example.com', 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } };
+      if (state.errorCode) {
+        res.statusCode = state.errorStatus;
+        return res.end(JSON.stringify({ error: { code: state.errorCode, message: body } }));
+      }
+      const fields = grants.at(-1)!;
+      const now = Math.floor(Date.now() / 1000);
+      const claims = {
+        iss: 'https://auth.openai.com', sub: 'one', aud: fields.get('client_id')!, iat: now, exp: now + 3600,
+        nonce: nonces.get(fields.get('code')!), email: 'user@example.com',
+        'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' }, ...state.claims,
+      };
+      const token = await new SignJWT(claims).setProtectedHeader({ alg: 'RS256', kid: 'test' }).sign(signing.privateKey);
       return res.end(JSON.stringify({
-        access_token: 'private-access-' + grants.length, refresh_token: 'private-refresh-' + grants.length,
-        ...(grants.at(-1)?.get('grant_type') === 'authorization_code' ? { id_token: 'a.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.c' } : {}),
+        ...(!state.omitTokens && { access_token: 'private-access-' + grants.length, refresh_token: 'private-refresh-' + grants.length }),
+        ...(state.badClient && { client_id: 'oaiapp_other' }), token_type: 'Bearer',
+        ...(fields.get('grant_type') === 'authorization_code' || state.refreshIdentity ? { id_token: state.badSignature ? token + 'x' : token } : {}),
         scope: state.scope, expires_in: 3600, earliest_refresh_at: state.earliest,
       }));
     }
@@ -68,9 +102,13 @@ async function mock(t: TestContext) {
       if (state.retry) res.setHeader('retry-after', state.retry);
       return res.end(JSON.stringify({ error: { code: state.quota, message: 'limit' } }));
     }
-    if (req.url === '/v1/models') return res.end('{"data":[{"id":"gpt-4.1"}]}');
-    if (req.url === '/v1/embeddings') return res.end('{"data":[{"embedding":[1,2]}]}');
-    if (req.url === '/v1/images/generations') return res.end('{"data":[{"b64_json":"b2s="}]}');
+    if (req.url === '/v1/models') return res.end('{"models":[{"slug":"gpt-4.1","visibility":"list","display_name":"Example"}]}');
+    if (state.echo) {
+      const error = { message: req.headers.authorization, code: 'subscription_sharing_unsupported_capability', param: 'tools' };
+      if (state.echo === 'http') { res.statusCode = 400; return res.end(JSON.stringify({ error })); }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      return res.end('event: response.failed\r\ndata: ' + JSON.stringify({ type: 'response.failed', response: { error } }) + '\r\n\r\n');
+    }
     const item = { type: 'message', id: 'msg_1', role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: 'OK', annotations: [] }] };
     const events = [
       { type: 'response.created', response: { id: 'resp_1', status: 'in_progress', output: [] } },
@@ -88,6 +126,8 @@ async function mock(t: TestContext) {
   t.mock.method(globalThis, 'fetch', (input: string | URL, init: RequestInit) => {
     const url = new URL(input);
     assert.ok(['https://auth.openai.com', 'https://api.openai.com'].includes(url.origin));
+    if (state.errorCode === 'network') throw new Error('private-refresh-1');
+    assert.equal(init.redirect, 'error');
     return realFetch(base + url.pathname, init);
   });
   t.after(() => { server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -96,7 +136,7 @@ async function mock(t: TestContext) {
     const start = await sessions.start(file, 1455);
     return sessions.complete(file, callback(start), start.sessionId);
   };
-  return { dir, configPath, file, credentials, sessions, grants, requests, login, state, base };
+  return { dir, configPath, file, credentials, sessions, grants, requests, login, state, base, revoked };
 }
 
 test('PKCE registration, single-use state, reauthorization, redaction and CLI status/logout', async t => {
@@ -145,17 +185,24 @@ test('PKCE registration, single-use state, reauthorization, redaction and CLI st
   assert.doesNotMatch(log.join('') + readFileSync(file, 'utf8'), /private-access|private-refresh|secret-code/);
 });
 
-test('missing direct grant is rejected, earliest refresh respected and invalid_grant is terminal', async t => {
+test('identity-only login is retained, earliest refresh respected and invalid_grant is terminal', async t => {
   const { file, login, state, grants } = await mock(t);
   state.scope = 'openid';
-  await assert.rejects(login(), /chatgpt.tokens.use.direct/);
-  assert.equal(oauthStatus(file).status, 'signed_out');
+  state.omitTokens = true;
+  assert.equal((await login()).status, 'plan_disabled');
+  await assert.rejects(resolveAccessToken(file), /reconsent/);
+  state.omitTokens = false;
   state.scope = scope;
   state.earliest = Math.floor(Date.now() / 1000) + 60;
   await login();
   await updateOAuth(file, doc => { doc.accounts[ACCOUNT]!.expiresAt = Date.now() + 90_000; });
   assert.equal(oauthStatus(file).earliestRefreshAt, state.earliest * 1000);
   assert.equal(await resolveAccessToken(file), 'private-access-2');
+  await assert.rejects(resolveAccessToken(file, { force: true }), /not available/);
+  await updateOAuth(file, doc => { doc.accounts[ACCOUNT]!.expiresAt = Date.now() - 1; });
+  await assert.rejects(resolveAccessToken(file), /expired/);
+  assert.equal(grants.length, 2);
+  await updateOAuth(file, doc => { delete doc.accounts[ACCOUNT]!.earliestRefreshAt; });
   state.invalid = true;
   await assert.rejects(resolveAccessToken(file, { force: true }), /Sign in again/);
   await assert.rejects(resolveAccessToken(file), /Sign in again/);
@@ -261,20 +308,21 @@ test('PiBrain, health, analytics and quota cooldown use the same subscription', 
   assert.equal(requests.length, 2);
 });
 
-test('discovery, embedding and drawing pin the same account to the OpenAI origin', async t => {
+test('direct subscription allows the model catalog but rejects embedding and drawing', async t => {
   const { credentials, login, requests, state, file } = await mock(t);
   await login();
-  const profile = { id: 'test', name: 'openai', baseUrl: RESOURCE, api: 'openai-responses' as const, apiKeyEnv: CHATGPT };
-  assert.deepEqual(await remoteModelEntries(profile, fetch, credentials.get), [{ id: model.id }]);
+  const catalog = await subscriptionFetch(credentials.get)(RESOURCE + '/models');
+  assert.equal((await catalog.json()).models[0].slug, model.id);
   const embedding = { ...config().embedding, baseUrl: RESOURCE, apiKeyEnv: CHATGPT };
-  await new EmbeddingClient(embedding, fetch, credentials.get).embed(['test']);
+  await assert.rejects(new EmbeddingClient(embedding, fetch, credentials.get).embed(['test']));
   const drawing = new ImageClient({ baseUrl: RESOURCE, apiKeyEnv: CHATGPT, model: 'image', timeoutMs: 2000 }, fetch, credentials.get);
-  await drawing.paint('test');
-  assert.deepEqual(requests.map(r => r.key), Array(3).fill('Bearer private-access-1'));
-  await assert.rejects(new EmbeddingClient({ ...embedding, baseUrl: 'https://example.invalid' }, fetch, credentials.get).embed(['test']), /OpenAI/);
+  await assert.rejects(drawing.paint('test'));
+  assert.deepEqual(requests.map(r => r.key), ['Bearer private-access-1']);
+  await assert.rejects(new EmbeddingClient({ ...embedding, baseUrl: 'https://example.invalid' }, fetch, credentials.get).embed(['test']));
   state.quota = 'subscription_sharing_workplace_individual_usage_limit_exceeded';
   await assert.rejects(testModel(model, 10_000, credentials.get), /chatgpt.com\/settings\/usage/);
-  assert.ok(oauthStatus(file).quotaUntil! > Date.now() + 890_000);
+  assert.equal(oauthStatus(file).quotaUntil, undefined);
+  assert.ok(oauthStatus(file).backoffUntil! > Date.now() + 890_000);
 });
 
 test('a 401 followed by invalid_grant surfaces the operator action and stops further network requests', async t => {
@@ -377,4 +425,311 @@ test('unknown lock contents, loose permissions and reserved API key writes fail 
     chmodSync(file, 0o644);
     assert.throws(() => readOAuth(file), /private/);
   }
+});
+
+test('invalid discovery, signature or claims cannot change the selected identity or generation', async t => {
+  const { login, state, file } = await mock(t);
+  await login();
+  const prior = readFileSync(file, 'utf8');
+  for (const claims of [
+    { iss: 'https://example.invalid' }, { aud: 'other' }, { aud: [client, 'untrusted'] }, { azp: 'another' },
+    { exp: 1 }, { iat: undefined }, { nonce: 'another' }, { nonce: undefined }, { sub: '' }, { sub: 'two' },
+  ]) {
+    state.claims = claims;
+    await assert.rejects(login(), /verification|identity/);
+    assert.ok(readFileSync(file, 'utf8') === prior);
+  }
+  state.claims = {};
+  for (const field of ['badIssuer', 'badSignature', 'badClient'] as const) {
+    state[field] = true;
+    await assert.rejects(login(), /verification|Invalid ChatGPT/);
+    assert.ok(readFileSync(file, 'utf8') === prior);
+    state[field] = false;
+  }
+});
+
+test('invalid code retains issued registration for a fresh attempt, cancellation never exchanges', async t => {
+  const { file, state, sessions, grants } = await mock(t);
+  for (const variant of ['cancel', 'dynamic', 'missing', 'duplicate']) {
+    const attempt = await sessions.start(file, 1899);
+    const url = callback(attempt, variant !== 'missing');
+    const input = variant === 'cancel' ? url + '&error=access_denied'
+      : variant === 'duplicate' ? url + '&client_id=' + client : url.replace(client, 'dynamic_agent_client');
+    await assert.rejects(sessions.complete(file, input));
+    await assert.rejects(sessions.complete(file, url));
+  }
+  assert.equal(grants.length, 0);
+  state.invalid = true;
+  const start = await sessions.start(file, 1899, '/auth/callback');
+  await assert.rejects(sessions.complete(file, callback(start)), /code expired/);
+  assert.equal(oauthStatus(file).registrationPending, true);
+  assert.equal(oauthStatus(file).status, 'signed_out');
+  state.invalid = false;
+  const retry = await sessions.start(file, 1900);
+  assert.equal(retry.redirectUri, 'http://127.0.0.1:1900/auth/callback');
+  const params = new URL(retry.authUrl).searchParams;
+  assert.equal(params.get('client_id'), client);
+  for (const key of ['state', 'nonce', 'code_challenge']) assert.notEqual(params.get(key), new URL(start.authUrl).searchParams.get(key));
+  assert.equal((await sessions.complete(file, callback(retry, false))).status, 'ok');
+});
+
+test('separate registrations can share a display email and be selected without overwriting another account', async t => {
+  const { sessions, login, state, file, grants, credentials } = await mock(t);
+  const one = await login();
+  const bound = captureSubscription(credentials.get);
+  const add = await sessions.start(file, 1455, '/auth/callback', { addAccount: true });
+  assert.equal(new URL(add.authUrl).searchParams.get('client_id'), 'dynamic_agent_client');
+  state.claims = { sub: 'two' };
+  const two = await sessions.complete(file, callback(add).replace(client, 'oaiapp_new'));
+  assert.equal(two.accounts.length, 2);
+  assert.equal(two.accountLabel, one.accountLabel);
+  assert.notEqual(two.accountId, one.accountId);
+  assert.throws(() => assertSubscription(credentials.get, bound));
+  const back = await sessions.start(file, 1455, '/auth/callback', { accountId: one.accountId });
+  assert.equal(new URL(back.authUrl).searchParams.get('client_id'), client);
+  assert.equal(new URL(back.redirectUri).pathname, '/auth/openai/callback');
+  await assert.rejects(sessions.complete(file, callback(back, false)), /identity/);
+  assert.equal(oauthStatus(file).accountId, two.accountId);
+  state.claims = { sub: 'one' };
+  const correct = await sessions.start(file, 1455, undefined, { accountId: one.accountId });
+  await sessions.complete(file, callback(correct, false));
+  assert.equal(oauthStatus(file).accountId, one.accountId);
+  assert.equal(grants.at(-1)!.get('client_id'), client);
+  assert.ok(readOAuth(file).saved[0]!.accessToken === 'private-access-2');
+});
+
+test('downgrade on refresh and reauthorization blocks use until explicit plan consent', async t => {
+  const { sessions, login, state, file, credentials, requests } = await mock(t);
+  await login();
+  state.scope = 'openid profile';
+  const disabled = await login();
+  assert.equal(disabled.planEnabled, false);
+  assert.equal(disabled.status, 'plan_disabled');
+  const consent = await sessions.start(file, 1655, undefined, { reconsent: true });
+  assert.equal(new URL(consent.authUrl).searchParams.get('prompt'), 'consent');
+  assert.equal(new URL(consent.authUrl).searchParams.get('scope'), scope);
+  state.scope = scope;
+  await sessions.complete(file, callback(consent, false));
+  state.scope = 'openid';
+  await assert.rejects(resolveAccessToken(file, { force: true }));
+  assert.equal(oauthStatus(file).status, 'plan_disabled');
+  assert.ok(!readFileSync(file, 'utf8').includes('private-refresh-3'));
+  assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 401);
+  assert.equal(requests.length, 0);
+});
+
+test('terminal refresh codes erase tokens, infrastructure failures and invalid_client do not', async t => {
+  const { login, state, grants, file } = await mock(t);
+  await login();
+  const before = readFileSync(file, 'utf8');
+  state.errorCode = 'network';
+  await assert.rejects(resolveAccessToken(file, { force: true }), /service unavailable/);
+  assert.ok(readFileSync(file, 'utf8') === before);
+  state.errorCode = 'invalid_client';
+  state.errorStatus = 401;
+  await assert.rejects(resolveAccessToken(file, { force: true }), /client configuration/);
+  state.errorStatus = 503;
+  state.errorCode = 'invalid_grant';
+  await assert.rejects(resolveAccessToken(file, { force: true }), /503/);
+  assert.ok(readFileSync(file, 'utf8') === before);
+  state.errorStatus = 400;
+  for (const code of ['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired',
+    'refresh_token_invalidated', 'refresh_token_reused']) {
+    state.errorCode = '';
+    await login();
+    const n = grants.length;
+    state.errorCode = code;
+    await assert.rejects(resolveAccessToken(file, { force: true }), /Sign in again/);
+    await assert.rejects(resolveAccessToken(file), /Sign in again/);
+    assert.equal(grants.length, n + 1);
+    assert.equal(oauthStatus(file).status, 'reauth_required');
+    assert.ok(!/private-(access|refresh)/.test(readFileSync(file, 'utf8')));
+  }
+});
+
+test('logout revokes latest token, preserves the mapping, reports an unconfirmed remote outcome', async t => {
+  const { login, state, revoked, sessions, file, credentials } = await mock(t);
+  const first = await login();
+  const pending = await sessions.start(file, 1555);
+  const session = captureSubscription(credentials.get);
+  await resolveAccessToken(file, { force: true });
+  assertSubscription(credentials.get, session);
+  assert.equal((await logout(file)).revocation, 'confirmed');
+  assert.equal(revoked.length, 1);
+  assert.equal(revoked[0]!.get('token_type_hint'), 'refresh_token');
+  assert.equal(revoked[0]!.get('token'), 'private-refresh-2');
+  assert.equal(revoked[0]!.get('client_id'), client);
+  await assert.rejects(sessions.complete(file, callback(pending, false)), /changed/);
+  assert.throws(() => assertSubscription(credentials.get, session));
+  const next = await sessions.start(file, 1556, '/auth/callback');
+  assert.equal(new URL(next.authUrl).searchParams.get('client_id'), client);
+  assert.equal(new URL(next.authUrl).searchParams.get('ext_agent_host_id'), new URL(pending.authUrl).searchParams.get('ext_agent_host_id'));
+  assert.equal(new URL(next.redirectUri).pathname, '/auth/openai/callback');
+  assert.equal((await sessions.complete(file, callback(next, false))).accountId, first.accountId);
+  state.revocationStatus = 503;
+  const result = await logout(file);
+  assert.equal(result.revocation, 'unconfirmed');
+  assert.match(result.warning!, /Disconnect/);
+  assert.equal(result.status, 'signed_out');
+  assert.equal(revoked.length, 4);
+  assert.ok(!/private-(access|refresh)/.test(readFileSync(file, 'utf8')));
+  assert.equal((await logout(file)).revocation, 'not_needed');
+});
+
+test('late HTTP results never replay across logout and new sign-in or change the new registration', async t => {
+  const { login, credentials, file, grants } = await mock(t);
+  for (const status of [200, 401, 429]) {
+    await login();
+    let attempts = 0;
+    const request = subscriptionFetch(credentials.get, async () => {
+      attempts++;
+      await logout(file);
+      await login();
+      return Response.json({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }, { status });
+    });
+    const n = grants.length;
+    assert.equal((await request(RESOURCE + '/models')).status, 401);
+    assert.equal(attempts, 1);
+    assert.equal(grants.length, n + 1);
+    assert.equal(oauthStatus(file).quotaExceeded, false);
+  }
+});
+
+test('same generation shares one 401 refresh and remembers a late quota across rotation', async t => {
+  const { login, credentials, file, grants } = await mock(t);
+  await login();
+  const bound = captureSubscription(credentials.get);
+  let sent = 0;
+  const send = subscriptionFetch(credentials.get, async (_url, init) => {
+    sent++;
+    if (new Headers(init?.headers).get('authorization') === 'Bearer private-access-1') return new Response(null, { status: 401 });
+    return Response.json({ models: [] });
+  }, bound);
+  const results = await Promise.all([send(RESOURCE + '/models'), send(RESOURCE + '/models')]);
+  assert.deepEqual(results.map(r => r.status), [200, 200]);
+  assert.equal(sent, 4);
+  assert.equal(grants.length, 2);
+  const late = subscriptionFetch(credentials.get, async () => {
+    await resolveAccessToken(file, { force: true });
+    return Response.json({ error: { code: 'subscription_sharing_usage_limit_exceeded' } }, { status: 429 });
+  }, bound);
+  assert.equal((await late(RESOURCE + '/models')).status, 429);
+  assert.equal(oauthStatus(file).quotaExceeded, true);
+  assert.equal(oauthStatus(file).quotaUntil, undefined);
+  assert.equal((await send(RESOURCE + '/models')).status, 429);
+  assert.equal(sent, 4);
+});
+
+test('exact subscription method and URL allowlist applies before any credential-bearing request', async t => {
+  const { login, credentials, requests } = await mock(t);
+  await login();
+  const send = subscriptionFetch(credentials.get);
+  for (const [path, method] of [['/models', 'POST'], ['/responses', 'GET'], ['/models?x=1', 'GET'],
+    ['/responses/', 'POST'], ['/images/edits', 'POST'], ['/embeddings', 'POST'], ['/images/generations', 'POST']]) {
+    await assert.rejects(send(RESOURCE + path, { method }), /separate API key/);
+  }
+  await assert.rejects(send('https://example.invalid/v1/models'), /separate API key/);
+  assert.equal(requests.length, 0);
+});
+
+test('SSE failures use exact codes, distinguish local backoff, and reject stale streams', async t => {
+  const { login, credentials, file } = await mock(t);
+  await login();
+  const code = 'subscription_sharing_usage_limit_exceeded';
+  const failed = (value: string) => subscriptionFetch(credentials.get, async () => {
+    const data = JSON.stringify({ type: 'response.failed', response: { error: { code: value, message: code } } });
+    const stream = new ReadableStream({ start(controller) {
+      const bytes = new TextEncoder().encode('data: ' + data + '\r\n\r\n');
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    } });
+    return new Response(stream, { headers: { 'content-type': 'text/event-stream' } });
+  })(RESOURCE + '/responses', { method: 'POST' });
+  await (await failed('prefix_' + code)).text();
+  assert.equal(oauthStatus(file).quotaExceeded, false);
+  const late = await failed(code);
+  await login();
+  await assert.rejects(late.text());
+  assert.equal(oauthStatus(file).quotaExceeded, false);
+  assert.match(await (await failed(code)).text(), /usage limit reached/);
+  const status = oauthStatus(file);
+  assert.equal(status.status, 'ok');
+  assert.equal(status.quotaUntil, undefined);
+  assert.ok(status.backoffUntil! > Date.now());
+});
+
+test('occupied CLI port fails before printing an authorization URL', async t => {
+  const { configPath, base } = await mock(t);
+  const log: string[] = [];
+  await assert.rejects(runCli(['auth', 'openai', 'login', '--no-browser', '--config', configPath, '--port', new URL(base).port],
+    { log: text => log.push(text) }), /another --port/);
+  assert.equal(log.length, 0);
+});
+
+for (const echo of ['http', 'sse']) test(`${echo} provider errors never forward the bearer into logs, WebUI or SQLite backups`, async t => {
+  const { dir, credentials, configPath, login, state, requests } = await mock(t);
+  await login();
+  state.echo = echo;
+  const { cfg, store, tools } = fixture(undefined, new Store(join(dir, 'life.sqlite')));
+  cfg.database = join(dir, 'life.sqlite');
+  cfg.model = model;
+  cfg.credentialsFile = credentials.paths.file;
+  const secrets = createRedactionSecretSource(() => cfg, credentials.paths, credentials);
+  const brain = new PiBrain(cfg, store, tools, undefined, undefined, undefined, credentials.get, 'main', undefined, secrets);
+  const runtime = new LifeRuntime(cfg, store, brain);
+  t.after(async () => { await runtime.stop(); store.close(); });
+  event(store);
+  runtime.start();
+  await runtime.idle();
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0]!.key, 'Bearer private-access-1');
+  assert.ok(store.logs().some(row => row.kind === 'thought_error'));
+  for (const command of ['status', 'logs']) {
+    const result = handleControl(store, { args: [command] }, runtime, undefined, { config: cfg, redactionSecrets: secrets });
+    assert.ok(!JSON.stringify(result).includes('private-access-'));
+  }
+  const { backupDir } = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
+  assert.ok(!readFileSync(join(backupDir, 'life.sqlite')).includes('private-access-'));
+  const app = new WebUi(configPath, 'operator', WebUi.paths(configPath));
+  const server = await app.listen('127.0.0.1', 0);
+  t.after(() => { app.close(); server.closeAllConnections(); server.close(); });
+  const response = await realFetch('http://127.0.0.1:' + (server.address() as { port: number }).port + '/api/test/model', {
+    method: 'POST', headers: { authorization: 'Bearer operator', 'content-type': 'application/json' }, body: JSON.stringify({ model }),
+  });
+  assert.equal(response.status, 400);
+  const body = await response.text();
+  assert.ok(!body.includes('private-access-'));
+  assert.match(body, /subscription_sharing_unsupported_capability/);
+});
+
+test('malformed profiles never select a sibling OAuth file and Limited Life cannot operate credentials', async t => {
+  const { dir, configPath, login, file } = await mock(t);
+  await login();
+  const app = new WebUi(configPath, 'operator', WebUi.paths(configPath));
+  const server = await app.listen('127.0.0.1', 0);
+  t.after(() => { app.close(); server.closeAllConnections(); server.close(); });
+  const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
+  const access = app['lifeAccess'];
+
+  const sibling = join(dir, 'credentials.oauth.json');
+  const before = readFileSync(file, 'utf8');
+  writeFileSync(sibling, before, { mode: 0o600 });
+  writeFileSync(configPath, '{malformed-profile');
+  for (const name of ['status', 'start', 'complete', 'logout', 'models']) {
+    // An operator write revalidates (and clears) Life grants on a damaged profile.
+    const invitation = access.issue('test', 'fixture');
+    const cookie = 'qiuyue_life=' + access.redeem(invitation.code, 'test');
+    const path = name === 'models' ? '/api/providers/models' : '/api/oauth/openai/' + name;
+    const init = name === 'status' ? {} : { method: 'POST', body: JSON.stringify({ sessionId: 'x', redirectUrl: 'x' }) };
+    const headers = { 'content-type': 'application/json' };
+    assert.equal((await realFetch(base + path, { ...init, headers })).status, 401);
+    assert.equal((await realFetch(base + path, { ...init, headers: { ...headers, cookie } })).status, 403);
+    if (name !== 'models') {
+      const denied = await realFetch(base + path, { ...init, headers: { ...headers, authorization: 'Bearer operator' } });
+      assert.equal(denied.status, 400);
+      assert.ok(!(await denied.text()).includes('malformed-profile'));
+    }
+  }
+  await assert.rejects(runCli(['auth', 'openai', 'logout', '--config', configPath]), /Repair/);
+  assert.ok(readFileSync(file, 'utf8') === before && readFileSync(sibling, 'utf8') === before);
 });

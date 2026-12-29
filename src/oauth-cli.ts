@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
-import { OpenAILogins } from './oauth-openai.js';
+import { OpenAILogins, type LoginOptions } from './oauth-openai.js';
 
 function openBrowser(url: string) {
   const [command, ...args] = process.platform === 'win32' ? ['rundll32.exe', 'url.dll,FileProtocolHandler']
@@ -11,39 +11,45 @@ function openBrowser(url: string) {
   opener.unref();
 }
 
-export async function loginOpenAI(file: string, port: number, browser: boolean, print: (text: string) => void) {
+export async function loginOpenAI(file: string, port: number, browser: boolean, print: (text: string) => void, options: LoginOptions = {}) {
   const logins = new OpenAILogins();
-  const start = await logins.start(file, port, '/auth/callback');
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid OAuth callback port.');
+  const server = createServer();
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', () => reject(new Error('Cannot listen for the ChatGPT callback. Choose another --port or use --port 0.')));
+    server.listen(port, '127.0.0.1', resolve);
+  });
+  const address = server.address();
+  if (!address || typeof address === 'string') { server.close(); throw new Error('Invalid callback listener.'); }
+  const start = await logins.start(file, address.port, '/auth/callback', options).catch(error => {
+    server.close(); server.closeAllConnections();
+    throw error;
+  });
   const expected = new URL(start.redirectUri);
   const state = new URL(start.authUrl).searchParams.get('state');
   let resolveLogin!: () => void;
   let rejectLogin!: (error: unknown) => void;
   const result = new Promise<void>((resolve, reject) => { resolveLogin = resolve; rejectLogin = reject; });
   let exchanging = false;
+  let planEnabled = false;
   const complete = async (input: string) => {
     if (exchanging || !URL.canParse(input)) return false;
     const url = new URL(input);
     if (url.origin + url.pathname !== start.redirectUri || url.searchParams.get('state') !== state) return false;
     exchanging = true;
     try {
-      await logins.complete(file, input, start.sessionId);
+      planEnabled = (await logins.complete(file, input, start.sessionId)).planEnabled;
       setImmediate(resolveLogin);
       return true;
     } catch (error) { setImmediate(rejectLogin, error); return false; }
   };
-  const server = createServer(async (req, res) => {
+  server.on('request', async (req, res) => {
     const valid = req.method === 'GET' && req.headers.host === expected.host && req.url?.startsWith(expected.pathname + '?');
     const ok = valid && await complete(expected.origin + req.url);
     res.writeHead(ok ? 200 : 400, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer', Connection: 'close' });
-    res.end(ok ? 'Signed in to ChatGPT. You may close this page.' : 'Invalid ChatGPT callback.');
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', error => {
-      if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE') return reject(error);
-      print(`EADDRINUSE: port ${port} is in use. Choose another --port or paste the final redirect URL below.`);
-      resolve();
-    });
-    server.listen(port, '127.0.0.1', resolve);
+    res.end(!ok ? 'Invalid ChatGPT callback.' : planEnabled
+      ? 'Signed in to ChatGPT. You may close this page.'
+      : 'Signed in. Plan usage is disabled. Use --reconsent or a separate API key.');
   });
   const lines = createInterface({ input: process.stdin, terminal: false });
   lines.on('line', line => {
