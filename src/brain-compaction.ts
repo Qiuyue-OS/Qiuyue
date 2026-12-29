@@ -1,3 +1,5 @@
+import { subscription } from './oauth-store.js';
+import { modelKey } from './oauth-openai.js';
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
 import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normalizeContext, type AssistantMessage, type Message, type Model, type TextContent } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
@@ -36,6 +38,7 @@ import { initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThough
 import { runtimeMessage, snapshotForTail } from './brain-observation.js';
 
 export interface ModelRequest {
+  billingMode?: 'subscription';
   callId: string;
   runId: string;
   owner: ModelOwner;
@@ -457,7 +460,7 @@ export class ContextCompactor {
       let requestInfo: ModelRequest;
       if (background) {
         if (config.limits.maxTurnsPerRun !== null && attempt >= config.limits.maxTurnsPerRun) throw new Error('The compaction call limit has been reached.');
-        requestInfo = { callId: store.chargeCall(runId, config.limits.modelCallsPerDay), runId, owner, purpose: 'compaction', provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), attempt };
+        requestInfo = { ...subscription(use.compaction.apiKeyEnv), callId: store.chargeCall(runId, config.limits.modelCallsPerDay), runId, owner, purpose: 'compaction', provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), attempt };
         store.log('model_request_started', requestInfo);
       } else {
         // A foreground summary must leave at least one call for the actual decision.
@@ -475,7 +478,7 @@ export class ContextCompactor {
         // without busting the same-route prompt cache on the first attempt.
         const toolChoice = !sameRoute || attempt > 0 ? 'none' as const : undefined;
         const responseWork = (async () => (await stream(model, normalizeContext({ messages: toModelMessages(portable, { mergeUsers: compactionMergeUsers }) }), {
-          apiKey: this.host.credential(use.compaction.apiKeyEnv),
+          apiKey: await modelKey(use.compaction.apiKeyEnv, this.host.credential),
           reasoning: effectiveCompactionLevel === 'off' ? undefined : effectiveCompactionLevel,
           sessionId: sameRoute ? this.host.getSessionId() : undefined,
           cacheRetention: use.compaction.cacheRetention ?? 'short',
@@ -487,7 +490,7 @@ export class ContextCompactor {
         finish(response);
       } catch (error) { finish(); throw error; }
       ensureCurrent(store, thought, signal);
-      store.log('context_summary_completed', { runId, callId: requestInfo.callId, owner, attempt, usage: response.usage, stopReason: response.stopReason });
+      store.log('context_summary_completed', { ...subscription(use.compaction.apiKeyEnv), runId, callId: requestInfo.callId, owner, attempt, usage: response.usage, stopReason: response.stopReason });
       transient = response.stopReason === 'error' || response.stopReason === 'aborted';
       const written = transient || response.content.some(item => item.type === 'toolCall') ? '' : response.content.filter((item): item is TextContent => item.type === 'text').map(item => item.text).join('\n').trim();
       const text = fitLines(written, outputLimit, response.stopReason === 'stop');

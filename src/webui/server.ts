@@ -1,3 +1,5 @@
+import { CHATGPT, credentialReady, logout, oauthFile, oauthStatus } from '../oauth-store.js';
+import { OpenAILogins } from '../oauth-openai.js';
 import { CredentialConflictError, Credentials, appCredentialReferences, coreCredentialFields, createRedactionSecretSource, explicitAppCredentialNames, redactKnownValues } from '../credentials.js';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { closeSync, existsSync, lstatSync, openSync, readdirSync, readFileSync, readSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
@@ -146,7 +148,7 @@ function chronicleOptions(url: URL) {
     includeImages: flag('includeImages', false),
   };
 }
-type Handler = (request: { url: URL; body: any; params: string[]; session?: LifeSession }) => unknown | Promise<unknown>;
+type Handler = (request: { port?: number; url: URL; body: any; params: string[]; session?: LifeSession }) => unknown | Promise<unknown>;
 type Paths = { database: string; socket: string; log: string };
 
 function send(response: ServerResponse, status: number, body: string | Buffer, type = 'application/json; charset=utf-8', headers: Record<string, string> = {}) {
@@ -584,6 +586,8 @@ export class WebUi {
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
   private lifePage?: { html: string; csp: string };
+  private readonly logins = new OpenAILogins();
+  private oauthPath() { return oauthFile(this.files.credentials().paths.file); }
   private readonly lifeAccess = new LifeAccess();
   constructor(configPath: string, private token: string, paths: Paths, options: WebUiOptions = {}) {
     this.files = new OperatorFiles(configPath);
@@ -657,6 +661,7 @@ export class WebUi {
     };
   }
   private detachProfile() {
+    this.logins.clear();
     this.lifeAccess.clear();
     this.inspected = undefined;
     this.listing = undefined;
@@ -793,7 +798,9 @@ export class WebUi {
   private continuity(config: Config, reader = this.reader) {
     const saved = reader.workingContext();
     const credentials = new Credentials({ file: config.credentialsFile });
-    const key = hash(JSON.stringify(config) + credentials.revision);
+    const serialized = JSON.stringify(config);
+    const authStatus = serialized.includes(CHATGPT) ? oauthStatus(oauthFile(config.credentialsFile)).status : '';
+    const key = hash(serialized + credentials.revision + authStatus);
     if (this.inspected?.key !== key) this.inspected = { key, result: inspectConfig(config, credentials.get) };
     const result = this.inspected.result;
     // An external app's tools are known only once its code runs, which the page never does (ADR-0020).
@@ -1188,7 +1195,9 @@ export class WebUi {
       if (secretRevision !== creds.revision) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
       }
-      if (apiKey) {
+      if (keyName === CHATGPT) {
+        if (apiKey || !credentialReady(keyName, creds.get)) throw new HttpError(400, 'Sign in with ChatGPT and leave the API key empty.');
+      } else if (apiKey) {
         const existingEntry = creds.list([keyName]).find(entry => entry.name === keyName);
         if (existingEntry?.source === 'environment') {
           throw new HttpError(400, `${keyName} is managed by the external environment; change it there and restart.`);
@@ -2567,6 +2576,16 @@ export class WebUi {
     });
 
     this.on('GET', '/api/providers', () => ({ providers: this.providers.list(this.files.raw()) }));
+    this.on('GET', '/api/oauth/openai/status', () => oauthStatus(this.oauthPath()));
+    this.on('POST', '/api/oauth/openai/start', ({ port, body }) => this.logins.start(this.oauthPath(), body.port ?? port));
+    this.on('POST', '/api/oauth/openai/complete', ({ body }) => {
+      if (typeof body.sessionId !== 'string' || typeof body.redirectUrl !== 'string') throw new HttpError(400, 'Expected sessionId and redirectUrl.');
+      return this.logins.complete(this.oauthPath(), body.redirectUrl, body.sessionId);
+    });
+    this.on('POST', '/api/oauth/openai/logout', () => {
+      this.logins.clear();
+      return logout(this.oauthPath());
+    });
     this.on('PUT', '/api/providers', ({ body }) => ({ providers: this.providers.save(body.providers) }));
     this.on('POST', '/api/providers/models', ({ body }) => {
       const profile = body.provider as ProviderProfile;
@@ -2589,7 +2608,7 @@ export class WebUi {
           baseUrl: profile.baseUrl,
           apiKeyEnv: profile.apiKeyEnv,
         };
-        if (!modelTargetAllowsCredentialReuse(raw.model, candidateModel)) {
+        if (profile.apiKeyEnv !== CHATGPT && !modelTargetAllowsCredentialReuse(raw.model, candidateModel)) {
           throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
         }
       }
@@ -2620,7 +2639,7 @@ export class WebUi {
         if (isPlainObject(body.model)) {
           let raw: Record<string, any> = {};
           try { raw = this.files.raw(); } catch { /* handled below */ }
-          if (!modelTargetAllowsCredentialReuse(raw.model, body.model)) {
+          if (body.model.apiKeyEnv !== CHATGPT && !modelTargetAllowsCredentialReuse(raw.model, body.model)) {
             throw new ConflictError('Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.');
           }
         }
@@ -2849,7 +2868,7 @@ export class WebUi {
     const modelKeyEnv = typeof mainModel?.apiKeyEnv === 'string' && mainModel.apiKeyEnv.trim()
       ? mainModel.apiKeyEnv.trim()
       : 'MODEL_API_KEY';
-    const modelKeySet = Boolean(info.credentials.get(modelKeyEnv));
+    const modelKeySet = credentialReady(modelKeyEnv, info.credentials.get);
     const modelProblems = info.context?.models?.problems ?? [];
     const modelReady = Boolean(config && modelConfigured && modelKeySet && modelProblems.length === 0);
 
@@ -2991,7 +3010,7 @@ export class WebUi {
     return {
       file: credentials.paths.file,
       revision: credentials.revision,
-      entries: credentials.list([...displayNames]).filter(item => !hidden.has(item.name)).map(item => ({
+      entries: credentials.list([...displayNames]).filter(item => item.name !== CHATGPT && !hidden.has(item.name)).map(item => ({
         ...item,
         usedBy: [...new Set(usedBy.get(item.name) ?? [])],
         appRefs: refsByName.get(item.name) ?? [],
@@ -3017,6 +3036,17 @@ export class WebUi {
   async handle(request: IncomingMessage, response: ServerResponse, host: string) {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (!this.allowedHost(request, host)) return send(response, 421, 'Unknown host.', 'text/plain; charset=utf-8');
+    // Browser redirects carry no operator cookie. Only a pending operator-created state can authorize this hop.
+    if (request.method === 'GET' && ['/auth/openai/callback', '/auth/callback'].includes(url.pathname)) {
+      if (this.reopenRequired || this.changingProfile) return send(response, 409, 'Profile unavailable.', 'text/plain');
+      this.activeRequests++;
+      try {
+        await this.logins.complete(this.oauthPath(), 'http://' + request.headers.host + url.pathname + url.search);
+        return send(response, 200, '<!doctype html><title>ChatGPT</title>Signed in to ChatGPT. You may close this page.', types['.html']);
+      } catch {
+        return send(response, 400, '<!doctype html><title>ChatGPT</title>ChatGPT sign-in failed. Try again from the operator page.', types['.html']);
+      } finally { this.activeRequests--; }
+    }
     if (url.pathname === '/login') return this.login(request, response);
     if (request.method === 'GET' && loginAssets.has(url.pathname)) return this.asset(url.pathname, response);
     const operator = this.authorized(request);
@@ -3170,7 +3200,7 @@ export class WebUi {
         const limit = url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
           : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
         const body = method === 'GET' ? {} : await readBody(request, limit);
-        const result = await route.handler({ url, body, params: match.slice(1), session });
+        const result = await route.handler({ port: request.socket.localPort, url, body, params: match.slice(1), session });
         if (result instanceof BinaryMedia) {
           // An asynchronous voice lookup may have raced a forget or a revoke.
           if (session) this.visibleMedia(session, requestedPath);

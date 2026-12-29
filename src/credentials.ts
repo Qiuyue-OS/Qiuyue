@@ -1,7 +1,8 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { oauthFile, oauthSecrets } from './oauth-store.js';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { replaceFileAtomic, setPrivateMode } from './platform-io.js';
+import { writePrivate } from './platform-io.js';
 import { CREDENTIAL_ENV_PATTERN } from './app-manifest.js';
 import {
   AppRegistry,
@@ -11,7 +12,7 @@ import {
 import { createStaticBuiltinRegistrations } from './apps/index.js';
 import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from './apps/web-search/index.js';
 
-export type CredentialReader = (name: string) => string | undefined;
+export type CredentialReader = ((name: string) => string | undefined) & { readonly oauthFile?: string };
 export type RedactionSecrets = readonly string[] | (() => readonly string[]);
 export const readRedactionSecrets = (source: RedactionSecrets) => typeof source === 'function' ? source() : source;
 export function redactKnownValues(text: string, secrets: readonly string[]) {
@@ -42,21 +43,9 @@ export function credentialPaths(configPath: string, file: unknown = 'credentials
   if (typeof file !== 'string' || !file.trim()) throw new Error('credentialsFile must be a non-empty file path.');
   const base = dirname(resolve(configPath));
   const paths = { file: resolve(base, file) };
+  if ([paths.file, resolve(configPath)].includes(oauthFile(paths.file))) throw new Error('credentials.oauth.json is reserved for OAuth.');
   if (resolve(configPath) === paths.file) throw new Error('credentialsFile must be separate from config.json.');
   return paths;
-}
-
-/** Credential writes always create a private file, including when replacing a permissive one. */
-function writePrivate(path: string, text: string) {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const temp = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
-    setPrivateMode(temp, 0o600);
-    replaceFileAtomic(temp, path);
-  } finally {
-    rmSync(temp, { force: true });
-  }
 }
 
 /** One immutable view of credentials. Only names, sources and masked values leave the management API. */
@@ -66,6 +55,7 @@ export class Credentials {
   #fileText: string;
   readonly revision: string;
   constructor(readonly paths: CredentialPaths, environment: NodeJS.ProcessEnv = process.env) {
+    Object.defineProperty(this.get, 'oauthFile', { value: oauthFile(paths.file) });
     this.#environment = { ...environment };
     this.#fileText = readText(paths.file);
     this.#saved = { version: 1, credentials: {}, changes: [] };
@@ -139,6 +129,7 @@ export class Credentials {
       const value = this.get(name);
       if (value) values.add(value);
     }
+    for (const token of oauthSecrets(this.get.oauthFile)) values.add(token);
     return values;
   }
 
@@ -312,6 +303,7 @@ export function redactionSecrets(config: CredentialConfigShape | undefined, cred
   const values = typeof credentials === 'function'
     ? new Set(names.map(credentials).filter((value): value is string => Boolean(value)))
     : credentials.valuesForRedaction(names);
+  if (typeof credentials === 'function') for (const token of oauthSecrets(credentials.oauthFile)) values.add(token);
   for (const value of extra) if (value) values.add(value);
   return [...values].sort((a, b) => b.length - a.length);
 }
@@ -327,6 +319,7 @@ export function createRedactionSecretSource(readConfig: () => CredentialConfigSh
   const known = new Set<string>();
   let sorted: readonly string[] = Object.freeze([]);
   let stamp: string | undefined;
+  let oauthStamp: string | undefined;
   const remember = (credentials: Credentials) => {
     for (const { name } of credentials.list()) names.add(name);
     for (const value of credentials.valuesForRedaction(names)) known.add(value);
@@ -354,6 +347,13 @@ export function createRedactionSecretSource(readConfig: () => CredentialConfigSh
         stamp = undefined;
       }
     }
+    try {
+      const file = oauthFile(paths.file);
+      const info = statSync(file, { bigint: true, throwIfNoEntry: false });
+      const next = info && `${info.ino}:${info.mtimeNs}:${info.ctimeNs}`;
+      if (next && next !== oauthStamp) for (const token of oauthSecrets(file)) known.add(token);
+      oauthStamp = next;
+    } catch { oauthStamp = undefined; }
     for (const name of names) {
       const value = environmentCredential(name);
       if (typeof value === 'string' && value) known.add(value);

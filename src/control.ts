@@ -1,3 +1,4 @@
+import { subscription } from './oauth-store.js';
 import { connectControl, type ControlProfile } from './control-connection.js';
 import { ui } from './ui-language.js';
 import { createServer, createConnection, type Server, type Socket } from 'node:net';
@@ -101,7 +102,8 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   }
   if (command === 'status') {
     if (request.identify) return { configPath: context?.configPath, database: context?.config?.database };
-    const base = redactStatusActions(store.status(context?.config?.timeZone), () => controlSecrets(context));
+    const base = { ...redactStatusActions(store.status(context?.config?.timeZone), () => controlSecrets(context)),
+      ...subscription(context?.config?.model?.apiKeyEnv) };
     if (context?.daemonReady) {
       return {
         ...base,

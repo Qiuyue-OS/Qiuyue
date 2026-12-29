@@ -1,3 +1,4 @@
+import { subscription } from './oauth-store.js';
 import { existsSync, statSync } from 'node:fs';
 import type { Config } from './config.js';
 import { developmentKinds, type DevelopmentKind } from './domain.js';
@@ -72,6 +73,7 @@ export interface BehaviorAnomaliesReport {
 }
 
 export interface HealthReport {
+  billingMode?: 'subscription';
   ok: boolean;
   checkedAt: string;
   database: {
@@ -350,6 +352,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
 
   return {
     ok,
+    ...subscription(config.model?.apiKeyEnv),
     checkedAt: new Date(now).toISOString(),
     database: {
       path: config.database,

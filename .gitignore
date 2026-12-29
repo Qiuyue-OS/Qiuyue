@@ -16,6 +16,8 @@ coverage/
 .qiuyue-cache/
 credentials.json
 credentials.json.*.tmp
+credentials.oauth.json
+credentials.oauth.json.*
 # Left beside the configuration only if the management page is killed mid-save.
 config.json.*.tmp
 persona.md.*.tmp

@@ -1,3 +1,4 @@
+import { CHATGPT, RESOURCE } from './oauth-store.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -413,6 +414,9 @@ export function appCredentials(
         instance.tokenEnv
         ?? (typeof instance.settings.apiKeyEnv === 'string' && instance.settings.apiKeyEnv ? instance.settings.apiKeyEnv : undefined)
         ?? DEFAULT_DRAWING_TOKEN_ENV;
+      if (tokenEnv === CHATGPT && instance.settings.baseUrl !== undefined && instance.settings.baseUrl !== RESOURCE) {
+        problems.push('ChatGPT drawing requires ' + RESOURCE);
+      }
       problems.push(...drawingCredentialProblems({ enabled: true, tokenEnv }, credential));
     } else if (instance.app === 'web-search') {
       const provider = typeof instance.settings.provider === 'string' ? instance.settings.provider : undefined;
@@ -717,6 +721,7 @@ export function loadConfig(path: string): Config {
 
   const embedding = config.embedding;
   if (embedding.enabled) {
+    if (embedding.apiKeyEnv === CHATGPT && embedding.baseUrl !== RESOURCE) throw new Error('ChatGPT embeddings require ' + RESOURCE);
     let url: URL | undefined;
     try { url = new URL(embedding.baseUrl); } catch { /* reported below */ }
     if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {

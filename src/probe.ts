@@ -1,3 +1,4 @@
+import { subscription } from './oauth-store.js';
 import { Type } from 'typebox';
 import {
   createInitialSystemMessage,
@@ -34,6 +35,7 @@ export interface ProbeCheckResult {
 }
 
 export interface ProbeReport {
+  billingMode?: 'subscription';
   ok: boolean;
   provider: string;
   id: string;
@@ -205,6 +207,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
   if (!basicOk) {
     return {
       ok: false,
+      ...subscription(config.apiKeyEnv),
       provider: resolvedInfo.model.provider,
       id: resolvedInfo.model.id,
       api: resolvedInfo.model.api,
@@ -482,6 +485,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
 
   return {
     ok,
+    ...subscription(config.apiKeyEnv),
     provider: resolvedInfo.model.provider,
     id: resolvedInfo.model.id,
     api: resolvedInfo.model.api,

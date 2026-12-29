@@ -29,6 +29,14 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 ## 模型
 
+### 使用 ChatGPT 登录
+
+运行 `npm run dev -- auth openai login --config config.json`。默认监听 `127.0.0.1:1455`，端口占用时可用 `--port 1456`。使用 SSH 或 Docker 时可加 `--no-browser`，在本机打开终端打印的链接，并在十分钟内将浏览器最终跳转的完整网址粘贴回终端。请勿分享这两个链接。
+
+将 `model`、`review.model` 或 `compaction.model` 设为账号可用的目录模型，例如 `{"provider":"openai","id":"gpt-4.1","apiKeyEnv":"OPENAI_CHATGPT_OAUTH"}`。此保留名称使用 `https://api.openai.com/v1` 的 OpenAI Responses 接口，API 密钥留空。若账号支持相应能力，同一地址的 `embedding.apiKeyEnv` 和 `apps.drawing.tokenEnv` 也可以使用该名称。修改模型配置后需重启，登录和令牌刷新在下次请求时生效。
+
+用 `auth openai status` 查看账号，`auth openai logout` 清除本地注册和令牌并保留安装标识。凭据目录相同的配置共享私有文件 `credentials.oauth.json`，生命快照会排除该文件。标记为 `billingMode: "subscription"` 的用量按已配置价格或目录中的美元价格估算等值 API 费用。剩余额度请查看 [ChatGPT 用量](https://chatgpt.com/settings/usage)。
+
 `model.thinkingLevel` 设置推理模型每轮思考的强度：`off`（默认）、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。自定义模型还需将 `model.reasoning` 设为 `true`。若当前模型不支持所选档位，系统会依据 Pi 的模型元数据自动钳制到最接近的可用档位，并在 `validate` 与管理页中给出提示。Pi 内置目录模型也支持分层覆盖（`baseUrl`、`compat`、`headers`、`thinkingLevelMap`、`thinkingBudgets`、`samplingParams`、`cacheRetention`、`maxRetries`、`maxRetryDelayMs`、`deferredTools`、`mergeConsecutiveUsers`）。
 
 `model` 负责日常思考与行动。可选的 `review.model` 和 `compaction.model` 接受同样的完整模型配置，包括自定义端点能力、凭据名称和思考强度。`model` 与 `review.model` 须支持图片输入；`compaction.model` 支持纯文本模型（上下文中的图片会在发送摘要请求时自动降级为占位说明）。三者共享同一人格、长期记忆和持续状态。

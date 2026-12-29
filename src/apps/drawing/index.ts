@@ -1,3 +1,5 @@
+import { CHATGPT, credentialReady } from '../../oauth-store.js';
+import { subscriptionFetch } from '../../oauth-openai.js';
 import { resolve } from 'node:path';
 import sharp from 'sharp';
 import {
@@ -197,6 +199,7 @@ export class ImageClient implements Painter {
 
   async paint(prompt: string, signal?: AbortSignal, options?: PaintOptions): Promise<Buffer> {
     const key = this.credential(this.config.apiKeyEnv);
+    const request = this.config.apiKeyEnv === CHATGPT ? subscriptionFetch(this.credential, this.request) : this.request;
     const base = this.config.baseUrl.replace(/\/+$/, '');
     const timeout = AbortSignal.any([AbortSignal.timeout(this.config.timeoutMs), ...(signal ? [signal] : [])]);
     const images = options?.images ?? [];
@@ -214,14 +217,14 @@ export class ImageClient implements Painter {
         const ext = extensions[image.mimeType] ?? 'png';
         form.append(field, new Blob([new Uint8Array(image.data)], { type: image.mimeType }), image.filename ?? `reference-${index + 1}.${ext}`);
       });
-      response = await this.request(`${base}/images/edits`, {
+      response = await request(`${base}/images/edits`, {
         method: 'POST',
         headers: key ? { Authorization: `Bearer ${key}` } : {},
         body: form,
         signal: timeout,
       });
     } else {
-      response = await this.request(`${base}/images/generations`, {
+      response = await request(`${base}/images/generations`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify({
@@ -700,7 +703,7 @@ export function drawingCredentialProblems(
   credential: CredentialReader = environmentCredential,
 ): string[] {
   const keyEnv = options.tokenEnv || DEFAULT_DRAWING_TOKEN_ENV;
-  return options.enabled && !credential(keyEnv)
+  return options.enabled && !credentialReady(keyEnv, credential)
     ? [ui(`Missing ${keyEnv} for image generation.`, `缺少图像生成所需的 ${keyEnv}。`)]
     : [];
 }
@@ -712,6 +715,7 @@ export interface DrawingController {
 }
 
 export interface DrawingAppDeps {
+  readonly oauthCredential?: CredentialReader;
   readonly store: Store;
   /** Optional base directory (e.g. config directory) for resolving relative `settings.dir` paths. */
   readonly baseDir?: string;
@@ -764,7 +768,7 @@ export function createDrawingApp(deps: DrawingAppDeps): AppDefinition {
         ?? new ImageClient(
           { baseUrl, model, apiKeyEnv: tokenEnv, timeoutMs },
           deps.fetch ?? fetch,
-          name => ctx.credential(name),
+          tokenEnv === CHATGPT && deps.oauthCredential ? deps.oauthCredential : name => ctx.credential(name),
         );
 
       const drawings = new Drawings(deps.store, painter, dir, {

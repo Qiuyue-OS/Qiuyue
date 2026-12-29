@@ -1,3 +1,5 @@
+import { CHATGPT } from './oauth-store.js';
+import { subscriptionFetch } from './oauth-openai.js';
 import { environmentCredential, type CredentialReader } from './credentials.js';
 import {
   clampThinkingLevel,
@@ -91,7 +93,9 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
   const defaultRetryDelayMs = config.maxRetryDelayMs ?? 60_000;
   const defaultCacheRetention = config.cacheRetention ?? 'short';
   const stream: typeof models.streamSimple = (target, context, options) => {
-    const apiKey = options?.apiKey ?? credential(config.apiKeyEnv);
+    // Pi selects ChatGPT request shaping from a non-sk key. Only the pinned fetch sends a real bearer.
+    const oauth = config.apiKeyEnv === CHATGPT;
+    const apiKey = oauth ? 'chatgpt-oauth' : options?.apiKey ?? credential(config.apiKeyEnv);
     if (!apiKey) throw new Error(`Missing credential ${config.apiKeyEnv}.`);
     // Some adapters add a reasoning budget to maxTokens. Keep reasoning inside the caller's total reserve.
     const capped = options?.maxTokens === undefined ? target : { ...target, maxTokens: Math.min(options.maxTokens, target.maxTokens) };
@@ -114,7 +118,8 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
       apiKey,
       reasoning,
       cacheRetention: options?.cacheRetention ?? defaultCacheRetention,
-      maxRetries: options?.maxRetries ?? defaultRetries,
+      maxRetries: oauth ? 0 : options?.maxRetries ?? defaultRetries,
+      ...(oauth ? { fetch: subscriptionFetch(credential, options?.fetch) } : {}),
       maxRetryDelayMs: options?.maxRetryDelayMs ?? defaultRetryDelayMs,
       ...(headers ? { headers } : {}),
       ...(samplingParams ? { samplingParams } : {}),

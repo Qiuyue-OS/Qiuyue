@@ -29,6 +29,14 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 ## Models
 
+### Sign in with ChatGPT
+
+Run `npm run dev -- auth openai login --config config.json`. The CLI listens on `127.0.0.1:1455`. Use `--port 1456` if the port is busy. For SSH or Docker, use `--no-browser`, open the printed link on your computer and paste the full final redirect URL into the waiting CLI within ten minutes. Keep both URLs private.
+
+Set `model`, `review.model` or `compaction.model` to a catalog selection such as `{"provider":"openai","id":"gpt-4.1","apiKeyEnv":"OPENAI_CHATGPT_OAUTH"}`. Choose a model available to your account. The reserved binding selects OpenAI Responses at `https://api.openai.com/v1`. Leave the API key empty. The same binding works for `embedding.apiKeyEnv` and `apps.drawing.tokenEnv` on that endpoint where your account supports those operations. Restart after changing model configuration. Token refresh and sign-in take effect on the next request.
+
+Use `auth openai status` to check the account and `auth openai logout` to clear the local registration and tokens while retaining the installation ID. Profiles sharing a credential directory share the private `credentials.oauth.json` file. Life Snapshots exclude it. Usage marked `billingMode: "subscription"` shows the estimated API-equivalent value using configured prices or available USD catalog rates. Check [ChatGPT usage](https://chatgpt.com/settings/usage) for quota details.
+
 `model.thinkingLevel` controls how much a reasoning model thinks before each turn: `off` (the default), `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. A custom model also needs `model.reasoning` set to `true`. Unsupported thinking levels for a given model are automatically clamped via Pi's model metadata, and `validate` / the management page warn when clamping occurs. Built-in catalog models also accept layered overrides (`baseUrl`, `compat`, `headers`, `thinkingLevelMap`, `thinkingBudgets`, `samplingParams`, `cacheRetention`, `maxRetries`, `maxRetryDelayMs`, `deferredTools`, `mergeConsecutiveUsers`).
 
 `model` runs everyday thinking and actions. Optional `review.model` and `compaction.model` accept the same complete model configuration, including custom endpoint capabilities, credential name, and thinking level. `model` and `review.model` must understand images; `compaction.model` may be text-only (images are downgraded to text placeholders automatically). They share one persona, long-term memory, and continuing state.

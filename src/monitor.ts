@@ -1,3 +1,4 @@
+import { subscription } from './oauth-store.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { ui } from './ui-language.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -55,6 +56,7 @@ export interface DisplayLastRun {
   eventIds?: string[]; summary?: string; durationMs?: number;
 }
 export interface DisplayStatus {
+  billingMode?: 'subscription';
   model: string; connection: string; phase: string; paused: boolean; lifeEnabled: boolean;
   pendingEvents: number; modelCallsToday: number; actionsThisHour: number; activity: string;
   contextTokens?: number; inputBudget?: number; contextLimit: number;
@@ -174,6 +176,7 @@ export class Monitor {
   private describe(value: unknown) { return String(this.safe(JSON.stringify(this.safe(value), null, 2))); }
   private status(): DisplayStatus {
     return this.safe({
+      ...subscription(this.config.model.apiKeyEnv),
       model: `${this.config.model.provider}/${this.config.model.id}`, connection: this.connection,
       phase: this.busy ? busyLabel(this.busy) : ui('Idle', '空闲'), busy: this.busy, ...this.store.settings(), pendingEvents: this.store.pending(),
       modelCallsToday: this.store.dailyCalls(), actionsThisHour: this.store.hourlyActions(),

@@ -1,3 +1,4 @@
+import { subscription } from './oauth-store.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { stripVTControlCharacters } from 'node:util';
@@ -116,6 +117,7 @@ export interface EvalCaseResult {
 
 export interface EvalReport {
   ok: boolean;
+  billingMode?: 'subscription';
   provider: string;
   id: string;
   api: string;
@@ -1430,6 +1432,7 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
 
   return {
     ok: failed === 0,
+    ...subscription(selectedModel.apiKeyEnv),
     provider: clean(backend.model.provider),
     id: clean(backend.model.id),
     api: clean(backend.model.api),

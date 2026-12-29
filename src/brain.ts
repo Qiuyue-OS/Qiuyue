@@ -1,3 +1,5 @@
+import { subscription } from './oauth-store.js';
+import { modelKey } from './oauth-openai.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
@@ -426,7 +428,7 @@ export class PiBrain implements Brain {
         cacheRetention: options?.cacheRetention ?? use.thinking.cacheRetention ?? 'short',
         maxTokens: Math.min(modelUse(config, owner).limits.outputReserveTokens, target.maxTokens),
       }),
-      getApiKey: () => credential(use.thinking.apiKeyEnv), toolExecution: 'parallel', steeringMode: 'all',
+      getApiKey: () => modelKey(use.thinking.apiKeyEnv, credential), toolExecution: 'parallel', steeringMode: 'all',
       convertToLlm: messages => toModelMessages(messages, { mergeUsers }),
       // What a thought has loaded is declared from its next turn on; Pi writes the change into the transcript.
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
@@ -667,7 +669,7 @@ export class PiBrain implements Brain {
         const hasValid = toolCalls.some(block => isValidToolName(block.name));
         const hasText = event.message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
         if (hasInvalid && !hasValid && !hasText) {
-          store.log('thought_turn_completed', { runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage, invalidToolCalls: true });
+          store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage, invalidToolCalls: true });
           return;
         }
         if (!this.skipped) this.preemptions = 0;
@@ -695,7 +697,7 @@ export class PiBrain implements Brain {
         if (!hasInvalid) this.meter.observe(this.pendingRequest, event.message, this.pendingRoute);
         store.archiveContext(committedMessages, [...this.thought.sources]);
         this.completed = { messages: committedMessages.slice(), seen: [...this.seen], sources: [...this.thought.sources], pendingInputs: this.pendingIndexes(committedMessages), compactions: this.compactions.length, anchor: hasInvalid ? undefined : this.meter.anchor, turns: (this.completed?.turns ?? 0) + 1 };
-        store.log('thought_turn_completed', { runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
+        store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
   }
@@ -719,7 +721,9 @@ export class PiBrain implements Brain {
     return this.store.chargeCall(this.runId, this.config.limits.modelCallsPerDay, this.config.timeZone);
   }
   private startRequest(model: Model<any>, purpose: 'thought' | 'review' | 'compaction', attempt?: number): ModelRequest {
-    this.activeRequest = { callId: this.chargeCall(), runId: this.runId, owner: this.owner, purpose, provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), ...(attempt === undefined ? {} : { attempt }) };
+    const use = modelUse(this.config, this.owner);
+    const billing = subscription((purpose === 'compaction' ? use.compaction : use.thinking).apiKeyEnv);
+    this.activeRequest = { ...billing, callId: this.chargeCall(), runId: this.runId, owner: this.owner, purpose, provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), ...(attempt === undefined ? {} : { attempt }) };
     this.store.log('model_request_started', this.activeRequest);
     return this.activeRequest;
   }

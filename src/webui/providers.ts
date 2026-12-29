@@ -1,3 +1,5 @@
+import { CHATGPT, RESOURCE, subscription } from '../oauth-store.js';
+import { subscriptionFetch } from '../oauth-openai.js';
 import { checkCredentialName, environmentCredential, type CredentialReader } from '../credentials.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { writeAtomic } from './files.js';
@@ -26,6 +28,7 @@ function checkProfile(profile: ProviderProfile) {
   try { url = new URL(profile.baseUrl); } catch { /* reported below */ }
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error(`${profile.name}: the base URL must be HTTP/HTTPS without credentials, query parameters, or a fragment.`);
   checkCredentialName(profile.apiKeyEnv);
+  if (profile.apiKeyEnv === CHATGPT && (profile.api !== 'openai-responses' || profile.baseUrl !== RESOURCE)) throw new Error('ChatGPT requires OpenAI Responses at ' + RESOURCE);
   if (profile.compat !== undefined && (!profile.compat || typeof profile.compat !== 'object' || Array.isArray(profile.compat))) throw new Error(`${profile.name}: compat must be an object.`);
 }
 
@@ -87,6 +90,7 @@ export interface RemoteModelEntry {
 export async function remoteModelEntries(profile: ProviderProfile, request: typeof fetch, credential: CredentialReader, signal = AbortSignal.timeout(15_000)): Promise<RemoteModelEntry[]> {
   checkProfile(profile);
   const key = credential(profile.apiKeyEnv);
+  if (profile.apiKeyEnv === CHATGPT) request = subscriptionFetch(credential, request);
   if (profile.api === 'google-generative-ai' || profile.api === 'google-interactions') {
     // Match the generation adapter: baseUrl already includes the API version (usually /v1beta).
     const url = new URL(`${trimmed(profile.baseUrl)}/models`);
@@ -152,13 +156,13 @@ export async function testModel(
   const reply = await stream(model, context, { maxTokens: Math.min(reasoning ? 4096 : 1024, model.maxTokens), reasoning, signal: AbortSignal.timeout(timeoutMs) }).result();
   if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw new Error(reply.errorMessage ?? `The model stopped: ${reply.stopReason}.`);
   const text = reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
-  return { ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage };
+  return { ...subscription(config.apiKeyEnv), ms: Date.now() - started, text: text.slice(0, 500), stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage };
 }
 
 export async function testEmbedding(config: Config['embedding'], credential: CredentialReader = environmentCredential) {
   const started = Date.now();
   const [vector] = await new EmbeddingClient(config, fetch, credential).embed(['连接测试']);
-  return { ms: Date.now() - started, dimensions: vector!.length };
+  return { ...subscription(config.apiKeyEnv), ms: Date.now() - started, dimensions: vector!.length };
 }
 
 export interface CatalogVisionProvider {

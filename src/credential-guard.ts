@@ -3,7 +3,7 @@ import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { stripWindowsVerbatimPrefix } from './platform-io.js';
 
 export function isSensitiveFilename(name: string): boolean {
-  return /^(?:credentials(?:\.[^/\\]+)?\.json|\.env(?:\..+)?)$/i.test(name);
+  return /^(?:credentials(?:\.[^/\\]+)?\.json(?:\.lock|\.[\da-f-]+\.tmp)?|\.env(?:\..+)?)$/i.test(name);
 }
 
 function resolveThroughExistingAncestor(resolved: string): string {
@@ -50,8 +50,12 @@ export function createCredentialGuard(
     const stat = statSync(path, { bigint: true });
     return `${stat.dev}:${stat.ino}`;
   };
-  for (const credFile of inputs) {
-    if (!credFile) continue;
+  const paths = platform === 'win32' ? win32 : posix;
+  const files = inputs.filter(Boolean).flatMap(file => {
+    const oauth = paths.join(paths.dirname(file), 'credentials.oauth.json');
+    return [file, file + '.lock', oauth, oauth + '.lock'];
+  });
+  for (const credFile of new Set(files)) {
     const resolvedCred = resolvePath(credFile);
     protectedPaths.add(pathKey(resolvedCred));
     if (onHostPlatform) {
@@ -90,7 +94,8 @@ export function assertNotCredentialDocument(text: string): void {
   let value: unknown;
   try { value = JSON.parse(trimmed); } catch { return; }
   if (value && typeof value === 'object' && 'version' in value && value.version === 1 &&
-    'credentials' in value && value.credentials && typeof value.credentials === 'object' && !Array.isArray(value.credentials)) {
+    (('credentials' in value && value.credentials && typeof value.credentials === 'object' && !Array.isArray(value.credentials))
+      || ('accounts' in value && value.accounts && typeof value.accounts === 'object' && 'openai-chatgpt' in value.accounts))) {
     throw new Error('Choose a text file separate from credentials.');
   }
 }

@@ -1,3 +1,4 @@
+import { CHATGPT, RESOURCE } from './oauth-store.js';
 import {
   clampThinkingLevel,
   getSupportedThinkingLevels,
@@ -88,6 +89,7 @@ export type ModelOwner = 'main' | 'review';
 export type ModelPath = 'model' | 'review.model' | 'compaction.model';
 
 export interface ModelUseSummary {
+  billingMode?: 'subscription';
   owner: ModelOwner;
   purpose: 'thought' | 'review' | 'compaction';
   source: ModelPath;
@@ -289,6 +291,10 @@ export function rejectCredentialHeaders(headers: unknown) {
 export function validateModelConfig(config: ModelConfig) {
   for (const field of ['id', 'provider', 'apiKeyEnv'] as const) if (typeof config[field] !== 'string' || !config[field].trim()) throw new Error(`model.${field} must not be empty.`);
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.apiKeyEnv)) throw new Error('model.apiKeyEnv must be a credential name.');
+  if (config.apiKeyEnv === CHATGPT && (config.provider !== 'openai' || (config.api && config.api !== 'openai-responses')
+    || (config.baseUrl !== undefined && config.baseUrl !== RESOURCE))) {
+    throw new Error('ChatGPT requires openai, openai-responses and https://api.openai.com/v1.');
+  }
   if (config.baseUrl !== undefined) {
     if (typeof config.baseUrl !== 'string' || !config.baseUrl.trim()) throw new Error('model.baseUrl must be a valid HTTP/HTTPS URL.');
     let url: URL;

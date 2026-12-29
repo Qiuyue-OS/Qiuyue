@@ -9,6 +9,7 @@ type Row = Record<string, any>;
 const inFlightTrace = (kind: string) => kind === 'context_budget' || kind === 'model_request_started' || kind.startsWith('observation_');
 
 export interface UsageGroup {
+  billingMode?: 'subscription';
   owner: string; purpose: string; provider: string; model: string; api: string;
   calls: number; success: number; errors: number; aborted: number; unfinished: number; unknownUsage: number;
   measuredCalls: number; input: number; output: number; cacheRead: number; cacheWrite: number; reasoning: number | null;
@@ -182,10 +183,10 @@ export function readModelUsage(db: DatabaseSync, now: number) {
     total++;
     const item = requests.get(String(row.id));
     if (!item) { unclassified++; continue; }
-    const key = JSON.stringify([item.owner, item.purpose, item.provider, item.model, item.api]);
+    const key = JSON.stringify([item.owner, item.purpose, item.provider, item.model, item.api, item.billingMode]);
     let group = groups.get(key);
     if (!group) {
-      group = { owner: item.owner, purpose: item.purpose, provider: item.provider, model: item.model, api: item.api, calls: 0, success: 0, errors: 0, aborted: 0, unfinished: 0, unknownUsage: 0, measuredCalls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: null };
+      group = { ...(item.billingMode === 'subscription' ? { billingMode: 'subscription' } : {}), owner: item.owner, purpose: item.purpose, provider: item.provider, model: item.model, api: item.api, calls: 0, success: 0, errors: 0, aborted: 0, unfinished: 0, unknownUsage: 0, measuredCalls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: null };
       groups.set(key, group);
     }
     group.calls++;

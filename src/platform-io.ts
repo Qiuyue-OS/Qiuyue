@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   closeSync,
@@ -234,4 +234,17 @@ export function isFfmpegAvailable(): boolean {
     windowsHide: true,
   });
   return !res.error && res.status === 0;
+}
+
+/** Credential writes always create a private file, including when replacing a permissive one. */
+export function writePrivate(path: string, text: string) {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, text, { mode: 0o600, flag: 'wx' });
+    setPrivateMode(temp, 0o600);
+    replaceFileAtomic(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }

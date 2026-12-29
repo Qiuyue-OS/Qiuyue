@@ -33,6 +33,8 @@ docker-data/
 **/config.json.*
 **/credentials.json
 **/credentials.json.*
+**/credentials.oauth.json
+**/credentials.oauth.json.*
 **/providers.json
 **/providers.json.*
 **/persona.md

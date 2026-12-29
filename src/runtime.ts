@@ -1,3 +1,5 @@
+import { CHATGPT, oauthFile, oauthStatus } from './oauth-store.js';
+import { USAGE_URL } from './oauth-openai.js';
 import type { Config } from './config.js';
 import type { Brain } from './brain.js';
 import { Store, type PendingTiming } from './store.js';
@@ -212,6 +214,10 @@ export class LifeRuntime {
             this.store.log('thought_interrupted', { message: errorText(error), ...(thoughtState.cancelled ? { reason: 'task_cancelled' } : {}) });
             return;
           }
+          if (this.config.model.apiKeyEnv === CHATGPT || this.config.compaction?.model?.apiKeyEnv === CHATGPT) {
+            const until = this.subscriptionCooldown();
+            if (until) { this.retryAfter = until; return; }
+          }
           this.store.log('thought_error', { message: errorText(error) }); this.retryAfter = Date.now() + 30_000;
         }).finally(() => {
           if (timeout !== undefined) clearTimeout(timeout);
@@ -222,6 +228,13 @@ export class LifeRuntime {
       }
     } catch (error) { this.store.log('runtime_error', { message: errorText(error) }); }
     finally { this.ticking = false; }
+  }
+  private subscriptionCooldown() {
+    try {
+      const until = oauthStatus(oauthFile(this.config.credentialsFile)).quotaUntil;
+      if (until) this.store.log('chatgpt_quota_cooldown', { billingMode: 'subscription', retryAfter: until, usageUrl: USAGE_URL });
+      return until;
+    } catch { return undefined; }
   }
   /** Review waits for a quiet moment, unless the backlog has grown well past its threshold. Counts substantive processed events (excluding ambient/transport) or triggers on reflectionMaxHours when unread chat exists. One runs at a time, apart from the conversations (ADR-0012). */
   private startReview(idle: boolean, now: number) {
@@ -285,8 +298,10 @@ export class LifeRuntime {
       if (reviewState.cancelled) throw new Error('Review cancelled.');
       finished?.();
     }).catch(error => {
-      if (kind === 'review') this.reviewAfter = Date.now() + 600_000;
-      else this.revisitAfter = Date.now() + 600_000;
+      const subscription = (this.config.review?.model ?? this.config.model).apiKeyEnv === CHATGPT || this.config.compaction?.model?.apiKeyEnv === CHATGPT;
+      const retry = (subscription && this.subscriptionCooldown()) || Date.now() + 600_000;
+      if (kind === 'review') this.reviewAfter = retry;
+      else this.revisitAfter = retry;
       this.store.log('review_stopped', { message: errorText(error), ...(reviewState.cancelled ? { reason: 'task_cancelled' } : {}) });
     }).finally(() => {
       if (timeout !== undefined) clearTimeout(timeout);

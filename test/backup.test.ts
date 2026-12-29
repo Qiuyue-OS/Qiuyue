@@ -158,6 +158,9 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
   writeFileSync(join(qqDataDir, 'state.json'), JSON.stringify({ cursor: 42 }));
   writeFileSync(join(biliDataDir, 'feed.txt'), 'favorite video notes');
   // Decoys inside appsDataDirectory must NEVER be copied!
+  for (const filename of ['credentials.oauth.json', 'credentials.oauth.json.lock', 'credentials.oauth.json.1234.tmp']) {
+    writeFileSync(join(qqDataDir, filename), 'SUPER_SECRET_KEY_NEVER_COPY');
+  }
   writeFileSync(join(qqDataDir, 'credentials.json'), '{"TOKEN":"SUPER_SECRET_KEY_NEVER_COPY"}');
   writeFileSync(join(qqDataDir, '.env'), 'API_KEY=SUPER_SECRET_KEY_NEVER_COPY');
   symlinkSync(join(dir, credentialsFile), join(qqDataDir, 'linked-cred.json'));

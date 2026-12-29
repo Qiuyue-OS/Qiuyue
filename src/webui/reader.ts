@@ -1,3 +1,4 @@
+import { subscription } from '../oauth-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -195,6 +196,7 @@ export interface PurposeBreakdown {
 }
 
 export interface TopUsageRequest {
+  billingMode?: 'subscription';
   callId: string;
   at: number;
   owner: string;
@@ -255,6 +257,7 @@ export interface ModelUsageReport {
 }
 
 export interface HealthReport {
+  billingMode?: 'subscription';
   status: 'ok' | 'warn' | 'bad';
   checkedAt: number;
   db: { exists: boolean; path: string; bytes: number; walBytes: number; shmBytes: number; totalBytes: number };
@@ -1149,11 +1152,12 @@ export class LifeReader {
         const normPurpose = normalizePurpose(owner, rawPurpose);
         const status = typeof item.status === 'string' ? item.status : 'unfinished';
 
-        const key = JSON.stringify([owner, rawPurpose, provider, model, api]);
+        const billing = item.billingMode === 'subscription' ? { billingMode: 'subscription' as const } : {};
+        const key = JSON.stringify([owner, rawPurpose, provider, model, api, billing.billingMode]);
         let group = groups.get(key);
         if (!group) {
           group = {
-            owner, purpose: rawPurpose, provider, model, api,
+            ...billing, owner, purpose: rawPurpose, provider, model, api,
             calls: 0, success: 0, errors: 0, aborted: 0, unfinished: 0, unknownUsage: 0,
             measuredCalls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: null,
             cacheHitRate: null, estimatedCost: null,
@@ -1203,7 +1207,10 @@ export class LifeReader {
         totals.totalTokens += reqTotal;
         if (reasoning !== null) totals.reasoning = (totals.reasoning ?? 0) + reasoning;
 
-        const reqCost = pricing ? estimateUsageCost(pricing, provider, model, { input, cacheRead, cacheWrite, output }) : null;
+        const configuredCost = pricing ? estimateUsageCost(pricing, provider, model, { input, cacheRead, cacheWrite, output }) : null;
+        const catalogCost = billing.billingMode && (!pricing || pricing.currency === 'USD') && Number.isFinite(usage.cost?.total) && usage.cost.total > 0
+          ? Number(usage.cost.total) : null;
+        const reqCost = configuredCost ?? catalogCost;
         if (reqCost !== null) {
           coveredCalls++;
           totalCost += reqCost;
@@ -1227,6 +1234,7 @@ export class LifeReader {
         const durationMs = startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt ? finishedAt - startedAt : null;
 
         topCandidates.push({
+          ...billing,
           callId,
           at: callAt,
           owner,
@@ -1352,7 +1360,7 @@ export class LifeReader {
 
     const empty: HealthReport = {
       status: 'ok',
-      checkedAt: now,
+      ...subscription(config?.model?.apiKeyEnv), checkedAt: now,
       db: dbMeta,
       pendingEvents: { pending: 0, processing: 0, oldestPendingAt: null, oldestPendingAgeMs: null },
       scopeUsage: { limit: scopeLimit, totalScopes: 0, nearCapCount: 0, criticalCount: 0, scopes: [] },
@@ -1471,7 +1479,7 @@ export class LifeReader {
 
       return {
         status,
-        checkedAt: now,
+        ...subscription(config?.model?.apiKeyEnv), checkedAt: now,
         db: dbMeta,
         pendingEvents: { pending: pendingCount, processing: processingCount, oldestPendingAt, oldestPendingAgeMs },
         scopeUsage: { limit: scopeLimit, totalScopes: scopes.length, nearCapCount, criticalCount, scopes: scopes.slice(0, 40) },

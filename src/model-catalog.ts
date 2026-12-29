@@ -1,3 +1,4 @@
+import { CHATGPT, RESOURCE, REAUTH, credentialReady, subscription } from './oauth-store.js';
 import type { CredentialReader } from './credentials.js';
 import type { Api, AnthropicMessagesCompat, Model, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
@@ -159,7 +160,7 @@ export function resolveModelWithInfo(config: ModelConfig, options: { requireVisi
       provider: config.provider, id: config.id, name: config.id,
       api: config.api, baseUrl: config.baseUrl!, input: config.input as Model<Api>['input'],
       contextWindow: config.contextWindow!, maxTokens: config.maxTokens!, reasoning: config.reasoning ?? false,
-      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      cost: config.apiKeyEnv === CHATGPT && template ? template.cost : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       ...(mergedCompat ? { compat: mergedCompat as Model<Api>['compat'] } : {}),
       ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
       ...(template?.inputLimits ? { inputLimits: template.inputLimits } : {}),
@@ -190,6 +191,7 @@ export function resolveModelWithInfo(config: ModelConfig, options: { requireVisi
   }
 
   if (!model) throw new Error('The specified model is not in the Pi model catalog; use the models command to check, or configure model.api, baseUrl, input, contextWindow, and maxTokens for a custom model.');
+  if (config.apiKeyEnv === CHATGPT) model = { ...model, provider: 'openai', api: 'openai-responses', baseUrl: RESOURCE };
   if (requireVision && !model.input.includes('image')) throw new Error('Image understanding is required; select a model that supports image input.');
   validateMediaInput(model);
   if ((config.thinkingLevel ?? 'off') !== 'off' && !model.reasoning) throw new Error('model.thinkingLevel requires a reasoning model; for a custom model, set model.reasoning to true.');
@@ -262,7 +264,7 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
           provider: model.provider,
           id: model.id,
           api: model.api,
-          apiKeyEnv: selected.apiKeyEnv,
+          apiKeyEnv: selected.apiKeyEnv, ...subscription(selected.apiKeyEnv),
           contextWindow: window,
           inputBudget: budget,
           thinkingLevel: requestedLevel,
@@ -272,7 +274,9 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
           addsToolsInPlace: addsToolsInPlace(model),
         });
       } catch (error) { problems.push(`${owner} ${purpose}: ${error instanceof Error ? error.message : String(error)}`); }
-      if (credential && !credential(selected.apiKeyEnv)) problems.push(`${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
+      if (credential && !credentialReady(selected.apiKeyEnv, credential)) {
+        problems.push(selected.apiKeyEnv === CHATGPT ? REAUTH : `${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
+      }
     }
   }
   return { uses, problems: [...new Set(problems)], warnings: [...new Set(warnings)] };
