@@ -289,3 +289,27 @@ test('appending in an already paged room retains the reading window, order and u
   assert.equal(root.querySelector('.thread-more'), null);
   assert.equal(root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')?.value, 'Not yet sent');
 });
+
+test('the conversation inspector drops its open memory on disconnect and never reopens it from a stale ID', async t => {
+  const { chat, root, click, window } = mount(t, path => {
+    if (path.startsWith('/api/conversations?')) return Response.json(list);
+    if (path.startsWith('/api/memory/')) return Response.json({ sources: [],
+      memory: { id: 'm1', kind: 'note', title: 'Private detail', content: 'Details' } });
+    if (path.startsWith('/api/context/')) return Response.json({ available: false });
+    return Response.json(history);
+  });
+  const trace = { type: 'system', title: 'thought_xray', id: 'trace:1',
+    text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [{ id: 'm1', title: 'Private title' }] }) };
+  await chat(overview, { ...live, items: [trace] });
+  assert.equal(root.querySelector('#thought-xray'), null);
+  const draft = root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
+  await act(() => { draft.value = 'Unsent'; draft.dispatchEvent(new window.Event('input')); });
+  await click('.local-chat-xray-toggle');
+  await click('.thought-xray-recall button');
+  assert.match(window.document.body.textContent!, /Private detail/);
+  await chat(overview, { connected: false, items: [] });
+  assert.doesNotMatch(window.document.body.textContent!, /Private title|Private detail/);
+  await chat();
+  assert.doesNotMatch(window.document.body.textContent!, /Private title|Private detail/);
+  assert.equal(root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')?.value, 'Unsent');
+});

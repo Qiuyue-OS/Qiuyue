@@ -271,6 +271,12 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
   const instance = localTarget(overview, room);
   const canChat = instance && page && runtimeState(overview, live).ready;
   const canInspect = canChat && room.capabilities.canXray === true;
+  // A polled command channel can stay ready while the stream that supplied
+  // this memory is disconnected. Never reopen its ID on the next snapshot.
+  const inspectingLive = canInspect && xray && live?.connected;
+  useLayoutEffect(() => {
+    if (!inspectingLive) setMemoryId('');
+  }, [inspectingLive]);
   useLayoutEffect(() => { header.current?.focus?.({ preventScroll: true }); }, []);
   const local = room.platform === 'local';
   const owners = items.filter(item => item.speakerRole === 'owner');
@@ -348,7 +354,7 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
       </footer>` : null}
     </div>
     ${canInspect && xray && html`<${ThoughtXray} live=${live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />`}
-    ${canInspect && memoryId && html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />`}
+    ${inspectingLive && memoryId && html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />`}
     ${canChat && manage && html`<${AppViewModal} instance=${instance} overview=${overview} live=${live} refresh=${refresh}
       onClose=${() => { setManage(false); reloadList(); }} />`}
   </section>`;
