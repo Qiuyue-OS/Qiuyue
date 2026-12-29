@@ -143,7 +143,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     callOpts: Partial<SimpleStreamOptions> = {},
   ): Promise<{ reply: AssistantMessage; model: Model<Api>; ms: number }> => {
     session?.check();
-    const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision });
+    const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision, subscriptionSession: session?.session });
     const started = Date.now();
     const reply = await stream(model, context, {
       maxRetries: 0,

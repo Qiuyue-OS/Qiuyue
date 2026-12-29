@@ -4,7 +4,7 @@ import { failure, protectResponse, quotaMessage, type Cooldown } from './oauth-r
 export { USAGE_URL } from './oauth-response.js';
 import { ISSUER, verifyIdentity } from './oauth-identity.js';
 import {
-  ACCOUNT, CHATGPT, DIRECT_SCOPE, REAUTH, RESOURCE, clearTokens, issuedClient, oauthStatus,
+  ACCOUNT, CHATGPT, DIRECT_SCOPE, PLAN_DISABLED, REAUTH, RESOURCE, clearTokens, issuedClient, oauthStatus, subscriptionDelays,
   readOAuth, registrations, updateOAuth, type Account, type CallbackPath,
 } from './oauth-store.js';
 
@@ -16,6 +16,7 @@ const random = () => randomBytes(32).toString('base64url');
 const terminal = new Set(['invalid_grant', 'invalid_refresh_token', 'token_expired', 'refresh_token_expired',
   'refresh_token_invalidated', 'refresh_token_reused']);
 class InvalidGrant extends Error {}
+export class SubscriptionChanged extends InvalidGrant {}
 class InvalidClient extends Error {}
 class InvalidCode extends Error {}
 class QuotaExceeded extends Error {}
@@ -182,24 +183,29 @@ function fileFor(credential: CredentialReader) {
 
 function active(doc: ReturnType<typeof readOAuth>, session?: SubscriptionSession) {
   const a = doc.accounts[ACCOUNT];
-  if (!a || !doc.generation || (session && (doc.generation !== session.generation || a.accountId !== session.accountId))) throw new InvalidGrant(REAUTH);
-  if (a.status === 'plan_disabled') throw new InvalidGrant('Enable ChatGPT plan usage with --reconsent or configure a separate API key.');
+  if (session && (doc.generation !== session.generation || a?.accountId !== session.accountId)) {
+    throw new SubscriptionChanged('ChatGPT session changed. Start a new request.');
+  }
+  if (!a || !doc.generation) throw new InvalidGrant(REAUTH);
+  if (a.status === 'plan_disabled') throw new InvalidGrant(PLAN_DISABLED);
   if (a.status !== 'ok' || !a.scopes.includes(DIRECT_SCOPE)) throw new InvalidGrant(REAUTH);
   return a;
 }
 
 function available(doc: ReturnType<typeof readOAuth>, session?: SubscriptionSession) {
   const a = active(doc, session);
-  if (Math.max(a.quotaUntil ?? 0, a.backoffUntil ?? 0) > Date.now()) throw new QuotaExceeded(quotaMessage(a.quotaUntil));
-  if ((a.rateLimitUntil ?? 0) > Date.now()) throw new QuotaExceeded('ChatGPT temporarily rate limited. Try again later.');
+  const delay = subscriptionDelays(a);
+  if (delay.quotaExceeded) throw new QuotaExceeded(quotaMessage(delay.quotaUntil));
+  if (delay.rateLimitUntil) throw new QuotaExceeded('ChatGPT requests are temporarily paused (rate limited). Try again later.');
+  if (delay.retryAt) throw new QuotaExceeded('ChatGPT access expired before refresh is available.');
   return a;
 }
 
 /** Capture once per logical call. No tokens or file paths cross the runtime boundary. */
-export function captureSubscription(credential: CredentialReader): SubscriptionSession {
+export function captureSubscription(credential: CredentialReader, bound?: SubscriptionSession): SubscriptionSession {
   const doc = readOAuth(fileFor(credential));
-  const a = available(doc);
-  return Object.freeze({ accountId: a.accountId, generation: doc.generation! });
+  const a = available(doc, bound);
+  return bound ?? Object.freeze({ accountId: a.accountId, generation: doc.generation! });
 }
 
 /** Check again before delivering a result or dispatching any new tool work. */
@@ -239,7 +245,13 @@ export async function resolveAccessToken(file: string, options: { force?: boolea
       current.generation = randomUUID();
     }
   });
-  if (!token) throw new InvalidGrant(REAUTH);
+  if (!token) {
+    const current = readOAuth(file).accounts[ACCOUNT];
+    if (current?.accountId === session.accountId && current.status === 'plan_disabled') {
+      throw new InvalidGrant(PLAN_DISABLED);
+    }
+    throw new InvalidGrant(REAUTH);
+  }
   return token;
 }
 

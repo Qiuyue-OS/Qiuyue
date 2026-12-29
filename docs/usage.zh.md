@@ -35,13 +35,15 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 用 `auth openai status` 列出已保存的注册。默认登录会重新授权当前注册，或针对上次未完成的换码重新发起授权。用 `login --add-account` 新增注册，用 `login --account <accountId>` 选择已保存的注册，相同邮箱也可区分。只有通过 [OpenAI 身份验证](https://developers.openai.com/siwc/token-sharing-open-source/sign-in/) 才切换当前账号。`status=plan_disabled` 表示已登录但无权使用订阅。可主动执行 `login --reconsent` 再次请求同意，或配置自己的 API 密钥。普通登录不会强制重新同意。遇到 `reauth_required` 请重新登录。系统不会自动改用付费 API 密钥。
 
-将 `model`、`review.model` 或 `compaction.model` 设为账号可用的 OpenAI 模型。例如，账号目录提供对应型号时可用 `{"provider":"openai","id":"gpt-4.1","apiKeyEnv":"OPENAI_CHATGPT_OAUTH"}`。API 密钥留空。该保留名只允许向 `https://api.openai.com` 发送 `GET /v1/models` 和流式 `POST /v1/responses`。嵌入、Responses 以外的重排及绘图需要独立凭据。修改模型配置后需重启，登录和令牌刷新在下次请求时生效。
+将 `model`、`review.model` 或 `compaction.model` 设为账号可用的 OpenAI 模型。例如，账号目录提供对应型号时可用 `{"provider":"openai","id":"gpt-4.1","apiKeyEnv":"OPENAI_CHATGPT_OAUTH"}`。API 密钥留空。该保留名只允许向 `https://api.openai.com` 发送 `GET /v1/models` 和流式 `POST /v1/responses`。修改模型配置后需重启，登录和令牌刷新在下次请求时生效。
+
+通过管理接口 `POST /api/providers/models` 获取当前账号的[可见模型](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference/)。`models` 按服务端顺序列出 slug，`modelEntries` 提供对应的 `slug` 和 `display_name`。切换注册后重新获取目录。内置目录不能证明账号权限。自定义模型需填写完整能力配置，指定 `api: "openai-responses"` 与 `baseUrl: "https://api.openai.com/v1"`。请移除非空的 `samplingParams`。每次请求强制 `stream=true`、`store=false`，只在收到 `response.completed` 后确认成功。嵌入、两类重排、图片生成与编辑须使用其他名称的独立 API 密钥，或关闭相关功能。
 
 执行 `auth openai logout` 停用当前会话，尝试[远端撤销](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions/)并清除本地令牌。用 `logout --account <accountId>` 可以直接退出指定注册，无需先切换到该账号。保留注册映射和主机标识供复登。若返回 `revocation=unconfirmed`，请在 ChatGPT 设置中断开应用。若退出中断且状态为 `revoking`，请再次执行退出。
 
 凭据目录相同的配置共享仅所有者可读写的 `credentials.oauth.json`。生命快照排除该文件和附属文件。恢复到其他主机后请在当地重新登录。升级前若普通配置或凭据名为 `credentials.oauth.json` 或 `credentials.oauth.json.*`，请先移至独立路径，更新引用并重新生成快照。冲突的旧快照请先用原版本恢复。预览版未验证身份的登录需要重新授权。回退前请逐个注册退出，并将模型切换至独立配置的 API 密钥，旧版无法读取第二版 OAuth 文件。
 
-标记为 `billingMode: "subscription"` 的记录按配置费率或可用的美元目录价估算等值 API 费用。实际额度请查看 [ChatGPT 用量](https://chatgpt.com/settings/usage)。`quotaUntil` 表示服务方建议的重试时间，`backoffUntil` 表示服务方未提供时间时的本地等待期限，`rateLimitUntil` 表示独立的短时限流。时间均为 Unix 毫秒。
+标记为 `billingMode: "subscription"` 的记录按配置费率或可用的美元目录价估算等值 API 费用。实际额度请查看 [ChatGPT 用量](https://chatgpt.com/settings/usage)。`quotaUntil` 表示服务方建议的重试时间，`backoffUntil` 表示服务方未提供时间时的本地等待期限，`rateLimitUntil` 表示独立的短时限流。`retryAt` 取各等待期限的最晚值，也涵盖已过期且尚未到刷新窗口的令牌。时间均为 Unix 毫秒。建议重试时间不能用于推断整个套餐的重置时间。一次 HTTP 401 重试仍只计一个逻辑调用，失败流也可能报告用量。估算优先使用配置价格，美元缺价时只匹配实际 OpenAI 型号，不借用能力模板价格。未知估值为 null，不做币种换算。估值不代表实际扣款。
 
 `model.thinkingLevel` 设置推理模型每轮思考的强度：`off`（默认）、`minimal`、`low`、`medium`、`high`、`xhigh` 或 `max`。自定义模型还需将 `model.reasoning` 设为 `true`。若当前模型不支持所选档位，系统会依据 Pi 的模型元数据自动钳制到最接近的可用档位，并在 `validate` 与管理页中给出提示。Pi 内置目录模型也支持分层覆盖（`baseUrl`、`compat`、`headers`、`thinkingLevelMap`、`thinkingBudgets`、`samplingParams`、`cacheRetention`、`maxRetries`、`maxRetryDelayMs`、`deferredTools`、`mergeConsecutiveUsers`）。
 

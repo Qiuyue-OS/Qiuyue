@@ -1,6 +1,5 @@
 import { CHATGPT, oauthFile, oauthStatus } from './oauth-store.js';
-import { SubscriptionChanged, subscriptionBackoff } from './subscription.js';
-import { USAGE_URL } from './oauth-openai.js';
+import { SubscriptionChanged, USAGE_URL } from './oauth-openai.js';
 import type { Config } from './config.js';
 import type { Brain } from './brain.js';
 import { Store, type PendingTiming } from './store.js';
@@ -246,8 +245,7 @@ export class LifeRuntime {
       const file = oauthFile(this.config.credentialsFile);
       const status = oauthStatus(file);
       if (status.status !== 'ok') return { quota: false };
-      if (status.quotaExceeded) return { quota: true, until: status.quotaUntil };
-      return subscriptionBackoff(file);
+      if (status.retryAt) return { quota: status.quotaExceeded, until: status.retryAt };
     } catch { return { quota: false }; }
   }
   /** Review waits for a quiet moment, unless the backlog has grown well past its threshold. Counts substantive processed events (excluding ambient/transport) or triggers on reflectionMaxHours when unread chat exists. One runs at a time, apart from the conversations (ADR-0012). */

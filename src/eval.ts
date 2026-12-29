@@ -1241,8 +1241,8 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   const selectedModel = options.modelOverride ?? modelUse(options.config, role).thinking;
   const credential = options.credential ?? environmentCredential;
   const timeoutMs = options.timeoutMs ?? 90_000;
-  const backend = options.backend ?? createModelBackend(selectedModel, credential);
   const session = selectedModel.apiKeyEnv === CHATGPT ? bindSubscription(credential) : undefined;
+  const backend = options.backend ?? createModelBackend(selectedModel, credential, { subscriptionSession: session?.session });
   const clean = reportSanitizer(options.config, selectedModel, credential, options.redactionSecrets);
 
   const defaultCases = role === 'review' ? builtinReviewEvalCases : builtinEvalCases;

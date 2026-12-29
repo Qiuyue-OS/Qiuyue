@@ -1,4 +1,5 @@
 import { CHATGPT } from './oauth-store.js';
+import type { SubscriptionOptions } from './subscription.js';
 import { streamSubscription } from './subscription-responses.js';
 import { environmentCredential, type CredentialReader } from './credentials.js';
 import {
@@ -7,6 +8,7 @@ import {
   createProvider,
   type AnthropicMessagesCompat,
   type Model,
+  type ModelsSimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
@@ -81,7 +83,7 @@ export function withMedia<S extends (target: Model<any>, context: any, options?:
   }) as S;
 }
 
-export function createModelBackend(config: ModelConfig, credential: CredentialReader = environmentCredential, resolveOptions?: { requireVision?: boolean }) {
+export function createModelBackend(config: ModelConfig, credential: CredentialReader = environmentCredential, resolveOptions?: { requireVision?: boolean } & SubscriptionOptions) {
   const model = resolveModel(config, resolveOptions);
   const models = config.api ? createModels() : builtinModels();
   if (config.api) models.setProvider(createProvider({
@@ -92,7 +94,7 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
   const defaultRetries = config.maxRetries ?? 2;
   const defaultRetryDelayMs = config.maxRetryDelayMs ?? 60_000;
   const defaultCacheRetention = config.cacheRetention ?? 'short';
-  const stream: typeof models.streamSimple = (target, context, options) => {
+  const stream: typeof models.streamSimple = (target, context, options?: ModelsSimpleStreamOptions & SubscriptionOptions) => {
     // Pi selects ChatGPT request shaping from a non-sk key. Only the pinned fetch sends a real bearer.
     const oauth = config.apiKeyEnv === CHATGPT;
     const apiKey = oauth ? 'chatgpt-oauth' : options?.apiKey ?? credential(config.apiKeyEnv);
@@ -128,7 +130,9 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
     if (target.provider !== model.provider || target.api !== model.api || target.baseUrl !== model.baseUrl || target.id !== model.id) {
       throw new Error('ChatGPT requires the configured OpenAI Responses model.');
     }
-    return streamSubscription(credential, model.id, request, safe => models.streamSimple(capped, context, safe));
+    const { subscriptionSession, ...piOptions } = request;
+    return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions,
+      safe => models.streamSimple(capped, context, safe));
   };
   return { model, stream };
 }

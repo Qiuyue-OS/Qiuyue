@@ -34,8 +34,40 @@ async function safeError(raw: any, headers: Headers, record: RecordDelay, status
   else if (code === 'rate_limit_exceeded' || status === 429) await record({ rateLimitUntil: retry ?? Date.now() + 30_000 });
   return {
     code, param, status,
-    message: quota ? quotaMessage(retry) : `ChatGPT request failed${status ? ' (HTTP ' + status + ')' : ''}. ${code}`,
+    message: quota ? quotaMessage(retry)
+      : code === 'rate_limit_exceeded' || status === 429 ? 'ChatGPT rate limited this request. Try again later.'
+      : code === 'subscription_sharing_usage_unavailable' ? 'ChatGPT usage is temporarily unavailable. Try again later.'
+      : `ChatGPT request failed${status ? ' (HTTP ' + status + ')' : ''}. Check model access and request settings.`,
   };
+}
+
+// A failed response can still report billable tokens. Rebuild the nested
+// objects from numbers only, since error payloads can echo private values.
+function safeUsage(raw: any) {
+  const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+  const input = raw?.input_tokens, output = raw?.output_tokens;
+  const cached = raw?.input_tokens_details?.cached_tokens ?? 0;
+  const written = raw?.input_tokens_details?.cache_write_tokens ?? 0;
+  if (!count(input) || !count(output) || !count(cached) || !count(written) || cached + written > input) return;
+  const reasoning = raw?.output_tokens_details?.reasoning_tokens;
+  return {
+    input_tokens: input, output_tokens: output,
+    input_tokens_details: { cached_tokens: cached, cache_write_tokens: written },
+    ...(count(reasoning) && reasoning <= output ? { output_tokens_details: { reasoning_tokens: reasoning } } : {}),
+  };
+}
+
+export type FailedUsage = ReturnType<typeof safeUsage>;
+
+/** Accept only messages rebuilt by protectResponse or the local grant transport. */
+export function subscriptionDiagnostic(error: { code?: string; message: string; param?: string }, requestId?: string | null) {
+  return [error.message, error.code, error.param, requestId].filter(Boolean).join(' ');
+}
+
+export async function subscriptionHttpError(response: Response) {
+  const body = await response.json().catch(() => undefined);
+  return body?.error ? subscriptionDiagnostic(body.error, response.headers.get('x-request-id'))
+    : `ChatGPT request failed (HTTP ${response.status}).`;
 }
 
 export function failure(status: number, message: string, code = 'chatgpt_request_failed') {
@@ -64,7 +96,7 @@ async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, headers:
       if (!event.type) event.type = type;
       if (type === 'response.failed' || type === 'error' || event.error || event.response?.error) {
         const error = await safeError(event.response?.error ?? event.error ?? event, headers, record);
-        event = type === 'response.failed' ? { type, response: { status: 'failed', error } } : { type: 'error', ...error };
+        event = type === 'response.failed' ? { type, response: { status: 'failed', error, usage: safeUsage(event.response?.usage) } } : { type: 'error', ...error };
       }
       const reason = event.response?.incomplete_details?.reason;
       if (reason !== undefined && reason !== 'max_output_tokens' && reason !== 'content_filter') {

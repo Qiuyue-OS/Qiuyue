@@ -9,7 +9,7 @@ import { SignJWT } from 'jose';
 import { createHash, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFile } from 'node:child_process';
@@ -27,7 +27,7 @@ import { Store } from '../src/store.js';
 import { readModelUsage } from '../src/store/queries.js';
 import { WebUi } from '../src/webui/server.js';
 import { LifeReader } from '../src/webui/reader.js';
-import { testModel } from '../src/webui/providers.js';
+import { remoteModelList, testModel } from '../src/webui/providers.js';
 import { EmbeddingClient } from '../src/embedding.js';
 import { ImageClient } from '../src/apps/drawing/index.js';
 
@@ -46,6 +46,9 @@ function callback(start: { authUrl: string; redirectUri: string }, first = true)
 
 async function mock(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-login-'));
+  const cleanup = new AsyncDisposableStack();
+  t.after(() => cleanup.disposeAsync());
+  cleanup.defer(() => rmSync(dir, { recursive: true, force: true }));
   const configPath = join(dir, 'config.json');
   writeFileSync(configPath, JSON.stringify({ credentialsFile: 'private/custom.json', model }));
   const credentials = new Credentials({ file: join(dir, 'private/custom.json') }, {});
@@ -130,13 +133,13 @@ async function mock(t: TestContext) {
     assert.equal(init.redirect, 'error');
     return realFetch(base + url.pathname, init);
   });
-  t.after(() => { server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); });
+  cleanup.defer(async () => { server.closeAllConnections(); await server[Symbol.asyncDispose](); });
   const sessions = new OpenAILogins();
   const login = async () => {
     const start = await sessions.start(file, 1455);
     return sessions.complete(file, callback(start), start.sessionId);
   };
-  return { dir, configPath, file, credentials, sessions, grants, requests, login, state, base, revoked };
+  return { dir, configPath, file, credentials, sessions, grants, requests, login, state, base, revoked, cleanup };
 }
 
 test('PKCE registration, single-use state, reauthorization, redaction and CLI status/logout', async t => {
@@ -273,7 +276,7 @@ test('OpenAI Responses strips unsupported settings, retries 401 once and preserv
 });
 
 test('PiBrain, health, analytics and quota cooldown use the same subscription', async t => {
-  const { file, credentials, login, requests, state, dir } = await mock(t);
+  const { file, credentials, login, requests, state, dir, cleanup } = await mock(t);
   await login();
   const db = join(dir, 'life.db');
   const { cfg, store, tools } = fixture(undefined, new Store(db));
@@ -282,7 +285,8 @@ test('PiBrain, health, analytics and quota cooldown use the same subscription', 
   assert.deepEqual(modelReadiness(cfg, credentials.get).problems, []);
   const brain = new PiBrain(cfg, store, tools, undefined, undefined, undefined, credentials.get);
   const runtime = new LifeRuntime(cfg, store, brain);
-  t.after(async () => { await runtime.stop(); store.close(); });
+  cleanup.defer(() => store.close());
+  cleanup.defer(() => runtime.stop());
   event(store);
   await brain.run(store.claim(10)!);
   assert.equal(readModelUsage(store.db, Date.now()).groups[0]?.billingMode, 'subscription');
@@ -313,11 +317,16 @@ test('direct subscription allows the model catalog but rejects embedding and dra
   await login();
   const catalog = await subscriptionFetch(credentials.get)(RESOURCE + '/models');
   assert.equal((await catalog.json()).models[0].slug, model.id);
+  const listing = await remoteModelList({
+    name: 'openai', id: 'test', api: 'openai-responses', baseUrl: RESOURCE, apiKeyEnv: CHATGPT,
+  }, fetch, credentials.get);
+  assert.deepEqual(listing, { billingMode: 'subscription', models: [model.id], modelEntries: [{ slug: model.id, display_name: 'Example' }] });
+  assert.deepEqual(requests.map(r => r.path), ['/v1/models', '/v1/models']);
   const embedding = { ...config().embedding, baseUrl: RESOURCE, apiKeyEnv: CHATGPT };
   await assert.rejects(new EmbeddingClient(embedding, fetch, credentials.get).embed(['test']));
   const drawing = new ImageClient({ baseUrl: RESOURCE, apiKeyEnv: CHATGPT, model: 'image', timeoutMs: 2000 }, fetch, credentials.get);
   await assert.rejects(drawing.paint('test'));
-  assert.deepEqual(requests.map(r => r.key), ['Bearer private-access-1']);
+  assert.deepEqual(requests.map(r => r.key), ['Bearer private-access-1', 'Bearer private-access-1']);
   await assert.rejects(new EmbeddingClient({ ...embedding, baseUrl: 'https://example.invalid' }, fetch, credentials.get).embed(['test']));
   state.quota = 'subscription_sharing_workplace_individual_usage_limit_exceeded';
   await assert.rejects(testModel(model, 10_000, credentials.get), /chatgpt.com\/settings\/usage/);
@@ -385,10 +394,10 @@ test('probe and eval resolve a new token without restarting and keep subscriptio
 });
 
 test('only operators start WebUI login, callback and manual completion are single-use', async t => {
-  const { configPath, grants } = await mock(t);
+  const { configPath, grants, cleanup } = await mock(t);
   const app = new WebUi(configPath, 'operator', WebUi.paths(configPath));
   const server = await app.listen('127.0.0.1', 0);
-  t.after(() => { app.close(); server.closeAllConnections(); server.close(); });
+  cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
   const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
   const url = base + '/api/oauth/openai/';
   const call = (path: string, body?: unknown) => realFetch(url + path, {
@@ -421,7 +430,6 @@ test('unknown lock contents, loose permissions and reserved API key writes fail 
   assert.equal(readFileSync(lock, 'utf8'), unknown);
   assert.throws(() => credentials.set(CHATGPT, 'ordinary', credentials.revision), /reserved/);
   if (process.platform !== 'win32') {
-    const { chmodSync } = await import('node:fs');
     chmodSync(file, 0o644);
     assert.throws(() => readOAuth(file), /private/);
   }
@@ -514,6 +522,9 @@ test('downgrade on refresh and reauthorization blocks use until explicit plan co
   const disabled = await login();
   assert.equal(disabled.planEnabled, false);
   assert.equal(disabled.status, 'plan_disabled');
+  const cfg = config();
+  cfg.model = model;
+  assert.ok(modelReadiness(cfg, credentials.get).problems.some(item => item.includes('--reconsent')));
   const consent = await sessions.start(file, 1655, undefined, { reconsent: true });
   assert.equal(new URL(consent.authUrl).searchParams.get('prompt'), 'consent');
   assert.equal(new URL(consent.authUrl).searchParams.get('scope'), scope);
@@ -524,6 +535,7 @@ test('downgrade on refresh and reauthorization blocks use until explicit plan co
   assert.equal(oauthStatus(file).status, 'plan_disabled');
   assert.ok(!readFileSync(file, 'utf8').includes('private-refresh-3'));
   assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 401);
+  await assert.rejects(testModel(model, 5000, credentials.get), /reconsent/);
   assert.equal(requests.length, 0);
 });
 
@@ -676,7 +688,7 @@ test('occupied CLI port fails before printing an authorization URL', async t => 
 });
 
 for (const echo of ['http', 'sse']) test(`${echo} provider errors never forward the bearer into logs, WebUI or SQLite backups`, async t => {
-  const { dir, credentials, configPath, login, state, requests } = await mock(t);
+  const { dir, credentials, configPath, login, state, requests, cleanup } = await mock(t);
   await login();
   state.echo = echo;
   const { cfg, store, tools } = fixture(undefined, new Store(join(dir, 'life.sqlite')));
@@ -686,7 +698,8 @@ for (const echo of ['http', 'sse']) test(`${echo} provider errors never forward 
   const secrets = createRedactionSecretSource(() => cfg, credentials.paths, credentials);
   const brain = new PiBrain(cfg, store, tools, undefined, undefined, undefined, credentials.get, 'main', undefined, secrets);
   const runtime = new LifeRuntime(cfg, store, brain);
-  t.after(async () => { await runtime.stop(); store.close(); });
+  cleanup.defer(() => store.close());
+  cleanup.defer(() => runtime.stop());
   event(store);
   runtime.start();
   await runtime.idle();
@@ -701,7 +714,7 @@ for (const echo of ['http', 'sse']) test(`${echo} provider errors never forward 
   assert.ok(!readFileSync(join(backupDir, 'life.sqlite')).includes('private-access-'));
   const app = new WebUi(configPath, 'operator', WebUi.paths(configPath));
   const server = await app.listen('127.0.0.1', 0);
-  t.after(() => { app.close(); server.closeAllConnections(); server.close(); });
+  cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
   const response = await realFetch('http://127.0.0.1:' + (server.address() as { port: number }).port + '/api/test/model', {
     method: 'POST', headers: { authorization: 'Bearer operator', 'content-type': 'application/json' }, body: JSON.stringify({ model }),
   });
@@ -712,11 +725,11 @@ for (const echo of ['http', 'sse']) test(`${echo} provider errors never forward 
 });
 
 test('malformed profiles never select a sibling OAuth file and Limited Life cannot operate credentials', async t => {
-  const { dir, configPath, login, file } = await mock(t);
+  const { dir, configPath, login, file, cleanup } = await mock(t);
   await login();
   const app = new WebUi(configPath, 'operator', WebUi.paths(configPath));
   const server = await app.listen('127.0.0.1', 0);
-  t.after(() => { app.close(); server.closeAllConnections(); server.close(); });
+  cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
   const base = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
   const access = app['lifeAccess'];
 
@@ -758,6 +771,7 @@ test('legacy unsigned login is never used for inference, but can be revoked and 
   assert.equal(oauthStatus(file).status, 'reauth_required');
   assert.equal(oauthStatus(file).accountLabel, undefined);
   assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 401);
+  await assert.rejects(testModel(model, 5000, credentials.get), /Sign in again/);
   assert.equal(requests.length, 0);
   assert.equal((await logout(file)).revocation, 'confirmed');
   assert.equal(revoked[0]?.get('token'), 'old-refresh');
@@ -791,6 +805,11 @@ test('quota and short rate limits expire independently and a new login clears th
   assert.equal(oauthStatus(file).retryAt, undefined);
   assert.equal((await send(RESOURCE + '/models')).status, 401);
   assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 200);
+  state.quota = 'subscription_sharing_usage_limit_exceeded';
+  assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 429);
+  const out = await logout(file);
+  assert.equal(out.quotaExceeded, false);
+  assert.equal(out.retryAt, undefined);
 });
 
 test('refresh cannot switch the verified subject and terminal cleanup retains the registration', async t => {

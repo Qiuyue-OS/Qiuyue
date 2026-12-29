@@ -1,4 +1,5 @@
 import { CHATGPT, RESOURCE, subscription } from '../oauth-store.js';
+import { subscriptionHttpError } from '../oauth-response.js';
 import { bindSubscription } from '../subscription.js';
 import { checkCredentialName, environmentCredential, type CredentialReader } from '../credentials.js';
 import { existsSync, readFileSync } from 'node:fs';
@@ -102,8 +103,7 @@ export async function remoteModelEntries(profile: ProviderProfile, request: type
   if (profile.apiKeyEnv === CHATGPT) {
     const session = bindSubscription(credential);
     const response = await session.fetch(request)(RESOURCE + '/models', { method: 'GET', signal, redirect: 'error' });
-    session.check();
-    if (!response.ok) throw new Error(`The ChatGPT model list could not be read (HTTP ${response.status}). Check your account and plan access.`);
+    if (!response.ok) throw new Error(await subscriptionHttpError(response));
     const body = await response.json() as { models?: { slug?: unknown; display_name?: unknown; visibility?: unknown }[] };
     session.check();
     if (!Array.isArray(body?.models)) throw new Error('ChatGPT did not return a model list.');

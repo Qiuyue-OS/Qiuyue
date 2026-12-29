@@ -34,29 +34,33 @@ const listed = [
 
 async function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'subscription-runtime-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cleanup = new AsyncDisposableStack();
+  t.after(() => cleanup.disposeAsync());
+  cleanup.defer(() => rmSync(dir, { recursive: true, force: true }));
   const credentialsFile = join(dir, 'credentials.json');
   const credential = new Credentials({ file: credentialsFile }, { PAID: 'sk-synthetic', [CHATGPT]: 'sk-ignored' }).get;
   const file = credential.oauthFile!;
   const switchAccount = (label = 'first') => updateOAuth(file, doc => {
     doc.generation = randomUUID();
+    doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
     doc.accounts[ACCOUNT] = {
       provider: 'openai', billingMode: 'subscription', clientId: 'oaiapp_' + label,
-      extAgentHostId: 'urn:uuid:' + randomUUID(), accessToken: 'synthetic-' + label, refreshToken: 'synthetic-refresh',
+      accountId: label, callbackPath: '/auth/openai/callback', subject: label, issuer: 'https://auth.openai.com', nonce: randomUUID(),
+      extAgentHostId: doc.extAgentHostId, accessToken: 'synthetic-' + label, refreshToken: 'synthetic-refresh',
       expiresAt: Date.now() + 3600_000, scopes: [DIRECT_SCOPE], updatedAt: Date.now(), status: 'ok',
     };
   });
   await switchAccount();
-  return { dir, credentialsFile, credential, file, switchAccount };
+  return { dir, credentialsFile, credential, file, switchAccount, cleanup };
 }
 
 test('subscription picker uses visible slugs and display names in account order, ordinary API keeps sorted IDs', async t => {
-  const { dir, credential, switchAccount } = await setup(t);
+  const { dir, credential, switchAccount, cleanup } = await setup(t);
   const path = join(dir, 'config.json');
   writeFileSync(path, JSON.stringify({ model: selected }));
   const app = new WebUi(path, 'test-operator', WebUi.paths(path));
   const server = await app.listen('127.0.0.1', 0);
-  t.after(() => { app.close(); server.closeAllConnections(); server.close(); });
+  cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
   const port = (server.address() as { port: number }).port;
   const local = globalThis.fetch;
   let count = 0;
@@ -224,7 +228,7 @@ async function brains(t: TestContext, paidReview = false) {
   cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const store = new Store(cfg.database);
-  t.after(() => store.close());
+  auth.cleanup.defer(() => store.close());
   let sends = 0;
   const social = { execute: async () => ({ message_id: -(++sends) }) };
   let main!: PiBrain, reviewer!: PiBrain;
@@ -324,8 +328,12 @@ test('a streamed quota failure pauses only that subscription, switching releases
     assert.equal(failed.totals.success, 0);
     assert.equal(failed.totals.input, 90);
     assert.equal(failed.cost?.total, 0.000265);
-    assert.ok(runtime.inspectTasks().retryAfter);
-    assert.equal(oauthStatus(f.file).status, 'ok');
+    const pause = oauthStatus(f.file);
+    assert.ok(pause.quotaExceeded && pause.backoffUntil! > Date.now() + 890_000);
+    assert.equal(pause.quotaUntil, undefined);
+    assert.equal(pause.rateLimitUntil, undefined);
+    assert.equal(runtime.inspectTasks().retryAfter, pause.backoffUntil);
+    assert.equal(pause.status, 'ok');
     f.cfg.memory.reflectionEveryEvents = 1;
     for (let i = 0; i < 4; i++) {
       const item = f.store.claim(10);
@@ -398,7 +406,7 @@ test('background compaction uses only its selected subscription and never retrie
   cfg.compaction.summaryMaxTokens = 512;
   cfg.compaction.retries = 2;
   const store = new Store(cfg.database);
-  t.after(() => store.close());
+  f.cleanup.defer(() => store.close());
   let main!: PiBrain;
   const tools = createTools(cfg, store, { execute: async () => { throw new Error('Unexpected action'); } }, () => main.thought);
   main = new PiBrain(cfg, store, tools, undefined, undefined, undefined, f.credential);
@@ -444,4 +452,88 @@ test('unpriced subscription slugs stay unknown and small catalog estimates survi
   assert.equal(report.modelGroups.find(g => g.model === 'new-slug')?.estimatedCost, null);
   assert.equal(report.modelGroups.find(g => g.model === 'small')?.estimatedCost, 0.0000002);
   assert.equal(report.byPurpose.find(g => g.purpose === 'thought')?.estimatedCost, 0.0000002);
+});
+
+test('subscription requests retain the captured account across asynchronous payload transforms even when generation is unchanged', async t => {
+  const f = await setup(t);
+  const backend = createModelBackend(selected, f.credential);
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'ping', timestamp: Date.now() }] });
+  let sends = 0;
+  const reply = await backend.stream(backend.model, context, {
+    async onPayload() {
+      await updateOAuth(f.file, doc => { doc.accounts[ACCOUNT]!.accountId = 'different'; });
+    },
+    fetch: async () => { sends++; return response(); },
+  }).result();
+  assert.equal(reply.stopReason, 'error');
+  assert.match(reply.errorMessage!, /session changed/);
+  assert.equal(sends, 0);
+});
+
+test('a parallel limit blocks new calls but does not invalidate a completed result from the same registration', async t => {
+  const f = await brains(t);
+  let sent = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    sent++;
+    await updateOAuth(f.file, doc => { doc.accounts[ACCOUNT]!.quotaUntil = Date.now() + 60_000; });
+    return response('completed', '', true);
+  });
+  await f.run();
+  assert.equal(f.sends(), 1);
+  assert.equal(f.report().totals.success, 1);
+  await assert.rejects(f.review, /usage limit/);
+  assert.equal(sent, 1);
+  assert.equal(f.store.dailyCalls(), 1);
+});
+
+test('response failures publish only safe diagnostics, persist the provider hint and preserve measured counts', async t => {
+  const f = await brains(t);
+  const requestId = 'req_0123456789abcdef';
+  const code = 'subscription_sharing_usage_limit_exceeded';
+  const data = JSON.stringify({ type: 'response.failed', response: {
+    error: { code, param: 'model', message: 'synthetic-first' },
+    usage: { input_tokens: 100, input_tokens_details: { cached_tokens: 10, extra: 'synthetic-first' },
+      output_tokens: 10, output_tokens_details: { reasoning_tokens: 3 }, echo: 'synthetic-first' },
+  } });
+  t.mock.method(globalThis, 'fetch', async () => new Response('data: ' + data + '\r\n\r\n', {
+    headers: { 'content-type': 'text/event-stream', 'retry-after': '120', 'x-request-id': requestId },
+  }));
+  await assert.rejects(f.run, error => {
+    const diagnostic = String(error);
+    assert.ok(diagnostic.includes(code) && diagnostic.includes('model') && diagnostic.includes(requestId));
+    assert.ok(!diagnostic.includes('synthetic-first'));
+    return true;
+  });
+  const status = oauthStatus(f.file);
+  assert.ok(status.quotaExceeded && status.quotaUntil! > Date.now() + 115_000);
+  assert.equal(status.retryAt, status.quotaUntil);
+  assert.equal(status.backoffUntil, undefined);
+  const report = f.report();
+  assert.equal(report.totals.reasoning, 3);
+  assert.equal(report.totals.errors, 1);
+  assert.equal(report.cost?.total, 0.000265);
+  assert.ok(!JSON.stringify(f.store.logs()).includes('synthetic-first'));
+});
+
+test('expired grants waiting on earliest refresh and identity-only registrations cannot use paid traffic or call budget', async t => {
+  const f = await brains(t);
+  let sent = 0;
+  t.mock.method(globalThis, 'fetch', async () => { sent++; return response(); });
+  const until = Date.now() + 90_000;
+  await updateOAuth(f.file, doc => {
+    const a = doc.accounts[ACCOUNT]!;
+    a.expiresAt = Date.now() - 1;
+    a.earliestRefreshAt = until;
+  });
+  assert.equal(oauthStatus(f.file).retryAt, until);
+  assert.equal(oauthStatus(f.file).quotaExceeded, false);
+  await assert.rejects(f.run, /expired/);
+  await updateOAuth(f.file, doc => {
+    Object.assign(doc.accounts[ACCOUNT]!, { status: 'plan_disabled', scopes: ['openid'], accessToken: undefined });
+  });
+  await assert.rejects(f.run, /reconsent/);
+  await assert.rejects(f.review, /reconsent/);
+  await assert.rejects(remoteModels(profile, fetch, f.credential), /reconsent/);
+  assert.equal(sent, 0);
+  assert.equal(f.store.dailyCalls(), 0);
 });

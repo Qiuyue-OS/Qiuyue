@@ -2,8 +2,8 @@ import {
   calculateCost, createAssistantMessageEventStream, type Api, type AssistantMessageEventStream, type Model, type ModelsSimpleStreamOptions, type Usage,
 } from '@earendil-works/pi-ai';
 import type { CredentialReader } from './credentials.js';
-import { REAUTH } from './oauth-store.js';
-import { USAGE_URL } from './oauth-openai.js';
+import type { SubscriptionSession } from './oauth-openai.js';
+import { subscriptionDiagnostic, subscriptionHttpError, type FailedUsage } from './oauth-response.js';
 import { bindSubscription } from './subscription.js';
 
 // Validate the serialized request, after Pi's compat, sampling and onPayload transforms.
@@ -39,34 +39,28 @@ function payload(body: BodyInit | null | undefined, model: string) {
 
 // Pi finalizes usage for completed and incomplete events, but throws before doing
 // so on response.failed. Keep only reported counts, never error text or raw data.
-function failedUsage(model: Model<Api>, raw: unknown): Usage | undefined {
-  if (!record(raw)) return;
-  const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
+function failedUsage(model: Model<Api>, raw: FailedUsage): Usage | undefined {
+  if (!raw) return;
   const { input_tokens: input, output_tokens: output } = raw;
-  const details = record(raw.input_tokens_details) ? raw.input_tokens_details : {};
-  const cacheRead = details.cached_tokens ?? 0;
-  const cacheWrite = details.cache_write_tokens ?? 0;
-  if (!count(input) || !count(output) || !count(cacheRead) || !count(cacheWrite) || cacheRead + cacheWrite > input) return;
-  const reasoning = record(raw.output_tokens_details) ? raw.output_tokens_details.reasoning_tokens : undefined;
+  const { cached_tokens: cacheRead, cache_write_tokens: cacheWrite } = raw.input_tokens_details;
+  const reasoning = raw.output_tokens_details?.reasoning_tokens;
   const usage: Usage = {
     input: input - cacheRead - cacheWrite, output, cacheRead, cacheWrite, totalTokens: input + output,
-    ...(count(reasoning) && reasoning <= output ? { reasoning } : {}),
+    reasoning,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
   };
   calculateCost(model, usage);
   return usage;
 }
 
-const usageLimit = `ChatGPT usage limit reached. See ${USAGE_URL}`;
-const temporary = 'ChatGPT usage is temporarily unavailable. Try again later.';
-
 /** Pi treats a max-output incomplete response as a recoverable length stop. Only
  * response.completed may commit a subscription result or dispatch tools. */
 export function streamSubscription(
-  credential: CredentialReader, model: string, options: ModelsSimpleStreamOptions,
+  credential: CredentialReader, model: string, bound: SubscriptionSession | undefined, options: ModelsSimpleStreamOptions,
   start: (options: ModelsSimpleStreamOptions) => AssistantMessageEventStream,
 ) {
-  const session = bindSubscription(credential);
+  const session = bindSubscription(credential, bound);
+  let requestId: string | null = null;
   const send = session.fetch(options.fetch);
   let completed = false;
   let failedCounts: Usage | undefined;
@@ -79,12 +73,8 @@ export function streamSubscription(
       try { body = payload(init?.body, model); }
       catch { failure = invalidPayload; throw new Error(invalidPayload); }
       const response = await send(input, { ...init, body });
-      if (response.status === 401) failure = REAUTH;
-      else if (response.status === 429 && session.quotaExceeded()) failure = usageLimit;
-      else if (response.status === 429 || response.status === 503) {
-        session.backoff(false);
-        failure = response.status === 429 ? 'ChatGPT rate limited this request (HTTP 429). Try again later.' : temporary;
-      } else if (!response.ok) failure = `ChatGPT request failed (HTTP ${response.status}). Check model access and request settings.`;
+      requestId = response.headers.get('x-request-id');
+      if (!response.ok) failure = await subscriptionHttpError(response.clone());
       return response;
     },
     onProviderStreamEvent: async (event, target) => {
@@ -93,15 +83,12 @@ export function streamSubscription(
         if (event.type === 'response.completed') completed = result?.status === 'completed';
         if (event.type === 'response.incomplete') failure = 'ChatGPT returned an incomplete response.';
         if (event.type === 'response.failed' || event.type === 'error') {
-          failedCounts = failedUsage(target, result?.usage);
-          const code = record(result?.error) ? result.error.code : event.code;
-          if (code === 'subscription_sharing_usage_limit_exceeded' || code === 'subscription_sharing_workplace_individual_usage_limit_exceeded') {
-            failure = usageLimit;
-            session.backoff(true);
-          } else if (code === 'subscription_sharing_usage_unavailable') {
-            failure = temporary;
-            session.backoff(false);
-          } else failure = 'ChatGPT response failed.';
+          failedCounts = failedUsage(target, result?.usage as FailedUsage);
+          const error = record(result?.error) ? result.error : event;
+          failure = typeof error.message === 'string' ? subscriptionDiagnostic({
+            message: error.message, code: typeof error.code === 'string' ? error.code : undefined,
+            param: typeof error.param === 'string' ? error.param : undefined,
+          }, requestId) : 'ChatGPT response failed.';
         }
       }
       await options.onProviderStreamEvent?.(event, target);
@@ -114,7 +101,7 @@ export function streamSubscription(
         output.push(event);
         continue;
       }
-      try { session.check(); } catch { failure = 'ChatGPT session changed. Start a new request.'; }
+      try { session.check(); } catch { failure ??= 'ChatGPT session changed. Start a new request.'; }
       if (event.type === 'done' && completed && !failure) output.push(event);
       else {
         // Upstream messages can echo credentials. Only expose fixed local diagnostics.

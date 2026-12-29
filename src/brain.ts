@@ -1,5 +1,5 @@
 import { CHATGPT, subscription } from './oauth-store.js';
-import { bindSubscription, type SubscriptionSession } from './subscription.js';
+import { bindSubscription, type BoundSubscription } from './subscription.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
@@ -351,7 +351,7 @@ export class PiBrain implements Brain {
   private preemptions = 0;
   private callStartedAt = 0;
   private activeRequest?: ModelRequest;
-  private subscriptionSession?: SubscriptionSession;
+  private subscriptionSession?: BoundSubscription;
   /** The thought as it stood after its last completed turn, which a later failed call does not undo (ADR-0024). */
   private completed?: { messages: AgentMessage[]; seen: string[]; sources: string[]; pendingInputs?: number[]; compactions: number; anchor: ContextCheckpoint['anchor']; turns: number };
   private lastCallId?: string;
@@ -396,6 +396,7 @@ export class PiBrain implements Brain {
       config, store, owner, credential, meter: this.meter, stream: this.stream, summaryBackend: this.summaryBackend,
       getIdentity: () => this.identity,
       getSessionId: () => this.sessionId,
+      getSubscription: () => this.subscriptionSession,
       getThought: () => this.thought,
       getRunId: () => this.runId,
       getCompactions: () => this.compactions,
@@ -427,6 +428,7 @@ export class PiBrain implements Brain {
         this.subscriptionSession?.check();
         return stream(target, context, {
           ...options,
+          ...(this.subscriptionSession && { subscriptionSession: this.subscriptionSession.session }),
           sessionId: options?.sessionId ?? this.sessionId,
           cacheRetention: options?.cacheRetention ?? use.thinking.cacheRetention ?? 'short',
           maxTokens: Math.min(modelUse(config, owner).limits.outputReserveTokens, target.maxTokens),
@@ -662,6 +664,7 @@ export class PiBrain implements Brain {
         }
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
+        this.subscriptionSession?.check();
         const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
         // Pi returns results in call order, even when parallel tools finish out of order.
         if (this.thought.reviewing) for (const [index, result] of event.toolResults.entries()) {
@@ -729,7 +732,7 @@ export class PiBrain implements Brain {
   }
   private startRequest(model: Model<any>, purpose: 'thought' | 'review' | 'compaction', attempt?: number): ModelRequest {
     const use = modelUse(this.config, this.owner);
-    this.subscriptionSession?.ready();
+    if (purpose !== 'compaction') this.subscriptionSession?.ready();
     const billing = subscription((purpose === 'compaction' ? use.compaction : use.thinking).apiKeyEnv);
     this.activeRequest = { ...billing, callId: this.chargeCall(), runId: this.runId, owner: this.owner, purpose, provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), ...(attempt === undefined ? {} : { attempt }) };
     this.store.log('model_request_started', this.activeRequest);

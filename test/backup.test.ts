@@ -2506,12 +2506,16 @@ test('preflight protects the current policy and full template before a role chan
   restored.close();
 });
 
+function oauthFixtureSnapshot(configPath: string, cfg: ReturnType<typeof loadConfig>) {
+  const store = new Store(cfg.database);
+  try { return createBackup(configPath, cfg, undefined, undefined, store).backupDir; }
+  finally { store.close(); }
+}
+
 test('legacy OAuth path collisions fail before backup, preview or replacement', t => {
   const { dir, cfg, configPath } = setupWorkspace();
-  const store = new Store(cfg.database);
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
-  store.close();
+  const backupDir = oauthFixtureSnapshot(configPath, cfg);
   const original = readFileSync(configPath, 'utf8');
   const legacy = join(backupDir, 'config.json');
   const target = join(dir, 'new', 'config.json');
@@ -2532,13 +2536,11 @@ test('legacy OAuth path collisions fail before backup, preview or replacement', 
 test('OAuth sidecars stay out of snapshots and safety copies and survive restore', t => {
   const { dir, cfg, configPath } = setupWorkspace();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new Store(cfg.database);
   const app = join(cfg.appsDataDirectory, 'fixture');
   mkdirSync(app, { recursive: true });
   const paths = ['', '.lock', '.lock.guard', '.1234.tmp'].map(ext => join(app, 'credentials.oauth.json' + ext));
   for (const file of paths) writeFileSync(file, 'SYNTHETIC_MARKER');
-  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
-  store.close();
+  const backupDir = oauthFixtureSnapshot(configPath, cfg);
   const { safetyBackupDir } = restoreBackup(backupDir, configPath);
   for (const file of paths) assert.equal(readFileSync(file, 'utf8'), 'SYNTHETIC_MARKER');
   for (const root of [backupDir, safetyBackupDir!]) {

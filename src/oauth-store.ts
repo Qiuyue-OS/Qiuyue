@@ -11,6 +11,7 @@ export const CHATGPT = 'OPENAI_CHATGPT_OAUTH';
 export const RESOURCE = 'https://api.openai.com/v1';
 export const DIRECT_SCOPE = 'chatgpt.tokens.use.direct';
 export const ACCOUNT = 'openai-chatgpt';
+export const PLAN_DISABLED = 'Enable ChatGPT plan usage with --reconsent or configure a separate API key.';
 export const REAUTH = 'Sign in again with ChatGPT using qiuyue auth openai login.';
 
 export type CallbackPath = '/auth/openai/callback' | '/auth/callback';
@@ -224,13 +225,23 @@ export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint:
   });
 }
 
+export function subscriptionDelays(account?: Account) {
+  const now = Date.now();
+  const future = (v?: number) => v && v > now ? v : undefined;
+  const enabled = account?.status === 'ok' ? account : undefined;
+  const quotaUntil = future(enabled?.quotaUntil);
+  const backoffUntil = future(enabled?.backoffUntil);
+  const rateLimitUntil = future(enabled?.rateLimitUntil);
+  const refreshWait = enabled && enabled.expiresAt! <= now ? future(enabled.earliestRefreshAt) : undefined;
+  return {
+    quotaExceeded: !!(quotaUntil || backoffUntil), quotaUntil, backoffUntil, rateLimitUntil,
+    retryAt: Math.max(quotaUntil ?? 0, backoffUntil ?? 0, rateLimitUntil ?? 0, refreshWait ?? 0) || undefined,
+  };
+}
+
 export function oauthStatus(file: string) {
   const doc = readOAuth(file);
   const account = doc.accounts[ACCOUNT];
-  const future = (v?: number) => v && v > Date.now() ? v : undefined;
-  const quotaUntil = future(account?.quotaUntil);
-  const backoffUntil = future(account?.backoffUntil);
-  const rateLimitUntil = future(account?.rateLimitUntil);
   return {
     billingMode: 'subscription' as const, status: account?.status ?? 'signed_out',
     accountId: account?.accountId, accountLabel: account?.accountLabel, plan: account?.plan,
@@ -240,8 +251,7 @@ export function oauthStatus(file: string) {
     })),
     registrationPending: !!doc.retry,
     expiresAt: account?.expiresAt, earliestRefreshAt: account?.earliestRefreshAt,
-    quotaExceeded: !!(quotaUntil || backoffUntil), quotaUntil, backoffUntil, rateLimitUntil,
-    retryAt: Math.max(quotaUntil ?? 0, backoffUntil ?? 0, rateLimitUntil ?? 0) || undefined,
+    ...subscriptionDelays(account),
   };
 }
 

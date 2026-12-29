@@ -1,4 +1,4 @@
-import { CHATGPT, RESOURCE, REAUTH, credentialReady, subscription } from './oauth-store.js';
+import { CHATGPT, RESOURCE, REAUTH, PLAN_DISABLED, oauthStatus, credentialReady, subscription } from './oauth-store.js';
 import type { CredentialReader } from './credentials.js';
 import type { Api, AnthropicMessagesCompat, Model, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
@@ -277,7 +277,10 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
         });
       } catch (error) { problems.push(`${owner} ${purpose}: ${error instanceof Error ? error.message : String(error)}`); }
       if (credential && !credentialReady(selected.apiKeyEnv, credential)) {
-        problems.push(selected.apiKeyEnv === CHATGPT ? REAUTH : `${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
+        if (selected.apiKeyEnv === CHATGPT) {
+          const disabled = credential.oauthFile && oauthStatus(credential.oauthFile).status === 'plan_disabled';
+          problems.push(disabled ? PLAN_DISABLED : REAUTH);
+        } else problems.push(`${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
       }
     }
   }
