@@ -111,7 +111,7 @@ export function normalizeRestWatch(watch: RestWatch | undefined): RestWatch | un
 }
 
 /** What a revision reaches; see Store.revisionReach. */
-export interface RevisionReach { withdrawn: { id: string; kind: string; title: string }[]; cites: { id: string; kind: string; title: string }[] }
+export interface RevisionReach { activityEvidence?: { version: string; sourceIds: string[] }; withdrawn: { id: string; kind: string; title: string }[]; cites: { id: string; kind: string; title: string }[] }
 /** What bounds the digital life's own writes: one entry of development, the entries of one kind in a scope, or about a person, together, and one experience. */
 export interface DevelopmentLimits { entryChars: number; scopeChars: number; experienceChars?: number }
 /** A memory to go back over, with the stretch of each chat its events come from. */

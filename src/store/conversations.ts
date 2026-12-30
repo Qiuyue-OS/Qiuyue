@@ -11,6 +11,7 @@ import {
   readLatestSender,
   recordFilter,
 } from './queries.js';
+import { drawingMedia } from './drawing-provenance.js';
 import { sentMessageIds, withoutForgottenQuotes } from './quotes.js';
 import { actionFingerprint, characters, json, makeId, parse, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
@@ -563,6 +564,7 @@ export class ConversationStore {
       // The fingerprint keeps the call as made; the ledger keeps it without the words of a forgotten message it quotes.
       const kept = withoutForgottenQuotes(this.db, conversation, args) ?? args;
       this.db.prepare('INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation,chat_action) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null, chatAction === undefined ? null : Number(chatAction));
+      for (const work of drawingMedia(kept)) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(actionId, work);
       for (const trigger of triggers) this.db.prepare('INSERT OR IGNORE INTO action_triggers VALUES (?,?)').run(actionId, trigger);
       const action = readActionRow(this.db.prepare('SELECT * FROM actions WHERE id=?').get(actionId)!);
       this.host.notify({ kind: 'action', action }); return { action, fresh: true };

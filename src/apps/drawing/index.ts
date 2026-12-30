@@ -15,6 +15,8 @@ import type { CredentialReader } from '../../credentials.js';
 
 const environmentCredential: CredentialReader = name => process.env[name];
 import { errorText } from '../../domain.js';
+import { drawingParents } from '../../store/drawing-provenance.js';
+import { drawingForgotten, ownDrawing, registerDrawingWriter } from '../../store/drawing-files.js';
 import { eventRef, type Store } from '../../store.js';
 import {
   resolveEventImage as resolveHostEventImage,
@@ -286,6 +288,7 @@ type UnderWayEntry = {
   startedAt: number;
   model: string;
   sources: string[];
+  parentDrawingIds?: string[];
   context: DrawingSource[];
   references?: DrawingReference[];
   transparentBackground?: boolean;
@@ -306,6 +309,7 @@ export interface DrawingsRuntimeHooks {
  * and comes back as a drawing event with the picture. Its file is kept, and its ID, `drawing:<uuid>`, stands for it wherever an image file goes.
  */
 export class Drawings {
+  private unsubscribe: () => void;
   private running = new Map<string, AbortController>();
   private work = new Set<Promise<void>>();
   private stopping = false;
@@ -318,6 +322,12 @@ export class Drawings {
     private hooks?: DrawingsRuntimeHooks,
   ) {
     this.library = new DrawingLibrary(store.db, dir);
+    registerDrawingWriter(store.db, dir);
+    this.unsubscribe = store.subscribe(notice => {
+      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
+        for (const [id, controller] of this.running) if (drawingForgotten(store.db, id)) controller.abort();
+      }
+    });
   }
 
   private getUnderWay(): UnderWay {
@@ -353,7 +363,9 @@ export class Drawings {
     const uniqueSources = [...new Set(sources)];
     const id = `drawing:${crypto.randomUUID()}`;
     const startedAt = Date.now();
-    const context = this.library.sources(uniqueSources);
+    const context = this.library.sources(uniqueSources.slice(0, 20));
+    const parentDrawingIds = drawingParents(this.store.db, [...uniqueSources, ...prepared.flatMap(item => item.reference.eventId ?? [])]);
+    ownDrawing(this.store.db, id, this.library.dir);
 
     // Kept until it finishes, so a drawing a restart cut short is reported rather than awaited forever.
     this.setUnderWay({
@@ -363,6 +375,7 @@ export class Drawings {
         startedAt,
         model: this.painter.model,
         sources: uniqueSources,
+        ...(parentDrawingIds.length ? { parentDrawingIds } : {}),
         context,
         ...(references ? { references } : {}),
         ...(transparentBackground ? { transparentBackground } : {}),
@@ -466,6 +479,7 @@ export class Drawings {
     signal: AbortSignal,
   ) {
     const references = prepared.length ? prepared.map(item => item.reference) : undefined;
+    const currentJob = () => !drawingForgotten(this.store.db, id) && this.getUnderWay()[id]?.startedAt === startedAt;
     let failure: string | undefined;
     try {
       const images: ReferenceImageData[] = [];
@@ -488,8 +502,10 @@ export class Drawings {
               ...(size ? { size } : {}),
             }
           : undefined;
+      signal.throwIfAborted();
+      if (!currentJob()) return;
       const data = await this.painter.paint(prompt, signal, paintOptions);
-      if (this.stopping || signal.aborted) return;
+      if (this.stopping || signal.aborted || !currentJob()) return;
       const type = imageType(data);
       if (!type) throw new Error('The image endpoint returned data that is not a PNG, JPEG, or WebP image.');
       await this.library.save(id, data, extensions[type]!, {
@@ -497,6 +513,7 @@ export class Drawings {
         model: this.painter.model,
         createdAt: Date.now(),
         sources: context,
+        sourceIds: [...sources, ...this.getUnderWay()[id]!.parentDrawingIds ?? []],
         ...(references ? { references } : {}),
         ...(transparentBackground ? { transparentBackground } : {}),
         ...(size ? { size } : {}),
@@ -509,9 +526,11 @@ export class Drawings {
     }
     if (this.stopping || signal.aborted) return;
     this.store.transaction(() => {
-      const { [id]: _done, ...rest } = this.getUnderWay();
+      const current = this.getUnderWay();
+      if (drawingForgotten(this.store.db, id) || current[id]?.startedAt !== startedAt) return;
+      const { [id]: _done, ...rest } = current;
       this.setUnderWay(rest);
-      this.finish(id, prompt, startedAt, sources, failure, references, transparentBackground, size, aspectRatio);
+      this.finish(id, prompt, startedAt, sources, failure, references, transparentBackground, size, aspectRatio, current[id]?.parentDrawingIds);
     });
   }
 
@@ -525,7 +544,9 @@ export class Drawings {
     transparentBackground?: boolean,
     size?: string,
     aspectRatio?: AspectRatio,
+    parentDrawingIds?: string[],
   ) {
+    if (drawingForgotten(this.store.db, id)) return;
     const refLine = references?.length ? `\nReferenced images: ${references.map(formatReference).join('; ')}` : '';
     const text =
       failure === undefined
@@ -537,6 +558,7 @@ export class Drawings {
       model: this.library.get(id)?.model,
       startedAt,
       sources,
+      ...(parentDrawingIds?.length ? { parentDrawingIds } : {}),
       ...(references?.length ? { references } : {}),
       ...(transparentBackground ? { transparentBackground } : {}),
       ...(size ? { size } : {}),
@@ -570,11 +592,14 @@ export class Drawings {
     const legacyUnderWay = this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {}) : {};
     const underWay: UnderWay = { ...legacyUnderWay, ...scopedUnderWay };
     for (const [id, item] of Object.entries(underWay)) {
+      const current = this.getUnderWay()[id] ?? (this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {})[id] : undefined);
+      if (drawingForgotten(this.store.db, id) || !current || current.startedAt !== item.startedAt) continue;
       await this.library.recoverGeneration(id, {
         prompt: item.prompt,
         model: item.model,
         createdAt: item.startedAt,
         sources: item.context,
+        sourceIds: [...item.sources, ...item.parentDrawingIds ?? []],
         ...(item.references?.length ? { references: item.references } : {}),
         ...(item.transparentBackground ? { transparentBackground: true } : {}),
         ...(item.size ? { size: item.size } : {}),
@@ -582,7 +607,15 @@ export class Drawings {
       });
     }
     this.store.transaction(() => {
-      for (const [id, { prompt, startedAt, sources, references, transparentBackground, size, aspectRatio }] of Object.entries(underWay)) {
+      // Recovery yielded to preview generation. Preserve newer jobs and never republish removed ones.
+      const scoped = this.getUnderWay();
+      const legacy = this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {}) : {};
+      for (const id of Object.keys(underWay)) {
+        const current = scoped[id] ?? legacy[id];
+        if (!current || current.startedAt !== underWay[id]!.startedAt) continue;
+        delete scoped[id];
+        delete legacy[id];
+        const { prompt, startedAt, sources, references, transparentBackground, size, aspectRatio } = current;
         this.finish(
           id,
           prompt,
@@ -593,11 +626,12 @@ export class Drawings {
           transparentBackground,
           size,
           aspectRatio,
+          current.parentDrawingIds,
         );
       }
-      this.setUnderWay({});
+      this.setUnderWay(scoped);
       if (this.hooks?.storage && Object.keys(legacyUnderWay).length) {
-        this.store.setSetting('drawingsUnderWay', {});
+        this.store.setSetting('drawingsUnderWay', legacy);
       }
     });
   }
@@ -616,6 +650,7 @@ export class Drawings {
 
   async stop() {
     this.stopping = true;
+    this.unsubscribe();
     for (const controller of this.running.values()) controller.abort();
     await Promise.allSettled(this.work);
   }

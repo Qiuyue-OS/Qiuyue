@@ -196,6 +196,7 @@ Use these commands with `npm start -- <command> --config config.json` after buil
 | `life on` / `life off` | Enable or disable autonomous life |
 | `memory search <query>` | Search memories and personal notes |
 | `memory show <ID>` | Inspect a memory and its sources |
+| `memory forget <ID>` | Preview deletion of an event or memory, its original evidence and dependent records |
 | `person link\|unlink\|list` | Inspect or change links between a person's accounts |
 
 Run `npm start -- help` for all commands, including memory correction and deletion. Restart the daemon after changing core configuration or restart-required apps (`qq-bot`, `telegram`, `discord`).
@@ -316,6 +317,14 @@ These USD base rates may differ from your bill. Missing cache rates keep their p
 The management page's Gallery browses generated images with search, dates, origins, tags, favorites, archives, downloads and deletion. Successful generation saves the original and provenance regardless of sharing outcomes. The default-on built-in `gallery` app inherits `apps.drawing.settings.dir` (falling back to `data/drawings`, or an explicit `apps.gallery.settings.dir`) and continues working even when `apps.drawing` is disabled. The model uses `search_drawings`, `view_drawing` and `update_drawing` (including `reference: true` to mark reusable character-sheet or style anchors), then reuses the permanent `drawing:<uuid>` through any installed app tool that accepts image or media references (such as chat attachments, feed posts, or stickers). Prompts remain separate from observed descriptions. Semantic search reuses the embedding source and falls back to keywords if unavailable.
 
 The catalog is the source of gallery entries. Startup recovers tracked, interrupted generations and deletions; it does not import old events or unregistered image files. Existing catalog entries and originals remain available. Archiving is reversible; explicit deletion permanently removes the original, thumbnail and search index, retaining a historical deletion marker. Browsing and downloading work with the daemon stopped; edits require the running daemon and `gallery` app. `apps.gallery: false` disables tools and indexing without deleting works. Built-in source changes require one rebuild/restart; subsequent switch or setting changes use `apps reload gallery`.
+
+### Forgetting a source used for drawing
+
+Run `npm start -- memory forget <ID>` with the full event or memory ID. Review the affected records, active and archived works, remnants of earlier deletions, and unfinished drawings. A work with multiple sources goes with any forgotten source. Its edits go too. Other sources and independently created works remain. Ordinary expiration, retirement and correction leave the gallery intact. For older records, only surviving evidence can connect a work to its source. Missing receipts or truncated source lists may leave some descendants unidentifiable.
+
+For a preview with works or drawing jobs, explicitly confirm with `npm start -- memory forget <ID> --yes --delete-drawings --plan-version <planVersion>` using the exact version returned by the preview. This permanently deletes the listed originals and thumbnails and cancels pending jobs. Review a fresh preview if the scope changes. With no affected works or jobs, `--yes` alone still works.
+
+If `fileCleanupPending` is true, the database has been cleared and access revoked. Restore the original directory, thumbnails and files if moved or replaced, check read and write permissions, then restart or run `npm start -- status` offline to retry, even with Gallery disabled. New backups and pre-restore safety backups are blocked until cleanup succeeds. If an older work lacks ownership evidence, its files stay pending for verification. A matching filename alone cannot authorize deletion. Earlier backups and copies already delivered outside this installation remain.
 
 ## Apps and migration
 

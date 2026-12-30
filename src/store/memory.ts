@@ -2,18 +2,18 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDevelopment, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow } from './queries.js';
-import { legacyUpdateReceipts } from './legacy-messages.js';
-import { forgottenMarker, messageCopies, sentMessageIds, withoutForgottenQuotes } from './quotes.js';
+import { forgetGraph, ForgetConflict, type ForgetConfirmation, type ForgetPreview } from './forget-graph.js';
+import { forgetScope, retryDrawingCleanup } from './drawing-files.js';
+import { redactions } from './forget-redactions.js';
+import { forgottenMarker } from './quotes.js';
 import {
-  carriesEvidence,
+  digest,
   characters,
   entryTitle,
-  eventRef,
   json,
   listItems,
   makeId,
   parse,
-  personLinkTraceSql,
   programEvents,
   recallableSql,
   rerankCandidateSql,
@@ -266,7 +266,12 @@ export class MemoryStore {
       ...this.host.pursuits().filter(pursuit => reached.has(pursuit.id)).map(pursuit => ({ id: pursuit.id, kind: 'pursuit', title: pursuit.title })),
       ...(activity && reached.has('state:activity') ? [{ id: 'state:activity', kind: 'activity', title: activity }] : []),
     ];
-    return { withdrawn, cites };
+    // Freeze the cited instance while assembling the review, before another thought can replace the slot.
+    const version = this.host.setting<string>('activityVersion', '');
+    const activityEvidence = version && activity && reached.has('state:activity') ? {
+      version, sourceIds: this.db.prepare("SELECT source_id FROM sources WHERE owner_id='state:activity'").all().map(row => String(row.source_id)),
+    } : undefined;
+    return { withdrawn, cites, ...(activityEvidence && { activityEvidence }) };
   }
 
   /** Revisions the digital life did not make in a thought of its own, such as an operator correction or what a review handed on, come to it as one event, with what they reached. Its own revisions report this in their result. */
@@ -276,10 +281,12 @@ export class MemoryStore {
     const list = (items: { id: string; title: string }[]) => items.map(item => `${item.id} (${item.title})`).join('; ');
     const once = <T extends { id: string }>(items: T[]) => [...new Map(items.map(item => [item.id, item])).values()];
     const withdrawn = once(held.flatMap(({ reach }) => reach.withdrawn)); const cites = once(held.flatMap(({ reach }) => reach.cites));
+    // The deduplicated cites list keeps the last version of the activity.
+    const activityEvidence = held.filter(({ reach }) => reach.cites.some(item => item.id === 'state:activity')).at(-1)?.reach.activityEvidence;
     const one = held.length === 1;
     const replaced = held.map(({ memory }) => `${memory.id} replaces ${memory.supersedes}`).join('; ');
     this.host.transaction(() => {
-      const revision = this.host.receive({ key: `revision:${held.map(({ memory }) => memory.id).join(',')}`, kind: 'memory_revision', at: Date.now(), text: `${one ? 'An understanding was' : 'Understandings were'} revised outside your thoughts: ${replaced}.${withdrawn.length ? ` Memories resting on the old ${one ? 'version' : 'versions'} have left everyday recall: ${list(withdrawn)}.` : ''}${cites.length ? ` What is under way cites ${one ? 'it' : 'them'}: ${list(cites)}; check whether it still holds.` : ''}`, payload: { revisions: held.map(({ memory }) => ({ memoryId: memory.id, supersedes: memory.supersedes ?? null })), withdrawn, cites } });
+      const revision = this.host.receive({ key: `revision:${held.map(({ memory }) => memory.id).join(',')}`, kind: 'memory_revision', at: Date.now(), text: `${one ? 'An understanding was' : 'Understandings were'} revised outside your thoughts: ${replaced}.${withdrawn.length ? ` Memories resting on the old ${one ? 'version' : 'versions'} have left everyday recall: ${list(withdrawn)}.` : ''}${cites.length ? ` What is under way cites ${one ? 'it' : 'them'}: ${list(cites)}; check whether it still holds.` : ''}`, payload: { revisions: held.map(({ memory }) => ({ memoryId: memory.id, supersedes: memory.supersedes ?? null })), withdrawn, cites, ...(activityEvidence && { activityEvidence }) } });
       if (revision) for (const { memory } of held) this.db.prepare('INSERT INTO sources VALUES (?,?)').run(revision.id, memory.id);
     });
   }
@@ -472,51 +479,36 @@ export class MemoryStore {
     });
   }
 
-  /**
-   * What forgetting a record takes with it: evidence, dependent memories, and plans/pursuits/activity that had any of it
-   * in view (ADR-0003, ADR-0017). A forgotten message goes with its other deliveries; replies quoting it stay, without
-   * their copy of it, but what rests on them goes, since it may hold the quoted words.
-   */
-  forgetPlan(root: string): string[] {
-    return this.forgetting(root).selected;
-  }
-
-  private forgetting(root: string) {
-    if (!this.memory(root) && !readEvent(this.db, root)) throw new Error('Record does not exist.');
-    const selected = new Set<string>([root]);
-    const sourcesOf = this.db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
-    // A shared cache can have many independent consumers. Only walk its derivations downstream.
-    const ownersOf = this.db.prepare(`SELECT owner_id FROM sources WHERE source_id=?1 AND owner_id NOT GLOB 'a:*'
-      UNION ALL SELECT derived_id FROM event_derivations WHERE origin_id=?1`);
-    const ancestors = [root];
-    while (ancestors.length) {
-      const owner = ancestors.pop()!; if (!carriesEvidence(owner)) continue;
-      for (const row of sourcesOf.all(owner)) { const source = String(row.source_id); if (!selected.has(source)) { selected.add(source); ancestors.push(source); } }
+  private plan(root: string, confirming = false) {
+    if (!this.memory(root) && !readEvent(this.db, root)) {
+      if (confirming) throw new ForgetConflict();
+      throw new Error('Record does not exist.');
     }
-    const copies = messageCopies(this.db, selected);
-    for (const id of copies.deliveries) selected.add(id);
-    const resting = (from: string[]) => {
-      const dependents = [...from];
-      while (dependents.length) for (const row of ownersOf.all(dependents.pop()!)) {
-        const child = String(row.owner_id);
-        if (carriesEvidence(child) && !selected.has(child)) { selected.add(child); dependents.push(child); }
-      }
-    };
-    const reached = () => [...selected, ...copies.replies.keys()];
-    resting(reached());
-    const inView = [...new Set(reached().flatMap(item => ownersOf.all(item).map(row => String(row.owner_id))))].filter(owner => !selected.has(owner));
-    for (const owner of inView) selected.add(owner);
-    resting(inView);
-    return { selected: [...selected], messages: copies.byChat, replies: copies.replies };
+    const graph = forgetGraph(this.db, root);
+    const edits = redactions(this.db, graph);
+    const planVersion = digest([forgetScope(this.db), root, graph.summary, graph.revisions,
+      [...graph.copies.replies], edits.changes]);
+    return { graph, edits, preview: { ...graph.summary, planVersion } };
   }
 
-  forget(root: string): string[] {
-    return this.host.transaction(() => {
-      const { selected, messages, replies } = this.forgetting(root);
-      const chosen = new Set([...selected, ...replies.keys()]);
-      // An operator may cite another record in the evidence even if it was
-      // never in the thought's sources. Remove the note, not the audit trail.
-      this.forgetEvidence(chosen);
+  forgetPreview(root: string): ForgetPreview {
+    if (this.db.isTransaction) return this.plan(root).preview;
+    this.db.exec('BEGIN');
+    try { return this.plan(root).preview; }
+    finally { this.db.exec('ROLLBACK'); }
+  }
+
+  forget(root: string, confirmation: ForgetConfirmation = {}): string[] {
+    const result = this.host.transaction(() => {
+      const { graph, edits, preview } = this.plan(root, confirmation.planVersion !== undefined);
+      if ((preview.hasDrawings && (confirmation.deleteDrawings !== true || !confirmation.planVersion))
+        || (confirmation.planVersion !== undefined && confirmation.planVersion !== preview.planVersion)) {
+        throw new ForgetConflict(preview);
+      }
+      const selected = preview.affectedIds;
+      const { replies } = graph.copies;
+      edits.apply();
+      graph.applyDrawings();
       const tombstone = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
       for (const [id, payload] of replies) this.db.prepare('UPDATE events SET payload=? WHERE id=?').run(json(payload), id);
       for (const selectedId of selected) {
@@ -532,9 +524,11 @@ export class MemoryStore {
         this.db.prepare('DELETE FROM events WHERE id=?').run(selectedId);
         this.db.prepare('DELETE FROM wakes WHERE id=?').run(selectedId);
         this.db.prepare('DELETE FROM pursuits WHERE id=?').run(selectedId);
-        if (selectedId === 'state:activity') this.host.setSetting('activity', '');
+        if (selectedId === 'state:activity') {
+          this.host.setSetting('activity', '');
+          this.host.setSetting('activityVersion', '');
+        }
       }
-      this.forgetInActions(chosen, messages);
       this.db.exec('DELETE FROM working_context; DELETE FROM context_records;');
       this.host.bumpGeneration();
       // Survive trace pruning. Only the App Manager can acknowledge cleanup after commit.
@@ -543,69 +537,8 @@ export class MemoryStore {
       this.host.log('memory_forgotten', { ids: selected, ...(replies.size ? { redactedReplies: [...replies.keys()] } : {}) });
       return selected;
     });
-  }
-
-  private forgetEvidence(chosen: Set<string>) {
-    const ids = json([...chosen]);
-    // Links survive forgetting. Scrub their explanations independently of whether the edge still exists.
-    this.db.prepare(`UPDATE person_links SET provenance=NULL WHERE provenance IS NOT NULL AND EXISTS (
-      SELECT 1 FROM json_each(provenance,'$.sourceIds') WHERE value IN (SELECT value FROM json_each(?)))`).run(ids);
-    this.db.prepare(`UPDATE trace SET data=json_remove(data,'$.reason','$.sourceIds')
-      WHERE ${personLinkTraceSql} AND EXISTS (
-        SELECT 1 FROM json_each(trace.data,'$.sourceIds') WHERE value IN (SELECT value FROM json_each(?)))`).run(ids);
-    if (!this.db.prepare("SELECT 1 FROM action_resolutions WHERE evidence!='[redacted]' LIMIT 1").get()) return;
-    const references = [...chosen].flatMap(id => id.startsWith('e:') ? [id, eventRef(id)] : [id]);
-    // Also cover verbatim quotations without a record ID. For short phrases
-    // require a quotation or exact match so a single letter cannot erase every audit.
-    const texts = this.db.prepare(`SELECT text FROM events WHERE id IN (SELECT value FROM json_each(?1))
-      UNION SELECT content FROM memories WHERE id IN (SELECT value FROM json_each(?1))
-      UNION SELECT title FROM memories WHERE id IN (SELECT value FROM json_each(?1))
-      UNION SELECT description FROM memories WHERE description IS NOT NULL AND id IN (SELECT value FROM json_each(?1))`).all(ids);
-    const short: string[] = [];
-    for (const row of texts) {
-      const text = String(row.text).trim();
-      if (!text || characters(text) > 1000) continue;
-      if (text.length >= 8) references.push(text);
-      else {
-        short.push(text);
-        references.push(`"${text}"`, `'${text}'`, `“${text}”`, `「${text}」`);
-      }
-    }
-    this.db.prepare(`UPDATE action_resolutions SET evidence='[redacted]'
-      WHERE evidence!='[redacted]' AND (evidence IN (SELECT value FROM json_each(?))
-        OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(evidence,value)>0))`).run(json(short), json(references));
-  }
-
-  /**
-   * The action ledger holds words too. An action citing a forgotten record, or that sent a forgotten message, keeps only
-   * its status and fingerprint; one that quoted a forgotten message keeps its own words and outcome without the quote.
-   */
-  private forgetInActions(chosen: Set<string>, messages: Map<string, Set<string>>) {
-    const redacted = new Set(legacyUpdateReceipts(this.db, messages));
-    for (const row of this.db.prepare('SELECT id,source_ids FROM actions').iterate()) if (parse<string[]>(row.source_ids).some(x => chosen.has(x))) redacted.add(String(row.id));
-    for (const row of this.db.prepare('SELECT action_id FROM action_triggers WHERE event_id IN (SELECT value FROM json_each(?))').iterate(json([...chosen]))) redacted.add(String(row.action_id));
-    const inChat = this.db.prepare(`SELECT id,args,result,EXISTS(SELECT 1 FROM action_resolutions WHERE action_id=actions.id) AS resolved
-      FROM actions WHERE conversation=?`);
-    const rewrite = this.db.prepare('UPDATE actions SET args=?,result=? WHERE id=?');
-    const clearEvidence = this.db.prepare("UPDATE action_resolutions SET evidence='[redacted]' WHERE action_id=?");
-    for (const [chat, ids] of messages) for (const row of [...inChat.iterate(chat)]) {
-      const id = String(row.id);
-      if (redacted.has(id)) continue;
-      const args = parse<Record<string, unknown>>(row.args), result = row.result == null ? null : parse<unknown>(row.result);
-      const wrapper = row.resolved && result && typeof result === 'object' && 'originalResult' in result ? result : undefined;
-      const receipt = wrapper ? wrapper.originalResult : result;
-      if (sentMessageIds(receipt).some(sent => ids.has(sent))) { redacted.add(id); continue; }
-      const keptArgs = withoutForgottenQuotes(this.db, chat, args), keptResult = withoutForgottenQuotes(this.db, chat, receipt, args);
-      if (keptArgs || keptResult) {
-        rewrite.run(keptArgs ? json(keptArgs) : String(row.args), keptResult ? json(wrapper ? { ...wrapper, originalResult: keptResult } : keptResult) : row.result ?? null, id);
-        clearEvidence.run(id);
-      }
-    }
-    for (const actionId of redacted) {
-      this.db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]' WHERE id=?").run(json({ redacted: true }), actionId);
-      this.db.prepare('DELETE FROM sources WHERE owner_id=?').run(actionId);
-      clearEvidence.run(actionId);
-    }
+    retryDrawingCleanup(this.db);
+    return result;
   }
 
   revisitDue(limit: number, experienceChars: number, now = Date.now()): Revisit[] {

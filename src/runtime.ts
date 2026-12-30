@@ -285,11 +285,12 @@ export class LifeRuntime {
     const tz = this.config.timeZone;
     const chats = backlog.map(item => `${item.conversation}: ${item.messages} new messages since ${recordTime(item.since, tz)}`).join('; ');
     // What she kept as it was said had only that moment to go on; the review has the record (ADR-0028).
-    const noted = this.store.notedSince(this.store.setting<number>('notedReviewedAt', 0)).map(memory => `${memory.id} (${memory.kind}: ${memory.title})`).join('; ');
+    const notes = this.store.notedSince(this.store.setting<number>('notedReviewedAt', 0));
+    const noted = notes.map(memory => `${memory.id} (${memory.kind}: ${memory.title})`).join('; ');
     const text = buildReviewPrompt(chats, noted);
     const key = timeDue ? `maintenance:time:${now}` : `maintenance:${watermark}:${count}:${now}`;
     // Perceived by the review alone, so no thought claims it.
-    const event = this.store.receive({ key, kind: 'memory_maintenance', at: now, text, payload: { backlog } }, true);
+    const event = this.store.receive({ key, kind: 'memory_maintenance', at: now, text, payload: { backlog, notedIds: notes.map(memory => memory.id) } }, true);
     if (event) this.review(reviewer, event, 'review', () => this.store.transaction(() => {
       this.store.setSetting('reflectionWatermark', count);
       this.store.setSetting('notedReviewedAt', now);

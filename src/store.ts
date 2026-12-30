@@ -33,6 +33,8 @@ import {
 } from './store/schema.js';
 import { readActionRow, readEvent, readEventRow } from './store/queries.js';
 import { lockDatabase } from './store/database-lock.js';
+import type { ForgetConfirmation } from './store/forget-graph.js';
+import { databaseIdentity } from './store/drawing-files.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
 import { MemoryStore, type RecallMeta } from './store/memory.js';
 import { ConversationStore, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
@@ -202,6 +204,7 @@ export class Store {
       this.db = new DatabaseSync(this.file);
       if (this.file !== ':memory:') this.opened = statSync(this.file, { bigint: true });
       initStoreSchema(this.db, lifeEnabled);
+      databaseIdentity(this.db);
     } finally { unlock(); }
     this.memories = new MemoryStore(this);
     this.personLinks = new PersonLinkStore(this);
@@ -329,6 +332,7 @@ export class Store {
   setActivity(activity: string, sources: string[]) {
     this.transaction(() => {
       this.setSetting('activity', activity);
+      this.setSetting('activityVersion', makeId('activity'));
       this.db.prepare("DELETE FROM sources WHERE owner_id='state:activity'").run();
       for (const source of sources) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run('state:activity', source);
     });
@@ -593,7 +597,7 @@ export class Store {
         // layer's origins before testing their eligibility in the next pass.
         this.db.exec(`DELETE FROM sources WHERE owner_id GLOB 'e:*' AND NOT EXISTS (SELECT 1 FROM events WHERE id=owner_id);
           DELETE FROM sources WHERE owner_id GLOB 'a:*' AND (
-            NOT EXISTS (SELECT 1 FROM actions WHERE id=owner_id) OR NOT EXISTS (SELECT 1 FROM events WHERE id=source_id));
+            NOT EXISTS (SELECT 1 FROM actions WHERE id=owner_id) OR (source_id NOT GLOB 'drawing:*' AND NOT EXISTS (SELECT 1 FROM events WHERE id=source_id)));
           DELETE FROM event_derivations WHERE NOT EXISTS (SELECT 1 FROM events WHERE id=derived_id)
             OR NOT EXISTS (SELECT 1 FROM events WHERE id=origin_id);`);
         const count = Number(expire.run(before).changes);
@@ -707,8 +711,9 @@ export class Store {
   missingHistoricalMemoryIds(model: string) { return this.memories.missingHistoricalMemoryIds(model); }
   historicalVectors(model: string) { return this.memories.historicalVectors(model); }
   saveMemoryVectors(memoryId: string, model: string, lines: { line: string; vector: Float32Array }[]) { return this.memories.saveMemoryVectors(memoryId, model, lines); }
-  forgetPlan(root: string) { return this.memories.forgetPlan(root); }
-  forget(root: string) { return this.memories.forget(root); }
+  forgetPlan(root: string) { return this.forgetPreview(root).affectedIds; }
+  forgetPreview(root: string) { return this.memories.forgetPreview(root); }
+  forget(root: string, confirmation?: ForgetConfirmation) { return this.memories.forget(root, confirmation); }
   revisitDue(limit: number, experienceChars: number, now = Date.now()) { return this.memories.revisitDue(limit, experienceChars, now); }
   notedSince(at: number) { return this.memories.notedSince(at); }
   revisitPending(experienceChars: number) { return this.memories.revisitPending(experienceChars); }

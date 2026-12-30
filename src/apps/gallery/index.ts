@@ -155,6 +155,8 @@ export class GalleryRecall {
         this.controller.signal.throwIfAborted();
         this.library.saveVector(item, this.semantics.model, vector!);
       } catch (error) {
+        const latest = this.library.get(item.id);
+        if (!latest || latest.deletedAt || drawingText(latest) !== drawingText(item)) continue;
         if ([400, 413, 422].includes((error as { status?: number }).status ?? 0)) {
           this.rejected.add(`${item.id}:${drawingText(item)}`);
           continue;

@@ -1738,6 +1738,13 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
               parents.add(src.id);
             }
           }
+          if (valid && work.sourceIds !== undefined) {
+            if (!Array.isArray(work.sourceIds)) valid = false;
+            else for (const source of work.sourceIds) {
+              if (typeof source !== 'string' || !source) { valid = false; break; }
+              parents.add(source);
+            }
+          }
           if (valid && Array.isArray(work.references)) {
             for (const ref of work.references) {
               if (ref?.drawingId) parents.add(ref.drawingId);

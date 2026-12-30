@@ -1990,3 +1990,90 @@ test('WebUI annotates only the exact daemon forget plan, preserving privacy, loo
     store.close();
   }
 }));
+
+test('WebUI drawing authorization is scoped to this preview, accepts unrelated arrivals and returns fresh plans on 409', () => page(async (call, dir) => {
+  const configPath = join(dir, 'config.json');
+  const cfg = loadConfig(configPath);
+  const store = new Store(cfg.database);
+  const control = await serveControl(cfg.socket, req => handleControl(store, req), undefined, { configPath, database: cfg.database });
+  try {
+    const root = event(store, '雾港 H7');
+    const post = (body: unknown = {}) => call('/api/memory/' + encodeURIComponent(root.id) + '/forget', { method: 'POST', body });
+    const initial = (await post()).body;
+    assert.equal(initial.hasDrawings, false);
+    const gallery = new DrawingLibrary(store.db, join(dir, 'pictures'));
+    const add = async () => {
+      const id = 'drawing:' + crypto.randomUUID();
+      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQYlWP4/eMzQcQwqohhEAYBAAyyoXAZ6dyqAAAAAElFTkSuQmCC', 'base64');
+      await gallery.save(id, png, 'png', { prompt: 'private prompt', createdAt: Date.now(), model: 'fixture', sources: gallery.sources([root.id]) });
+      return id;
+    };
+    const first = await add();
+    for (const body of [{ yes: true }, { yes: true, planVersion: initial.planVersion, deleteDrawings: true }]) {
+      const conflict = await post(body);
+      assert.equal(conflict.status, 409);
+      assert.equal(conflict.body.code, 'FORGET_PLAN_CHANGED');
+      assert.deepEqual(conflict.body.preview.drawings.active, [first]);
+      assert.doesNotMatch(JSON.stringify(conflict.body), /private prompt/);
+    }
+    const plan = (await post()).body;
+    assert.equal(plan.hasDrawings, true);
+    assert.equal((await post({ yes: true, planVersion: plan.planVersion })).status, 409);
+    const second = await add();
+    const changed = await post({ yes: true, planVersion: plan.planVersion, deleteDrawings: true });
+    assert.equal(changed.status, 409);
+    const latest = changed.body.preview;
+    assert.equal(latest.drawings.total, 2);
+    assert.ok(store.event(root.id) && gallery.image(first) && gallery.image(second));
+    assert.equal(store.setting('forgetSeq'), 0);
+    const other = event(store, 'unrelated');
+    assert.equal((await post()).body.planVersion, latest.planVersion);
+    const confirmed = await post({ yes: true, planVersion: latest.planVersion, deleteDrawings: true });
+    assert.equal(confirmed.status, 200);
+    assert.deepEqual(confirmed.body.forgotten, latest.affectedIds);
+    assert.ok(store.event(other.id));
+    for (const id of [first, second]) {
+      for (const suffix of ['', '/image', '/image?thumbnail=only']) {
+        assert.equal((await call('/api/gallery/' + encodeURIComponent(id) + suffix)).status, 404);
+      }
+    }
+    assert.equal((await call('/api/gallery?includeDeleted=true')).body.total, 0);
+  } finally {
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+    store.close();
+  }
+}));
+
+test('memory forget POST dispatches once under a write lock or stale confirmation', () => page(async (call, dir) => {
+  const configPath = join(dir, 'config.json');
+  const cfg = loadConfig(configPath);
+  const store = new Store(cfg.database);
+  const other = new DatabaseSync(cfg.database);
+  const root = event(store, 'single dispatch');
+  let requests = 0;
+  const server = await serveControl(cfg.socket, request => {
+    if (request.args[1] === 'forget') requests++;
+    return handleControl(store, request);
+  }, undefined, { configPath, database: cfg.database });
+  const url = '/api/memory/' + encodeURIComponent(root.id) + '/forget';
+  try {
+    store.db.exec('PRAGMA busy_timeout=10');
+    other.exec('BEGIN IMMEDIATE');
+    const locked = await call(url, { method: 'POST', body: { yes: true } });
+    assert.match(locked.body.error, /locked|busy/i);
+    assert.equal(requests, 1);
+    other.exec('ROLLBACK');
+    const stale = await call(url, { method: 'POST', body: { yes: true, planVersion: 'stale' } });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.body.code, 'FORGET_PLAN_CHANGED');
+    assert.equal(requests, 2);
+    assert.ok(store.event(root.id));
+    assert.equal(store.setting('forgetSeq'), 0);
+  } finally {
+    other.close();
+    server.closeClients();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+  }
+}));

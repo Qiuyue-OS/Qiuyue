@@ -20,7 +20,9 @@ import {
 } from '../packages/discord/index.js';
 import { projectActionDisplay, projectEventDisplay } from '../src/display-message.js';
 import { Store } from '../src/store.js';
-import { observationText } from '../src/record.js';
+import { caption, checkReopenedDelivery, drawForDelivery } from './forget-media.js';
+import { createGalleryRegistration } from '../src/apps/gallery/index.js';
+import { ChatRecord, observationText } from '../src/record.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { makeAppTestConfig } from './packaged-apps.js';
 
@@ -813,5 +815,77 @@ test('Discord forget removes history snapshots and their memories, and filters f
   } finally {
     await harness.manager.stop();
     store.close();
+  }
+});
+
+test('forget follows Discord files, successful gateway echoes and quoted copies across a restart', async t => {
+  const mock = await createMockDiscordServer(t);
+  const dir = mkdtempSync(join(tmpdir(), 'discord-forget-'));
+  const file = join(dir, 'life.sqlite');
+  const store = new Store(file);
+  const gallery = join(dir, 'pictures');
+  const harness = makeDiscordHarness(store, mock, {
+    token: BOT_TOKEN,
+    extraBuiltins: [createGalleryRegistration({ store, defaultDir: gallery })],
+    extraApps: { gallery: { app: 'gallery', enabled: true, settings: { dir: gallery } } },
+  });
+  try {
+    await harness.manager.start();
+    const { run, thought } = harness.bind();
+    mock.dispatch('GUILD_CREATE', { id: '1001', channels: [{ id: '2001', type: 0, name: 'general' }], threads: [] });
+    const { id, root, receipt, bytes } = await drawForDelivery(store, gallery);
+    const send = (text: string) => run('discord_main__createMessage', { channel_id: '2001', content: text, files: [id] });
+    thought.sources.add(receipt);
+    const delivered = (await send(caption)).outcome;
+    assert.equal(delivered.status, 'success');
+    assert.ok(mock.restRequests.at(-1)!.bodyBuffer.includes(bytes));
+    const chat = store.actionById(delivered.id)!.conversation!;
+    thought.sources.clear();
+    const message = { id: delivered.result.id, channel_id: '2001', guild_id: '1001', content: caption, author: { id: BOT_ID, username: 'artist' } };
+    mock.dispatch('MESSAGE_CREATE', message);
+    mock.dispatch('MESSAGE_CREATE', {
+      ...message, id: '998877', author: { id: '4002', username: 'independent' }, content: 'Keep this reply',
+      message_reference: { message_id: message.id, channel_id: '2001' }, referenced_message: message,
+    });
+    await waitFor(() => !!store.messageById(chat, '998877'));
+    const echo = store.messageById(chat, message.id)!;
+    const reply = store.messageById(chat, '998877')!;
+    assert.equal(echo.source?.own, true);
+    assert.ok(JSON.stringify(reply.payload).includes(caption));
+    const diary = store.writeMemory({ title: caption, content: caption, kind: 'note', importance: 5, sources: [echo.id] }, false);
+    const quoteDiary = store.writeMemory({ title: caption, content: caption, kind: 'note', importance: 5, sources: [reply.id] }, false);
+    mock.state.restOverride = req => req.method === 'POST' ? { status: 503, body: { message: 'outage' } } : null;
+    const uncertain = (await send(caption + ' uncertain')).outcome;
+    assert.equal(uncertain.status, 'unknown');
+    const old = store.actionById(uncertain.id)!;
+    assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(old.id, id));
+    // Exercise the pre-upgrade ledger path independently of the new normalized edge.
+    store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(old.id);
+    const plan = store.forgetPreview(root.id);
+    for (const target of [echo.id, diary.id, quoteDiary.id]) assert.ok(plan.affectedIds.includes(target), target);
+    assert.ok(!plan.affectedIds.includes(reply.id));
+    store.forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
+    assert.equal(store.event(echo.id), undefined);
+    assert.equal(store.event(reply.id)!.text, 'Keep this reply');
+    assert.ok(!JSON.stringify(store.event(reply.id)).includes(caption));
+    assert.equal(store.beginAction('repeat', old.kind, old.args, []).fresh, false);
+    assert.equal(store.actionById(old.id)?.status, 'unknown');
+    assert.equal(store.actionById(old.id)?.fingerprint, old.fingerprint);
+    assert.ok(!new ChatRecord(store, chat, {}, undefined, undefined, harness.host.recordFormatters()).page(0, 30).text.includes(caption));
+    await harness.manager.stop();
+    store.close();
+    await checkReopenedDelivery(file, [delivered.id, old.id], chat);
+    const check = new Store(file);
+    try {
+      assert.equal(check.event(echo.id), undefined);
+      assert.equal(check.memory(diary.id), undefined);
+      assert.equal(check.memory(quoteDiary.id), undefined);
+      assert.equal(check.event(reply.id)?.text, 'Keep this reply');
+      assert.ok(!JSON.stringify(check.event(reply.id)).includes(caption));
+      assert.equal(check.receive(echo), undefined);
+    } finally { check.close(); }
+  } finally {
+    if (store.db.isOpen) { await harness.manager.stop(); store.close(); }
+    rmSync(dir, { recursive: true, force: true });
   }
 });

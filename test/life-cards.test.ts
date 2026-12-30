@@ -21,7 +21,12 @@ import { createTools } from '../src/tools.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
 import { deferCleanup } from './cleanup.js';
-import { config as testConfig } from './helpers.js';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { DatabaseSync } from 'node:sqlite';
+import { SemanticRecall } from '../src/recall.js';
+import { createBackup } from '../src/backup.js';
+import { embeddingConfig, topics } from './embedding-helpers.js';
+import { fixture as brainFixture, event as nextEvent, config as testConfig } from './helpers.js';
 import { installStaticPackageApp } from './packaged-apps.js';
 
 const minute = 60_000;
@@ -190,14 +195,14 @@ async function drawingFixture(t: TestContext) {
     observe(event);
     return event;
   };
-  const draw = async (prompt: string) => {
+  const draw = async (prompt: string, images?: ({ drawingId: string } | { event: string; index: number })[]) => {
     const triggers = [...thought.triggers];
-    const { drawingId } = await call('imagen', { prompt });
+    const { drawingId } = await call('imagen', { prompt, ...(images ? { images } : {}) });
     await host.installed().find(app => app.instanceId === 'drawing')!.idle();
     const event = claim('app:drawing:drawing');
     const data = event.payload.data as { drawingId: string; sources: string[] };
     assert.equal(data.drawingId, drawingId);
-    assert.deepEqual(data.sources, triggers);
+    assert.deepEqual(data.sources, [...new Set([...triggers, ...(images ?? []).flatMap(image => 'event' in image ? [image.event] : [])])]);
     assert.ok(gallery.available(gallery.get(drawingId)!, true));
     return { event, drawingId };
   };
@@ -222,7 +227,7 @@ async function expectExcluded(f: Awaited<ReturnType<typeof webFixture>>, ids: st
   assert.doesNotMatch(JSON.stringify({ week, away }), /雾港 H7/);
 }
 
-test('separate drawing batches retain chat ancestry through notes, pursuits and follow-up work, even after forget', async t => {
+test('explicit forget removes separate drawing batches, notes, pursuits and edits through restart and backup', async t => {
   const f = await drawingFixture(t);
   const { host, claim, draw, remember, call, store, source } = f;
   const marker = '雾港 H7';
@@ -232,16 +237,68 @@ test('separate drawing batches retain chat ancestry through notes, pursuits and 
   const diary = await remember(marker);
   const mixed = store.writeMemory({ kind: 'note', title: marker, content: marker, importance: 5, sources: [source.id, first.event.id] }, false);
   await call('update_pursuit', { title: marker, progress: 'blue', fictional: false });
-  await draw('A second lamp');
+  const second = await draw('A second lamp');
   const followUp = await remember('Lamp series');
   const ids = [diary, mixed.id, followUp];
   await expectExcluded(f, ids);
-  assert.ok(store.forget(message.id).includes(message.id));
+  f.observe(source);
+  const edit = await draw('Edit lamp', [{ drawingId: first.drawingId }]);
+  ids.push(await remember('Edited lamp'));
+  const vector = new Float32Array([1, 0, 0, 0, 0]);
+  store.saveMemoryVectors(diary, 'topics', [{ line: marker, vector }]);
+  store.noteRecalled('deliberate', [{ id: diary }]);
+  store.markRevisited([diary]);
+  f.gallery.saveVector(f.gallery.get(first.drawingId)!, 'topics', vector);
+  store.log('recall_error', { memoryId: diary, message: marker });
+  const fts = 'SELECT id FROM memories_fts WHERE memories_fts MATCH ?';
+  assert.ok(store.db.prepare(fts).get('"' + marker + '"'));
+  const preview = store.forgetPreview(message.id);
+  assert.equal(preview.drawings.total, 3);
+  assert.throws(() => store.forget(message.id), /preview/);
+  assert.deepEqual(store.forget(message.id, { planVersion: preview.planVersion, deleteDrawings: true }), preview.affectedIds);
   assert.equal(store.event(message.id), undefined);
-  assert.ok(store.memory(diary));
+  for (const id of ids) assert.equal(store.memory(id), undefined);
+  for (const work of [first, second, edit]) {
+    assert.equal(store.event(work.event.id), undefined);
+    assert.equal(f.gallery.get(work.drawingId), undefined);
+    assert.equal((await f.request('/api/gallery/' + encodeURIComponent(work.drawingId) + '/image')).status, 404);
+  }
+  assert.ok(store.event(source.id));
+  assert.deepEqual(store.pursuits(), []);
+  assert.throws(() => f.note('Later note', marker, first.event.id), /deleted/);
   await expectExcluded(f, ids);
-  const later = f.note('Later note', marker, first.event.id);
-  await expectExcluded(f, [...ids, later.id]);
+  const clean = (db: DatabaseSync) => {
+    for (const table of ['events', 'memories', 'memories_fts', 'memory_vectors', 'memory_recalls', 'memory_revisits',
+      'gallery_drawings', 'gallery_vectors', 'trace', 'context_records', 'working_context', 'settings', 'pursuits', 'actions']) {
+      const rows = db.prepare('SELECT * FROM ' + table).all();
+      assert.ok(!JSON.stringify(rows).includes(marker), table);
+      if (!['events', 'settings', 'trace'].includes(table)) assert.equal(rows.length, 0, table);
+    }
+    assert.equal(db.prepare(fts).get('"' + marker + '"'), undefined);
+  };
+  clean(store.db);
+  const backup = createBackup(join(f.dir, 'config.json'), f.config, join(f.dir, 'test-backup'), undefined, store);
+  const copy = new DatabaseSync(join(backup.backupDir, 'life.sqlite'), { readOnly: true });
+  try { clean(copy); } finally { copy.close(); }
+  const reopened = new Store(f.file, true);
+  const recall = new SemanticRecall(embeddingConfig(), reopened, topics());
+  try {
+    clean(reopened.db);
+    assert.deepEqual(reopened.search(marker, 10, [], true), []);
+    assert.equal(f.reader.memory(diary), undefined);
+    recall.start();
+    assert.deepEqual(await recall.search(marker, 10, [], true), []);
+    const brain = brainFixture(undefined, reopened);
+    nextEvent(reopened, 'What is new?');
+    let checked = false;
+    brain.faux.setResponses([context => {
+      assert.ok(!JSON.stringify(context.messages).includes(marker));
+      checked = true;
+      return fauxAssistantMessage('Quiet');
+    }]);
+    await brain.brain.run(reopened.claim(10)!);
+    assert.ok(checked);
+  } finally { await recall.stop(); reopened.close(); }
 });
 
 test('the full drawing receipt can veto a gallery entry whose 20 saved sources omit the chat trigger', async t => {
@@ -256,7 +313,13 @@ test('the full drawing receipt can veto a gallery entry whose 20 saved sources o
   assert.deepEqual(f.gallery.get(drawingId)!.sources.map(source => source.id), wakes);
   const id = await f.remember('Lamp');
   await expectExcluded(f, [id]);
-  f.store.forget(message.id);
+  assert.deepEqual(f.gallery.get(drawingId)!.sourceIds, [...wakes, message.id]);
+  f.store.db.prepare('DELETE FROM events WHERE id=?').run(f.store.memory(id)!.sources[0]!);
+  await expectExcluded(f, [id]);
+  const { planVersion } = f.store.forgetPreview(message.id);
+  f.store.forget(message.id, { planVersion, deleteDrawings: true });
+  assert.equal(f.gallery.get(drawingId), undefined);
+  for (const wake of wakes) assert.ok(f.store.event(wake));
   await expectExcluded(f, [id]);
 });
 
@@ -425,4 +488,40 @@ test('a quiet active runtime is online, while pauses, suspend and shutdown leave
   assert.deepEqual(read(100), { pausedOrOffline: true, offlineApproxMs: 63 * minute });
   presence.observe(store, start + 180 * minute, true);
   assert.deepEqual(read(180), { pausedOrOffline: true, offlineApproxMs: 143 * minute });
+});
+
+test('four new drawings retain parent identity after the first receipt expires, including an event edit', async t => {
+  const f = await drawingFixture(t);
+  const { store, host, draw, remember, source, observe, gallery, reader } = f;
+  const marker = '雾港 H7';
+  host.manage('local_main', 'send', { text: marker });
+  const root = f.claim('message');
+  const direct = await remember(marker);
+  const first = await draw(marker);
+  const triggered = await draw('triggered');
+  const diaries = [direct, await remember(marker)];
+  observe(source);
+  const independent = await remember('unrelated');
+  const byEvent = await draw('by event', [{ event: first.event.id, index: 0 }]);
+  diaries.push(await remember(marker));
+  observe(source);
+  const byId = await draw('by id', [{ drawingId: first.drawingId }]);
+  diaries.push(await remember(marker));
+  const works = [first, triggered, byEvent, byId].map(work => work.drawingId);
+  assert.equal(store.forgetPreview(root.id).drawings.total, 4);
+  store.retain(90, Date.now() + 91 * 86_400_000);
+  assert.equal(store.event(first.event.id), undefined);
+  assert.ok(store.event(root.id));
+  for (const id of works) assert.ok(gallery.image(id));
+  const plan = store.forgetPreview(root.id);
+  assert.deepEqual(new Set(plan.drawings.active), new Set(works));
+  store.forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
+  for (const id of works) {
+    assert.equal(gallery.get(id), undefined);
+    assert.equal((await f.request('/api/gallery/' + encodeURIComponent(id) + '/image')).status, 404);
+  }
+  for (const id of diaries) assert.equal(store.memory(id), undefined);
+  assert.ok(store.memory(independent) && store.event(source.id));
+  assert.equal(store.db.prepare('SELECT id FROM memories_fts WHERE memories_fts MATCH ?').get('"' + marker + '"'), undefined);
+  assert.ok(!JSON.stringify([reader.chronicle(), reader.exportChronicle({ format: 'markdown' }), reader.exportChronicle({ format: 'html' })]).includes(marker));
 });

@@ -1101,7 +1101,11 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
       recordAction: async () => { throw new Error('unexpected recordAction'); },
       credential: (name: string) => (name === 'INSTANCE_IMAGE_TOKEN' ? 'tok-from-ctx' : undefined),
       log: () => {},
-      storage: { get: <T>(_k: string, fb?: T) => fb, set: () => {} },
+      // The drawing worker checks that its durable job still exists before dispatch and publish.
+      storage: {
+        get: <T>(key: string, fallback?: T) => store.setting<T | undefined>('app:drawing:' + key, fallback),
+        set: (key: string, value: unknown) => store.setSetting('app:drawing:' + key, value),
+      },
       tool: (tool: AppTool) => { imagenTool = tool; },
       catalog: () => {},
       activity: () => {},

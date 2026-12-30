@@ -112,11 +112,13 @@ export function admitted<T extends Entry>(db: DatabaseSync, event: T): T | undef
  * What forgetting these records reaches through the messages they are: other deliveries of the same message, which go
  * too, and replies quoting it, which stay without their copy of it (returned as their rewritten payloads).
  */
-export function messageCopies(db: DatabaseSync, selected: Iterable<string>) {
+export function messageCopies(db: DatabaseSync, selected: Iterable<string>, echoes = new Set<string>()) {
   const byChat = new Map<string, Set<string>>();
+  const echoMessages = new Set<string>();
   for (const id of selected) {
     if (!id.startsWith('e:')) continue;
     const event = readEvent(db, id), message = event && nativeMessage(event);
+    if (message && echoes.has(id)) echoMessages.add(markerOf(message.chat, message.id));
     if (message) byChat.set(message.chat, (byChat.get(message.chat) ?? new Set()).add(message.id));
   }
   const deliveries = new Set<string>();
@@ -128,7 +130,9 @@ export function messageCopies(db: DatabaseSync, selected: Iterable<string>) {
   for (const [chat, ids] of byChat) {
     for (const row of rows.iterate(chat, json([...ids]))) {
       const event = readEventRow(row), id = nativeMessage(event)?.id;
-      if (id && ids.has(id)) deliveries.add(event.id);
+      if (id && ids.has(id)) {
+        if (!echoMessages.has(markerOf(chat, id)) || echoes.has(event.id)) deliveries.add(event.id);
+      }
       else if (quoteIds(event.payload).some(target => ids.has(target))) replies.set(event.id, withoutQuotesOf(event.payload, id => ids.has(id)));
     }
   }
@@ -164,9 +168,9 @@ function requestTarget(request: unknown, thisChat: string | undefined): string |
  * keeping its own words and outcome (message ID, what it said, an unknown outcome's error). Undefined when nothing it
  * holds was forgotten. Pass the request with a result: a reply's result may carry the quoted words on their own.
  */
-export function withoutForgottenQuotes<T>(db: DatabaseSync, chat: string | undefined, value: T, request?: unknown): T | undefined {
+export function withoutForgottenQuotes<T>(db: DatabaseSync, chat: string | undefined, value: T, request?: unknown, planned?: Set<string>): T | undefined {
   if (!chat || !value || typeof value !== 'object') return;
-  const forgotten = forgottenIn(db, chat);
+  const forgotten = planned ? (id: string) => planned.has(id) : forgottenIn(db, chat);
   if (!forgotten) return;
   const thisChat = parseConversationRef(chat)?.id.split('/')[0];
   const requested = requestTarget(request, thisChat);

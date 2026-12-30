@@ -39,6 +39,8 @@ import {
   verifyWebhookSignature,
 } from '../packages/qq-bot/index.js';
 import { deferCleanup } from './cleanup.js';
+import { caption, checkReopenedDelivery, drawForDelivery } from './forget-media.js';
+import { createGalleryRegistration } from '../src/apps/gallery/index.js';
 import { config as makeBaseConfig } from './helpers.js';
 
 const APP_ID = '102030405';
@@ -1463,4 +1465,69 @@ test('QQ Bot voice send prepares reply mode once before upload and does not adop
   const voiceSentBody = JSON.parse(slowUploadMock.requests.filter(r => r.path === '/v2/groups/GRP_PROACTIVE/messages').at(-1)!.bodyText);
   assert.equal(voiceSentBody.msg_id, undefined, 'initially proactive voice send must not hijack a message arriving mid-upload');
   assert.equal(voiceSentBody.msg_seq, undefined);
+});
+
+test('QQ native drawing sends and uploads lose media and captions without retrying a 503 outcome', async t => {
+  const dir = makeTempDir(t, 'qq-drawing-forget-');
+  const file = join(dir, 'life.sqlite'), gallery = join(dir, 'pictures');
+  const store = new Store(file);
+  const mock = await createMockQqBotServer(t);
+  const host = new AppHost();
+  const manager = new AppManager({
+    store, host, registry: new AppRegistry({ builtins: [
+      makeQqBotRegistration({ connectTimeoutMs: 5000 }),
+      createGalleryRegistration({ store, defaultDir: gallery }),
+    ] }),
+    config: {
+      appsDirectory: join(dir, 'apps'), appsDataDirectory: join(dir, 'data'), appReloadTimeoutMs: 5000,
+      apps: {
+        gallery: { app: 'gallery', enabled: true, settings: { dir: gallery }, tools: { allow: '*', deny: [] } },
+        qqbot_main: { app: 'qq-bot', accountId: APP_ID, enabled: true, tokenEnv: 'QQ_BOT_SECRET',
+          settings: { receive: 'websocket', apiBaseUrl: mock.baseUrl, tokenUrl: mock.tokenUrl, allowProactive: true },
+          tools: { allow: '*', deny: [] } },
+      },
+    },
+    credential: name => name === 'QQ_BOT_SECRET' ? APP_SECRET : undefined,
+  });
+  try {
+    await manager.start();
+    const { run } = bindTools(store, host);
+    const { id, root } = await drawForDelivery(store, gallery);
+    const group_openid = 'GRP_OPENID_1';
+    const send = async (op: string, args: Record<string, unknown>, expected = 'success') => {
+      const outcome = (await run('qqbot_main__' + op, args)).outcome;
+      assert.equal(outcome.status, expected, JSON.stringify(outcome));
+      const action = store.actionById(outcome.id)!;
+      assert.ok(JSON.stringify(action.args).includes(id));
+      return action;
+    };
+    const group = await send('sendGroupMessage', { group_openid, media_ref: id, content: caption });
+    const channel = await send('sendChannelMessage', { channel_id: 'CH_200', file_image: id, content: caption });
+    const upload = await send('uploadGroupMedia', { group_openid, file_type: 1, file_data: id, file_name: caption });
+    const privateUpload = await send('uploadC2CMedia', { openid: 'USER_C2C_1', file_type: 1, file_data: id });
+    mock.setForceStatus(503);
+    const uncertain = await send('sendChannelMessage', { channel_id: 'CH_200', file_image: id, content: caption + ' timeout' }, 'unknown');
+    const actions = [group, channel, upload, privateUpload, uncertain];
+    for (const action of actions) {
+      assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(action.id, id));
+      store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(action.id);
+    }
+    const preview = store.forgetPreview(root.id);
+    store.forget(root.id, { planVersion: preview.planVersion, deleteDrawings: true });
+    for (const action of actions) {
+      const current = store.actionById(action.id)!;
+      assert.deepEqual(current.result, { redacted: true });
+      assert.equal(current.status, action.status);
+      assert.equal(current.fingerprint, action.fingerprint);
+    }
+    assert.equal(store.beginAction('repeat', uncertain.kind, uncertain.args, []).fresh, false);
+    for (const action of [group, channel]) {
+      assert.ok(!new ChatRecord(store, action.conversation!, {}, undefined, undefined, host.recordFormatters()).page(0, 20).text.includes(caption));
+    }
+    await manager.stop();
+    store.close();
+    await checkReopenedDelivery(file, actions.map(action => action.id), group.conversation!);
+  } finally {
+    if (store.db.isOpen) { await manager.stop(); store.close(); }
+  }
 });

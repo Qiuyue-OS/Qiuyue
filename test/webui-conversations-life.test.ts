@@ -1070,6 +1070,11 @@ test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after forget;
       payload: { origin: 'self', data: { drawingId: idCommEdit, sources: ['e:p1-wake', 'e:p1-comm-ev'] } },
     });
 
+    // Only the complete ID list still links the 21st trigger after its receipt expired.
+    const truncated = 'drawing:10000000-0000-4000-8000-000000000005';
+    saveWork(truncated, marker, 2001, [{ id: 'e:p1-wake' }]);
+    db.prepare("UPDATE gallery_drawings SET data=json_set(data,'$.sourceIds',json(?)) WHERE id=?")
+      .run(JSON.stringify(['e:p1-wake', 'e:p1-msg']), truncated);
     saveWork(idSelf, 'Independent watercolor', 2100, [{ id: 'e:p1-wake', at: 2000 }]);
     insertEvent(db, {
       id: 'e:p1-self-ev', key: idSelf, kind: 'app:drawing:drawing', at: 2101, text: 'done',

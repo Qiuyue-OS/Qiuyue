@@ -818,8 +818,8 @@ export class WebUi {
   private callDaemon(request: ControlRequest) {
     return callControl(this.paths.socket, request, this.profile.owner);
   }
-  private async control(args: string[], yes = false) {
-    try { return await this.callDaemon({ args, yes }); }
+  private async control(args: string[], yes = false, options?: Pick<ControlRequest, 'planVersion' | 'deleteDrawings' | 'operator'>) {
+    try { return await this.callDaemon({ args, yes, ...options }); }
     catch (error) {
       if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new HttpError(409, 'The daemon is not running. Start it first; the page does not change the life database itself.');
       throw error;
@@ -3064,18 +3064,25 @@ export class WebUi {
       const id = decoded(params[0]!);
       if (!id) throw new HttpError(400, 'Invalid memory ID.');
       const reader = this.reader;
-      const result = await this.control(['memory', 'forget', id], body.yes === true);
-      if (body.yes === true || !isPlainObject(result) || !Array.isArray(result.affectedIds)) return result;
+      const result = await this.control(['memory', 'forget', id], body.yes === true, {
+        operator: 'webui', planVersion: body.planVersion, deleteDrawings: body.deleteDrawings === true,
+      });
+      if (!isPlainObject(result)) return result;
+      const conflict = result.code === 'FORGET_PLAN_CHANGED';
+      if (!conflict && body.yes === true) return result;
       if (reader !== this.reader) throw new HttpError(409, 'Database changed. Reopen the preview. / 数据库已更换，请重新预览。');
-      const { affectedIds } = result;
-      const message = 'Forgetting also removes original sources and dependent records. / 遗忘也会删除原始依据和依赖记录。';
-      try {
-        const affectedItems = reader.affectedItems(affectedIds, [...this.allKnownSecrets(), this.token]);
-        return { affectedIds, affectedItems, message };
-      } catch {
-        // Summary data is optional. A failed read must never hide the original plan.
-        return { affectedIds, message };
+      const plan = conflict ? result.preview : result;
+      let preview;
+      if (isPlainObject(plan) && Array.isArray(plan.affectedIds)) {
+        const message = 'Forgetting also removes original sources and dependent records. / 遗忘也会删除原始依据和依赖记录。';
+        preview = { ...plan, message };
+        try {
+          const affectedItems = reader.affectedItems(plan.affectedIds, [...this.allKnownSecrets(), this.token]);
+          preview = { ...preview, affectedItems };
+        } catch { /* Optional decoration must not hide the actual plan. */ }
       }
+      if (conflict) throw new HttpError(409, String(result.message), { code: result.code, preview });
+      return preview ?? result;
     });
 
     this.on('GET', '/api/providers', () => ({ providers: this.providers.list(this.files.raw()) }));

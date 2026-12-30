@@ -196,6 +196,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 | `life on` / `life off` | 开启或关闭自主生活 |
 | `memory search <查询>` | 搜索记忆和个人笔记 |
 | `memory show <ID>` | 查看记忆及其来源 |
+| `memory forget <ID>` | 预览将遗忘的事件或记忆、原始依据及派生记录 |
 | `person link\|unlink\|list` | 查看或调整同一个人的账号关联 |
 
 执行 `npm start -- help` 可查看全部命令，包括记忆修正和删除。修改核心配置或需重启类应用（`qq-bot`、`telegram`、`discord`）后需重启常驻进程。
@@ -316,6 +317,14 @@ npm start -- webui --config config.json
 管理页面的「作品库」展示自己生成的图片，支持搜索、日期/来源/标签筛选、收藏、归档、下载和删除。生成成功即保存原图和创作信息，不依赖发送成功；关闭 `apps.drawing` 后仍可使用旧作。`gallery` 是默认开启、可单独热重载的内置单例应用，默认继承 `apps.drawing.settings.dir`（缺省为 `data/drawings`，亦可在 `apps.gallery.settings.dir` 显式覆写）。模型使用 `search_drawings` 查找、`view_drawing` 看图、`update_drawing` 整理（含 `reference: true` 标记可复用的设定图或风格参考锚点），再把永久引用 `drawing:<uuid>` 交给任意支持图片或媒体附件的已安装应用工具（如聊天附件、动态分享或表情收藏）。提示词与实际画面描述分开记录，语义检索复用 embedding，接口不可用时回退关键词。
 
 图库条目以目录记录为准。启动时恢复已跟踪的中断生成任务和未完成的删除操作，不再导入旧事件或未登记的图片文件；已有目录记录和原图继续可用。归档可恢复；删除会永久清除图片、缩略图和搜索索引，并在历史中保留已删除状态。服务停止时仍可浏览和下载，修改需要服务和 `gallery` 应用运行。`apps.gallery: false` 停用图库工具和索引，不删除作品。新增内置代码需要重新构建并重启一次，之后可用 `apps reload gallery` 应用开关与设置变更。
+
+### 遗忘绘图来源
+
+用完整事件或记忆 ID 执行 `npm start -- memory forget <ID>`，核对受影响的记录、活跃与归档画作、已删除作品的残留和未完成的绘图任务。多来源画作只要命中一项就会整幅删除，后续明确引用它的编辑图也会删除。其他来源和独立作品保留。自然到期、停用记忆和修正不会删除作品。旧库只能按仍存的证据追溯。回执缺失或来源列表曾被截断时，部分派生作品可能无法识别。
+
+若涉及画作或绘图任务，须用预览返回的原始版本执行 `npm start -- memory forget <ID> --yes --delete-drawings --plan-version <planVersion>`。这会永久删除所列画作的原图和缩略图，并取消在途绘图。范围变化时请重新预览核对。无受影响画作或任务时仍可只加 `--yes`。
+
+若返回 `fileCleanupPending: true`，库已清理，文件待清理，媒体访问已撤销。若目录、缩略图或原图被移动或替换，请先恢复原件并检查读写权限，再重启常驻进程或在离线时执行 `npm start -- status` 续清。停用作品库应用也可续清。清理完成前会阻断新备份和恢复前安全备份。缺少归属证据的旧文件保留待核实状态，仅凭同名无法授权删除。已有备份及已发送到外部的副本仍然存在。
 
 ## 应用与迁移
 

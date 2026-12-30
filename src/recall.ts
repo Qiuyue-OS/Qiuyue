@@ -762,6 +762,7 @@ export class SemanticRecall implements SemanticSource {
                   const [vector] = await this.embedder.embed([text], this.controller.signal);
                   this.storeQueryVector(id, unit(vector!));
                 } catch (itemError) {
+                  if (!this.inFlight.has(id)) continue;
                   if (this.rejects(itemError)) {
                     this.rejectMessage(id);
                     this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(id), message: errorText(itemError) });
@@ -772,6 +773,7 @@ export class SemanticRecall implements SemanticSource {
               }
             } else {
               const [id] = batch[0]!;
+              if (!this.inFlight.has(id)) continue;
               this.rejectMessage(id);
               this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(id), message: errorText(error) });
             }
@@ -873,6 +875,7 @@ export class SemanticRecall implements SemanticSource {
         await this.embedMemory(memory, memoryLines(memory), this.embedder.model, this.controller.signal);
       } catch (error) {
         if (this.controller.signal.aborted) return;
+        if (!this.store.memory(memory.id)) continue;
         if (this.rejects(error)) { this.rejected.add(memory.id); this.store.log('recall_error', { stage: 'memory', memoryId: memory.id, message: errorText(error) }); continue; }
         this.fail(error, { stage: 'memory', memoryId: memory.id });
         this.retryLater();
@@ -954,6 +957,7 @@ export class SemanticRecall implements SemanticSource {
     try {
       map = await describe(batch.map(memory => ({ id: memory.id, kind: memory.kind, people: this.memoryPeople(memory), title: memory.title, content: memory.content })), this.controller.signal);
     } catch (error) {
+      if (batch.every(memory => !this.store.memory(memory.id))) return;
       if (this.controller.signal.aborted || !this.rejects(error)) throw error;
       if (batch.length === 1) {
         this.rejectedDescriptions.add(batch[0]!.id);

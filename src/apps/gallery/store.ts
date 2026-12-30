@@ -1,12 +1,14 @@
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
 import type { ResolvedMedia } from '../../app-sdk.js';
 import { closestLine, unit } from '../../embedding.js';
 import { parsePersonRef, requireConversationRef, type EventSource } from '../../identity.js';
+import { drawingMedia, drawingParents } from '../../store/drawing-provenance.js';
+import { drawingIdPattern, drawingForgotten, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, registerDrawingWriter } from '../../store/drawing-files.js';
 
-export const drawingIdPattern = /^drawing:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+export { drawingIdPattern };
 export const REFERENCE_ANCHOR_TAGS = ['reference', 'character-sheet'] as const;
 const referenceTagNames = new Set(['reference', 'character-sheet', 'character_sheet', '参考图', '人设图', '设定图', '角色设定', '三视图']);
 const formats: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp' };
@@ -38,6 +40,8 @@ export interface GalleryDrawing {
   createdAt: number;
   timeSource: 'generation' | 'file';
   sources: DrawingSource[];
+  /** Complete creation provenance, separate from the bounded preview. */
+  sourceIds?: string[];
   references?: DrawingReference[];
   transparentBackground?: boolean;
   size?: string;
@@ -181,6 +185,7 @@ export class DrawingLibrary {
   constructor(readonly db: DatabaseSync, readonly dir: string) {}
 
   initialize() {
+    registerDrawingWriter(this.db, this.dir);
     this.db.exec(`CREATE TABLE IF NOT EXISTS gallery_drawings(id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS gallery_vectors(drawing_id TEXT PRIMARY KEY, model TEXT NOT NULL, content TEXT NOT NULL, vector BLOB NOT NULL);`);
     this.db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('galleryDirectory', JSON.stringify(this.dir));
@@ -257,7 +262,7 @@ export class DrawingLibrary {
 
   /** Recover only a tracked generation interrupted between committing its file and catalog entry. */
   async recoverGeneration(id: string, info: Parameters<DrawingLibrary['save']>[3]) {
-    if (this.get(id)) return;
+    if (drawingForgotten(this.db, id) || this.get(id)) return;
     for (const extension of Object.keys(formats)) {
       const image = this.original(id, extension);
       if (image) {
@@ -268,7 +273,9 @@ export class DrawingLibrary {
   }
 
   sources(ids: string[]): DrawingSource[] {
-    return [...new Set(ids)].slice(0, 20).map(id => {
+    return [...new Set(ids)].map((id, index) => {
+      // ID-only beyond the display budget. save() splits complete lineage from the preview.
+      if (index >= 20) return { id };
       const row = this.db.prepare('SELECT * FROM events WHERE id=?').get(id);
       if (!row) return { id };
       const payload = parse<Record<string, any>>(row.payload);
@@ -293,25 +300,30 @@ export class DrawingLibrary {
       model: string;
       createdAt: number;
       sources: DrawingSource[];
+      sourceIds?: string[];
       references?: DrawingReference[];
       transparentBackground?: boolean;
       size?: string;
       aspectRatio?: string;
     },
   ) {
+    if (drawingForgotten(this.db, id)) return;
     this.initialize();
     if (this.get(id)) return;
-    mkdirSync(this.dir, { recursive: true });
+    ownDrawing(this.db, id, this.dir);
     const path = this.file(id, extension);
     const temporary = `${path}.${crypto.randomUUID()}.tmp`;
     try {
-      writeFileSync(temporary, data);
+      writeFileSync(temporary, data, { flag: 'wx' });
+      recordDrawingFile(this.db, id, temporary, data, id.slice(8) + '.' + extension);
       renameSync(temporary, path);
     } finally {
       rmSync(temporary, { force: true });
     }
     // Commit the original and its provenance before deriving expendable previews.
     const { references, transparentBackground, size, aspectRatio, ...base } = info;
+    const directIds = base.sourceIds ?? base.sources.map(source => source.id);
+    const parents = drawingParents(this.db, [...directIds, ...(references ?? []).flatMap(ref => ref.eventId ?? [])]);
     const item: GalleryDrawing = {
       id,
       title: '',
@@ -325,6 +337,8 @@ export class DrawingLibrary {
       timeSource: 'generation',
       revision: 1,
       ...base,
+      sources: base.sources.slice(0, 20),
+      sourceIds: [...new Set([...directIds, ...parents])],
       ...(references?.length ? { references } : {}),
       ...(transparentBackground ? { transparentBackground: true } : {}),
       ...(size ? { size } : {}),
@@ -345,13 +359,14 @@ export class DrawingLibrary {
         .toBuffer();
       // A management deletion may have happened while sharp was working.
       const latest = this.get(item.id);
-      if (!latest || latest.deletedAt) return;
-      mkdirSync(join(this.dir, 'thumbnails'), { recursive: true });
-      writeFileSync(this.thumb(item.id), thumbnail);
+      if (!latest || latest.deletedAt || drawingForgotten(this.db, item.id)) return;
+      prepareThumbnail(this.db, item.id, this.dir);
+      writeFileSync(this.thumb(item.id), thumbnail, { flag: 'wx' });
+      recordDrawingFile(this.db, item.id, this.thumb(item.id), thumbnail);
       this.put({ ...latest, width: metadata.width, height: metadata.height, previewError: undefined });
     } catch {
       const latest = this.get(item.id);
-      if (latest && !latest.deletedAt) this.put({ ...latest, previewError: 'Preview unavailable' });
+      if (latest && !latest.deletedAt && !drawingForgotten(this.db, item.id)) this.put({ ...latest, previewError: 'Preview unavailable' });
     }
   }
 
@@ -383,6 +398,7 @@ export class DrawingLibrary {
   }
 
   private removeFiles(item: GalleryDrawing) {
+    if (!matchesDrawingDirectory(this.db, item.id, this.dir)) return;
     for (const extension of Object.keys(formats)) rmSync(this.file(item.id, extension), { force: true });
     rmSync(this.thumb(item.id), { force: true });
   }
@@ -400,23 +416,10 @@ export class DrawingLibrary {
   /** Where each of these pictures was sent, found in one pass over the actions rather than one pass per picture. */
   private usages(ids: string[]) {
     const found = new Map<string, { id: string; kind: string; status: string; at: number; target: string }[]>(ids.map(id => [id, []]));
-    const mediaFields = new Set(['file', 'images', 'photo', 'document', 'sticker', 'animation', 'media', 'thumbnail']);
-    // Inspect only media fields, so mentioning an ID in a text message is not counted as sharing the picture.
-    const media = (value: any, key: string, into: Set<string>): void => {
-      if (typeof value === 'string') {
-        if (mediaFields.has(key) && found.has(value)) into.add(value);
-      } else if (Array.isArray(value)) {
-        for (const item of value) media(item, key, into);
-      } else if (value && typeof value === 'object') {
-        for (const [name, child] of Object.entries(value)) media(child, name, into);
-      }
-    };
     if (ids.length) {
       for (const row of this.db.prepare("SELECT id,kind,args,status,created_at,conversation FROM actions WHERE instr(args,'drawing:')>0 ORDER BY created_at DESC").iterate()) {
-        const sent = new Set<string>();
-        media(parse<Record<string, any>>(String(row.args)), '', sent);
-        for (const id of sent) {
-          found.get(id)!.push({
+        for (const id of drawingMedia(parse(row.args))) {
+          found.get(id)?.push({
             id: String(row.id),
             kind: String(row.kind),
             status: String(row.status),
@@ -540,7 +543,7 @@ export class DrawingLibrary {
 
   saveVector(item: GalleryDrawing, model: string, vector: Float32Array) {
     const latest = this.get(item.id);
-    if (!latest || latest.deletedAt || drawingText(latest) !== drawingText(item)) return;
+    if (!latest || latest.deletedAt || drawingForgotten(this.db, item.id) || drawingText(latest) !== drawingText(item)) return;
     const normalizedVector = unit(vector);
     this.db.prepare('INSERT INTO gallery_vectors VALUES (?,?,?,?) ON CONFLICT(drawing_id) DO UPDATE SET model=excluded.model,content=excluded.content,vector=excluded.vector')
       .run(item.id, model, drawingText(item), new Uint8Array(normalizedVector.buffer));

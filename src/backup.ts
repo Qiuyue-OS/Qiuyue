@@ -26,6 +26,7 @@ import { policyPath, resolveDrawingsDirectory, type Config } from './config.js';
 import { checkSystemPrompt } from './prompts.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { lockDatabase } from './store/database-lock.js';
+import { drawingCleanupPending, rebindRestoredDrawings } from './store/drawing-files.js';
 import { pendingAppForgetSeq } from './store/memory.js';
 import { assertIdleEndpoint } from './control-connection.js';
 import { isNamedPipe, replaceFileAtomic, sameConfigPath, setPrivateMode, stripWindowsVerbatimPrefix } from './platform-io.js';
@@ -946,6 +947,7 @@ function assertAppForgetCleanup(source: DatabaseSync | string, appsDataDirs: rea
   const db = typeof source === 'string' ? new DatabaseSync(source, { readOnly: true }) : source;
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
+    if (drawingCleanupPending(db)) throw new Error('Cannot create a backup while drawing forget cleanup is pending. Check the configured directory and file permissions.');
     if (pendingAppForgetSeq(db) !== undefined && hasUncleanedAppState(db, appsDataDirs)) {
       throw new Error(
         'Cannot create a backup while memory forget cleanup for App data is pending. '
@@ -1048,6 +1050,7 @@ export function createBackup(
     // Direct callers may have no daemon lease. Check the captured state as well
     // in case a forget committed between preflight and VACUUM INTO.
     assertAppForgetCleanup(dbDest, [join(backupDir, 'apps-data')]);
+    assertAppForgetCleanup(store?.db ?? dbSource, [appsDataDir]);
     if (readFileSync(resolvedConfigPath, 'utf8') !== configText) {
       throw new Error('Configuration changed during backup. Retry with the current configuration.');
     }
@@ -1787,6 +1790,7 @@ function createPreRestoreSafetyBackup(params: {
           copyFileSync(dbSource, join(safetyDir, 'life.sqlite.corrupt'));
           setPrivateMode(join(safetyDir, 'life.sqlite.corrupt'), 0o600);
         }
+        if (dbBytes !== undefined) assertAppForgetCleanup(dbDest, []);
         backedUpPaths.add(resolve(dbSource));
       }
     }
@@ -1819,6 +1823,7 @@ function createPreRestoreSafetyBackup(params: {
           method: 'raw-copy',
         };
       }
+      if (targetDatabaseMeta.method === 'vacuum-into') assertAppForgetCleanup(targetDbDest, []);
       backedUpPaths.add(resolvedTargetDatabase);
     }
 
@@ -2656,6 +2661,9 @@ export function restoreBackup(
 
     // Final integrity check on restored database before releasing lock.
     verifySqliteIntegrity(targetDatabase, 'Restored database', true);
+    const restored = new DatabaseSync(targetDatabase);
+    try { rebindRestoredDrawings(restored, targetDrawingsDir, willClearEmptyDrawings); }
+    finally { restored.close(); }
 
     return {
       dryRun: false,

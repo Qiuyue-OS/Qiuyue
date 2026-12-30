@@ -810,7 +810,8 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
   assert.equal((await a('/api/gallery/' + encodeURIComponent(drawing) + '/image')).status, 403);
   assert.equal((await a('/api/apps/local_main/local-chat/media/' + token)).status, 403);
   assert.equal((await a('/api/life/media/' + '0'.repeat(64))).status, 404);
-  store.forget(event.id);
+  store.forget(event.id, { planVersion: store.forgetPreview(event.id).planVersion, deleteDrawings: true });
+  assert.equal(gallery.get(drawing), undefined);
   assert.equal((await a(snapshot.messages[0].media[0].url)).status, 404);
   assert.equal((await a(snapshot.messages[1].media[0].url)).status, 404);
   assert.equal((await a('/api/life/messages', { revision, text: 'Old' })).status, 409);
@@ -913,7 +914,8 @@ test('Life binds uploads and social sends to one private room, then invalidates 
   const url = life.messages[0].media[0].url;
   assert.equal((await request(url)).status, 200);
   assert.equal((await request(life.messages[1].media[0].url)).status, 200);
-  store.forget(event.id);
+  store.forget(event.id, { planVersion: store.forgetPreview(event.id).planVersion, deleteDrawings: true });
+  assert.equal(gallery.get(id), undefined);
   assert.equal((await request(url)).status, 404);
   const after = await read();
   assert.notEqual(after.revision, revision);

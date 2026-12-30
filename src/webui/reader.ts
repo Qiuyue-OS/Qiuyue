@@ -629,7 +629,10 @@ export class LifeReader {
            db.prepare('SELECT 1 FROM context_records WHERE octet_length(message)>65536 LIMIT 1').get())) {
         report.partial = true;
       }
-      summary.activePursuits = visitChronicle(db, directory, date, report.partial ? undefined : archive, options, (_at, _kind, item) => items.push(item()), range);
+      summary.activePursuits = visitChronicle(db, directory, date, report.partial ? undefined : archive, options, (_at, _kind, item) => {
+        const current = item();
+        if (current) items.push(current);
+      }, range);
       items.sort((a, b) => a.at - b.at);
       const conversations = new Set<string>();
       const { stats } = summary;
@@ -1682,7 +1685,7 @@ export { isDevelopment };
 
 type Calendar = (at: number) => string;
 type DayRange = { start: number; end: number };
-type Visit = (at: number, kind: ChronicleTimelineItem['kind'], item: () => ChronicleTimelineItem) => void;
+type Visit = (at: number, kind: ChronicleTimelineItem['kind'], item: () => ChronicleTimelineItem | undefined) => void;
 
 function calendar(timeZone: string): Calendar {
   const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -1778,7 +1781,8 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, arc
       const at = Number(row.at), id = String(row.id);
       if (!drawingIdPattern.test(id) || !Number.isFinite(at)) continue;
       visit(at, 'drawing', () => {
-        const work = library.get(id)!;
+        const work = library.get(id);
+        if (!work || work.deletedAt != null || work.id !== id) return;
         return { id, at, kind: 'drawing', title: work.title, description: work.description, tags: work.tags, fictional: false,
           available: library.available(work), thumbnailUrl: `/api/gallery/${encodeURIComponent(id)}/image?thumbnail=true` };
       });

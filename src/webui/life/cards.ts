@@ -81,7 +81,8 @@ function independentSources(db: DatabaseSync, library: DrawingLibrary) {
     if (id.startsWith('drawing:')) {
       const work = library.get(id);
       if (!work || work.deletedAt || work.references?.length || !addSources(work.sources, parents)) return;
-      // The catalog stores only the first 20 triggers. Merge the full receipt
+      if (work.sourceIds !== undefined && (!Array.isArray(work.sourceIds) || !addSources(work.sourceIds, parents))) return;
+      // Legacy catalogs store only the first 20 triggers. Merge the full receipt
       // by its unique source key, without following the work back to itself.
       for (const row of completions.iterate(id, 'app:drawing:event:' + id, 'app:gallery:event:' + id)) {
         if (!addEvent(row, parents, id)) return;

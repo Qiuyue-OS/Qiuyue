@@ -5,18 +5,20 @@ import { createServer, createConnection, type Server, type Socket } from 'node:n
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
-import { Store } from './store.js';
+import { ForgetConflict, type ForgetConfirmation } from './store/forget-graph.js';
+import { bindForgetProfile, drawingCleanupPending, retryDrawingCleanup } from './store/drawing-files.js';
+import { Store, digest } from './store.js';
 import { redactActionText, redactStatusActions } from './store/conversations.js';
 import { Credentials, redactionSecrets } from './credentials.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
-import type { Config } from './config.js';
+import { resolveDrawingsDirectory, type Config } from './config.js';
 import { inspectOfflineTasks, type KernelAppJobSummary, type KernelTaskTarget, type LifeRuntime } from './runtime.js';
 import { errorText, isDevelopment } from './domain.js';
 import type { DisplayCursor, Monitor } from './monitor.js';
 import { createBackup } from './backup.js';
 import { inspectHealth, type HealthAppInstanceSummary } from './health.js';
 
-export interface ControlRequest { args: string[]; identify?: boolean; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
+export interface ControlRequest extends ForgetConfirmation { args: string[]; identify?: boolean; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
 export interface ControlContext {
   config?: Config;
   configPath?: string;
@@ -84,6 +86,11 @@ function handleActions(store: Store, request: ControlRequest, context?: ControlC
     actionId, status: options.get('--status')!, reasonCode: options.get('--reason')!, evidence: options.get('--evidence')!,
     operator: request.operator === 'webui' ? 'webui' : 'cli',
   }, secrets);
+}
+
+export function configureForget(store: Store, config: Config, path?: string) {
+  bindForgetProfile(store.db, resolveDrawingsDirectory(config, path ? dirname(resolve(path)) : undefined),
+    digest([path && resolve(path), config]));
 }
 
 export function handleControl(store: Store, request: ControlRequest, runtime?: LifeRuntime, apps?: { request(args: string[]): unknown }, context?: ControlContext): unknown {
@@ -164,8 +171,27 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     const memoryId = rest[0]; if (!memoryId) throw new Error('A memory or event ID is required.');
     if (sub === 'show') return store.memory(memoryId) ?? store.event(memoryId) ?? null;
     if (sub === 'forget') {
-      if (!request.yes) return { affectedIds: store.forgetPlan(memoryId), message: ui('This also deletes the original sources and derived content and may affect other memories, activities, and commitments. Review the affected records, then use --yes to proceed.', '此操作也清除依据的原始来源及其派生内容，可能影响其他记忆、活动和承诺。检查后使用 --yes 执行。') };
-      runtime?.abort(); return { forgotten: store.forget(memoryId) };
+      if (context?.config) configureForget(store, context.config, context.configPath);
+      if (request.yes !== true) {
+        const preview = store.forgetPreview(memoryId);
+        const message = preview.hasDrawings
+          ? ui('Permanently deletes the listed originals and thumbnails and cancels pending drawings. Review all affected IDs before using --yes --delete-drawings --plan-version <planVersion>.',
+            '将永久删除所列作品的原图和缩略图，取消在途绘图。核对全部影响后使用 --yes --delete-drawings --plan-version <planVersion>。')
+          : ui('This deletes original sources and dependent records. Review the affected records, then use --yes to proceed.', '将清除原始来源及派生记录，核对后使用 --yes 执行。');
+        return { ...preview, message };
+      }
+      try {
+        const forgotten = store.forget(memoryId, request);
+        runtime?.abort();
+        return drawingCleanupPending(store.db)
+          ? { forgotten, fileCleanupPending: true, message: ui('Database cleared. File cleanup pending.', '库已清理，文件待清理。') }
+          : { forgotten };
+      } catch (error) {
+        if (error instanceof ForgetConflict && request.operator === 'webui') {
+          return { code: 'FORGET_PLAN_CHANGED', preview: error.preview, message: error.message };
+        }
+        throw error;
+      }
     }
     if (sub === 'retire') {
       const ids = [...new Set(rest)];
@@ -316,7 +342,14 @@ export async function requestControl(config: Config, request: ControlRequest, co
   // Only a life that already exists answers: opening the store would otherwise create one and use up its first-start settings.
   if (!existsSync(config.database)) throw new Error(ui('No daemon is running and no life database exists yet; start the daemon first.', '没有运行中的常驻进程，也还没有数字生命的数据库；请先启动常驻进程。'));
   const store = new Store(config.database, config.life.enabled, config.timeZone);
-  try { const release = store.acquireDaemon(); try { return handleControl(store, request, undefined, undefined, { config, ...(configPath ? { configPath } : {}) }); } finally { release(); } }
+  try {
+    const release = store.acquireDaemon();
+    try {
+      configureForget(store, config, configPath);
+      if (!(request.args[0] === 'memory' && request.args[1] === 'forget')) retryDrawingCleanup(store.db);
+      return handleControl(store, request, undefined, undefined, { config, ...(configPath ? { configPath } : {}) });
+    } finally { release(); }
+  }
   finally { store.close(); }
 }
 
