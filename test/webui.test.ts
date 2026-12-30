@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { createServer, request } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
 import { once } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -65,6 +66,122 @@ async function page(work: (call: (path: string, init?: { method?: string; body?:
   try { await work(call, dir, port); }
   finally { app.close(); server.closeAllConnections(); server.close(); rmSync(dir, { recursive: true, force: true }); }
 }
+
+test('a WebUI listener conflict exits with the bind error so the desktop can retry', () => page(async (_call, dir, port) => {
+  const child = spawn(process.execPath, [
+    '--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'webui', '--desktop', '--managed',
+    '--host', '127.0.0.1', '--port', String(port), '--config', join(dir, 'config.json'),
+  ], { timeout: 10_000 });
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  const [code, signal] = await once(child, 'close');
+  assert.equal(signal, null);
+  assert.equal(code, 1);
+  assert.match(stderr, /EADDRINUSE/);
+}));
+
+test('first overview and Life wait for managed initialization without creating or migrating an empty database', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-first-boot-'));
+  const config = join(dir, 'config.json');
+  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  raw.model = { provider: 'openai', id: 'gpt-4.1', apiKeyEnv: 'FIRST_BOOT_MODEL' };
+  raw.life.enabled = false;
+  await installPackagedApp(join(dir, 'apps'), 'local-chat');
+  raw.apps = { local_main: { app: 'local-chat', accountId: 'desk', enabled: true } };
+  writeFileSync(config, JSON.stringify(raw));
+  writeFileSync(join(dir, raw.personaFile), 'Test resident');
+  writeFileSync(join(dir, raw.credentialsFile), JSON.stringify({ version: 1, credentials: { FIRST_BOOT_MODEL: 'offline' }, changes: [] }));
+  let refreshes = 0;
+  const app = new WebUi(config, token, WebUi.paths(config), {
+    desktop: true, managed: true, onTrayRefresh: () => { refreshes++; },
+  });
+  const server = await app.listen('127.0.0.1', 0);
+  t.after(async () => {
+    await app.closeAsync();
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const read = async (path: string, status = 200) => {
+    const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/${path}`, {
+      headers: { Cookie: 'qiuyue_webui=' + token }, signal: AbortSignal.timeout(12_000),
+    });
+    assert.equal(response.status, status);
+    return response.json();
+  };
+  await read('overview');
+  assert.equal(existsSync(app.paths.database), false);
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(app.paths.database, '');
+  const started = app.managedDaemon!.start();
+  await t.waitFor(() => assert.equal(app.managedDaemon!.state().ActiveState, 'activating'));
+  const [overview, life] = await Promise.all([read('overview'), read('life'), started]);
+  assert.equal(overview.daemon.running, true);
+  assert.equal(overview.status.ready, true);
+  assert.equal(life.configured, true);
+  assert.equal(refreshes, 1, 'managed readiness wakes the tray');
+  const credentials = join(dir, raw.credentialsFile);
+  const saved = readFileSync(credentials);
+  writeFileSync(credentials, '{');
+  await read('overview', 400);
+  writeFileSync(credentials, saved);
+  await read('overview');
+  await read('overview');
+  assert.equal(refreshes, 2, 'only the successful panel retry wakes the tray again');
+});
+
+test('an empty file is read as an absent life database, but old and corrupt databases still report errors', () => page(async (call, dir) => {
+  const path = join(dir, 'data/life.sqlite');
+  mkdirSync(join(dir, 'data'), { recursive: true });
+  writeFileSync(path, '');
+  for (const route of ['/api/overview', '/api/life']) assert.equal((await call(route)).status, 200);
+  assert.equal(readFileSync(path).length, 0);
+  for (const version of [1, 0]) {
+    const old = new DatabaseSync(path);
+    old.exec(version === 1 ? 'CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)' : 'CREATE TABLE events(id TEXT PRIMARY KEY)');
+    old.exec('PRAGMA user_version=' + version);
+    old.close();
+    assert.throws(() => new Store(path), /identity format needs migration/);
+    for (const route of ['/api/overview', '/api/life']) {
+      const reply = await call(route);
+      assert.equal(reply.status, 400);
+      assert.match(reply.body.error, /identity format needs migration/);
+    }
+  }
+  writeFileSync(path, 'damaged database');
+  const corrupt = await call('/api/overview');
+  assert.equal(corrupt.status, 400);
+  assert.match(corrupt.body.error, /not a database/);
+}));
+
+test('the first version read waits through a short exclusive SQLite lock without blocking the event loop', () => page(async (call, dir) => {
+  const path = join(dir, 'data/life.sqlite');
+  new Store(path).close();
+  const writer = new DatabaseSync(path);
+  writer.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
+  const release = setTimeout(() => writer.exec('COMMIT'), 250);
+  try {
+    const [overview, life] = await Promise.all([call('/api/overview'), call('/api/life')]);
+    assert.equal(overview.status, 200);
+    assert.equal(life.status, 200);
+  } finally {
+    clearTimeout(release);
+    writer.close();
+  }
+}));
+
+test('persistent SQLite contention is bounded and does not become a migration error', () => page(async (call, dir) => {
+  const path = join(dir, 'data/life.sqlite');
+  new Store(path).close();
+  const writer = new DatabaseSync(path);
+  try {
+    writer.exec('PRAGMA journal_mode=DELETE; BEGIN EXCLUSIVE');
+    const response = await call('/api/overview');
+    assert.equal(response.status, 503);
+    assert.match(response.body.error, /database is still busy/);
+  } finally { writer.close(); }
+  assert.equal((await call('/api/overview')).status, 200);
+}));
 
 test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resubscribes without a cursor after offline forget', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'webui-forget-'));

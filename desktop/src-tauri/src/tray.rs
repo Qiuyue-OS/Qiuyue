@@ -1,6 +1,6 @@
 use super::{perform_graceful_quit, show_main_window, tr, AppState};
 use crate::runtime::{fetch_daemon_overview, send_pause_toggle, DaemonOverviewSnapshot, Presence};
-use std::sync::{atomic::Ordering, Arc, Mutex};
+use std::sync::{atomic::Ordering, mpsc::Receiver, Arc, Mutex};
 use std::time::Duration;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -44,17 +44,6 @@ impl Status {
         .to_owned()
     }
 
-    fn poll_delay(&self, visible: bool) -> Duration {
-        let seconds = match self {
-            Self::Starting | Self::Failed => 2, // Local boot state, no HTTP.
-            Self::Connected(snap) if matches!(snap.presence, Presence::Paused | Presence::Stopped) => 15,
-            Self::Disconnected => 15,
-            _ if !visible => 12,
-            _ => 5,
-        };
-        Duration::from_secs(seconds)
-    }
-
     fn paused(&self) -> Option<bool> {
         match self {
             Self::Connected(snap) => match snap.presence {
@@ -63,6 +52,31 @@ impl Status {
             },
             _ => None,
         }
+    }
+}
+
+#[derive(Default)]
+struct PollSchedule {
+    retry_secs: u64,
+}
+
+impl PollSchedule {
+    fn after(&mut self, status: &Status, visible: bool) -> Duration {
+        let seconds = match status {
+            Status::Starting | Status::Failed => 2, // Local boot state, no HTTP.
+            Status::Disconnected | Status::Connected(DaemonOverviewSnapshot {
+                presence: Presence::Starting | Presence::Stopping, ..
+            }) => {
+                let delay = self.retry_secs.max(1);
+                self.retry_secs = (delay * 2).min(15);
+                return Duration::from_secs(delay);
+            }
+            Status::Connected(snap) if matches!(snap.presence, Presence::Paused | Presence::Stopped) => 15,
+            _ if !visible => 12,
+            _ => 5,
+        };
+        self.retry_secs = 0;
+        Duration::from_secs(seconds)
     }
 }
 
@@ -342,10 +356,11 @@ fn menu_event(app: &AppHandle, id: &str) {
     });
 }
 
-fn poll(app: AppHandle, state: Arc<AppState>) {
+fn poll(app: AppHandle, state: Arc<AppState>, wake: Receiver<()>) {
+    let mut schedule = PollSchedule::default();
     let mut delay = Duration::from_secs(1);
     loop {
-        std::thread::sleep(delay);
+        let _ = wake.recv_timeout(delay);
         if state.quitting.load(Ordering::SeqCst) {
             break;
         }
@@ -362,7 +377,7 @@ fn poll(app: AppHandle, state: Arc<AppState>) {
                 window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
             })
         });
-        delay = status.poll_delay(visible);
+        delay = schedule.after(&status, visible);
         let login = app.autolaunch().is_enabled().ok();
         let handle = app.clone();
         let state = Arc::clone(&state);
@@ -374,7 +389,7 @@ fn poll(app: AppHandle, state: Arc<AppState>) {
     }
 }
 
-pub(super) fn install(app: &App, state: Arc<AppState>, zh: bool) -> tauri::Result<()> {
+pub(super) fn install(app: &App, state: Arc<AppState>, zh: bool, wake: Receiver<()>) -> tauri::Result<()> {
     let enabled = app.autolaunch().is_enabled().ok();
     let status = MenuItem::with_id(app, "status", Status::Starting.label(zh), false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", tr(zh, "打开秋月 OS", "Open Qiuyue OS"), true, None::<&str>)?;
@@ -451,7 +466,7 @@ pub(super) fn install(app: &App, state: Arc<AppState>, zh: bool) -> tauri::Resul
         quit,
     });
     let handle = app.handle().clone();
-    std::thread::spawn(move || poll(handle, state));
+    std::thread::spawn(move || poll(handle, state, wake));
     Ok(())
 }
 
@@ -482,9 +497,23 @@ mod tests {
         let stopped = Status::Connected(DaemonOverviewSnapshot { presence: Presence::Stopped, identity_name: None });
         assert_eq!(stopped.label(true), "秋月 OS · 未启动");
         assert_eq!(stopped.paused(), None);
-        let normal = live(false).poll_delay(true);
-        for delay in [live(false).poll_delay(false), live(true).poll_delay(true), stopped.poll_delay(true)] {
+        let mut schedule = PollSchedule::default();
+        let normal = schedule.after(&live(false), true);
+        for delay in [schedule.after(&live(false), false), schedule.after(&live(true), true), schedule.after(&stopped, true)] {
             assert!(delay > normal && delay <= Duration::from_secs(15));
+        }
+    }
+
+    #[test]
+    fn short_reconnect_probes_back_off_and_reset_after_recovery() {
+        let mut schedule = PollSchedule::default();
+        let starting = Status::Connected(DaemonOverviewSnapshot { presence: Presence::Starting, identity_name: None });
+        for status in [Status::Disconnected, starting] {
+            for seconds in [1, 2, 4, 8, 15, 15] {
+                assert_eq!(schedule.after(&status, false), Duration::from_secs(seconds));
+            }
+            assert_eq!(schedule.after(&live(false), true), Duration::from_secs(5));
+            assert_eq!(schedule.after(&live(false), false), Duration::from_secs(12));
         }
     }
 

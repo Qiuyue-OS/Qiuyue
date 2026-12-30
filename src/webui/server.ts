@@ -14,6 +14,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
 import { modelBudget, modelReadiness, modelUse, resolveModel } from '../model.js';
@@ -584,6 +585,7 @@ export interface WebUiOptions {
   readonly systemProxyUrl?: string | null;
   readonly tokenEnv?: string;
   readonly onShutdown?: () => void;
+  readonly onTrayRefresh?: () => void;
   readonly managedDaemon?: ManagedDaemon;
   readonly updateChecker?: ReleaseUpdateChecker;
 }
@@ -624,6 +626,8 @@ export class WebUi {
   readonly updateChecker: ReleaseUpdateChecker;
   private readonly startupTokenEnv?: string;
   private readonly onShutdown?: () => void;
+  private readonly onTrayRefresh?: () => void;
+  private overviewFailed = false;
   private readonly applyProxy?: (url: string | null) => void;
   private routes: { method: string; pattern: RegExp; handler: Handler; local: boolean }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
@@ -661,6 +665,7 @@ export class WebUi {
     this.updateChecker = options.updateChecker ?? new ReleaseUpdateChecker(this.desktopMeta.version);
     this.startupTokenEnv = options.tokenEnv;
     this.onShutdown = options.onShutdown;
+    this.onTrayRefresh = options.onTrayRefresh;
     try { this.allKnownSecrets(); } catch { /* The page must still open to repair broken configuration. */ }
     if (options.managedDaemon) {
       this.managedDaemon = options.managedDaemon;
@@ -671,6 +676,10 @@ export class WebUi {
         databasePath: this.paths.database,
         logPath: this.paths.log,
         readDaemonPid: () => this.reader.daemon()?.pid,
+        onReady: () => {
+          this.mirror.reconnectIfOffline();
+          this.onTrayRefresh?.();
+        },
         assertProfile: () => this.assertBoundProfile(),
         spawnEnv: () => {
           const settings = this.desktopSettings.read();
@@ -937,6 +946,25 @@ export class WebUi {
   }
   private on(method: string, path: string, handler: Handler, local = false) {
     this.routes.push({ method, pattern: new RegExp(`^${path.replace(/:\w+/g, '([^/]+)')}$`), handler, local });
+  }
+  private onStartupRead(path: '/api/overview' | '/api/life', read: Handler) {
+    this.on('GET', path, async request => {
+      await this.managedDaemon?.waitForStartup();
+      if (request.obsolete?.()) return;
+      const deadline = performance.now() + 2000;
+      for (;;) {
+        try { return await read(request); }
+        catch (error) {
+          // Only retry these read-only projections on SQLITE_BUSY / SQLITE_LOCKED.
+          const sqlite = error as { code?: string; errcode?: number };
+          if (sqlite?.code !== 'ERR_SQLITE_ERROR' || ![5, 6].includes(Number(sqlite.errcode) & 0xff)) throw error;
+          if (request.obsolete?.() || performance.now() >= deadline) {
+            throw new HttpError(503, 'The database is still busy. / 数据库仍忙，请稍后重试。');
+          }
+          await delay(50);
+        }
+      }
+    });
   }
   private async installPackage(source: string, appsDir: string, raw: Record<string, any>) {
     // ADR-0020: only prebuilt packages, no source build scripts or inherited management tokens.
@@ -1216,7 +1244,7 @@ export class WebUi {
         throw new HttpError(400, 'Could not prepare a sanitized diagnostic bundle.');
       }
     });
-    this.on('GET', '/api/overview', async () => {
+    this.onStartupRead('/api/overview', async () => {
       const { raw, config, configHash, error } = this.current();
       const serviceBackend = this.resolveServiceBackend(raw);
       const { status, running, pid, startedAt } = await this.probeDaemon();
@@ -2810,7 +2838,7 @@ export class WebUi {
       }
       return { ...target, binding: appInstanceBinding(config, target.instanceId) };
     };
-    this.on('GET', '/api/life', ({ session }) => {
+    this.onStartupRead('/api/life', ({ session }) => {
       const { target, revision, viewKey, config, raw, history, drawing } = this.lifeView(true, session);
       const snapshot = this.mirror.snapshot();
       return {
@@ -3658,6 +3686,15 @@ export class WebUi {
         });
       }
       const requestedPath = url.pathname;
+      if (method === 'GET' && requestedPath === '/api/overview' && this.onTrayRefresh) {
+        // A successful panel Retry can precede the tray's next reconnect
+        // probe. Never feed successful tray probes back into the poller.
+        response.once('finish', () => {
+          const recovered = this.overviewFailed && response.statusCode === 200;
+          this.overviewFailed = response.statusCode !== 200;
+          if (recovered && !request.headers.authorization) this.onTrayRefresh?.();
+        });
+      }
       if (session && requestedPath.startsWith('/api/life/media/')) {
         // Only resolve an opaque reference against a fresh, scoped projection.
         // Then use the normal attachment handlers for the original-file checks.
@@ -3863,8 +3900,15 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
     ...(options.bundledAppsDir !== undefined ? { bundledAppsDir: options.bundledAppsDir } : {}),
     ...(options.systemProxyUrl !== undefined ? { systemProxyUrl: options.systemProxyUrl } : {}),
     onShutdown: shutdown,
+    onTrayRefresh: options.desktop ? () => console.log('QIUYUE_TRAY_REFRESH') : undefined,
   });
-  server = await app.listen(host, port);
+  try { server = await app.listen(host, port); }
+  catch (error) {
+    // Stop the display reconnect timer so the shell sees the real bind
+    // failure and can offer Retry instead of waiting for its boot timeout.
+    await app.closeAsync();
+    throw error;
+  }
   const bound = server.address() as AddressInfo | null;
   const actualPort = bound?.port ?? port;
   const address = host.includes(':') ? `[${host}]` : host;

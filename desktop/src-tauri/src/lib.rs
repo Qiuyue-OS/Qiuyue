@@ -15,6 +15,7 @@ use runtime::{RunningWebUi, WebUiSupervisor};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::mpsc::{sync_channel, SyncSender};
 use std::sync::{Arc, Mutex};
 use tauri::ipc::CapabilityBuilder;
 use tauri::{AppHandle, Manager, State, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
@@ -25,6 +26,7 @@ use tauri_plugin_opener::OpenerExt;
 struct AppState {
     supervisor: Mutex<WebUiSupervisor>,
     boot_state: Mutex<PublishedBoot>,
+    tray_refresh: SyncSender<()>,
     active_port: AtomicU16,
     quitting: AtomicBool,
     data_dir: PathBuf,
@@ -40,11 +42,12 @@ struct PublishedBoot {
 }
 
 impl AppState {
-    fn new(layout: paths::LaunchLayout, profile_lock: Option<File>) -> Self {
+    fn new(layout: paths::LaunchLayout, profile_lock: Option<File>, tray_refresh: SyncSender<()>) -> Self {
         Self {
             data_dir: layout.data_dir.clone(),
             supervisor: Mutex::new(WebUiSupervisor::new(layout)),
             boot_state: Mutex::new(PublishedBoot::default()),
+            tray_refresh,
             active_port: AtomicU16::new(0),
             quitting: AtomicBool::new(false),
             _profile_lock: profile_lock,
@@ -70,6 +73,7 @@ impl AppState {
             boot.splash.login_url = session.as_ref().map(|info| info.login_url.clone());
             boot.splash.error = error;
             boot.session = session;
+            let _ = self.tray_refresh.try_send(());
         }
     }
 
@@ -239,9 +243,10 @@ fn boot_and_grant(app: &AppHandle, state: &AppState) {
     if state.quitting.load(Ordering::SeqCst) {
         return;
     }
-    let running = match guard.start(|| {
-        state.boot_state.lock().unwrap().splash.stage = Stage::Waiting;
-    }) {
+    let running = match guard.start(
+        || state.boot_state.lock().unwrap().splash.stage = Stage::Waiting,
+        state.tray_refresh.clone(),
+    ) {
         Ok(running) => running,
         Err(err) => return state.publish(None, Some(err)),
     };
@@ -429,7 +434,9 @@ pub fn run() {
                 return Ok(());
             }
             let webview_data_dir = layout.data_dir.join(".webview");
-            let shared_state = Arc::new(AppState::new(layout, Some(lock_file)));
+            // One pending wake is enough even when boot and daemon readiness coincide.
+            let (refresh, wake) = sync_channel(1);
+            let shared_state = Arc::new(AppState::new(layout, Some(lock_file), refresh));
             app.manage(Arc::clone(&shared_state));
 
             // Create the main window programmatically so we enforce per-profile WebView storage
@@ -467,7 +474,7 @@ pub fn run() {
 
             let is_zh = detect_zh_locale();
 
-            tray::install(app, Arc::clone(&shared_state), is_zh)?;
+            tray::install(app, Arc::clone(&shared_state), is_zh, wake)?;
 
             // Close-to-tray behavior with one-time beginner notice.
             let state_for_close = Arc::clone(&shared_state);
@@ -550,10 +557,11 @@ mod tests {
 
     #[test]
     fn profile_and_published_state_are_independent_of_lifecycle_lock() {
+        let (refresh, wake) = sync_channel(1);
         let state = AppState::new(paths::LaunchLayout {
             portable: true, data_dir: PathBuf::from("example/userdata"),
             config_path: PathBuf::new(), exe_dir: PathBuf::new(), resource_dir: None,
-        }, None);
+        }, None, refresh);
         let _startup = state.supervisor.lock().unwrap();
         assert_eq!(state.data_dir, PathBuf::from("example/userdata"));
         assert!(state.running_webui().is_none());
@@ -561,6 +569,7 @@ mod tests {
             login_url: "http://127.0.0.1:52400/login".into(), port: 52400, token: "private".into(),
         };
         state.publish(Some(info.clone()), None);
+        assert!(wake.try_recv().is_ok());
         assert_eq!(state.running_webui().unwrap().port, 52400);
         assert_eq!(serde_json::to_value(&state.boot_state.lock().unwrap().splash).unwrap(),
             serde_json::json!({"stage": "opening", "loginUrl": info.login_url, "error": null}));

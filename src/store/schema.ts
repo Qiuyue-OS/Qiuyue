@@ -126,11 +126,26 @@ export type StoreNotice =
   | { kind: 'state' };
 
 export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
-  if (db.prepare("SELECT 1 FROM sqlite_master WHERE name='events'").get() && Number(db.prepare('PRAGMA user_version').get()!.user_version) !== 2) {
+  try {
+    db.exec('PRAGMA busy_timeout=5000');
+    const version = db.prepare('PRAGMA user_version').get()!.user_version;
+    if (version !== 2 && (version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='events'").get())) {
+      throw new Error('Database identity format needs migration. Stop the daemon and run identities migrate --config <path>.');
+    }
+    // Publish the schema, settings and identity version together. A reader
+    // must never see a newly created events table with a legacy version.
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
+    createSchema(db, lifeEnabled);
+    db.exec('PRAGMA user_version=2; COMMIT');
+  } catch (error) {
+    // Closing the failed Store connection also rolls back any unfinished DDL.
     db.close();
-    throw new Error('Database identity format needs migration. Stop the daemon and run identities migrate --config <path>.');
+    throw error;
   }
-  db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000;
+}
+
+function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
+  db.exec(`
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', batch_id TEXT, received_at INTEGER, addressed INTEGER NOT NULL DEFAULT 0, source TEXT, conversation_ref TEXT, actor_ref TEXT, ambient_flag INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS events_pending ON events(status, at);
@@ -193,5 +208,4 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
   for (const [key, value] of Object.entries({ paused: false, lifeEnabled, generation: 0, forgetSeq: 0, appsForgetCleanupSeq: 0, activity: '', reflectionWatermark: 0, processedTotal: 0, reviewMarks: {}, restingSince: null })) {
     db.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run(key, json(value));
   }
-  db.exec('PRAGMA user_version=2');
 }

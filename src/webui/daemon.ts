@@ -75,6 +75,11 @@ export class LiveMirror {
     this.stop = this.follow();
   }
   snapshot(): LivePacket { return { type: 'snapshot', connected: this.connected, message: this.message, status: this.status, items: [...this.items.values()] }; }
+  reconnectIfOffline() {
+    if (this.connected) return;
+    this.stop();
+    this.stop = this.follow();
+  }
   subscribe(listener: (packet: LivePacket) => void) {
     this.listeners.add(listener);
     if (!this.connected) listener(this.snapshot());
@@ -107,6 +112,7 @@ export interface ManagedDaemonOptions {
   readonly databasePath?: string;
   readonly logPath: string;
   readonly readDaemonPid: () => number | undefined;
+  readonly onReady?: () => void;
   readonly assertProfile?: () => void;
   readonly cliEntry?: string;
   readonly execPath?: string;
@@ -139,6 +145,13 @@ function forwardableExecArgv(raw: readonly string[]): string[] {
   for (let i = 0; i < raw.length; i++) {
     const arg = raw[i]!;
     if (arg === '--use-env-proxy' || arg.startsWith('--inspect')) continue;
+    // The managed child runs in the profile directory, outside this
+    // checkout. Resolve the source loader here before changing cwd.
+    if (arg === '--import=tsx' || (arg === '--import' && raw[i + 1] === 'tsx')) {
+      result.push('--import', import.meta.resolve('tsx'));
+      if (arg === '--import') i++;
+      continue;
+    }
     if (arg === '--import' || arg === '--loader' || arg === '-r' || arg === '--require') {
       const next = raw[i + 1];
       if (next) {
@@ -178,6 +191,7 @@ export class ManagedDaemon {
   private stderrTail = '';
   private closing = false;
   private queue: Promise<void> = Promise.resolve();
+  private startup?: Promise<void>;
 
   constructor(private options: ManagedDaemonOptions) {}
 
@@ -276,6 +290,16 @@ export class ManagedDaemon {
     return this.command('start');
   }
 
+  /** Share only the in-flight handshake. Leave time for SQLite contention
+   * within the Life page's 12s timeout. Repairs and shutdown never wait here. */
+  async waitForStartup() {
+    if (!this.startup) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([this.startup, new Promise<void>(done => { timer = setTimeout(done, 8000); })]);
+    } finally { clearTimeout(timer); }
+  }
+
   stop(): Promise<void> {
     return this.command('stop');
   }
@@ -292,6 +316,16 @@ export class ManagedDaemon {
   }
 
   private async startInternal(): Promise<void> {
+    const start = this.ensureRunning();
+    // Readers need the end of this attempt, not later queued restarts or
+    // its rejection. They must still be able to diagnose failed starts.
+    this.startup = start.catch(() => {});
+    try { await start; }
+    finally { this.startup = undefined; }
+    if (!this.closing) this.options.onReady?.();
+  }
+
+  private async ensureRunning(): Promise<void> {
     this.options.assertProfile?.();
     if (this.closing) {
       throw new Error('Managed daemon supervisor is shutting down.');

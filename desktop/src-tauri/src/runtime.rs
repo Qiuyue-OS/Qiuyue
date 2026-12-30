@@ -7,7 +7,7 @@ use serde::Deserialize;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(target_os = "windows")]
@@ -29,6 +29,22 @@ pub struct RunningWebUi {
 struct ReadyPayload {
     url: String,
     port: u16,
+}
+
+fn follow_webui(reader: impl BufRead, ready: mpsc::Sender<Option<ReadyPayload>>, refresh: mpsc::SyncSender<()>) {
+    let mut signaled = false;
+    for line in reader.lines().map_while(Result::ok) {
+        if !signaled {
+            if let Some(json) = line.strip_prefix("QIUYUE_WEBUI_READY ") {
+                signaled = true;
+                let _ = ready.send(serde_json::from_str(json).ok());
+            }
+        } else if line == "QIUYUE_TRAY_REFRESH" {
+            // A wake-up only. The authenticated overview remains the sole
+            // authority for tray state.
+            let _ = refresh.try_send(());
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,7 +81,11 @@ impl WebUiSupervisor {
         }
     }
 
-    pub fn start(&mut self, waiting: impl FnOnce()) -> Result<RunningWebUi, Failure> {
+    pub fn start(
+        &mut self,
+        waiting: impl FnOnce(),
+        tray_refresh: mpsc::SyncSender<()>,
+    ) -> Result<RunningWebUi, Failure> {
         self.stop_gracefully();
         let runtime = runtime_files(&self.layout)
             .ok_or_else(|| Failure::new(Stage::Starting, Reason::RuntimeMissing))?;
@@ -151,29 +171,8 @@ impl WebUiSupervisor {
             return Err(Failure::new(Stage::Waiting, Reason::Interface));
         };
 
-        let (tx, rx) = std::sync::mpsc::channel::<Option<ReadyPayload>>();
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            let mut signaled = false;
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) => break,
-                    Ok(_) => {
-                        if signaled {
-                            continue;
-                        }
-                        let text = line.trim_end_matches(&['\r', '\n'][..]);
-                        if let Some(json_str) = text.strip_prefix("QIUYUE_WEBUI_READY ") {
-                            signaled = true;
-                            let _ = tx.send(serde_json::from_str(json_str).ok());
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || follow_webui(BufReader::new(stdout), tx, tray_refresh));
 
         let ready = match rx.recv_timeout(Duration::from_secs(20)) {
             Ok(Some(payload)) => payload,
@@ -423,6 +422,23 @@ pub fn send_pause_toggle(info: &RunningWebUi, pause: bool) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_post_ready_refresh_signals_wake_the_tray_and_bursts_coalesce() {
+        let ready = "QIUYUE_WEBUI_READY {\"url\":\"http://127.0.0.1:7000/\",\"port\":7000}\r\n";
+        for (messages, expected) in [
+            ("QIUYUE_TRAY_REFRESH extra\n", 0),
+            ("QIUYUE_TRAY_REFRESH\r\nQIUYUE_TRAY_REFRESH\n", 1),
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let (refresh, wake) = mpsc::sync_channel(1);
+            let output = format!("QIUYUE_TRAY_REFRESH\n{ready}{messages}{ready}");
+            follow_webui(output.as_bytes(), tx, refresh);
+            assert_eq!(rx.try_recv().unwrap().unwrap().port, 7000);
+            assert!(rx.try_recv().is_err());
+            assert_eq!(wake.try_iter().count(), expected);
+        }
+    }
 
     fn overview_response(body: &'static str) -> Option<DaemonOverviewSnapshot> {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

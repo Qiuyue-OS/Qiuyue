@@ -492,11 +492,18 @@ export class LifeReader {
   private budgetCache?: { history: string; latest: string; costs: ReturnType<typeof budgetCosts> };
   constructor(private path: string, private chronicleConfig: ChronicleConfig | (() => ChronicleConfig) = {}) {}
   private read<T>(work: (db: DatabaseSync) => T, fallback: T): T {
-    if (!existsSync(this.path)) return fallback;
-    const db = new DatabaseSync(this.path, { readOnly: true });
+    if (!statSync(this.path, { throwIfNoEntry: false })) return fallback;
+    // Allow a brief switch to WAL. Longer startup contention is retried
+    // asynchronously by the two opening requests, off the SQLite call stack.
+    const db = new DatabaseSync(this.path, { readOnly: true, timeout: 50 });
     try {
-      if (Number(db.prepare('PRAGMA user_version').get()!.user_version) !== 2) throw new Error('Database identity format needs migration. Stop the daemon and run identities migrate --config <path>.');
-      db.exec('PRAGMA busy_timeout=2000'); return work(db);
+      // Check both in one snapshot so a concurrent first commit cannot mix
+      // version zero with tables from the newly initialized database.
+      const row = db.prepare('SELECT user_version, EXISTS(SELECT 1 FROM sqlite_schema) AS populated FROM pragma_user_version').get()!;
+      if (row.user_version === 0 && !row.populated) return fallback;
+      if (row.user_version !== 2) throw new Error('Database identity format needs migration. Stop the daemon and run identities migrate --config <path>.');
+      db.exec('PRAGMA busy_timeout=2000');
+      return work(db);
     } finally { db.close(); }
   }
   firstEncounter(target: Target, now: number) {
