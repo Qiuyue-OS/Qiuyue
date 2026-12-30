@@ -144,6 +144,14 @@ const cookie = 'qiuyue_webui';
 // These contain presentation only. Management modules and every API still require authentication.
 const loginAssets = new Set(['/app/style.css', '/app/favicon.svg', '/app/login.js', '/app/theme.js']);
 
+// All other APIs can consult the profile, including ostensibly read-only
+// exports and previews submitted as POSTs. Card import only decodes an upload.
+const profileIndependent = new Set([
+  'POST /api/desktop/shutdown', 'GET /api/desktop/info', 'GET /api/desktop/updates',
+  'GET /api/setup/local-probes', 'GET /api/catalog', 'GET /api/eval/cases',
+  'GET /api/persona/starters', 'POST /api/persona/import-card', 'POST /api/life/logout',
+]);
+
 /** Percent-decoding that answers a malformed sequence with nothing, which its caller refuses, rather than with an exception that becomes a 500. */
 const decoded = (value: string) => { try { return decodeURIComponent(value); } catch { return undefined; } };
 class HttpError extends Error {
@@ -750,6 +758,18 @@ export class WebUi {
     using guard = databaseGuard(this.paths.database);
     if (this.reopenRequired || !this.matchesProfile(this.files.runtimePaths())) throw new HttpError(409, REOPEN_MESSAGE);
   }
+  private guardRequestProfile(guards: DisposableStack, allowServiceRebind = false) {
+    guards.use(databaseGuard(this.paths.database));
+    if (this.reopenRequired) throw new HttpError(409, REOPEN_MESSAGE);
+    const configured = this.files.runtimePaths().database;
+    if (sameConfigPath(this.paths.database, configured)) return;
+    // Service startup can adopt a manual edit via switchProfile. Protect
+    // both databases and recheck the selection before reading that profile.
+    if (!allowServiceRebind) throw new HttpError(409, REOPEN_MESSAGE);
+    try { guards.use(databaseGuard(configured)); }
+    catch { throw new HttpError(409, REOPEN_MESSAGE); }
+    if (!sameConfigPath(configured, this.files.runtimePaths().database)) throw new HttpError(409, REOPEN_MESSAGE);
+  }
   private requireIdleDatabase(database: string) {
     if (existsSync(database + RESTORE_LOCK_SUFFIX)) throw new HttpError(409, 'Database open or restore in progress. / 数据库正在打开或恢复。');
     try { checkDatabaseDaemonLease(database, { readOnly: true }); }
@@ -774,7 +794,7 @@ export class WebUi {
     if (this.jobs.pending || this.activeRequests > 1) throw new HttpError(409, 'Wait for the current operation. / 请等待当前操作结束。');
     this.changingProfile = true;
     try {
-      await this.requireStopped();
+      await this.requireStopped(true);
       await assertIdleEndpoint(target.socket).catch(error => { throw new HttpError(409, errorText(error)); });
       const databases = sameConfigPath(this.paths.database, target.database)
         ? [this.paths.database]
@@ -1102,8 +1122,9 @@ export class WebUi {
     const startedAt = pid === undefined ? undefined : lease?.startedAt ?? processStartedAt(pid);
     return { status, running, pid, startedAt };
   }
-  private async requireStopped() {
-    using guard = databaseGuard(this.paths.database);
+  private async requireStopped(allowServiceRebind = false) {
+    using guards = new DisposableStack();
+    this.guardRequestProfile(guards, allowServiceRebind);
     const daemon = await this.probeDaemon(true);
     const service = await this.resolveServiceBackend(this.current().raw)?.state();
     const stopped = !service || ('ActiveState' in service && ['inactive', 'failed'].includes(String(service.ActiveState)));
@@ -1620,11 +1641,13 @@ export class WebUi {
       return status && redactStatusActions(status, () => this.allKnownSecrets());
     });
     this.on('POST', '/api/service', async ({ body }) => {
+      const starting = body.action === 'start' || body.action === 'restart';
+      if (!starting && !sameConfigPath(this.paths.database, this.files.runtimePaths().database)) throw new HttpError(409, REOPEN_MESSAGE);
       let raw: Record<string, any> = {};
       try { raw = this.files.raw(); } catch { /* allow managed service even when config is invalid or missing */ }
       const serviceBackend = this.resolveServiceBackend(raw);
       if (!serviceBackend) throw new HttpError(409, 'webui.service is not set and managed daemon mode is disabled, so the page cannot start or stop the daemon.');
-      if (body.action === 'start' || body.action === 'restart') {
+      if (starting) {
         const target = this.files.runtimePaths();
         if (!this.matchesProfile(target)) await this.switchProfile(target, () => this.files.check(raw));
       }
@@ -3557,6 +3580,9 @@ export class WebUi {
     if (request.method === 'GET' && url.pathname === '/oauth/callback') {
       if (this.reopenRequired || this.changingProfile) return send(response, 409, 'Profile unavailable.', 'text/plain');
       if (!this.authorized(request) && this.lifeAccess.find(request.headers.cookie)) return send(response, 403, 'Operator access required.', 'text/plain');
+      using guards = new DisposableStack();
+      try { this.guardRequestProfile(guards); }
+      catch (error) { return send(response, errorStatus(error), errorText(error), 'text/plain'); }
       this.activeRequests++;
       try {
         const origin = loopbackOrigin(request.headers.host, request.socket.remoteAddress);
@@ -3569,6 +3595,9 @@ export class WebUi {
     // Browser redirects carry no operator cookie. Only a pending operator-created state can authorize this hop.
     if (request.method === 'GET' && ['/auth/openai/callback', '/auth/callback'].includes(url.pathname)) {
       if (this.reopenRequired || this.changingProfile) return send(response, 409, 'Profile unavailable.', 'text/plain');
+      using guards = new DisposableStack();
+      try { this.guardRequestProfile(guards); }
+      catch (error) { return send(response, errorStatus(error), errorText(error), 'text/plain'); }
       this.activeRequests++;
       try {
         const signed = await this.logins.complete(this.oauthTarget().file, 'http://' + request.headers.host + url.pathname + url.search);
@@ -3599,22 +3628,14 @@ export class WebUi {
       if (!allowed) return send(response, 403, JSON.stringify({ error: 'Operator access required.' }));
     }
     if (url.pathname.startsWith('/api/')) {
-      const shutdown = request.method === 'POST' && url.pathname === '/api/desktop/shutdown';
+      const independent = profileIndependent.has(`${request.method} ${url.pathname}`);
       const diagnostic = request.method === 'GET' && url.pathname === '/api/diagnostics/bundle';
-      const independent = shutdown || (request.method === 'GET' && ['/api/setup/local-probes', '/api/desktop/info'].includes(url.pathname));
-      const restore = request.method === 'POST' && url.pathname === '/api/backups/restore';
       // Keep the same guard through asynchronous projections, direct SQLite
       // reads, file reads and response construction. Shutdown needs no profile.
       using guards = new DisposableStack();
       if (!independent) {
         try {
-          if (!restore) guards.use(databaseGuard(this.paths.database));
-          // An external restore may have completed a database move since
-          // this WebUI was bound. Never project the old DB with the new files.
-          if (this.reopenRequired || (request.method === 'GET'
-              && !sameConfigPath(this.paths.database, this.files.runtimePaths().database))) {
-            throw new HttpError(409, REOPEN_MESSAGE);
-          }
+          this.guardRequestProfile(guards, request.method === 'POST' && url.pathname === '/api/service');
           if (this.changingProfile) throw new HttpError(409, 'Profile change in progress. / 正在切换配置。');
         } catch (error) {
           if (diagnostic) {
@@ -3628,12 +3649,12 @@ export class WebUi {
         }
       }
       this.activeRequests++;
-      try { return await this.api(request, response, url, session); }
+      try { return await this.api(request, response, url, independent ? undefined : guards, session); }
       finally {
         this.activeRequests--;
         // A paired client may be asleep throughout a switch and switch back.
         // Observe operator changes even when no Life page is polling.
-        if (!shutdown && operator && this.lifeAccess.hasGrants && request.method !== 'GET' && !url.pathname.startsWith('/api/life')) {
+        if (!independent && operator && this.lifeAccess.hasGrants && request.method !== 'GET' && !url.pathname.startsWith('/api/life')) {
           try { this.lifeView(false); } catch { this.lifeAccess.clear(); }
         }
       }
@@ -3641,9 +3662,17 @@ export class WebUi {
     if (request.method !== 'GET') return send(response, 405, 'Method not allowed.', 'text/plain; charset=utf-8');
     return this.asset(url.pathname, response);
   }
+  private signInSettings() {
+    // Keep login available for shutdown and diagnostics during maintenance.
+    try {
+      if (!existsSync(this.files.configPath)) return;
+      using guards = new DisposableStack();
+      this.guardRequestProfile(guards);
+      return this.files.raw();
+    } catch { return; }
+  }
   private lifeSignIn(response: ServerResponse, failed: boolean) {
-    let language;
-    try { language = this.files.raw().uiLanguage; } catch { /* Use the process language until setup. */ }
+    const language = this.signInSettings()?.uiLanguage;
     send(response, 401, connectPage(failed, language), types['.html'], {
       'Referrer-Policy': 'same-origin',
       'Content-Security-Policy': "default-src 'self'; script-src 'none'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
@@ -3662,7 +3691,12 @@ export class WebUi {
     if (!code || !this.lifeAccess.awaiting(code) || this.reopenRequired || this.changingProfile) return this.lifeSignIn(response, true);
     let scope;
     try { scope = this.lifeView(false).scope; }
-    catch { return this.lifeSignIn(response, true); }
+    catch (error) {
+      if (error instanceof RestoreUnavailable || (error instanceof HttpError && error.status === 409)) {
+        return send(response, errorStatus(error), errorText(error), 'text/plain');
+      }
+      return this.lifeSignIn(response, true);
+    }
     const value = scope && this.lifeAccess.redeem(code, scope);
     if (!value) return this.lifeSignIn(response, true);
     if (previous) this.lifeAccess.revoke(previous.id);
@@ -3691,7 +3725,7 @@ export class WebUi {
   }
   private signInPage(response: ServerResponse, failed: boolean) {
     let tokenEnv = 'WEBUI_TOKEN';
-    try { tokenEnv = webuiSettings(this.files.raw()).tokenEnv; } catch { /* The page must open even with broken configuration. */ }
+    try { tokenEnv = webuiSettings(this.signInSettings() ?? {}).tokenEnv; } catch { /* The page must open even with broken configuration. */ }
     return send(response, 401, loginPage(failed, tokenEnv), types['.html'], {
       // Browsers send Origin: null for a form POST under no-referrer. Keep same-origin login verifiable.
       'Referrer-Policy': 'same-origin',
@@ -3705,7 +3739,7 @@ export class WebUi {
     if (!item) throw new HttpError(404, 'Image or voice clip unavailable.');
     return item.url;
   }
-  private async api(request: IncomingMessage, response: ServerResponse, url: URL, session?: LifeSession) {
+  private async api(request: IncomingMessage, response: ServerResponse, url: URL, guards: DisposableStack | undefined, session?: LifeSession) {
     try {
       const method = request.method ?? 'GET';
       // Read-only unified conversations & autonomous life feed routes reject all non-GET methods with 405.
@@ -3786,14 +3820,17 @@ export class WebUi {
         let origin: string | undefined;
         const evalConfig = !body?.model && (url.pathname === '/api/eval/run' || url.pathname === '/api/eval/model')
           ? this.current().config : undefined;
-        const accountModel = body?.model?.apiKeyEnv === DEEPSEEK || body?.provider?.apiKeyEnv === DEEPSEEK
-          || (evalConfig && modelUse(evalConfig, body?.role === 'review' ? 'review' : 'main').thinking.apiKeyEnv === DEEPSEEK);
+        const accountModel = guards && (body?.model?.apiKeyEnv === DEEPSEEK || body?.provider?.apiKeyEnv === DEEPSEEK
+          || (evalConfig && modelUse(evalConfig, body?.role === 'review' ? 'review' : 'main').thinking.apiKeyEnv === DEEPSEEK));
         if (accountModel || url.pathname.startsWith('/api/oauth/deepseek/') || url.pathname === '/api/deepseek/balance') {
           origin = loopbackOrigin(request.headers.host, request.socket.remoteAddress);
           if (request.headers.origin && request.headers.origin !== origin) throw new HttpError(403, 'Cross-site requests are refused.');
           if (accountModel && body.apiKey !== undefined) throw new HttpError(400, 'Leave the API key out for DeepSeek login.');
           if (accountModel) this.deepSeekTarget();
         }
+        // The offline worker takes its own guards (exclusive on confirm).
+        // requireStopped independently guards the local profile reads.
+        if (url.pathname === '/api/backups/restore') guards?.dispose();
         const result = await route.handler({ origin, port: request.socket.localPort, url, body, params: match.slice(1), session, obsolete: () => response.destroyed });
         if (result instanceof BinaryMedia) {
           // An asynchronous voice lookup may have raced a forget or a revoke.

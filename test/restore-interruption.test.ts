@@ -11,6 +11,8 @@ import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createBackup, inspectBackup, restoreBackup } from '../src/backup.js';
 import { loadConfig } from '../src/config.js';
+import { serveControl } from '../src/control.js';
+import { readPersonaCard } from '../src/persona-card-container.js';
 import { DATABASE_LEASE_SUFFIX, Store } from '../src/store.js';
 import { databaseGuard, lockDatabase, RESTORE_GUARD_SUFFIX, RESTORE_LOCK_SUFFIX, RestoreUnavailable } from '../src/store/database-lock.js';
 import { LifeReader } from '../src/webui/reader.js';
@@ -52,7 +54,7 @@ function fixture(t: TestContext, moved: boolean) {
     sidecar: target + '-wal', database: target, config, persona: join(dest, 'persona.md'),
     drawings: join(dest, 'data/drawings/work.png'), apps: join(dest, 'data/apps/demo/state.txt'),
   };
-  return { root, dest, config, current, target, paths, snapshot, files };
+  return { root, dest, config, current, target, paths, snapshot, files, profile };
 }
 
 type Fixture = ReturnType<typeof fixture>;
@@ -69,12 +71,34 @@ async function webui(config: string) {
         ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
         signal: AbortSignal.timeout(10000),
       });
-      return { status: response.status, body: await response.json() };
+      const result = response.headers.get('content-type') === 'image/png'
+        ? readPersonaCard(Buffer.from(await response.arrayBuffer())).card
+        : await response.json();
+      return { status: response.status, body: result };
     },
     async [Symbol.asyncDispose]() {
       await app.closeAsync();
       server.closeAllConnections();
       server.close();
+    },
+  };
+}
+
+function interruptRestore({ snapshot, config, target }: Pick<Fixture, 'snapshot' | 'config' | 'target'>, file: string, fault: 'EIO' | 'SIGKILL') {
+  const child = spawn(process.execPath, [
+    '--import', import.meta.resolve('tsx'), fileURLToPath(new URL('./fixtures/restore-interruption.ts', import.meta.url)),
+    JSON.stringify({ snapshot, config, target, file, fault }),
+  ], { stdio: ['pipe', 'pipe', 'inherit'], timeout: 30000, killSignal: 'SIGKILL' });
+  const exited = once(child, 'exit');
+  return {
+    child, exited,
+    async ready() {
+      const ready = await Promise.race([once(child.stdout, 'data'), exited]);
+      assert.equal(String(ready[0]), fault === 'SIGKILL' ? 'publishing' : 'unwound');
+    },
+    async [Symbol.asyncDispose]() {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exited;
     },
   };
 }
@@ -145,39 +169,30 @@ function verifySafety(data: Fixture) {
 for (const moved of [false, true]) {
   const label = moved ? 'different paths' : 'same path';
   for (const phase of ['sidecar', 'database', 'config', 'persona', 'drawings', 'apps'] as const) {
-    for (const fault of ['EIO', 'SIGKILL']) {
+    for (const fault of ['EIO', 'SIGKILL'] as const) {
       test(`${label}: ${fault} during ${phase} keeps both readers and writers out and preserves a usable backup`, async t => {
         const data = fixture(t, moved);
         await using ui = await webui(data.config);
-        const { config, snapshot, target } = data;
-        const child = spawn(process.execPath, [
-          '--import', import.meta.resolve('tsx'), fileURLToPath(new URL('./fixtures/restore-interruption.ts', import.meta.url)),
-          JSON.stringify({ snapshot, config, target, file: data.files[phase], fault }),
-        ], { stdio: ['pipe', 'pipe', 'inherit'], timeout: 30000, killSignal: 'SIGKILL' });
-        const exited = once(child, 'exit');
-        try {
-          const ready = await Promise.race([once(child.stdout, 'data'), exited]);
-          assert.equal(String(ready[0]), fault === 'SIGKILL' ? 'publishing' : 'unwound');
-          if (phase === 'database') {
-            const db = new DatabaseSync(target, { readOnly: true });
-            try { assert.equal(db.prepare("SELECT value FROM settings WHERE key='generation'").get()?.value, '"Incoming"'); }
-            finally { db.close(); }
-            assert.equal(readFileSync(data.files.persona, 'utf8'), 'Previous persona');
-          }
-          if (fault === 'SIGKILL') {
-            await assertMaintenance(ui, data, true);
-            assert.ok(child.kill('SIGKILL'));
-            assert.equal((await exited)[1], 'SIGKILL');
-          }
-          await assertMaintenance(ui, data, false);
-          verifySafety(data);
-          if (fault === 'EIO') {
-            child.stdin.end();
-            assert.equal((await exited)[0], 0);
-          }
-        } finally {
-          if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
-          await exited;
+        const { target } = data;
+        await using faulted = interruptRestore(data, data.files[phase], fault);
+        const { child, exited } = faulted;
+        await faulted.ready();
+        if (phase === 'database') {
+          const db = new DatabaseSync(target, { readOnly: true });
+          try { assert.equal(db.prepare("SELECT value FROM settings WHERE key='generation'").get()?.value, '"Incoming"'); }
+          finally { db.close(); }
+          assert.equal(readFileSync(data.files.persona, 'utf8'), 'Previous persona');
+        }
+        if (fault === 'SIGKILL') {
+          await assertMaintenance(ui, data, true);
+          assert.ok(child.kill('SIGKILL'));
+          assert.equal((await exited)[1], 'SIGKILL');
+        }
+        await assertMaintenance(ui, data, false);
+        verifySafety(data);
+        if (fault === 'EIO') {
+          child.stdin.end();
+          assert.equal((await exited)[0], 0);
         }
       });
     }
@@ -280,6 +295,7 @@ for (const moved of [false, true]) {
       try {
         assert.equal(new LifeReader(current).paused(), false);
         for (const route of ['overview', 'life', 'persona', 'tasks']) assert.equal((await ui.request(route)).status, 200);
+        for (const route of personaReads) assert.equal((await ui.request(route, {})).status, 200, route);
       } finally { release(); }
     }
     const entered = deferred();
@@ -305,6 +321,84 @@ for (const moved of [false, true]) {
     if (moved) assert.match(result.body.error, /reopen WebUI/);
   });
 }
+
+const personaReads = ['persona/export-pack', 'persona/export-card-png', 'prompt/preview'];
+
+for (const moveAgain of [false, true]) for (const fault of ['SIGKILL', 'EIO'] as const) {
+  const path = moveAgain ? 'A -> B -> C' : 'A -> B -> B';
+  const stage = fault === 'SIGKILL' ? 'during publication' : 'after EIO';
+  test(`${path}: persona exports and prompt preview reject stale and restoring profiles ${stage}`, async t => {
+    const data = fixture(t, true);
+    const { config, root, dest } = data;
+    await using old = await webui(config);
+    restoreBackup(data.snapshot, config);
+    await using bound = await webui(config);
+    const { hash } = (await bound.request('persona')).body;
+    assert.ok(hash);
+    for (const route of personaReads) {
+      const result = await bound.request(route, { hash });
+      assert.equal(result.status, 200, route);
+      if (route === 'prompt/preview') assert.match(result.body.text, /Incoming persona/);
+      else {
+        assert.equal(result.body.name, 'Incoming');
+        assert.equal(result.body.persona, 'Incoming persona');
+      }
+    }
+
+    const database = moveAgain ? 'third/C.sqlite' : 'other/next.sqlite';
+    const source = data.profile(join(root, 'replacement'), database, 'Replacement');
+    const snapshot = createBackup(source, loadConfig(source)).backupDir;
+    const target = join(dest, database);
+    await using restore = interruptRestore({ snapshot, config, target }, config, fault);
+    await restore.ready();
+    assert.equal(JSON.parse(readFileSync(config, 'utf8')).identity.name, 'Replacement');
+    assert.equal(readFileSync(data.files.persona, 'utf8'), 'Incoming persona');
+    await using reopened = await webui(config);
+    assert.equal(reopened.app.paths.database, target);
+    assertExclusiveAvailable(target + RESTORE_GUARD_SUFFIX, fault === 'EIO');
+    for (const [ui, expected] of [[old, 409], [bound, 503], [reopened, 503]] as const) {
+      for (const route of [...personaReads, 'config/check', 'pricing/lookup', 'memory/example/forget', 'backups/restore', 'service']) {
+        const { status, body } = await ui.request(route, route === 'service' ? { action: 'start' } : { hash });
+        assert.equal(status, expected, route);
+        assert.equal(body.maintenance, true);
+        assert.match(body.error, expected === 409 ? /reopen WebUI/i : /restore.*interrupted/i);
+        assert.doesNotMatch(JSON.stringify(body), /Replacement|Incoming|Previous/);
+      }
+      const diagnostic = await ui.request('diagnostics/bundle');
+      assert.equal(diagnostic.status, 200);
+      assert.equal(diagnostic.body.maintenance, true);
+      assert.equal((await ui.request('desktop/shutdown', {})).status, 200);
+    }
+  });
+}
+
+test('prompt preview holds the profile guard while awaiting daemon contributions', async t => {
+  const { current, config, snapshot } = fixture(t, true);
+  await using ui = await webui(config);
+  const entered = deferred(), finish = deferred();
+  const control = await serveControl(ui.app.paths.socket, async ({ args }) => {
+    if (args.join(' ') === 'apps prompts') {
+      entered.resolve();
+      await finish.promise;
+    }
+    return [];
+  }, undefined, { configPath: config, database: current });
+  try {
+    const preview = ui.request('prompt/preview', {});
+    try {
+      await Promise.race([entered.promise, preview.then(() => assert.fail('preview finished before the daemon replied'))]);
+      assert.equal((await ui.request('persona/export-pack', {})).status, 200);
+      assert.throws(() => restoreBackup(snapshot, config), RestoreUnavailable);
+    } finally { finish.resolve(); }
+    const result = await preview;
+    assert.equal(result.status, 200);
+    assert.match(result.body.text, /Previous persona/);
+    assertExclusiveAvailable(current + RESTORE_GUARD_SUFFIX, true);
+  } finally {
+    control.closeClients();
+    await new Promise<void>(resolve => control.close(() => resolve()));
+  }
+});
 
 test('replacing either guard, its SQLite companions or the lock via a document or App directory is refused', t => {
   const { snapshot, config, paths, dest } = fixture(t, true);

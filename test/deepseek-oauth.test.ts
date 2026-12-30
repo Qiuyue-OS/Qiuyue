@@ -774,13 +774,27 @@ for (const timing of ['before-exchange', 'during-exchange', 'same-process-key'])
       body: JSON.stringify({ hash: config.hash, raw, ...(switchKey && { secretRevision: f.credentials().revision }) }),
     });
     gate.resolve();
-    assert.equal(changed.status, 200, await changed.text());
-    assert.equal((await (work ?? callback(attempt.redirectUri))).status, 400);
+    assert.equal(changed.status, 200);
+    // A stale listener rejects the callback before exchange. An exchange
+    // already in flight still checks the profile before saving the grant.
+    assert.equal((await (work ?? callback(attempt.redirectUri))).status, work ? 400 : 409);
     assert.equal(exchanges, work ? 1 : 0);
     assert.equal(readFileSync(f.file, 'utf8'), initial);
     assert.equal(deepSeekStore(f.credentials().get).grant?.generation, old);
-    assert.ok(['failed', 'cancelled'].includes((await f.call(prefix + 'status')).phase));
-    const fresh = await f.start();
+    if (switchKey) {
+      assert.ok(['failed', 'cancelled'].includes((await f.call(prefix + 'status')).phase));
+    } else {
+      const stale = await f.call(prefix + 'status', undefined, 'GET', 409);
+      assert.match(stale.error, /reopen WebUI/);
+      await f.call(prefix + 'start', {}, 'POST', 409);
+    }
+    // Only the WebUI that committed the switch is bound to the new profile.
+    const start = await f.local(target + prefix + 'start', {
+      method: 'POST', headers: { authorization: 'Bearer operator', 'content-type': 'application/json', origin: target },
+      body: JSON.stringify({ configHash: (await changed.json()).hash, secretRevision: f.credentials().revision }),
+    });
+    assert.equal(start.status, 200);
+    const fresh = await start.json();
     assert.equal((await callback(fresh.redirectUri)).status, 302);
     assert.equal(deepSeekStore(f.credentials().get).grant?.token, token);
   });
