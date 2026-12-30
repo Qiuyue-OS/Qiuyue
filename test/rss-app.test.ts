@@ -726,18 +726,26 @@ test('RSS request gap is shared across concurrent calls and a cancelled wait mak
     return response(url, article('hi'));
   }, { requestGapMs: gapMs });
   await Promise.all([h.run('browse'), h.run('browse')]);
-  const quota = h.store.setting<{ timestamps: number[] }>('app:rss_main:__quota:requests');
+  const quotaKey = 'app:rss_main:__quota:requests';
+  const quota = h.store.setting<{ timestamps: number[] }>(quotaKey);
   assert.equal(starts.length, 2);
   assert.equal(quota?.timestamps.length, 2);
   // Quota timestamps prove the full gap between shared consume() calls without depending on
   // scheduling jitter between the first consume() and its fetch callback on busy CI runners.
   assert.ok(quota.timestamps[1]! - quota.timestamps[0]! >= gapMs);
   assert.ok(starts[1]! >= quota.timestamps[1]!);
+
+  // The second browse can finish after its gap expires. Keep the third call inside
+  // that gap even if the runner stalls between consuming quota and starting it.
+  t.mock.method(Date, 'now', () => quota.timestamps[1]!);
+  const reads = t.mock.method(h.store, 'setting');
   const controller = new AbortController();
   const waiting = h.run('browse', {}, controller.signal);
   controller.abort(new Error('Interrupted'));
   await assert.rejects(waiting, /abort|Interrupted/i);
+  assert.ok(reads.mock.calls.some(call => call.arguments[0] === quotaKey), 'the cancelled browse reached the shared quota');
   assert.equal(starts.length, 2);
+  assert.deepEqual(h.store.setting(quotaKey), quota);
 });
 
 test('RSS local notes, search, cards, capability shares, conversation policy and deletion use real host state', async t => {
