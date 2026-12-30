@@ -1,7 +1,7 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createCipheriv, randomBytes } from 'node:crypto';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,8 +10,9 @@ import { readAppsLockfile } from '../src/app-pkg.js';
 import { Store } from '../src/store.js';
 import { QqOnboarding } from '../src/webui/qq-onboarding.js';
 import { hash } from '../src/webui/files.js';
-import { WebUi } from '../src/webui/server.js';
+import { deferCleanup } from './cleanup.js';
 import { deferred } from './helpers.js';
+import { startTestWebUi } from './webui-server.js';
 
 const qr = '/qq-bot/qr';
 const appId = '123456789';
@@ -27,6 +28,7 @@ const read = (file: string) => readFileSync(file, 'utf8');
 
 async function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-bots-'));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   const config = join(dir, 'config.json');
   const keys = join(dir, 'credentials.json');
   const apps = join(dir, 'apps');
@@ -39,8 +41,7 @@ async function setup(t: TestContext) {
   copyFileSync(new URL('../config.example.json', import.meta.url), config);
   writeFileSync(join(dir, 'persona.md'), 'Test persona');
   writeFileSync(keys, JSON.stringify({ version: 1, credentials: { QQ_BOT_SECRET: 'manual-key' }, changes: [] }));
-  const app = new WebUi(config, 'operator', WebUi.paths(config), { bundledAppsDir: join(dir, 'bundled') });
-  const server = await app.listen('127.0.0.1', 0);
+  const { app, server } = await startTestWebUi(t, config, 'operator', { bundledAppsDir: join(dir, 'bundled') });
   const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
   const localFetch = globalThis.fetch;
   const requests: { url: string; init: RequestInit }[] = [];
@@ -54,10 +55,6 @@ async function setup(t: TestContext) {
     t.mock.method(console, method, (...args: unknown[]) => logs.push(args.join(' ')));
   }
   t.after(() => {
-    app.close();
-    server.closeAllConnections();
-    server.close();
-    rmSync(dir, { recursive: true, force: true });
     for (const word of forbidden) assert.ok(!logs.join('\n').includes(word), 'log contains sensitive data');
     for (const { init } of requests) assert.equal(init.redirect, 'error');
   });
@@ -149,7 +146,11 @@ test('QQ first scan installs a static official bundle, refreshes 1 → 3 → 2 a
   assert.deepEqual(Object.keys(apps).filter(id => apps[id].app === 'qq-bot'), ['qqbot_main']);
   assert.deepEqual(JSON.parse(read(ctx.keys)).credentials, { QQ_BOT_SECRET: 'manual-key', [env]: secret });
   assert.equal(JSON.parse(read(ctx.keys)).changes.length, 1);
-  assert.equal(statSync(ctx.keys).mode & 0o777, 0o600);
+  const savedFile = lstatSync(ctx.keys);
+  assert.ok(savedFile.isFile(), 'credentials must be a regular file');
+  // Windows uses ACLs. Verify the operator can reopen the file for updates on every platform.
+  closeSync(openSync(ctx.keys, 'r+'));
+  if (process.platform !== 'win32') assert.equal(savedFile.mode & 0o777, 0o600);
   assert.ok(!read(ctx.config).includes(secret));
   for (const { id } of ctx.app.files.history('config')) assert.ok(!ctx.app.files.version('config', id).includes(secret));
 });

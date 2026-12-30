@@ -9,7 +9,6 @@ import { once } from 'node:events';
 import { LifeRuntime } from '../src/runtime.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { normalizeContext } from '@earendil-works/pi-ai';
-import { WebUi } from '../src/webui/server.js';
 import { remoteModels, testModel } from '../src/webui/providers.js';
 import { lifeCookie } from '../src/webui/life/access.js';
 import { credentialPaths, Credentials, redactionSecrets } from '../src/credentials.js';
@@ -22,7 +21,9 @@ import { DeepSeekLogins } from '../src/oauth-deepseek.js';
 import { readAppVersion } from '../src/version.js';
 import { Store } from '../src/store.js';
 import { PiBrain } from '../src/brain.js';
+import { deferCleanup } from './cleanup.js';
 import { config, createTools, deferred, event } from './helpers.js';
+import { startTestWebUi, TestWebUi } from './webui-server.js';
 
 const model = { provider: 'deepseek', id: 'deepseek-flash', apiKeyEnv: DEEPSEEK };
 const keyModel = { ...model, apiKeyEnv: 'DEEPSEEK_API_KEY' };
@@ -38,7 +39,7 @@ const summary = () => envelope({ normal_wallets: [{ currency: 'CNY', balance: '0
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-deepseek-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'config.json');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   writeFileSync(path, JSON.stringify({ ...raw, model, uiLanguage: 'zh' }));
@@ -61,10 +62,8 @@ async function web(t: TestContext) {
   const f = fixture(t);
   const env = process.env.DEEPSEEK_API_KEY;
   delete process.env.DEEPSEEK_API_KEY;
-  t.after(() => { if (env !== undefined) process.env.DEEPSEEK_API_KEY = env; });
-  const app = new WebUi(f.path, 'operator', WebUi.paths(f.path));
-  const server = await app.listen('127.0.0.1', 0);
-  t.after(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
+  deferCleanup(t, () => { if (env !== undefined) process.env.DEEPSEEK_API_KEY = env; });
+  const { app, server } = await startTestWebUi(t, f.path, 'operator');
   const port = (server.address() as { port: number }).port;
   const origin = 'http://127.0.0.1:' + port;
   const local = globalThis.fetch;
@@ -307,7 +306,7 @@ function brainFixture(t: TestContext, onSend?: () => Promise<void>) {
   cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const store = new Store(cfg.database);
-  t.after(() => store.close());
+  deferCleanup(t, () => store.close());
   let sends = 0, brain!: PiBrain;
   const tools = createTools(cfg, store, {
     execute: async () => { sends++; await onSend?.(); return { message_id: -sends }; },
@@ -550,7 +549,7 @@ test('an already streaming daemon observes logout by another process before a la
 test('a changed credential revision or an untrusted authorization destination cannot publish a login', async t => {
   const f = fixture(t);
   const manager = new DeepSeekLogins();
-  t.after(() => manager.clear());
+  deferCleanup(t, () => manager.clear());
   const origin = 'http://127.0.0.1:12345';
   let state = '', invalid = true;
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
@@ -593,7 +592,7 @@ test('wallet and model operations never move a gateway key to the platform or an
     });
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
-    t.after(() => { server.closeAllConnections(); server.close(); });
+    deferCleanup(t, () => server[Symbol.asyncDispose]());
     return { hits, baseUrl: 'http://127.0.0.1:' + (server.address() as { port: number }).port + '/v1' };
   };
   const a = await gateway(), b = await gateway();
@@ -719,12 +718,12 @@ test('all paid operations bind the current revision, including inherited evaluat
 test('non-loopback management host cannot run an inherited DeepSeek account evaluation', async t => {
   const f = await web(t);
   f.login();
-  const app = new WebUi(f.path, 'operator', WebUi.paths(f.path));
+  const app = new TestWebUi(f.path, 'operator', TestWebUi.paths(f.path));
   // Accept the test Host at WebUI admission without binding a public port.
   const server = createServer((req, res) => void app.handle(req, res, 'management.test'));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => { app.close(); server.closeAllConnections(); server.close(); });
+  deferCleanup(t, () => app.closeServer(server));
   let hits = 0;
   t.mock.method(globalThis, 'fetch', async () => { hits++; return sse(''); });
   const status = await new Promise<number>((resolve, reject) => {
@@ -745,9 +744,7 @@ for (const timing of ['before-exchange', 'during-exchange', 'same-process-key'])
     const original = (await f.call('/api/config')).raw;
     writeFileSync(f.path, JSON.stringify({ ...original, review: { model: keyModel } }));
     const initial = readFileSync(f.file, 'utf8');
-    const other = new WebUi(f.path, 'operator', WebUi.paths(f.path));
-    const server = await other.listen('127.0.0.1', 0);
-    t.after(async () => { other.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
+    const { server } = await startTestWebUi(t, f.path, 'operator');
     const second = 'http://127.0.0.1:' + (server.address() as { port: number }).port;
     const gate = deferred(), entered = deferred();
     let state = '', exchanges = 0;
@@ -868,7 +865,7 @@ for (const change of ['switch', 'logout-login', 'same-account', 'network']) {
 test('explicit environment setup cannot move an existing gateway binding to DeepSeek', async t => {
   const f = await web(t);
   process.env.DEEPSEEK_API_KEY = 'gateway-environment-key';
-  t.after(() => { delete process.env.DEEPSEEK_API_KEY; });
+  deferCleanup(t, () => { delete process.env.DEEPSEEK_API_KEY; });
   const raw = (await f.call('/api/config')).raw;
   writeFileSync(f.path, JSON.stringify({ ...raw, model: { ...keyModel, baseUrl: 'http://127.0.0.1:2222/v1' } }));
   const config = await f.call('/api/config');
@@ -981,7 +978,7 @@ for (const scenario of ['switch', 'logout', 'steady', 'network', 'queued']) {
     const f = await web(t);
     f.login('first-grant');
     const cfg = config();
-    cfg.database = WebUi.paths(f.path).database;
+    cfg.database = TestWebUi.paths(f.path).database;
     cfg.credentialsFile = f.file;
     cfg.model = model;
     cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };

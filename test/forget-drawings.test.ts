@@ -486,6 +486,47 @@ test('restoring a snapshot rebinds each verified copy before any Gallery startup
   assert.equal(createBackup(destination, out, join(dir, 'new-backup')).manifest.drawings.count, 0);
 });
 
+const deniedOperations = {
+  0: [fs.constants.X_OK, 'lstatSync'],
+  [0o300]: [fs.constants.R_OK, 'readdirSync'],
+  [0o500]: [fs.constants.W_OK, 'unlinkSync'],
+} as const;
+
+// Exercise real POSIX permissions when enforced. Windows and privileged users
+// may retain access, so deny just the corresponding operation on the fixture.
+async function withDrawingPermissions(
+  t: TestContext, dir: string, mode: keyof typeof deniedOperations | 0o700, child: string, run: () => void | Promise<void>,
+) {
+  using cleanup = new DisposableStack();
+  if (process.platform !== 'win32') {
+    fs.chmodSync(dir, mode);
+    cleanup.defer(() => fs.chmodSync(dir, 0o700));
+  }
+  if (mode === 0o700) return await run();
+  const [access, method] = deniedOperations[mode];
+  if (process.platform !== 'win32') {
+    try { fs.accessSync(dir, access); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EACCES') throw error;
+      return await run();
+    }
+  }
+  const target = method === 'readdirSync' ? dir : child;
+  const original = fs[method];
+  let denied = false;
+  const mock = t.mock.method(fs, method, (...args: unknown[]) => {
+    if (args[0] === target) {
+      denied = true;
+      throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+    }
+    return Reflect.apply(original, fs, args);
+  });
+  cleanup.defer(() => { mock.mock.restore(); syncBuiltinESMExports(); });
+  syncBuiltinESMExports();
+  await run();
+  assert.ok(denied, `expected ${method} to be denied`);
+}
+
 for (const variant of ['root link', 'inaccessible parent', 'thumbnail folder', 'original file'] as const) {
   test(`cleanup protects a replacement ${variant} until the approved files return`, async t => {
     const { store, config, path, save, file, thumb, dir, gallery, confirm } = setup(t, variant === 'inaccessible parent');
@@ -498,19 +539,17 @@ for (const variant of ['root link', 'inaccessible parent', 'thumbnail folder', '
       fs.renameSync(target, moved);
       if (target !== file(work)) fs.mkdirSync(target);
     };
+    const forget = () => {
+      store.forget(a.id, confirm(a.id));
+      assert.ok(drawingCleanupPending(store.db));
+    };
     if (variant === 'root link') {
       fs.renameSync(root, moved);
       symlinkSync(moved, root, 'dir');
+      forget();
     } else if (variant === 'inaccessible parent') {
-      fs.chmodSync(join(dir, 'root'), 0);
-    } else fs.chmodSync(root, 0o500);
-    try {
-      store.forget(a.id, confirm(a.id));
-      assert.ok(drawingCleanupPending(store.db));
-    } finally {
-      if (variant === 'inaccessible parent') fs.chmodSync(join(dir, 'root'), 0o700);
-      else if (variant !== 'root link') fs.chmodSync(root, 0o700);
-    }
+      await withDrawingPermissions(t, join(dir, 'root'), 0, root, forget);
+    } else await withDrawingPermissions(t, root, 0o500, file(work), forget);
     if (variant === 'root link') { fs.unlinkSync(root); fs.mkdirSync(root); }
     else replace();
     const replacement = variant === 'thumbnail folder' ? thumb(work) : file(work);
@@ -537,7 +576,7 @@ test('unproven legacy catalog ownership never adopts a same-named file or acknow
   assert.throws(() => createBackup(path, config), /drawing forget cleanup/);
 });
 
-for (const recover of [false, true]) for (const mode of [0o300, 0o500, 0o700]) test(`interrupted drawing under ${mode.toString(8)} must remove its temporary file ${recover ? 'after app recovery' : 'on direct forget'}`, async t => {
+for (const recover of [false, true]) for (const mode of [0o300, 0o500, 0o700] as const) test(`interrupted drawing under ${mode.toString(8)} must remove its temporary file ${recover ? 'after app recovery' : 'on direct forget'}`, async t => {
   const { store, dir, config, path, gallery } = setup(t);
   const root = event(store, marker);
   store.close();
@@ -576,16 +615,18 @@ for (const recover of [false, true]) for (const mode of [0o300, 0o500, 0o700]) t
     } finally { await painter.stop(); restarted.close(); }
   }
   const args = ['memory', 'forget', root.id];
-  fs.chmodSync(gallery.dir, mode);
-  try {
+  await withDrawingPermissions(t, gallery.dir, mode, temp, async () => {
     const preview = await requestControl(config, { args }, path) as any;
     assert.equal(preview.hasDrawings, true);
     assert.deepEqual(preview.pendingDrawingTasks, recover ? [] : [task]);
     assert.deepEqual(preview.drawings.deleted, recover ? [task] : []);
     const result = await requestControl(config, { args, yes: true, deleteDrawings: true, planVersion: preview.planVersion }, path) as any;
     assert.equal(!!result.fileCleanupPending, mode !== 0o700);
-    if (mode !== 0o700) assert.throws(() => createBackup(path, config), /drawing forget cleanup/);
-  } finally { fs.chmodSync(gallery.dir, 0o700); }
+    if (mode !== 0o700) {
+      assert.ok(existsSync(temp));
+      assert.throws(() => createBackup(path, config), /drawing forget cleanup/);
+    }
+  });
   await requestControl(config, { args: ['status'] }, path);
   assert.equal(existsSync(temp), false);
   assert.equal(createBackup(path, config, join(dir, 'clean')).manifest.drawings.count, 0);

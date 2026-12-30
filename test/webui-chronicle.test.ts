@@ -20,8 +20,9 @@ import { inspectChronicleMedia } from '../src/webui/chronicle-media.js';
 import { html } from '../src/webui/public/lib.js';
 import { ChroniclePage } from '../src/webui/public/pages/chronicle.js';
 import { LifeReader } from '../src/webui/reader.js';
-import { WebUi } from '../src/webui/server.js';
+import { deferCleanup } from './cleanup.js';
 import { deferred } from './helpers.js';
+import { startTestWebUi, TestWebUi } from './webui-server.js';
 
 const day = '2026-07-02';
 const midnight = Date.parse('2026-07-01T16:00:00Z');
@@ -32,9 +33,10 @@ const actor = 'chat:user:2244668800';
 
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'life-chronicle-'));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   const database = join(dir, 'life.sqlite');
   const store = new Store(database, true);
-  t.after(() => { if (store.db.isOpen) store.close(); rmSync(dir, { recursive: true, force: true }); });
+  deferCleanup(t, () => { if (store.db.isOpen) store.close(); });
   const reader = new LifeReader(database, { identity: { name: 'Luna' }, uiLanguage: 'zh' });
   const library = new DrawingLibrary(store.db, join(dir, 'art'));
   const message = (at: number, text = 'A private message', own = false, conversation = chat) => store.receive({
@@ -69,7 +71,7 @@ function mountChronicle(t: TestContext, request: (url: string, options: RequestI
   const previous = Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const);
   Object.assign(globalThis, globals);
   t.mock.method(globalThis, 'fetch', request);
-  t.after(() => {
+  deferCleanup(t, () => {
     render(null, mount);
     for (const [key, descriptor] of previous) {
       if (descriptor) Object.defineProperty(globalThis, key, descriptor);
@@ -337,9 +339,7 @@ test('the authenticated chronicle preview stays responsive during a full read an
   const config = join(dir, 'config.json');
   writeFileSync(config, JSON.stringify({ database, timeZone: 'Asia/Shanghai' }));
   const token = randomUUID();
-  const web = new WebUi(config, token, WebUi.paths(config));
-  const server = await web.listen('127.0.0.1', 0);
-  t.after(() => { web.close(); server.closeAllConnections(); server.close(); });
+  const { server } = await startTestWebUi(t, config, token);
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const get = (suffix: string, auth = true) => fetch(`http://127.0.0.1:${address.port}/api/chronicle${suffix}`,
@@ -915,9 +915,7 @@ test('a mounted offline chronicle sees a CLI forget of a single reading event th
     payload: { result: { title: 'Private article' } } }, true)!;
   store.close();
   const token = 'offline-reading-token';
-  const web = new WebUi(configPath, token, WebUi.paths(configPath));
-  const server = await web.listen('127.0.0.1', 0);
-  t.after(() => { web.close(); server.closeAllConnections(); server.close(); });
+  const { server } = await startTestWebUi(t, configPath, token);
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const http = fetch;
@@ -1257,9 +1255,7 @@ test('authenticated exports redact bare session, overridden file and short crede
   store.writeMemory({ kind: 'note', title: `Journal ${env.CHRONICLE_REVIEW_KEY}`, importance: 6, sources: [event.id],
     content: `Today ${env.WEBUI_TOKEN} ${env.MODEL_API_KEY} ${token} cookieValue<&>37 ${env.CHRONICLE_APP_KEY}
 Stored oldFileValue82 disabledValue94 (k9.+) Ax9qL ember remember the embers` }, true);
-  const web = new WebUi(configPath, token, WebUi.paths(configPath));
-  const server = await web.listen('127.0.0.1', 0);
-  t.after(() => { web.close(); server.closeAllConnections(); server.close(); });
+  const { server } = await startTestWebUi(t, configPath, token);
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   writeFileSync(join(dir, 'credentials.json'), JSON.stringify({ version: 1, credentials: {
@@ -1288,9 +1284,7 @@ for (const token of ['Z', 'A7', 'That']) test(`authenticated exports hide a stan
   writeFileSync(configPath, JSON.stringify({ database, timeZone: 'Asia/Shanghai', identity: { name: `Nova ${token}` } }));
   store.writeMemory({ kind: 'note', title: 'A day outside', importance: 6, sources: [message(halfPast).id],
     content: `Standalone ${token} (${token})\ntoken=${token}\nToday the weather was fine and a${token}b stayed intact.` }, true);
-  const web = new WebUi(configPath, token, WebUi.paths(configPath));
-  const server = await web.listen('127.0.0.1', 0);
-  t.after(() => { web.close(); server.closeAllConnections(); server.close(); });
+  const { server } = await startTestWebUi(t, configPath, token);
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   for (const format of ['html', 'markdown']) for (const anonymize of [true, false]) {
@@ -1319,7 +1313,7 @@ test('authenticated offline GETs use fresh settings, static gallery files and a 
   const before = readFileSync(database);
   const timestamp = statSync(database).mtimeMs;
   const token = 'chronicle-synthetic-token';
-  const web = new WebUi(configPath, token, WebUi.paths(configPath));
+  const web = new TestWebUi(configPath, token, TestWebUi.paths(configPath));
   const server = await web.listen('127.0.0.1', 0);
   try {
     const address = server.address();
@@ -1363,9 +1357,7 @@ test('authenticated offline GETs use fresh settings, static gallery files and a 
     assert.deepEqual(readFileSync(database), before);
     assert.equal(statSync(database).mtimeMs, timestamp);
   } finally {
-    web.close();
-    server.closeAllConnections();
-    server.close();
+    await web.closeServer(server);
   }
 });
 

@@ -23,6 +23,7 @@ import { LifeRuntime, type KernelAppJobSummary } from '../src/runtime.js';
 import { Store } from '../src/store.js';
 import { daemonStatus, handleControl, serveControl } from '../src/control.js';
 import { createBackup } from '../src/backup.js';
+import { TestWebUi } from './webui-server.js';
 
 const token = 'webui-os-test-token-0123456789';
 const packagesDir = fileURLToPath(new URL('../packages/', import.meta.url));
@@ -209,7 +210,7 @@ async function withOsWebUi(
     changes: [],
   }));
   const paths = WebUi.paths(configPath);
-  const app = new WebUi(configPath, token, paths, { managed });
+  const app = new TestWebUi(configPath, token, paths, { managed });
   const server = await app.listen('127.0.0.1', 0);
   const port = (server.address() as AddressInfo).port;
   const call: CallFn = async (path, init = {}) => {
@@ -231,9 +232,7 @@ async function withOsWebUi(
   try {
     await work({ app, call, dir, port, configPath, paths });
   } finally {
-    await app.closeAsync();
-    server.closeAllConnections();
-    server.close();
+    await app.closeServer(server);
     rmSync(dir, { recursive: true, force: true });
   }
 }
