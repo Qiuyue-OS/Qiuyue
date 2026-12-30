@@ -16,6 +16,7 @@ import {
   rmSync,
   statSync,
   writeFileSync,
+  type BigIntStats,
   type Stats,
 } from 'node:fs';
 import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
@@ -907,6 +908,11 @@ function removeSqliteSidecars(dbPath: string): void {
   for (const suffix of sidecars) {
     rmSync(`${dbPath}${suffix}`, { force: true });
   }
+}
+
+function unchangedFile(before: BigIntStats | undefined, after: BigIntStats | undefined): boolean {
+  return before?.dev === after?.dev && before?.ino === after?.ino && before?.ctimeNs === after?.ctimeNs
+    && before?.size === after?.size && before?.mtimeNs === after?.mtimeNs;
 }
 
 function fileDigest(file: string) {
@@ -2671,7 +2677,9 @@ export function restoreBackup(
     const published: { target: string; saved?: string }[] = [];
     const original = statSync(targetDatabase, { bigint: true, throwIfNoEntry: false });
     const staged = statSync(stagedDbPath, { bigint: true });
-    let canRollBack = true;
+    const statSidecar = (suffix: string) => lstatSync(targetDatabase + suffix, { bigint: true, throwIfNoEntry: false });
+    let beforeRemoval: (BigIntStats | undefined)[] = [];
+    let phase: 'documents' | 'sidecars' | 'database' = 'documents';
     locks.begin(safetyBackupDir);
     try {
       for (const item of [policy, template]) {
@@ -2698,17 +2706,24 @@ export function restoreBackup(
           }
         });
       }
-      const noSidecars = sidecars.every(suffix => !lstatIfExists(targetDatabase + suffix));
-      canRollBack = false;
+      beforeRemoval = sidecars.map(statSidecar);
+      phase = 'sidecars';
       removeSqliteSidecars(targetDatabase);
-      canRollBack = noSidecars;
+      phase = 'database';
       replaceFileAtomic(stagedDbPath, targetDatabase);
     } catch (error) {
-      // Only a document-only change is reversible here. Never infer that
-      // rename did nothing from its exception or from a valid SQLite file.
+      const code = (error as NodeJS.ErrnoException).code;
+      const denied = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      // Windows can refuse to unlink an open WAL before anything is removed.
+      // Only roll back documents if every companion is still intact. A partial
+      // deletion or ambiguous I/O failure must leave the publishing marker.
+      const hadSidecars = beforeRemoval.some(Boolean);
+      const canRollBack = phase === 'documents'
+        || (phase === 'database' && !hadSidecars)
+        || (phase === 'sidecars' && denied && hadSidecars
+          && sidecars.every((suffix, i) => unchangedFile(beforeRemoval[i], statSidecar(suffix))));
       const current = statSync(targetDatabase, { bigint: true, throwIfNoEntry: false });
-      if (canRollBack && original?.dev === current?.dev && original?.ino === current?.ino
-          && original?.ctimeNs === current?.ctimeNs && lstatIfExists(stagedDbPath)) {
+      if (canRollBack && unchangedFile(original, current) && lstatIfExists(stagedDbPath)) {
         for (const { target, saved } of published.reverse()) {
           if (saved) {
             const previous = readFileSync(saved);
@@ -2721,8 +2736,7 @@ export function restoreBackup(
         }
         locks.verified();
       }
-      const code = (error as NodeJS.ErrnoException).code;
-      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+      if (process.platform === 'win32' && denied) {
         throw new Error(
           `Cannot replace "${targetDatabase}" (${code}). Close open database connections and check write permissions before restoring.`,
           { cause: error },

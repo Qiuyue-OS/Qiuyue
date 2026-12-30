@@ -2203,6 +2203,58 @@ test('restore excludes daemon opens, pending lease claims and offline writes for
   }
 });
 
+for (const { code, removed, rollback } of [
+  { code: 'EBUSY', removed: false, rollback: true },
+  { code: 'EBUSY', removed: true, rollback: false },
+  { code: 'EIO', removed: false, rollback: false },
+]) {
+  test(`restore ${rollback ? 'rolls back' : 'keeps the marker'} on ${code} ${removed ? 'after' : 'before'} WAL removal`, t => {
+    const { dir, configPath, cfg } = setupWorkspace();
+    const store = new Store(cfg.database);
+    t.after(() => {
+      if (store.db.isOpen) store.close();
+      rmSync(dir, { recursive: true, force: true });
+    });
+    const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
+    const prompt = join(dir, 'system-prompt.md');
+    const previous = 'current ' + cfg.systemPrompt;
+    writeFileSync(prompt, previous);
+    store.setSetting('afterSnapshot', true);
+    const wal = cfg.database + '-wal';
+    const lock = cfg.database + '.restore.lock';
+    if (removed) {
+      store.close();
+      writeFileSync(wal, 'stale'); // Allow a real unlink even on Windows.
+    }
+    const fault = Object.assign(new Error('WAL removal failed'), { code });
+    const remove = fs.rmSync;
+    t.mock.method(fs, 'rmSync', (file: fs.PathLike, options?: fs.RmOptions) => {
+      if (file !== wal) return remove(file, options);
+      assert.ok(existsSync(wal));
+      assert.equal(readFileSync(prompt, 'utf8'), cfg.systemPrompt);
+      assert.equal(JSON.parse(readFileSync(lock, 'utf8')).phase, 'publishing');
+      if (removed) remove(file, options);
+      throw fault;
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.throws(() => restoreBackup(backupDir, configPath),
+        error => error === fault || (error instanceof Error && error.cause === fault));
+    } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
+    assert.equal(existsSync(wal), !removed);
+    if (!rollback) {
+      assert.equal(JSON.parse(readFileSync(lock, 'utf8')).phase, 'publishing');
+      assert.throws(() => new Store(cfg.database), /restore is already in progress/);
+    } else {
+      assert.equal(store.setting('afterSnapshot'), true);
+      assert.equal(existsSync(lock), false);
+      assert.equal(readFileSync(prompt, 'utf8'), previous);
+      store.close();
+      assert.ok(restoreBackup(backupDir, configPath).restored);
+    }
+  });
+}
+
 test('hot backup excludes both running and edited credentials paths and refuses inline model secrets', () => {
   const { dir, configPath, cfg } = setupWorkspace({ customCredentialsFile: 'operator.json' });
   const store = new Store(cfg.database);
