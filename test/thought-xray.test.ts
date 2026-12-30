@@ -245,7 +245,7 @@ test('an offline forget clears durable projections even without a running brain 
 test('the live WebUI stream carries preemption, tool and memory summaries and resets on forget', async t => {
   const { dir, cfg, brain, store, monitor, send, faux } = await localBrain(t);
   const configPath = join(dir, 'config.json');
-  writeFileSync(configPath, '{}');
+  writeFileSync(configPath, JSON.stringify({ database: cfg.database, socket: cfg.socket }));
   const control = await serveControl(cfg.socket, request => handleControl(store, request), monitor, { configPath, database: cfg.database });
   const ui = new WebUi(configPath, 'test-token', { database: cfg.database, socket: cfg.socket, log: join(dir, 'daemon.log') });
   const server = await ui.listen('127.0.0.1', 0);
