@@ -620,7 +620,7 @@ export class AppManager {
    * - If an `essential` instance fails setup or `onStart`, aborts startup cleanly and disposes already-started instances.
    * - If a non-essential instance fails, isolates the error, cleans it up, records its error status, and keeps the daemon healthy.
    */
-  async start(): Promise<void> {
+  async start(signal?: AbortSignal): Promise<void> {
     if (this.ready || this.stopped) {
       throw new Error('AppManager has already started or stopped.');
     }
@@ -638,21 +638,28 @@ export class AppManager {
       this.installed.clear();
     };
 
+    const startupDeadline = () => {
+      const timeout = AbortSignal.timeout(this.config.appReloadTimeoutMs);
+      return signal ? AbortSignal.any([signal, timeout]) : timeout;
+    };
     for (const plan of plans) {
       let record: InstalledRecord | undefined;
       try {
+        signal?.throwIfAborted();
         record = await this.instantiatePlan(
           plan,
           this.config,
           this.credential,
-          AbortSignal.timeout(this.config.appReloadTimeoutMs),
+          startupDeadline(),
         );
+        signal?.throwIfAborted();
         staged.push(record);
         // Validate against already staged instances before starting (catches tool name collisions early).
         this.host.validate(staged.map(item => item.instance));
         if (plan.enabled) {
           this.recordInstanceOwner(record.instance);
-          await waitFor(record.instance.start(), AbortSignal.timeout(this.config.appReloadTimeoutMs));
+          await waitFor(record.instance.start(), startupDeadline());
+          signal?.throwIfAborted();
           started.push(record);
         }
         this.errors.delete(plan.instanceId);
@@ -662,6 +669,8 @@ export class AppManager {
           if (idx >= 0) staged.splice(idx, 1);
           try { await waitFor(record.instance.stop(), AbortSignal.timeout(5000)); } catch { /* preserve startup error */ }
         }
+        // A stop request applies to the entire startup, even for optional Apps.
+        if (signal?.aborted) return abortStartup();
         if (plan.essential) {
           this.recordError(plan.instanceId, error);
           await abortStartup();
@@ -671,6 +680,7 @@ export class AppManager {
       }
     }
 
+    if (signal?.aborted) return abortStartup();
     try {
       this.host.install(staged.map(item => item.instance));
     } catch (error) {
@@ -688,7 +698,10 @@ export class AppManager {
         void this.notifyForgotten(this.installed.values()).catch(() => { /* leave cleanup pending */ });
       }
     });
-    await this.notifyForgotten(this.installed.values());
+    const pending = this.notifyForgotten(this.installed.values());
+    if (!signal) return pending;
+    try { await waitFor(pending, signal); }
+    catch (error) { if (error !== signal.reason) throw error; }
   }
 
   /** List status for every configured, running, or failed App Instance. */

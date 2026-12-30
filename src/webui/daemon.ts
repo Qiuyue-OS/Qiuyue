@@ -192,6 +192,7 @@ export class ManagedDaemon {
   private closing = false;
   private queue: Promise<void> = Promise.resolve();
   private startup?: Promise<void>;
+  private stopStartingChild?: () => Promise<void>;
 
   constructor(private options: ManagedDaemonOptions) {}
 
@@ -276,12 +277,21 @@ export class ManagedDaemon {
   }
 
   command(action: 'start' | 'stop' | 'restart'): Promise<void> {
+    // Interrupt the handshake now, but respect the order of earlier queued
+    // commands. A failed start must not turn into a stop of an external daemon.
+    const cancelled = action === 'stop' ? this.stopStartingChild?.() : undefined;
     return this.enqueue(async () => {
       if (this.closing && action !== 'stop') {
         throw new Error('Managed daemon supervisor is shutting down.');
       }
       if (action === 'start') await this.startInternal();
-      else if (action === 'stop') await this.stopInternal();
+      else if (action === 'stop') {
+        if (cancelled) {
+          await cancelled;
+          if (this.ownedPid() === undefined) return;
+        }
+        await this.stopInternal();
+      }
       else await this.restartInternal();
     });
   }
@@ -321,7 +331,10 @@ export class ManagedDaemon {
     // its rejection. They must still be able to diagnose failed starts.
     this.startup = start.catch(() => {});
     try { await start; }
-    finally { this.startup = undefined; }
+    finally {
+      this.stopStartingChild = undefined;
+      this.startup = undefined;
+    }
     if (!this.closing) this.options.onReady?.();
   }
 
@@ -403,8 +416,8 @@ export class ManagedDaemon {
     try {
       child = spawn(execPath, args, {
         cwd: dirname(this.options.configPath),
-        env: spawnEnv.env,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        env: { ...spawnEnv.env, QIUYUE_MANAGED_IPC: '1' },
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         windowsHide: true,
       });
     } catch (error) {
@@ -454,16 +467,23 @@ export class ManagedDaemon {
       });
     });
 
-    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
-    while (Date.now() < deadline) {
-      if (this.closing) {
-        await this.stopOwnedChild(child);
-        throw new Error('Managed daemon supervisor closed during startup.');
+    // Don't queue cancellation behind a status probe. The endpoint may still
+    // belong to another daemon, so use only the pipe of the child we spawned.
+    let stopping: Promise<void> | undefined;
+    this.stopStartingChild = () => {
+      if (!stopping) {
+        this.requestChildShutdown(child);
+        stopping = this.waitForChild(child, true);
       }
+      return stopping;
+    };
+    const deadline = Date.now() + (this.options.startupTimeoutMs ?? 15_000);
+    while (!stopping && Date.now() < deadline) {
       const raced = await Promise.race([
         exited.then(result => ({ kind: 'exit' as const, result })),
         delay(200).then(() => ({ kind: 'tick' as const })),
       ]);
+      if (stopping) break;
       if (raced.kind === 'exit') {
         const message = raced.result.error
           ? errorText(raced.result.error)
@@ -472,6 +492,7 @@ export class ManagedDaemon {
       }
       try {
         const status = await callControl(this.options.socketPath, { args: ['status'] }, this.profile);
+        if (stopping) break;
         if (
           isPlainObject(status)
           && status.pid === child.pid
@@ -486,6 +507,10 @@ export class ManagedDaemon {
       }
     }
 
+    if (stopping) {
+      await stopping;
+      throw new Error('Managed daemon stopped during startup.');
+    }
     // Never falsely claim active when the control endpoint did not become ready.
     this.stateKind = 'failed';
     const tail = this.stderrTail.trim().split('\n').slice(-3).join(' ').trim();
@@ -493,28 +518,37 @@ export class ManagedDaemon {
       ? `Daemon did not become ready before startup timeout: ${tail}`
       : 'Daemon did not become ready before startup timeout.';
     this.lastError = timeoutMsg;
-    await this.stopOwnedChild(child);
+    await this.stopStartingChild();
     throw new Error(timeoutMsg);
   }
 
+  private requestChildShutdown(child: ChildProcess) {
+    if (child.connected) child.send('shutdown', () => { /* wait for actual exit even if the pipe closed */ });
+  }
+
   private async stopOwnedChild(trackedChild: ChildProcess): Promise<void> {
-    const pid = trackedChild.pid;
-    let signaled = false;
+    let acknowledged = false;
     try {
       await callControl(this.options.socketPath, { args: ['shutdown', resolve(this.options.configPath)] }, this.profile);
-      signaled = true;
+      acknowledged = true;
     } catch {
-      // Control socket may not be ready yet; fall back to OS signal on our own child only.
+      this.requestChildShutdown(trackedChild);
     }
+    await this.waitForChild(trackedChild, !acknowledged);
+  }
 
-    if (!signaled && process.platform !== 'win32' && trackedChild.exitCode === null && trackedChild.signalCode === null) {
-      try { trackedChild.kill('SIGTERM'); } catch { /* already exited */ }
-    }
-
-    const deadline = Date.now() + (this.options.stopTimeoutMs ?? 15_000);
+  private async waitForChild(trackedChild: ChildProcess, allowTerm: boolean): Promise<void> {
+    const pid = trackedChild.pid;
+    const timeout = this.options.stopTimeoutMs ?? 15_000;
+    const deadline = Date.now() + timeout;
+    const fallback = deadline - Math.min(1000, timeout / 2);
     while (Date.now() < deadline) {
       if (trackedChild.exitCode !== null || trackedChild.signalCode !== null) {
         return;
+      }
+      if (allowTerm && process.platform !== 'win32' && Date.now() >= fallback) {
+        allowTerm = false;
+        try { trackedChild.kill('SIGTERM'); } catch { /* already exited */ }
       }
       await delay(120);
     }
@@ -591,6 +625,7 @@ export class ManagedDaemon {
 
   async close(): Promise<void> {
     this.closing = true;
+    await this.stopStartingChild?.();
     await this.enqueue(async () => {
       if (this.child && this.child.exitCode === null && this.child.signalCode === null) {
         this.stateKind = 'deactivating';

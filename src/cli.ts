@@ -4,12 +4,14 @@ import { credentialReady, logout, oauthStatus } from './oauth-store.js';
 import { Credentials, createRedactionSecretSource, credentialPaths, oauthProfile } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
 import { parseArgs } from 'node:util';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripWindowsVerbatimPrefix } from './platform-io.js';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import {
+  type Config,
   appCredentials,
   createConfigAppRegistry,
   loadConfig,
@@ -576,11 +578,47 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
 
   const readiness = modelReadiness(config, credentials.get);
   if (readiness.problems.length) throw new Error(readiness.problems.join('\n'));
+  return runDaemon(config, configPath, credentials);
+}
 
+async function runDaemon(config: Config, configPath: string, credentials: Credentials) {
+  // Keep a single owner of startup and teardown. Signals only request a stop:
+  // each synchronous database operation must finish its own lock cleanup.
+  await using cleanup = new AsyncDisposableStack();
+  const stop = new AbortController();
+  const requestShutdown = () => stop.abort();
+  const onMessage = (message: unknown) => { if (message === 'shutdown') requestShutdown(); };
+  const shutdown = new Promise<void>(resolve => stop.signal.addEventListener('abort', () => resolve(), { once: true }));
+  process.on('SIGINT', requestShutdown);
+  process.on('SIGTERM', requestShutdown);
+  if (process.env.QIUYUE_MANAGED_IPC === '1') {
+    delete process.env.QIUYUE_MANAGED_IPC;
+    process.on('message', onMessage);
+    process.on('disconnect', requestShutdown);
+    // The supervisor can close its pipe while Node is still loading modules.
+    if (!process.connected) requestShutdown();
+  }
+  cleanup.defer(() => {
+    process.off('message', onMessage);
+    process.off('disconnect', requestShutdown);
+    process.off('SIGTERM', requestShutdown);
+    process.off('SIGINT', requestShutdown);
+  });
+  // A signal or IPC message queued during synchronous work needs a turn
+  // before we proceed to the next startup stage.
+  const stopping = async () => {
+    await nextTurn();
+    return stop.signal.aborted;
+  };
+  if (await stopping()) return;
   const store = new Store(config.database, config.life.enabled, config.timeZone);
-  const release = store.acquireDaemon();
+  cleanup.defer(() => store.close());
+  if (await stopping()) return;
+  cleanup.defer(store.acquireDaemon());
+  if (await stopping()) return;
   configureForget(store, config, configPath);
   retryDrawingCleanup(store.db);
+  if (await stopping()) return;
   const configDir = dirname(configPath);
   let activeConfig = config;
   const liveSecrets = createRedactionSecretSource(() => activeConfig, credentials.paths, credentials);
@@ -597,6 +635,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       () => host.knownEmojiNames(), reranker, undefined, createSearchReranker(config, credentials.get),
     )
     : undefined;
+  cleanup.defer(() => recall?.stop());
   const registry = new AppRegistry({
     builtins: createBuiltinAppRegistrations({
       store,
@@ -629,89 +668,67 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     uiLanguage: config.uiLanguage,
     actionsPerHour: config.limits.actionsPerHour,
   });
+  let server: Awaited<ReturnType<typeof serveControl>> | undefined;
+  cleanup.defer(async () => {
+    if (!server) return;
+    server.closeClients();
+    await server[Symbol.asyncDispose]();
+  });
   const monitor = new Monitor(config, store, 2000, credentials.get, {
     projectors: () => host.displayProjectors(),
     previewUrl: value => host.mediaPreviewUrl(value),
   }, liveSecrets);
-  let server: Awaited<ReturnType<typeof serveControl>> | undefined;
-  const stopServices = async () => {
-    // Thoughts and reloads end first, then what they use. A failure in one must not leave the rest, the platform connections among them, running.
-    const results = [
-      ...await Promise.allSettled([appManager.stop(), runtime?.stop()]),
-      ...await Promise.allSettled([recall?.stop(), host.stop()]),
-    ];
+  cleanup.defer(() => monitor.close());
+  cleanup.defer(async () => {
+    // Settle both before closing the monitor, control server, recall and store.
+    const results = await Promise.allSettled([appManager.stop(), runtime?.stop()]);
     const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason);
     if (errors.length) throw new AggregateError(errors, errors.map(errorText).join('; '));
-  };
-  try {
-    const mainTools = createTools(config, store, () => brain!.thought, recall, host, liveSecrets);
-    brain = new PiBrain(config, store, mainTools, undefined, monitor, recall, credentials.get, 'main', undefined, liveSecrets);
-    // Review runs beside the thoughts with tools of its own; the live view follows the thoughts, and review shows there through its trace (ADR-0012).
-    reviewer = new PiBrain(config, store, forReview(createTools(config, store, () => reviewer!.thought, recall, host, liveSecrets)), undefined, undefined, recall, credentials.get, 'review', undefined, liveSecrets);
-    runtime = new LifeRuntime(config, store, brain, reviewer);
-    appManager.connect(
-      runtime,
-      () => {
-        const changed = brain!.refreshTools();
-        reviewer!.refreshTools();
-        return changed;
-      },
-      () => brain!.activityPrompts(),
-      mainTools.deferred,
-    );
-    let stopping = false;
-    let daemonReady = false;
-    const shutdown = async () => {
-      if (stopping) return;
-      stopping = true;
-      daemonReady = false;
-      try { await stopServices(); }
-      finally {
-        monitor.close();
-        server?.closeClients();
-        if (server) {
-          await new Promise<void>(resolve => server!.close(() => resolve()));
-        }
-        release();
-        store.close();
-      }
-    };
-    const onShutdown = () => { void shutdown().catch(error => { console.error(errorText(error)); process.exitCode = 1; }); };
-    server = await serveControl(
-      config.socket,
-      request => handleControl(store, request, runtime, appManager, {
-        config: activeConfig,
-        configPath,
-        redactionSecrets: liveSecrets,
-        appJobs: () => appManager.listJobs(),
-        appHealth: () => appManager.appHealth(),
-        requestShutdown: onShutdown,
-        daemonReady: () => daemonReady,
-      }),
-      monitor,
-      { configPath, database: config.database },
-    );
-    // Recovery must precede live collection; perception keeps running even if paused.
-    store.recover();
-    await appManager.start();
-    // Messages are embedded as they arrive, so recall starts listening before perception does.
-    recall?.start();
-    runtime.start();
-    daemonReady = true;
-    console.log(ui(`Digital life started; management socket: ${config.socket}`, `数字生命已启动；管理入口 ${config.socket}`));
-    process.once('SIGINT', onShutdown);
-    process.once('SIGTERM', onShutdown);
-  } catch (error) {
-    try { await stopServices(); } catch (cleanupError) { console.error(errorText(cleanupError)); }
-    finally {
-      monitor.close();
-      server?.closeClients();
-      server?.close();
-      release();
-      store.close();
-    }
-    throw error;
-  }
+  });
+  const mainTools = createTools(config, store, () => brain!.thought, recall, host, liveSecrets);
+  brain = new PiBrain(config, store, mainTools, undefined, monitor, recall, credentials.get, 'main', undefined, liveSecrets);
+  // Review runs beside the thoughts with tools of its own; the live view follows the thoughts, and review shows there through its trace (ADR-0012).
+  reviewer = new PiBrain(config, store, forReview(createTools(config, store, () => reviewer!.thought, recall, host, liveSecrets)), undefined, undefined, recall, credentials.get, 'review', undefined, liveSecrets);
+  runtime = new LifeRuntime(config, store, brain, reviewer);
+  appManager.connect(
+    runtime,
+    () => {
+      const changed = brain!.refreshTools();
+      reviewer!.refreshTools();
+      return changed;
+    },
+    () => brain!.activityPrompts(),
+    mainTools.deferred,
+  );
+  if (await stopping()) return;
+  let daemonReady = false;
+  server = await serveControl(
+    config.socket,
+    request => handleControl(store, request, runtime, appManager, {
+      config: activeConfig,
+      configPath,
+      redactionSecrets: liveSecrets,
+      appJobs: () => appManager.listJobs(),
+      appHealth: () => appManager.appHealth(),
+      requestShutdown,
+      daemonReady: () => daemonReady && !stop.signal.aborted,
+    }),
+    monitor,
+    { configPath, database: config.database },
+  );
+  if (await stopping()) return;
+  // Recovery must precede live collection; perception keeps running even if paused.
+  store.recover();
+  if (await stopping()) return;
+  await appManager.start(stop.signal);
+  if (await stopping()) return;
+  // Messages are embedded as they arrive, so recall starts listening before perception does.
+  recall?.start();
+  runtime.start();
+  if (await stopping()) return;
+  daemonReady = true;
+  console.log(ui(`Digital life started; management socket: ${config.socket}`, `数字生命已启动；管理入口 ${config.socket}`));
+  await shutdown;
 }
 
 function normalizeEntryPath(path: string, platform: NodeJS.Platform): string {
