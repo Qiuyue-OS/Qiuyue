@@ -6,17 +6,19 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ---
 
-## Implemented through `v0.3.0`
+## Implemented through `v0.4.0`
 
-- **ChatGPT sign-in** — Sign in from desktop setup, the WebUI or the CLI and see API-equivalent estimates for plan usage.
+- **Model setup and costs** — Sign in with ChatGPT or DeepSeek, check DeepSeek balances, discover local Ollama and LM Studio models and compare API spending estimates with the API equivalent of plan usage.
 
-- **Life** — Now, Chat and Us, a companion window, private alerts and limited browser access for your own devices. The workbench provides setup, group participation rules and recovery.
+- **Life** — Now, Chat and Us, a mini chat window, private alerts and limited browser access for your own devices. Catch up on autonomous activity and share a diary entry or a week as an image.
+
+- **Conversations and people** — The workbench brings Local Chat and read-only external conversations together. The digital life and the operator can both link a contact's accounts and correct mistakes.
 
 - **Digital Life Kernel (`src/`)** — Persistent SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory with cascading `forget`, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s (on by default), and `Unknown Action Outcome` accounting with operator CLI resolution.
 - **Process-Isolated Management Shell** — Independent WebUI (with four selectable themes, Persimmon default), TUI, and CLI communicating over a local control socket / Windows Named Pipe ([ADR-0020](docs/adr/0020-a-management-page-apart-from-the-daemon.md)).
 - **Desktop Distribution (`desktop/`)** — Tauri v2 installers and portable bundles for Windows, macOS (Apple Silicon & Intel), and Linux with bundled Node.js 24, system tray controls, OS proxy support, and a 3-step first-run wizard ([ADR-0036](docs/adr/0036-desktop-distribution-and-managed-runtime.md)).
 - **11 Official Zero-Dependency Apps & Published SDK (`packages/`, `sdk/app-sdk/`)** — `local-chat` (dual-room memory, simulated group chats, native images, Thought X-Ray), `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `mcp-bridge`, alongside published [`@qiuyue-os/app-sdk`](https://www.npmjs.com/package/@qiuyue-os/app-sdk) on npm and the standalone [`Qiuyue-OS/qiuyue-app-template`](https://github.com/Qiuyue-OS/qiuyue-app-template) starter repository.
-- **Starter Persona Packs & Character Card Import** — 5 built-in bilingual starter personas (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He) plus safe character-card import preview in WebUI.
+- **Starter personas and character cards** — Five bilingual starter personas (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He), portrait previews for PNG and CHARX imports and export to a reusable PNG adoption card.
 - **Observability & Evaluation** — Read-only **Life Chronicle** ("A day with …" / "TA 的一天") with anonymized journal exports, plus the isolated **Social Benchmark** (`models eval`) for restraint, banter, memory grounding, and safety boundaries.
 - **Container Deployment** — Multi-arch Docker image workflow (GHCR) and automated `docker-compose.yml` with loopback-bound WebUI.
 

@@ -6,9 +6,33 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- The digital life can [**recognize someone across platforms**](docs/usage.md#recognizing-someone-across-accounts) by linking accounts they have seen with `link_person` and correct mistakes with `unlink_person`. Memories keep their original sharing context. The model's free-text reason stays out of records and logs.
+- In **Apps**, scan a QR code generated on your device to connect an official QQ bot. For Discord and Telegram, you can check permissions before saving and choose to send a single test message.
+- **Model setup** detects Ollama and LM Studio on this computer and supports OpenAI-compatible endpoints that need no key. It offers guidance for authentication, quota or rate limits, missing endpoints or models, network errors and server errors. You can export a redacted diagnostics bundle.
+- **Sign in with DeepSeek** uses the Open Platform's OAuth flow with a loopback callback and PKCE. You can still select an API key. Both methods show current balances by currency for the selected account.
+- The **desktop tray** shows live status and lets you pause or resume the Agent. Open Life chat in a separate mini window in the corner of your screen. Startup shows three stages and offers recovery steps, a retry button and access to logs.
+- **Life** greets you with a welcome card at your first meeting. When you return, a summary shows recorded autonomous activity and marks gaps in coverage. Turn a diary entry or the past week into a warm, paper-style PNG card rendered on your device with Canvas.
+- **Character cards** keep the portrait you approve from a PNG or CHARX import after validating and re-encoding it. Export a persona as a 640 × 640 PNG adoption card with a paper cover and import it again from that image.
+- The **Conversations** page brings Local Chat and read-only history from connected chat apps together. Find a conversation, search loaded messages, see who replied to whom and open authorized local media. A separate activity feed shows autonomous reading, creative work, diary entries and rest.
+- The website offers optional third-party download acceleration through GH-Proxy, explains SillyTavern PNG and CHARX imports and presents seven anonymized Qiuyue stories in [Chinese](https://qiuyue-os.github.io/stories/) and [English](https://qiuyue-os.github.io/en/stories/).
+
 ### Changed
 
-- **Life Chronicle** now counts rest backlogs alongside other events to reduce repeated reads when loading the date picker.
+- **Overview** separates estimated API spending from the API equivalent of ChatGPT plan usage, with daily totals, monthly projections and a count of unpriced calls.
+- **Life Chronicle** reads dates in order and counts rest backlogs alongside other events to reduce repeated reads when loading the date picker.
+- [**Forgetting a source**](docs/usage.md#forgetting-a-source-used-for-drawing) now follows indirect links to affected records, drawings, edits and pending jobs. One dialog previews the impact and asks for explicit confirmation before permanently deleting artwork. If the list changes, you must review it again.
+
+### Fixed
+
+- Saved model keys are reused only when the configuration on disk identifies one matching destination. The WebUI rejects stale credentials across tabs. Switching DeepSeek accounts during an unfinished multi-step thought can pause the Agent until you resume it, even after a restart.
+- Long conversations load in bounded pages without losing messages that share a timestamp or duplicating confirmed Discord and Telegram sends. Local Chat drafts survive temporary connection problems in the same conversation. Open memory details close on disconnect.
+- The activity feed includes work from the first wake after startup or enabling autonomous life. It checks the sources of activities so work requested in chat stays out of autonomous highlights.
+- First launch creates the SQLite schema and version together and waits for the database to be ready. Tray status refreshes on recovery. Quitting during startup lets the daemon shut down cleanly without leaving a stale `.restore.lock`.
+- An interrupted **Life Snapshot** restore leaves a marker on disk that keeps the profile locked. Restores require exclusive access before replacing files. The WebUI also checks for database moves before reading a profile.
 
 ## [0.3.0] - 2026-12-30
 
@@ -166,7 +190,8 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
-[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.4...v0.2.0
 [0.1.4]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.3...v0.1.4
