@@ -11,6 +11,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   statSync,
@@ -25,12 +26,12 @@ import { BUILTIN_APP_IDS } from './apps/index.js';
 import { policyPath, resolveDrawingsDirectory, type Config } from './config.js';
 import { checkSystemPrompt } from './prompts.js';
 import { rejectCredentialHeaders } from './model-config.js';
-import { lockDatabase } from './store/database-lock.js';
+import { assertNoOfflineOperation, databaseGuard, lockRestore, RESTORE_GUARD_SUFFIX, RESTORE_LOCK_SUFFIX } from './store/database-lock.js';
 import { drawingCleanupPending, rebindRestoredDrawings } from './store/drawing-files.js';
 import { pendingAppForgetSeq } from './store/memory.js';
 import { assertIdleEndpoint } from './control-connection.js';
 import { isNamedPipe, replaceFileAtomic, sameConfigPath, setPrivateMode, stripWindowsVerbatimPrefix } from './platform-io.js';
-import { acquireDatabaseLeaseLock, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, type Store } from './store.js';
+import { acquireDatabaseLeaseLock, assertLeaseLockFree, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, offlineReadPath, type Store } from './store.js';
 
 export interface InstalledAppInventoryEntry {
   id: string;
@@ -588,8 +589,10 @@ function resolveTargetInsideBase(configBase: string, rawPath: string, label: str
   return target;
 }
 
-function vacuumSqliteFile(src: string, dest: string): void {
-  const db = new DatabaseSync(src);
+function vacuumSqliteFile(src: string, dest: string, offline = false): void {
+  // Closing the last writable connection can checkpoint and unlink sidecars
+  // before the safety snapshot and interruption markers are durable.
+  const db = new DatabaseSync(offline ? offlineReadPath(src) : src, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout=5000');
     db.prepare('VACUUM INTO ?').run(dest);
@@ -609,7 +612,7 @@ function verifySqliteIntegrity(dbPath: string, label: string, requireNonEmpty = 
   }
   let db: DatabaseSync | undefined;
   try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    db = new DatabaseSync(offlineReadPath(dbPath), { readOnly: true });
     const rows = db.prepare('PRAGMA integrity_check').all() as { integrity_check?: unknown }[];
     if (rows.length !== 1 || rows[0]?.integrity_check !== 'ok') {
       const detail = rows.map(row => String(row.integrity_check ?? '')).filter(Boolean).join('; ');
@@ -708,7 +711,7 @@ function copyAppsDataRecursive(
     ensurePrivateDir(currentDest, baseDest);
     let writtenBytes = statSize;
     if (isSqliteFile(entry)) {
-      vacuumSqliteFile(from, to);
+      vacuumSqliteFile(from, to, strict);
       writtenBytes = statSync(to).size;
     } else {
       copyFileSync(from, to);
@@ -899,10 +902,50 @@ function copyFileAtomicPrivate(src: string | Buffer, dest: string, validate?: (s
   }
 }
 
+const sidecars = ['-wal', '-shm', '-journal'];
 function removeSqliteSidecars(dbPath: string): void {
-  for (const suffix of ['-wal', '-shm', '-journal'] as const) {
+  for (const suffix of sidecars) {
     rmSync(`${dbPath}${suffix}`, { force: true });
   }
+}
+
+function fileDigest(file: string) {
+  const hash = createHash('sha256');
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const fd = openSync(file, 'r');
+  try {
+    for (;;) {
+      const n = readSync(fd, buffer);
+      if (!n) return hash.digest('hex');
+      hash.update(buffer.subarray(0, n));
+    }
+  } finally { closeSync(fd); }
+}
+
+// Verify the published tree, including removal of old files on empty restores.
+// Stream App data: an individual file may exceed the maximum Buffer size.
+function verifyRestoredTree(
+  src: string, dest: string, expected: { count: number; bytes: number }, isCredential: (path: string) => boolean,
+) {
+  let count = 0, bytes = 0;
+  function walk(dir: string) {
+    for (const name of readdirSync(dir)) {
+      const file = join(dir, name);
+      if (isCredential(file)) continue;
+      const stat = lstatSync(file);
+      if (stat.isDirectory()) walk(file);
+      else {
+        const original = join(src, relative(dest, file));
+        if (!stat.isFile() || !lstatSync(original).isFile() || fileDigest(file) !== fileDigest(original)) {
+          throw new Error(`Restored file failed verification: ${file}`);
+        }
+        count++;
+        bytes += stat.size;
+      }
+    }
+  }
+  if (lstatIfExists(dest)) walk(dest);
+  if (count !== expected.count || bytes !== expected.bytes) throw new Error(`Restored tree failed verification: ${dest}`);
 }
 
 function checkSnapshotConfig(raw: Record<string, unknown>) {
@@ -942,9 +985,9 @@ export function hasUncleanedAppState(
   }));
 }
 
-function assertAppForgetCleanup(source: DatabaseSync | string, appsDataDirs: readonly string[]): void {
+function assertAppForgetCleanup(source: DatabaseSync | string, appsDataDirs: readonly string[], offline = false): void {
   if (typeof source === 'string' && !lstatIfExists(source)) return;
-  const db = typeof source === 'string' ? new DatabaseSync(source, { readOnly: true }) : source;
+  const db = typeof source === 'string' ? new DatabaseSync(offline ? offlineReadPath(source) : source, { readOnly: true }) : source;
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
     if (drawingCleanupPending(db)) throw new Error('Cannot create a backup while drawing forget cleanup is pending. Check the configured directory and file permissions.');
@@ -978,6 +1021,8 @@ export function createBackup(
   }
   const resolvedConfigPath = resolve(configPath);
   const configBase = dirname(resolvedConfigPath);
+  const dbSource = config.database === ':memory:' ? ':memory:' : resolve(configBase, config.database);
+  using guard = databaseGuard(dbSource);
   const drawingsDir = resolveDrawingsDirectory(config, configBase);
   const appsDataDir = resolve(configBase, config.appsDataDirectory);
   const appsDir = resolve(configBase, config.appsDirectory);
@@ -1009,7 +1054,6 @@ export function createBackup(
   if (isCredential(resolvedConfigPath) || isCredential(config.database)) {
     throw new Error('Cannot back up a configuration or database that overlaps a credential file.');
   }
-  const dbSource = config.database === ':memory:' ? ':memory:' : resolve(configBase, config.database);
   if (!store && (dbSource === ':memory:' || !existsSync(dbSource))) {
     throw new Error(`Database file does not exist: ${config.database}`);
   }
@@ -1360,12 +1404,12 @@ function inspectSnapshotTree(
  * and integrity checks on any SQLite databases inside `apps-data/`.
  */
 export function inspectBackup(snapshotDir: string): BackupInspection {
-  return inspectContents(snapshotDir).inspection;
+  return inspectContents(snapshotInputs(snapshotDir));
 }
 
 // Keep the exact validated configuration private. A later edit of the snapshot must not
 // change its references between planning and publishing the configuration.
-function inspectContents(snapshotDir: string) {
+function snapshotInputs(snapshotDir: string) {
   if (typeof snapshotDir !== 'string' || !snapshotDir.trim() || snapshotDir.includes('\0')) {
     throw new Error('Snapshot directory path must be a non-empty string.');
   }
@@ -1401,14 +1445,6 @@ function inspectContents(snapshotDir: string) {
   if (!isSubPath(resolvedSnapshotDir, databasePath) || !existsSync(databasePath)) {
     throw new Error(`Snapshot is missing database file: ${databasePath}`);
   }
-  verifySqliteIntegrity(databasePath, `Snapshot database "${manifest.database.file}"`, true);
-  const databaseBytes = statSync(databasePath).size;
-  if (databaseBytes !== manifest.database.bytes) {
-    throw new Error(
-      `Snapshot database "${manifest.database.file}" size mismatch: manifest declares ${manifest.database.bytes} bytes, found ${databaseBytes} bytes.`,
-    );
-  }
-
   let configBytes: Buffer | undefined;
   for (const rel of manifest.files) {
     const full = join(resolvedSnapshotDir, ...rel.split('/'));
@@ -1437,6 +1473,17 @@ function inspectContents(snapshotDir: string) {
   const normalizedPaths = normalizedSnapshot.normalizedPaths;
   checkSnapshotConfig(raw);
   validateSnapshotPrompts(resolvedSnapshotDir, manifest, raw);
+  return { resolvedSnapshotDir, manifest, databasePath, raw, configBytes, normalizedPaths };
+}
+
+function inspectContents({ resolvedSnapshotDir, manifest, databasePath, raw }: ReturnType<typeof snapshotInputs>) {
+  verifySqliteIntegrity(databasePath, `Snapshot database "${manifest.database.file}"`, true);
+  const databaseBytes = statSync(databasePath).size;
+  if (databaseBytes !== manifest.database.bytes) {
+    throw new Error(
+      `Snapshot database "${manifest.database.file}" size mismatch: manifest declares ${manifest.database.bytes} bytes, found ${databaseBytes} bytes.`,
+    );
+  }
   const credentialPath = (source: string, subtree: string) => {
     const file = typeof raw.credentialsFile === 'string' ? raw.credentialsFile : 'credentials.json';
     if (isAbsolute(source) !== isAbsolute(file)) return undefined;
@@ -1492,7 +1539,7 @@ function inspectContents(snapshotDir: string) {
     appsData,
     installedApps: manifest.version === 2 ? manifest.installedApps.map(entry => ({ ...entry })) : [],
   };
-  return { inspection, raw, configBytes, normalizedPaths };
+  return inspection;
 }
 
 function resolveRawDrawingsPath(rawConfig: Record<string, unknown>): string {
@@ -1560,6 +1607,11 @@ function collectReferencedAppIds(
   return [...ids].sort();
 }
 
+function isCorruptDatabase(error: unknown) {
+  const code = (error as { errcode?: number }).errcode;
+  return code === 11 || code === 26; // SQLITE_CORRUPT or SQLITE_NOTADB
+}
+
 function checkDaemonStopped(dbPath: string): { corruptTargetWarning?: string } {
   const stat = lstatIfExists(dbPath);
   if (stat?.isSymbolicLink()) {
@@ -1579,8 +1631,7 @@ function checkDaemonStopped(dbPath: string): { corruptTargetWarning?: string } {
   } catch (error) {
     // Only confirmed life database corruption is recoverable. A failed lock
     // probe, I/O error or unreadable lease must never authorize replacement.
-    const code = (error as { errcode?: number }).errcode;
-    if (code === 11 || code === 26) { // SQLITE_CORRUPT or SQLITE_NOTADB
+    if (isCorruptDatabase(error)) {
       const message = error instanceof Error ? error.message : String(error);
       return {
         corruptTargetWarning: `Existing target database "${dbPath}" could not be read as SQLite (${message}); proceeding with restore.`,
@@ -1782,9 +1833,10 @@ function createPreRestoreSafetyBackup(params: {
       if (dbStat.isFile() && !dbStat.isSymbolicLink()) {
         const dbDest = join(safetyDir, 'life.sqlite');
         try {
-          vacuumSqliteFile(dbSource, dbDest);
+          vacuumSqliteFile(dbSource, dbDest, true);
           dbBytes = statSync(dbDest).size;
-        } catch {
+        } catch (error) {
+          if (!isCorruptDatabase(error)) throw error;
           // If the existing DB is corrupt, preserve raw bytes for forensics without blocking recovery.
           rmSync(dbDest, { force: true });
           copyFileSync(dbSource, join(safetyDir, 'life.sqlite.corrupt'));
@@ -1806,13 +1858,14 @@ function createPreRestoreSafetyBackup(params: {
       ensurePrivateDir(targetDbDir, safetyDir);
       const targetDbDest = join(targetDbDir, targetDbName);
       try {
-        vacuumSqliteFile(resolvedTargetDatabase, targetDbDest);
+        vacuumSqliteFile(resolvedTargetDatabase, targetDbDest, true);
         targetDatabaseMeta = {
           file: `target-database/${targetDbName}`,
           bytes: statSync(targetDbDest).size,
           method: 'vacuum-into',
         };
-      } catch {
+      } catch (error) {
+        if (!isCorruptDatabase(error)) throw error;
         rmSync(targetDbDest, { force: true });
         const corruptDest = `${targetDbDest}.corrupt`;
         copyFileSync(resolvedTargetDatabase, corruptDest);
@@ -2158,7 +2211,8 @@ export function restoreBackup(
     throw new Error('options.now must be a valid Date.');
   }
 
-  const { inspection, raw: snapshotRawConfig, configBytes, normalizedPaths } = inspectContents(snapshotDir);
+  const inputs = snapshotInputs(snapshotDir);
+  const { raw: snapshotRawConfig, configBytes, normalizedPaths } = inputs;
   const resolvedConfigPath = resolve(configPath);
   const configBase = dirname(resolvedConfigPath);
   if (isSensitiveFilename(basename(resolvedConfigPath))) {
@@ -2167,15 +2221,17 @@ export function restoreBackup(
   assertAncestorsAreDirectories(resolvedConfigPath, 'configPath');
   assertNoSymlinkBetween(configBase, resolvedConfigPath, 'configPath');
 
-  const targetConfigExists = existsSync(resolvedConfigPath);
+  const targetConfigExists = !!lstatIfExists(resolvedConfigPath);
+  let originalConfig: Buffer | undefined;
   let existingRawConfig: Record<string, unknown> | undefined;
   if (targetConfigExists) {
     const stat = lstatSync(resolvedConfigPath);
     if (stat.isSymbolicLink() || !stat.isFile()) {
       throw new Error(`Target configPath must be a regular file: ${resolvedConfigPath}`);
     }
+    originalConfig = readFileSync(resolvedConfigPath);
     try {
-      const parsed = JSON.parse(readFileSync(resolvedConfigPath, 'utf8'));
+      const parsed = JSON.parse(originalConfig.toString('utf8'));
       if (isPlainObject(parsed)) existingRawConfig = parsed;
     } catch {
       // Broken existing config.json is allowed; restoring is a valid recovery path.
@@ -2254,10 +2310,30 @@ export function restoreBackup(
     throw new Error(`Refusing to overwrite protected credential file with database: ${targetDatabase}`);
   }
   assertNoSymlinkBetween(configBase, targetDatabase, 'database');
-  if (sameConfigPath(targetDatabase, inspection.databasePath)) {
+  if (sameConfigPath(targetDatabase, inputs.databasePath)) {
     throw new Error('Target database path must not be the same file as the snapshot database.');
   }
 
+  const configuredDb = resolveExistingDatabasePath(existingRawConfig, configBase);
+  const existingDbPath = configuredDb && !sameConfigPath(configuredDb, targetDatabase) ? configuredDb : undefined;
+  const databases = existingDbPath ? [targetDatabase, existingDbPath] : [targetDatabase];
+  // Check both records and take all existing guards before preparing even a
+  // snapshot query. Never create a guard until its destination is validated.
+  for (const db of databases) assertNoOfflineOperation(db);
+  using guards = new DisposableStack();
+  const unguarded: string[] = [];
+  for (const db of databases) {
+    if (lstatIfExists(db + RESTORE_GUARD_SUFFIX)) {
+      guards.use(databaseGuard(db, options.dryRun ? 'preview' : 'restore'));
+    } else unguarded.push(db);
+  }
+  for (const db of databases) assertNoOfflineOperation(db);
+  for (const db of databases) {
+    const lease = lstatIfExists(db + DATABASE_LEASE_SUFFIX);
+    if (lease && !lease.isFile()) throw new Error(`Daemon lease lock is not a regular file: ${db + DATABASE_LEASE_SUFFIX}`);
+    assertLeaseLockFree(db);
+  }
+  const inspection = inspectContents(inputs);
   const targetDrawingsDir = resolveTargetInsideBase(
     configBase,
     resolveRawDrawingsPath(effectiveConfigForPaths),
@@ -2358,9 +2434,6 @@ export function restoreBackup(
         ['appsDataDirectory', targetAppsDataDir],
       ]
     : [['drawings directory', targetDrawingsDir]];
-  const configuredDb = resolveExistingDatabasePath(existingRawConfig, configBase);
-  const existingDbPath = configuredDb && !sameConfigPath(configuredDb, targetDatabase) ? configuredDb : undefined;
-  const databases = existingDbPath ? [targetDatabase, existingDbPath] : [targetDatabase];
   const policy = plannedFiles.find(item => item.source.startsWith('system-policy/'));
   // A safety snapshot must be restorable in the opposite direction too. Check both roles
   // before the dry-run return and before creating locks, directories or backup files.
@@ -2398,8 +2471,12 @@ export function restoreBackup(
   }
   // No restored file or directory may replace a lock inode while it is held.
   const lockFiles = databases.flatMap(db => [
+    ...(db === existingDbPath ? [{ source: 'current database', target: db }] : []),
     { source: 'daemon lease lock', target: db + DATABASE_LEASE_SUFFIX },
-    { source: 'restore lock', target: db + '.restore.lock' },
+    { source: 'restore lock', target: db + RESTORE_LOCK_SUFFIX },
+    { source: 'restore guard', target: db + RESTORE_GUARD_SUFFIX },
+    ...[db, db + DATABASE_LEASE_SUFFIX, db + RESTORE_GUARD_SUFFIX].flatMap(path =>
+      sidecars.map(suffix => ({ source: 'SQLite sidecar', target: path + suffix }))),
   ]);
   const seenPlannedTargets: RestorePlannedFile[] = [];
   for (const item of [...plannedFiles, ...lockFiles]) {
@@ -2461,25 +2538,6 @@ export function restoreBackup(
       return lstatIfExists(resolvedTarget) !== undefined && !isCredential(resolvedTarget);
     });
 
-  // A safety backup can include two databases and two App data trees. Check both
-  // before preview and again under the restore locks, preserving corrupt-DB recovery.
-  const checkDatabase = (db: string) => {
-    const { corruptTargetWarning } = checkDaemonStopped(db);
-    if (corruptTargetWarning) {
-      if (!warnings.includes(corruptTargetWarning)) warnings.push(corruptTargetWarning);
-    } else if (needsSafetyBackup) {
-      assertAppForgetCleanup(db, safetyDataDirs);
-    }
-  };
-  for (const db of databases) {
-    checkDatabase(db);
-    for (const activeLock of [`${db}.restore.lock`, `${db}.identities.lock`, `${db}.apps-migrate.lock`]) {
-      if (lstatIfExists(activeLock)) {
-        throw new Error(`Another offline operation is already in progress (${activeLock}).`);
-      }
-    }
-  }
-
   // Static check of missing external apps in target appsDirectory (ADR-0020: JSON-only, zero code execution).
   const targetInstalled = scanInstalledApps(targetAppsDir);
   const availableApps = new Set<string>([...BUILTIN_APP_IDS, ...targetInstalled.map(app => app.id)]);
@@ -2514,7 +2572,35 @@ export function restoreBackup(
     });
   }
 
+  // Only provision missing guards after all static destination checks, including
+  // the pre-restore backup root. A new installation has nothing to open in preview.
+  const absent = new Set<string>();
+  for (const db of unguarded) {
+    const guard = guards.use(databaseGuard(db, options.dryRun ? 'preview' : 'restore'));
+    if (!guard) absent.add(db);
+  }
+  for (const db of databases) assertNoOfflineOperation(db);
+  if ((originalConfig ? !readFileSync(resolvedConfigPath).equals(originalConfig) : lstatIfExists(resolvedConfigPath))
+      || targetDatabaseExists !== existsSync(targetDatabase)) {
+    throw new Error('The profile changed during restore. Preview again.');
+  }
+  // A safety backup can include two databases and two App data trees. Check both
+  // here and again under the wx locks, preserving corrupt-DB recovery.
+  const checkDatabase = (db: string) => {
+    if (absent.has(db)) return;
+    const { corruptTargetWarning } = checkDaemonStopped(db);
+    if (corruptTargetWarning) {
+      if (!warnings.includes(corruptTargetWarning)) warnings.push(corruptTargetWarning);
+    } else if (needsSafetyBackup) {
+      assertAppForgetCleanup(db, safetyDataDirs, true);
+    }
+  };
+  for (const db of databases) checkDatabase(db);
+
   if (options.dryRun) {
+    for (const db of absent) {
+      if (lstatIfExists(db + RESTORE_GUARD_SUFFIX) || lstatIfExists(db)) throw new Error('The profile changed during preview.');
+    }
     return {
       dryRun: true,
       snapshotDir: inspection.snapshotDir,
@@ -2548,17 +2634,11 @@ export function restoreBackup(
   // Non-dry-run: acquire exclusive restore lock before mutating any file on disk.
   const dbParentDir = dirname(targetDatabase);
   ensurePrivateSubdir(dbParentDir, configBase);
-  const unlock = lockDatabase(targetDatabase, 'restore');
-  let unlockExisting: (() => void) | undefined;
-  let unlockLease: (() => void) | undefined;
+  using locks = lockRestore(databases);
+  for (const db of databases) checkDatabase(db);
+  const unlockLease = acquireDatabaseLeaseLock(targetDatabase);
   let stagedDbPath: string | undefined;
   try {
-    if (existingDbPath && existsSync(dirname(existingDbPath))) {
-      unlockExisting = lockDatabase(existingDbPath, 'restore');
-    }
-    for (const db of databases) checkDatabase(db);
-    unlockLease = acquireDatabaseLeaseLock(targetDatabase);
-
     let safetyBackupDir: string | undefined;
     if (needsSafetyBackup) {
       safetyBackupDir = createPreRestoreSafetyBackup({
@@ -2589,18 +2669,27 @@ export function restoreBackup(
     // document or database replacement fails, including on a fresh migration.
     const template = plannedFiles.find(item => item.source.startsWith('system-prompt/'));
     const published: { target: string; saved?: string }[] = [];
+    const original = statSync(targetDatabase, { bigint: true, throwIfNoEntry: false });
+    const staged = statSync(stagedDbPath, { bigint: true });
+    let canRollBack = true;
+    locks.begin(safetyBackupDir);
     try {
       for (const item of [policy, template]) {
         if (!item) continue;
         const field = item === policy ? 'systemPolicyFile' : 'systemPromptFile';
         ensurePrivateSubdir(dirname(item.target), configBase);
         let saved: string | undefined;
-        if (existsSync(item.target)) {
+        if (lstatIfExists(item.target)) {
           const active = existingRawConfig?.[field];
           saved = safetyBackupDir && join(safetyBackupDir,
             typeof active === 'string' && sameConfigPath(resolve(configBase, active), item.target) ? '' : 'target-files', item.source);
-          if (!saved || !existsSync(saved)) throw new Error(`Missing pre-restore ${field} safety copy.`);
+          if (!saved || !readFileSync(saved).equals(readFileSync(item.target))) {
+            throw new Error(`Unable to verify the pre-restore ${field} safety copy.`);
+          }
         }
+        // Track the attempted publication too: rename can succeed before a
+        // subsequent operation (e.g. chmod) reports an error.
+        published.push({ target: item.target, saved });
         copyFileAtomicPrivate(join(inspection.snapshotDir, item.source), item.target, staged => {
           const text = readOperatorText(staged);
           if (item === template) checkSystemPrompt(text);
@@ -2608,14 +2697,29 @@ export function restoreBackup(
             throw new Error('System policy integrity check failed.');
           }
         });
-        published.push({ target: item.target, ...(saved ? { saved } : {}) });
       }
+      const noSidecars = sidecars.every(suffix => !lstatIfExists(targetDatabase + suffix));
+      canRollBack = false;
       removeSqliteSidecars(targetDatabase);
+      canRollBack = noSidecars;
       replaceFileAtomic(stagedDbPath, targetDatabase);
     } catch (error) {
-      for (const { target, saved } of published.reverse()) {
-        if (saved) copyFileAtomicPrivate(saved, target);
-        else rmSync(target, { force: true });
+      // Only a document-only change is reversible here. Never infer that
+      // rename did nothing from its exception or from a valid SQLite file.
+      const current = statSync(targetDatabase, { bigint: true, throwIfNoEntry: false });
+      if (canRollBack && original?.dev === current?.dev && original?.ino === current?.ino
+          && original?.ctimeNs === current?.ctimeNs && lstatIfExists(stagedDbPath)) {
+        for (const { target, saved } of published.reverse()) {
+          if (saved) {
+            const previous = readFileSync(saved);
+            if (!lstatIfExists(target) || !readFileSync(target).equals(previous)) copyFileAtomicPrivate(previous, target);
+            if (!readFileSync(target).equals(previous)) throw new Error('Could not verify document rollback.');
+          } else {
+            rmSync(target, { force: true });
+            if (lstatIfExists(target)) throw new Error('Could not verify document removal.');
+          }
+        }
+        locks.verified();
       }
       const code = (error as NodeJS.ErrnoException).code;
       if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
@@ -2659,11 +2763,20 @@ export function restoreBackup(
       }
     }
 
-    // Final integrity check on restored database before releasing lock.
-    verifySqliteIntegrity(targetDatabase, 'Restored database', true);
+    const installed = statSync(targetDatabase, { bigint: true });
+    if (installed.ino !== staged.ino || installed.dev !== staged.dev) throw new Error('Database replacement failed verification.');
     const restored = new DatabaseSync(targetDatabase);
     try { rebindRestoredDrawings(restored, targetDrawingsDir, willClearEmptyDrawings); }
     finally { restored.close(); }
+
+    verifySqliteIntegrity(targetDatabase, 'Restored database', true);
+    for (const item of plannedFiles.slice(1)) {
+      const expected = item.source === 'config.json' && configBytes ? configBytes : readFileSync(join(inspection.snapshotDir, item.source));
+      if (!readFileSync(item.target).equals(expected)) throw new Error(`Restored file failed verification: ${item.target}`);
+    }
+    verifyRestoredTree(drawingsSrc, targetDrawingsDir, inspection.drawings, isCredential);
+    if (inspection.version === 2) verifyRestoredTree(appsDataSrc, targetAppsDataDir, inspection.appsData, isCredential);
+    locks.verified();
 
     return {
       dryRun: false,
@@ -2701,9 +2814,7 @@ export function restoreBackup(
         rmSync(stagedDbPath, { force: true });
       }
     } finally {
-      try { unlockLease?.(); } finally {
-        try { unlockExisting?.(); } finally { unlock(); }
-      }
+      unlockLease();
     }
   }
 }

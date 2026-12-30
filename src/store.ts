@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { validateSource, type ConversationType, type PlatformIdentity } from './identity.js';
 import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type PoliciesConfig, type Pursuit, type RestWatch, type Wake } from './domain.js';
@@ -32,7 +33,7 @@ import {
   type StoreNotice,
 } from './store/schema.js';
 import { readActionRow, readEvent, readEventRow } from './store/queries.js';
-import { lockDatabase } from './store/database-lock.js';
+import { databaseGuard, lockDatabase } from './store/database-lock.js';
 import type { ForgetConfirmation } from './store/forget-graph.js';
 import { databaseIdentity } from './store/drawing-files.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
@@ -70,7 +71,7 @@ const beginLegacyProbe = 'PRAGMA busy_timeout=150; PRAGMA locking_mode=EXCLUSIVE
 
 // Only v2 and later make the separate lease lock authoritative. ESRCH can
 // mean a different PID namespace, so a legacy PID still needs a WAL probe.
-function legacyLeaseToVerify(db: DatabaseSync, busy: (pid: number) => string): number | undefined {
+function legacyLeaseToVerify(db: DatabaseSync, busy: (pid: number) => string, immutable = false): number | undefined {
   const row = db.prepare("SELECT value FROM settings WHERE key='daemon'").get();
   if (!row) return;
   let lease: { pid?: unknown; leaseVersion?: unknown } | null;
@@ -91,7 +92,7 @@ function legacyLeaseToVerify(db: DatabaseSync, busy: (pid: number) => string): n
 
   // Only in WAL mode does an idle legacy daemon keep a shared lock for the
   // lifetime of its connection, making exclusive access proof that it exited.
-  if (db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') {
+  if (!immutable && db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') {
     throw new Error(`${busy(pid)} Cannot verify an idle legacy daemon outside WAL mode.`);
   }
   return pid;
@@ -155,17 +156,30 @@ export function daemonLeaseHeld(file: string): boolean {
   try { return probeLeaseLock(file); } catch { return false; }
 }
 
+export function assertLeaseLockFree(file: string) {
+  if (probeLeaseLock(file)) throw new Error('Stop the daemon before restoring a snapshot.');
+}
+
+// SQLite can create -wal and -shm on a read-only open of a clean WAL database.
+// Only use immutable for a closed snapshot without sidecars. Never ignore WAL
+// frames, and never use this connection as evidence of legacy lease ownership.
+export function offlineReadPath(file: string) {
+  return ['-wal', '-shm', '-journal'].some(suffix => statSync(file + suffix, { throwIfNoEntry: false }))
+    ? file : pathToFileURL(file).href + '?immutable=1';
+}
+
 /** Check both protocols before offline replacement, even if the life database is missing or corrupt. */
 export function checkDatabaseDaemonLease(file: string, options: { readOnly?: boolean } = {}): void {
-  if (probeLeaseLock(file)) throw new Error('Stop the daemon before restoring a snapshot.');
+  assertLeaseLockFree(file);
   if (!statSync(file, { throwIfNoEntry: false })) return;
   const busy = (pid: number) => `Stop the daemon (PID ${pid}) before restoring a snapshot.`;
   let pid: number | undefined;
-  const db = new DatabaseSync(file, { readOnly: true });
+  const source = offlineReadPath(file);
+  const db = new DatabaseSync(source, { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout=2000');
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
-    pid = legacyLeaseToVerify(db, busy);
+    pid = legacyLeaseToVerify(db, busy, source !== file);
   } finally { db.close(); }
   if (pid === undefined) return;
 
@@ -175,13 +189,32 @@ export function checkDatabaseDaemonLease(file: string, options: { readOnly?: boo
   // Close our own reader first. A failed probe must never be mistaken for
   // recoverable database corruption or create the v2 lock during a preview.
   let probe: DatabaseSync | undefined;
+  let reader: DatabaseSync | undefined;
+  let wal: boolean;
   try {
+    const preserveWal = statSync(file + '-wal', { throwIfNoEntry: false });
     probe = new DatabaseSync(file);
-    probe.exec(beginLegacyProbe + ' ROLLBACK;');
+    // Enter normal WAL mode first so EXCLUSIVE can be downgraded. Starting
+    // in exclusive mode would give the probe a private WAL index instead.
+    if (preserveWal) probe.exec('PRAGMA schema_version');
+    probe.exec(beginLegacyProbe);
+    // immutable connections report DELETE regardless of the real journal mode.
+    wal = probe.prepare('PRAGMA journal_mode').get()?.journal_mode === 'wal';
+    probe.exec('ROLLBACK');
+    if (wal && preserveWal) {
+      // Even a rolled-back probe can checkpoint and delete a crashed
+      // writer's WAL on close. Keep a read-only connection until it exits.
+      probe.exec('PRAGMA locking_mode=NORMAL; PRAGMA schema_version');
+      reader = new DatabaseSync(file, { readOnly: true });
+      reader.exec('PRAGMA schema_version');
+    }
   } catch (error) {
     if (leaseBusy(error)) throw new Error(busy(pid), { cause: error });
     throw new Error(`Cannot verify the legacy daemon lease (PID ${pid}) at "${file}".`, { cause: error });
-  } finally { probe?.close(); }
+  } finally {
+    try { probe?.close(); } finally { reader?.close(); }
+  }
+  if (!wal) throw new Error(`${busy(pid)} Cannot verify an idle legacy daemon outside WAL mode.`);
 }
 
 export class Store {
@@ -199,6 +232,7 @@ export class Store {
   constructor(path: string, lifeEnabled = false, private timeZone = DEFAULT_TIME_ZONE) {
     this.file = path === ':memory:' ? path : resolve(path);
     if (this.file !== ':memory:') mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    using guard = databaseGuard(this.file);
     const unlock = lockDatabase(this.file, 'open');
     try {
       this.db = new DatabaseSync(this.file);
@@ -284,6 +318,7 @@ export class Store {
   }
   setSetting(key: string, value: unknown) { this.db.prepare('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, json(value)); this.notify({ kind: 'state' }); }
   acquireDaemon(): () => void {
+    using guard = databaseGuard(this.file);
     const unlock = lockDatabase(this.file, 'acquire lease');
     try {
       if (this.opened) {

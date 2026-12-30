@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite';
+import { databaseGuard, RestoreUnavailable } from '../store/database-lock.js';
 import { inspectChronicleMedia, unrelatedHeader } from './chronicle-media.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
@@ -492,6 +493,7 @@ export class LifeReader {
   private budgetCache?: { history: string; latest: string; costs: ReturnType<typeof budgetCosts> };
   constructor(private path: string, private chronicleConfig: ChronicleConfig | (() => ChronicleConfig) = {}) {}
   private read<T>(work: (db: DatabaseSync) => T, fallback: T): T {
+    using guard = databaseGuard(this.path);
     if (!statSync(this.path, { throwIfNoEntry: false })) return fallback;
     // Allow a brief switch to WAL. Longer startup contention is retried
     // asynchronously by the two opening requests, off the SQLite call stack.
@@ -511,6 +513,7 @@ export class LifeReader {
   }
   savedAccountIds() { return this.read(savedAccountIds, []); }
   lifeCard(request: CardRequest, privateValues: string[], now = Date.now()) {
+    using guard = databaseGuard(this.path);
     const display = this.chronicleSettings();
     const card = this.read(db => {
       db.exec('BEGIN');
@@ -519,6 +522,7 @@ export class LifeReader {
     return card === null ? readLifeCard(undefined, display, request, privateValues, now) : card;
   }
   lifeSnapshot(target?: Target) {
+    using guard = databaseGuard(this.path);
     const dbId = this.databaseId();
     const empty = { messages: [], stories: [] };
     return this.read(db => {
@@ -561,6 +565,7 @@ export class LifeReader {
   }
 
   chronicleRevision() {
+    using guard = databaseGuard(this.path);
     return this.databaseId() + '/' + this.read(db => readSetting(db, 'forgetSeq', 0), 0);
   }
   private chronicleMedia(db: DatabaseSync) {
@@ -572,6 +577,7 @@ export class LifeReader {
   }
 
   chronicleDays(limit = 60): ChronicleDay[] {
+    using guard = databaseGuard(this.path);
     if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid chronicle day limit.');
     const config = this.chronicleSettings();
     return this.read(db => {
@@ -607,6 +613,7 @@ export class LifeReader {
   }
 
   private withChronicle<T>(options: ChronicleOptions, view: (report: ChronicleReport, language: Config['uiLanguage'], library?: DrawingLibrary) => T, preview = false): T {
+    using guard = databaseGuard(this.path);
     const { timeZone, identityName, directory, uiLanguage } = this.chronicleSettings();
     const date = calendar(timeZone);
     const today = date(Date.now());
@@ -680,7 +687,8 @@ export class LifeReader {
         } finally { db.exec('COMMIT'); }
       }, undefined);
       return checkpoint ? itemizeWorkingContext(checkpoint, options) : { available: false as const, reason: 'no-current-context' };
-    } catch {
+    } catch (error) {
+      if (error instanceof RestoreUnavailable) throw error;
       // Parse errors can contain fragments of the original message. Never send those to the browser.
       return { available: false as const, reason: 'unreadable-context' };
     }
@@ -784,6 +792,7 @@ export class LifeReader {
   }
 
   forgetRevision() {
+    using guard = databaseGuard(this.path);
     const empty = { dbId: '', forgetSeq: 0, lastForgetTraceId: 0 };
     const dbId = this.databaseId();
     if (!dbId) return empty;
@@ -1214,7 +1223,7 @@ export class LifeReader {
       const modelCallsToday = Number(db.prepare('SELECT count(*) AS n FROM calls WHERE at>=?').get(today)!.n);
       // Trace insertion order, rather than the clock, determines the last update.
       const last = db.prepare(`SELECT max(id) AS id FROM trace WHERE ${modelRequestTraceSql} AND at>=? AND at<?`);
-      const history = JSON.stringify([timeZone, today, pricing, last.get(today - 8 * 86_400_000, today)!.id]);
+      const history = JSON.stringify([this.databaseId(), timeZone, today, pricing, last.get(today - 8 * 86_400_000, today)!.id]);
       const latest = JSON.stringify([modelCallsToday, last.get(today, now + 1)!.id]);
       if (this.budgetCache?.history !== history || this.budgetCache.latest !== latest) {
         const previous = this.budgetCache?.history === history ? this.budgetCache.costs.projection : undefined;
@@ -1523,6 +1532,7 @@ export class LifeReader {
 
   /** Read-only health inspection of life.sqlite: DB size, scopeCaps, unknown actions, unindexed/rejected embeddings, 0-recall aging experiences, pending backlog. */
   health(config?: Config, now = Date.now(), secrets?: readonly string[]): HealthReport {
+    using guard = databaseGuard(this.path);
     const scopeLimit = config?.development.scopeChars ?? 2000;
     const embeddingEnabled = Boolean(config?.embedding.enabled);
     const embeddingModel = config?.embedding.model || null;

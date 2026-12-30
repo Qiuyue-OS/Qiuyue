@@ -24,6 +24,7 @@ import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../eval.js'
 import { assertIdleEndpoint, ControlProfileError } from '../control-connection.js';
 import { actionPage, callControl, daemonStatus, type ControlRequest } from '../control.js';
 import { checkDatabaseDaemonLease, daemonLeaseHeld } from '../store.js';
+import { databaseGuard, RESTORE_LOCK_SUFFIX, RestoreUnavailable } from '../store/database-lock.js';
 import { actionResolutionConflict, redactActionRecord, redactActionText, redactStatusActions, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
@@ -150,6 +151,7 @@ class HttpError extends Error {
 }
 
 function errorStatus(error: unknown) {
+  if (error instanceof RestoreUnavailable) return 503;
   return error instanceof HttpError || error instanceof DeepSeekError ? error.status : error instanceof ConflictError || error instanceof CredentialConflictError || error instanceof ControlProfileError ? 409 : 400;
 }
 
@@ -745,10 +747,11 @@ export class WebUi {
       && sameConfigPath(target.socket, this.paths.socket);
   }
   private assertBoundProfile() {
+    using guard = databaseGuard(this.paths.database);
     if (this.reopenRequired || !this.matchesProfile(this.files.runtimePaths())) throw new HttpError(409, REOPEN_MESSAGE);
   }
   private requireIdleDatabase(database: string) {
-    if (existsSync(database + '.restore.lock')) throw new HttpError(409, 'Restore in progress. / 正在恢复快照。');
+    if (existsSync(database + RESTORE_LOCK_SUFFIX)) throw new HttpError(409, 'Database open or restore in progress. / 数据库正在打开或恢复。');
     try { checkDatabaseDaemonLease(database, { readOnly: true }); }
     catch { throw new HttpError(409, 'Database busy or unavailable. / 数据库被占用或不可用。'); }
   }
@@ -776,7 +779,12 @@ export class WebUi {
       const databases = sameConfigPath(this.paths.database, target.database)
         ? [this.paths.database]
         : [this.paths.database, target.database];
-      for (const db of databases) this.requireIdleDatabase(db);
+      using guards = new DisposableStack();
+      for (const db of databases) {
+        try { guards.use(databaseGuard(db)); }
+        catch { throw new HttpError(409, 'Database busy or unavailable. / 数据库被占用或不可用。'); }
+        this.requireIdleDatabase(db);
+      }
       const result = commit();
       try { this.rebindProfile(target.database, target.socket); }
       catch { throw new HttpError(409, REOPEN_MESSAGE); }
@@ -1095,6 +1103,7 @@ export class WebUi {
     return { status, running, pid, startedAt };
   }
   private async requireStopped() {
+    using guard = databaseGuard(this.paths.database);
     const daemon = await this.probeDaemon(true);
     const service = await this.resolveServiceBackend(this.current().raw)?.state();
     const stopped = !service || ('ActiveState' in service && ['inactive', 'failed'].includes(String(service.ActiveState)));
@@ -1103,6 +1112,7 @@ export class WebUi {
     }
   }
   private lifeView(includeHistory: boolean, session?: LifeSession) {
+    using guard = databaseGuard(this.paths.database);
     this.assertBoundProfile();
     const { config, raw, configHash } = this.current();
     const target = primaryChat(config);
@@ -1830,8 +1840,11 @@ export class WebUi {
       }
       this.changingProfile = true;
       try {
-        await this.requireStopped();
+        // The worker checks both paths before opening either database.
+        // Do not hold a shared guard across its exclusive restore.
+        if (!dryRun) await this.requireStopped();
         const result = await this.snapshotOperation({ operation: dryRun ? 'preview' : 'restore', id });
+        if (dryRun) await this.requireStopped();
         if (!('dryRun' in result) || result.dryRun !== dryRun) throw new HttpError(500, 'Unexpected offline restore response.');
         if (!result.dryRun) this.rebindProfile(result.targetDatabase, result.targetSocket);
         return result;
@@ -3586,9 +3599,33 @@ export class WebUi {
       if (!allowed) return send(response, 403, JSON.stringify({ error: 'Operator access required.' }));
     }
     if (url.pathname.startsWith('/api/')) {
-      if (this.reopenRequired || this.changingProfile) {
-        const error = this.reopenRequired ? REOPEN_MESSAGE : 'Profile change in progress. / 正在切换配置。';
-        return send(response, 409, JSON.stringify({ error }));
+      const shutdown = request.method === 'POST' && url.pathname === '/api/desktop/shutdown';
+      const diagnostic = request.method === 'GET' && url.pathname === '/api/diagnostics/bundle';
+      const independent = shutdown || (request.method === 'GET' && ['/api/setup/local-probes', '/api/desktop/info'].includes(url.pathname));
+      const restore = request.method === 'POST' && url.pathname === '/api/backups/restore';
+      // Keep the same guard through asynchronous projections, direct SQLite
+      // reads, file reads and response construction. Shutdown needs no profile.
+      using guards = new DisposableStack();
+      if (!independent) {
+        try {
+          if (!restore) guards.use(databaseGuard(this.paths.database));
+          // An external restore may have completed a database move since
+          // this WebUI was bound. Never project the old DB with the new files.
+          if (this.reopenRequired || (request.method === 'GET'
+              && !sameConfigPath(this.paths.database, this.files.runtimePaths().database))) {
+            throw new HttpError(409, REOPEN_MESSAGE);
+          }
+          if (this.changingProfile) throw new HttpError(409, 'Profile change in progress. / 正在切换配置。');
+        } catch (error) {
+          if (diagnostic) {
+            // No identity, file paths, traces or inferred daemon state from
+            // a profile whose files may belong to different generations.
+            const bundle = diagnosticBundle(undefined, { running: false, status: null }, [], []);
+            return send(response, 200, JSON.stringify({ ...bundle, maintenance: true, configValid: null,
+              daemon: { ...bundle.daemon, running: null }, error: errorText(error) }));
+          }
+          return send(response, errorStatus(error), JSON.stringify({ error: errorText(error), maintenance: true }));
+        }
       }
       this.activeRequests++;
       try { return await this.api(request, response, url, session); }
@@ -3596,7 +3633,7 @@ export class WebUi {
         this.activeRequests--;
         // A paired client may be asleep throughout a switch and switch back.
         // Observe operator changes even when no Life page is polling.
-        if (operator && this.lifeAccess.hasGrants && request.method !== 'GET' && !url.pathname.startsWith('/api/life')) {
+        if (!shutdown && operator && this.lifeAccess.hasGrants && request.method !== 'GET' && !url.pathname.startsWith('/api/life')) {
           try { this.lifeView(false); } catch { this.lifeAccess.clear(); }
         }
       }

@@ -112,7 +112,12 @@ test('a legacy WAL daemon with an invisible PID blocks both restore modes until 
   }
 
   await legacy.kill();
+  const database = readFileSync(file);
+  const wal = readFileSync(file + '-wal');
+  assert.ok(wal.length > 0);
   assert.equal((await restore(configPath, backupDir, '--dry-run')).dryRun, true);
+  assert.deepEqual(readFileSync(file), database);
+  assert.deepEqual(readFileSync(file + '-wal'), wal);
   assert.equal(statSync(file, { bigint: true }).ino, inode);
   assert.equal(existsSync(file + '.lease.sqlite'), false);
   assert.equal((await restore(configPath, backupDir, '--yes')).restored, true);
