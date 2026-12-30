@@ -1,7 +1,7 @@
 {
   "hashes": {
-    "/": "7e6a8156041e8a9ca3e7e27a2c2f0d5263e23154e03f0d328846cfe977f61728",
-    "/en/": "1d4b6fb7b2a9ea31f68468025962a719121b9a7fe640f384a5a6634545bee715",
+    "/": "2f7462cfbd0fd700bf68df0458cb253d7f9f86eca1362c4bc1ef66a86cfb087f",
+    "/en/": "0df9caf516f8c1c5affa35fe58e52c37128be5c9a9d4c96d571fead3272c63f9",
     "/en/guides/ai-companion/": "04b6fc44b55aa84d5205969cc8ae320e7d7517ccd929443ec94552641fcd0307",
     "/en/guides/autonomous-life/": "d8e21bb53a80da8d0dc6ed8a31a6058c021b0c775aa4885bac928b3700163d7d",
     "/en/guides/digital-life-os/": "79d6883f3b0584cf6efd4839536d7d274d612fec7010a736f4e2fd79b36d30db",
@@ -18,41 +18,9 @@
     "/llms-full.txt": "677e4ed423f950b69a442eb4eb676f5baa6f6c9c91ddc68a86679eafc13d1d64"
   },
   "receipt": {
-    "run": "52735593097/1",
-    "revision": "e7d7829d78dc585592c76b4059527a6eb720ddeb2906ab860a8bb25d128a95b5",
-    "status": 200,
-    "paths": [
-      "/",
-      "/en/",
-      "/en/guides/digital-life-os/",
-      "/en/stories/",
-      "/guides/digital-life-os/",
-      "/stories/",
-      "/llms.txt",
-      "/llms-full.txt"
-    ]
-  },
-  "pending": {
     "run": "52743127198/1",
     "revision": "13cf71a55e9c00b930c93e25e45cd903436466c659198b71aec325df119c08e4",
-    "hashes": {
-      "/": "2f7462cfbd0fd700bf68df0458cb253d7f9f86eca1362c4bc1ef66a86cfb087f",
-      "/en/": "0df9caf516f8c1c5affa35fe58e52c37128be5c9a9d4c96d571fead3272c63f9",
-      "/en/guides/ai-companion/": "04b6fc44b55aa84d5205969cc8ae320e7d7517ccd929443ec94552641fcd0307",
-      "/en/guides/autonomous-life/": "d8e21bb53a80da8d0dc6ed8a31a6058c021b0c775aa4885bac928b3700163d7d",
-      "/en/guides/digital-life-os/": "79d6883f3b0584cf6efd4839536d7d274d612fec7010a736f4e2fd79b36d30db",
-      "/en/guides/how-it-works/": "3195d4ad1208c6987a8e4db1dd9509ab58978c4b89b09db3ae9bafa249d2219f",
-      "/en/guides/one-mind/": "d280c149df41dd0c12680665c1ed97dbc06082f038b1ad75645102574cf52262",
-      "/en/stories/": "a11543aad1f0ec99def79d3ec5beeb8fe777b0746f0e249e70de7e2565112420",
-      "/guides/ai-companion/": "67e4c2791fbd70e706b8f74919846b4e24263cf35cf91d0df6dfc7a4e024fa94",
-      "/guides/autonomous-life/": "de3d5a97b25f081be7689ebb89a2ae261741b58f8116b44d3d2cf18d9905ebe1",
-      "/guides/digital-life-os/": "2f20d39798e461f5f24b718bdb1c7cee0498ea274c7ca917cac54e25cc9e1a83",
-      "/guides/how-it-works/": "45dc0b39d83923e0180371927fb11f9d8743e03a91ab4bfb0d1d2576d8ad9dc1",
-      "/guides/one-mind/": "5c7fbe77c1f258f2fd396bd94b393edcc69a79f5e2b29078a26fdc8bdf45dc92",
-      "/stories/": "812f1ef4447a3b91bb94796e6452c069d2424aeee17d76a831ed7ea278f2aa0a",
-      "/llms.txt": "3a7caf348a80f431238019d8ea9a3ecf70cdbd04400dd83103fc3e2390e86c66",
-      "/llms-full.txt": "677e4ed423f950b69a442eb4eb676f5baa6f6c9c91ddc68a86679eafc13d1d64"
-    },
+    "status": 200,
     "paths": [
       "/",
       "/en/"
