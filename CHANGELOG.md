@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Fixed
+
+- If Windows blocks deletion of an open SQLite WAL or SHM file during a **Life Snapshot** restore, Qiuyue now rolls back prompt and policy changes and clears `.restore.lock` after verifying that the database and its companion files are unchanged.
+
 ## [0.4.0] - 2026-12-30
 
 ### Added
