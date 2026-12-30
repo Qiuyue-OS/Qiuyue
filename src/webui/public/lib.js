@@ -60,6 +60,13 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       if (response.status === 409 && ['secret_revision_mismatch', 'credential_binding_mismatch', 'config_changed', 'session_changed'].includes(data?.code)) {
         error.code = data.code;
       }
+      if (response.status === 409 && method === 'POST' && /^\/api\/memory\/[^/]+\/forget$/.test(path)) {
+        error.error = data?.error;
+        if (data?.code === 'FORGET_PLAN_CHANGED') {
+          error.code = data.code;
+          error.preview = data.preview;
+        }
+      }
       throw Object.assign(error, { status: response.status });
     }
     if (data === undefined) throw send ? unconfirmed() : new Error(t('Unexpected response from the server.', '服务返回了无法读取的内容。'));
@@ -107,7 +114,12 @@ let toastSeq = 0;
 export function toast(text, kind = 'info') {
   const item = { id: ++toastSeq, text: String(text), kind };
   for (const listener of toastListeners) listener(items => [...items, item]);
-  setTimeout(() => { for (const listener of toastListeners) listener(items => items.filter(other => other.id !== item.id)); }, kind === 'error' ? 8000 : 3800);
+  const dismiss = () => {
+    clearTimeout(timer);
+    for (const listener of toastListeners) listener(items => items.filter(other => other.id !== item.id));
+  };
+  const timer = setTimeout(dismiss, kind === 'error' ? 8000 : 3800);
+  return dismiss;
 }
 export const failed = error => toast(error?.message ?? error, 'error');
 export function Toasts() {
@@ -347,14 +359,14 @@ function unlockPageScroll() {
   savedPageScroll = null;
 }
 
-export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, suspendParent = false, class: extra = '' }) {
+export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, closeOnBackdrop = true, suspendParent = false, class: extra = '' }) {
   const dialog = useRef(null);
   const hostRef = useRef(null);
   const focusedRef = useRef(false);
   const close = useRef();
   close.current = () => { if (!busy) onClose?.(); };
 
-  const overlay = html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (event.target === event.currentTarget) close.current(); }}>
+  const overlay = html`<div class=${`modal-back ${extra}`.trim()} onClick=${event => { if (closeOnBackdrop && event.target === event.currentTarget) close.current(); }}>
     <div ref=${dialog} tabIndex="-1" class=${`modal ${wide ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-label=${ariaLabel ?? title}>
       <header class="card-head">
         ${headerBadge ? html`<div class="modal-head-title"><h2>${title}</h2>${headerBadge}</div>` : html`<h2>${title}</h2>`}

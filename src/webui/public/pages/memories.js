@@ -9,7 +9,7 @@ import {
 import { Icon } from '../icons.js';
 import { Markdown } from '../markdown.js';
 import {
-  CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel, sourceKindLabel,
+  CorrectMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel, sourceKindLabel, useForgetDialog,
 } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 
@@ -502,22 +502,24 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
 
 export function MemoriesPage(props) {
   const revision = useForgetRevision(props.overview, props.live);
-  return html`<${MemoriesView} key=${revision} ...${props} />`;
+  const forget = useForgetDialog(revision, props);
+  return html`<${MemoriesView} key=${forget.listKey} onForget=${forget.open} ...${props} />${forget.modal}`;
 }
 
-function MemoriesView({ overview, subtab }) {
+function MemoriesView({ overview, subtab, onForget }) {
   const [tab, setTab] = useSection('memories', subtab, ['diary', 'people', 'all']);
   const [version, setVersion] = useState(0);
-  const [forgotten, setForgotten] = useState(0);
   const [inspectId, setInspectId] = useState(null);
   const [actionDialog, setActionDialog] = useState(null);
   const [replaySeed, setReplaySeed] = useState(null);
 
-
   const bump = () => setVersion(v => v + 1);
-  const openAction = (type, entry) => { setInspectId(null); setActionDialog({ type, entry }); };
+  const openAction = (type, entry) => {
+    setInspectId(null);
+    if (type === 'forget') onForget(entry);
+    else setActionDialog({ type, entry });
+  };
   const finishAction = () => {
-    if (actionDialog.type === 'forget') setForgotten(n => n + 1);
     setActionDialog(null);
     bump();
   };
@@ -531,14 +533,13 @@ function MemoriesView({ overview, subtab }) {
       ['people', t('People & impressions', '人物与印象')],
       ['all', t('All memories', '全部记忆')],
     ]} />
-    ${tab === 'diary' ? html`<${DiaryTimeline} key=${forgotten} onInspect=${setInspectId} onAction=${openAction} version=${version} identityName=${identityName} />` : null}
-    ${tab === 'people' ? html`<${PeopleDirectory} key=${forgotten} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
-    ${tab === 'all' ? html`<${AllMemoriesExplorer} key=${forgotten} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
+    ${tab === 'diary' ? html`<${DiaryTimeline} onInspect=${setInspectId} onAction=${openAction} version=${version} identityName=${identityName} />` : null}
+    ${tab === 'people' ? html`<${PeopleDirectory} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
+    ${tab === 'all' ? html`<${AllMemoriesExplorer} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
 
     ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
     ${actionDialog?.type === 'correct' ? html`<${CorrectMemoryModal} entry=${actionDialog.entry} onClose=${() => setActionDialog(null)} onDone=${finishAction} />` : null}
     ${actionDialog?.type === 'retire' ? html`<${RetireMemoryModal} entry=${actionDialog.entry} onClose=${() => setActionDialog(null)} onDone=${finishAction} />` : null}
-    ${actionDialog?.type === 'forget' ? html`<${ForgetMemoryModal} entry=${actionDialog.entry} onClose=${() => setActionDialog(null)} onDone=${finishAction} />` : null}
     ${replaySeed ? html`<${ReplayCaptureModal} seed=${replaySeed} onClose=${() => setReplaySeed(null)} />` : null}
   `;
 }

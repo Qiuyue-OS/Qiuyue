@@ -4,7 +4,7 @@ import { useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useState } from '../lib.js';
 import { Markdown } from '../markdown.js';
 import { History, useFileReview } from '../history.js';
-import { CorrectMemoryModal, ForgetMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel } from '../memory-modals.js';
+import { CorrectMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel, useForgetDialog } from '../memory-modals.js';
 import { PromptWorkspace } from './prompt.js';
 import { Portrait, savePersona } from '../persona-portrait.js';
 import { PersonaPacks } from './persona-packs.js';
@@ -75,7 +75,7 @@ function Folded({ text }) {
   return html`<${Markdown} text=${text} class=${long && !open ? 'folded' : ''} />${long ? html`<button class="link small" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? t('Fold', '收起') : t(`Show all ${[...text].length} characters`, `展开全部 ${[...text].length} 字`)}</button>` : null}`;
 }
 
-function Development() {
+function Development({ onForget }) {
   const list = useAsync(() => api('/api/development'));
   const [kind, setKind] = useState('');
   const [query, setQuery] = useState('');
@@ -88,9 +88,13 @@ function Development() {
     return entries.filter(entry => (!kind || entry.kind === kind) && (!needle || `${entry.title}\n${entry.content}\n${entry.scope}\n${entry.scopeName ?? ''}`.toLowerCase().includes(needle)));
   }, [entries, kind, query]);
   if (!list.data) return html`<${Loading} state=${list} />`;
+  const openAction = (type, entry) => {
+    setInspectId(null);
+    if (type === 'forget') onForget(entry);
+    else setDialog({ type, entry });
+  };
   const close = () => setDialog(null);
   const done = () => {
-    if (dialog.type === 'forget') list.set(undefined);
     setDialog(null);
     list.reload();
   };
@@ -109,17 +113,17 @@ function Development() {
         <button class="ghost tiny" onClick=${() => setInspectId(entry.id)}>${t('Provenance', '溯源')}</button>
         <button class="ghost tiny" onClick=${() => setDialog({ type: 'correct', entry })}>${t('Correct', '修正')}</button>
         <button class="ghost tiny" onClick=${() => setDialog({ type: 'retire', entry })}>${t('Retire', '停用')}</button>
-        <button class="ghost tiny danger" onClick=${() => setDialog({ type: 'forget', entry })}>${t('Forget', '删除')}</button></footer>
+        <button class="ghost tiny danger" onClick=${() => onForget(entry)}>${t('Forget', '删除')}</button></footer>
     </article>`)}</div>` : html`<${Card}><p class="muted small" style="margin:0">${t('Nothing matches this filter.', '当前筛选下没有内容。')}</p><//>`}
-    ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${(type, entry) => { setInspectId(null); setDialog({ type, entry }); }} />` : null}
+    ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
     ${dialog?.type === 'correct' ? html`<${CorrectMemoryModal} entry=${dialog.entry} onClose=${close} onDone=${done} />` : null}
     ${dialog?.type === 'retire' ? html`<${RetireMemoryModal} entry=${dialog.entry} onClose=${close} onDone=${done} />` : null}
-    ${dialog?.type === 'forget' ? html`<${ForgetMemoryModal} entry=${dialog.entry} onClose=${close} onDone=${done} />` : null}
   </div>`;
 }
 
 export function PersonaPage({ subtab, detail, live, overview, refresh }) {
   const revision = useForgetRevision(overview, live);
+  const forget = useForgetDialog(revision, { overview, live, refresh });
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} />
@@ -130,5 +134,6 @@ export function PersonaPage({ subtab, detail, live, overview, refresh }) {
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} refresh=${refresh} identityName=${overview?.identityName} /></div>
     <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
-    <div hidden=${tab !== 'development'}><${Development} key=${revision} /></div>`;
+    <div hidden=${tab !== 'development'}><${Development} key=${forget.listKey} onForget=${forget.open} /></div>
+    ${forget.modal}`;
 }

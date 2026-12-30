@@ -1,6 +1,6 @@
 import { distinctNames, referenceName } from './feed-model.js';
 import { TechnicalDetails, numberedFields } from './technical-details.js';
-import { api, Badge, DiffView, failed, fullDate, html, Loading, Modal, t, time, toast, useAsync, useState } from './lib.js';
+import { api, Badge, DiffView, failed, fullDate, html, Loading, Modal, t, time, toast, useAsync, useLayoutEffect, useRef, useState } from './lib.js';
 import { Markdown } from './markdown.js';
 
 const memoryKinds = () => ({
@@ -245,35 +245,206 @@ export function affectedRows({ affectedIds, affectedItems }) {
   return rows.map(row => ({ ...row, showId: !row.key || counts.get(row.key) > 1 }));
 }
 
+// Refresh the lists independently of the dialog. A completed deletion can still
+// have a file cleanup notice to read after the live snapshot replaces the list.
+export function useForgetDialog(revision, { overview, live, refresh }) {
+  const [entry, setEntry] = useState(null);
+  const [version, setVersion] = useState(0);
+  const dismissReceipt = useRef(null);
+  useLayoutEffect(() => {
+    setEntry(null);
+    return () => dismissReceipt.current?.();
+  }, [overview?.forgetRevision?.dbId, overview?.configPath, overview?.config?.hash]);
+  const open = ({ id, title }) => {
+    dismissReceipt.current?.();
+    dismissReceipt.current = null;
+    setEntry({ id, title });
+  };
+  const done = ({ forgotten, fileCleanupPending }) => {
+    if (fileCleanupPending !== true) {
+      dismissReceipt.current = toast(t(`Forgot ${forgotten.length} records.`, `已删除 ${forgotten.length} 条记录。`), 'ok');
+    }
+    setEntry(fileCleanupPending === true ? { id: entry.id } : null);
+    setVersion(v => v + 1);
+    refresh?.();
+  };
+  return {
+    open,
+    listKey: `${revision}:${version}`,
+    modal: entry && html`<${ForgetMemoryModal} entry=${entry} revision=${revision} live=${live} forgetSeq=${overview?.forgetRevision?.forgetSeq}
+      onClose=${() => setEntry(null)} onDone=${done} />`,
+  };
+}
+
 export function ForgetMemoryModal(props) {
   return html`<${ForgetPreview} key=${props.entry.id} ...${props} />`;
 }
 
-function ForgetPreview({ entry, onClose, onDone }) {
-  const plan = useAsync(signal => api(`/api/memory/${encodeURIComponent(entry.id)}/forget`, { method: 'POST', body: {}, signal }), [entry.id]);
+function drawingReview(preview) {
+  const { active, archived, deleted, total } = preview.drawings;
+  const tasks = preview.pendingDrawingTasks;
+  const drawings = total === 1 ? '1 drawing' : `${total} drawings`;
+  const jobs = tasks.length === 1 ? '1 drawing task' : `${tasks.length} drawing tasks`;
+  const groups = [
+    [t('Active', '活跃'), active],
+    [t('Archived', '归档'), archived],
+    [t('Soft-deleted', '已软删残留'), deleted],
+  ];
+  return {
+    button: total
+      ? t(`Forget and permanently delete ${drawings}`, `遗忘并永久删除 ${total} 幅画作`)
+      : t(`Forget and cancel ${jobs}`, `遗忘并取消 ${tasks.length} 个绘图任务`),
+    fields: [
+      ...groups.flatMap(([label, ids]) => numberedFields(label, ids)),
+      ...numberedFields(t('Drawing task', '绘图任务'), tasks),
+    ],
+    notice: html`<div class="forget-drawings">
+      ${total ? html`<strong>${t(total === 1 ? 'Also permanently delete the original and thumbnail of this drawing.'
+        : `Also permanently delete the originals and thumbnails of these ${total} drawings.`,
+        `同时永久删除这 ${total} 幅画作的原图和缩略图`)}</strong>` : null}
+      <div class="row wrap small">
+        <span>${t(`Drawings ${total}`, `共 ${total} 幅`)}</span>
+        ${groups.map(([label, ids]) => html`<span key=${label}>${label} ${ids.length}</span>`)}
+      </div>
+      ${tasks.length ? html`<p><strong>${t(`Also cancel ${jobs}.`, `同时取消 ${tasks.length} 个绘图任务`)}</strong>
+        ${t(' Unfinished image files will be removed.', '，并清理未完成的图片文件。')}</p>` : null}
+    </div>`,
+  };
+}
+
+async function forgetRequest(id, body, signal) {
+  try {
+    const data = await api(`/api/memory/${encodeURIComponent(id)}/forget`, { method: 'POST', body, signal, sensitive: true });
+    return body.yes ? { result: data } : { preview: data };
+  } catch (error) {
+    if (error.status !== 409) throw error;
+    return { changed: true, preview: error.preview };
+  }
+}
+
+const reviewDelay = 800;
+
+function latestForgetRoot(live) {
+  const trace = live?.items?.findLast(item => item.type === 'system' && item.title === 'memory_forgotten');
+  try { return trace && JSON.parse(trace.text).ids[0]; }
+  catch { return undefined; }
+}
+
+function ForgetPreview({ entry, revision, live, forgetSeq, onClose, onDone }) {
+  const plan = useAsync(signal => forgetRequest(entry.id, {}, signal), [entry.id]);
   const [busy, setBusy] = useState(false);
-  const rows = Array.isArray(plan.data?.affectedIds) ? affectedRows(plan.data) : [];
-  const forget = async () => {
-    if (busy || !rows.length) return;
+  const submission = useRef(null);
+  const initial = useRef({ revision, forgetSeq });
+  const [guarded, setGuarded] = useState(false);
+  const guardTimer = useRef(null);
+  const pressed = useRef(false);
+  const notice = useRef(null);
+  const close = () => {
+    submission.current?.abort();
+    plan.set(null);
+    onClose();
+  };
+  useLayoutEffect(() => () => submission.current?.abort(), []);
+
+  const pending = plan.data?.pending;
+  const refreshed = revision !== initial.current.revision;
+  useLayoutEffect(() => {
+    if (!refreshed || pending) return;
+    // Either the overview poll or the matching live trace can beat the HTTP
+    // reply. Discard the plan, but let this submission deliver its receipt.
+    if (submission.current && (forgetSeq > initial.current.forgetSeq || latestForgetRoot(live) === entry.id)) {
+      plan.set(null);
+      return;
+    }
+    close();
+  }, [revision]);
+
+  const preview = refreshed ? null : plan.data?.preview;
+  const changed = plan.data?.changed;
+  const rows = Array.isArray(preview?.affectedIds) ? affectedRows(preview) : [];
+  const ready = rows.length > 0 && typeof preview.planVersion === 'string' && preview.planVersion.length > 0
+    && typeof preview.hasDrawings === 'boolean';
+  const review = preview?.hasDrawings ? drawingReview(preview) : null;
+  const unavailable = changed && !ready;
+  const guard = () => {
+    clearTimeout(guardTimer.current);
+    setGuarded(true);
+    guardTimer.current = setTimeout(() => setGuarded(false), reviewDelay);
+  };
+  useLayoutEffect(() => {
+    pressed.current = false;
+    if (!notice.current) return;
+    notice.current.parentElement.scrollTop = 0;
+    notice.current.focus({ preventScroll: true });
+    // A second tap can land on the new button or on the exposed backdrop.
+    guard();
+    return () => clearTimeout(guardTimer.current);
+  }, [plan.data]);
+
+  const disabled = busy || !ready || guarded;
+  const cancelPress = () => { pressed.current = false; };
+  const startPress = event => {
+    if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ') return;
+    // Require a quiet interval. Touch click counts can wrap back to 1 mid-gesture.
+    if (guarded && ready) guard();
+    if (disabled || event.repeat) event.preventDefault();
+    pressed.current = !disabled && !event.repeat && !(event.detail > 1);
+  };
+  const forget = async event => {
+    // A release after the timer expires must not authorize a press from before it.
+    const fresh = pressed.current;
+    cancelPress();
+    if (disabled || submission.current || event.detail > 1 || event.repeat || (changed && !fresh)) return;
+    const controller = new AbortController();
+    submission.current = controller;
     setBusy(true);
     try {
-      const result = await api(`/api/memory/${encodeURIComponent(entry.id)}/forget`, { method: 'POST', body: { yes: true } });
-      toast(t(`Forgot ${result.forgotten.length} records.`, `已删除 ${result.forgotten.length} 条记录。`), 'ok');
-      onDone();
-    } catch (error) { failed(error); }
-    finally { setBusy(false); }
+      const response = await forgetRequest(entry.id, {
+        yes: true, planVersion: preview.planVersion, deleteDrawings: preview.hasDrawings,
+      }, controller.signal);
+      if (controller.signal.aborted) return;
+      if (response.changed) {
+        plan.set(response);
+        return;
+      }
+      plan.set({ pending: response.result.fileCleanupPending === true });
+      onDone(response.result);
+    } catch (error) {
+      if (!controller.signal.aborted) failed(error);
+    } finally {
+      submission.current = null;
+      setBusy(false);
+    }
   };
-  return html`<${Modal} title=${`${t('Forget memory', '遗忘记忆')}: ${entry.title}`} onClose=${onClose}
-    footer=${html`<button class="ghost" onClick=${onClose}>${t('Cancel', '取消')}</button><button class="danger" disabled=${busy || !rows.length} onClick=${forget}>${busy ? t('Forgetting…', '删除中…') : t('Forget all affected', '确认全部删除')}</button>`}>
-    ${!plan.data ? html`<${Loading} state=${plan} />` : html`
+
+  const title = t('Forget memory', '遗忘记忆');
+  const action = review?.button ?? t('Forget all affected', '确认全部删除');
+  return html`<${Modal} class="forget-dialog" closeOnBackdrop=${!busy && !guarded}
+    title=${pending || unavailable || refreshed ? title : `${title}: ${entry.title}`} onClose=${close}
+    footer=${refreshed && busy ? null : pending ? html`<button onClick=${close}>${t('Close', '关闭')}</button>` : html`
+      <button class="ghost" onClick=${close}>${t('Cancel', '取消')}</button>
+      <button key=${preview?.planVersion} class="danger" disabled=${disabled} data-action=${action}
+        onpointerdown=${startPress} ontouchstart=${startPress} onkeydown=${startPress}
+        onpointercancel=${cancelPress} ontouchcancel=${cancelPress} onBlur=${cancelPress} onClick=${forget}>
+        <span>${busy ? t('Forgetting…', '删除中…') : guarded && ready ? t('Review changes…', '请核对新范围…') : action}</span>
+      </button>`}>
+    ${pending ? html`<p ref=${notice} tabindex="-1" role="status" class="note warn">${t('Database cleared. File cleanup pending.', '库已清理，文件待清理')}</p>`
+      : unavailable ? html`<p ref=${notice} tabindex="-1" role="alert" class="note warn">${t(
+        'This preview is no longer available. Close and reopen it to review the current list.', '预览已失效，请关闭后重新打开核对。')}</p>`
+      : refreshed && busy ? html`<p role="status">${t('Forgetting…', '删除中…')}</p>`
+      : !preview ? html`<${Loading} state=${plan} />` : html`
+      ${changed ? html`<p ref=${notice} tabindex="-1" role="alert" class="note warn">${t(
+        'The scope changed or permanent deletion needs confirmation. Review the updated list.', '范围已变化或需确认永久删图，请重新核对')}</p>` : null}
       <p class="note warn">${t('This permanently removes original sources and dependent records, including indexes and understandings. Other memories, activities and commitments may be affected.',
         '将永久删除原始依据及依赖它们的记录，包括索引和理解。其他记忆、活动和承诺也可能受影响。')}</p>
+      ${review?.notice}
       <h3 class="forget-heading">${t(`Affected records (${rows.length})`, `将删除的记录（${rows.length}）`)}</h3>
       <ol class="forget-list">${rows.map(row => html`<li key=${row.id}>
         ${row.type ? html`<${Badge}>${row.type}<//> ` : null}${row.title}
         ${row.meta ? html`<div class="small muted">${row.meta}</div>` : null}
         ${row.showId ? html`<code>${row.id}</code>` : null}
       </li>`)}</ol>
-      <${TechnicalDetails} fields=${numberedFields(t('Record ID', '记录编号'), plan.data.affectedIds)} />`}
+      <${TechnicalDetails} key=${preview.planVersion} summary=${t('Show full IDs', '查看完整 ID')}
+        fields=${[...(review?.fields ?? []), ...numberedFields(t('Record ID', '记录编号'), preview.affectedIds)]} />`}
   <//>`;
 }

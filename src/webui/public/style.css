@@ -1237,7 +1237,24 @@ textarea.invalid, [aria-invalid=true] { border-color: var(--bad); }
 }
 .provenance-excerpt { margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--accent-line); }
 .version-diff { margin-bottom: 10px; }
-/* Keep the impact list in the modal's own scroll flow. */
+/* Keep the close and review controls reachable even with every ID expanded. */
+.forget-dialog .modal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
+.forget-dialog .modal-body { overflow: auto; margin: -4px; padding: 4px; }
+.forget-dialog .modal-body > * { flex: none; }
+.forget-dialog .modal-foot button { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
+/* A shorter progress label must not move Cancel under a second press. */
+.forget-dialog .modal-foot .danger { display: grid; }
+.forget-dialog .modal-foot .danger::after { content: attr(data-action); visibility: hidden; grid-area: 1 / 1; }
+.forget-dialog .modal-foot .danger span { grid-area: 1 / 1; }
+.forget-dialog .modal-foot .danger:disabled {
+  pointer-events: auto; color: var(--muted); background: var(--panel-2); border-color: var(--line); opacity: 1;
+}
+.forget-drawings { display: grid; gap: 6px; overflow-wrap: anywhere; }
+.forget-drawings .row { color: var(--muted); column-gap: 12px; }
+.forget-dialog .note[tabindex="-1"]:focus { outline: none; }
+@media (max-width: 480px) {
+  .forget-dialog .modal-foot .danger { flex: 1; }
+}
 .forget-heading { margin: 0; }
 .forget-list { margin: 0; padding: 0 0 0 2em; font-size: 13px; line-height: 1.6; }
 .forget-list li { padding: 8px 0; border-bottom: 1px solid var(--line); }
