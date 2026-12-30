@@ -33,8 +33,28 @@ export function nativeMessage(event: Entry): { chat: string; id: string } | unde
 
 const markerOf = (chat: string, id: string) => 'forgotten-message:' + digest([chat, id]);
 
-export function isMessageForgotten(db: DatabaseSync, chat: string, id: string): boolean {
-  return !!db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(markerOf(chat, id));
+// Outbound receipt IDs are unique only inside their account, instance and conversation.
+// Persist a scoped, content-free marker even when the gateway never delivered an echo.
+export type ConfirmedSends = Map<string, { chat: string; id: string }>;
+export function sentMarker(account: { platform: string; accountId: string }, instance: string, chat: string, id: string) {
+  return 'forgotten-send:' + digest([account.platform, account.accountId, instance, chat, id]);
+}
+
+type QuoteFilter = (id: string, author?: unknown) => boolean;
+function matchesSentQuote(source: Entry['source'], id: string, author: unknown, matches: (marker: string) => boolean) {
+  if (!source?.conversation || !source.instance || !(typeof author === 'string' || Number.isSafeInteger(author))
+    || String(author) !== source.accountId) return false;
+  return matches(sentMarker(source, source.instance, source.conversation, id));
+}
+
+function sentReference(instance: string, chat: string, id: string, matches: (key: string) => boolean) {
+  const account = parseConversationRef(chat);
+  return !!account && matches(sentMarker(account, instance, chat, id));
+}
+
+export function isMessageForgotten(db: DatabaseSync, chat: string, id: string, instance?: string): boolean {
+  const lookup = db.prepare('SELECT 1 FROM tombstones WHERE source_key=?');
+  return !!lookup.get(markerOf(chat, id)) || (!!instance && sentReference(instance, chat, id, key => !!lookup.get(key)));
 }
 
 /** The tombstone key that keeps a forgotten message, and copies of it, out of the store. */
@@ -44,7 +64,7 @@ export function forgottenMarker(event: Entry): string | undefined {
 }
 
 /** Visits the same-chat quotes a payload carries; returning true removes that quote from the payload. */
-function visitQuotes(payload: Body, remove: (id: string) => boolean) {
+function visitQuotes(payload: Body, remove: QuoteFilter) {
   if (Array.isArray(payload.message)) {
     // QQ: a reply segment names the message without a copy of it.
     const removed = new Set<Body>();
@@ -66,7 +86,7 @@ function visitQuotes(payload: Body, remove: (id: string) => boolean) {
     if (reply?.message_id != null && !body.external_reply
       && (reply.chat?.id == null || String(reply.chat.id) === String(body.chat?.id))
       && (topic(reply) == null || String(topic(reply)) === String(topic(body)))) {
-      if (remove(String(reply.message_id))) { delete body.reply_to_message; delete body.quote; return; }
+      if (remove(String(reply.message_id), reply.from?.id)) { delete body.reply_to_message; delete body.quote; return; }
       body = reply;
       continue;
     }
@@ -75,9 +95,15 @@ function visitQuotes(payload: Body, remove: (id: string) => boolean) {
     if (id == null || snapshot === null || (ref?.channel_id != null && ref.channel_id !== body.channel_id)
       || (snapshot?.channel_id != null && snapshot.channel_id !== body.channel_id)
       || (snapshot?.id != null && ref?.message_id != null && snapshot.id !== ref.message_id)) return;
-    if (remove(String(id))) { delete body.referenced_message; delete body.message_reference; return; }
+    if (remove(String(id), snapshot?.author?.id)) { delete body.referenced_message; delete body.message_reference; return; }
     body = snapshot;
   }
+}
+
+function containsQuote(payload: Body, remove: QuoteFilter) {
+  let matched = false;
+  visitQuotes(payload, (id, author) => { matched ||= remove(id, author); return false; });
+  return matched;
 }
 
 function quoteIds(payload: Body): string[] {
@@ -86,7 +112,7 @@ function quoteIds(payload: Body): string[] {
   return [...ids];
 }
 
-function withoutQuotesOf(payload: Body, ids: (id: string) => boolean): Body {
+function withoutQuotesOf(payload: Body, ids: QuoteFilter): Body {
   const copy = structuredClone(payload);
   visitQuotes(copy, ids);
   return copy;
@@ -101,24 +127,33 @@ function forgottenIn(db: DatabaseSync, chat: string): ((id: string) => boolean) 
 /** An incoming event as the store may keep it: none for a forgotten message, and without the copy of one it quotes. */
 export function admitted<T extends Entry>(db: DatabaseSync, event: T): T | undefined {
   const chat = event.source?.conversation;
-  const forgotten = chat ? forgottenIn(db, chat) : undefined;
-  if (!forgotten) return event;
+  if (!chat) return event;
+  const source = event.source!;
+  const forgotten = forgottenIn(db, chat);
+  const sent = db.prepare("SELECT 1 FROM tombstones WHERE source_key GLOB 'forgotten-send:*' LIMIT 1").get()
+    ? db.prepare('SELECT 1 FROM tombstones WHERE source_key=?') : undefined;
+  if (!forgotten && !sent) return event;
   const own = nativeMessage(event);
-  if (own && forgotten(own.id)) return;
-  return quoteIds(event.payload).some(forgotten) ? { ...event, payload: withoutQuotesOf(event.payload, forgotten) } : event;
+  if (own && (forgotten?.(own.id) || (source.own && sent?.get(sentMarker(source, source.instance, chat, own.id))))) return;
+  const remove: QuoteFilter = (id, author) => !!forgotten?.(id)
+    || (!!sent && matchesSentQuote(source, id, author, marker => !!sent.get(marker)));
+  return containsQuote(event.payload, remove) ? { ...event, payload: withoutQuotesOf(event.payload, remove) } : event;
 }
 
 /**
  * What forgetting these records reaches through the messages they are: other deliveries of the same message, which go
  * too, and replies quoting it, which stay without their copy of it (returned as their rewritten payloads).
  */
-export function messageCopies(db: DatabaseSync, selected: Iterable<string>, echoes = new Set<string>()) {
+export function messageCopies(db: DatabaseSync, selected: Iterable<string>, sends: ConfirmedSends) {
   const byChat = new Map<string, Set<string>>();
-  const echoMessages = new Set<string>();
+  const echoes = new Set<string>();
   for (const id of selected) {
     if (!id.startsWith('e:')) continue;
     const event = readEvent(db, id), message = event && nativeMessage(event);
-    if (message && echoes.has(id)) echoMessages.add(markerOf(message.chat, message.id));
+    if (message && event?.source?.own && sends.has(sentMarker(event.source, event.source.instance, message.chat, message.id))) {
+      echoes.add(id);
+      continue;
+    }
     if (message) byChat.set(message.chat, (byChat.get(message.chat) ?? new Set()).add(message.id));
   }
   const deliveries = new Set<string>();
@@ -127,27 +162,44 @@ export function messageCopies(db: DatabaseSync, selected: Iterable<string>, echo
   const rows = db.prepare(`SELECT * FROM events WHERE conversation_ref=? AND kind IN ('message','notice:message_update','notice:callback_query')
     AND (json_extract(source,'$.messageId') IS NULL OR json_extract(source,'$.messageId') IN (SELECT value FROM json_each(?))
       OR instr(payload,'"reply') OR instr(payload,'"referenced_message"') OR instr(payload,'"message_reference"'))`);
-  for (const [chat, ids] of byChat) {
+  const targets = new Map([...byChat].map(([chat, ids]) => [chat, new Set(ids)]));
+  for (const { chat, id } of sends.values()) {
+    if (!targets.has(chat)) targets.set(chat, new Set());
+    targets.get(chat)!.add(id);
+  }
+  for (const [chat, ids] of targets) {
+    const direct = byChat.get(chat);
     for (const row of rows.iterate(chat, json([...ids]))) {
       const event = readEventRow(row), id = nativeMessage(event)?.id;
-      if (id && ids.has(id)) {
-        if (!echoMessages.has(markerOf(chat, id)) || echoes.has(event.id)) deliveries.add(event.id);
+      const source = event.source;
+      if (id && direct?.has(id)) { deliveries.add(event.id); continue; }
+      if (id && source?.own && source.conversation === chat && event.kind !== 'notice:callback_query'
+        && sends.has(sentMarker(source, source.instance, chat, id))) {
+        echoes.add(event.id);
+        deliveries.add(event.id);
+        continue;
       }
-      else if (quoteIds(event.payload).some(target => ids.has(target))) replies.set(event.id, withoutQuotesOf(event.payload, id => ids.has(id)));
+      const remove: QuoteFilter = (target, author) => !!direct?.has(target)
+        || (source?.conversation === chat && matchesSentQuote(source, target, author, marker => sends.has(marker)));
+      if (containsQuote(event.payload, remove)) replies.set(event.id, withoutQuotesOf(event.payload, remove));
     }
   }
-  if (byChat.size) {
+  if (byChat.size || sends.size) {
+    const sent = (instance: string, chat: string, id: string) => sends.size > 0
+      && sentReference(instance, chat, id, key => sends.has(key));
     // A snapshot is a single piece of evidence, even if it contains a whole page.
     // Remove the snapshot and its dependents, leaving unrelated original events intact.
-    const snapshots = db.prepare(`SELECT id,json_extract(payload,'$.messageRefs') AS refs FROM events
+    const snapshots = db.prepare(`SELECT id,kind,json_extract(payload,'$.messageRefs') AS refs FROM events
       WHERE kind GLOB 'app:*' AND json_type(payload,'$.messageRefs')='array'`);
     for (const row of snapshots.iterate()) {
       const refs: { conversation: string; messageId: string }[] = JSON.parse(String(row.refs));
-      if (refs.some(ref => byChat.get(ref.conversation)?.has(ref.messageId))) deliveries.add(String(row.id));
+      const instance = String(row.kind).split(':')[1]!;
+      if (refs.some(ref => byChat.get(ref.conversation)?.has(ref.messageId)
+        || sent(instance, ref.conversation, ref.messageId))) deliveries.add(String(row.id));
     }
-    for (const id of legacyHistoryCopies(db, byChat)) deliveries.add(id);
+    for (const id of legacyHistoryCopies(db, byChat, sent)) deliveries.add(id);
   }
-  return { byChat, deliveries, replies };
+  return { byChat, deliveries, replies, echoes };
 }
 
 /** What a Telegram reply request carries of the words it quotes. */

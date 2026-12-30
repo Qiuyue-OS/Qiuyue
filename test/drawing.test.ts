@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stageDrawingOriginal } from './drawing-recovery.js';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import http from 'node:http';
@@ -468,7 +469,7 @@ test('restart recovery preserves reference metadata and transparentBackground wi
     assert.ok(!JSON.stringify(underWay).includes(png.toString('base64')));
 
     mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${writtenBeforeCrash.slice(8)}.png`), png);
+    stageDrawingOriginal(store, dir, writtenBeforeCrash, png);
 
     const restarted = new AppHost();
     restarted.install([makeTestAppInstance(createDrawingApp({ store, host: restarted, painter: paint.value }), { store, host: restarted, settings: { dir }, activate: false })]);

@@ -11,14 +11,15 @@ function accounts(db: DatabaseSync) {
   return readSetting<Record<string, PlatformIdentity>>(db, 'platformAccounts', {});
 }
 
-export function legacyHistoryCopies(db: DatabaseSync, targets: Targets): string[] {
+export function legacyHistoryCopies(db: DatabaseSync, targets: Targets, sent: (instance: string, chat: string, id: string) => boolean): string[] {
   const instances = accounts(db);
   const rows = db.prepare(`SELECT id,kind,json_extract(payload,'$.result') AS result FROM events
     WHERE (kind GLOB 'app:*:getChannelMessage' OR kind GLOB 'app:*:getChannelMessages' OR kind GLOB 'app:*:getPinnedMessages')
     AND json_type(payload,'$.messageRefs') IS NULL AND json_type(payload,'$.result') IN ('object','array')`);
   const copies: string[] = [];
   for (const row of rows.iterate()) {
-    const account = instances[String(row.kind).split(':')[1]!];
+    const instance = String(row.kind).split(':')[1]!;
+    const account = instances[instance];
     if (account?.platform !== 'discord') continue;
     const result = parse<unknown>(row.result);
     const matches = (item: any) => {
@@ -27,7 +28,9 @@ export function legacyHistoryCopies(db: DatabaseSync, targets: Targets): string[
         channel = message.channel_id ?? channel;
         if (typeof channel !== 'string' || !channel || channel.length > 256 || !message.id) continue;
         for (const type of ['channel', 'thread', 'group', 'private'] as const) {
-          if (targets.get(conversationRef(account, type, channel))?.has(String(message.id))) return true;
+          const chat = conversationRef(account, type, channel);
+          if (targets.get(chat)?.has(String(message.id))
+            || (message.author?.id === account.accountId && sent(instance, chat, String(message.id)))) return true;
         }
       }
       return false;

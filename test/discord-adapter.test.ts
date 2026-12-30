@@ -24,6 +24,8 @@ import { caption, checkReopenedDelivery, drawForDelivery } from './forget-media.
 import { createGalleryRegistration } from '../src/apps/gallery/index.js';
 import { ChatRecord, observationText } from '../src/record.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
+import { config as syntheticConfig } from './helpers.js';
+import { createTools } from '../src/tools.js';
 import { makeAppTestConfig } from './packaged-apps.js';
 
 const BOT_ID = '112233445566778899';
@@ -818,7 +820,7 @@ test('Discord forget removes history snapshots and their memories, and filters f
   }
 });
 
-test('forget follows Discord files, successful gateway echoes and quoted copies across a restart', async t => {
+for (const echoState of ['kept', 'expired', 'missing']) test(`forget follows Discord files and quoted copies across restart with a ${echoState} gateway echo`, async t => {
   const mock = await createMockDiscordServer(t);
   const dir = mkdtempSync(join(tmpdir(), 'discord-forget-'));
   const file = join(dir, 'life.sqlite');
@@ -842,30 +844,61 @@ test('forget follows Discord files, successful gateway echoes and quoted copies 
     const chat = store.actionById(delivered.id)!.conversation!;
     thought.sources.clear();
     const message = { id: delivered.result.id, channel_id: '2001', guild_id: '1001', content: caption, author: { id: BOT_ID, username: 'artist' } };
-    mock.dispatch('MESSAGE_CREATE', message);
+    if (echoState !== 'missing') mock.dispatch('MESSAGE_CREATE', message);
     mock.dispatch('MESSAGE_CREATE', {
       ...message, id: '998877', author: { id: '4002', username: 'independent' }, content: 'Keep this reply',
       message_reference: { message_id: message.id, channel_id: '2001' }, referenced_message: message,
     });
     await waitFor(() => !!store.messageById(chat, '998877'));
-    const echo = store.messageById(chat, message.id)!;
+    const echo = store.messageById(chat, message.id);
     const reply = store.messageById(chat, '998877')!;
-    assert.equal(echo.source?.own, true);
-    assert.ok(JSON.stringify(reply.payload).includes(caption));
-    const diary = store.writeMemory({ title: caption, content: caption, kind: 'note', importance: 5, sources: [echo.id] }, false);
-    const quoteDiary = store.writeMemory({ title: caption, content: caption, kind: 'note', importance: 5, sources: [reply.id] }, false);
-    mock.state.restOverride = req => req.method === 'POST' ? { status: 503, body: { message: 'outage' } } : null;
+    assert.equal(!!echo?.source?.own, echoState !== 'missing');
+    const note = (source: string, title: string) => store.writeMemory({
+      title, content: title, kind: 'note', importance: 5, sources: [source],
+    }, false);
+    note(root.id, 'keep source');
+    note(receipt, 'keep receipt');
+    const diary = echo && echoState === 'kept' ? note(echo.id, caption) : undefined;
+    const localTools = (db: Store) => {
+      const context = { generation: db.settings().generation, lifeOnly: false, triggers: new Set([reply.id]), sources: new Set([reply.id]) };
+      const tools = createTools(syntheticConfig(), db, () => context);
+      return async (name: string, args: Record<string, unknown>) => {
+        const result = await tools.current().find(tool => tool.name === name)!.execute(crypto.randomUUID(), args);
+        const block = result.content[0]!;
+        assert.equal(block.type, 'text');
+        return JSON.parse(block.text);
+      };
+    };
+    const before = localTools(store);
+    assert.ok((await before('read_event', { id: reply.id })).text.includes(caption));
+    const quoteDiary = await before('remember', { title: 'quote', content: caption, kind: 'note' });
+    assert.deepEqual(store.memory(quoteDiary.id)?.sources, [reply.id]);
+    mock.state.restOverride = req => req.method === 'POST' ? { status: 503, body: { message: 'outage' } }
+      : req.path.endsWith('/messages/' + message.id) ? { status: 200, body: message } : null;
+    const read = () => run('discord_main__getChannelMessage', { channel_id: '2001', message_id: message.id });
+    const history = await read();
+    assert.equal(history.result.content, caption);
+    store.writeMemory({ kind: 'note', title: 'history', content: caption, importance: 5, sources: [history.sourceId] }, false);
     const uncertain = (await send(caption + ' uncertain')).outcome;
     assert.equal(uncertain.status, 'unknown');
     const old = store.actionById(uncertain.id)!;
     assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(old.id, id));
     // Exercise the pre-upgrade ledger path independently of the new normalized edge.
     store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(old.id);
+    while (store.pending()) store.acknowledge(store.claim(50)!.batchId);
+    if (echoState === 'expired') store.retain(90, Date.now() + 91 * 86_400_000);
+    assert.equal(!!store.messageById(chat, message.id), echoState === 'kept');
+    assert.ok(store.event(reply.id) && store.memory(quoteDiary.id));
+    assert.ok(store.db.prepare('SELECT id FROM memories_fts WHERE memories_fts MATCH ?').get(caption));
     const plan = store.forgetPreview(root.id);
-    for (const target of [echo.id, diary.id, quoteDiary.id]) assert.ok(plan.affectedIds.includes(target), target);
+    if (diary && echo) assert.ok(plan.affectedIds.includes(echo.id) && plan.affectedIds.includes(diary.id));
+    assert.ok(plan.affectedIds.includes(quoteDiary.id));
+    assert.ok(plan.affectedIds.includes(history.sourceId));
     assert.ok(!plan.affectedIds.includes(reply.id));
     store.forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
-    assert.equal(store.event(echo.id), undefined);
+    assert.equal(store.messageById(chat, message.id), undefined);
+    thought.generation = store.settings().generation;
+    assert.equal((await read()).result, null);
     assert.equal(store.event(reply.id)!.text, 'Keep this reply');
     assert.ok(!JSON.stringify(store.event(reply.id)).includes(caption));
     assert.equal(store.beginAction('repeat', old.kind, old.args, []).fresh, false);
@@ -877,12 +910,19 @@ test('forget follows Discord files, successful gateway echoes and quoted copies 
     await checkReopenedDelivery(file, [delivered.id, old.id], chat);
     const check = new Store(file);
     try {
-      assert.equal(check.event(echo.id), undefined);
-      assert.equal(check.memory(diary.id), undefined);
+      const after = localTools(check);
+      assert.ok(!(await after('read_event', { id: reply.id })).text.includes(caption));
+      assert.ok(!JSON.stringify(await after('recall', { query: caption })).includes(caption));
+      assert.equal(check.db.prepare('SELECT id FROM memories_fts WHERE memories_fts MATCH ?').get(caption), undefined);
+      assert.equal(check.messageById(chat, message.id), undefined);
+      if (diary) assert.equal(check.memory(diary.id), undefined);
       assert.equal(check.memory(quoteDiary.id), undefined);
       assert.equal(check.event(reply.id)?.text, 'Keep this reply');
       assert.ok(!JSON.stringify(check.event(reply.id)).includes(caption));
-      assert.equal(check.receive(echo), undefined);
+      if (echo) assert.equal(check.receive(echo), undefined);
+      const late = check.receive({ ...reply, key: crypto.randomUUID() })!;
+      assert.equal(late.text, reply.text);
+      assert.ok(!JSON.stringify(late).includes(caption));
     } finally { check.close(); }
   } finally {
     if (store.db.isOpen) { await harness.manager.stop(); store.close(); }

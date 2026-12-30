@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { drawingIdPattern, drawingKeys, enqueueDrawingCleanup, ownershipVersion } from './drawing-files.js';
+import { drawingIdPattern, drawingKeys, enqueueDrawingCleanup, hasDrawingFiles, ownershipVersion } from './drawing-files.js';
 import { drawingReceipt } from './drawing-provenance.js';
-import { actionEdits, sentEchoes } from './forget-redactions.js';
+import { actionEdits, collectConfirmedSends } from './forget-redactions.js';
 import { readSetting } from './queries.js';
-import { messageCopies } from './quotes.js';
+import { messageCopies, type ConfirmedSends } from './quotes.js';
 import { carriesEvidence, digest, json, parse } from './schema.js';
 
 type Data = Record<string, any>;
@@ -66,6 +66,10 @@ function contentEdges(db: DatabaseSync) {
       drawingEdges(id, work);
     }
   }
+  const remnants = readSetting<Record<string, string[]>>(db, 'drawingRecoveryRemnants', {});
+  for (const [id, sources] of Object.entries(remnants)) {
+    if (drawingIdPattern.test(id) && Array.isArray(sources)) for (const source of sources) link(source, id);
+  }
   for (const key of tasksKeys) {
     const map = readSetting<Data>(db, key);
     if (!object(map)) continue;
@@ -125,12 +129,12 @@ function contentEdges(db: DatabaseSync) {
       }
     }
   }
-  return { downstream, background, plans, works, tasks };
+  return { downstream, background, plans, works, tasks, remnants };
 }
 
 /** Ascend once from the operator's root. Descending from any reached node never selects its other parents. */
 export function forgetGraph(db: DatabaseSync, root: string) {
-  const { downstream, background, plans, works, tasks } = contentEdges(db);
+  const { downstream, background, plans, works, tasks, remnants } = contentEdges(db);
   const parents = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
   const owners = db.prepare(`SELECT owner_id FROM sources WHERE source_id=?1 AND owner_id NOT GLOB 'a:*'
     UNION ALL SELECT derived_id FROM event_derivations WHERE origin_id=?1`);
@@ -143,7 +147,7 @@ export function forgetGraph(db: DatabaseSync, root: string) {
   }
   // Close each layer over content, verified echoes and quoted copies before
   // spending any more background budget. Replies contribute evidence but survive.
-  const echoes = new Set<string>();
+  const sends: ConfirmedSends = new Map();
   const first = new Set(selected);
   const second = new Set<string>();
   function expand(frontier: Set<string>) {
@@ -166,14 +170,13 @@ export function forgetGraph(db: DatabaseSync, root: string) {
         }
       }
       const priorSize = selected.size;
-      const copies = messageCopies(db, selected, echoes);
+      const priorSends = sends.size;
+      const copies = messageCopies(db, selected, sends);
       for (const id of copies.deliveries) take(id);
       for (const id of copies.replies.keys()) if (strong || !first.has(id)) frontier.add(id);
       const actions = actionEdits(db, new Set([...selected, ...copies.replies.keys()]), copies);
-      for (const id of sentEchoes(db, actions.redacted)) {
-        if (!selected.has(id)) { echoes.add(id); take(id); }
-      }
-      if (selected.size === priorSize && visited.size === frontier.size) return { copies, actions };
+      collectConfirmedSends(db, actions.redacted, sends);
+      if (sends.size === priorSends && selected.size === priorSize && visited.size === frontier.size) return { copies, actions };
     }
   }
   const initial = expand(first);
@@ -198,8 +201,15 @@ export function forgetGraph(db: DatabaseSync, root: string) {
       pending.add(id);
       revisions.push([key, id, digest(map[id])]);
     }
-    // A receipt alone can establish descendants, never ownership of a loose file.
-    if (work || pending.has(id)) {
+    // An interrupted task can outlive both the pending map and its receipt. Legacy
+    // jobs require explicit review too, but only a file proof can authorize unlink.
+    const residual = !work && !pending.has(id) && (Object.hasOwn(remnants, id) || hasDrawingFiles(db, id));
+    if (residual) {
+      drawings.deleted.push(id);
+      drawings.total++;
+    }
+    if (Object.hasOwn(remnants, id)) revisions.push(['remnant', id, remnants[id]]);
+    if (work || pending.has(id) || residual) {
       files.push(id);
       revisions.push([id, ownershipVersion(db, id)]);
     }
@@ -220,7 +230,12 @@ export function forgetGraph(db: DatabaseSync, root: string) {
       for (const id of pending) if (object(map[id])) { delete map[id]; changed = true; }
       if (changed) db.prepare('UPDATE settings SET value=? WHERE key=?').run(json(map), key);
     }
+    if (files.some(id => Object.hasOwn(remnants, id))) {
+      for (const id of files) delete remnants[id];
+      if (Object.keys(remnants).length) db.prepare("UPDATE settings SET value=? WHERE key='drawingRecoveryRemnants'").run(json(remnants));
+      else db.exec("DELETE FROM settings WHERE key='drawingRecoveryRemnants'");
+    }
     enqueueDrawingCleanup(db, files);
   };
-  return { summary, selected, copies, actions, revisions, applyDrawings, works, tasks };
+  return { summary, selected, copies, actions, sends, revisions, applyDrawings, works, tasks };
 }

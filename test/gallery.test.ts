@@ -2,6 +2,7 @@ import { beginAction } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stageDrawingOriginal } from './drawing-recovery.js';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -104,7 +105,7 @@ test('a tracked generation interrupted after file commit recovers its catalog an
     const key = id(), sources = [{ id: 'e:source', person: 'qq:user:7', conversation: 'qq:900:group:100', text: 'A fox' }];
     h.store.setSetting('drawingsUnderWay', { [key]: { prompt: 'A fox', model: 'original-model', startedAt: 1234, sources: ['e:source'], context: sources } });
     mkdirSync(h.library.dir, { recursive: true });
-    writeFileSync(join(h.library.dir, `${key.slice(8)}.png`), png);
+    stageDrawingOriginal(h.store, h.library.dir, key, png);
     await drawings.recover();
     assert.equal(h.library.get(key)?.model, 'original-model');
     assert.equal(h.library.get(key)?.createdAt, 1234); assert.deepEqual(h.library.get(key)?.sources, sources);

@@ -6,7 +6,7 @@ import type { ResolvedMedia } from '../../app-sdk.js';
 import { closestLine, unit } from '../../embedding.js';
 import { parsePersonRef, requireConversationRef, type EventSource } from '../../identity.js';
 import { drawingMedia, drawingParents } from '../../store/drawing-provenance.js';
-import { drawingIdPattern, drawingForgotten, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, registerDrawingWriter } from '../../store/drawing-files.js';
+import { drawingIdPattern, drawingForgotten, initializeDrawingOwners, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, registerDrawingWriter, verifiedDrawingOriginal } from '../../store/drawing-files.js';
 
 export { drawingIdPattern };
 export const REFERENCE_ANCHOR_TAGS = ['reference', 'character-sheet'] as const;
@@ -186,6 +186,7 @@ export class DrawingLibrary {
 
   initialize() {
     registerDrawingWriter(this.db, this.dir);
+    initializeDrawingOwners(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS gallery_drawings(id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS gallery_vectors(drawing_id TEXT PRIMARY KEY, model TEXT NOT NULL, content TEXT NOT NULL, vector BLOB NOT NULL);`);
     this.db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('galleryDirectory', JSON.stringify(this.dir));
@@ -262,14 +263,14 @@ export class DrawingLibrary {
 
   /** Recover only a tracked generation interrupted between committing its file and catalog entry. */
   async recoverGeneration(id: string, info: Parameters<DrawingLibrary['save']>[3]) {
-    if (drawingForgotten(this.db, id) || this.get(id)) return;
-    for (const extension of Object.keys(formats)) {
-      const image = this.original(id, extension);
-      if (image) {
-        await this.save(id, image.data, extension, info);
-        return;
-      }
-    }
+    if (drawingForgotten(this.db, id)) return false;
+    const existing = this.get(id);
+    if (existing?.deletedAt) return false;
+    const image = verifiedDrawingOriginal(this.db, id, this.dir, Object.keys(formats));
+    if (!image) return false;
+    if (existing) return existing.id === id && existing.extension === image.extension;
+    await this.catalog(id, image.bytes, image.extension, info);
+    return true;
   }
 
   sources(ids: string[]): DrawingSource[] {
@@ -320,7 +321,11 @@ export class DrawingLibrary {
     } finally {
       rmSync(temporary, { force: true });
     }
-    // Commit the original and its provenance before deriving expendable previews.
+    await this.catalog(id, data, extension, info);
+  }
+
+  /** Both callers already have a verified original. Only write the catalog and preview. */
+  private async catalog(id: string, data: Buffer, extension: string, info: Parameters<DrawingLibrary['save']>[3]) {
     const { references, transparentBackground, size, aspectRatio, ...base } = info;
     const directIds = base.sourceIds ?? base.sources.map(source => source.id);
     const parents = drawingParents(this.db, [...directIds, ...(references ?? []).flatMap(ref => ref.eventId ?? [])]);

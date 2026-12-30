@@ -216,7 +216,7 @@ export class Store {
     });
   }
   close() { try { this.releaseDaemon?.(); } finally { this.db.close(); } }
-  isMessageForgotten(chat: string, id: string) { return isMessageForgotten(this.db, chat, id); }
+  isMessageForgotten(chat: string, id: string, instance?: string) { return isMessageForgotten(this.db, chat, id, instance); }
   bindPlatformAccount(instance: string, identity: PlatformIdentity) {
     this.transaction(() => {
       const accounts = this.setting<Record<string, PlatformIdentity>>('platformAccounts', {});

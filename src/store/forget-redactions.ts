@@ -1,8 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { forgetGraph } from './forget-graph.js';
-import { readEventRow, readSetting } from './queries.js';
+import { readSetting } from './queries.js';
 import { legacyUpdateReceipts } from './legacy-messages.js';
-import { nativeMessage, sentMessageIds, withoutForgottenQuotes, type messageCopies } from './quotes.js';
+import { sentMarker, sentMessageIds, withoutForgottenQuotes, type ConfirmedSends, type messageCopies } from './quotes.js';
 import { eventRef, json, parse, personLinkTraceSql } from './schema.js';
 import { drawingMedia } from './drawing-provenance.js';
 import { parseConversationRef } from '../identity.js';
@@ -42,36 +42,32 @@ export function actionEdits(db: DatabaseSync, chosen: Set<string>, copies: Retur
 
 // A native ID has meaning only inside its app account and canonical conversation.
 // Only a confirmed send can identify a local echo. A lookup or upload may also return an id.
-export function sentEchoes(db: DatabaseSync, redacted: Set<string>) {
-  const echoes = new Set<string>();
-  if (!redacted.size) return echoes;
-  const events = db.prepare(`SELECT * FROM events WHERE conversation_ref=? AND kind IN ('message','notice:message_update')
-    AND json_extract(source,'$.own')=1 AND (json_extract(source,'$.messageId') IS NULL OR json_extract(source,'$.messageId') IN (SELECT value FROM json_each(?)))`);
+export function collectConfirmedSends(db: DatabaseSync, redacted: Set<string>, sends: ConfirmedSends) {
+  if (!redacted.size) return;
   for (const row of db.prepare(`SELECT a.kind,a.chat_action,a.conversation,a.result,EXISTS(
     SELECT 1 FROM action_resolutions r WHERE r.action_id=a.id AND r.after_status='success'
       AND r.id=json_extract(a.result,'$.resolution.id')) AS resolved
     FROM actions a WHERE a.id IN (SELECT value FROM json_each(?)) AND a.status='success'
       AND a.conversation IS NOT NULL AND a.chat_action IS NOT 0 AND a.result IS NOT NULL`).iterate(json([...redacted]))) {
     const kind = String(row.kind);
-    const match = /^(?:(.+)__|cap:([^:]+):messaging\.)?(createMessage|send(?:Message|_message|GroupMessage|C2CMessage|ChannelMessage|DirectMessage|Text|Media|Link|Photo|MediaGroup|Document|Video|Audio|Voice|Animation|Sticker|_group_msg|_private_msg)?)$/.exec(kind);
+    const match = /^(?:(.+)__|cap:([^:]+):messaging\.)(createMessage|send(?:Message|_message|GroupMessage|C2CMessage|ChannelMessage|DirectMessage|Text|Media|Link|Photo|MediaGroup|Document|Video|Audio|Voice|Animation|Sticker|_group_msg|_private_msg)?)$/.exec(kind);
     if (!match) continue;
     const instance = match[1] ?? match[2];
-    if (!instance && row.chat_action !== 1) continue;
+    if (!instance) continue;
     const chat = String(row.conversation), account = parseConversationRef(chat);
     if (!account) continue;
     const result = parse<any>(row.result);
     const receipt = row.resolved ? result?.originalResult : result;
-    const ids = new Set(sentMessageIds(receipt));
-    if (!ids.size) continue;
-    for (const candidate of events.iterate(chat, json([...ids]))) {
-      const event = readEventRow(candidate), source = event.source;
-      if (!source?.own || source.platform !== account.platform || source.accountId !== account.accountId
-        || (instance && source.instance !== instance) || source.conversation !== chat) continue;
-      const message = nativeMessage(event);
-      if (message && ids.has(message.id)) echoes.add(event.id);
+    for (const item of Array.isArray(receipt) ? receipt : [receipt]) {
+      if (!item || typeof item !== 'object' || item.redacted) continue;
+      const native = item.message_id ?? item.id;
+      if (!(typeof native === 'string' && native) && !Number.isSafeInteger(native)) continue;
+      if (item.author?.id != null && String(item.author.id) !== account.accountId) continue;
+      if (item.channel_id != null && String(item.channel_id) !== account.id) continue;
+      const id = String(native);
+      sends.set(sentMarker(account, instance, chat, id), { chat, id });
     }
   }
-  return echoes;
 }
 
 /** Plan before removing evidence. Only the returned writer mutates anything, after version verification. */

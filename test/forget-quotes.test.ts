@@ -211,3 +211,56 @@ for (const platform of ['telegram', 'discord']) {
     } finally { store.close(); }
   });
 }
+
+test('a missing echo only reaches quotes of a verified own send within the exact app and background layer', () => {
+  const store = new Store(':memory:', true);
+  try {
+    const root = store.receive({ key: 'private', kind: 'fixture', text: 'private', at: Date.now(), payload: {} }, true)!;
+    const plan = store.schedule('first', 'commitment', Date.now() - 1, [root.id]);
+    store.enqueueDue();
+    const wake = String(store.db.prepare('SELECT id FROM events WHERE source_key=?').get(plan.id)!.id);
+    const send = (native: string, status: 'success' | 'failed' | 'unknown', operation = 'createMessage') => {
+      const action = store.beginAction(native, 'discord_main__' + operation, { content: 'caption ' + native },
+        [wake], [], null, 'discord:900:channel:5', true).action;
+      store.finishAction(action.id, status, { id: native, channel_id: '5', author: { id: '900' } });
+      return action;
+    };
+    send('sent', 'success');
+    send('unknown', 'unknown');
+    send('failed', 'failed');
+    send('lookup', 'success', 'getMessage');
+    const manual = send('resolved', 'unknown');
+    store.resolveUnknownAction({ actionId: manual.id, status: 'success', reasonCode: 'confirmed_remote_effect', operator: 'cli', evidence: 'verified' });
+    const quote = (target: string, { instance = 'discord_main', room = '5', account = '900', author = '900' } = {}) => {
+      const id = crypto.randomUUID();
+      return store.receive(toPublishedInboundEvent({
+        kind: 'message', key: id, text: 'independent', actor: 'other', conversation: { type: 'channel', id: room }, messageId: id,
+        payload: { d: { id, channel_id: room, content: 'independent',
+          message_reference: { message_id: target, channel_id: room },
+          referenced_message: { id: target, channel_id: room, author: { id: author }, content: 'quoted caption' },
+        } },
+      }, { platform: 'discord', accountId: account }, instance), true)!;
+    };
+    const affected = [quote('sent'), quote('resolved')];
+    const retained = [quote('sent', { instance: 'discord_other' }), quote('sent', { room: '6' }),
+      quote('sent', { account: '901', author: '901' }), quote('sent', { author: '901' }),
+      quote('unknown'), quote('failed'), quote('lookup')];
+    const note = (source: string) => store.writeMemory({ kind: 'note', title: 'entry', content: 'quoted caption', sources: [source], importance: 4 }, false);
+    const gone = affected.map(event => note(event.id));
+    const kept = retained.map(event => note(event.id));
+    const second = store.schedule('second', 'commitment', Date.now() + 60_000, [gone[0]!.id]);
+    const preview = store.forgetPreview(root.id);
+    for (const item of gone) assert.ok(preview.affectedIds.includes(item.id));
+    assert.deepEqual(store.forget(root.id), preview.affectedIds);
+    for (const item of affected) {
+      assert.equal(store.event(item.id)?.text, 'independent');
+      assert.doesNotMatch(JSON.stringify(store.event(item.id)), /quoted caption/);
+    }
+    for (const item of retained) assert.deepEqual(store.event(item.id)?.payload, item.payload);
+    for (const item of kept) assert.ok(store.memory(item.id));
+    assert.deepEqual(store.wakes().map(wake => wake.id), [second.id]);
+    assert.match(JSON.stringify(quote('sent', { author: '901' })), /quoted caption/);
+    assert.match(JSON.stringify(quote('sent', { instance: 'discord_other' })), /quoted caption/);
+    assert.doesNotMatch(JSON.stringify(quote('sent')), /quoted caption/);
+  } finally { store.close(); }
+});

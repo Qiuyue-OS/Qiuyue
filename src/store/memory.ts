@@ -487,7 +487,7 @@ export class MemoryStore {
     const graph = forgetGraph(this.db, root);
     const edits = redactions(this.db, graph);
     const planVersion = digest([forgetScope(this.db), root, graph.summary, graph.revisions,
-      [...graph.copies.replies], edits.changes]);
+      [...graph.copies.replies], [...graph.sends.keys()].sort(), edits.changes]);
     return { graph, edits, preview: { ...graph.summary, planVersion } };
   }
 
@@ -510,13 +510,14 @@ export class MemoryStore {
       edits.apply();
       graph.applyDrawings();
       const tombstone = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
+      for (const marker of graph.sends.keys()) tombstone.run(marker);
       for (const [id, payload] of replies) this.db.prepare('UPDATE events SET payload=? WHERE id=?').run(json(payload), id);
       for (const selectedId of selected) {
         const event = readEvent(this.db, selectedId);
         if (event) {
           tombstone.run(event.key);
           const marker = forgottenMarker(event);
-          if (marker) tombstone.run(marker);
+          if (marker && !graph.copies.echoes.has(selectedId)) tombstone.run(marker);
         }
         this.db.prepare('DELETE FROM sources WHERE owner_id=? OR source_id=?').run(selectedId, selectedId);
         this.db.prepare('DELETE FROM event_derivations WHERE derived_id=? OR origin_id=?').run(selectedId, selectedId);

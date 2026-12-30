@@ -58,7 +58,7 @@ function directoryId(path: string): string | undefined {
   return identity(stat);
 }
 
-function fingerprint(path: string, knownBytes?: Buffer): Fingerprint {
+function inspectFile(path: string, knownBytes?: Buffer) {
   const stat = lstatSync(path, { bigint: true });
   if (!stat.isFile() || stat.nlink !== 1n) throw new Error('Unsafe drawing file.');
   const file = identity(stat);
@@ -70,7 +70,16 @@ function fingerprint(path: string, knownBytes?: Buffer): Fingerprint {
       bytes = readFileSync(fd);
     } finally { closeSync(fd); }
   }
-  return { file, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  const stamp: Fingerprint = { file, bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  return { stamp, bytes };
+}
+
+function matchesFile(actual: Fingerprint, expected: Fingerprint) {
+  return actual.file === expected.file && actual.bytes === expected.bytes && actual.sha256 === expected.sha256;
+}
+
+export function initializeDrawingOwners(db: DatabaseSync) {
+  db.exec('CREATE TABLE IF NOT EXISTS drawing_owners(id TEXT PRIMARY KEY, data TEXT NOT NULL)');
 }
 
 function hasOwners(db: DatabaseSync) {
@@ -93,6 +102,32 @@ function verifiedRoot(db: DatabaseSync, owner: Ownership) {
     && directoryId(owner.directory) === owner.root;
 }
 
+/** Recovery must not confer ownership. Return the exact bytes checked against the
+ * original pre-rename stamp, without ever calling the fresh-generation writer. */
+export function verifiedDrawingOriginal(db: DatabaseSync, id: string, dir: string, extensions: string[]) {
+  const uuid = drawingIdPattern.exec(id)?.[1];
+  const owner = uuid && ownerOf(db, id);
+  if (!owner || resolve(dir) !== owner.directory) return;
+  try {
+    if (!verifiedRoot(db, owner)) return;
+    for (const extension of extensions) {
+      const name = uuid + '.' + extension;
+      const expected = owner.files[name];
+      if (!expected) continue;
+      const path = join(owner.directory, name);
+      const stat = lstatSync(path, { bigint: true });
+      if (identity(stat) !== expected.file || stat.size !== BigInt(expected.bytes)) return;
+      const { stamp, bytes } = inspectFile(path);
+      if (matchesFile(stamp, expected)) return { extension, bytes };
+    }
+  } catch { /* Unreadable, moved or substituted. Keep the original proof for cleanup. */ }
+}
+
+export function hasDrawingFiles(db: DatabaseSync, id: string) {
+  const owner = ownerOf(db, id);
+  return !!owner && Object.keys(owner.files).length > 0;
+}
+
 /** Bind once at dispatch, including jobs that may be interrupted before a catalog row exists. */
 export function ownDrawing(db: DatabaseSync, id: string, dir: string) {
   if (!drawingIdPattern.test(id)) throw new Error('Invalid drawing ID.');
@@ -105,7 +140,7 @@ export function ownDrawing(db: DatabaseSync, id: string, dir: string) {
   if (!directoryId(directory)) mkdirSync(directory, { recursive: true });
   const root = directoryId(directory);
   if (!root) throw new Error('Cannot verify drawing directory.');
-  db.exec('CREATE TABLE IF NOT EXISTS drawing_owners(id TEXT PRIMARY KEY, data TEXT NOT NULL)');
+  initializeDrawingOwners(db);
   storeOwner(db, id, { database: databaseIdentity(db), directory, root, files: {} });
 }
 
@@ -118,7 +153,7 @@ export function recordDrawingFile(db: DatabaseSync, id: string, path: string, da
   if (resolve(dirname(path)) !== folder) throw new Error('Drawing path outside its original directory.');
   if (thumbnail) owner.thumbnails = directoryId(folder);
   const name = basename(path);
-  const stamp = fingerprint(path, data);
+  const { stamp } = inspectFile(path, data);
   owner.files[thumbnail ? 'thumbnails/' + name : name] = stamp;
   if (finalName) owner.files[finalName] = stamp;
   storeOwner(db, id, owner);
@@ -176,7 +211,7 @@ export function enqueueDrawingCleanup(db: DatabaseSync, ids: string[]) {
       try {
         if (verifiedRoot(db, owner)) {
           for (const name of temporaryNames(owner.directory, uuid)) {
-            owner.files[name] ??= fingerprint(join(owner.directory, name));
+            owner.files[name] ??= inspectFile(join(owner.directory, name)).stamp;
           }
         }
       } catch { /* The committed queue must survive inaccessible directories. */ }
@@ -203,8 +238,7 @@ function removeDrawing(db: DatabaseSync, owner: Ownership, uuid: string) {
     if (!lstatSync(path, { throwIfNoEntry: false })) continue;
     const expected = owner.files[name];
     if (!expected || (name.startsWith('thumbnails/') && !owner.thumbnails)) return false;
-    const actual = fingerprint(path);
-    if (actual.file !== expected.file || actual.bytes !== expected.bytes || actual.sha256 !== expected.sha256) return false;
+    if (!matchesFile(inspectFile(path).stamp, expected)) return false;
     approved.push(name);
   }
   // Check every sibling first. Recheck the binding immediately before each unlink.
@@ -274,7 +308,7 @@ export function rebindRestoredDrawings(db: DatabaseSync, directory: string, empt
       for (const name of names) {
         const path = join(directory, name);
         if (!lstatSync(path, { throwIfNoEntry: false })) continue;
-        const actual = fingerprint(path);
+        const { stamp: actual } = inspectFile(path);
         if (old.files[name]?.sha256 === actual.sha256 && old.files[name]?.bytes === actual.bytes) files[name] = actual;
       }
       storeOwner(db, id, { database: databaseIdentity(db), directory, root, thumbnails, files });

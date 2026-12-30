@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { stageDrawingOriginal } from './drawing-recovery.js';
 import dns from 'node:dns/promises';
 import { once } from 'node:events';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
@@ -838,7 +839,7 @@ test('drawing generates asynchronously, publishes observation with primary image
 
     // Simulate one file having been written to disk before crash.
     mkdirSync(drawingsDir, { recursive: true });
-    writeFileSync(join(drawingsDir, `${writtenBeforeRestart.drawingId.slice(8)}.png`), png);
+    stageDrawingOriginal(store, drawingsDir, writtenBeforeRestart.drawingId, png);
 
     // Restart with a fresh AppManager & AppHost -> recovers scoped + legacy entries cleanly!
     const host2 = new AppHost();

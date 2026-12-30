@@ -1,5 +1,6 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
+import { stageDrawingOriginal } from './drawing-recovery.js';
 import fs, { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
@@ -333,7 +334,7 @@ test('legacy receipts combine valid siblings and all trigger IDs without guessin
   const data = { createdAt: Date.now(), prompt: marker, model: 'fixture', sources: [{ id: a.id }] };
   const interrupted = new Drawings(store, { model: 'unused', paint: async () => png }, gallery.dir);
   store.setSetting('drawingsUnderWay', { [id]: { ...data, startedAt: 1, sources: [a.id], context: data.sources } });
-  writeFileSync(join(gallery.dir, id.slice(8) + '.png'), png);
+  stageDrawingOriginal(store, gallery.dir, id, png);
   const recovery = interrupted.recover();
   const after = drawing();
   store.setSetting('drawingsUnderWay', { ...store.setting<object>('drawingsUnderWay'), [after]: { startedAt: 2, sources: [b.id], prompt: 'keep' } });
@@ -536,7 +537,7 @@ test('unproven legacy catalog ownership never adopts a same-named file or acknow
   assert.throws(() => createBackup(path, config), /drawing forget cleanup/);
 });
 
-for (const mode of [0o300, 0o500, 0o700]) test(`interrupted drawing under ${mode.toString(8)} must enumerate and remove its own temporary file before backup`, async t => {
+for (const recover of [false, true]) for (const mode of [0o300, 0o500, 0o700]) test(`interrupted drawing under ${mode.toString(8)} must remove its temporary file ${recover ? 'after app recovery' : 'on direct forget'}`, async t => {
   const { store, dir, config, path, gallery } = setup(t);
   const root = event(store, marker);
   store.close();
@@ -559,11 +560,28 @@ for (const mode of [0o300, 0o500, 0o700]) test(`interrupted drawing under ${mode
   assert.equal(names.length, 1);
   const temp = join(gallery.dir, names[0]!);
   assert.deepEqual(readFileSync(temp), png);
+  const task = 'drawing:' + names[0]!.slice(0, 36);
+  if (recover) {
+    const restarted = new Store(config.database);
+    const painter = new Drawings(restarted, { model: 'fixture', paint: async () => assert.fail('unexpected dispatch') }, gallery.dir);
+    try {
+      const before = restarted.forgetPreview(root.id);
+      assert.ok(before.pendingDrawingTasks.includes(task));
+      await painter.recover();
+      assert.equal(painter.library.get(task), undefined);
+      assert.deepEqual(restarted.setting('drawingsUnderWay'), {});
+      assert.throws(() => restarted.forget(root.id, { planVersion: before.planVersion, deleteDrawings: true }), /preview/);
+      assert.throws(() => restarted.forget(root.id), /preview/);
+      assert.deepEqual(readFileSync(temp), png);
+    } finally { await painter.stop(); restarted.close(); }
+  }
   const args = ['memory', 'forget', root.id];
   fs.chmodSync(gallery.dir, mode);
   try {
     const preview = await requestControl(config, { args }, path) as any;
-    assert.equal(preview.pendingDrawingTasks.length, 1);
+    assert.equal(preview.hasDrawings, true);
+    assert.deepEqual(preview.pendingDrawingTasks, recover ? [] : [task]);
+    assert.deepEqual(preview.drawings.deleted, recover ? [task] : []);
     const result = await requestControl(config, { args, yes: true, deleteDrawings: true, planVersion: preview.planVersion }, path) as any;
     assert.equal(!!result.fileCleanupPending, mode !== 0o700);
     if (mode !== 0o700) assert.throws(() => createBackup(path, config), /drawing forget cleanup/);
@@ -646,4 +664,111 @@ test('restoring only an unfinished drawing does not bind the job to its old inst
   assert.ok(!result.fileCleanupPending);
   assert.ok(existsSync(file(task.drawingId)));
   assert.equal(createBackup(destination, copy, join(dir, 'empty-copy')).manifest.drawings.count, 0);
+});
+
+for (const variant of ['post', 'post-replaced', 'post-replaced-denied', 'post-empty-B', 'legacy-B', 'same-inode', 'same-bytes'] as const) {
+  test(`interrupted catalog recovery checks the original proof without rewriting the file (${variant})`, async t => {
+    const { store, config, path, dir, gallery, file, confirm } = setup(t);
+    const root = event(store, marker);
+    const id = drawing(), original = file(id);
+    const backup = createBackup(path, config, join(dir, 'before'));
+    store.setSetting('drawingsUnderWay', {
+      [id]: { startedAt: 1, model: 'original', prompt: marker, sources: [root.id], context: gallery.sources([root.id]) },
+    });
+    stageDrawingOriginal(store, gallery.dir, id, png);
+    const proof = () => store.db.prepare('SELECT data FROM drawing_owners WHERE id=?').get(id)?.data;
+    const initial = proof();
+    const held = join(dir, 'held');
+    const switched = variant.endsWith('-B');
+    const directory = switched ? join(dir, 'B') : gallery.dir;
+    const candidate = join(directory, id.slice(8) + '.png');
+    const replacement = Buffer.from(png);
+    replacement[replacement.length - 1] = replacement[replacement.length - 1]! ^ 1;
+    if (switched) fs.mkdirSync(directory);
+    if (variant === 'legacy-B') {
+      store.db.exec('DROP TABLE drawing_owners');
+      writeFileSync(candidate, replacement);
+    } else if (variant.startsWith('post-replaced') || variant === 'same-bytes') {
+      fs.renameSync(original, held);
+      writeFileSync(original, variant === 'same-bytes' ? png : replacement);
+    } else if (variant === 'same-inode') writeFileSync(original, replacement);
+    const checked = existsSync(candidate) ? { ino: fs.statSync(candidate).ino, hash: hash(candidate) } : undefined;
+    const painter = new Drawings(store, { model: 'fixture', paint: async () => assert.fail('unexpected dispatch') }, directory);
+    try {
+      await painter.recover();
+      await painter.recover();
+      assert.deepEqual(store.setting('drawingsUnderWay'), {});
+      if (checked) {
+        assert.equal(fs.statSync(candidate).ino, checked.ino);
+        assert.equal(hash(candidate), checked.hash);
+      } else assert.ok(!existsSync(candidate));
+      const successful = variant === 'post';
+      assert.equal(!!painter.library.get(id), successful);
+      if (successful) {
+        assert.deepEqual(JSON.parse(String(proof())).files[id.slice(8) + '.png'], JSON.parse(String(initial)).files[id.slice(8) + '.png']);
+      } else assert.equal(proof(), variant === 'legacy-B' ? undefined : initial);
+      const plan = store.forgetPreview(root.id);
+      assert.equal(plan.hasDrawings, true);
+      assert.equal(plan.drawings.total, 1);
+      assert.deepEqual(plan.pendingDrawingTasks, []);
+      assert.deepEqual(successful ? plan.drawings.active : plan.drawings.deleted, [id]);
+      assert.throws(() => store.forget(root.id), /preview/);
+      if (variant === 'post-replaced-denied') fs.chmodSync(directory, 0o500);
+      const pending = !successful && variant !== 'post-empty-B';
+      try {
+        const result = handleControl(store, { args: ['memory', 'forget', root.id], yes: true, ...confirm(root.id) }) as any;
+        assert.equal(!!result.fileCleanupPending, pending);
+      } finally { fs.chmodSync(directory, 0o700); }
+      assert.ok(!store.event(root.id));
+      if (pending) {
+        retryDrawingCleanup(store.db);
+        assert.ok(drawingCleanupPending(store.db));
+        assert.equal(fs.statSync(candidate).ino, checked!.ino);
+        assert.equal(hash(candidate), checked!.hash);
+        assert.throws(() => createBackup(path, config, join(dir, 'hot'), undefined, store), /drawing forget cleanup/);
+        assert.throws(() => createBackup(path, config, join(dir, 'cold')), /drawing forget cleanup/);
+        assert.throws(() => restoreBackup(backup.backupDir, path), /drawing forget cleanup/);
+        if (variant === 'legacy-B') {
+          assert.equal(proof(), undefined);
+          assert.deepEqual(readFileSync(original), png);
+          return;
+        }
+        if (variant === 'same-inode') writeFileSync(original, png);
+        else {
+          fs.renameSync(original, join(dir, 'substitute'));
+          fs.renameSync(held, original);
+        }
+        retryDrawingCleanup(store.db);
+        retryDrawingCleanup(store.db);
+      }
+      assert.equal(drawingCleanupPending(store.db), false);
+      assert.equal(existsSync(original), false);
+      assert.equal(createBackup(path, config, join(dir, 'clean'), undefined, store).manifest.drawings.count, 0);
+    } finally { await painter.stop(); }
+  });
+}
+
+test('owner-only remnants and interrupted task evidence outlive different recovery records', async t => {
+  const { store, save, confirm, file, receipt, gallery } = setup(t);
+  const root = event(store, marker), byOwner = await save([root.id]), untracked = drawing();
+  store.db.prepare('DELETE FROM gallery_drawings WHERE id=?').run(byOwner);
+  receipt('drawing', { drawingId: byOwner, sources: [root.id] }, byOwner);
+  receipt('drawing', { drawingId: untracked, sources: [root.id] }, untracked);
+  writeFileSync(file(untracked), png);
+  const interrupted = drawing();
+  store.setSetting('drawingsUnderWay', {
+    [interrupted]: { startedAt: 1, model: 'original', prompt: marker, sources: [root.id], context: gallery.sources([root.id]) },
+  });
+  stageDrawingOriginal(store, gallery.dir, interrupted, png);
+  const otherDir = join(gallery.dir, 'empty');
+  fs.mkdirSync(otherDir);
+  const painter = new Drawings(store, { model: 'test', paint: async () => png }, otherDir);
+  try { await painter.recover(); } finally { await painter.stop(); }
+  store.db.prepare('DELETE FROM events WHERE source_key=?').run(interrupted);
+  assert.deepEqual(new Set(store.forgetPreview(root.id).drawings.deleted), new Set([byOwner, interrupted]));
+  store.forget(root.id, confirm(root.id));
+  assert.equal(existsSync(file(byOwner)), false);
+  assert.equal(existsSync(file(interrupted)), false);
+  assert.deepEqual(readFileSync(file(untracked)), png);
+  assert.equal(drawingCleanupPending(store.db), false);
 });

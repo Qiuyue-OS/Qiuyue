@@ -591,10 +591,11 @@ export class Drawings {
     const scopedUnderWay = this.getUnderWay();
     const legacyUnderWay = this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {}) : {};
     const underWay: UnderWay = { ...legacyUnderWay, ...scopedUnderWay };
+    const recovered = new Set<string>();
     for (const [id, item] of Object.entries(underWay)) {
       const current = this.getUnderWay()[id] ?? (this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {})[id] : undefined);
       if (drawingForgotten(this.store.db, id) || !current || current.startedAt !== item.startedAt) continue;
-      await this.library.recoverGeneration(id, {
+      const verified = await this.library.recoverGeneration(id, {
         prompt: item.prompt,
         model: item.model,
         createdAt: item.startedAt,
@@ -605,23 +606,36 @@ export class Drawings {
         ...(item.size ? { size: item.size } : {}),
         ...(item.aspectRatio ? { aspectRatio: item.aspectRatio } : {}),
       });
+      if (verified) recovered.add(id);
     }
     this.store.transaction(() => {
       // Recovery yielded to preview generation. Preserve newer jobs and never republish removed ones.
       const scoped = this.getUnderWay();
       const legacy = this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {}) : {};
+      const remnants = this.store.setting<Record<string, string[]>>('drawingRecoveryRemnants', {});
+      let changed = false;
       for (const id of Object.keys(underWay)) {
         const current = scoped[id] ?? legacy[id];
         if (!current || current.startedAt !== underWay[id]!.startedAt) continue;
         delete scoped[id];
         delete legacy[id];
+        if (drawingForgotten(this.store.db, id)) continue;
         const { prompt, startedAt, sources, references, transparentBackground, size, aspectRatio } = current;
+        if (!recovered.has(id) && !this.library.get(id) && drawingIdPattern.test(id)) {
+          // Preserve only the interrupted task's evidence. The receipt may expire and
+          // even a legacy job without ownership must remain reviewable, never adopted.
+          remnants[id] = [...new Set([
+            ...sources, ...current.parentDrawingIds ?? [], ...(current.context ?? []).map(source => source.id),
+            ...(references ?? []).flatMap(ref => ref.eventId && ref.drawingId ? [] : ref.eventId ?? ref.drawingId ?? []),
+          ])];
+          changed = true;
+        }
         this.finish(
           id,
           prompt,
           startedAt,
           sources,
-          this.library.image(id) ? undefined : 'The program restarted while the image was being generated.',
+          recovered.has(id) ? undefined : 'The program restarted while the image was being generated.',
           references,
           transparentBackground,
           size,
@@ -629,6 +643,7 @@ export class Drawings {
           current.parentDrawingIds,
         );
       }
+      if (changed) this.store.setSetting('drawingRecoveryRemnants', remnants);
       this.setUnderWay(scoped);
       if (this.hooks?.storage && Object.keys(legacyUnderWay).length) {
         this.store.setSetting('drawingsUnderWay', legacy);

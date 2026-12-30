@@ -922,7 +922,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         permissions,
         isActive: () => state === 'active',
         lifetimeSignal: controller.signal,
-        isForgotten: (chat, id) => store.isMessageForgotten(chat, id),
+        isForgotten: (chat, id) => store.isMessageForgotten(chat, id, instanceId),
         validatePermissions: false,
       });
       boundCatalogs.push(bound);
