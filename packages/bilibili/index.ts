@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { defineApp, parseConversationRef, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
+import { defineApp, resolveAppCredential, parseConversationRef, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
 import catalog from './catalog.json' with { type: 'json' };
 import {
@@ -10,7 +10,6 @@ import {
   canShareInChat,
   chatShareChat,
   chatShareTarget,
-  resolveCredentialEnv,
   sendChatLink,
   type AppStorage,
   type ChatShareArgs,
@@ -435,8 +434,8 @@ export class BilibiliReader implements OnlineReader {
 }
 
 export function setup(ctx: AppContext) {
-  const options = ctx.settings as NetworkSettings & { cookieEnv?: string; favoriteFolderId: number };
-  const cookieEnv = resolveCredentialEnv(ctx, options.cookieEnv, DEFAULT_COOKIE_ENV, true);
+  const options = ctx.settings as NetworkSettings & { favoriteFolderId: number };
+  const cookieEnv = resolveAppCredential(manifest, ctx.tokenEnv, ctx.settings).effective;
   const toolRef = (op: string) => `${ctx.instanceId}__${op}`;
   const reader = new BilibiliReader(
     new PlatformNetwork(ctx.appId, ctx.storage, options),

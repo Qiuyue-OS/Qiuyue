@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import {
   defineApp, errorText, type AppContext, type AppDeclarativeViewData, type AppManifest, type MediaLocation,
 } from '../../src/app-sdk.js';
-import { canShareInChat, chatShareChat, chatShareTarget, liveReadings, readingSourceIds, sendChatLink, type NetworkSettings } from '../online-reading/index.js';
+import { chatShareChat, chatShareTarget, liveReadings, readingSourceIds, sendChatLink, type NetworkSettings } from '../online-reading/index.js';
 import manifest from './app.json' with { type: 'json' };
 import catalog from './catalog.json' with { type: 'json' };
 
@@ -537,7 +537,7 @@ export function setup(ctx: AppContext) {
   });
   ctx.tool({
     ...operation('share'), experienceKind: 'share', stale: true,
-    available: apps => canShareInChat(apps) && !!apps.providers?.('messaging.sendLink').length,
+    available: apps => !!apps.providers?.('messaging.sendLink').length,
     chatTarget: (args, apps) => chatShareChat(apps, args),
     async execute(args, call) {
       const id = videoId(args), url = watch(id);

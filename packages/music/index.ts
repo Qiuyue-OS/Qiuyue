@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import {
   defineApp,
+  resolveAppCredential,
   type AppCall,
   type AppContext,
   type AppDeclarativeViewData,
@@ -16,7 +17,6 @@ import {
   canShareInChat,
   chatShareChat,
   chatShareTarget,
-  resolveCredentialEnv,
   sendChatLink,
   type AppStorage,
   type ChatShareArgs,
@@ -24,7 +24,6 @@ import {
 } from '../online-reading/index.js';
 
 const manifest = manifestJson as AppManifest;
-const DEFAULT_API_KEY_ENV = 'MUSIC_API_TOKEN';
 
 export interface MusicSettings extends NetworkSettings {
   country: string;
@@ -608,7 +607,7 @@ export class MusicClient {
 
 export function setup(ctx: AppContext) {
   const settings = ctx.settings as MusicSettings;
-  const credentialEnv = resolveCredentialEnv(ctx, settings.apiKeyEnv, DEFAULT_API_KEY_ENV);
+  const credentialEnv = resolveAppCredential(manifest, ctx.tokenEnv, ctx.settings).effective;
   const network = new PlatformNetwork(ctx.appId, ctx.storage, settings);
   const client = new MusicClient(network, ctx.storage, settings, () => ctx.credential(credentialEnv), ctx.instanceId);
   const toolRef = (op: string) => `${ctx.instanceId}__${op}`;

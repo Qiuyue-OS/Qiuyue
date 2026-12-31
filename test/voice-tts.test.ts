@@ -588,6 +588,10 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   // Verify stale, endsThought, and chatTarget hooks across QQ and Telegram.
   assert.equal(host.endsThought('voice_main__send', {}), true);
   assert.equal(host.chatTarget('voice_main__send', { voiceId, group_id: 100 }, true), `qq:${QQ_ACCOUNT_ID}:group:100`);
+  const conversation = `qq:${QQ_ACCOUNT_ID}:group:100`;
+  assert.equal(host.chatTarget('voice_main__send', { voiceId, conversation }, true), conversation);
+  await assert.rejects(sendTool.execute('wrong-account', { voiceId, conversation: 'qq:999999999:group:100' }), /No QQ|not available/);
+  assert.equal(qqSent.length, 0);
   assert.equal(host.chatTarget('voice_main__send', { voiceId, user_id: 7 }, true), `qq:${QQ_ACCOUNT_ID}:private:7`);
   assert.equal(host.chatTarget('voice_main__send', { voiceId, chat_id: -100123, message_thread_id: 5 }, true), `telegram:${TG_ACCOUNT_ID}:thread:-100123%2F5`);
 

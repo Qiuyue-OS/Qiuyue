@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { defineApp, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
+import { defineApp, resolveAppCredential, type AppCall, type AppContext, type AppManifest, type MediaLocation } from '../../src/app-sdk.js';
 import manifestJson from './app.json' with { type: 'json' };
 import catalog from './catalog.json' with { type: 'json' };
 import {
@@ -10,7 +10,6 @@ import {
   canShareInChat,
   chatShareChat,
   chatShareTarget,
-  resolveCredentialEnv,
   sendChatLink,
   type AppStorage,
   type ChatShareArgs,
@@ -21,7 +20,6 @@ import {
 } from '../online-reading/index.js';
 
 const manifest = manifestJson as AppManifest;
-const DEFAULT_TOKEN_ENV = 'XIAOHONGSHU_TOKEN';
 
 const text = (value: unknown, max = 1000) => String(value ?? '').slice(0, max);
 const idPattern = /^[a-f\d]{24}$/i;
@@ -313,8 +311,8 @@ export class XiaohongshuReader implements OnlineReader {
 }
 
 export function setup(ctx: AppContext) {
-  const options = ctx.settings as NetworkSettings & { baseUrl: string; tokenEnv?: string };
-  const tokenEnv = resolveCredentialEnv(ctx, options.tokenEnv, DEFAULT_TOKEN_ENV, true);
+  const options = ctx.settings as NetworkSettings & { baseUrl: string };
+  const tokenEnv = resolveAppCredential(manifest, ctx.tokenEnv, ctx.settings).effective;
   const toolRef = (op: string) => `${ctx.instanceId}__${op}`;
   const reader = new XiaohongshuReader(
     new PlatformNetwork(ctx.appId, ctx.storage, options),

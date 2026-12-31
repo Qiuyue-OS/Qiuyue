@@ -1049,6 +1049,12 @@ test('Bilibili card sharing requires explicit instance when multiple QQ app inst
   assert.equal(result.instance, 'qq_alt');
   assert.deepEqual(sentTo, ['qq_alt']);
   assert.equal(f.store.actions().find(item => item.id === result.actionId)?.conversation, `qq:${QQ_ALT_ID}:group:100`);
+
+  // A canonical address already names the account, even with a pre-capability QQ App.
+  const conversation = `qq:${QQ_MAIN_ID}:group:100`;
+  await assert.rejects(share({ input: video, conversation, instance: 'qq_alt' }), /not available|does not match/);
+  await share({ input: video, conversation });
+  assert.deepEqual(sentTo, ['qq_alt', 'qq_main']);
 });
 
 test('Xiaohongshu sharing sends the note link alone in one QQ message, with the token it needs to open, and preserves unknown outcomes', async t => {

@@ -1,7 +1,7 @@
 {
   "id": "rss",
   "apiVersion": 3,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "RSS",
   "description": "Browse RSS, Atom and JSON Feed subscriptions, read public articles in pages, save local bookmarks and share links in chat.",
   "management": {
