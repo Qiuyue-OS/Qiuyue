@@ -232,6 +232,35 @@ A chat App with an account trait can declare [`chatPresentation`](../sdk/app-sdk
 - `attachments` reads MIME-typed files. For typed message arrays, `segments` selects picture, caption and drawing fields. Paths are dot-separated property names. `sentDrawingFields` selects gallery references in send arguments. A gallery preview requires a successful send with a message ID.
 - Use exact public HTTPS hosts in `imageHosts`. If present, `permissions.network` narrows this list. WebUI checks redirects and image bytes, limits downloads to 5 MiB per image and exposes only signed same-origin preview paths to the operator. Expired URLs fall back to a placeholder.
 
+Declare replies and shared cards under `chatPresentation` when the App uses typed message segments. For example, the following rules apply to a `blocks` array in both incoming events and send arguments.
+
+```json
+{
+  "segments": {
+    "path": "blocks",
+    "kindField": "type",
+    "textKind": "text",
+    "textField": "body",
+    "reply": { "kind": "reference", "idField": "key", "marker": "<reply:{id}>" },
+    "card": {
+      "kind": "embed",
+      "dataField": "data",
+      "marker": "<post>",
+      "titleFields": ["post.title", "summary"],
+      "sourceFields": ["author.name"],
+      "descriptionFields": ["post.caption"],
+      "imageFields": ["post.cover"],
+      "urlFields": ["post.permalink"],
+      "linkHosts": ["posts.example.org"]
+    }
+  }
+}
+```
+
+- `reply.idField` selects a string or integer message ID within the same conversation. WebUI looks up the retained original and shows an excerpt or image. Use `marker` only for placeholders the App adds to the stored text. A reply marker can include `{id}`.
+- `card.dataField` selects an object or a JSON-encoded object of up to 65,536 characters. Omit it to read the segment itself. Each list of paths gives alternatives in priority order. A card needs a title. WebUI examines up to four card segments per message and keeps the original text when parsing fails.
+- Received covers use the same `imageHosts` rules as chat images. Only HTTPS links on exact `linkHosts` without credentials, custom ports, query strings or fragments open on click. A card without an eligible link still shows its content.
+
 ### Declarative traits
 
 | Trait | Type | Default | Runtime semantics |

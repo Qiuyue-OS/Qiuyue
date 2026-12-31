@@ -2036,3 +2036,79 @@ test('an independent chat App can project images offline and revoke them through
     assert.equal(fetched, 3);
   } finally { await env.close(); }
 });
+
+test('declared segments render retained replies, cards, and scoped image previews across pages', async () => {
+  const fetched: string[] = [];
+  const env = await createEnv({ async fetchConversationImage(url, options) {
+    options.checkUrl!(new URL(url));
+    fetched.push(url);
+    return { url, data: Buffer.from('GIF89a'), type: 'image/gif' };
+  } });
+  try {
+    enableQq(env);
+    const path = join(env.dir, 'apps', 'snowluma', 'app.json');
+    const app = JSON.parse(readFileSync(path, 'utf8'));
+    Object.assign(app.chatPresentation.segments, {
+      reply: { kind: 'reply', idField: 'data.id', marker: '[Quoted message {id}]' },
+      card: { kind: 'json', dataField: 'data.data', marker: '[json]', titleFields: ['detail.title'],
+        sourceFields: ['detail.app'], descriptionFields: ['detail.desc'], imageFields: ['detail.pic'],
+        urlFields: ['detail.link'], linkHosts: ['share.example.org'] },
+    });
+    writeFileSync(path, JSON.stringify(app));
+    const db = new DatabaseSync(env.dbPath);
+    const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
+    const actor = personRef('qq', '34567');
+    const source = { instance: 'qq_main', platform: 'qq', accountId: '12345', conversation, actor, actorName: 'Lin', own: false };
+    const pic = 'https://gchat.qpic.cn/photo?rkey=HIDDEN';
+    const thumb = 'https://gchat.qpic.cn/cover?rkey=HIDDEN';
+    const reply = (id: number) => ({ type: 'reply', data: { id } });
+    const body = (text: string) => ({ type: 'text', data: { text } });
+    const card = { type: 'json', data: { data: JSON.stringify({ detail: {
+      title: 'On the hill', app: 'Travel', desc: 'view sk-synthetic-secret-value-999',
+      link: 'https://share.example.org/5', pic: thumb, raw: 'PRIVATE_RAW',
+    } }) } };
+    insertEvent(db, { id: 'e:pic', at: 100, conversation, actor, text: '[image]', source: { ...source, messageId: '-8' },
+      payload: { message: [{ type: 'image', data: { url: pic } }] } });
+    insertEvent(db, { id: 'e:foreign', at: 110, conversation, actor, text: 'other instance',
+      source: { ...source, instance: 'different', messageId: '-8' } });
+    insertEvent(db, { id: 'e:reply', at: 200, conversation, actor, text: '[Quoted message -8]Nice', source: { ...source, messageId: '9' },
+      payload: { message: [reply(-8), body('Nice')] } });
+    insertAction(db, { id: 'a:reply', kind: 'qq_main__send_group_msg', conversation, at: 300, status: 'success',
+      args: { message: [reply(9), body('Indeed')] }, result: { message_id: 10 } });
+    insertEvent(db, { id: 'e:share', at: 400, conversation, actor, text: '[json]', source, payload: { message: [card] } });
+    db.close();
+    const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
+    const url = '/api/conversations/' + key + '/messages?limit=1';
+    const list = await env.req('/api/conversations?platform=qq');
+    assert.equal(list.json.items[0].snippet.text, 'On the hill');
+    const first = await env.req(url);
+    const share = first.json.items[0];
+    assert.equal(share.text, '');
+    assert.equal(share.cards[0].title, 'On the hill');
+    assert.equal(share.cards[0].url, 'https://share.example.org/5');
+    assert.equal(share.cards[0].source, 'Travel');
+    assert.doesNotMatch(JSON.stringify(first.json), /HIDDEN|PRIVATE_RAW|sk-synthetic-secret-value-999/);
+    const next = async (page: any) => env.req(url + '&before=' + page.json.nextBefore);
+    const second = await next(first);
+    assert.equal(second.json.items[0].text, 'Indeed');
+    assert.equal(second.json.items[0].replyTo.text, 'Nice');
+    const third = await next(second);
+    const message = third.json.items[0];
+    assert.equal(message.text, 'Nice');
+    assert.equal(message.replyTo.speakerName, 'Lin');
+    assert.equal(message.replyTo.imageOnly, true);
+    assert.doesNotMatch(JSON.stringify(third.json), /HIDDEN|other instance|Quoted message/);
+    assert.equal((await next(third)).status, 200);
+    assert.deepEqual(fetched, []);
+    assert.equal((await env.req(share.cards[0].imageUrl)).status, 200);
+    assert.equal((await env.req(message.replyTo.imageUrl)).status, 200);
+    assert.deepEqual(fetched, [thumb, pic]);
+    const writer = new DatabaseSync(env.dbPath);
+    writer.exec("DELETE FROM events WHERE id IN ('e:pic','e:share')");
+    writer.close();
+    assert.equal((await env.req(share.cards[0].imageUrl)).status, 404);
+    assert.equal((await env.req(message.replyTo.imageUrl)).status, 404);
+    const missing = (await env.req('/api/conversations/' + key + '/messages')).json.items.find((m: any) => m.id === 'e:reply');
+    assert.deepEqual(missing.replyTo, { id: '-8', text: '', speakerName: null });
+  } finally { await env.close(); }
+});

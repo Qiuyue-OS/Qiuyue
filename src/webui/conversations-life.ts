@@ -10,8 +10,8 @@ import { redactActionText } from '../store/conversations.js';
 import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
 import { parse } from '../store/schema.js';
 import { LOCAL_VOICE_REF_RE } from './app-media.js';
-import { chatAttachments, chatImageOnly, chatSendContent, type AppChatPresentation } from '../app-sdk.js';
-import { chatMedia, imageScope, peerAvatar, roomAvatar, effectivePresentation } from './conversation-images.js';
+import { chatAttachments, chatImageOnly, chatSegmentContent, chatSendContent, type AppChatPresentation } from '../app-sdk.js';
+import { cardPreview, chatMedia, imageScope, peerAvatar, roomAvatar, effectivePresentation } from './conversation-images.js';
 import type { ConfiguredChatInstance, ConversationCapabilities, ConversationKeyTuple, SafeMediaDescriptor } from './conversation-types.js';
 
 export type SpeakerRole = 'owner' | 'resident' | 'peer';
@@ -46,6 +46,21 @@ export interface ConversationListItem {
   snippet: ConversationSnippet | null;
 }
 
+interface QuotePreview {
+  speakerName: string | null;
+  text: string;
+  imageOnly?: boolean;
+  imageUrl?: string;
+}
+
+interface ConversationCard {
+  title: string;
+  description?: string;
+  source?: string;
+  url?: string;
+  imageUrl?: string;
+}
+
 export interface ConversationMessageItem {
   id: string;
   avatarUrl?: string;
@@ -55,7 +70,8 @@ export interface ConversationMessageItem {
   imageOnly?: boolean;
   speakerName: string | null;
   text: string;
-  replyTo: { id: string; speakerName: string | null; text: string } | null;
+  replyTo: ({ id: string } & QuotePreview) | null;
+  cards?: ConversationCard[];
   media: SafeMediaDescriptor[];
   delivery: {
     status: 'success' | 'failed' | 'unknown' | 'pending';
@@ -398,6 +414,29 @@ function extractActionText(args: Record<string, unknown>, presentation?: AppChat
     return typeof args.title === 'string' && args.title.trim() ? `${args.title.trim()}\n${args.url.trim()}` : args.url.trim();
   }
   return '';
+}
+
+// Only project display fields. Never send a serialized card or its signed
+// source image to the client, including in snippets and quoted excerpts.
+function projectContent(p: AppChatPresentation | undefined, data: unknown, body: string, secrets: readonly string[],
+  preview?: (i: number, target: string) => string) {
+  const parts = chatSegmentContent(p, data, body);
+  const text = scrubText(parts.text, secrets);
+  const cards = parts.cards.map((card, index): ConversationCard => ({
+    title: scrubText(card.title, secrets, 200),
+    source: scrubText(card.source, secrets, 80) || undefined,
+    description: scrubText(card.description, secrets, 400) || undefined,
+    url: card.url && scrubText(card.url, secrets) === card.url ? card.url : undefined,
+    imageUrl: card.target && preview?.(index, card.target),
+  }));
+  return { text, replyId: parts.replyId, cards, summary: text || cards[0]?.title || '' };
+}
+
+function projectSend(p: AppChatPresentation | undefined, args: Record<string, unknown>, secrets: readonly string[]) {
+  // A send's caption already omits non-text segments, including reply markers.
+  const projected = projectContent(p, args, '', secrets);
+  const text = scrubText(extractActionText(args, p), secrets);
+  return { ...projected, text, summary: text || projected.summary };
 }
 
 function extractReplyInfo(
@@ -811,7 +850,7 @@ export function listConversationsReadOnly(
             : rawStatus === 'pending' ? 'pending' : 'unknown';
           const text = deliveryState === 'unknown'
             ? null
-            : result?.redacted ? null : scrubText(extractActionText(args, inst.presentation), secrets, 160) || null;
+            : result?.redacted ? null : projectSend(inst.presentation, args, secrets).summary.slice(0, 160) || null;
           const sentImage = inst.presentation && deliveryState === 'success' && !!extractActionMessageId(result)
             && chatSendContent(inst.presentation, args).drawings.length > 0;
           snippet = {
@@ -835,13 +874,14 @@ export function listConversationsReadOnly(
             ? evSource.actorName.trim()
             : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
+          const content = projectContent(inst.presentation, evPayload, String(latestEv.text ?? ''), secrets);
           const attachments = inst.presentation ? chatAttachments(inst.presentation, evPayload) : [];
           const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
             || attachments.length > 0
             || externalAttachmentDescriptors(inst.platform, evPayload).length > 0;
           snippet = {
-            imageOnly: inst.presentation && chatImageOnly(inst.presentation, String(latestEv.text ?? ''), attachments),
-            text: scrubText(String(latestEv.text ?? ''), secrets, 160) || null,
+            imageOnly: inst.presentation && chatImageOnly(inst.presentation, content.text, attachments),
+            text: content.summary.slice(0, 160) || null,
             speakerRole,
             speakerName: rawActorName ? scrubText(rawActorName, secrets, 80) : null,
             deliveryState: null,
@@ -1101,7 +1141,7 @@ export function readConversationMessagesReadOnly(
         if (row && isChatSendAction(String(row.kind), row.chat_action)) {
           const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-          const text = result?.redacted ? '' : scrubText(extractActionText(args, inst.presentation), secrets, 4000);
+          const text = result?.redacted ? '' : projectSend(inst.presentation, args, secrets).summary;
           anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
@@ -1121,7 +1161,7 @@ export function readConversationMessagesReadOnly(
             id: String(row.id),
             at: Number(row.at),
             speakerRole: rawEventRole(evSource, actorRef),
-            text: scrubText(String(row.text ?? ''), secrets, 4000),
+            text: projectContent(inst.presentation, safeParse(row.payload, {}), String(row.text ?? ''), secrets).summary,
             deliveryStatus: null,
           });
         }
@@ -1318,13 +1358,28 @@ export function readConversationMessagesReadOnly(
     const pageEntries = selectedEntries.slice(0, limit);
 
     // Project ONLY the <= limit returned items (name cache, media, quotes).
-    const pageByMessageId = new Map<string, { at: number; speakerName: string | null; text: string }>();
-    const recordPageMessage = (msgId: string | undefined, at: number, speakerName: string | null, text: string) => {
+    const presentation = inst.presentation;
+    function projectEvent(row: Record<string, any>, payload: Record<string, any>) {
+      const content = projectContent(presentation, payload, String(row.text ?? ''), secrets,
+        presentation && ((i, target) => cardPreview(images, rawKey, presentation, Number(row.rowid), String(row.id), i, target)));
+      const attachments = presentation ? chatAttachments(presentation, payload) : [];
+      const imageOnly = presentation && chatImageOnly(presentation, content.text, attachments);
+      const media = presentation && attachments.length
+        ? chatMedia(images, rawKey, presentation, Number(row.rowid), String(row.id), attachments)
+        : externalAttachmentDescriptors(platform, payload);
+      const quote = imageOnly
+        ? { text: '', imageOnly: true, imageUrl: media[0]?.url }
+        : { text: content.summary.slice(0, 120), imageUrl: content.cards[0]?.imageUrl };
+      return { ...content, imageOnly, media, quote };
+    }
+
+    const pageByMessageId = new Map<string, QuotePreview & { at: number }>();
+    const recordPageMessage = (msgId: string | undefined, at: number, preview: QuotePreview) => {
       if (!msgId) return;
       const existing = pageByMessageId.get(msgId);
       // Keep the latest version when the same message ID was edited.
       if (!existing || at >= existing.at) {
-        pageByMessageId.set(msgId, { at, speakerName, text: text.slice(0, 120) });
+        pageByMessageId.set(msgId, { at, ...preview });
       }
     };
 
@@ -1337,14 +1392,16 @@ export function readConversationMessagesReadOnly(
         const msgId = extractActionMessageId(result);
         const status = String(row.status);
         const deliveryStatus = deliveryStatusOf(status);
-        const text = result?.redacted ? '' : scrubText(extractActionText(args, inst.presentation), secrets, 4000);
+        const content = projectSend(presentation, result?.redacted ? {} : args, secrets);
+        const { text, cards, replyId } = content;
         const media = inst.platform === 'local'
           ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
           : inst.presentation && status === 'success' && msgId
           ? chatSendContent(inst.presentation, args).drawings.flatMap(ref => drawingPreview(gallery, ref))
           : [];
-        const replyInfo = extractReplyInfo(platform, {}, args, roomId);
-        recordPageMessage(msgId, entry.at, null, text);
+        const replyInfo = result?.redacted ? undefined : (extractReplyInfo(platform, {}, args, roomId)
+          ?? (replyId ? { id: replyId, sameChat: true } : undefined));
+        recordPageMessage(msgId, entry.at, { speakerName: null, text: content.summary.slice(0, 120) });
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1352,6 +1409,7 @@ export function readConversationMessagesReadOnly(
           speakerRef: null,
           speakerName: null,
           text,
+          ...(cards.length ? { cards } : {}),
           replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
           media,
           delivery: {
@@ -1362,7 +1420,7 @@ export function readConversationMessagesReadOnly(
         };
         pageItemsWithMeta.push({
           item,
-          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus }),
+          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.summary, deliveryStatus }),
           replySameChat: replyInfo?.sameChat ?? false,
           stream: entry.stream,
           rowid: entry.rowid,
@@ -1380,14 +1438,14 @@ export function readConversationMessagesReadOnly(
           ? evSource.actorName.trim()
           : actorRef ? resolveActorName(actorRef) : undefined;
         const speakerName = rawActorName ? scrubText(rawActorName, secrets, 80) : null;
-        const text = scrubText(String(row.text ?? ''), secrets, 4000);
-        const attachments = inst.presentation ? chatAttachments(inst.presentation, evPayload) : [];
+        const content = projectEvent(row, evPayload);
+        const { text, cards, replyId, imageOnly } = content;
         const media = inst.platform === 'local'
           ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
-          : inst.presentation && attachments.length ? chatMedia(images, rawKey, inst.presentation, entry.rowid, entry.id, attachments)
-          : externalAttachmentDescriptors(inst.platform, evPayload);
-        const replyInfo = extractReplyInfo(inst.platform, evPayload, undefined, roomId);
-        recordPageMessage(msgId, entry.at, speakerName, text);
+          : content.media;
+        const replyInfo = extractReplyInfo(inst.platform, evPayload, undefined, roomId)
+          ?? (replyId ? { id: replyId, sameChat: true } : undefined);
+        recordPageMessage(msgId, entry.at, { speakerName, ...content.quote });
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1395,16 +1453,17 @@ export function readConversationMessagesReadOnly(
           speakerRef: actorRef,
           avatarUrl: speakerRole === 'peer' ? peerAvatar(images, rawKey, inst, chatType, actorRef,
             { rowid: entry.rowid, id: entry.id, payload: evPayload }) : undefined,
-          imageOnly: inst.presentation && chatImageOnly(inst.presentation, text, attachments),
+          imageOnly,
           speakerName,
           text,
+          ...(cards.length ? { cards } : {}),
           replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
           media,
           delivery: null,
         };
         pageItemsWithMeta.push({
           item,
-          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: item.text, deliveryStatus: null }),
+          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.summary, deliveryStatus: null }),
           replySameChat: replyInfo?.sameChat ?? false,
           stream: entry.stream,
           rowid: entry.rowid,
@@ -1415,14 +1474,15 @@ export function readConversationMessagesReadOnly(
     // On-demand scoped quote resolution ONLY for messages on the returned page.
     // Skips explicit cross-chat references (`replySameChat === false`) and keeps latest edited version.
     const lookupQuoteEventStmt = db.prepare(`
-      SELECT at, text, actor_ref, source, payload FROM events
+      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
       WHERE conversation_ref=? AND kind='message'
+        AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=?
         AND (
           json_extract(source,'$.messageId')=?
           OR json_extract(payload,'$.message_id')=?
           OR (? IS NOT NULL AND json_extract(payload,'$.message_id')=?)
         )
-      ORDER BY at DESC, rowid DESC LIMIT 8
+      ORDER BY at DESC, rowid DESC LIMIT 1
     `);
     const lookupQuoteActionStmt = db.prepare(`
       SELECT created_at, kind, args, result, chat_action FROM actions
@@ -1443,13 +1503,13 @@ export function readConversationMessagesReadOnly(
         )
       ORDER BY created_at DESC, rowid DESC LIMIT 8
     `);
-    const quoteCache = new Map<string, { speakerName: string | null; text: string } | null>();
-    const resolveQuote = (msgId: string): { speakerName: string | null; text: string } | null => {
+    const quoteCache = new Map<string, QuotePreview | null>();
+    const resolveQuote = (msgId: string): QuotePreview | null => {
       if (quoteCache.has(msgId)) return quoteCache.get(msgId)!;
-      let best: { at: number; speakerName: string | null; text: string } | null = pageByMessageId.get(msgId) ?? null;
+      let best: (QuotePreview & { at: number }) | null = pageByMessageId.get(msgId) ?? null;
       const numId = safeIntMessageId(msgId);
 
-      for (const row of lookupQuoteEventStmt.all(chatRef, msgId, msgId, numId, numId) as Record<string, any>[]) {
+      for (const row of lookupQuoteEventStmt.all(chatRef, instanceId, instanceId, msgId, msgId, numId, numId) as Record<string, any>[]) {
         if (!belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) continue;
         const at = Number(row.at);
         if (best && at <= best.at) break;
@@ -1461,7 +1521,7 @@ export function readConversationMessagesReadOnly(
         best = {
           at,
           speakerName: rawActorName ? scrubText(rawActorName, secrets, 80) : null,
-          text: scrubText(String(row.text ?? ''), secrets, 4000).slice(0, 120),
+          ...projectEvent(row, safeParse(row.payload, {})).quote,
         };
         break;
       }
@@ -1481,12 +1541,13 @@ export function readConversationMessagesReadOnly(
         best = {
           at,
           speakerName: null,
-          text: scrubText(extractActionText(args, inst.presentation), secrets, 4000).slice(0, 120),
+          text: projectSend(presentation, args, secrets).summary.slice(0, 120),
         };
         break;
       }
 
-      const resolved = best ? { speakerName: best.speakerName, text: best.text } : null;
+      const resolved = best ? { speakerName: best.speakerName, text: best.text,
+        imageOnly: best.imageOnly, imageUrl: best.imageUrl } : null;
       quoteCache.set(msgId, resolved);
       return resolved;
     };
@@ -1494,10 +1555,7 @@ export function readConversationMessagesReadOnly(
     for (const entry of pageItemsWithMeta) {
       if (entry.item.replyTo && entry.replySameChat) {
         const target = resolveQuote(entry.item.replyTo.id);
-        if (target) {
-          entry.item.replyTo.speakerName = target.speakerName;
-          entry.item.replyTo.text = target.text;
-        }
+        if (target) Object.assign(entry.item.replyTo, target);
       }
     }
 

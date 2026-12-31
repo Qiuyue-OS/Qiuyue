@@ -1,6 +1,7 @@
 import { useId } from 'preact/hooks';
 import { api, html, Modal, t, time, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
+import { openExternalUrl } from '../desktop-bridge.js';
 import { TechnicalDetails } from '../technical-details.js';
 import { useUnsavedChanges } from '../navigation.js';
 import { useCurrentLive, useForgetRevision } from './chronicle.js';
@@ -46,7 +47,7 @@ function snippet(room, identity) {
 
 function conversationImage(room, url, avatar = false) {
   if (typeof url !== 'string') return;
-  const match = /^\/api\/conversations\/([\w-]+)\/images\/(avatar-(?:user|group)-(?:id|event)-[\w-]{1,256}|event-\d+-\d)-[a-f0-9]{32}$/.exec(url);
+  const match = /^\/api\/conversations\/([\w-]+)\/images\/(avatar-(?:user|group)-(?:id|event)-[\w-]{1,256}|(?:event|card)-\d+-\d)-[a-f0-9]{32}$/.exec(url);
   if (match && match[1] === room.key && match[2].startsWith('avatar-') === avatar) return url;
 }
 
@@ -200,12 +201,38 @@ function MessageMedia({ item, room }) {
   })}</div>`;
 }
 
-function Quote({ reply }) {
+function Thumbnail({ room, path }) {
+  const [failed, setFailed] = useState(null);
+  const url = conversationImage(room, path);
+  return url && url !== failed
+    ? html`<img class="message-thumbnail" src=${url} loading="lazy" alt="" onError=${() => setFailed(url)} />` : null;
+}
+
+function SharedPost({ card, room }) {
+  let link;
+  try {
+    const url = new URL(card.url);
+    if (url.protocol === 'https:' && !url.port && !url.username && !url.password && !url.search && !url.hash) link = url;
+  } catch { /* A card can have a title without an external destination. */ }
+  const body = html`<${Thumbnail} room=${room} path=${card.imageUrl} />
+    <span class="message-card-body">
+      ${card.source && card.source !== card.title && html`<small dir="auto">${card.source}</small>`}
+      <strong dir="auto">${card.title}</strong>
+      ${card.description && card.description !== card.title && html`<span dir="auto">${card.description}</span>`}
+      ${link && html`<small class="message-card-link" dir="ltr">${link.hostname} ↗</small>`}
+    </span>`;
+  return link
+    ? html`<button type="button" class="message-card" onClick=${() => openExternalUrl(link.href)}>${body}</button>`
+    : html`<div class="message-card">${body}</div>`;
+}
+
+function Quote({ reply, room }) {
   if (!reply) return null;
   const name = nameOf(reply.speakerName, reply.id);
   return html`<blockquote class="message-quote">
-    ${name && html`<strong dir="auto">${name}</strong>`}
-    <span dir="auto">${reply.text || t('Quoted message unavailable', '引用内容不可用')}</span>
+    <${Thumbnail} room=${room} path=${reply.imageUrl} />
+    <span>${name && html`<strong dir="auto">${name}</strong>`}<span dir="auto">${reply.imageOnly
+      ? t('[Image]', '[图片]') : reply.text || t('Quoted message unavailable', '引用内容不可用')}</span></span>
   </blockquote>`;
 }
 
@@ -256,10 +283,11 @@ function Message({ onPerson, item, previous, identity, group, room, compactNames
         : html`<${Face} name=${name} resident=${resident} room=${room} item=${item} />`)}
       <div class="message-content">
         ${!compactNames && !joined && html`<strong class="message-author" dir="auto">${name}</strong>`}
-        <${Quote} reply=${item.replyTo} />
+        <${Quote} reply=${item.replyTo} room=${room} />
         ${item.text && !placeholder && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
+        ${item.cards?.map((card, i) => html`<${SharedPost} key=${i} card=${card} room=${room} />`)}
         <${MessageMedia} item=${item} room=${room} />
-        ${!item.text && !item.media?.length && !item.replyTo && (!item.delivery || item.delivery.status === 'success') && html`<span class="small muted">${t('Message unavailable', '消息内容不可用')}</span>`}
+        ${!item.text && !item.media?.length && !item.cards?.length && !item.replyTo && (!item.delivery || item.delivery.status === 'success') && html`<span class="small muted">${t('Message unavailable', '消息内容不可用')}</span>`}
         <${Receipt} item=${item} group=${group} inspecting=${inspecting} />
       </div>
     </article>`;
@@ -347,7 +375,8 @@ function Thread({ preview, discussion, onPerson, mobileThread, focusHeader, row,
   };
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState('');
-  const shown = preview ? items.slice(-1) : query ? items.filter(item => [item.text, item.replyTo?.text].some(text =>
+  const shown = preview ? items.slice(-1) : query ? items.filter(item => [item.text, item.replyTo?.text,
+    ...(item.cards ?? []).flatMap(card => [card.source, card.title, card.description])].some(text =>
     text?.toLowerCase().includes(query.trim().toLowerCase()))) : items;
   return html`<section class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>
     ${!preview && html`<header class="thread-head">

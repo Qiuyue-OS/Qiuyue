@@ -80,6 +80,8 @@ export {
 
 export {
   chatAttachments,
+  chatSegmentContent,
+  type ChatCard,
   chatImageOnly,
   chatAvatarTarget,
   chatSendContent,

@@ -26,12 +26,26 @@ export interface AppChatPresentation {
   segments?: {
     path: string;
     kindField: string;
-    imageKinds: string[];
-    imageFields: string[];
+    imageKinds?: string[];
+    imageFields?: string[];
     textKind?: string;
     textField?: string;
     drawingField?: string;
     imageMarkers?: string[];
+    /** A reference in the same conversation. The marker may contain {id}. */
+    reply?: { kind: string; idField: string; marker?: string };
+    /** Select fields from a structured part or a JSON object inside it. */
+    card?: {
+      kind: string;
+      dataField?: string;
+      marker?: string;
+      titleFields: string[];
+      sourceFields?: string[];
+      descriptionFields?: string[];
+      imageFields?: string[];
+      urlFields?: string[];
+      linkHosts?: string[];
+    };
   };
   /** MIME-typed attachments separate from the message text. */
   attachments?: {
@@ -50,6 +64,15 @@ export interface ChatAttachment {
   filename?: string;
   mimeType?: string;
   /** Server-side fetch target. Never serialize directly to a browser. */
+  target?: string;
+}
+
+export interface ChatCard {
+  title: string;
+  source?: string;
+  description?: string;
+  url?: string;
+  /** Server-side preview target. Never serialize directly to a browser. */
   target?: string;
 }
 
@@ -104,10 +127,34 @@ export function validateChatPresentation(value: unknown): AppChatPresentation {
     if (p.showMaskedId !== undefined && typeof p.showMaskedId !== 'boolean') fail('showMaskedId');
   }
   if (data.segments !== undefined) {
-    const s = object(data.segments, 'segments', ['path', 'kindField', 'imageKinds', 'imageFields', 'textKind', 'textField', 'drawingField', 'imageMarkers']);
+    const s = object(data.segments, 'segments', ['path', 'kindField', 'imageKinds', 'imageFields', 'textKind', 'textField',
+      'drawingField', 'imageMarkers', 'reply', 'card']);
     for (const key of ['path', 'kindField']) string(s[key], key, field);
-    array(s.imageKinds, 'imageKinds', token);
-    array(s.imageFields, 'imageFields');
+    if (s.imageKinds !== undefined || s.imageFields !== undefined || s.drawingField !== undefined || s.imageMarkers !== undefined) {
+      array(s.imageKinds, 'imageKinds', token);
+      array(s.imageFields, 'imageFields');
+    }
+    if (s.reply !== undefined) {
+      const r = object(s.reply, 'reply', ['kind', 'idField', 'marker']);
+      string(r.kind, 'reply.kind');
+      string(r.idField, 'reply.idField', field);
+      if (r.marker !== undefined) string(r.marker, 'reply.marker');
+    }
+    if (s.card !== undefined) {
+      const c = object(s.card, 'card', ['kind', 'dataField', 'marker', 'titleFields', 'sourceFields',
+        'descriptionFields', 'imageFields', 'urlFields', 'linkHosts']);
+      string(c.kind, 'card.kind');
+      if (c.marker !== undefined) string(c.marker, 'card.marker');
+      if (c.dataField !== undefined) string(c.dataField, 'card.dataField', field);
+      array(c.titleFields, 'card.titleFields');
+      for (const key of ['sourceFields', 'descriptionFields', 'imageFields']) {
+        if (c[key] !== undefined) array(c[key], 'card.' + key);
+      }
+      if (c.urlFields !== undefined || c.linkHosts !== undefined) {
+        array(c.urlFields, 'card.urlFields');
+        array(c.linkHosts, 'card.linkHosts', host);
+      }
+    }
     if (s.drawingField !== undefined) string(s.drawingField, 'drawingField', field);
     if (s.imageMarkers !== undefined) array(s.imageMarkers, 'imageMarkers', token);
     if (s.textKind !== undefined || s.textField !== undefined) {
@@ -161,7 +208,7 @@ export function chatAttachments(p: AppChatPresentation, payload: unknown): ChatA
   const result: ChatAttachment[] = [];
   const s = p.segments;
   const segments = s && get(payload, s.path);
-  if (s && Array.isArray(segments)) {
+  if (s?.imageKinds && s.imageFields && Array.isArray(segments)) {
     for (const part of segments) {
       if (!s.imageKinds.includes(text(part, s.kindField) ?? '')) continue;
       const url = s.imageFields.map(path => target(p, text(part, path))).find(Boolean);
@@ -192,7 +239,7 @@ export function chatSendContent(p: AppChatPresentation, args: unknown) {
     for (const part of segments) {
       const kind = text(part, s.kindField);
       if (s.textField && kind === s.textKind) caption += text(part, s.textField) ?? '';
-      if (s.drawingField && kind && s.imageKinds.includes(kind)) {
+      if (s.drawingField && kind && s.imageKinds?.includes(kind)) {
         const ref = text(part, s.drawingField);
         if (ref) drawings.push(ref);
       }
@@ -218,4 +265,73 @@ export function chatImageOnly(p: AppChatPresentation, body: string, attachments:
     rest = rest.slice(marker.length).trimStart();
   }
   return !rest;
+}
+
+function readCard(p: AppChatPresentation, part: unknown): ChatCard | undefined {
+  const rule = p.segments?.card;
+  if (!rule) return;
+  let data = rule.dataField ? get(part, rule.dataField) : part;
+  if (typeof data === 'string') {
+    if (data.length > 65_536) return;
+    try { data = JSON.parse(data); } catch { return; }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+  const first = (fields?: string[]) => fields?.map(path => text(data, path)?.trim()).find(Boolean);
+  const title = first(rule.titleFields);
+  if (!title) return;
+  const image = rule.imageFields?.map(path => target(p, text(data, path))).find(Boolean);
+  // Only explicit public permalinks can leave the WebUI. Never pass through
+  // query strings, fragments, credentials or app deep links.
+  let url: string | undefined;
+  for (const path of rule.urlFields ?? []) {
+    const raw = text(data, path);
+    if (!raw || raw.length > 2048) continue;
+    const link = URL.parse(raw);
+    if (link?.protocol === 'https:' && rule.linkHosts?.includes(link.hostname)
+      && !link.username && !link.password && !link.port && !link.search && !link.hash) {
+      url = link.href;
+      break;
+    }
+  }
+  return { title, source: first(rule.sourceFields), description: first(rule.descriptionFields), target: image, url };
+}
+
+/** Match generated markers at their segment position. A literal marker in
+ * authored text, an unknown part or a malformed card must not eat a caption. */
+export function chatSegmentContent(p: AppChatPresentation | undefined, payload: unknown, body: string) {
+  const s = p?.segments;
+  const cards: ChatCard[] = [];
+  let replyId: string | undefined;
+  const parts = s && get(payload, s.path);
+  if (!p || !s || (!s.reply && !s.card) || !Array.isArray(parts)) return { text: body, replyId, cards };
+  let offset = 0;
+  let kept = '';
+  let aligned = true;
+  let cardAttempts = 0;
+  for (const part of parts) {
+    const kind = text(part, s.kindField);
+    let marker: string | undefined;
+    if (s.reply && kind === s.reply.kind && !replyId) {
+      const id = get(part, s.reply.idField);
+      if (Number.isSafeInteger(id) || (typeof id === 'string' && /^[\w.:-]{1,256}$/.test(id))) {
+        replyId = String(id);
+        marker = s.reply.marker?.replaceAll('{id}', replyId);
+      }
+    } else if (s.card && kind === s.card.kind && cardAttempts++ < 4) {
+      const card = readCard(p, part);
+      if (card) {
+        cards.push(card);
+        marker = s.card.marker;
+      }
+    }
+    if (!aligned) continue;
+    const value = marker ?? (s.textField && kind === s.textKind ? text(part, s.textField) : undefined);
+    if (value === undefined || !body.startsWith(value, offset)) {
+      aligned = false;
+      continue;
+    }
+    if (!marker) kept += value;
+    offset += value.length;
+  }
+  return { text: kept + body.slice(offset), replyId, cards };
 }

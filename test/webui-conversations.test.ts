@@ -523,6 +523,11 @@ test('QQ group and private portraits, previews and fallbacks stay with the selec
     return Response.json({ ...history, conversation, items: [{
       ...message, speakerRole: 'peer', speakerName: 'Lin', speakerRef: 'qq:user:34567',
       avatarUrl: conversation === group ? peer : dm.avatarUrl, text: '[image]', imageOnly: true,
+      cards: conversation === group ? [
+        { title: 'From the archive', imageUrl: photo.replace('event-', 'card-'), url: 'https://share.example.org/thread' },
+        { title: 'Plain card', imageUrl: 'https://example.invalid/cover', url: 'javascript:alert(1)' },
+      ] : [],
+      replyTo: conversation === group ? { id: '-123', imageOnly: true, imageUrl: photo.replace('groupkey', 'otherkey') } : null,
       media: [photo, photo.replace('groupkey', 'otherkey'), 'https://example.invalid/image', photo + '?token=private']
         .map(url => ({ kind: 'image', url, available: true })),
     }] });
@@ -532,6 +537,12 @@ test('QQ group and private portraits, previews and fallbacks stay with the selec
   assert.deepEqual(sources('.conversation-row img'), [group.avatarUrl, dm.avatarUrl]);
   assert.deepEqual(sources('.thread-head img, .conversation-message .conversation-face img'), [group.avatarUrl, peer]);
   assert.deepEqual(sources('.local-chat-media img'), [photo]);
+  assert.deepEqual(sources('.message-thumbnail'), [photo.replace('event-', 'card-')]);
+  assert.equal(root.querySelectorAll('button.message-card').length, 1);
+  assert.match(root.querySelector('.message-quote')!.textContent!, /\[Image\]/);
+  await act(() => { root.querySelector('.message-thumbnail')!.dispatchEvent(new window.Event('error')); });
+  assert.equal(root.querySelector('.message-thumbnail'), null);
+  assert.match(root.querySelector('.message-card')!.textContent!, /From the archive/);
   assert.equal(root.querySelectorAll('.conversation-bubble').length, 0);
   assert.doesNotMatch(root.innerHTML, /example.invalid|otherkey|token=private/);
   await act(() => { root.querySelector('.conversation-message .conversation-face img')!.dispatchEvent(new window.Event('error')); });
@@ -540,5 +551,6 @@ test('QQ group and private portraits, previews and fallbacks stay with the selec
   assert.equal(window.document.querySelector('.feed-lightbox img')?.getAttribute('src'), photo);
   await click('.conversation-row:nth-child(2)');
   assert.deepEqual(sources('.thread-head img, .conversation-message .conversation-face img'), [dm.avatarUrl, dm.avatarUrl]);
+  assert.equal(root.querySelector('.message-quote, .message-card'), null);
   assert.equal(window.document.querySelector('.local-chat-media img, .feed-lightbox'), null);
 });

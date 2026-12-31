@@ -109,10 +109,22 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .mine .message-content { align-items: end; }
 .mine .conversation-bubble { background: var(--accent-soft); border-color: var(--accent-line); border-radius: var(--radius-bubble) var(--radius-tag) var(--radius-bubble) var(--radius-bubble); }
 .message-quote {
+  display: flex; align-items: center; gap: var(--space-item);
   margin: 0; padding: var(--space-small) var(--space-item); max-width: 100%; border-inline-start: 2px solid var(--accent-line);
   background: var(--panel-2); color: var(--muted); font-size: var(--type-caption); white-space: pre-wrap;
 }
 .message-quote strong { display: block; }
+.message-thumbnail { width: 44px; height: 44px; object-fit: cover; border-radius: var(--radius-tag); flex: none; }
+.message-card {
+  display: flex; align-items: center; justify-content: flex-start; gap: var(--space-item); width: min(340px, 100%); text-align: start;
+  padding: var(--space-item); border-radius: var(--radius-panel); background: var(--panel); border: 1px solid var(--line);
+  white-space: normal; font-size: var(--type-body); line-height: 1.45; color: var(--text); font-weight: 400;
+}
+button.message-card:hover { border-color: var(--accent); }
+.message-card .message-thumbnail { width: min(30%, 88px); height: auto; aspect-ratio: 1; }
+.message-card-body { display: grid; gap: var(--space-tight); min-width: 0; overflow-wrap: anywhere; }
+.message-card-body small, .message-card-body > span { color: var(--muted); font-size: var(--type-caption); }
+.message-card-body .message-card-link { color: var(--accent); }
 .message-unavailable { display: inline-flex; align-items: center; gap: var(--space-small); }
 .message-content .local-chat-media { display: flex; flex-wrap: wrap; max-width: 100%; gap: var(--space-compact); margin: 0; }
 .message-content .local-chat-media audio { width: min(230px, 62vw); }

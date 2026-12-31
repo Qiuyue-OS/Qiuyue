@@ -238,3 +238,43 @@ test('chat presentation validates static selectors, avatar templates and image o
   ]) assert.throws(() => sdk.validateAppManifest({ ...manifest, chatPresentation }), /chatPresentation/);
   assert.throws(() => sdk.validateAppManifest({ ...manifest, category: 'utility', chatPresentation: rules }), /chatPresentation/);
 });
+
+test('static rich segments distinguish reply and card markers from literal user text', () => {
+  const app = { id: 'inbox', apiVersion: 3, category: 'chat', traits: { account: { platform: 'inbox' } } };
+  const card = { kind: 'embed', marker: '<post>', dataField: 'value', titleFields: ['name', 'post.title'],
+    imageFields: ['photo'], urlFields: ['link'], linkHosts: ['posts.example.org'] };
+  const segments = { path: 'blocks', kindField: 'format', textKind: 'words', textField: 'value',
+    reply: { kind: 'ref', idField: 'target.key', marker: '<reply:{id}>' }, card };
+  const validate = (rules: unknown) => sdk.validateAppManifest({ ...app,
+    chatPresentation: { imageHosts: ['cdn.example.org'], segments: rules } }).chatPresentation!;
+  const rules = validate(segments);
+  const ref = { format: 'ref', target: { key: -42 } };
+  const literal = { format: 'words', value: '<reply:-42><post>' };
+  const embed = { format: 'embed', value: JSON.stringify({ post: { title: 'A walk' },
+    photo: 'https://cdn.example.org/thumb', link: 'https://posts.example.org/post/5' }) };
+  const result = sdk.chatSegmentContent(rules, { blocks: [ref, literal, embed] }, '<reply:-42><reply:-42><post><post>');
+  assert.equal(result.text, literal.value);
+  assert.equal(result.replyId, '-42');
+  assert.equal(result.cards[0]?.title, 'A walk');
+  assert.equal(result.cards[0]?.target, 'https://cdn.example.org/thumb');
+  assert.equal(result.cards[0]?.url, 'https://posts.example.org/post/5');
+  assert.equal(sdk.chatSegmentContent(rules, { blocks: [literal] }, literal.value).replyId, undefined);
+  for (const value of ['{', null, [], 'x'.repeat(70000)]) {
+    const bad = sdk.chatSegmentContent(rules, { blocks: [{ format: 'embed', value }] }, '<post>');
+    assert.equal(bad.text, '<post>');
+    assert.equal(bad.cards.length, 0);
+  }
+  for (const link of ['javascript:alert(1)', 'https://evil.example.org/', 'https://user@posts.example.org/',
+    'https://posts.example.org/s?token=secret', 'https://posts.example.org/#secret']) {
+    const entry = sdk.chatSegmentContent(rules, { blocks: [{ format: 'embed', value: {
+      name: 'post', link, photo: 'https://evil.example.org/p' } }] }, '<post>').cards[0]!;
+    assert.equal(entry.url, undefined);
+    assert.equal(entry.target, undefined);
+  }
+  for (const invalid of [
+    { ...segments, reply: { kind: 'ref' } },
+    { ...segments, card: { ...card, titleFields: ['constructor.key'] } },
+    { ...segments, card: { ...card, linkHosts: ['*.example.org'] } },
+    { ...segments, card: { ...card, html: 'raw' } },
+  ]) assert.throws(() => validate(invalid), /chatPresentation/);
+});

@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { chatAttachments, chatAvatarTarget, type AppChatPresentation, type AppManifest, type ChatAttachment, type ConversationType } from '../app-sdk.js';
+import { chatAttachments, chatAvatarTarget, chatSegmentContent, type AppChatPresentation, type AppManifest, type ChatAttachment, type ConversationType } from '../app-sdk.js';
 import { matchesNetworkPermission } from '../app-manifest.js';
 import { conversationRef, parsePersonRef } from '../identity.js';
 import type { ConfiguredChatInstance, ConversationKeyTuple, SafeMediaDescriptor } from './conversation-types.js';
@@ -56,12 +56,16 @@ export function chatMedia(scope: string, key: string, p: AppChatPresentation, ro
     : { kind, filename, mimeType, available: false, reason: 'external_media_unavailable' });
 }
 
+export function cardPreview(scope: string, key: string, p: AppChatPresentation, rowid: number, eventId: string, index: number, target: string) {
+  return imagePath(scope, key, p, `card-${rowid}-${index}`, target, eventId);
+}
+
 // Recompute from the installed manifest and retained source before and after
 // downloading. An App update may revoke a host even without a config edit.
 export function conversationImageTarget(dbPath: string, scope: string, key: string, tuple: ConversationKeyTuple,
   token: string, presentation: AppChatPresentation) {
   const [platform, instance, accountId, type, roomId] = tuple;
-  const match = /^((?:avatar-(user|group)-(id|event)-([\w-]{1,256}))|event-([1-9]\d{0,15})-(\d))-[a-f0-9]{32}$/.exec(token);
+  const match = /^((?:avatar-(user|group)-(id|event)-([\w-]{1,256}))|(?:event|card)-([1-9]\d{0,15})-(\d))-[a-f0-9]{32}$/.exec(token);
   if (!match) return;
   const [, ref, role, source, id, rowid, index] = match;
   let target: string | undefined;
@@ -80,6 +84,8 @@ export function conversationImageTarget(dbPath: string, scope: string, key: stri
       if (role === 'group' || role === 'user') {
         const actor = parsePersonRef(String(row.actor_ref));
         target = chatAvatarTarget(presentation, role, accountId, role === 'group' ? roomId : actor?.id ?? '', type, payload);
+      } else if (ref!.startsWith('card-')) {
+        target = chatSegmentContent(presentation, payload, '').cards[Number(index)]?.target;
       } else {
         target = chatAttachments(presentation, payload)[Number(index)]?.target;
       }

@@ -23,6 +23,7 @@ async function run(width, lang, colorScheme) {
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   await page.addInitScript(() => {
+    window.open = (...args) => { window.lastOpened = args; };
     window.EventSource = class {
       constructor() {
         queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({
@@ -144,7 +145,9 @@ async function run(width, lang, colorScheme) {
       { instanceId: 'local_private', name: 'Local Chat', appId: 'local-chat', state: 'running', views: [{ id: 'messages', title: 'Messages' }] },
       { instanceId: 'old', name: 'Removed', appId: 'old', state: 'running', removedFromConfig: true, views: [{ id: 'old' }] },
     ] });
-    if (path + url.search === thumbnail) return route.fulfill({ path: 'website/assets/evening-cover.webp', contentType: 'image/webp' });
+    if (path + url.search === thumbnail || path.startsWith('/api/conversations/a-group/images/')) {
+      return route.fulfill({ path: 'website/assets/evening-cover.webp', contentType: 'image/webp' });
+    }
     if (path === '/api/people') return reply({ people: ['other', 'lin'].map(id => ({
       personRef: 'telegram:user:' + id, name: txt('Xiaoman', '小满'), linkedRefs: [], topImpressions: [],
     })) });
@@ -182,6 +185,12 @@ async function run(width, lang, colorScheme) {
         media: [{ available: false, url: 'https://example.invalid/secret_account_' }] },
       { id: 'a:2', at: now, speakerRole: 'resident', text: room.accountAlias || name, delivery: { status: 'unknown', needsVerification: true } },
     ];
+    if (room.key === 'a-group') {
+      const prefix = '/api/conversations/a-group/images/';
+      items[0].cards = [{ title: txt('A walk in the hills', '到山里散步'), source: txt('Travel journal', '旅行手记'),
+        imageUrl: prefix + 'card-3-0-' + 'a'.repeat(32), url: 'https://share.example.org/5' }];
+      items[0].replyTo = { id: '-8', speakerName: 'Lin', imageOnly: true, imageUrl: prefix + 'event-2-0-' + 'b'.repeat(32) };
+    }
     if (room.key === 'b-private') {
       items.unshift(...Array.from({ length: 35 }, (_, i) => ({
         id: 'history-' + i, at: now - 200000 + i * 1000, speakerRole: 'peer', speakerName: 'Sam', text: 'Line ' + i,
@@ -370,6 +379,11 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('.thread-head details[open]').count(), 0);
     assert.equal(await page.locator('.thread-dock, .local-chat-composer').count(), 0);
     assert.equal(writes.length, 0);
+    await page.waitForFunction(() => [...document.querySelectorAll('.message-thumbnail')].filter(i => i.naturalWidth > 0).length === 2);
+    assert.match(await page.locator('.message-quote').innerText(), /Lin/);
+    assert.equal(await page.evaluate(() => window.lastOpened), undefined);
+    await page.locator('button.message-card').click();
+    assert.deepEqual(await page.evaluate(() => window.lastOpened), ['https://share.example.org/5', '_blank', 'noopener,noreferrer']);
     await capture('external');
     if (mobile) {
       const toggle = page.locator('.thread-head summary');

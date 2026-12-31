@@ -232,6 +232,35 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 - `attachments` 读取含 MIME 类型的附件。若消息由多个带类型的片段组成，可用 `segments` 指定图片、文字和画作字段。字段路径由点号分隔。`sentDrawingFields` 选择发送参数中的画廊引用。只有发送成功且有消息 ID 时才能预览已发画作。
 - `imageHosts` 逐项列出允许的公网 HTTPS 主机。若同时声明 `permissions.network`，实际可用范围取两者交集。WebUI 校验重定向和图片字节，每张图片最多下载 5 MiB，向管理者提供带签名的同源预览路径。原始链接过期时显示占位。
 
+如果应用使用带类型的消息段，可在 `chatPresentation` 中声明引用和分享卡片。以下示例同时适用于收到的事件和发送参数中的 `blocks` 数组。
+
+```json
+{
+  "segments": {
+    "path": "blocks",
+    "kindField": "type",
+    "textKind": "text",
+    "textField": "body",
+    "reply": { "kind": "reference", "idField": "key", "marker": "<reply:{id}>" },
+    "card": {
+      "kind": "embed",
+      "dataField": "data",
+      "marker": "<post>",
+      "titleFields": ["post.title", "summary"],
+      "sourceFields": ["author.name"],
+      "descriptionFields": ["post.caption"],
+      "imageFields": ["post.cover"],
+      "urlFields": ["post.permalink"],
+      "linkHosts": ["posts.example.org"]
+    }
+  }
+}
+```
+
+- `reply.idField` 指向同一会话内的字符串或整数消息 ID。WebUI 从保留的原消息中提取摘要或图片。只有应用在存储文本中生成占位符时才需要设置 `marker`，引用占位符可以包含 `{id}`。
+- `card.dataField` 指向对象或长度不超过 65,536 个字符的 JSON 对象字符串。省略时直接读取消息段。每组路径按顺序选择首个有效字段。卡片需要标题。每条消息最多解析四个卡片段，解析失败时保留原文。
+- 收到的卡片封面沿用聊天图片的 `imageHosts` 规则。点击卡片时，只能打开主机与 `linkHosts` 精确匹配、没有凭据、自定义端口、查询串和片段的 HTTPS 链接。没有可用链接时仍展示卡片内容。
+
 ### 声明式特征（`traits`）
 
 | 特征 | 类型 | 默认值 | 运行时语义 |
