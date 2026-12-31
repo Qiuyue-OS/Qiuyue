@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { basename } from 'node:path';
 import type { EvalCaseResult, EvalReport } from '../eval.js';
 import type { ReplayCase } from '../replay.js';
 import { writeAtomic } from './files.js';
@@ -92,16 +93,34 @@ export function subscriptionEstimate(
   return { currency, estimatedCost: null, priceSource: null };
 }
 
+/** A missing file is an empty store. One `parse` cannot accept must not read as empty, or the next save replaces it. */
+function readStore<T>(path: string, parse: (value: unknown) => T): T | undefined {
+  if (!existsSync(path)) return undefined;
+  try { return parse(JSON.parse(readFileSync(path, 'utf8'))); }
+  catch (cause) { throw new Error(`Cannot read webui/${basename(path)} in the data directory. Repair or remove it first.`, { cause }); }
+}
+
+function listIn<T>(key: string) {
+  return (value: unknown): T[] => {
+    const list = (value as Record<string, unknown> | null)?.[key];
+    if (!Array.isArray(list)) throw new Error(`"${key}" must be a list.`);
+    return list as T[];
+  };
+}
+
 /** Operator-owned per-1M token pricing rates, stored under data/webui/pricing.json (ADR-0020). */
 export class PricingStore {
   constructor(private readonly path: string) {}
   read(): PricingConfig {
-    if (!existsSync(this.path)) return { currency: DEFAULT_PRICING.currency, models: {} };
-    try { return normalizePricing(JSON.parse(readFileSync(this.path, 'utf8'))); }
-    catch { return { currency: DEFAULT_PRICING.currency, models: {} }; }
+    try {
+      const saved = readStore(this.path, normalizePricing);
+      if (saved) return saved;
+    } catch { /* Overview and usage pages render without rates rather than fail on a damaged price list. */ }
+    return { currency: DEFAULT_PRICING.currency, models: {} };
   }
   save(input: unknown): PricingConfig {
     const next = normalizePricing(input);
+    readStore(this.path, normalizePricing); // Refuses to replace a file that cannot be read.
     writeAtomic(this.path, JSON.stringify(next, null, 2) + '\n');
     return next;
   }
@@ -144,11 +163,7 @@ function sanitizeCaseResult(item: EvalCaseResult): EvalCaseResult {
 export class EvalHistoryStore {
   constructor(private readonly path: string, private readonly maxEntries = 50) {}
   list(): EvalHistoryEntry[] {
-    if (!existsSync(this.path)) return [];
-    try {
-      const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as { entries?: EvalHistoryEntry[] };
-      return Array.isArray(parsed.entries) ? parsed.entries : [];
-    } catch { return []; }
+    return readStore(this.path, listIn<EvalHistoryEntry>('entries')) ?? [];
   }
   record(role: 'main' | 'review', report: EvalReport, requestedCaseIds?: string[]): EvalHistoryEntry {
     const at = Date.now();
@@ -250,11 +265,7 @@ export function toReplayCases(drafts: readonly ReplayDraft[]): ReplayCase[] {
 export class ReplayDraftStore {
   constructor(private readonly path: string) {}
   list(): ReplayDraft[] {
-    if (!existsSync(this.path)) return [];
-    try {
-      const parsed = JSON.parse(readFileSync(this.path, 'utf8')) as { drafts?: ReplayDraft[] };
-      return Array.isArray(parsed.drafts) ? parsed.drafts : [];
-    } catch { return []; }
+    return readStore(this.path, listIn<ReplayDraft>('drafts')) ?? [];
   }
   private write(drafts: ReplayDraft[]) {
     writeAtomic(this.path, JSON.stringify({ version: 1, drafts }, null, 2) + '\n');

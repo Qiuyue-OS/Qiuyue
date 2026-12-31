@@ -189,6 +189,7 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
     if (id !== undefined && (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || activeEvals.has(id))) {
       throw new HttpError(400, 'Invalid or already active evaluation progress ID.');
     }
+    ctx.evalHistory().list(); // Fail before spending model calls on a result that could not be recorded.
     try {
       const report = await evaluate(request, id ? progress => activeEvals.set(id, progress) : undefined);
       // Persist only the case IDs from the sanitized report.
