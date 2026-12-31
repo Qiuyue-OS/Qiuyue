@@ -67,7 +67,6 @@ export interface RepeatedSilentNoteAnomaly {
 }
 
 export interface BehaviorAnomaliesReport {
-  toolLoops24h: number;
   dominantNonSendTools: DominantToolAnomaly[];
   repeatedSilentNotes: RepeatedSilentNoteAnomaly[];
 }
@@ -236,7 +235,6 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     }));
 
   const anomalySince = now - 86_400_000;
-  const toolLoops24h = Number(db.prepare("SELECT count(*) AS n FROM trace WHERE at >= ? AND kind='tool_loop_detected'").get(anomalySince)?.n ?? 0);
   const counts = new Map<string, number>();
   let totalActions24h = 0;
   // Project receipts only for legacy rows. Modern counts do not require loading Apps or inspecting arguments.
@@ -285,11 +283,10 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
       }
     } catch { /* ignore malformed historical checkpoint */ }
   }
-  const behaviorAnomalies: BehaviorAnomaliesReport = { toolLoops24h, dominantNonSendTools, repeatedSilentNotes };
+  const behaviorAnomalies: BehaviorAnomaliesReport = { dominantNonSendTools, repeatedSilentNotes };
 
   const warnings: string[] = [];
   if (unknownCount > 0) warnings.push(`${unknownCount} unresolved unknown action(s) awaiting verification (ADR-0008).`);
-  if (toolLoops24h > 0) warnings.push(`Tool-loop circuit breaker triggered ${toolLoops24h} time(s) in the last 24h.`);
   for (const tool of dominantNonSendTools) {
     warnings.push(`Non-send tool ${tool.kind} accounted for ${Math.round(tool.share * 100)}% of actions in the last 24h (${tool.count}/${tool.totalActions}).`);
   }

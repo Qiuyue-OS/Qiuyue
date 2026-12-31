@@ -698,17 +698,13 @@ export function exchangeBlocks(messages: AgentMessage[]): AgentMessage[][] {
   }
   return blocks;
 }
-/**
- * Unload deferred tools that are no longer active in the retained post-compaction window (or that tripped the snowball
- * breaker) while preserving every baseline tool and any deferred tool still referenced in `kept` (ADR-0023).
- */
+/** Unload deferred tools no longer referenced by the retained exchanges (ADR-0023). */
 export function pruneSystemTools(
   system: SystemMessage,
   kept: readonly AgentMessage[],
   deferredNames: ReadonlySet<string>,
-  blockedNames: ReadonlySet<string> = new Set(),
 ): { system: SystemMessage; unloaded: string[] } {
-  if (!system.toolsAdded?.length || (!deferredNames.size && !blockedNames.size)) return { system, unloaded: [] };
+  if (!system.toolsAdded?.length || !deferredNames.size) return { system, unloaded: [] };
   const activeInKept = new Set<string>();
   for (const message of kept) {
     if (message.role === 'assistant') {
@@ -735,7 +731,7 @@ export function pruneSystemTools(
   const unloaded: string[] = [];
   const nextTools = system.toolsAdded.filter(tool => {
     if (!deferredNames.has(tool.name)) return true;
-    if (blockedNames.has(tool.name) || !activeInKept.has(tool.name)) {
+    if (!activeInKept.has(tool.name)) {
       unloaded.push(tool.name);
       return false;
     }

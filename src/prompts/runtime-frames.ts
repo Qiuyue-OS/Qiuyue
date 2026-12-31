@@ -23,8 +23,6 @@ export const RUNTIME_FRAMES = {
     `Earlier conversation before this working context began (times ${offset}; a #xxxxxxxx ref is an event ID; read_event shows the whole event):`,
   caughtUpChatRecordNote:
     'Newer messages come to you by themselves; you need not read again to wait for them. If you just want to read along, as people lurk in a group, end your thought without a tool call.',
-  snowballBlockReason: (tool: string) =>
-    `Blocked: ${tool} has been called repeatedly across recent silent chat turns without any chat action. Do not invoke it to acknowledge messages or end a thought; reply without calling any tool to stay silent.`,
   staleBlockReason: (chat: string) =>
     `Not sent: a new message arrived in ${chat} after you decided this. It follows as a new observation; decide again with it in view.`,
   repeatedBlockReason:

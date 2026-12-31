@@ -22,22 +22,19 @@ test('inspectHealth reports healthy clean state on a fresh store', () => {
     assert.equal(report.embeddings.unindexedCount, 0);
     assert.equal(report.embeddings.rejectedCount, 0);
     assert.equal(report.agingZeroRecallMemories.count, 0);
-    assert.equal(report.behaviorAnomalies.toolLoops24h, 0);
     assert.deepEqual(report.behaviorAnomalies.dominantNonSendTools, []);
     assert.deepEqual(report.behaviorAnomalies.repeatedSilentNotes, []);
     assert.deepEqual(report.warnings, []);
   } finally { store.close(); }
 });
 
-test('inspectHealth flags 24h tool loops, dominant non-send tools, and repeated silent notes in working context', () => {
+test('inspectHealth flags dominant non-send tools and repeated silent notes in working context', () => {
   const cfg = config();
   cfg.database = ':memory:';
   const now = Date.parse('2026-12-23T00:00:00Z');
   const store = new Store(':memory:');
   try {
-    // 1. Tool-loop breaker trace within last 24h.
-    store.db.prepare('INSERT INTO trace(at,kind,data) VALUES (?,?,?)').run(now - 60_000, 'tool_loop_detected', JSON.stringify({ tool: 'qq_main__mark_group_msg_as_read' }));
-    // 2. Dominant non-send tool: 25 non-send vs 5 sends (>40% and >=20).
+    // Dominant non-send tool: 25 non-send vs 5 sends (>40% and >=20).
     for (let i = 0; i < 25; i++) {
       const { action } = beginAction(store, `mark-${i}`, 'qq_main__mark_group_msg_as_read', { group_id: 100, message_id: i }, []);
       store.finishAction(action.id, 'success', { ok: true });
@@ -48,7 +45,7 @@ test('inspectHealth flags 24h tool loops, dominant non-send tools, and repeated 
       store.finishAction(action.id, 'success', { message_id: i });
       store.db.prepare('UPDATE actions SET created_at=? WHERE id=?').run(now - 1000 * (i + 1), action.id);
     }
-    // 3. Five repeated silent assistant notes in working_context.
+    // Five repeated silent assistant notes in working_context.
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) {
       const id = `ctx:note-${i}`;
@@ -62,12 +59,10 @@ test('inspectHealth flags 24h tool loops, dominant non-send tools, and repeated 
     );
 
     const report = inspectHealth(cfg, store, { now });
-    assert.equal(report.behaviorAnomalies.toolLoops24h, 1);
     assert.equal(report.behaviorAnomalies.dominantNonSendTools.length, 1);
     assert.equal(report.behaviorAnomalies.dominantNonSendTools[0]!.kind, 'qq_main__mark_group_msg_as_read');
     assert.equal(report.behaviorAnomalies.repeatedSilentNotes.length, 1);
     assert.equal(report.behaviorAnomalies.repeatedSilentNotes[0]!.count, 5);
-    assert.ok(report.warnings.some(w => /Tool-loop circuit breaker triggered 1 time/.test(w)));
     assert.ok(report.warnings.some(w => /Non-send tool qq_main__mark_group_msg_as_read/.test(w)));
     assert.ok(report.warnings.some(w => /Working context contains 5 repeated silent notes/.test(w)));
   } finally { store.close(); }

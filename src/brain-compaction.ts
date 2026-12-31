@@ -141,8 +141,7 @@ export interface CompactionHost {
   runtimeContext(thinking?: boolean): RuntimeSnapshot;
   imageViewer?(label: string): string | undefined;
   deferredToolNames?(): ReadonlySet<string>;
-  blockedLoopTools?(): ReadonlySet<string>;
-  syncDeclaredTools?(messages: AgentMessage[], unloaded: readonly string[]): void;
+  syncDeclaredTools?(messages: AgentMessage[]): void;
 }
 
 /** LiteLLM's router rejects an oversized request before any provider sees it, in words Pi does not know (2026-12-03). */
@@ -306,27 +305,13 @@ export class ContextCompactor {
     }
     const tail = messages.slice(job.prefix.length);
     const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
-    const blockedNames = this.host.blockedLoopTools?.() ?? new Set<string>();
     const { system, unloaded } = pruneSystemTools(
       getCurrentSystemMessage(toModelMessages(messages.slice(0, job.prefix.length)))!,
       tail,
       deferredNames,
-      blockedNames,
     );
-    const cleanedTail = blockedNames.size
-      ? tail.flatMap(message => {
-          if (message.role !== 'system' || !message.toolsAdded?.length) return [message];
-          const keptTools = message.toolsAdded.filter(tool => !deferredNames.has(tool.name) || !blockedNames.has(tool.name));
-          if (keptTools.length === message.toolsAdded.length) return [message];
-          for (const tool of message.toolsAdded) {
-            if (!keptTools.includes(tool) && !unloaded.includes(tool.name)) unloaded.push(tool.name);
-          }
-          if (!keptTools.length && !message.content) return [];
-          return [{ ...message, toolsAdded: keptTools }];
-        })
-      : tail;
     // Retained deltas before the fresh snapshot are superseded; dropping them prevents dead prefix weight and duplicate upserts.
-    const bodyTail = cleanedTail.filter(message => !isRuntimeMessage(message));
+    const bodyTail = tail.filter(message => !isRuntimeMessage(message));
     const limit = budget ?? this.host.config.limits.contextTokens;
     const body = [system, job.summary, ...bodyTail];
     const snapshotRuntime = snapshotForTail(runtime, body, limit, limit - estimatedContextTokens(body));
@@ -342,7 +327,7 @@ export class ContextCompactor {
     }
     this.host.meter.reset();
     this.host.setRuntimeSnapshot(snapshotRuntime, next.at(-1)!);
-    this.host.syncDeclaredTools?.(next, unloaded);
+    this.host.syncDeclaredTools?.(next);
     records.push({ ...job.record, beforeTokens, afterTokens, background: true, ...(unloaded.length ? { unloadedTools: unloaded } : {}) });
     return next;
   }
@@ -679,10 +664,9 @@ export class ContextCompactor {
       request = foldImages(request, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
     }
     const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
-    const blockedNames = this.host.blockedLoopTools?.() ?? new Set<string>();
     const { system: nextSystem, unloaded } = background
       ? { system, unloaded: [] as string[] }
-      : pruneSystemTools(system, kept, deferredNames, blockedNames);
+      : pruneSystemTools(system, kept, deferredNames);
     const replacement = (text: string, native?: NativeCheckpoint, framed = false) => {
       const summary: ContinuitySummary & { native?: NativeCheckpoint } = {
         role: 'user',
@@ -808,7 +792,7 @@ export class ContextCompactor {
       if (carriedList.length) this.host.pendingInputs.add(result.summary);
       this.host.meter.reset();
       this.host.setRuntimeSnapshot(snapshotRuntime!, result.compacted.at(-1)!);
-      this.host.syncDeclaredTools?.(result.compacted, unloaded);
+      this.host.syncDeclaredTools?.(result.compacted);
       this.host.getCompactions().push(record);
     }
     return result.compacted;

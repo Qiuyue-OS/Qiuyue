@@ -508,67 +508,20 @@ test('silent replyNote deduplication drops verbatim repeats and English meta-pro
   } finally { f.store.close(); }
 });
 
-test('cross-thought snowball circuit breaker blocks a non-chat tool repeated across silent chat turns, folds it out, and unloads it at compaction', async () => {
+test('separate conversations can schedule distinct commitments after silent thoughts and a restart', async () => {
   const f = fixture();
-  f.store.setSetting('lifeEnabled', true);
-  // Enable deferred tool loading on the faux test model so set_group_ban starts deferred.
-  f.cfg.model = { ...f.cfg.model, api: 'openai-completions', baseUrl: 'http://127.0.0.1:1', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 4096 };
-  f.restart();
   try {
-    assert.equal(f.tools.loading.enabled, true);
-    assert.equal(f.tools.declared().some(tool => tool.name === 'qq_main__set_group_ban'), false);
-    // Load a deferred non-readOnly native tool via find_tools first.
-    event(f.store, 'Load rare tool');
-    f.faux.setResponses([
-      answer(call('find_tools', { names: ['qq_main__set_group_ban'] })),
-      answer('Loaded.'),
-    ]);
-    await f.brain.run(f.store.claim(10)!);
-    assert.ok(getCurrentTools(toModelMessages(f.brain.agent.state.messages)).some(tool => tool.name === 'qq_main__set_group_ban'));
-
-    // Call the non-chat tool with different arguments in 4 consecutive silent chat thoughts (bypasses exact-arg skipRepeated).
-    for (let i = 1; i <= 4; i++) {
-      event(f.store, `Chatter ${i}`);
-      f.faux.setResponses([
-        answer(call('qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: i * 10 })),
-        answer(`Silent note ${i}`),
-      ]);
+    const titles = ['Collect parcel', 'Return books', 'Finish notes', 'Book venue', 'Sort photos'];
+    const now = Date.now();
+    for (const [i, title] of titles.entries()) {
+      if (i === 4) f.restart();
+      event(f.store, title, i === 4 ? 200 : 100);
+      const at = new Date(now + (i + 1) * 86_400_000).toISOString();
+      f.faux.setResponses([answer(call('schedule_activity', { kind: 'commitment', title, at })), answer('Recorded')]);
       await f.brain.run(f.store.claim(10)!);
     }
-
-    // Survives restart: rebuilding recentChatThoughts from checkpoint catches the 5th silent-only attempt immediately.
-    f.restart();
-    event(f.store, 'Chatter 5');
-    f.faux.setResponses([
-      answer(call('qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: 555 })),
-      answer('Must not run turn 2 after snowball block'),
-    ]);
-    const callsBefore = f.faux.state.callCount;
-    await f.brain.run(f.store.claim(10)!);
-    assert.equal(f.faux.state.callCount - callsBefore, 1, 'snowball block must terminate on turn 1');
-    assert.ok(f.store.logs(50).some(log => log.kind === 'tool_loop_detected' && (log.data as { tool?: string }).tool === 'qq_main__set_group_ban'));
-    assert.equal(f.sent.filter(item => item.kind === 'set_group_ban').length, 4, '5th call must be blocked before dispatch');
-    assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /"duration":555/, 'blocked snowball call must fold out of context');
-
-    // A life-only wake is exempt from the chat-silence snowball breaker.
-    f.store.receive({ key: 'life-wake-1', kind: 'wake', at: Date.now(), text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
-    f.faux.setResponses([
-      answer(call('qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: 60 })),
-      answer('Life done'),
-    ]);
-    await f.brain.run(f.store.claim(10)!);
-    assert.equal(f.sent.filter(item => item.kind === 'set_group_ban').length, 5);
-
-    // Compaction unloads deferred tools that are unused in kept or flagged as looping.
-    f.cfg.compaction.keepRecentTokens = 200;
-    f.cfg.limits.contextTokens = 24_000;
-    f.cfg.limits.outputReserveTokens = 2048;
-    f.cfg.compaction.idleRatio = 0.01;
-    f.faux.setResponses([answer('Compact summary after snowball')]);
-    await f.brain.consolidate();
-    const afterTools = getCurrentTools(toModelMessages(f.brain.agent.state.messages)).map(tool => tool.name);
-    assert.equal(afterTools.includes('qq_main__set_group_ban'), false, 'looping deferred tool must unload at compaction');
-    assert.equal(f.tools.declared().some(tool => tool.name === 'qq_main__set_group_ban'), false, 'live ToolSet must sync after unload');
+    assert.deepEqual(f.store.wakes().map(wake => wake.title), titles);
+    assert.deepEqual(f.sent, []);
   } finally { f.store.close(); }
 });
 

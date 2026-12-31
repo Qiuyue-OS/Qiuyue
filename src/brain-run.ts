@@ -1,7 +1,7 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import type { AssistantMessage } from '@earendil-works/pi-ai';
 import { ThoughtTimeoutError } from './attention-health.js';
-import { ToolLoops, type ChatHistory } from './brain-loops.js';
+import { ToolLoops } from './brain-loops.js';
 import { LookupReads } from './brain-reads.js';
 import { RunRequests } from './brain-requests.js';
 import type { ThoughtXray } from './brain-xray.js';
@@ -63,7 +63,7 @@ export class BrainRun {
   invalidToolError?: string;
 
   constructor(
-    { config, store, owner, tools, history }: { config: Config; store: Store; owner: ModelOwner; tools: ToolSet; history: ChatHistory },
+    { config, store, owner, tools }: { config: Config; store: Store; owner: ModelOwner; tools: ToolSet },
     generation: number,
     observation: Observation,
     readonly mode: 'thought' | 'fresh' | 'review',
@@ -83,7 +83,7 @@ export class BrainRun {
       }
     }
     this.requests = new RunRequests(config, store, owner, this.runId, this.controller.signal);
-    this.loops = new ToolLoops(history, tools, store, this.runId, () => this.thought);
+    this.loops = new ToolLoops(tools, () => this.thought);
     this.reads = new LookupReads(store, () => this.thought);
   }
 

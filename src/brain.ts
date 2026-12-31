@@ -31,7 +31,6 @@ import {
   shownRuntimeSnapshot,
 } from './brain-observation.js';
 import { ContextCompactor, foldThoughtMessages, isPayloadTooLarge } from './brain-compaction.js';
-import { ChatHistory } from './brain-loops.js';
 import { recordRequestFinished } from './brain-requests.js';
 import { BrainRun } from './brain-run.js';
 import { ThoughtXray } from './brain-xray.js';
@@ -167,8 +166,6 @@ export class PiBrain implements Brain {
   private readonly pendingInputs = new Set<AgentMessage>();
   // Rescan the shared archive and cached prefix only when the set of secrets changes.
   private checkedSecrets: readonly string[] = [];
-  /** Silent chat loops span several thoughts and mark tools for later unloading at compaction (ADR-0024). */
-  private readonly history: ChatHistory;
   /** Preemptions since a decision was last carried out as made. */
   private preemptions = 0;
   /** Subscription refusals and an in-progress background summary can outlast the thought that started them. */
@@ -215,7 +212,6 @@ export class PiBrain implements Brain {
     if (!model.input.includes('image')) throw new Error('Select a model that supports image input.');
     tools.perceiveWith(model);
     this.identity = contextIdentity(config, tools);
-    this.history = new ChatHistory(owner, tools);
     this.compactor = new ContextCompactor({
       config, store, owner, credential, meter: this.meter, stream, summaryBackend,
       getIdentity: () => this.identity,
@@ -240,11 +236,9 @@ export class PiBrain implements Brain {
       runtimeContext: thinking => this.runtimeContext(thinking),
       imageViewer: label => this.tools.plugins.imageViewer(label) ?? stillViewer(label),
       deferredToolNames: () => new Set(this.tools.deferred().map(item => item.name)),
-      blockedLoopTools: () => new Set(this.history.loopingTools),
-      syncDeclaredTools: (messages, unloaded) => {
+      syncDeclaredTools: messages => {
         this.tools.loading.restore(getCurrentTools(toModelMessages(messages)).map(tool => tool.name));
         this.agent.state.tools = this.declaredTools();
-        for (const name of unloaded) this.history.loopingTools.delete(name);
       },
     });
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
@@ -283,7 +277,7 @@ export class PiBrain implements Brain {
         if (run.requests.session) await run.requests.session.wait(signal);
         (isLookup(this.tools, toolCall.name) ? run.lookupCalls : run.otherCalls).add(toolCall.id);
         return (await this.skipStale(toolCall.name, args))
-          ?? run.loops.before(toolCall.id, toolCall.name, args, run.batch);
+          ?? run.loops.before(toolCall.id, toolCall.name, args);
       },
       // All calls must succeed and end the thought. A memory saved alongside a reply or a return to rest can end with it (ADR-0028).
       afterToolCall: async ({ toolCall, args, isError, result }) => {
@@ -449,7 +443,7 @@ export class PiBrain implements Brain {
       const run = this.requireRun();
       this.display(monitor => monitor.agentEvent(event));
       if (event.type === 'message_start' && event.message.role === 'observation') {
-        run.loops.observe(run.requests.turns > 0 && this.owner === 'main' && !run.thought.lifeOnly);
+        run.loops.observe();
         run.seen.add(event.message.batchId);
         for (const source of event.message.eventIds) run.thought.sources.add(source);
         for (const source of event.message.recordEventIds ?? []) run.thought.sources.add(source);
@@ -759,7 +753,6 @@ export class PiBrain implements Brain {
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.agent.state.messages = [createInitialSystemMessage(this.instructions(), this.tools.declared().map(toToolDeclaration))!];
     this.meter.reset(); this.thought.sources.clear(); this.runtimeSnapshot = undefined; this.pendingInputs.clear();
-    this.history.clear();
   }
   /** Called only while the runtime has stopped dispatch and drained both brains. */
   refreshTools(): boolean {
@@ -848,7 +841,6 @@ export class PiBrain implements Brain {
     }
     this.contextGeneration = checkpoint.generation;
     this.thought.sources = new Set(checkpoint.sources);
-    this.history.rebuild(restoredMessages);
   }
   /** Load the persisted working context unless this process already holds it for the current management state. */
   private prepare(generation: number) {
@@ -978,8 +970,8 @@ export class PiBrain implements Brain {
   }
 
   private beginRun(generation: number, observation: Observation, mode: BrainRun['mode']) {
-    const { config, store, owner, tools, history } = this;
-    const run = new BrainRun({ config, store, owner, tools, history }, generation, observation, mode);
+    const { config, store, owner, tools } = this;
+    const run = new BrainRun({ config, store, owner, tools }, generation, observation, mode);
     this.state = run;
     return run;
   }
@@ -1023,7 +1015,7 @@ export class PiBrain implements Brain {
     this.display(monitor => monitor.startRun(run.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
     let turnLimit = false;
-    // Unlike the loop breaker, the trace covers the whole run, including actions before a steered observation.
+    // The trace covers the whole run, including actions before a steered observation.
     let actedChat = false;
     let unsubscribe: (() => void) | undefined;
     try {
@@ -1043,9 +1035,6 @@ export class PiBrain implements Brain {
       else if (run.invalidToolError) throw new Error(run.invalidToolError);
       run.controller.signal.throwIfAborted();
       ensureCurrent(this.store, run.thought);
-      if (!run.preempted && this.owner === 'main' && !run.thought.lifeOnly) {
-        run.loops.recordChatThought();
-      }
       // Commit any final-turn tool declarations before folding, background compaction, and checkpointing.
       this.agent.state.messages = this.withDeclaredToolUpdate(this.agent.state.messages);
       this.agent.state.tools = this.declaredTools();
