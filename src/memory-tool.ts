@@ -8,11 +8,12 @@ export function validatedMemoryTool(tool: AgentTool, store: Store, limits: Devel
     ...tool,
     constrainedSampling: { type: 'json_schema', strict: 'prefer' },
     prepareArguments(raw) {
-      if (!allowFiction && raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
         const candidate = raw as { kind?: unknown; fictional?: unknown };
-        if (candidate.kind === 'fiction' || candidate.fictional === true) {
+        if (!allowFiction && (candidate.kind === 'fiction' || candidate.fictional === true)) {
           throw new Error('Fictional daily life is disabled; fictional experiences and derived content cannot be saved.');
         }
+        if (candidate.kind === 'fiction') raw = { ...candidate, kind: 'experience', fictional: true };
       }
       let args = raw; const problems: string[] = [];
       try { args = validateToolArguments(tool, { type: 'toolCall', id: 'memory-validation', name: tool.name, arguments: raw as ToolCall['arguments'] }); }

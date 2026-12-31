@@ -191,7 +191,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 要给**主动回忆**加重排，开启 `embedding.enabled` 后在配置中添加 `embedding.searchRerank`：设置 `enabled: true`、完整接口地址 `url`（例如 `https://rerank.example/v1/rerank`）、`model` 以及显式凭据名 `apiKeyEnv`（不会从 `embedding` 继承），然后重启常驻进程。`api` 可选 `"standard"`（默认；扁平 `{ model, query, documents, top_n, return_documents }` 请求并返回 `{ results }`）或 `"dashscope"`（嵌套 `input`/`parameters` 请求并返回 `{ output: { results } }`）。用 `recall` 按文本检索且至少命中两条时，会将查询词、当地日期和最多 `memory.recallLimit` 条融合检索结果（含日期、类型、人物、标题、可选摘要和最多 600 字正文片段）发往该接口，重排只调整顺序。请求失败、结果异常或超时（`timeoutMs` 默认 `2000` 毫秒）时沿用本地顺序，不影响向量检索。`search_reranked` 日志记录候选数、耗时和首条结果是否变化。按 ID 或范围读取会跳过重排；自动回忆和后台摘要仍由 `embedding.rerank` 独立控制。即使已有向量缓存，命令行 `replay` 也会调用已开启的重排服务。
 
-记忆复盘在累计达到 `memory.reflectionEveryEvents` 条实质性已处理事件（排除环境/连接类事件），或距上次复盘超过 `memory.reflectionMaxHours`（默认 `24` 小时）且存在未读实质聊天记录时触发，并对每个会话采用有界的 7 天回看窗口，避免暂停期间静默漏掉复盘范围。
+记忆复盘在累计达到 `memory.reflectionEveryEvents` 条实质性已处理事件（排除环境/连接类事件），或距上次复盘超过 `memory.reflectionMaxHours`（默认 `24` 小时）且存在未读实质聊天记录时触发，并对每个会话采用有界的 7 天回看窗口，避免暂停期间静默漏掉复盘范围。 复盘时，TA 会回顾值得记住的人和事、可能的误解和未兑现的承诺，自行判断是否调整相处方式。
 
 ### 查阅记忆与回看旧经历
 
@@ -207,9 +207,13 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 ### 自主生活 (`life`)
 
-`enabled` 决定首次启动时是否开启自主生活（默认开启，之后用状态页的开关或 `life off` 控制），`allowFiction` 允许虚构日常（默认开启）。自主生活开启时，`freeTime` 会在聊天安静一段时间（每次在 `quietMinMs` 到 `quietMaxMs` 之间随机）后提供一次 life wake，与其他 life wake 至少相隔 `gapMs`，每天最多 `perDay` 次。按配置的 `timeZone` 每天首次生活唤醒会附带轻量、非强制性的日历提示（日期、星期、节气/节假日提示，以及未来 48 小时内到期的未完成承诺）。数字生命可在 `schedule_activity` 上标记 `rest: true` 暂缓空闲唤醒和未点名群聊，并可附带条件唤醒 `watch`（`people`、`conversations`、`keywords`），收到匹配事件时携休息期间的群聊记录提前醒来（[ADR-0016](adr/0016-hold-group-chat-while-resting.md)）。
+在 **管理 → 运行总览** 中开关自主生活，也可以用 `life on` 或 `life off`。新资料库默认开启。**运行配置 → 自主生活** 可设置是否允许虚构日常、是否在聊天安静时提供空闲时间，以及每天最多提供几次（默认 8 次）。程序会安排间隔，旧配置中的自定义间隔继续生效。`life.enabled` 只决定新资料库的初始状态。
 
-`life.calendarMarkers` 控制当天第一次生活唤醒的节日提示，不随界面语言变化。`default` 和 `cn` 包含国际节日和中国节日，`international` 只保留国际节日，`none` 关闭节日提示。日期、星期和季节仍按 `timeZone` 提供。
+TA 每天第一次因自主生活醒来时，会看到日期、星期、节日提示和未来 48 小时内到期的承诺，可以粗略安排两三件事。最近几天的计划有助于察觉机械重复。何时写日记由 TA 自己决定。虚构内容在经历或随笔上标记，旧的「虚构」记忆仍可查看和筛选。
+
+TA 可以用 `schedule_activity` 的 `rest: true` 暂缓空闲唤醒和未点名群聊，也可以通过 `watch` 指定人物、会话或关键词，匹配时提前醒来并读到休息期间的群聊记录（[ADR-0016](adr/0016-hold-group-chat-while-resting.md)）。
+
+`life.calendarMarkers` 控制当天第一次生活唤醒的节日提示，不随界面语言变化。`default` 和 `cn` 包含国际节日和中国节日，`international` 只保留国际节日，`none` 关闭节日提示。日期和星期仍按 `timeZone` 提供。
 
 ### 限额 (`limits`)
 
@@ -251,9 +255,9 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 在 `persona.md` 中描述数字生命的身份、世界观、性格和初始偏好。示例人设（[中文](../persona.example.zh.md) · [English](../persona.example.md)）提供可逐段删改的完整角色，以及常见表达和相处习惯的写法。这些是可发展的初始倾向，不是所有人物都必须遵守的表达模板；平台活动和使用说明由各应用提供，不必写进人设。
 
-系统指令由[内核协议](../src/prompts/kernel/protocol.md)和[默认行为策略](../src/prompts/kernel/policy.default.md)组成，`personaFile` 单独提供人设。要只替换行为策略，在配置目录下创建非空 UTF-8 文件 `system-policy.md`，并在配置根级设置 `"systemPolicyFile": "system-policy.md"`。让策略文件与凭据、人设、数据库和完整模板分开，避免使用链接或应用数据目录。
+在 **人格与提示词 → 行为偏好** 中描述你希望 TA 怎样参与聊天。保存后，偏好会写入 `systemPolicyFile` 指向的文件，取代[默认行为偏好](../src/prompts/kernel/policy.default.md)。[内核协议](../src/prompts/kernel/protocol.md)仍随程序更新。手动配置时请使用独立的非空 UTF-8 文件，放在应用数据目录之外，与人设、凭据、数据库及完整模板分开。
 
-`systemPromptFile` 指定的完整模板优先于独立策略，必须保留 `{{persona}}` 和独占一行的 `<!-- current-context -->`。同时设置两个文件时，两者都必须可读。删除完整模板的配置项后，系统使用独立策略，未指定时使用默认策略。编辑运营者文件后请重启常驻进程。修改内置资源后还需执行 `npm run build` 将其复制到 `dist`，直接运行源码时只需重启。
+旧配置的 `systemPromptFile` 继续优先生效，网页只读展示完整模板。选择「停用完整模板」后，会恢复已有的行为偏好或默认偏好，原文件保留在磁盘上。两个文件都配置时须保持可读。如果手动维护完整模板，请保留 `{{persona}}` 和独占一行的 `<!-- current-context -->`。保存后重启常驻进程生效。内置提示词变更会开启新的工作上下文，已有长期记忆保留。
 
 更换凭据路径后，旧凭据仍是私有文件。不要把它用作人设、策略或完整模板。程序会拒绝包含 v1 凭据结构的文档，即使文件已改名或另有链接。
 
@@ -368,7 +372,7 @@ npm start -- webui --config config.json
 - **维护**含「用量与费用」和「诊断与评测」。前者提供 24 小时、7 天和 30 天趋势及计费单价（`data/webui/pricing.json`）。后者可查看应用健康、内核任务和未确认行动，取消进行中的思考、复盘或压缩，创建 Life Snapshot v2 在线热备份并查看应用数据与安装清单。评测历史和回放草稿分别保存在 `data/webui/eval-history.json` 和 `data/webui/replay-drafts.json`。
 - 右上角**外观**提供暖柿、月夜、暮紫、晴岚、秋枫五套主题、六组强调色和自定义 HEX 颜色，支持浅色、深色和跟随系统。偏好保存在浏览器中，立即生效。小屏通过顶栏切页，进入管理后可打开左上角菜单，主要标签页支持刷新和后退。「管理」和「维护」可以收起，浏览器会记住你的选择。当前页面所在的分组会自动展开。
 - **保存：** 每次保存都按常驻进程的方式校验配置；如果文件在网页读取后被其他地方改过，会拒绝保存；配置、人格和提示词的历史版本保存在 `data/webui/history`。凭据不保存旧值，只在凭据文件中记录最近 100 次变更的名称、时间和操作。可热重载应用的设置可在「应用与账号」页通过「重载」应用，需重启类应用（`qq-bot`、`telegram`、`discord`）和核心设置仍在重启常驻进程后生效。网页显示实际运行版本、待应用修改和重载结果。保存前请查看对工作上下文的影响。
-- **系统提示词**的预览会使用生效的模板，并屏蔽已知密钥。首次保存会在配置旁写入完整模板 `system-prompt.md` 并设置 `systemPromptFile`。完整模板优先生效，原策略文件会保留。内置模板有更新时，页面会提示。
+- **行为偏好**支持预览最终提示词，预览会屏蔽已知密钥。首次保存通常会在配置旁创建 `system-policy.md`，已有同名文件时会另取文件名。恢复默认偏好会保留原文件。
 - **重启：** 把 `webui.service` 设为常驻进程的 systemd 用户服务名（例如 `qiuyue-digital-life.service`），就能在网页上启动、停止和重启它。重启可以等到没有思考和记忆整理在进行时再执行。
 - **日志：** 「运行总览 → 日志与追踪」只有在常驻进程的输出写入数据库旁的 `runtime.log` 时才会显示其内容，例如 `npm start -- run --config config.json >> data/runtime.log 2>&1`，或在服务单元中做同样的重定向。其下的运行记录来自数据库，无需设置。
 - **凭据：** 网页会自动发现核心模型、embedding、WebUI 与所有已配置应用实例声明的凭据（`tokenEnv`、`traits.account.defaultTokenEnv` 以及 Schema 中的 `credential: true` 字段），展示掩码和来源；外部环境提供的凭据只读，新值只写入 `credentialsFile`。连接测试按与常驻进程相同的优先级读取最新文件；可热重载应用的凭据可通过重载对应实例生效，需重启类应用与核心模块的凭据仍需重启常驻进程，修改网页登录令牌还需重启管理网页。

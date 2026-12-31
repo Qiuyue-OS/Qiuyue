@@ -230,6 +230,7 @@ test('Dockerfile runs compiled prompt checks in builder and excludes test tools 
   for (const requiredExclusion of [
     '**/system-prompt.md*',
     '**/system-policy.md*',
+    '**/system-policy-*.md*',
     '**/providers.json',
     '**/providers.json.*',
     '**/config.json',

@@ -67,8 +67,7 @@ test('initializeInstallation creates starter files with 0600 credentials and ena
 
     const raw = JSON.parse(readFileSync(configPath, 'utf8'));
     assert.equal(raw.uiLanguage, 'en');
-    assert.equal(raw.life.enabled, true);
-    assert.equal(raw.life.allowFiction, true);
+    assert.deepEqual(raw.life, { allowFiction: true, freeTime: { enabled: true, perDay: 8 } });
     assert.equal(raw.identity.name, 'Qiuyue');
     assert.deepEqual(raw.apps.local_main, {
       app: 'local-chat',

@@ -660,6 +660,15 @@ for (const scenario of [
       f.cfg.compaction.summaryMaxTokens = 2048;
       f.cfg.memory.recentEvents = 30;
 
+      if (scenario.window === 65_536) {
+        // Leave ~20.1k of 30,720 input tokens so the observation and snapshot fit only after
+        // compacting the six seed turns. Pad before the first checkpoint so the unrelated-forget
+        // case keeps the same persona even as the real instructions and tool schemas change.
+        const fixed = estimatedContextTokens(f.brain.agent.state.messages);
+        f.cfg.persona += '茶'.repeat(Math.max(0, 10_600 - fixed));
+        f.restart();
+      }
+
       const sentinel = `SENTINEL_${scenario.name.replace(/[^a-z0-9]/gi, '_').toUpperCase()}`;
 
       // 1. Real PiBrain path: remember secret M (from E_origin), then recall M and send chat action A_mem.

@@ -7,7 +7,7 @@ import { databaseGuard, RestoreUnavailable } from '../store/database-lock.js';
 import { inspectChronicleMedia, unrelatedHeader } from './chronicle-media.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
-import { developmentKinds, isDevelopment, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
+import { developmentKinds, isDevelopment, isMemoryKind, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type RestWatch, type Wake } from '../domain.js';
 import { residentDisplayName, type Config } from '../config.js';
 import { rehydrateContext, type ContextCheckpoint, type StoredContext } from '../context.js';
 import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
@@ -21,6 +21,7 @@ import {
   readDaemonActivity,
   readDevelopmentMemories,
   readLatestActorName,
+  memoryClassification,
   readMemoryCounts,
   readMemoryDetail,
   readMemoryRow,
@@ -299,7 +300,6 @@ export interface HealthReport {
   memorySummary: { activeTotal: number; historicalTotal: number; byKind: Record<string, number> };
 }
 
-const VALID_MEMORY_KINDS: readonly MemoryKind[] = ['experience', 'note', 'understanding', 'fiction', 'habit', 'practice', 'impression'];
 const CHAR_COUNT = (text: string) => [...text].length;
 
 function safeParse<T>(value: unknown, fallback: T): T {
@@ -707,12 +707,11 @@ export class LifeReader {
     return this.read(db => {
       const base = readMemoryDetail(db, memoryId);
       if (!base) return undefined;
-      const supersededBy = db.prepare('SELECT id, kind, title, active, created_at FROM memories WHERE supersedes=? ORDER BY created_at DESC').all(memoryId).map(row => ({
-        id: String(row.id), kind: String(row.kind), title: String(row.title), active: Boolean(row.active), createdAt: Number(row.created_at),
-      }));
-      const dependents = db.prepare("SELECT m.id, m.kind, m.title, m.active, m.created_at FROM sources s JOIN memories m ON m.id=s.owner_id WHERE s.source_id=? AND m.id!=? ORDER BY m.created_at DESC LIMIT 40").all(memoryId, memoryId).map(row => ({
-        id: String(row.id), kind: String(row.kind), title: String(row.title), active: Boolean(row.active), createdAt: Number(row.created_at),
-      }));
+      const related = (row: Record<string, unknown>) => ({
+        id: String(row.id), ...memoryClassification(row), title: String(row.title), active: Boolean(row.active), createdAt: Number(row.created_at),
+      });
+      const supersededBy = db.prepare('SELECT id, kind, fictional, title, active, created_at FROM memories WHERE supersedes=? ORDER BY created_at DESC').all(memoryId).map(related);
+      const dependents = db.prepare("SELECT m.id, m.kind, m.fictional, m.title, m.active, m.created_at FROM sources s JOIN memories m ON m.id=s.owner_id WHERE s.source_id=? AND m.id!=? ORDER BY m.created_at DESC LIMIT 40").all(memoryId, memoryId).map(related);
       const recallRow = db.prepare('SELECT spontaneous, deliberate, last_at FROM memory_recalls WHERE memory_id=?').get(memoryId);
       const recallStats: RecallStats = recallRow
         ? { spontaneous: Number(recallRow.spontaneous), deliberate: Number(recallRow.deliberate), lastAt: Number(recallRow.last_at) }
@@ -759,7 +758,7 @@ export class LifeReader {
         CASE WHEN m.id IS NOT NULL THEN 'memory' WHEN e.id IS NOT NULL THEN 'event'
           WHEN w.id IS NOT NULL THEN 'wake' WHEN p.id IS NOT NULL THEN 'pursuit'
           WHEN a.key IS NOT NULL THEN 'activity' END AS entity,
-        coalesce(m.kind, e.kind, w.kind) AS kind,
+        coalesce(m.kind, e.kind, w.kind) AS kind, m.fictional,
         coalesce(m.created_at, e.at, w.due_at, p.updated_at) AS at,
         coalesce(m.title, w.title, p.title, a.value) AS title,
         CASE WHEN e.kind='message' AND e.conversation_ref GLOB '*:*:group:*'
@@ -775,7 +774,8 @@ export class LifeReader {
       LEFT JOIN pursuits p ON p.id=plan.value
       LEFT JOIN settings a ON plan.value='state:activity' AND a.key='activity'
       ORDER BY plan.key`).all(JSON.stringify(ids)).map(row => ({
-        id: String(row.id), entityType: row.entity ?? undefined, kind: row.kind ?? undefined,
+        id: String(row.id), entityType: row.entity ?? undefined,
+        ...(row.entity === 'memory' ? memoryClassification(row) : { kind: row.kind ?? undefined }),
         at: row.at == null ? undefined : Number(row.at),
         title: previewText(row.entity === 'activity' ? safeParse(row.title, '') : row.title, secrets),
         excerpt: previewText(row.excerpt, secrets),
@@ -811,7 +811,7 @@ export class LifeReader {
       const fictionalMode = query.fictional ?? 'all';
       const limit = Math.min(Math.max(1, Number(query.limit) || 40), 200);
       const offset = Math.max(0, Number(query.offset) || 0);
-      const kind = query.kind && (VALID_MEMORY_KINDS as readonly string[]).includes(query.kind) ? query.kind : undefined;
+      const kind = query.kind && isMemoryKind(query.kind) ? query.kind : undefined;
       const scopeFilter = query.scope?.trim() || undefined;
       const needle = query.query?.trim().toLowerCase() || '';
 
@@ -847,14 +847,15 @@ export class LifeReader {
         if (activeMode === 'active' && !active) continue;
         if (activeMode === 'inactive' && active) continue;
 
-        const rowKind = String(row.kind);
+        const { kind: rowKind, fictional } = memoryClassification(row);
         countsByKind[rowKind] = (countsByKind[rowKind] ?? 0) + 1;
         const rowScope = row.scope ? String(row.scope) : undefined;
         if (rowScope) scopeCounts.set(rowScope, (scopeCounts.get(rowScope) ?? 0) + 1);
 
         if (kind && rowKind !== kind) continue;
-        if (fictionalMode === 'real' && Boolean(row.fictional)) continue;
-        if (fictionalMode === 'fiction' && !Boolean(row.fictional)) continue;
+        if (query.kind === 'fiction' && (!fictional || rowKind !== 'experience')) continue;
+        if (fictionalMode === 'real' && fictional) continue;
+        if (fictionalMode === 'fiction' && !fictional) continue;
 
         const scopeName = rowScope ? resolveScopeName(rowScope) : undefined;
         if (scopeFilter) {

@@ -80,7 +80,7 @@ const tabs = {
   memories: { diary: 'Diary timeline', people: 'People & impressions', all: 'All memories' },
   apps: { active: 'My apps', catalog: 'Add Apps' },
   models: { main: 'Primary', credentials: 'Credentials', providers: 'Providers', review: 'Review', compaction: 'Compaction', embedding: 'Embeddings', drawing: 'Drawing' },
-  persona: { file: 'Core persona', prompt: 'System prompt', development: 'Self-development' },
+  persona: { file: 'Core persona', prompt: 'Behavior', development: 'Self-development' },
   analytics: { trends: 'Usage & cache trends', pricing: 'Pricing rates' },
   workbench: { health: 'Health diagnostics', eval: 'Evaluation & history', replay: 'Replay drafts & export' },
 };
@@ -88,7 +88,7 @@ const configSections = {
   identity: 'Identity & language', life: 'Autonomous life', policies: 'Conversation policies', desktop: 'Desktop',
   limits: 'Pace and limits', budgets: 'Context & memory budgets', webui: 'WebUI & apps runtime', files: 'File paths',
 };
-const promptViews = { edit: 'Template editor', preview: 'Final prompt preview', context: 'Working Context', diff: 'Diff vs built-in', history: 'Versions' };
+const promptViews = { edit: 'Preferences', preview: 'Final prompt preview', context: 'Working Context', history: 'Versions' };
 
 async function visitAll() {
   const page = await open(1440, 900, 'light');

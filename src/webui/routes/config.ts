@@ -1,3 +1,5 @@
+import { maskInlineData } from '../../prompt-itemization.js';
+import { redactActionText } from '../../store/conversations.js';
 import { isDeepStrictEqual } from 'node:util';
 import { DEEPSEEK, signIn } from '../../deepseek-store.js';
 import { credentialReady } from '../../oauth-store.js';
@@ -32,7 +34,7 @@ function checkPaidRoles(previous: Config | undefined, candidate: Config, credent
 }
 
 type ConfigContext = Pick<Services,
-  'files' | 'current' | 'paths' | 'reader' | 'providers' | 'continuity' | 'switchProfile'
+  'files' | 'current' | 'paths' | 'reader' | 'providers' | 'continuity' | 'switchProfile' | 'allKnownSecrets'
 > & {
   clearDeepSeek(): void;
 };
@@ -110,5 +112,9 @@ export function registerConfig(routes: Routes, ctx: ConfigContext) {
     return { hash: hash(ctx.files.configText()), identityName: residentDisplayName(config), context, effective };
   });
   routes.on('GET', '/api/history/:kind', ({ params }) => ctx.files.history(kind(params[0]!)));
-  routes.on('GET', '/api/history/:kind/:id', ({ params }) => ({ text: ctx.files.version(kind(params[0]!), params[1]!) }));
+  routes.on('GET', '/api/history/:kind/:id', ({ params }) => {
+    const key = kind(params[0]!);
+    const text = ctx.files.version(key, params[1]!);
+    return { text: key === 'policy' || key === 'prompt' ? maskInlineData(redactActionText(text, ctx.allKnownSecrets())) : text };
+  });
 }

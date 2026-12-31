@@ -830,18 +830,13 @@ test('Telegram chat records format replies, media, reactions, echo dedup, and co
   } finally { store.close(); }
 });
 
-test('Telegram group quietness, normalized conversation names in LifeReader, and ephemeral events work without QQ assumptions', async t => {
+test('Telegram conversation names in LifeReader and ephemeral events work without QQ assumptions', async t => {
   const { LifeReader } = await import('../src/webui/reader.js');
-  const { PiBrain } = await import('../src/brain.js');
-  const { createTools } = await import('../src/tools.js');
-  const { createModels, fauxProvider, fauxAssistantMessage } = await import('@earendil-works/pi-ai');
   const now = Date.parse('2026-11-26T10:40:00Z');
   t.mock.timers.enable({ apis: ['Date'], now });
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-tg-quiet-'));
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-tg-names-'));
   const dbPath = join(dir, 'life.sqlite');
   const store = new Store(dbPath);
-  const cfg = config();
-  cfg.apps = { tg_main: { app: 'telegram', enabled: true, accountId: '900', tokenEnv: 'TG_TOKEN', tools: { allow: ['sendMessage'], deny: [] }, settings: tgSettings() } };
   const host = new AppHost();
   const tgBuilt = await makeTelegramInstance(store, host, (async url => {
     const op = String(url).split('/').at(-1);
@@ -884,29 +879,15 @@ test('Telegram group quietness, normalized conversation names in LifeReader, and
     assert.ok(!extRecord.includes('notice:typing'));
     assert.equal(store.conversationName('ext:1:channel:room1'), 'Lounge');
 
-    // Drain startup/ext events so the upcoming life wake is claimed by itself.
-    for (let batch = store.claim(10); batch; batch = store.claim(10)) store.acknowledge(batch.batchId);
-
     const tgConv = 'telegram:900:group:-100888';
     const msg = store.receive({
-      key: 'tg:quiet:1', kind: 'message', at: now - 25 * 60_000, text: 'anyone up?',
+      key: 'tg:names:1', kind: 'message', at: now, text: 'anyone up?',
       source: { platform: 'telegram', accountId: '900', instance: 'tg_main', conversation: tgConv, conversationType: 'group', conversationName: 'Night Owls', actor: 'telegram:user:7', actorName: 'Lin', messageId: '1', own: false, addressed: false, attention: 'normal' },
       payload: { update_id: 10 },
     }, true)!;
     store.writeMemory({ kind: 'habit', title: 'Stay concise', content: 'Keep late-night notes brief.', importance: 3, sources: [msg.id], scope: `conversation:${tgConv}` }, false);
     const reader = new LifeReader(dbPath);
     assert.equal(reader.development()[0]?.scopeName, 'Night Owls');
-
-    store.setSetting('lifeEnabled', true);
-    const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
-    let brain!: InstanceType<typeof PiBrain>;
-    const tools = createTools(cfg, store, () => brain.thought, undefined, host);
-    brain = new PiBrain(cfg, store, tools, { model: faux.getModel(), stream: models.streamSimple.bind(models) });
-    store.schedule('Free time', 'life', now); store.enqueueDue();
-    let prompt = '';
-    faux.setResponses([context => { prompt = JSON.stringify(context.messages.findLast(m => JSON.stringify(m).includes('New environment observations'))); return fauxAssistantMessage('Quiet'); }]);
-    await brain.run(store.claim(10)!);
-    assert.ok(prompt.includes('Group chats right now: -100888 (Night Owls): quiet 25m.'));
   } finally { await host.stop(); store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

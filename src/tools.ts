@@ -4,7 +4,7 @@ import { conversationPolicyMode, type Config } from './config.js';
 import { Store, entryTitle } from './store.js';
 import { parsePersonRef } from './identity.js';
 import type { PersonLinkProvenance } from './store/person-links.js';
-import type { EnvironmentEvent, Memory } from './domain.js';
+import { memoryKinds, type EnvironmentEvent, type Memory } from './domain.js';
 import { actionSummary, developmentBudgets, parseRuntimeMessage, runtimeEvidence } from './runtime-context.js';
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
 import { redactActionRecord } from './store/conversations.js';
@@ -75,14 +75,11 @@ export function createTools(config: Config, store: Store, context: () => Thought
   /** What bounds her own writes; operator corrections pass none. */
   const limits = { ...config.development, experienceChars: config.memory.experienceChars };
   const allowFiction = config.life.allowFiction;
-  const rememberKinds = allowFiction
-    ? ['experience', 'understanding', 'fiction', 'note', 'habit', 'practice', 'impression']
-    : ['experience', 'understanding', 'note', 'habit', 'practice', 'impression'];
   const rememberFictionGuidance = allowFiction
-    ? 'Use fiction for permitted fictional life and note for personal diary entries and notes; set fictional when a note or other entry includes fictional daily life.'
+    ? 'Use experience for an episode and note for a diary entry. Set fictional: true for fictional daily life.'
     : 'Use note for personal diary entries and notes.';
   const rememberParams = Type.Object({
-    kind: Type.Union(rememberKinds.map(x => Type.Literal(x))),
+    kind: Type.Union(memoryKinds.map(x => Type.Literal(x))),
     title: Type.Optional(string('Short search title. Defaults to the opening words.', 200)),
     description: Type.Optional(string('30–80 char recall cue with names, aliases, abbreviations, topics and when to recall', 240)),
     content: string('Evidence-backed text without source IDs or #xxxxxxxx references.', 12000),
@@ -307,7 +304,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       // Kept as it is said, a memory rests on what the thought is looking at: of those events, the ones from the person or chat it is about, or all of them (ADR-0028).
       const defaulted: string[] = [];
       // A review has only its own prompt in front of it, and left without sources it would be told its memory rests on nothing of anyone's, which says nothing of what to do.
-      if (!input.sources?.length && context().reviewing && input.kind !== 'fiction' && input.fictional !== true) throw new Error('A memory review has no message in front of it to rest this on. Give in sources the events from the record that show it; for a revision, the events that show the change. Nothing was saved.');
+      if (!input.sources?.length && context().reviewing && input.fictional !== true) throw new Error('A memory review has no message in front of it to rest this on. Give in sources the events from the record that show it; for a revision, the events that show the change. Nothing was saved.');
       if (!input.sources?.length && !context().reviewing) {
         const inView = [...context().triggers].map(eventId => store.event(eventId)).filter((event): event is EnvironmentEvent => event !== undefined);
         const scope = typeof input.scope === 'string' ? input.scope : '';
@@ -336,7 +333,6 @@ export function createTools(config: Config, store: Store, context: () => Thought
           experience: `Single episode with its event IDs in sources (≤${config.memory.experienceChars} chars).`,
           understanding: 'Synthesized non-development takeaway backed by sources.',
           note: 'Short personal diary entry or reflection kept in memory (use workspace files for long structured notes/drafts).',
-          ...(allowFiction ? { fiction: 'Permitted fictional daily life entry.' } : {}),
           habit: `Personal way of acting or expressing yourself (≤${config.development.entryChars} chars; global unless clearly group-specific).`,
           practice: `Lasting peer norm or shared slang/joke in a group (≤${config.development.entryChars} chars).`,
           impression: `One lasting fact, trait, nickname, preference, request, or dynamic about one person (scope person:<platform>:user:<id>; ≤${config.development.entryChars} chars; top ${config.development.personChars} chars load in full).`,

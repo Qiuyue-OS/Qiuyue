@@ -116,7 +116,8 @@ export interface RevisionReach { activityEvidence?: { version: string; sourceIds
 export interface DevelopmentLimits { entryChars: number; scopeChars: number; experienceChars?: number }
 /** A memory to go back over, with the stretch of each chat its events come from. */
 export interface Revisit { memory: Memory; spans: { conversation: string; from: number; to: number; events: number }[] }
-export interface MemoryInput { kind: MemoryKind; title: string; description?: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean }
+// Older calls can still say 'fiction'. Only the canonical kind and flag are written.
+export interface MemoryInput { kind: MemoryKind | 'fiction'; title: string; description?: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean }
 /** Local receive times of claimable events: earliest waking, latest of any kind, earliest ambient, and optional earliest urgent (non-unaddressed-group) waking event. */
 export interface PendingTiming { first?: number; last?: number; ambient?: number; urgentFirst?: number }
 export type StoreNotice =

@@ -93,6 +93,53 @@ function mountChronicle(t: TestContext, request: (url: string, options: RequestI
   return { root, mount, window, show, click, frame, frames };
 }
 
+test('legacy fiction and flagged episodes share one experience filter without turning new episodes into diary entries', t => {
+  const { store, reader } = fixture(t);
+  const input = { kind: 'experience' as const, title: 'Cloud', content: 'x'.repeat(700), importance: 5, sources: [], fictional: true };
+  const old = store.writeMemory(input, true);
+  store.db.prepare("UPDATE memories SET kind='fiction', fictional=0 WHERE id=?").run(old.id);
+  const episode = store.writeMemory({ ...input, title: 'Mountain' }, true);
+  const note = store.writeMemory({ ...input, kind: 'note', title: 'Reflection' }, true);
+  assert.equal(store.memory(old.id)?.fictional, true);
+  assert.equal(reader.memory(old.id)?.memory.kind, 'experience');
+  assert.equal(reader.memory(old.id)?.memory.content, input.content);
+  assert.deepEqual(reader.counts(), { experience: 2, note: 1 });
+  const episodes = reader.memories({ kind: 'experience', fictional: 'fiction' });
+  assert.deepEqual(episodes.items.map(item => item.id), [episode.id, old.id]);
+  assert.deepEqual(episodes.countsByKind, reader.counts());
+  assert.equal(reader.memories({ fictional: 'real' }).total, 0);
+  assert.equal(reader.memories({ kind: 'fiction' }).total, 2);
+  assert.deepEqual(reader.diary().items.map(item => item.id), [note.id]);
+  assert.equal(store.revisitPending(600), false);
+  assert.deepEqual(store.revisitDue(2, 600, Date.now() + 172_800_000), []);
+  assert.throws(() => store.writeMemory({ ...input, fictional: false, sources: [old.id] }, false), /Fictional daily life is disabled/);
+  assert.equal(store.db.prepare('SELECT kind FROM memories WHERE id=?').get(old.id)?.kind, 'fiction');
+});
+
+test('memory details and the exact forget preview classify old and new fictional sources alike', t => {
+  const { store, reader } = fixture(t);
+  const input = { kind: 'experience' as const, title: 'Hill', content: 'Walking', importance: 5, sources: [], fictional: true };
+  const old = store.writeMemory(input, true);
+  store.db.prepare("UPDATE memories SET kind='fiction', fictional=0 WHERE id=?").run(old.id);
+  const newer = store.writeMemory({ ...input, title: 'Beach' }, true);
+  const note = store.writeMemory({ ...input, kind: 'note', fictional: false, sources: [old.id, newer.id] }, true);
+  const detail = reader.memory(note.id)!;
+  assert.equal(detail.sources.length, 2);
+  for (const row of detail.sources) {
+    assert.equal(row.kind, 'experience');
+    assert.ok('fictional' in row && row.fictional);
+  }
+  assert.equal(reader.memory(old.id)!.dependents[0]!.fictional, true);
+  const ids = store.forgetPlan(note.id);
+  const preview = reader.affectedItems(ids, []);
+  assert.deepEqual(preview.map(item => item.id), ids);
+  for (const id of [old.id, newer.id]) {
+    const row = preview.find(item => item.id === id)!;
+    assert.ok('kind' in row && row.kind === 'experience' && 'fictional' in row && row.fictional);
+  }
+  assert.deepEqual(store.forgetPlan(note.id), ids);
+});
+
 test('the Shanghai calendar includes midnight through the last millisecond, counts cards and respects fiction filters', async t => {
   const { reader, store, message, drawing } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
@@ -117,7 +164,9 @@ test('the Shanghai calendar includes midnight through the last millisecond, coun
     payload: { since: midnight - 30 * 60_000, until: halfPast, chats: [{ messages: 5, notices: 1 }, { messages: 7, notices: 0 }] } });
   store.writeMemory({ kind: 'note', title: 'Diary', content: 'Real note', importance: 4, sources: [yesterday.id] }, true);
   store.writeMemory({ kind: 'note', title: 'Imagined note', content: 'A walk on the moon', importance: 4, sources: [], fictional: true }, true);
-  store.writeMemory({ kind: 'fiction', title: 'Imagined scene', content: 'An island of clouds', importance: 5, sources: [] }, true);
+  // Older chronicle days included fiction rows among their diary cards.
+  const old = store.writeMemory({ kind: 'experience', fictional: true, title: 'Imagined scene', content: 'An island of clouds', importance: 5, sources: [] }, true);
+  store.db.prepare("UPDATE memories SET kind='fiction' WHERE id=?").run(old.id);
   store.writeMemory({ kind: 'habit', title: 'Habit', content: 'Use shorter answers', importance: 5, sources: [event.id] }, true);
   store.updatePursuit({ title: 'Play a song', progress: 'Verse one', fictional: false }, [], true);
   store.updatePursuit({ title: 'Imagined pursuit', progress: 'Magic', fictional: true }, [], true);
@@ -287,7 +336,7 @@ test('a cold day preview serves verified entries before archive inspection and a
   const { store, reader, message } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   message(halfPast);
-  store.writeMemory({ kind: 'fiction', title: 'Dream', content: 'Rain', importance: 3, sources: [] }, true);
+  store.writeMemory({ kind: 'note', fictional: true, title: 'Dream', content: 'Rain', importance: 3, sources: [] }, true);
   const rest = store.schedule('Sleep', 'life', halfPast + 3_600_000, [], true);
   store.db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1500)
     INSERT INTO context_records SELECT 'ctx:'||printf('%064d',i),i,'{"role":"user","content":[]}','[]' FROM n`);
@@ -604,7 +653,7 @@ test('growth follows external evidence through revisions, and forgetting removes
   assert.equal(reader.chronicle({ day }).items.length, 0);
   assert.deepEqual(reader.chronicleDays(), []);
   for (const format of ['html', 'markdown'] as const) assert.doesNotMatch(reader.exportChronicle({ day, format }).body, /blue cup|A diary entry|Blue habit/);
-  const note = store.writeMemory({ kind: 'fiction', title: 'Forgotten star', content: 'Pale lilac', importance: 4, sources: [] }, true);
+  const note = store.writeMemory({ kind: 'note', fictional: true, title: 'Forgotten star', content: 'Pale lilac', importance: 4, sources: [] }, true);
   store.forget(note.id);
   assert.doesNotMatch(JSON.stringify(reader.chronicle({ day })), /Forgotten star/);
   assert.doesNotMatch(reader.exportChronicle({ day }).body, /Pale lilac/);
@@ -780,7 +829,7 @@ test('a mounted chronicle drops open details, dates and late responses across su
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   const habit = store.writeMemory({ kind: 'habit', title: 'Private habit', content: 'Source-dependent detail',
     importance: 5, sources: [message(halfPast).id] }, true);
-  const note = store.writeMemory({ kind: 'fiction', title: 'Private story', content: 'A second entry', importance: 5, sources: [] }, true);
+  const note = store.writeMemory({ kind: 'note', fictional: true, title: 'Private story', content: 'A second entry', importance: 5, sources: [] }, true);
   const delayed = deferred();
   const reads = { days: 0, report: 0 };
   const pending: AbortSignal[] = [];
@@ -966,7 +1015,7 @@ test('HTML and Markdown share deterministic anonymous labels, omit IDs, credenti
     '<script>alert(1)</script>', '<img src=x onerror="alert(2)">', '[spoof](javascript:alert(3))',
   ].join('\n');
   store.writeMemory({ kind: 'note', title: 'My journal', content: text, importance: 6, sources: [event.id] }, true);
-  store.writeMemory({ kind: 'fiction', title: 'Daydream', content: 'On the moon', importance: 6, sources: [] }, true);
+  store.writeMemory({ kind: 'note', fictional: true, title: 'Daydream', content: 'On the moon', importance: 6, sources: [] }, true);
   store.receive({ key: 'unsafe-url', kind: 'app:web-reader:reading', at: halfPast, text: '',
     payload: { result: { title: 'Flowers', url: 'https://username:secret@example.test/a' } } });
   store.receive({ key: 'link', kind: 'app:web-reader:reading', at: halfPast, text: '',

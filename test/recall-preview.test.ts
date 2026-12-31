@@ -5,9 +5,19 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { createModels, fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
 import { PiBrain } from '../src/brain.js';
+import { estimatedContextTokens } from '../src/context.js';
 import { createTools } from '../src/tools.js';
 import { Store } from '../src/store.js';
 import { event, fixture, qqEvent } from './helpers.js';
+
+// The large lookup fits on its own. Steering pushes it over the input budget,
+// whereas the 4k control still fits. Size the room against this run's actual prompt.
+async function steerUnderPressure(f: ReturnType<typeof fixture>, messages: Message[], brain = f.brain) {
+  const { limits } = f.cfg;
+  limits.contextTokens = estimatedContextTokens(messages) + limits.outputReserveTokens + limits.contextSafetyTokens + 14_000;
+  for (let i = 0; i < 4; i++) event(f.store, i + '字'.repeat(1950));
+  assert.ok(await brain.steer(f.store.claim(10)!));
+}
 
 function pressure(t: TestContext, bodies: string[]) {
   const f = fixture(), store = f.store;
@@ -20,9 +30,8 @@ function pressure(t: TestContext, bodies: string[]) {
   store.acknowledge(store.claim(20)!.batchId);
   event(store, 'filler'); store.acknowledge(store.claim(1)!.batchId);
   event(store, 'first');
-  const steer = async () => {
-    for (let i = 0; i < 4; i++) event(store, i + '字'.repeat(1950));
-    assert.ok(await f.brain.steer(store.claim(10)!));
+  const steer = async ({ messages }: { messages: Message[] }) => {
+    await steerUnderPressure(f, messages);
     return answer(call('recall', { ids }, { id: 'lookup' }));
   };
   return { f, store, ids, steer };
@@ -146,9 +155,8 @@ test('a preview interrupted by message withdrawal is credited only after reopeni
     store.receive(qqEvent({ key: 'message', kind: 'message', at: Date.now(), groupId: 100, actorId: 7,
       text: 'first', payload: { message_type: 'group', message_id: 7777 } }, store));
     f.faux.setResponses([
-      async () => {
-        for (let i = 0; i < 4; i++) event(store!, i + '字'.repeat(1950));
-        assert.ok(await f.brain.steer(store!.claim(10)!));
+      async ctx => {
+        await steerUnderPressure(f, ctx.messages);
         return answer(call('recall', { id }, { id: 'lookup' }));
       },
       async ctx => {
@@ -194,9 +202,8 @@ for (const finishReading of [false, true]) test(`a revisit needs the full entry 
   store.acknowledge(store.claim(1)!.batchId);
   const review = store.receive({ kind: 'memory_maintenance', key: 'review', at: Date.now(), text: 'review', payload: { revisit: [id] } }, true)!;
   f.reviewFaux.setResponses([
-    async () => {
-      for (let i = 0; i < 4; i++) event(store, i + '字'.repeat(1950));
-      assert.ok(await f.reviewer.steer(store.claim(10)!));
+    async ctx => {
+      await steerUnderPressure(f, ctx.messages, f.reviewer);
       return answer(call('recall', { id }, { id: 'lookup' }));
     },
     ctx => {

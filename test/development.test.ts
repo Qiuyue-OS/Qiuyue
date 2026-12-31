@@ -406,10 +406,10 @@ test('a review gives its sources itself, and checks against the record what was 
     // The review is told what she kept as it was said, though not her diary, and asked to check it against the record.
     assert.match(prompt, new RegExp(`Since your last review you kept these in conversation, as they were said: ${kept.id} \\(impression: 读研的地方\\)\\. Each had only that moment to go on\\..*check them against it`));
     assert.doesNotMatch(prompt, /今天的日记/);
-    assert.match(prompt, /Keep as an entry of its own anything the record shows that you would want to have the next time that person or group comes up/);
+    assert.match(prompt, /Keep each experience or lasting fact in its own entry/);
     // A review has no message in front of it to rest a memory on.
     assert.match(refusal, /A memory review has no message in front of it to rest this on\. Give in sources the events from the record that show it; for a revision, the events that show the change/);
-    assert.match(prompt, /Whatever you save or revise here, give its sources: the lines of the record that show it/);
+    assert.match(prompt, /Cite the records that support each entry in `sources`/);
     assert.deepEqual(store.logs(80).filter(log => log.kind === 'remembered').map(log => (log.data as { where: string }).where).sort(), ['conversation', 'conversation', 'review']);
     // The next review is told only of what was kept since, and what a review itself wrote is not among it.
     say(store, 7, '又来了');
@@ -604,14 +604,11 @@ test('review waits for a quiet moment and lists the chats it has not read', asyn
     assert.equal(f.faux.state.callCount, 1); assert.equal(f.reviewFaux.state.callCount, 1);
     // Checked here rather than in the callback, where the runtime would record a failed assertion as review_stopped and the test would still pass.
     assert.ok(!f.store.logs(50).some(log => log.kind === 'review_stopped'));
-    assert.match(review, /memory_maintenance.*apart from your conversations.*schedule it as a commitment.*Unreviewed chat records: \S*group:100: 2 new messages since .*read_chat_record.*person=self/);
-    // What happened comes before form: corrections, unstated outcomes, what lasts about people, then her own lines beside theirs,
-    // habits in plain speech that one slip does not make, and one person's ways kept in their impression.
-    assert.match(review, /asked of you and whether you did it.*corrected, questioned, or contradicted you.*leave it unstated.*over rules for answering someone.*how they differ in form and in how they take up what was said.*taking a joke literally.*landed stiffly rather than as a practice to keep.*not for a single joke, tease, or slip.*in plain speech.*is not retired for being a restriction.*into your impression of them/);
-    // The earlier rebalance told her most reviews need no habit and to read her own lines only for recurring patterns; she then stopped reading them.
-    assert.doesNotMatch(review, /Most reviews need no new habit or practice|Only check your own lines/);
-    // The prompt is the review's instructions: it arrives whole, not cut off with a pointer to read_event.
-    assert.match(review, /retire entries that no longer hold\./); assert.doesNotMatch(review, /chars; read_event/);
+    assert.match(review, /memory_maintenance.*apart from your conversations.*schedule it as a commitment.*Unreviewed chat records: \S*group:100: 2 new messages since .*read_chat_record/);
+    assert.match(review, /You decide whether to change anything/);
+    assert.match(review, /One person's preferences belong in your impression of them.*single joke or mistake/);
+    assert.doesNotMatch(review, /person=self|Quote a few|landed stiffly|chars; read_event/);
+    assert.match(review, /Retire stale or duplicate entries/);
   } finally { await runtime.stop(); f.store.close(); }
 });
 

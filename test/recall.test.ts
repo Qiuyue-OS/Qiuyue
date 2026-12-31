@@ -255,6 +255,7 @@ test('adaptive threshold rescues strong low-baseline matches, suppresses high-ba
   const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
   const note1 = remember(store, '日记一', '练夜曲副歌又卡壳了', 'note');
   const note2 = remember(store, '日记二', '今晚继续练夜曲副歌', 'note');
+  const fiction = store.writeMemory({ kind: 'experience', fictional: true, title: '想象', content: '在月亮上练夜曲', importance: 6, sources: [] }, true);
   const exp = remember(store, '群聊', '群里聊起夜曲怎么唱', 'experience');
   const recall = new SemanticRecall(embeddingConfig({ limit: 3 }), store, topics());
   try {
@@ -262,11 +263,11 @@ test('adaptive threshold rescues strong low-baseline matches, suppresses high-ba
     const asked = event(store, '夜曲怎么样了');
     await recall.idle();
     const got = recall.recall([asked]).map(item => item.memory.id);
-    assert.equal(got.filter(id => id === note1.id || id === note2.id).length, 1);
+    assert.equal(got.filter(id => id === note1.id || id === note2.id || id === fiction.id).length, 1);
     assert.ok(got.includes(exp.id));
-    // Deliberate search still returns both notes.
+    // Deliberate search still returns both notes and the fictional episode.
     const searched = (await recall.search('夜曲练习', 8)).map(memory => memory.id);
-    assert.ok(searched.includes(note1.id) && searched.includes(note2.id) && searched.includes(exp.id));
+    assert.ok(searched.includes(note1.id) && searched.includes(note2.id) && searched.includes(exp.id) && searched.includes(fiction.id));
   } finally { await recall.stop(); store.close(); }
 });
 

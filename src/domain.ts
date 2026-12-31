@@ -12,10 +12,12 @@ export interface PoliciesConfig {
   /** Canonical person refs of noisy bots/actors whose events are persisted without waking thoughts. */
   ignoredActors: string[];
 }
-export type MemoryKind = 'experience' | 'understanding' | 'fiction' | 'note' | DevelopmentKind;
 /** The digital life's own development (ADR-0012): always supplied by scope, never left to chance recall. */
 export type DevelopmentKind = 'habit' | 'practice' | 'impression';
 export const developmentKinds: readonly DevelopmentKind[] = ['habit', 'practice', 'impression'];
+export const memoryKinds = ['experience', 'understanding', 'note', ...developmentKinds] as const;
+export type MemoryKind = typeof memoryKinds[number];
+export const isMemoryKind = (kind: string): kind is MemoryKind => (memoryKinds as readonly string[]).includes(kind);
 export const isDevelopment = (kind: string): kind is DevelopmentKind => (developmentKinds as readonly string[]).includes(kind);
 export interface Memory {
   id: string;

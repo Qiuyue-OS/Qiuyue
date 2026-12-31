@@ -1029,6 +1029,9 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.ok(root.innerHTML.includes('field-appsDataDirectory'), `${lang}: appsDataDirectory field rendered`);
       assert.ok(root.innerHTML.includes('field-appReloadTimeoutMs'), `${lang}: appReloadTimeoutMs field rendered`);
       assert.ok(root.querySelector('.config-results a[href="#/participation"]')?.textContent?.includes(lang === 'zh' ? '群聊参与' : 'Group participation'));
+      const fields = Array.from(root.querySelectorAll('[id^="field-life."]'), item => item.id).sort();
+      assert.deepEqual(fields, ['field-life.allowFiction', 'field-life.freeTime.enabled', 'field-life.freeTime.perDay']);
+      assert.equal(root.querySelector('#field-systemPromptFile'), null);
       assert.ok(!root.innerHTML.includes('field-adapters'), `${lang}: legacy adapters field removed`);
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: ConfigPage unmounted`);

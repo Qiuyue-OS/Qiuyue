@@ -143,7 +143,10 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
   const selected = await client.select({
     chatContext: '[Before] 小明: 昨晚去KTV了\n[Current] 小红: 夜曲练得怎么样',
     suppliedPeople: ['小红'],
-    candidates: [{ memory, people: ['小明'], snippet: '练夜曲的副歌又破音了', similarity: 0.72, source: 'both' }],
+    candidates: [
+      { memory, people: ['小明'], snippet: '练夜曲的副歌又破音了', similarity: 0.72, source: 'both' },
+      { memory: { ...memory, fictional: true, id: 'm:11223344' }, people: [], snippet: '云上唱夜曲', source: 'lexical' },
+    ],
     limit: 3,
     now: Date.UTC(2026, 11, 6, 4, 30, 0),
     timeZone: 'Asia/Shanghai',
@@ -157,6 +160,8 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
   assert.equal(seen[0]!.body.temperature, 0);
   const promptText = (seen[0]!.body.messages as { content: string }[])[1]!.content;
   assert.match(promptText, /Current time: 12-06 12:30/);
+  assert.match(promptText, /a1b2c3d4\|E\|/);
+  assert.match(promptText, /11223344\|F\|/);
   assert.match(promptText, /Cue: 聊到练歌或夜曲副歌破音时想起/);
   assert.match(promptText, /vec=0\.72\+lex/);
   assert.match(promptText, /Speaker impressions already in view \(do not re-select\): 小红/);

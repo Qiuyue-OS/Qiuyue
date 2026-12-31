@@ -8,18 +8,13 @@ import { createCredentialGuard, readOperatorText } from '../credential-guard.js'
 import { replaceFileAtomic } from '../platform-io.js';
 import { MAX_CARD_BYTES, readPortraitPng } from '../persona-card-container.js';
 import { readVerifiedRegularFile } from './fs-guards.js';
-import {
-  PROMPT_TEMPLATE_SPECS,
-  builtinKernelProtocol,
-  builtinPolicyPrompt,
-  builtinSystemPrompt,
-  effectiveSystemTemplate,
-  checkSystemPrompt,
-  loadPromptTemplate,
-} from '../prompts.js';
+import { builtinPolicyPrompt, builtinSystemPrompt } from '../prompts.js';
 
-export type HistoryKind = 'config' | 'persona' | 'prompt';
-const kept: Record<HistoryKind, { count: number; ext: string }> = { config: { count: 50, ext: 'json' }, persona: { count: 200, ext: 'md' }, prompt: { count: 100, ext: 'md' } };
+export type HistoryKind = 'config' | 'persona' | 'prompt' | 'policy';
+const kept: Record<HistoryKind, { count: number; ext: string }> = {
+  config: { count: 50, ext: 'json' }, persona: { count: 200, ext: 'md' },
+  prompt: { count: 100, ext: 'md' }, policy: { count: 100, ext: 'md' },
+};
 export const historyKinds = Object.keys(kept) as HistoryKind[];
 export const hash = (text: string) => createHash('sha256').update(text).digest('hex');
 /** A file changed on disk after the page read it, by hand or by another session. */
@@ -60,7 +55,7 @@ export class OperatorFiles {
     return raw;
   }
   /** Load a configuration the way the daemon will, without touching the real file. */
-  check(raw: Record<string, any>, overrides: { persona?: string; prompt?: string } = {}): Config {
+  check(raw: Record<string, any>, overrides: { persona?: string; policy?: string } = {}): Config {
     const next = credentialPaths(this.configPath, raw.credentialsFile).file;
     let old: string | undefined;
     try { old = credentialPaths(this.configPath, this.raw().credentialsFile).file; } catch { /* repair a broken config */ }
@@ -72,7 +67,7 @@ export class OperatorFiles {
     const files: string[] = [];
     const candidate = { ...raw };
     try {
-      for (const [key, text] of [['personaFile', overrides.persona], ['systemPromptFile', overrides.prompt]] as const) {
+      for (const [key, text] of [['personaFile', overrides.persona], ['systemPolicyFile', overrides.policy]] as const) {
         if (text === undefined) continue;
         const path = temp('.md'); writeFileSync(path, text, { mode: 0o600 }); files.push(path);
         candidate[key] = path;
@@ -127,57 +122,56 @@ export class OperatorFiles {
     return hash(text);
   }
   promptPath(raw = this.raw()) { return typeof raw.systemPromptFile === 'string' && raw.systemPromptFile ? resolve(this.base, raw.systemPromptFile) : undefined; }
-  get promptBasePath() { return join(this.dataDir, 'prompt-base.md'); }
   activePromptPath(raw = this.raw()) {
     return this.promptPath(raw) ?? (typeof raw.systemPolicyFile === 'string' && raw.systemPolicyFile
       ? resolve(this.base, raw.systemPolicyFile) : undefined);
   }
-  prompt(clean: (text: string) => string = text => text) {
-    const raw = this.raw(); const path = this.promptPath(raw);
+  private promptSource(raw: Record<string, any>) {
+    const path = this.promptPath(raw);
+    const policy = policyPath(this.configPath, raw);
     const override = path ? this.document(path) : undefined;
-    const policy = path ? undefined : policyPath(this.configPath, raw);
-    const policyText = policy ? this.document(policy) : undefined;
-    const policyTemplate = policyText === undefined ? undefined : effectiveSystemTemplate({ systemPolicy: clean(policyText) });
-    const base = existsSync(this.promptBasePath) ? this.document(this.promptBasePath) : undefined;
-    const builtin = builtinSystemPrompt;
-    const layers = {
-      protocol: builtinKernelProtocol,
-      defaultPolicy: builtinPolicyPrompt,
-      templates: PROMPT_TEMPLATE_SPECS.map(spec => ({
-        id: spec.id,
-        layer: spec.layer,
-        editableByOperator: spec.editableByOperator,
-        chars: loadPromptTemplate(spec.id).length,
-      })),
-    };
-    return { path, file: raw.systemPromptFile as string | undefined, builtin, override, policyTemplate, hasPolicy: Boolean(raw.systemPolicyFile), hash: hash(override ?? policyText ?? ''), base, builtinChanged: override !== undefined && base !== undefined && base !== builtin, layers };
+    const text = policy ? this.document(policy) : builtinPolicyPrompt;
+    // Also bind a reset to the policy it would reactivate, even under a legacy template.
+    return { path, override, policy, text, hash: hash(JSON.stringify([path, override, policy, text])) };
   }
-  /** Save the operator's template; the first save also points systemPromptFile at it. The built-in version it was written against is kept, to tell later when that changes. */
-  savePrompt(text: string, baseHash?: string) {
-    text = normalized(text);
-    checkSystemPrompt(text);
+  prompt(clean: (text: string) => string) {
+    const source = this.promptSource(this.raw());
+    const text = source.override ?? source.text;
+    const visible = clean(text);
+    const base = join(this.dataDir, 'prompt-base.md');
+    return {
+      text: visible, hash: source.hash, hasPolicy: Boolean(source.policy), redacted: text !== visible,
+      legacy: Boolean(source.path),
+      builtinChanged: Boolean(source.path && existsSync(base) && this.document(base) !== builtinSystemPrompt),
+    };
+  }
+  /** Only the behavior policy can be edited. Reset detaches the active file without deleting it. */
+  updatePrompt(baseHash: string, clean: (text: string) => string, policy?: string) {
     const config = this.configText();
     const raw = this.raw(config);
-    const file = typeof raw.systemPromptFile === 'string' && raw.systemPromptFile ? raw.systemPromptFile : 'system-prompt.md';
-    const path = resolve(this.base, file);
-    // Reset removes the reference but leaves the old override on disk. The
-    // editor must still match the active template before reattaching it.
-    const policy = policyPath(this.configPath, raw);
-    if (policy && createCredentialGuard([policy])(path)) throw new Error('Choose a separate systemPolicyFile before saving a full template.');
-    this.guard(this.activePromptPath(raw), baseHash);
-    const next = { ...raw, systemPromptFile: file };
-    this.check(next, { prompt: text });
-    this.replace('prompt', path, text, raw.systemPromptFile ? baseHash : undefined);
-    if (!raw.systemPromptFile) this.replace('config', this.configPath, JSON.stringify(next, null, 2) + '\n', hash(config));
-    writeAtomic(this.promptBasePath, builtinSystemPrompt);
-  }
-  /** Go back to the built-in prompt. The operator's file stays on disk and in history; only the reference goes. */
-  resetPrompt(baseHash?: string) {
-    const config = this.configText();
-    const current = this.raw(config);
-    this.guard(this.activePromptPath(current), baseHash);
-    const { systemPromptFile: _dropped, ...raw } = current;
-    this.check(raw);
+    const source = this.promptSource(raw);
+    if (baseHash !== source.hash) throw new ConflictError('Reload the current preferences before saving.');
+    if (policy === undefined) {
+      if (!source.path && !source.policy) throw new ConflictError('No custom preferences to reset.');
+      delete raw[source.path ? 'systemPromptFile' : 'systemPolicyFile'];
+      this.check(raw);
+    } else {
+      if (source.path) throw new ConflictError('Remove the full template before editing preferences.');
+      const text = normalized(policy);
+      if (clean(text) !== text || clean(source.text) !== source.text) {
+        throw new Error('Remove private values before changing preferences.');
+      }
+      if (/\{\{persona\}\}|<!-- current-context -->/.test(text)) throw new Error('Enter only behavior preferences, without template markers.');
+      // A previous reset or an unconfigured file can already own the default name.
+      if (!source.policy) {
+        raw.systemPolicyFile = existsSync(join(this.base, 'system-policy.md')) ? `system-policy-${randomUUID()}.md` : 'system-policy.md';
+      }
+      const path = policyPath(this.configPath, raw)!;
+      this.check(raw, { policy: text });
+      this.guardConfig(hash(config));
+      this.replace('policy', path, text, hash(source.policy ? source.text : ''));
+      if (source.policy) return;
+    }
     this.replace('config', this.configPath, JSON.stringify(raw, null, 2) + '\n', hash(config));
   }
   credentials() {

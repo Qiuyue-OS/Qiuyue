@@ -1,7 +1,7 @@
 import type { FailureCategory } from '../attention-health.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Action, EnvironmentEvent } from '../domain.js';
-import { parsePersonRef, personRef, requireConversationRef, type ConversationType, type PlatformIdentity } from '../identity.js';
+import { parsePersonRef, personRef, requireConversationRef, type PlatformIdentity } from '../identity.js';
 import {
   readActionById,
   readActionRow,
@@ -438,21 +438,6 @@ export class ConversationStore {
   latestSender(person: string) { return readLatestSender(this.db, person); }
   latestActorName(person: string) { return readLatestActorName(this.db, person); }
   conversationName(conversation: string) { return readConversationName(this.db, conversation); }
-
-  /** Latest message timestamp and known conversation name, using the conversation index. */
-  latestConversationActivity(conversation: string): { at: number; name?: string } | undefined {
-    const row = this.db.prepare("SELECT at, coalesce(json_extract(source,'$.conversationName'), json_extract(payload,'$.group_name')) AS name FROM events WHERE conversation_ref=? AND kind='message' ORDER BY at DESC LIMIT 1").get(conversation);
-    if (!row) return;
-    const name = row.name ? String(row.name) : this.conversationName(conversation);
-    return { at: Number(row.at), ...(name ? { name } : {}) };
-  }
-
-  /** Recent active conversations for one platform account, filtered by conversation type. */
-  activeConversations(account: PlatformIdentity, types: readonly ConversationType[], limit = 10): string[] {
-    if (!types.length || limit <= 0) return [];
-    const prefix = `${account.platform}:${encodeURIComponent(account.accountId)}:%`;
-    return this.db.prepare(`SELECT conversation_ref FROM events WHERE kind='message' AND conversation_ref LIKE ? AND json_extract(source,'$.conversationType') IN (${types.map(() => '?').join(',')}) GROUP BY conversation_ref ORDER BY max(at) DESC LIMIT ?`).all(prefix, ...types, limit).map(row => String(row.conversation_ref));
-  }
 
   actions(limit = 20): Action[] { return readActions(this.db, limit); }
   actionById(actionId: string): Action | undefined { return readActionById(this.db, actionId); }

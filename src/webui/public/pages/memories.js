@@ -13,7 +13,7 @@ import {
 } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 
-const ALL_KINDS = ['experience', 'note', 'understanding', 'fiction', 'habit', 'practice', 'impression'];
+const ALL_KINDS = ['experience', 'note', 'understanding', 'habit', 'practice', 'impression'];
 const plural = (n, singular, many) => `${n} ${n === 1 ? singular : many}`;
 
 function FoldedMarkdown({ text, limit = 560 }) {

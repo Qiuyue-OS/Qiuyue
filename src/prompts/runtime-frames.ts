@@ -15,7 +15,6 @@ export const RUNTIME_FRAMES = {
     `While you rested from ${since} to ${until}, group chat not addressed to you waited: ${summary}. Its record follows.`,
   restOverflowNote: (omitted: number, fromTime: string) =>
     `[The earliest ${omitted} lines did not fit; read them with read_chat_record from="${fromTime}".]`,
-  groupChatsHeader: (entries: string) => `Group chats right now: ${entries}.`,
   observationHeader: (prefix: string, offset: string) =>
     `${prefix} (times ${offset}; a #xxxxxxxx ref is an event ID; read_event shows the whole event):`,
   seedConversationHeader: (offset: string) =>
@@ -39,7 +38,6 @@ export const RUNTIME_FRAMES = {
   nativeTruncationNote: 'Result truncated to 12000 characters. Request a smaller limit or narrower filter to read more.',
   nativeRecordedTruncationNote: (sourceId: string) =>
     `Result truncated to 12000 characters. Use read_event with id "${sourceId}" and offset to read more.`,
-  reviewScopeFallback: '## Review Scope\nReview recent experiences and revise practices, habits, and impressions of people.',
   reviewNotedClause: (noted: string) =>
     `\n- Since your last review you kept these in conversation, as they were said: ${noted}. Each had only that moment to go on. As you read the record, check them against it: correct or retire what it does not bear out, and leave what holds as it is.`,
 } as const;
@@ -54,8 +52,8 @@ export function renderLifeWakeSection(name: string, values: Readonly<Record<stri
 
 export function renderReviewTaskPrompt(chats: string, noted: string): string {
   const chatsSection = chats
-    ? renderPromptTemplate(loadPromptTemplate('tasks/review-chats.md'), { chats }).trim()
-    : RUNTIME_FRAMES.reviewScopeFallback;
+    ? `\n${renderPromptTemplate(loadPromptTemplate('tasks/review-chats.md'), { chats }).trim()}\n`
+    : '';
   const notedSection = noted ? RUNTIME_FRAMES.reviewNotedClause(noted) : '';
   return renderPromptTemplate(loadPromptTemplate('tasks/review.md'), { chatsSection, notedSection }).trim();
 }

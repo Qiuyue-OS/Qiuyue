@@ -6,6 +6,7 @@ config.json
 persona.md
 system-prompt.md
 system-policy.md
+system-policy-*.md
 data/
 docker-data/
 *.sqlite*
@@ -28,6 +29,7 @@ config.json.*.tmp
 persona.md.*.tmp
 system-prompt.md.*.tmp
 system-policy.md.*.tmp
+system-policy-*.md.*.tmp
 .webui-check-*
 /output/
 

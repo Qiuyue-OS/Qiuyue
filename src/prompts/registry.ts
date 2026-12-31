@@ -25,7 +25,7 @@ export const PROMPT_TEMPLATE_SPECS: readonly PromptTemplateSpec[] = [
   { id: 'tasks/review-chats.md', layer: 'task', editableByOperator: false, requiredPlaceholders: ['{{chats}}'] },
   { id: 'tasks/revisit.md', layer: 'task', editableByOperator: false, requiredPlaceholders: ['{{listed}}'] },
   { id: 'tasks/compaction.md', layer: 'task', editableByOperator: false, requiredPlaceholders: ['{{target}}', '{{outputLimit}}', '{{removedCount}}', '{{pinnedNote}}', '{{recentIds}}'] },
-  { id: 'tasks/life-wake.md', layer: 'task', editableByOperator: false, requiredPlaceholders: ['<!-- section:local-time -->', '<!-- section:first-today -->', '<!-- section:calendar -->', '<!-- section:plans -->', '<!-- section:no-pursuits -->', '<!-- section:fiction -->', '<!-- section:diary -->', '<!-- section:surfaced -->', '<!-- section:online-activities -->'] },
+  { id: 'tasks/life-wake.md', layer: 'task', editableByOperator: false, requiredPlaceholders: ['<!-- section:local-time -->', '<!-- section:first-today -->', '<!-- section:calendar -->', '<!-- section:plans -->', '<!-- section:no-pursuits -->', '<!-- section:online-activities -->'] },
   { id: 'auxiliary/recall-rerank.md', layer: 'auxiliary', editableByOperator: false, requiredPlaceholders: [] },
   { id: 'auxiliary/memory-describe.md', layer: 'auxiliary', editableByOperator: false, requiredPlaceholders: [] },
 ];

@@ -98,14 +98,16 @@ export function registerPersona(routes: Routes, ctx: PersonaContext) {
     const savedHash = ctx.files.savePersona(String(body.text ?? ''), body.hash, portrait);
     return { ...after(), hash: savedHash, avatarUrl: avatarUrl() };
   });
-  const promptSnapshot = () => ctx.files.prompt(text => maskInlineData(redactActionText(text, ctx.allKnownSecrets())));
+  const cleanPrompt = (text: string) => maskInlineData(redactActionText(text, ctx.allKnownSecrets()));
+  const promptSnapshot = () => ctx.files.prompt(cleanPrompt);
   routes.on('GET', '/api/prompt', promptSnapshot);
   routes.on('PUT', '/api/prompt', ({ body }) => {
-    ctx.files.savePrompt(String(body.text ?? ''), body.hash);
+    if (typeof body.policy !== 'string') throw new HttpError(400, 'Expected behavior preferences.');
+    ctx.files.updatePrompt(body.hash, cleanPrompt, body.policy);
     return { ...after(), prompt: promptSnapshot() };
   });
   routes.on('DELETE', '/api/prompt', ({ body }) => {
-    ctx.files.resetPrompt(body.hash);
+    ctx.files.updatePrompt(body.hash, cleanPrompt);
     return { ...after(), prompt: promptSnapshot() };
   });
   routes.on('GET', '/api/context/breakdown', ({ url }) => {
@@ -119,8 +121,10 @@ export function registerPersona(routes: Routes, ctx: PersonaContext) {
     const { raw, config } = ctx.current();
     const persona = typeof body.persona === 'string' ? body.persona : config?.persona ?? ctx.files.persona().text;
     const template = typeof body.template === 'string' ? body.template : config?.systemPrompt;
+    const policy = typeof body.policy === 'string' ? body.policy : config?.systemPolicy;
     assertNotCredentialDocument(persona);
     if (template !== undefined) assertNotCredentialDocument(template);
+    else if (policy !== undefined) assertNotCredentialDocument(policy);
     let activities: ActivityPrompt[] = [], platformNotes: string[] = [], pluginSource: 'running' | 'builtin' | 'unavailable' = 'unavailable';
     let deferredTools: DeferredTool[] = [];
     try {
@@ -148,7 +152,7 @@ export function registerPersona(routes: Routes, ctx: PersonaContext) {
     const prompt = itemizeSystemPrompt({
       persona: clean(persona), life: { allowFiction: Boolean(config?.life.allowFiction ?? raw.life?.allowFiction ?? true) },
       systemPrompt: template === undefined ? undefined : clean(template),
-      systemPolicy: template === undefined && config?.systemPolicy !== undefined ? clean(config.systemPolicy) : undefined,
+      systemPolicy: template === undefined && policy !== undefined ? clean(policy) : undefined,
     }, activities, deferredTools, platformNotes, contextWindow(config));
     return {
       ...prompt, chars: prompt.totalChars, tokens: prompt.totalTokens, activities, platformNotes, pluginSource, deferredTools,

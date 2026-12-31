@@ -6,7 +6,7 @@ import { safeSlice, sanitizeUnicode, snippetAround } from './recall-rerank.js';
 import { recordDay } from './record-format.js';
 
 const kinds: Record<Memory['kind'], string> = {
-  experience: 'experience', note: 'diary note', fiction: 'fiction', understanding: 'understanding',
+  experience: 'experience', note: 'diary note', understanding: 'understanding',
   impression: 'impression', habit: 'personal habit', practice: 'practice',
 };
 
@@ -42,7 +42,7 @@ export function createSearchReranker(config: Config, credential: CredentialReade
     const documents = candidates.map(({ memory, people }) => {
       const text = memory.content.length <= 600 ? memory.content : memory.matchedLine ?? snippetAround(memory.content, query, 600);
       return sanitizeUnicode([
-        recordDay(memory.createdAt, config.timeZone), kinds[memory.fictional ? 'fiction' : memory.kind], safeSlice(people.join(', '), 100),
+        recordDay(memory.createdAt, config.timeZone), memory.fictional ? 'fiction' : kinds[memory.kind], safeSlice(people.join(', '), 100),
         memory.title, memory.description, safeSlice(text, 600),
       ].filter(Boolean).join(' | '));
     });

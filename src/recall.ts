@@ -614,7 +614,7 @@ export class SemanticRecall implements SemanticSource {
     for (const { id, line, similarity } of ranked) {
       const memory = this.store.memory(id);
       if (!memory) continue;
-      const isNoteOrFiction = memory.kind === 'note' || memory.kind === 'fiction';
+      const isNoteOrFiction = memory.kind === 'note' || memory.fictional;
       if (isNoteOrFiction && notes >= MAX_SPONTANEOUS_NOTES) continue;
       if (isNoteOrFiction) notes++;
       out.push({ memory, line, similarity });

@@ -232,7 +232,7 @@ test('LLM-facing core prompt modules, recall pipeline, and static package catalo
       for (const day of [1, 5, 14, 15, 25, 28]) {
         const probe = Date.UTC(2026, month - 1, day, 4, 0, 0);
         const cues = calendarCues(probe, 'Asia/Shanghai', mode);
-        assertNoCjk(`calendarCues(${mode})`, [cues.date, cues.weekday, cues.season, ...cues.markers].join(' '));
+        assertNoCjk(`calendarCues(${mode})`, [cues.date, cues.weekday, ...cues.markers].join(' '));
       }
     }
   }

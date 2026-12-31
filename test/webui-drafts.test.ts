@@ -126,7 +126,7 @@ test('a conflict cannot discard back to a stale configuration or authorize a sec
 });
 
 test('prompt review keeps the draft on conflict, shows the updated diff and uses the save receipt', async t => {
-  const builtin = '{{persona}}\n<!-- current-context -->\n';
+  const builtin = 'Wait for a reply.';
   const saved = 'Edited\n' + builtin;
   const hashes: string[] = [];
   let reads = 0;
@@ -134,13 +134,14 @@ test('prompt review keeps the draft on conflict, shows the updated diff and uses
     if (url.startsWith('/api/history')) return Response.json([]);
     assert.equal(url, '/api/prompt');
     if (init.method === 'GET') {
-      if (++reads === 1) return Response.json({ builtin, hash: 'a' });
-      if (reads === 2) return Response.json({ builtin, override: 'Other\n' + builtin, hash: 'b' });
+      if (++reads === 1) return Response.json({ text: builtin, hash: 'a' });
+      if (reads === 2) return Response.json({ text: 'Other\n' + builtin, hash: 'b' });
       return Response.json({ error: 'Failed read after save' }, { status: 503 });
     }
+    assert.equal(JSON.parse(String(init.body)).policy, saved);
     hashes.push(JSON.parse(String(init.body)).hash);
     if (hashes.length === 1) return Response.json({ error: 'version conflict' }, { status: 409 });
-    return Response.json({ context: null, prompt: { builtin, override: saved, hash: 'c' } });
+    return Response.json({ context: null, prompt: { text: saved, hasPolicy: true, hash: 'c' } });
   });
   await enter('textarea.editor', saved);
   await click('.editor-actions .primary');
@@ -156,6 +157,46 @@ test('prompt review keeps the draft on conflict, shows the updated diff and uses
   assert.deepEqual(hashes, ['a', 'b']);
   assert.equal(field('textarea.editor').value, saved);
   assert.equal(field('.editor-actions .primary').disabled, true);
+});
+
+test('a legacy full template stays read-only until the operator confirms its removal', async t => {
+  const template = 'Old instructions {{persona}}\n<!-- current-context -->';
+  const { root, field, click } = await editor(t, PromptWorkspace, async (url, init) => {
+    assert.equal(url, '/api/prompt');
+    if (init.method === 'GET') return Response.json({ text: template, legacy: true, hasPolicy: true, hash: 'old' });
+    assert.equal(init.method, 'DELETE');
+    assert.deepEqual(JSON.parse(String(init.body)), { hash: 'old' });
+    return Response.json({ prompt: { text: 'Original preferences', hasPolicy: true, hash: 'new' } });
+  });
+  assert.equal(root.querySelector('textarea'), null);
+  assert.equal(field('.preview').textContent, template);
+  await click('.row .ghost');
+  assert.match(field('.modal').textContent!, /saved behavior preferences/);
+  await click('.modal-foot .primary');
+  assert.equal(field('textarea.editor').value, 'Original preferences');
+  assert.equal(root.querySelector('.preview'), null);
+});
+
+test('an external policy switch preserves the draft without allowing it to replace a full template', async t => {
+  let conflict = false;
+  const { field, enter, click, root } = await editor(t, PromptWorkspace, async (url, init) => {
+    assert.equal(url, '/api/prompt');
+    if (init.method === 'GET') return Response.json(conflict
+      ? { text: 'External template', hash: 'b', legacy: true } : { text: 'Default', hash: 'a' });
+    conflict = true;
+    return Response.json({ error: 'version conflict' }, { status: 409 });
+  });
+  await enter('textarea.editor', 'My own draft');
+  await click('.editor-actions .primary');
+  await click('.modal-foot .primary');
+  await click('.modal-body [role="alert"] button');
+  assert.equal(root.querySelector('textarea'), null);
+  assert.match(root.textContent!, /External template/);
+  assert.match(root.textContent!, /My own draft/);
+  assert.ok(field('.row .ghost').disabled);
+  await click('.note button.ghost');
+  assert.doesNotMatch(root.textContent!, /My own draft/);
+  assert.ok(!field('.row .ghost').disabled);
 });
 
 test('invalid JSON in an advanced field blocks saving the previous value and is reset by discard', async t => {

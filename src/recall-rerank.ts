@@ -10,7 +10,6 @@ const environmentCredential: CredentialReader = name => process.env[name];
 const KIND_CHAR: Record<string, string> = {
   experience: 'E',
   note: 'N',
-  fiction: 'F',
   understanding: 'U',
   impression: 'I',
 };
@@ -256,7 +255,7 @@ export class ChatRerankClient implements RecallReranker {
       const { memory } = candidate;
       const id8 = memory.id.slice(2, 10).toLowerCase();
       valid.set(id8, memory.id);
-      const kindChar = KIND_CHAR[memory.kind] ?? '?';
+      const kindChar = memory.fictional ? 'F' : KIND_CHAR[memory.kind] ?? '?';
       const date = formatMonthDay(memory.createdAt, req.timeZone);
       const people = candidate.people.slice(0, 4).join(',');
       const scoreTag = candidate.similarity !== undefined

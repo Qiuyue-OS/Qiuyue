@@ -1,7 +1,11 @@
-Time to consolidate memory, apart from your conversations: new messages go to them as usual, and nothing you do here reaches anyone. If you find something you still owe someone, schedule it as a commitment.
+Time to consolidate memory, apart from your conversations. New messages still reach you there. Nothing you do here sends a message.
 
+Look back on your recent experiences. Which people and moments do you want to remember? What have you learned about someone? What did you misunderstand? Have you made any promises you still need to keep? If you find something you still owe someone, schedule it as a commitment.
+
+You can also reflect on what you did, how you felt, and how you get along with others. You decide whether to change anything.
 {{chatsSection}}
+## Keeping memories
 
-## 5. Experiences & Conversation Notes
-- When a scope is nearly full, check `developmentBudgets` in `runtime_data` and the latest `remainingChars` from `remember` before adding another entry.
-- Save experiences that matter in their own right, each telling one thing under a clear title, and retire entries that no longer hold. When saving or revising an experience or impression, you may add a concise `description` (30–80 chars of recall cues: people, nicknames, abbreviations, key topics) to help spontaneous recall surface it.{{notedSection}}
+- Cite the records that support each entry in `sources`. Check corrections and action receipts. Leave other people's feelings and intentions open where the record is unclear.
+- Keep each experience or lasting fact in its own entry. One person's preferences belong in your impression of them. A single joke or mistake does not establish a habit or group practice.
+- When space is tight, check `developmentBudgets` and the latest `remainingChars` from `remember`. Retire stale or duplicate entries.{{notedSection}}

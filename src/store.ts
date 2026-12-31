@@ -5,7 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { HEALTHY, type AttentionHealth, type FailureCategory } from './attention-health.js';
 import { ui } from './ui-language.js';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { validateSource, type ConversationType, type PlatformIdentity } from './identity.js';
+import { validateSource, type PlatformIdentity } from './identity.js';
 import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type PoliciesConfig, type Pursuit, type RestWatch, type Wake } from './domain.js';
 import { DEFAULT_TIME_ZONE } from './record-format.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
@@ -794,6 +794,10 @@ export class Store {
     const row = this.db.prepare("SELECT coalesce(received_at,at) AS at FROM events WHERE (kind='message' OR kind LIKE 'notice:%' OR kind LIKE 'request:%') AND json_extract(source,'$.own')=0 AND NOT ambient_flag ORDER BY rowid DESC LIMIT 1").get();
     return row ? Number(row.at) : undefined;
   }
+  lastProcessedLifeWake(): number | undefined {
+    const row = this.db.prepare("SELECT at FROM events WHERE kind='wake' AND status='processed' AND json_extract(payload,'$.wakeKind')='life' ORDER BY at DESC LIMIT 1").get();
+    return row ? Number(row.at) : undefined;
+  }
   lifeWakesSince(since: number): { at: number; freeTime: boolean }[] {
     return this.db.prepare("SELECT at, json_extract(payload,'$.freeTime') AS free FROM events WHERE kind='wake' AND json_extract(payload,'$.wakeKind')='life' AND at>=? ORDER BY at").all(since).map(row => ({ at: Number(row.at), freeTime: Boolean(row.free) }));
   }
@@ -836,7 +840,6 @@ export class Store {
   notedSince(at: number) { return this.memories.notedSince(at); }
   revisitPending(experienceChars: number) { return this.memories.revisitPending(experienceChars); }
   markRevisited(memoryIds: string[], now = Date.now()) { return this.memories.markRevisited(memoryIds, now); }
-  randomMemory(kinds: MemoryKind[], before = Number.MAX_SAFE_INTEGER) { return this.memories.randomMemory(kinds, before); }
   lastMemoryAt(kind: MemoryKind) { return this.memories.lastMemoryAt(kind); }
 
   // Cross-platform person linking delegates (ADR-0001)
@@ -858,8 +861,6 @@ export class Store {
   latestActorName(person: string) { return this.conversations.latestActorName(person); }
   conversationName(conversation: string) { return this.conversations.conversationName(conversation); }
   groupName(conversation: string) { return this.conversations.conversationName(conversation); }
-  latestConversationActivity(conversation: string) { return this.conversations.latestConversationActivity(conversation); }
-  activeConversations(account: PlatformIdentity, types: readonly ConversationType[], limit = 10) { return this.conversations.activeConversations(account, types, limit); }
   action(row: Record<string, any>): Action { return readActionRow(row); }
   actions(limit = 20): Action[] { return this.conversations.actions(limit); }
   actionById(actionId: string): Action | undefined { return this.conversations.actionById(actionId); }

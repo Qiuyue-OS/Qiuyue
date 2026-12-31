@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isDevelopment, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
+import { isDevelopment, isMemoryKind, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow } from './queries.js';
 import { forgetGraph, ForgetConflict, type ForgetConfirmation, type ForgetPreview } from './forget-graph.js';
@@ -190,12 +190,13 @@ export class MemoryStore {
    * the old version unless it only goes back over how a memory is kept (ADR-0027), which leaves what rested on it in place.
    */
   writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false): Memory {
+    if (input.kind === 'fiction') input = { ...input, kind: 'experience', fictional: true };
     if (!input.content.trim() || characters(input.content) > 12_000 || characters(input.title) > 200) throw new Error('Memory content is empty or too long.');
     const description = typeof input.description === 'string' && input.description.trim()
       ? input.description.trim().replace(/[\r\n]+/g, ' ').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')
       : undefined;
     if (description && characters(description) > 240) throw new Error('Memory description must be at most 240 characters.');
-    if (!['experience', 'understanding', 'fiction', 'note'].includes(input.kind) && !isDevelopment(input.kind)) throw new Error('Unknown memory type.');
+    if (!isMemoryKind(input.kind)) throw new Error('Unknown memory type.');
     if (!Number.isInteger(input.importance) || input.importance < 1 || input.importance > 10) throw new Error('Importance must be between 1 and 10.');
     // A review and a conversation may revise the same version; the later one merges into what the first wrote (ADR-0012).
     const previous = input.supersedes ? this.memory(input.supersedes) : undefined;
@@ -214,7 +215,7 @@ export class MemoryStore {
       if (input.kind !== 'practice' && !this.restsOnOthers(sources)) throw new Error('A habit or impression cannot rest only on your own messages, notes, or judgments; cite how others acted or responded.');
     }
     // A diary entry about a fictional day is fiction too, whatever its kind.
-    let fictional = input.kind === 'fiction' || input.fictional === true;
+    let fictional = input.fictional === true;
     if (!sources.length && !fictional) throw new Error('A memory must reference IDs of actual experiences or existing memories.');
     const conversations = new Set<string>();
     for (const source of sources) {
@@ -546,7 +547,7 @@ export class MemoryStore {
 
   revisitDue(limit: number, experienceChars: number, now = Date.now()): Revisit[] {
     const rows = this.db.prepare(`SELECT m.*, coalesce(r.spontaneous+r.deliberate,0) AS recalls FROM memories m LEFT JOIN memory_recalls r ON r.memory_id=m.id
-      WHERE m.active=1 AND m.kind='experience' AND m.created_at<? AND NOT EXISTS (SELECT 1 FROM memory_revisits v WHERE v.memory_id=m.id) AND length(m.content)>?
+      WHERE m.active=1 AND m.kind='experience' AND m.fictional=0 AND m.created_at<? AND NOT EXISTS (SELECT 1 FROM memory_revisits v WHERE v.memory_id=m.id) AND length(m.content)>?
       ORDER BY recalls DESC, m.created_at, m.rowid LIMIT ?`).all(now - 86_400_000, experienceChars, limit);
     const spans = this.db.prepare('SELECT e.conversation_ref AS conversation, min(e.at) AS first, max(e.at) AS last, count(*) AS events FROM sources s JOIN events e ON e.id=s.source_id WHERE s.owner_id=? AND e.conversation_ref IS NOT NULL GROUP BY 1 ORDER BY first');
     return rows.map(row => ({ memory: readMemoryRow(this.db, row), spans: spans.all(String(row.id)).map(span => ({ conversation: String(span.conversation), from: Number(span.first), to: Number(span.last), events: Number(span.events) })) }));
@@ -554,21 +555,16 @@ export class MemoryStore {
 
   notedSince(at: number): Memory[] {
     const ids = this.db.prepare("SELECT json_extract(data,'$.id') AS id FROM trace WHERE kind='remembered' AND at>? AND json_extract(data,'$.where')='conversation' ORDER BY id").all(at).map(row => String(row.id));
-    return ids.map(memoryId => this.memory(memoryId)).filter((memory): memory is Memory => memory !== undefined && memory.active && !['note', 'fiction'].includes(memory.kind));
+    return ids.map(memoryId => this.memory(memoryId)).filter((memory): memory is Memory => memory !== undefined && memory.active && memory.kind !== 'note' && !memory.fictional);
   }
 
   revisitPending(experienceChars: number): boolean {
-    return this.db.prepare("SELECT 1 FROM memories m WHERE m.active=1 AND m.kind='experience' AND length(m.content)>? AND NOT EXISTS (SELECT 1 FROM memory_revisits v WHERE v.memory_id=m.id) LIMIT 1").get(experienceChars) !== undefined;
+    return this.db.prepare("SELECT 1 FROM memories m WHERE m.active=1 AND m.kind='experience' AND m.fictional=0 AND length(m.content)>? AND NOT EXISTS (SELECT 1 FROM memory_revisits v WHERE v.memory_id=m.id) LIMIT 1").get(experienceChars) !== undefined;
   }
 
   markRevisited(memoryIds: string[], now = Date.now()) {
     const mark = this.db.prepare('INSERT OR IGNORE INTO memory_revisits SELECT id, ? FROM memories WHERE id=?');
     for (const memoryId of memoryIds) mark.run(now, memoryId);
-  }
-
-  randomMemory(kinds: MemoryKind[], before = Number.MAX_SAFE_INTEGER): Memory | undefined {
-    const row = this.db.prepare(`SELECT * FROM memories WHERE active=1 AND kind IN (${kinds.map(() => '?').join(',')}) AND created_at<? ORDER BY random() LIMIT 1`).get(...kinds, before);
-    return row ? readMemoryRow(this.db, row) : undefined;
   }
 
   lastMemoryAt(kind: MemoryKind): number | undefined {

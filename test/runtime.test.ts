@@ -659,7 +659,7 @@ test('memory review counts substantive events (excluding ambient), supports refl
     await step(3_600_000 + 1000);
     assert.equal(reviewedPrompts.length, 1);
     assert.match(reviewedPrompts[0]!, /## Unreviewed Chats/);
-    assert.match(reviewedPrompts[0]!, /## 1\. What Happened First/);
+    assert.match(reviewedPrompts[0]!, /Which people and moments do you want to remember/);
 
     // Messages from 3 days ago during a long pause are NOT silently dropped by reviewBacklog (7-day lookback).
     const threeDaysAgo = Date.now() - 3 * 86_400_000;

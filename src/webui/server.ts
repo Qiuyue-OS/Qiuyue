@@ -524,7 +524,7 @@ export class WebUi {
     });
     registerReplay(routes, { replayDrafts: () => this.replayDrafts });
     registerConfig(routes, {
-      files, current, paths, reader, providers, continuity, switchProfile,
+      files, current, paths, reader, providers, continuity, switchProfile, allKnownSecrets,
       clearDeepSeek: () => this.deepSeek.clear(),
     });
     const persona = registerPersona(routes, {

@@ -1,17 +1,11 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, t, toast, useAsync, useState } from '../lib.js';
+import { api, Card, ContextNote, DiffView, html, Loading, Modal, t, toast, useAsync, useState } from '../lib.js';
 import { History, useFileReview } from '../history.js';
 import { LiveWorkingContext, TokenBreakdown } from '../token-breakdown.js';
 import { useForgetRevision } from './chronicle.js';
 
-const markers = text => [
-  [text.includes('{{persona}}'), t('{{persona}}: where the persona file goes', '{{persona}}：人格文件插入的位置')],
-  [/\n<!-- current-context -->/.test(text.trimEnd()), t('<!-- current-context --> on a line of its own: marks the working-context boundary', '独占一行的 <!-- current-context -->：标记工作上下文边界')],
-  [null, t('<!-- allow-fiction -->…<!-- /allow-fiction -->: kept only while life.allowFiction is on (optional)', '<!-- allow-fiction -->…<!-- /allow-fiction -->：只在开启 life.allowFiction 时保留（可选）')],
-];
-
-function FinalPrompt({ template }) {
-  const preview = useAsync(() => api('/api/prompt/preview', { method: 'POST', body: { template } }), [template]);
+function FinalPrompt({ policy }) {
+  const preview = useAsync(() => api('/api/prompt/preview', { method: 'POST', body: { policy } }), [policy]);
   if (!preview.data) return html`<${Loading} state=${preview} />`;
   return html`<${Card} title=${t('Final assembled system prompt', '最终拼装的系统提示词')} actions=${html`<span class="muted small mono">${t(`${preview.data.chars} chars`, `${preview.data.chars} 字`)}</span><button class="ghost tiny" onClick=${preview.reload}>${t('Refresh', '刷新')}</button>`}>
     ${preview.data.pluginSource !== 'running' ? html`<p class="muted small">${preview.data.pluginSource === 'builtin'
@@ -22,15 +16,20 @@ function FinalPrompt({ template }) {
   <//>`;
 }
 
-/** Embeddable system prompt studio used inside Persona & Prompt and standalone #/prompt alias. */
 export function PromptWorkspace({ live, overview, active = true, detail, refresh }) {
-  const [view, setView] = useSection('persona/prompt', detail, ['edit', 'preview', 'context', 'diff', 'history']);
   const revision = useForgetRevision(overview, live);
   const prompt = useAsync(() => api('/api/prompt'));
+  const readonly = prompt.data?.legacy || prompt.data?.redacted;
+  const views = [
+    ['edit', prompt.data?.legacy ? t('Full template', '完整模板') : t('Preferences', '偏好设置')],
+    ['preview', t('Final prompt preview', '最终预览')], ['context', t('Working Context', '工作上下文')],
+  ];
+  if (!readonly) views.push(['history', t('Versions', '版本记录')]);
+  const [view, setView] = useSection('persona/prompt', detail, views.map(([id]) => id));
   const [text, setText] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [result, setResult] = useState(null);
-  const saved = prompt.data?.override ?? prompt.data?.policyTemplate ?? prompt.data?.builtin;
+  const saved = prompt.data?.text ?? '';
   const dirty = text !== null && text !== saved;
   useUnsavedChanges(dirty);
   const change = useFileReview('/api/prompt', prompt, () => setDialog(null), () => {
@@ -40,91 +39,59 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
   if (!prompt.data) return html`<${Loading} state=${prompt} />`;
   const data = prompt.data;
   const value = text ?? saved;
-  const checks = markers(value);
-  const valid = checks.every(([ok]) => ok !== false);
+  const resetLabel = data.legacy ? t('Disable full template', '停用完整模板') : t('Restore defaults', '恢复默认偏好');
   const submit = reset => change.save(async () => {
     const result = await api('/api/prompt', {
       method: reset ? 'DELETE' : 'PUT', timeout: 30_000,
-      body: reset ? { hash: data.hash } : { text: value, hash: data.hash },
+      body: reset ? { hash: data.hash } : { policy: value, hash: data.hash },
     });
-    // Older servers return context only. Verify their saved file explicitly.
-    const next = result?.prompt ?? (result && Object.hasOwn(result, 'context') ? await api('/api/prompt') : null);
-    if (!next?.hash || typeof next.builtin !== 'string' || next.override !== (reset ? undefined : value.replace(/\r\n?/g, '\n'))) {
-      throw new Error(t('Could not confirm the saved template. Check the file before retrying.', '暂时无法确认模板内容，请先核对文件再决定是否重试。'));
+    const next = result?.prompt;
+    if (!next?.hash || next.legacy || typeof next.text !== 'string' || (!reset && next.text !== value.replace(/\r\n?/g, '\n'))) {
+      throw new Error(t('Could not confirm the saved preferences. Check before retrying.', '保存结果未确认，请先核对行为偏好。'));
     }
     prompt.set(next);
     setResult(result);
     setText(current => current === text ? null : current);
     refresh?.();
-    toast(reset ? t('Full override removed. Restart to apply.', '已移除整份覆盖模板，重启后生效。')
-      : t('Saved. Restart the daemon to use it.', '已保存，重启常驻进程后生效。'), 'ok');
+    toast(t('Saved. Restart to apply.', '已保存，重启后生效。'), 'ok');
   });
 
   return html`<div class="stack">
     <div class="row between wrap">
       <div class="segmented wrap" role="group" aria-label=${t('Prompt views', '提示词视图')}>
-        ${[['edit', t('Template editor', '模板编辑')], ['preview', t('Final prompt preview', '最终预览')], ['context', t('Working Context', '工作上下文')], ['diff', t('Diff vs built-in', '与内置对比')], ['history', t('Versions', '版本记录')]].map(([id, label]) => html`
+        ${views.map(([id, label]) => html`
           <button type="button" class=${view === id ? 'active' : ''} onClick=${() => setView(id)}>${label}</button>`)}
       </div>
-      <div class="row wrap">
-        <${Badge} kind=${data.override !== undefined ? 'info' : ''}>${data.override !== undefined ? t('Custom override active', '使用自定义模板') : t('Built-in template', '使用内置模板')}<//>
-        ${data.override !== undefined ? html`<button class="ghost tiny danger" onClick=${() => setDialog({ type: 'reset' })}>${t('Reset to built-in…', '恢复内置…')}</button>` : null}
-      </div>
+      ${(data.legacy || data.hasPolicy) && html`<button class="ghost tiny" disabled=${dirty} onClick=${() => setDialog('reset')}>${resetLabel}…</button>`}
     </div>
-
-    ${data.hasPolicy ? html`<p class="note">${data.override === undefined
-      ? t('The editor includes systemPolicyFile. Saving creates a full template that takes precedence over that policy.', '编辑器已合入 systemPolicyFile。保存后将使用完整模板，优先于独立策略。')
-      : t('This full template takes precedence over systemPolicyFile. Removing it reactivates that policy.', '当前完整模板优先于 systemPolicyFile。移除模板后将恢复使用独立策略。')}</p>` : null}
-    ${data.builtinChanged ? html`<div class="note warn">${t('The built-in prompt has changed since your template was last saved.', '你上次保存覆盖文件之后，内置提示词有了更新，覆盖文件不会自动跟上。')}
-      <button class="link" onClick=${() => setDialog({ type: 'upstream' })}>${t('See upstream changes', '查看内置版本的改动')}</button></div>` : null}
-    ${result ? html`<${ContextNote} context=${result.context} />` : null}
-
-    <div hidden=${view !== 'edit'} class="editor-layout">
-      <${Card} class="editor-surface" title=${html`<span class="mono">${data.file ?? 'system-prompt.md'}</span>`}
-        actions=${dirty ? html`<${Badge} kind="warn">${t('Unsaved', '未保存')}<//>` : null}>
-        <textarea class="editor mono" aria-label=${t('System prompt editor', '系统提示词编辑器')} spellcheck="false" value=${value} onInput=${event => setText(event.currentTarget.value)}></textarea>
-        <div class="editor-status"><span>Markdown · UTF-8</span><span class="mono">${t(`${[...value].length} characters`, `${[...value].length} 字`)}</span></div>
-        <div class="editor-actions"><span class="muted small spacer">${dirty ? t('Unsaved changes', '有未保存的修改') : t('No unsaved changes', '没有未保存的修改')}</span>
-          <button class="ghost" disabled=${!dirty} onClick=${() => setText(null)}>${t('Discard', '放弃')}</button>
-          <button class="primary" disabled=${!dirty || !valid} onClick=${() => setDialog({ type: 'save' })}>${t('Review and save…', '检查并保存…')}</button>
-        </div>
-      <//>
-      <aside class="stack">
-        <${Card} title=${t('Template checks', '模板校验')}>
-          <ul class="needs">${checks.map(([ok, label]) => html`<li class=${ok === null ? '' : ok ? 'ok' : 'bad'}>${ok === null ? '·' : ok ? '✓' : '✗'} ${label}</li>`)}</ul>
-        <//>
-        ${data.layers?.templates?.length ? html`<${Card} title=${t('Built-in prompt layers', '内置提示词分层')}>
-          <ul class="needs">${data.layers.templates.map(item => html`<li key=${item.id}>
-            <span class="mono small">${item.id}</span> · <span class="muted small">${item.editableByOperator ? t('Policy', '策略层') : t('Kernel / read-only', '内核只读')} · ${item.chars}</span>
-          </li>`)}</ul>
-        <//>` : null}
-        <${History} kind="prompt" current=${value} onLoad=${text => { setText(text); setView('edit'); }} saved=${data.hash} />
-      </aside>
-    </div>
-
-    ${view === 'preview' ? html`<${FinalPrompt} template=${value} />` : null}
-    ${active && view === 'context' ? html`<${LiveWorkingContext} key=${revision} saved=${overview?.context?.saved} />` : null}
-    <div hidden=${view !== 'diff'}><${Card} title=${t('Built-in → editor', '内置版本 → 当前草稿')} actions=${html`<button onClick=${() => { setText(data.builtin); setView('edit'); }}>${t('Load built-in into editor', '载入内置版本')}</button>`}><${DiffView} before=${data.builtin} after=${value} /><//></div>
-    <div hidden=${view !== 'history'}><${History} kind="prompt" current=${value} onLoad=${text => { setText(text); setView('edit'); }} saved=${data.hash} /></div>
-
-    ${dialog?.type === 'save' ? html`<${Modal} busy=${change.busy} wide title=${t('Save system prompt', '保存系统提示词')} onClose=${change.close}
-      footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="primary" disabled=${change.blocked} onClick=${() => submit(false)}>${t('Save', '保存')}</button>`}>
-      <p class="note warn">${t('The next start begins a fresh working context.', '下次启动时工作上下文会重新开始。')}${data.override === undefined ? t(' Saved as system-prompt.md beside config.json.', ' 将保存为 config.json 旁边的 system-prompt.md。') : ''}</p>
-      <${DiffView} before=${saved} after=${value} />
-      ${change.warning}<//>` : null}
-    ${dialog?.type === 'reset' ? html`<${Modal} busy=${change.busy} title=${t('Remove full template', '移除完整模板')} onClose=${change.close}
-      footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="danger" disabled=${change.blocked} onClick=${() => submit(true)}>${t('Remove override', '移除覆盖')}</button>`}>
-      <p>${t('systemPromptFile is removed from config.json. Your file stays on disk and in the version history. The next start begins a fresh working context.', '会从 config.json 删除 systemPromptFile。你的文件仍保留在磁盘和历史版本中。下次启动时工作上下文会重新开始。')}</p>
-      ${dirty ? html`<p class="note warn">${t('This also discards the unsaved template.', '恢复后将放弃当前未保存的模板草稿。')}</p>` : null}
-      ${change.warning}<//>` : null}
-    ${dialog?.type === 'upstream' ? html`<${Modal} wide title=${t('Built-in changes since your last save', '你上次保存以来内置版本的改动')} onClose=${change.close}>
-      <p class="muted small">${t('Carry over what you want by hand, then save; saving marks this as seen.', '把需要的改动手动合并进编辑器后保存；保存后不再提示。')}</p>
-      <${DiffView} before=${data.base} after=${data.builtin} /><//>` : null}
+    ${dirty && readonly && html`<div class="note">
+      <p>${t('Your draft is still here. The current file is read-only.', '草稿已保留，当前文件只读。')}</p>
+      <pre class="preview">${value}</pre>
+      <button class="ghost" onClick=${() => setText(null)}>${t('Discard draft', '放弃草稿')}</button>
+    </div>`}
+    ${result && html`<${ContextNote} context=${result.context} />`}
+    ${view === 'preview' ? html`<${FinalPrompt} policy=${readonly ? undefined : value} />`
+      : view === 'context' ? active && html`<${LiveWorkingContext} key=${revision} saved=${overview?.context?.saved} />`
+      : view === 'history' ? html`<${History} kind="policy" current=${value} onLoad=${draft => { setText(draft); setView('edit'); }} saved=${data.hash} />`
+      : html`<${Card} title=${data.legacy ? t('Custom template · read only', '自定义模板 · 只读') : t('Behavior preferences', '行为偏好')}>
+        ${data.legacy ? html`<p class="note">${data.builtinChanged && t('The built-in rules have changed. ', '内置规则已有更新。')}${t('This profile uses a full template. Disable it to follow program updates and edit behavior preferences.', '当前使用完整模板。停用后即可跟随程序更新内置规则，单独编辑行为偏好。')}</p>`
+          : html`<p class="muted small">${t('Describe how to take part in conversations. The core rules update with the app.', '写下希望它怎样参与聊天。核心规则会随程序更新。')}</p>`}
+        ${data.redacted && html`<p class="note warn">${t('Some content is hidden. Remove private values from the file before editing.', '部分内容已隐藏。请先从文件中移除隐私信息，再编辑。')}</p>`}
+        ${readonly ? html`<pre class="preview">${saved}</pre>` : html`
+          <textarea class="editor short" aria-label=${t('Behavior preferences', '行为偏好')} value=${value} onInput=${event => setText(event.currentTarget.value)}></textarea>
+          <div class="editor-actions">
+            <span class="muted small spacer">${dirty ? t('Unsaved changes', '有未保存的修改') : data.hasPolicy ? t('Custom preferences', '自定义偏好') : t('Default preferences', '默认偏好')}</span>
+            <button class="ghost" disabled=${!dirty} onClick=${() => setText(null)}>${t('Discard', '放弃')}</button>
+            <button class="primary" disabled=${!dirty || !value.trim()} onClick=${() => setDialog('save')}>${t('Review and save…', '检查并保存…')}</button>
+          </div>`}
+      <//>`}
+    ${dialog && html`<${Modal} busy=${change.busy} wide title=${dialog === 'reset' ? resetLabel : t('Save preferences', '保存行为偏好')} onClose=${change.close}
+      footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="primary" disabled=${change.blocked} onClick=${() => submit(dialog === 'reset')}>${dialog === 'reset' ? resetLabel : t('Save', '保存')}</button>`}>
+      ${dialog === 'reset' && html`<p>${data.legacy && data.hasPolicy
+        ? t('The saved behavior preferences will apply again. The full template stays on disk.', '将恢复已有的行为偏好，完整模板文件会保留。')
+        : t('Default behavior preferences will apply. Your file stays on disk.', '将恢复默认行为偏好，原文件会保留。')}</p>`}
+      <p class="note warn">${t('Changing instructions starts a fresh working context on restart.', '修改指令后重启，工作上下文将重新开始。')}</p>
+      ${dialog === 'save' && html`<${DiffView} before=${saved} after=${value} />`}
+      ${change.warning}<//>`}
   </div>`;
-}
-
-export function PromptPage() {
-  return html`
-    <${PageHeader} title=${t('System prompt', '系统提示词')} description=${t('Edit the starting point of each thought, with every change visible.', '编辑每次思考的起点，清楚看见每次修改。')} />
-    <${PromptWorkspace} />`;
 }

@@ -17,7 +17,7 @@ import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { loadConfig, resolveDefaultGalleryDirectory, resolveDrawingsDirectory } from '../src/config.js';
 import { runCli } from '../src/cli.js';
 import { createBackup, restoreBackup } from '../src/backup.js';
-import { builtinSystemPrompt, systemInstructions } from '../src/prompts.js';
+import { builtinPolicyPrompt, systemInstructions } from '../src/prompts.js';
 import { WebUi } from '../src/webui/server.js';
 import { Credentials, createRedactionSecretSource, credentialPaths, credentialNames } from '../src/credentials.js';
 import { OperatorFiles } from '../src/webui/files.js';
@@ -724,7 +724,7 @@ test('checking and saving a new credential path use the candidate file and never
   assert.equal(readFileSync(join(dir, 'damaged.json'), 'utf8'), '{broken');
 }));
 
-test('the persona and the system prompt are checked before saving, and the operator prompt lives in its own file', () => page(async (call, dir) => {
+test('saving behavior preferences keeps the live kernel protocol and previews the draft offline', () => page(async (call, dir) => {
   const persona = await call('/api/persona');
   assert.equal((await call('/api/persona', { method: 'PUT', body: { text: 'Unversioned draft' } })).status, 409);
   assert.equal((await call('/api/persona', { method: 'PUT', body: { text: '  \n', hash: persona.body.hash } })).status, 400);
@@ -732,47 +732,55 @@ test('the persona and the system prompt are checked before saving, and the opera
   assert.equal(readFileSync(join(dir, 'persona.md'), 'utf8'), 'Qiuyue, who likes snow.\n');
   assert.equal((await call('/api/history/persona')).body.length, 2);
 
-  const prompt = await call('/api/prompt');
-  assert.equal(prompt.body.override, undefined);
-  assert.equal(prompt.body.builtin, builtinSystemPrompt);
-  assert.match((await call('/api/prompt', { method: 'PUT', body: { text: 'No persona here.\n<!-- current-context -->\nMore.' } })).body.error, /\{\{persona\}\}/);
-  assert.match((await call('/api/prompt', { method: 'PUT', body: { text: 'You are {{persona}}.' } })).body.error, /current-context/);
-  const template = 'You are:\n{{persona}}\nOld part.\n<!-- current-context -->\nNew part.<!-- allow-fiction --> Fiction.<!-- /allow-fiction -->\n';
-  assert.equal((await call('/api/prompt', { method: 'PUT', body: { text: template } })).status, 200);
-  assert.equal(readFileSync(join(dir, 'system-prompt.md'), 'utf8'), template);
-  const config = loadConfig(join(dir, 'config.json'));
-  assert.equal(config.systemPrompt, template);
-  assert.equal(systemInstructions(config), 'You are:\nQiuyue, who likes snow.\n\nOld part.\nNew part. Fiction.');
-  assert.equal(systemInstructions({ ...config, life: { ...config.life, allowFiction: false } }), 'You are:\nQiuyue, who likes snow.\n\nOld part.\nNew part.');
-  const preview = await call('/api/prompt/preview', { method: 'POST', body: { template: 'Hi {{persona}}\n<!-- current-context -->\n' } });
+  const prompt = (await call('/api/prompt')).body;
+  assert.equal(prompt.text, builtinPolicyPrompt);
+  assert.equal(prompt.hasPolicy, false);
+  const update = (policy: string, hash?: string) => call('/api/prompt', { method: 'PUT', body: { policy, hash } });
+  assert.equal((await update('Unversioned draft')).status, 409);
+  assert.equal((await update('  ', prompt.hash)).status, 400);
+  assert.equal((await update('{{persona}}\n<!-- current-context -->', prompt.hash)).status, 400);
+  assert.equal((await call('/api/prompt', { method: 'PUT', body: { text: 'Legacy client', hash: prompt.hash } })).status, 400);
+  const policy = 'Wait for a pause before joining in.\n';
+  const preview = await call('/api/prompt/preview', { method: 'POST', body: { policy } });
   assert.equal(preview.body.pluginSource, 'builtin');
-  assert.ok(preview.body.text.startsWith('Hi Qiuyue, who likes snow.\n'));
-  const inspectedPreview = inspectConfig(config);
-  assert.equal(preview.body.text, systemInstructions({ ...config, systemPrompt: 'Hi {{persona}}\n<!-- current-context -->\n' }, inspectedPreview.activityPrompts, [], inspectedPreview.platformNotes));
-  const after = await call('/api/prompt');
-  assert.equal(after.body.override, template);
-  assert.equal(after.body.builtinChanged, false);
-  assert.equal((await call('/api/prompt', { method: 'DELETE' })).status, 200);
-  assert.equal(loadConfig(join(dir, 'config.json')).systemPrompt, undefined);
-  assert.ok(existsSync(join(dir, 'system-prompt.md')), 'going back to the built-in prompt leaves the operator file on disk');
+  assert.match(preview.body.text, /Qiuyue, who likes snow/);
+  assert.ok(preview.body.text.includes(policy));
+  assert.ok(!existsSync(join(dir, 'system-policy.md')));
+  const saved = await update(policy.replace('\n', '\r\n'), prompt.hash);
+  assert.equal(saved.status, 200);
+  assert.equal(saved.body.prompt.text, policy);
+  assert.equal(readFileSync(join(dir, 'system-policy.md'), 'utf8'), policy);
+  assert.ok(!existsSync(join(dir, 'system-prompt.md')));
+  const config = loadConfig(join(dir, 'config.json'));
+  assert.equal(config.systemPrompt, undefined);
+  assert.equal(config.systemPolicy, policy);
+  const inspected = inspectConfig(config);
+  assert.equal(preview.body.text, systemInstructions(config, inspected.activityPrompts, inspected.deferredTools, inspected.platformNotes));
 }));
 
-test('a stale prompt editor cannot remove a newer override or reactivate a template after reset', () => page(async (call, dir) => {
-  const text = 'First {{persona}}\n<!-- current-context -->\n';
-  const update = (text: string, hash: string) => call('/api/prompt', { method: 'PUT', body: { text, hash } });
+test('policy edits and resets are versioned and preserve detached files and separate histories', () => page(async (call, dir) => {
+  const update = (policy: string, hash: string) => call('/api/prompt', { method: 'PUT', body: { policy, hash } });
   const reset = (hash: string) => call('/api/prompt', { method: 'DELETE', body: { hash } });
   const initial = (await call('/api/prompt')).body;
-  const first = await update(text, initial.hash);
+  const first = await update('First', initial.hash);
   const current = (await call('/api/prompt')).body;
-  assert.equal((await reset(initial.hash)).status, 409);
-  assert.equal((await call('/api/prompt')).body.override, text);
-  const result = await reset(current.hash);
-  assert.equal(result.status, 200);
-  assert.equal((await update('Stale ' + text, current.hash)).status, 409);
-  assert.equal((await call('/api/prompt')).body.override, undefined);
-  assert.equal(readFileSync(join(dir, 'system-prompt.md'), 'utf8'), text);
   assert.deepEqual(first.body.prompt, current);
+  assert.equal((await reset(initial.hash)).status, 409);
+  assert.equal((await update('Stale', initial.hash)).status, 409);
+  const second = await update('Second', current.hash);
+  assert.equal(second.status, 200);
+  assert.equal((await call('/api/history/prompt')).body.length, 0);
+  const versions = (await call('/api/history/policy')).body;
+  assert.equal(versions.length, 2);
+  assert.equal((await call('/api/history/policy/' + versions[1].id)).body.text, 'First');
+  const result = await reset(second.body.prompt.hash);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.prompt.text, builtinPolicyPrompt);
+  assert.equal((await update('Stale', second.body.prompt.hash)).status, 409);
   assert.deepEqual(result.body.prompt, (await call('/api/prompt')).body);
+  assert.equal((await update('Third', result.body.prompt.hash)).status, 200);
+  assert.equal(loadConfig(join(dir, 'config.json')).systemPolicy, 'Third');
+  assert.equal(readFileSync(join(dir, 'system-policy.md'), 'utf8'), 'Second');
 }));
 
 test('credentials are masked, stored separately, version-checked, and cannot be read through history', async () => page(async (call, dir) => {
@@ -1822,25 +1830,38 @@ test('operator policy is private in config, visible in sanitized previews, and s
   const inspected = inspectConfig(config);
   assert.equal(await preview(), systemInstructions(config, inspected.activityPrompts, inspected.deferredTools, inspected.platformNotes));
   const prompt = (await call('/api/prompt')).body;
-  assert.ok(prompt.policyTemplate.includes(policy));
+  assert.equal(prompt.text, policy);
   assert.equal(files.activePromptPath(), join(dir, 'policy.md'));
   assert.deepEqual(changedSince(1, { prompt: files.activePromptPath() }), ['prompt']);
-  assert.equal(prompt.builtin, builtinSystemPrompt);
   const template = 'Complete template {{persona}}\n<!-- current-context -->';
   writeFileSync(join(dir, 'policy.md'), policy + ' sk-old-value-1234');
-  assert.equal((await call('/api/prompt', { method: 'PUT', body: { hash: prompt.hash, text: template } })).status, 409);
   const next = (await call('/api/prompt')).body;
+  assert.equal(next.redacted, true);
+  assert.equal((await call('/api/prompt', { method: 'PUT', body: { hash: prompt.hash, policy: 'Stale' } })).status, 409);
   assert.doesNotMatch(JSON.stringify(next) + await preview(), /sk-old-value/);
-  const full = await call('/api/prompt', { method: 'PUT', body: { hash: next.hash, text: template } });
-  assert.equal(full.status, 200);
-  assert.equal(full.body.prompt.override, template);
+  assert.equal((await call('/api/prompt', { method: 'PUT', body: { hash: next.hash, policy: 'Replacement' } })).status, 400);
+  writeFileSync(join(dir, 'policy.md'), policy);
+  writeFileSync(join(dir, 'system-prompt.md'), template);
+  writeFileSync(configPath, JSON.stringify({ ...raw, systemPromptFile: 'system-prompt.md' }));
+  const full = (await call('/api/prompt')).body;
+  assert.equal(full.legacy, true);
+  assert.equal(full.text, template);
   assert.equal(files.activePromptPath(), join(dir, 'system-prompt.md'));
-  assert.equal(full.body.prompt.policyTemplate, undefined);
   assert.match(await preview(), /^Complete template/);
   assert.ok(!(await preview()).includes(policy));
-  const reset = await call('/api/prompt', { method: 'DELETE', body: { hash: full.body.prompt.hash } });
-  assert.ok(reset.body.prompt.policyTemplate.includes(policy));
-  assert.ok((await preview()).includes(policy));
+  assert.equal((await call('/api/prompt', { method: 'PUT', body: { hash: full.hash, policy: 'Ignored' } })).status, 409);
+  assert.equal((await call('/api/prompt', { method: 'DELETE', body: { hash: prompt.hash } })).status, 409);
+  assert.equal((await call('/api/prompt', { method: 'DELETE' })).status, 409);
+  writeFileSync(join(dir, 'policy.md'), policy + ' updated');
+  assert.equal((await call('/api/prompt', { method: 'DELETE', body: { hash: full.hash } })).status, 409);
+  const fresh = (await call('/api/prompt')).body;
+  const reset = await call('/api/prompt', { method: 'DELETE', body: { hash: fresh.hash } });
+  assert.equal(reset.body.prompt.text, policy + ' updated');
+  assert.equal(reset.body.prompt.legacy, false);
+  assert.ok((await preview()).includes(policy + ' updated'));
+  assert.equal(readFileSync(join(dir, 'system-prompt.md'), 'utf8'), template);
+  assert.equal((await call('/api/prompt', { method: 'PUT', body: { hash: reset.body.prompt.hash, policy: 'New' } })).status, 200);
+  assert.equal(readFileSync(join(dir, 'policy.md'), 'utf8'), 'New');
 }));
 
 test('policy paths cannot resolve to credentials by path, alias or a concurrent credential path change', () => page(async (call, dir) => {
@@ -1914,7 +1935,7 @@ test('credential rotation cannot turn an old v1 store into policy, persona or te
     writeFileSync(join(dir, 'text.md'), text);
     writeFileSync(file, JSON.stringify({ ...updated, systemPolicyFile: 'text.md' }));
     assert.equal(loadConfig(file).systemPolicy, text);
-    assert.ok((await call('/api/prompt')).body.policyTemplate.includes(text));
+    assert.ok((await call('/api/prompt')).body.text.includes(text));
   }
 }));
 

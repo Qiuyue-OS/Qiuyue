@@ -91,7 +91,7 @@ test('provenance displays evidence, links only existing memories, copies single 
       subjectNames: { [actor]: 'Mira' }, conversationNames: { [conversation]: 'Reading club' },
       sources: id === 'm:first' ? [
         { id: 'e:source', kind: 'message', actorName: 'Mira', text: 'Private quote' },
-        { id: 'm:second', kind: 'experience', text: 'Related memory' },
+        { id: 'm:second', kind: 'experience', fictional: true, text: 'Related memory' },
         { id: 'm:gone', kind: 'missing', text: '' },
       ] : [],
     });
@@ -106,6 +106,7 @@ test('provenance displays evidence, links only existing memories, copies single 
   const links = body.querySelectorAll('button.link');
   assert.equal(links.length, 1);
   assert.equal(links[0]!.textContent, 'Related memory');
+  assert.match(links[0]!.closest('.provenance-item')!.textContent!, /Experience.*Fictional/s);
   const copied: string[] = [];
   let done!: () => void;
   const delayed = new Promise<void>(resolve => { done = resolve; });
@@ -141,8 +142,8 @@ test('forget preview shows exact IDs for ambiguous, missing, mismatched and lega
   const { root, body, toggle } = mount(t);
   const ids = ['m:first', 'm:second', 'w:unique', 'e:private', 'e:mismatch', 'future:1'];
   const affectedItems = [
-    { id: ids[0], entityType: 'memory', kind: 'note', title: 'Same', at: 1000 },
-    { id: ids[1], entityType: 'memory', kind: 'note', title: 'Same', at: 2000 },
+    { id: ids[0], entityType: 'memory', kind: 'note', fictional: true, title: 'Same', at: 1000 },
+    { id: ids[1], entityType: 'memory', kind: 'note', fictional: true, title: 'Same', at: 2000 },
     { id: ids[2], entityType: 'wake', kind: 'commitment', title: 'Unique' },
     { id: ids[3], entityType: 'event', kind: 'message', actorName: 'Mira' },
     { id: 'm:other', entityType: 'memory', title: 'Wrong' },
@@ -159,6 +160,7 @@ test('forget preview shows exact IDs for ambiguous, missing, mismatched and lega
   };
   await show('m:first');
   assert.equal(body.querySelectorAll('.forget-list li').length, ids.length);
+  assert.match(body.querySelector('.forget-list li')!.textContent!, /Diary note · Fictional/);
   assert.match(body.textContent!, /m:first.*m:second.*Unique.*e:private.*e:mismatch.*future:1/s);
   assert.doesNotMatch(body.textContent!, /--yes|w:unique|Wrong/);
   await toggle();

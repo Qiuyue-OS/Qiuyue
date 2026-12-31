@@ -12,6 +12,8 @@ const memoryKinds = () => ({
   practice: t('Practice', '惯例'),
   impression: t('Impression', '印象'),
 });
+const fictionBadge = entry => entry.fictional ? html`<${Badge} kind="warn">${t('Fictional', '虚构')}<//>` : null;
+
 export function memoryKindLabel(kind) {
   const labels = memoryKinds();
   return Object.hasOwn(labels, kind) ? labels[kind] : kind;
@@ -87,7 +89,7 @@ function MemoryInspector({ id, onClose, onSelectMemory, onAction }) {
       <div class="mem-meta-strip">
         <${Badge} kind=${memoryKindTone(mem.kind)}>${memoryKindLabel(mem.kind)}<//>
         ${mem.active ? html`<${Badge} kind="ok">${t('Active', '生效中')}<//>` : html`<${Badge} kind="warn">${t('Historical', '历史版本')}<//>`}
-        ${mem.fictional ? html`<${Badge} kind="warn">${t('Fictional', '虚构')}<//>` : null}
+        ${fictionBadge(mem)}
         ${mem.scope && !scopeShown ? html`<${Badge}>${scopeLabel({ scope: mem.scope, scopeName: data.scopeName })}<//>` : null}
         <span class="muted small">${t('Importance', '重要度')} <strong>${mem.importance}/10</strong></span>
         <span class="muted small">${fullDate(mem.createdAt)}</span>
@@ -108,7 +110,7 @@ function MemoryInspector({ id, onClose, onSelectMemory, onAction }) {
             <div key=${next.id} class="provenance-item">
               <div class="row wrap between">
                 <span class="row wrap"><${Badge} kind=${next.active ? 'ok' : ''}>${next.active ? t('Current', '当前') : t('Older', '旧版')}<//>
-                  ${memoryLink(next, onSelectMemory)}</span>
+                  ${fictionBadge(next)}${memoryLink(next, onSelectMemory)}</span>
                 <span class="muted small mono">${time(next.createdAt)}</span>
               </div>
             </div>`)}</div>
@@ -120,7 +122,7 @@ function MemoryInspector({ id, onClose, onSelectMemory, onAction }) {
           <div key=${source.id} class="provenance-item">
             <div class="row wrap between">
               <span class="row wrap">
-                <${Badge} kind=${source.kind === 'missing' ? 'warn' : ''}>${sourceKindLabel(source.kind)}<//>
+                <${Badge} kind=${source.kind === 'missing' ? 'warn' : ''}>${sourceKindLabel(source.kind)}<//>${fictionBadge(source)}
                 ${source.active === false ? html`<${Badge}>${t('Historical', '历史版本')}<//>` : null}
                 ${source.actorName || source.actorRef ? html`<strong>${person(source.actorRef, source.actorName)}</strong>` : null}
                 ${source.conversationName || source.conversation ? html`<span class="muted small">${chat(source.conversation, source.conversationName)}</span>` : null}
@@ -146,7 +148,7 @@ function MemoryInspector({ id, onClose, onSelectMemory, onAction }) {
             <div key=${dep.id} class="provenance-item">
               <div class="row wrap between">
                 <span class="row wrap">
-                  <${Badge} kind=${memoryKindTone(dep.kind)}>${memoryKindLabel(dep.kind)}<//>
+                  <${Badge} kind=${memoryKindTone(dep.kind)}>${memoryKindLabel(dep.kind)}<//>${fictionBadge(dep)}
                   ${dep.active ? null : html`<${Badge} kind="warn">${t('Historical', '历史')}<//>`}
                   ${memoryLink(dep, onSelectMemory)}
                 </span>
@@ -159,7 +161,7 @@ function MemoryInspector({ id, onClose, onSelectMemory, onAction }) {
         <div class="provenance-section">
           <h3>${t('Version history & diffs', '历史版本对比')} <span class="muted small">(${data.versions.length})</span></h3>
           ${data.versions.map((version, index) => html`<details class="version-diff" key=${version.id}>
-            <summary><span class="mono small">${fullDate(version.createdAt)}</span> · ${version.title}</summary>
+            <summary><span class="mono small">${fullDate(version.createdAt)}</span> · ${version.title} ${fictionBadge(version)}</summary>
             <${DiffView} before=${version.content} after=${index === 0 ? mem.content : data.versions[index - 1].content} />
             ${onSelectMemory ? html`<button type="button" class="link" onClick=${() => onSelectMemory(version.id)}>${t('View this version', '查看此版本')}</button>` : null}
           </details>`)}
@@ -229,7 +231,7 @@ export function affectedRows({ affectedIds, affectedItems }) {
     const item = affectedItems?.[index];
     if (item?.id !== id) return { id };
     const types = {
-      memory: memoryKindLabel(item.kind), event: sourceKindLabel(item.kind),
+      memory: [memoryKindLabel(item.kind), item.fictional && t('Fictional', '虚构')].filter(Boolean).join(' · '), event: sourceKindLabel(item.kind),
       wake: item.kind === 'commitment' ? t('Commitment', '承诺') : t('Scheduled activity', '计划活动'),
       pursuit: t('Pursuit', '追求'), activity: t('Current activity', '当前活动'),
     };

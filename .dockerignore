@@ -46,6 +46,7 @@ docker-data/
 **/persona.md.*
 **/system-prompt.md*
 **/system-policy.md*
+**/system-policy-*.md*
 **/*.sqlite*
 **/*.sock
 **/*.bak

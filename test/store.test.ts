@@ -266,9 +266,19 @@ test('fiction retains provenance and cannot become real evidence', () => {
     const input = { kind: 'fiction' as const, title: 'Dream', content: 'Drinking tea on the Moon', importance: 5, sources: [] };
     assert.throws(() => store.writeMemory(input, false), /Fictional daily life is disabled/);
     const fiction = store.writeMemory(input, true);
+    assert.equal(fiction.kind, 'experience');
+    assert.equal(fiction.fictional, true);
+    assert.equal(store.db.prepare('SELECT kind FROM memories WHERE id=?').get(fiction.id)?.kind, 'experience');
     const derived = store.writeMemory({ ...input, kind: 'understanding', sources: [fiction.id] }, true);
     assert.equal(derived.fictional, true);
+    const source = event(store);
+    const revise = { ...input, kind: 'experience' as const, fictional: false, sources: [source.id], supersedes: fiction.id };
+    assert.throws(() => store.writeMemory(revise, false), /must retain their fictional sources/);
     assert.throws(() => store.writeMemory({ ...input, kind: 'experience', sources: [fiction.id] }, false), /Fictional daily life is disabled/);
+    const revised = store.writeMemory(revise, true);
+    assert.equal(revised.fictional, true);
+    store.forget(fiction.id);
+    for (const id of [fiction.id, derived.id, revised.id]) assert.equal(store.memory(id), undefined);
   } finally { store.close(); }
 });
 

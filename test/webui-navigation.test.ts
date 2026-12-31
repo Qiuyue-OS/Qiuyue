@@ -115,7 +115,7 @@ test('the shell recovers from a failed boot, respects section links and ignores 
   assert.equal(selected(), 'Core persona', 'a pending tab click cannot outrun browser history');
   location.hash = '#/persona/prompt';
   await flush(() => window.dispatchEvent(new window.Event('hashchange')));
-  assert.equal(selected(), 'System prompt');
+  assert.equal(selected(), 'Behavior');
   location.hash = '#/persona';
   await flush(() => window.dispatchEvent(new window.Event('hashchange')));
   assert.equal(selected(), 'Core persona');

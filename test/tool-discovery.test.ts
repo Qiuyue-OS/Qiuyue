@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage as answer, fauxToolCall as call, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
 import { createTelegramApp } from '../packages/telegram/index.js';
+import { estimateTokens, textTokens } from '../src/context.js';
 import { event, fixture, makeTestAppInstance } from './helpers.js';
 
 const common = ['getChat', 'sendMessage', 'sendPhoto', 'sendSticker', 'sendVoice', 'sendDocument', 'sendVideo', 'setMessageReaction'];
@@ -212,6 +213,11 @@ for (const order of ['first', 'last']) {
       };
       f.cfg.memory.recentEvents = 1;
       f.restart();
+      // Keep the same space for the observation, results and next delta as the
+      // system prompt changes. The smaller batches fit in 4,400 tokens.
+      const requested = f.tools.current().find(tool => tool.name === heavy)!;
+      const header = textTokens(f.brain.agent.state.systemPrompt) + estimateTokens([...f.tools.declared(), requested].map(toToolDeclaration));
+      f.cfg.limits.contextTokens = header + 4_400 + f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens;
       const activity = '春'.repeat(activitySize);
       const batch = [call('set_activity', { activity }, { id: 'act' })];
       let id: string | undefined;

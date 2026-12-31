@@ -188,7 +188,6 @@ export interface AppRuntimeInstance {
   knownEmojiNames(): Record<string, string>;
   actionCaption(action: Action): string | undefined;
   manage?(command: string, args: Record<string, any>, readOnlyOnly?: boolean): unknown;
-  trackedConversations(store: Store): string[];
   decorateTool?(tool: AgentTool, runtime: ToolRuntime): AgentTool;
   start(): Promise<void>;
   quiesce(): () => void;
@@ -334,7 +333,6 @@ export function createDisabledAppInstance(options: {
     emojiNames: () => ({}),
     knownEmojiNames: () => ({}),
     actionCaption: () => undefined,
-    trackedConversations: () => [],
     start: async () => {},
     quiesce: () => () => {},
     idle: async () => {},
@@ -2028,7 +2026,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           },
         }
       : {}),
-    trackedConversations: currentStore => (account ? currentStore.activeConversations(account, ['group', 'thread'], 10) : []),
     start: async () => {
       if (state !== 'staged' && !(state === 'active' && !startHooksRan)) {
         throw new Error(`App instance "${instanceId}" already started or stopped.`);
@@ -2778,10 +2775,6 @@ export class AppHost implements ToolExtensions {
 
   recordFormatters(): ChatRecordFormatter[] {
     return this.instances.filter(item => item.enabled()).flatMap(item => item.recordFormatters());
-  }
-
-  trackedConversations(store: Store): string[] {
-    return this.instances.filter(item => item.enabled()).flatMap(item => item.trackedConversations(store));
   }
 
   images(event: EnvironmentEvent): ToolImage[] {

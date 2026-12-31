@@ -40,7 +40,7 @@ declare module '@earendil-works/pi-agent-core' {
 
 /** Built-in online activities; plugins contribute their own activities through the host. */
 export const onlineActivities: OnlineActivity[] = [
-  { activity: 'Write or reread your diary', tools: ['remember', 'recall'], memoryKind: 'note' },
+  { activity: 'Write a note or diary entry', tools: ['remember', 'recall'], memoryKind: 'note' },
 ];
 
 /** Canonical JSON for matching repeated tool calls regardless of key order. */
@@ -61,10 +61,14 @@ export function localTime(at: number, timeZone = DEFAULT_TIME_ZONE) {
 }
 
 /** The date and weekday of the day of life holding `at`. A day of life runs from 05:00 local time, so staying up past midnight does not start the next one. */
-const lifeDayLabel = (at: number, timeZone = DEFAULT_TIME_ZONE) => localTime(at - 5 * 3_600_000, timeZone).slice(0, -6);
+function lifeDayLabel(at: number, timeZone = DEFAULT_TIME_ZONE) {
+  const parts = localParts(at, timeZone);
+  // Look back to yesterday afternoon before 05:00, even across a daylight saving change.
+  const day = Number(parts.hour) < 5 ? localParts(at - 12 * 3_600_000, timeZone) : parts;
+  return `${day.year}-${day.month}-${day.day} ${day.weekday}`;
+}
 export const lifeDay = (at: number, timeZone = DEFAULT_TIME_ZONE) => lifeDayLabel(at, timeZone).slice(0, 10);
 
-const SOUTHERN_ZONE_PREFIXES = ['Australia/', 'Antarctica/', 'Pacific/Auckland', 'Pacific/Chatham', 'Pacific/Fiji', 'America/Argentina/', 'America/Sao_Paulo', 'America/Santiago', 'America/Montevideo', 'America/Asuncion', 'Africa/Johannesburg'];
 const INTERNATIONAL_DATE_MARKERS: Record<string, string> = {
   '01-01': "New Year's Day",
   '02-14': "Valentine's Day",
@@ -96,20 +100,16 @@ function lunarMonthDay(at: number, timeZone: string): { month: string; day: stri
   } catch { return undefined; }
 }
 
-/** Light, non-prescriptive calendar context for the first life wake of a day: date, weekday, season, and optional public date markers. */
+/** Light, non-prescriptive calendar context for the first life wake of a day: date, weekday, and optional public date markers. */
 export function calendarCues(
   at: number,
   timeZone = DEFAULT_TIME_ZONE,
   markerMode: Config['life']['calendarMarkers'] = 'default',
-): { date: string; weekday: string; season: string; markers: string[] } {
+): { date: string; weekday: string; markers: string[] } {
   const parts = localParts(at, timeZone);
   const year = Number(parts.year);
   const month = Number(parts.month);
   const day = Number(parts.day);
-  const southern = SOUTHERN_ZONE_PREFIXES.some(prefix => timeZone.startsWith(prefix));
-  const northernSeasons = ['Winter', 'Winter', 'Spring', 'Spring', 'Spring', 'Summer', 'Summer', 'Summer', 'Autumn', 'Autumn', 'Autumn', 'Winter'];
-  const southernSeasons = ['Summer', 'Summer', 'Autumn', 'Autumn', 'Autumn', 'Winter', 'Winter', 'Winter', 'Spring', 'Spring', 'Spring', 'Summer'];
-  const season = (southern ? southernSeasons : northernSeasons)[month - 1] ?? 'Autumn';
   const markers: string[] = [];
   if (markerMode !== 'none') {
     const mmdd = `${parts.month}-${parts.day}`;
@@ -131,16 +131,7 @@ export function calendarCues(
       }
     }
   }
-  return { date: `${parts.year}-${parts.month}-${parts.day}`, weekday: parts.weekday!, season, markers };
-}
-
-export function formatQuiet(ms: number) {
-  const minutes = Math.max(0, Math.floor(ms / 60_000));
-  if (minutes < 1) return 'just active';
-  if (minutes < 60) return `quiet ${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return minutes % 60 ? `quiet ${hours}h${minutes % 60}m` : `quiet ${hours}h`;
-  return `quiet ${Math.floor(hours / 24)}d`;
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, weekday: parts.weekday!, markers };
 }
 
 export function runtimeMessage(data: RuntimeSnapshot): Message {
@@ -353,23 +344,6 @@ export function buildRestRecord(params: {
   }).filter(Boolean).join('\n\n');
 }
 
-/** How long each tracked group chat has been quiet, so a life wake need not guess which chats are in a lull (ADR-0014). */
-export function buildGroupQuietness(store: Store, tools: ToolSet, now: number): string | undefined {
-  const seen = new Set<string>();
-  const entries: string[] = [];
-  for (const ref of tools.plugins.trackedConversations(store)) {
-    if (seen.has(ref)) continue;
-    seen.add(ref);
-    const parsed = parseConversationRef(ref);
-    if (!parsed) continue;
-    const latest = store.latestConversationActivity(ref);
-    if (!latest) continue;
-    const label = latest.name ? `${parsed.id} (${latest.name})` : parsed.id;
-    entries.push(`${label}: ${formatQuiet(now - latest.at)}`);
-  }
-  return entries.length ? RUNTIME_FRAMES.groupChatsHeader(entries.join('; ')) : undefined;
-}
-
 /** When each available online activity was last done, so a life wake knows what it can actually do. */
 export function buildOnlineLife(config: Config, store: Store, tools: ToolSet): string | undefined {
   const available = new Set(tools.current().map(tool => tool.name));
@@ -408,16 +382,16 @@ function planDays(plans: Wake[], today: string, timeZone: string): string {
   return [...days].map(([day, entries]) => `${day.startsWith(today) ? 'Today, ' : ''}${day}: ${[...entries.values()].map(plan => `${localTime(plan.at, timeZone).slice(-5)} ${plan.title}${plan.done ? '' : ' (cancelled)'}`).join('; ')}`).join('\n');
 }
 
-/** What a life wake sees of its own days: the local time, how its plans of the past few days went, what happens to come to mind, and what it can actually do online. */
-export function buildLifeContext(params: { config: Config; store: Store; tools: ToolSet; thought: ThoughtContext; now?: number }): string {
-  const { config, store, tools, thought, now = Date.now() } = params;
+export function buildLifeContext(params: { config: Config; store: Store; tools: ToolSet; now?: number }): string {
+  const { config, store, tools, now = Date.now() } = params;
   const tz = config.timeZone;
-  const today = lifeDay(now, tz); const hour = Number(localParts(now, tz).hour);
+  const today = lifeDay(now, tz);
   const parts = [renderLifeWakeSection('local-time', { localTime: localTime(now, tz), timeZone: tz })];
   const earliest = lifeDay(now - PLAN_DAYS * 86_400_000, tz);
   const plans = store.pastLifePlans(now - (PLAN_DAYS + 1) * 86_400_000, PLAN_LIMIT).filter(wake => lifeDay(wake.dueAt, tz) >= earliest);
-  const firstToday = !plans.some(wake => lifeDay(wake.dueAt, tz) === today);
-  if (firstToday) {
+  // Free time also starts a life wake, even when no plan has finished.
+  const previous = store.lastProcessedLifeWake();
+  if (previous === undefined || lifeDay(previous, tz) !== today) {
     parts.push(renderLifeWakeSection('first-today'));
     const cues = calendarCues(now, tz, config.life.calendarMarkers);
     const upcomingCommitments = store.wakes()
@@ -428,24 +402,12 @@ export function buildLifeContext(params: { config: Config; store: Store; tools: 
     parts.push(renderLifeWakeSection('calendar', {
       date: cues.date,
       weekday: cues.weekday,
-      season: cues.season,
       markerText,
       commitmentText,
     }));
   }
   if (plans.length) parts.push(renderLifeWakeSection('plans', { planDays: String(PLAN_DAYS), planLines: planDays(plans, today, tz) }));
   if (!store.pursuits().length) parts.push(renderLifeWakeSection('no-pursuits'));
-  if (config.life.allowFiction) parts.push(renderLifeWakeSection('fiction'));
-  const diary = store.lastMemoryAt('note');
-  if ((hour >= 21 || hour < 5) && (diary === undefined || lifeDay(diary, tz) !== today)) parts.push(renderLifeWakeSection('diary'));
-  // Chance recollections keep each wake from starting at the same blank page.
-  const surfaced = [store.randomMemory(['experience', 'note', 'fiction'], now - 86_400_000), store.randomMemory(['impression'])].filter((memory): memory is Memory => memory !== undefined);
-  for (const memory of surfaced) thought.sources.add(memory.id);
-  if (surfaced.length) parts.push(renderLifeWakeSection('surfaced', {
-    surfacedJson: JSON.stringify(surfaced.map(memory => ({ id: memory.id, kind: memory.kind, ...(memory.scope ? { scope: memory.scope } : {}), title: memory.title, content: memory.content.slice(0, 300), fictional: memory.fictional, createdAt: new Date(memory.createdAt).toISOString() }))),
-  }));
-  const groups = buildGroupQuietness(store, tools, now);
-  if (groups) parts.push(groups);
   const online = buildOnlineLife(config, store, tools);
   if (online) parts.push(online);
   return parts.join('\n\n');
@@ -471,7 +433,7 @@ export async function buildObservationMessage(params: {
   const offset = recordOffset(Date.now(), config.timeZone);
   const content: ContentBlock[] = [{ type: 'text', text: `${RUNTIME_FRAMES.observationHeader(OBSERVATION_PREFIX, offset)}\n${observationText(store, observation.events, faces, preview, tools.plugins.recordFormatters(), config.timeZone)}` }];
   if (observation.events.some(event => event.kind === 'wake' && event.payload.wakeKind === 'life')) {
-    content.push({ type: 'text', text: buildLifeContext({ config, store, tools, thought }) });
+    content.push({ type: 'text', text: buildLifeContext({ config, store, tools }) });
   }
   const evidence: RecordEvidence = { events: new Set(), actionSources: new Set() };
   for (const rest of rests) content.push({ type: 'text', text: buildRestRecord({ store, tools, contextTokens, evidence, payload: rest.payload, faces, timeZone: config.timeZone }) });

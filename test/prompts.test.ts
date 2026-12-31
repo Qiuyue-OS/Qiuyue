@@ -40,6 +40,20 @@ test('the review template preserves placeholder-like chat text and includes note
   assert.ok(renderReviewTaskPrompt(chats, '').includes(chats));
 });
 
+test('participation and reflection leave social judgments to the resident', () => {
+  assert.match(builtinPolicyPrompt, /your own interests, judgment, and life/);
+  assert.match(builtinPolicyPrompt, /Silence is normal.*Respect the boundaries people express/);
+  assert.doesNotMatch(builtinSystemPrompt, /side-eye|step inside the joke|Stay silent when|troubleshooting code|suppressed laughter/);
+  for (const chats of ['', 'a private conversation']) {
+    const review = renderReviewTaskPrompt(chats, '');
+    assert.match(review, /What did you misunderstand.*promises/);
+    assert.match(review, /You decide whether to change anything\./);
+    assert.match(review, /Cite the records.*sources/);
+    assert.doesNotMatch(review, /person=self|Quote a few|landed stiffly|deadpan|nothing to change|normal to find/i);
+    assert.equal(review.includes('read_chat_record'), Boolean(chats));
+  }
+});
+
 test('activity instructions are literal additions to built-in and custom templates', () => {
   const cfg = config();
   cfg.persona = 'A person called $& {{persona}}.';
@@ -144,8 +158,8 @@ test('built-in system prompt and example personas preserve prompt markers and re
       assert.ok(!rendered.includes('<!-- allow-fiction -->'));
       assert.ok(!rendered.includes('<!-- /allow-fiction -->'));
     }
-    assert.ok(!withoutFiction.includes('Save fictional daily life with remember as fiction'));
-    assert.ok(withFiction.includes('Save fictional daily life with remember as fiction'));
+    assert.ok(!withoutFiction.includes('Mark fictional daily life with `fictional: true`'));
+    assert.ok(withFiction.includes('Mark fictional daily life with `fictional: true`'));
   }
   // Platform-specific guidance must come from enabled adapters rather than being hardcoded in system.md.
   assert.ok(!builtinSystemPrompt.includes('SnowLuma'));

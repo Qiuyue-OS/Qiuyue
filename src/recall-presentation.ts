@@ -2,6 +2,8 @@ import type { ToolResultMessage } from '@earendil-works/pi-ai';
 
 export interface RecallEntry {
   preview?: true;
+  fictional?: boolean;
+  kind?: string;
   id: string;
   content: string;
   offset?: number;
@@ -32,9 +34,13 @@ export function recallPreview(message: ToolResultMessage, recordId: string, limi
   const start = [...first.content];
   const head = start.slice(0, limit).join('');
   const tail = [...last.content].slice(-limit).join('');
+  const excerpt = (entry: RecallEntry, content: string) => ({
+    id: entry.id, content, preview: true,
+    ...(entry.fictional || entry.kind === 'fiction' ? { fictional: true } : {}),
+  });
   const memories = first === last
-    ? [{ id: first.id, content: start.length <= limit * 2 ? first.content : head + '…' + tail, preview: true }]
-    : [{ id: first.id, content: head, preview: true }, { id: last.id, content: tail, preview: true }];
+    ? [excerpt(first, start.length <= limit * 2 ? first.content : head + '…' + tail)]
+    : [excerpt(first, head), excerpt(last, tail)];
   const block = message.content[0];
   const note = first.preview && block?.type === 'text' ? JSON.parse(block.text).note
     : `[Old tool result pruned; use read_context to read the full result ${recordId}]`;

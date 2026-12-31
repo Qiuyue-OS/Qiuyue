@@ -294,39 +294,17 @@ test('life wakes show when available online activities were last done, other obs
     assert.ok(prompts[1]!.includes('Online activities'));
     assert.ok(prompts[1]!.includes('2026-10-27T12:00:00.000Z'));
     assert.ok(prompts[1]!.includes('Practicing a new song') && prompts[1]!.includes('Humming along'));
-    assert.ok(prompts[1]!.includes(new Date(diary.createdAt).toISOString()));
     assert.ok(prompts[1]!.includes('Post to your Qzone') && prompts[1]!.includes('Share a light moment or find in a quiet group chat') && !prompts[1]!.includes('Look things up or read online'));
     const online = (JSON.parse(prompts[1]!) as { content: { type: string; text?: string }[] }).content.flatMap(item => item.text?.split('\n\n') ?? []).find(text => text.startsWith('Online activities'))!;
     const lastDone = new Map((JSON.parse(online.slice(online.indexOf('\n') + 1)) as { activity: string; lastDone: string }[]).map(item => [item.activity, item.lastDone]));
+    assert.equal(lastDone.get('Write a note or diary entry'), new Date(diary.createdAt).toISOString());
     assert.equal(lastDone.get('Post to your Qzone'), new Date(post.action.createdAt).toISOString());
     assert.equal(lastDone.get("Browse friends' Qzone feeds"), '2026-10-27T12:00:00.000Z');
-    assert.ok(prompts[1]!.includes('Group chats right now: 100: just active.'));
+    assert.ok(!prompts[1]!.includes('Group chats right now:'));
   } finally { f.store.close(); }
 });
 
-test('life wakes report per-group quiet duration for configured groups with history', async t => {
-  const now = Date.parse('2026-11-26T10:40:00Z');
-  t.mock.timers.enable({ apis: ['Date'], now });
-  const f = fixture();
-  try {
-    f.cfg.apps.qq_main!.settings.groups = [100, 200, 300, 400];
-    f.restart();
-    f.store.setSetting('lifeEnabled', true);
-    f.store.receive(qqEvent({ key: 'g100', kind: 'message', at: now - 18 * 60_000, text: 'hi', payload: { message_type: 'group', group_id: 100, group_name: 'Tech', user_id: 1, raw_message: 'hi' } }, f.store), true);
-    f.store.receive(qqEvent({ key: 'g200', kind: 'message', at: now - (4 * 60 + 48) * 60_000, text: 'food', payload: { message_type: 'group', group_id: 200, group_name: 'Food', user_id: 2, raw_message: 'food' } }, f.store), true);
-    f.store.receive(qqEvent({ key: 'g300', kind: 'message', at: now - 5 * 86_400_000, text: 'old', payload: { message_type: 'group', group_id: 300, group_name: 'Archive', user_id: 3, raw_message: 'old' } }, f.store), true);
-    f.store.schedule('Free time', 'life', now); f.store.enqueueDue();
-    let prompt = '';
-    f.faux.setResponses([context => { prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))); return answer('Quiet'); }]);
-    await f.brain.run(f.store.claim(10)!);
-    const lines = (JSON.parse(prompt) as { content: { text?: string }[] }).content.flatMap(item => item.text?.split('\n') ?? []);
-    assert.deepEqual(lines.filter(line => line.startsWith('Group chats right now:')), [
-      'Group chats right now: 100 (Tech): quiet 18m; 200 (Food): quiet 4h48m; 300 (Archive): quiet 5d.',
-    ]);
-  } finally { f.store.close(); }
-});
-
-test('a life wake sees the local weekday, how recent plans went, and something that comes to mind', async t => {
+test('an evening life wake keeps plans without random memories, diary reminders or suggested fictional incidents', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-29T13:30:00Z') }); // Thursday 21:30 in Asia/Shanghai
   const f = fixture();
   try {
@@ -336,17 +314,44 @@ test('a life wake sees the local weekday, how recent plans went, and something t
     const past = f.store.schedule('Practiced scales on the balcony', 'life', Date.parse('2026-10-29T04:00:00Z')); f.store.finishWake(past.id, 'done');
     const note = f.store.writeMemory({ kind: 'note', title: 'The day the steamer shop closed', content: 'Walked past and it was shut', importance: 4, sources: [source.id] }, false);
     f.store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(Date.now() - 2 * 86_400_000, note.id);
-    f.store.writeMemory({ kind: 'impression', title: 'Teases me about buns', content: 'Friendly, jokes a lot', importance: 5, sources: [source.id], scope: "person:qq:user:7" }, false);
+    const impression = f.store.writeMemory({ kind: 'impression', title: 'Teases me about buns', content: 'Friendly, jokes a lot', importance: 5, sources: [source.id], scope: "person:qq:user:7" }, false);
     f.store.acknowledge(f.store.claim(10)!.batchId);
     let prompt = ''; let request = '';
     f.faux.setResponses([context => { request = JSON.stringify(context); prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))); return answer('Rest'); }]);
     f.store.schedule('Free time', 'life', Date.now()); f.store.enqueueDue(); await f.brain.run(f.store.claim(10)!);
     assert.ok(prompt.includes('2026-10-29 Thursday 21:30'));
-    assert.ok(prompt.includes('Practiced scales on the balcony') && !prompt.includes('first life wake today'));
-    assert.ok(prompt.includes('The day the steamer shop closed') && prompt.includes('Teases me about buns'));
-    assert.ok(prompt.includes('fictional daily life brings what you did not plan') && prompt.includes("today's diary"));
-    assert.ok(request.includes('Save fictional daily life with remember as fiction'));
+    assert.ok(prompt.includes('Practiced scales on the balcony'));
+    assert.doesNotMatch(prompt, /The day the steamer shop closed|Teases me about buns|What happens to come to mind/);
+    assert.ok(!f.brain.thought.sources.has(note.id) && !f.brain.thought.sources.has(impression.id));
+    assert.doesNotMatch(prompt, /fictional daily life brings what you did not plan|today's diary/);
+    assert.ok(request.includes('Mark fictional daily life'));
   } finally { f.store.close(); }
+});
+
+test('forgetting an unrelated impression leaves a pursuit started during free time intact', async () => {
+  const { store, brain, faux } = fixture();
+  try {
+    store.setSetting('lifeEnabled', true);
+    const tea = event(store, 'I like green tea');
+    store.acknowledge(store.claim(1)!.batchId);
+    const impression = store.writeMemory({
+      kind: 'impression', scope: 'person:qq:user:7', title: 'Tea', content: 'Likes green tea', importance: 5, sources: [tea.id],
+    }, false);
+    // Present the recent events once before the wake. Seeing one for the first
+    // time in a fresh snapshot would legitimately make it a source (ADR-0017).
+    event(store, 'Afternoon', 200);
+    faux.setResponses([answer('Quiet')]);
+    await brain.run(store.claim(1)!);
+    store.receive({ key: 'free-time', kind: 'wake', at: Date.now(), text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
+    faux.setResponses([answer(call('update_pursuit', { title: 'Novel', progress: 'Chapter two', fictional: false })), answer('Done')]);
+    await brain.run(store.claim(1)!);
+    const [book] = store.pursuits();
+    assert.ok(book);
+    const forgotten = store.forget(tea.id);
+    assert.ok(forgotten.includes(impression.id));
+    assert.ok(!forgotten.includes(book.id));
+    assert.equal(store.pursuits()[0]?.progress, 'Chapter two');
+  } finally { store.close(); }
 });
 
 test('a life wake sees its plans of the past three days and today, one line a day, so a daily routine shows', async t => {
@@ -372,7 +377,6 @@ test('a life wake sees its plans of the past three days and today, one line a da
       '2026-10-27 Tuesday: 09:00 Buns at the corner shop; 01:30 Stayed up drawing',
       'Today, 2026-10-29 Thursday: 09:30 Get up',
     ].join('\n'));
-    assert.ok(!prompt.includes('first life wake today'));
   } finally { f.store.close(); }
 });
 
@@ -387,10 +391,44 @@ test('the first life wake of a day sketches the day, which starts at 05:00 rathe
     let prompt = ''; let request = '';
     f.faux.setResponses([context => { request = JSON.stringify(context); prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))); return answer('Rest'); }]);
     f.store.schedule('Free time', 'life', Date.now()); f.store.enqueueDue(); await f.brain.run(f.store.claim(10)!);
-    assert.ok(prompt.includes('first life wake today') && prompt.includes('Stayed up drawing'));
-    // Fictional daily life is explicitly off in this configuration, and it is morning.
-    assert.ok(!prompt.includes('did not plan') && !prompt.includes("today's diary"));
-    assert.ok(!request.includes('Save fictional daily life'));
+    assert.ok(prompt.includes('Sketch the day loosely: two or three things') && prompt.includes('Stayed up drawing'));
+    assert.doesNotMatch(prompt, /fictional daily life/);
+    assert.ok(!request.includes('Mark fictional daily life'));
+  } finally { f.store.close(); }
+});
+
+test('only the first perceived life wake after 05:00 suggests sketching the day, including free time and across restarts', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-03-08T08:59:00Z') }); // 04:59 in New York after the spring clock change
+  const f = fixture();
+  try {
+    f.cfg.timeZone = 'America/New_York';
+    f.restart();
+    f.store.setSetting('lifeEnabled', true);
+    const wake = async (scheduled = false) => {
+      const now = Date.now();
+      if (scheduled) {
+        f.store.schedule('Practice', 'life', now);
+        f.store.enqueueDue();
+      } else {
+        f.store.receive({ key: `free-time:${now}`, kind: 'wake', at: now, text: 'Free time', payload: { wakeKind: 'life', freeTime: true } });
+      }
+      let prompt = '';
+      f.faux.setResponses([context => {
+        prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations')));
+        return answer('Rest');
+      }]);
+      await f.brain.run(f.store.claim(10)!);
+      assert.ok(prompt.includes('Local time:'));
+      return prompt.includes('first life wake today');
+    };
+    assert.equal(await wake(), true);
+    t.mock.timers.tick(60_000);
+    assert.equal(await wake(), true);
+    t.mock.timers.tick(3_600_000);
+    f.restart();
+    assert.equal(await wake(), false);
+    t.mock.timers.tick(3_600_000);
+    assert.equal(await wake(true), false);
   } finally { f.store.close(); }
 });
 
@@ -456,7 +494,7 @@ test('fictional daily life is allowed by default for update_pursuit and remember
             fictional: true,
           }),
           call('remember', {
-            kind: 'fiction',
+            kind: 'experience', fictional: true,
             title: '傍晚散步',
             content: '路过旧唱片店听到一段喜欢的吉他前奏',
             importance: 4,
@@ -466,7 +504,7 @@ test('fictional daily life is allowed by default for update_pursuit and remember
       answer('Noted'),
     ]);
     await allowed.brain.run(allowed.store.claim(10)!);
-    assert.ok(firstRequest.includes('Save fictional daily life with remember as fiction'));
+    assert.ok(firstRequest.includes('Mark fictional daily life'));
     assert.ok(firstRequest.includes('\\"allowFiction\\":true'));
     assert.equal(allowed.store.pursuits().length, 1);
     assert.equal(allowed.store.pursuits()[0]?.title, '写给日常和朋友们的迷你专辑草稿');
@@ -510,7 +548,7 @@ test('fictional daily life is allowed by default for update_pursuit and remember
       },
     ]);
     await disabled.brain.run(disabled.store.claim(10)!);
-    assert.ok(!disabledRequest.includes('Save fictional daily life with remember as fiction'));
+    assert.ok(!disabledRequest.includes('Mark fictional daily life'));
     assert.ok(disabledRequest.includes('\\"allowFiction\\":false'));
     assert.match(toolResultsText, /Fictional daily life is disabled; fictional pursuits cannot be kept\./);
     assert.match(toolResultsText, /Fictional daily life is disabled; fictional experiences and derived content cannot be saved\./);
@@ -530,9 +568,9 @@ test('remember and update_pursuit tool schemas omit fiction fields when allowFic
     const rememberAllowedSchema = rememberAllowed.parameters as { properties: Record<string, any> };
     const pursuitAllowedSchema = pursuitAllowed.parameters as { properties: Record<string, any>; required?: string[] };
     const allowedKinds = (rememberAllowedSchema.properties.kind.anyOf as Array<{ const: string }>).map(item => item.const);
-    assert.ok(allowedKinds.includes('fiction'));
+    assert.ok(!allowedKinds.includes('fiction'));
     assert.ok('fictional' in rememberAllowedSchema.properties);
-    assert.match(rememberAllowed.description, /Use fiction for permitted fictional life/);
+    assert.match(rememberAllowed.description, /fictional: true/);
     assert.ok('fictional' in pursuitAllowedSchema.properties);
     assert.ok(pursuitAllowedSchema.required?.includes('fictional'));
   } finally { allowed.store.close(); }
@@ -899,13 +937,9 @@ test('pausing, resuming, and the life switch keep the working context; a change 
 });
 
 test('extracted brain observation and compaction helpers preserve deterministic formatting and folding', async () => {
-  const { formatQuiet, stableJson } = await import('../src/brain-observation.js');
+  const { stableJson } = await import('../src/brain-observation.js');
   const { foldThoughtMessages, setAsideSummary } = await import('../src/brain-compaction.js');
   assert.equal(stableJson({ b: 1, a: [2, { d: 4, c: 3 }] }), stableJson({ a: [2, { c: 3, d: 4 }], b: 1 }));
-  assert.equal(formatQuiet(30_000), 'just active');
-  assert.equal(formatQuiet(18 * 60_000), 'quiet 18m');
-  assert.equal(formatQuiet(125 * 60_000), 'quiet 2h5m');
-  assert.equal(formatQuiet(72 * 3_600_000), 'quiet 3d');
 
   const options = { everything: true, noopCalls: new Set<string>(), imageViewer: () => undefined };
   // A reply that called no tool stays as her note, less its thoughts; one that said nothing leaves no turn.
@@ -981,16 +1015,16 @@ test('configurable timeZone flows through observations, runtime_data, chat recor
     assert.equal(runtimeTimeZone, 'America/New_York');
     assert.ok(obsText.includes('times -04:00'));
     assert.ok(obsText.includes('Local time: 2026-10-01 Thursday 09:00 (America/New_York).'));
-    assert.ok(obsText.includes('Calendar context (for awareness only): 2026-10-01 (Thursday, Autumn; National Day).'));
+    assert.ok(obsText.includes('Calendar context (for awareness only): 2026-10-01 (Thursday; National Day).'));
     assert.ok(obsText.includes('Send demo track to Xiaoyu'));
     assert.ok(!obsText.includes('Far future concert'));
 
-    // Verify pure-English lunar markers (Spring Festival 2026-02-17, Mid-Autumn 2026-09-25), calendarMarkers modes, and Southern Hemisphere season.
+    // Verify pure-English lunar markers (Spring Festival 2026-02-17, Mid-Autumn 2026-09-25) and calendarMarkers modes.
     assert.deepEqual(calendarCues(Date.parse('2026-02-17T04:00:00Z'), 'Asia/Shanghai').markers, ['Spring Festival']);
     assert.deepEqual(calendarCues(Date.parse('2026-09-25T04:00:00Z'), 'Asia/Shanghai').markers, ['Mid-Autumn Festival']);
     assert.deepEqual(calendarCues(Date.parse('2026-10-01T13:00:00Z'), 'America/New_York', 'international').markers, []);
     assert.deepEqual(calendarCues(Date.parse('2026-10-01T13:00:00Z'), 'America/New_York', 'none').markers, []);
-    assert.equal(calendarCues(Date.parse('2026-01-15T00:00:00Z'), 'Australia/Sydney').season, 'Summer');
+    assert.deepEqual(calendarCues(Date.parse('2026-01-15T00:00:00Z'), 'Asia/Singapore'), { date: '2026-01-15', weekday: 'Thursday', markers: [] });
 
     // ChatRecord formats timestamps in the configured timezone.
     event(f.store, 'Morning check-in');

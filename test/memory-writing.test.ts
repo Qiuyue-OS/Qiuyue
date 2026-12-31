@@ -11,6 +11,38 @@ import { eventRef } from '../src/store.js';
 
 const results = (messages: Message[]) => messages.filter(message => message.role === 'toolResult');
 
+test('remember accepts an old fiction call as a flagged episode without offering a separate kind', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  f.brain.thought.lifeOnly = false;
+  const remember = f.tools.current().find(tool => tool.name === 'remember')!;
+  const legacy = { kind: 'fiction', content: 'A walk on the moon.', fictional: false };
+  const prepared = await remember.prepareArguments!(legacy);
+  assert.deepEqual(prepared, { ...legacy, kind: 'experience', fictional: true });
+  await remember.execute('legacy', prepared);
+  const [saved] = f.store.search('moon', 1);
+  assert.equal(saved?.kind, 'experience');
+  assert.equal(saved?.fictional, true);
+  assert.deepEqual(f.store.notedSince(0), []);
+  f.cfg.life.allowFiction = false;
+  f.restart();
+  const disabled = f.tools.current().find(tool => tool.name === 'remember')!;
+  for (const args of [legacy, prepared]) assert.throws(() => disabled.prepareArguments!(args), /Fictional daily life is disabled/);
+});
+
+test('a shortened recall keeps the fictional flag on each fictional excerpt', () => {
+  const entries = [
+    { id: 'm:old', kind: 'fiction', content: '旧'.repeat(3500) },
+    { id: 'm:new', kind: 'experience', fictional: true, content: '新'.repeat(3500) },
+  ];
+  const result: Message = { role: 'toolResult', toolCallId: 'old', toolName: 'recall', content: [{ type: 'text', text: JSON.stringify(entries) }], isError: false, timestamp: 1 };
+  const [pruned] = pruneToolResults([result], 0).messages;
+  assert.ok(pruned?.role === 'toolResult' && pruned.content[0]?.type === 'text');
+  const { memories } = JSON.parse(pruned.content[0].text);
+  assert.equal(memories.length, 2);
+  assert.ok(memories.every((entry: { preview: boolean; fictional: boolean }) => entry.preview && entry.fictional));
+});
+
 test('remember distinguishes an action receipt from missing, revised and valid sources without saving', async t => {
   const f = fixture();
   t.after(() => f.store.close());

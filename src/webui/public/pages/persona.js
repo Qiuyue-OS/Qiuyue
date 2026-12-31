@@ -129,7 +129,7 @@ export function PersonaPage({ subtab, detail, live, overview, refresh }) {
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['file', t('Core persona', '核心人格')],
-      ['prompt', t('System prompt', '系统提示词')],
+      ['prompt', t('Behavior', '行为偏好')],
       ['development', t('Self-development', '自主成长')],
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} refresh=${refresh} identityName=${overview?.identityName} /></div>

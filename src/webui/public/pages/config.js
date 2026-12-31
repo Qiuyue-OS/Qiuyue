@@ -16,14 +16,9 @@ const generalSections = () => [
     { path: 'timeZone', label: t('Time zone (IANA)', '时区（IANA）'), placeholder: 'Asia/Shanghai', help: t('Used for chat timestamps, calendar rhythm, and daily call limits.', '用于聊天时间、日程节律与每日调用上限统计。') },
   ]],
   ['life', t('Autonomous life', '自主生活'), [
-    { path: 'life.enabled', type: 'bool', label: t('Life on at first start', '首次启动时开启自主生活'), help: t('After the first start, use the switch on Overview.', '以后请在「运行总览」中切换。') },
     { path: 'life.allowFiction', type: 'bool', label: t('Allow fictional daily life', '允许虚构日常'), warn: t('Changing this starts a fresh working context.', '修改后将重建工作上下文。') },
-    { path: 'life.minWakeMs', type: 'ms', label: t('Shortest wake interval (ms)', '最短唤醒间隔（毫秒）') },
     { path: 'life.freeTime.enabled', type: 'bool', label: t('Offer free time when chats go quiet', '聊天安静时提供空闲时间') },
-    { path: 'life.freeTime.quietMinMs', type: 'ms', label: t('Quiet at least (ms)', '安静至少（毫秒）'), help: t('Each quiet stretch lasts a random time between these two.', '每次安静的时长在这两个值之间随机。') },
-    { path: 'life.freeTime.quietMaxMs', type: 'ms', label: t('Quiet at most (ms)', '安静至多（毫秒）') },
-    { path: 'life.freeTime.gapMs', type: 'ms', label: t('Gap from other life wakes (ms)', '与其他生活唤醒的间隔（毫秒）') },
-    { path: 'life.freeTime.perDay', type: 'int', label: t('Free-time wakes per day', '每天空闲唤醒次数') },
+    { path: 'life.freeTime.perDay', type: 'int', min: 1, label: t('Free-time wakes per day', '每天空闲唤醒次数') },
   ]],
   ['policies', t('Conversation policies', '会话策略与过滤'), [
     { path: 'policies.conversations', type: 'json', label: t('Per-conversation rules', '分会话参与策略'), help: t('Group participation uses an exact match first, then the most specific pattern, conversation type and finally *. The default is normal. addressed-only limits waking. Only observe-only blocks outgoing social actions.', '群聊参与优先匹配完整标识，其次是最具体的通配规则、会话类型和 *，默认为 normal。addressed-only 限制唤醒，只有 observe-only 会阻止对外发言和互动。') },
@@ -89,7 +84,6 @@ const advancedSections = () => [
     { path: 'database', label: t('Database', '数据库') },
     { path: 'socket', label: t('Management socket', '管理套接字') },
     { path: 'personaFile', label: t('Persona file', '人格文件') },
-    { path: 'systemPromptFile', label: t('System prompt file', '系统提示词文件') },
   ]],
 ];
 

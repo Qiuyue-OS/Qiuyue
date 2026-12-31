@@ -15,14 +15,9 @@
   },
   "review": {},
   "life": {
-    "enabled": true,
     "allowFiction": true,
-    "minWakeMs": 60000,
     "freeTime": {
       "enabled": true,
-      "quietMinMs": 600000,
-      "quietMaxMs": 1200000,
-      "gapMs": 3600000,
       "perDay": 8
     }
   },
