@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './network-defaults.js';
 import { resumeVerification } from './oauth-openai.js';
 import { credentialReady, logout, oauthStatus } from './oauth-store.js';
 import { Credentials, createRedactionSecretSource, credentialPaths, oauthProfile } from './credentials.js';

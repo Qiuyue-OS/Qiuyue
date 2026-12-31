@@ -434,8 +434,9 @@ test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles 
   const fakeCli = join(dir, 'fake-cli.mjs');
   writeFileSync(configPath, '{}');
   writeFileSync(fakeCli, `
-    import { createServer } from 'node:net';
+    import { createServer, getDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
     const sock = ${JSON.stringify(controlEndpoint(sockPath))};
+    console.log('attempt timeout', getDefaultAutoSelectFamilyAttemptTimeout());
     const server = createServer(socket => {
       let buf = '';
       socket.setEncoding('utf8');
@@ -504,7 +505,7 @@ test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles 
     logPath,
     readDaemonPid: () => undefined,
     cliEntry: fakeCli,
-    execArgv: [],
+    execArgv: ['--network-family-autoselection-attempt-timeout=2200'],
     startupTimeoutMs: 5000,
     stopTimeoutMs: 5000,
   });
@@ -514,6 +515,7 @@ test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles 
     await daemon.command('start');
     assert.equal(daemon.state().ActiveState, 'active');
     assert.match(readFileSync(logPath, 'utf8'), /fake daemon listening/);
+    assert.match(readFileSync(logPath, 'utf8'), /attempt timeout 2200/);
 
     const mirror = { status: undefined } as unknown as LiveMirror;
     const reader = { activity: () => ({}) } as unknown as LifeReader;
