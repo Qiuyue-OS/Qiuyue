@@ -1,13 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { isDevelopment, isMemoryKind, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
-import { readEvent, readMemory, readMemoryRow } from './queries.js';
-import { forgetGraph, ForgetConflict, type ForgetConfirmation, type ForgetPreview } from './forget-graph.js';
-import { forgetScope, retryDrawingCleanup } from './drawing-files.js';
-import { redactions } from './forget-redactions.js';
-import { forgottenMarker } from './quotes.js';
+import { readEvent, readMemory, readMemoryRow, readStrength } from './queries.js';
+import { reinforcedStability, retrievability, type MemoryStrength } from '../memory-strength.js';
 import {
-  digest,
   characters,
   entryTitle,
   json,
@@ -38,8 +34,10 @@ export interface StoreMemoryHost {
   pursuits(): Pursuit[];
 }
 
-export interface RecallMeta {
+export interface RecallMeta extends MemoryStrength {
   id: string;
+  title?: string;
+  kind?: MemoryKind;
   importance: number;
   createdAt: number;
   subjects: string[];
@@ -49,17 +47,12 @@ export interface RecallMeta {
   lastRecalledAt?: number;
 }
 
-/** Read both watermarks together, including databases created before either setting existed. */
-export function pendingAppForgetSeq(db: DatabaseSync): number | undefined {
-  const row = db.prepare(`SELECT
-    (SELECT value FROM settings WHERE key='forgetSeq') AS forgotten,
-    (SELECT value FROM settings WHERE key='appsForgetCleanupSeq') AS cleaned`).get()!;
-  const forgotten = Number(row.forgotten ?? 0);
-  const cleaned = Number(row.cleaned ?? 0);
-  if (![forgotten, cleaned].every(value => Number.isSafeInteger(value) && value >= 0)) {
-    throw new Error('Cannot verify memory forget cleanup sequence numbers.');
-  }
-  return forgotten > cleaned ? forgotten : undefined;
+/** A citation becomes a use only after the deciding model received the lookup. */
+export interface MemoryUse {
+  deliberate?: ReadonlySet<string>;
+  observed: ReadonlySet<string>;
+  reinforced: Set<string>;
+  confirms?: string;
 }
 
 const wordSegmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
@@ -145,10 +138,13 @@ export function tokenizeSearchQuery(query: string): string[] {
   return tokenizeSearchTerms(query).map(item => item.term);
 }
 
-/** Memory writes, development scopes, recall vectors, forgetting cascades (ADR-0003), and review revisits. */
+/** Memory writes, development scopes, recall vectors and review revisits. */
 export class MemoryStore {
   constructor(private readonly host: StoreMemoryHost) {}
   private get db() { return this.host.db; }
+  private write<T>(work: () => T): T {
+    return this.db.isTransaction ? work() : this.host.transaction(work);
+  }
 
   memory(memoryId: string): Memory | undefined { return readMemory(this.db, memoryId); }
 
@@ -189,7 +185,7 @@ export class MemoryStore {
    * Limits bound the digital life's own development writes; operator corrections pass none. A revision withdraws what rested on
    * the old version unless it only goes back over how a memory is kept (ADR-0027), which leaves what rested on it in place.
    */
-  writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false): Memory {
+  writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false, use?: MemoryUse): Memory {
     if (input.kind === 'fiction') input = { ...input, kind: 'experience', fictional: true };
     if (!input.content.trim() || characters(input.content) > 12_000 || characters(input.title) > 200) throw new Error('Memory content is empty or too long.');
     const description = typeof input.description === 'string' && input.description.trim()
@@ -197,6 +193,7 @@ export class MemoryStore {
       : undefined;
     if (description && characters(description) > 240) throw new Error('Memory description must be at most 240 characters.');
     if (!isMemoryKind(input.kind)) throw new Error('Unknown memory type.');
+    if (input.standing && input.kind !== 'impression') throw new Error('Only an impression can record a standing boundary or request.');
     if (!Number.isInteger(input.importance) || input.importance < 1 || input.importance > 10) throw new Error('Importance must be between 1 and 10.');
     // A review and a conversation may revise the same version; the later one merges into what the first wrote (ADR-0012).
     const previous = input.supersedes ? this.memory(input.supersedes) : undefined;
@@ -229,18 +226,80 @@ export class MemoryStore {
     fictional ||= previous?.fictional ?? false;
     if (fictional && !allowFiction) throw new Error('Fictional daily life and revisions must retain their fictional sources.');
     const memoryId = makeId('m');
-    this.host.transaction(() => {
-      this.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope,description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(memoryId, input.kind, input.title, input.content, input.importance, json(subjects), json([...conversations]), fictional ? 1 : 0, input.supersedes ?? null, 1, Date.now(), scope ?? null, description ?? null);
+    const standing = input.kind === 'impression' ? input.standing ?? previous?.standing ?? false : undefined;
+    const reinforced = this.write(() => {
+      this.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope,description,standing) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(memoryId, input.kind, input.title, input.content, input.importance, json(subjects), json([...conversations]), fictional ? 1 : 0, input.supersedes ?? null, 1, Date.now(), scope ?? null, description ?? null, standing === undefined ? null : Number(standing));
       for (const source of sources) this.db.prepare('INSERT INTO sources VALUES (?,?)').run(memoryId, source);
       if (previous) {
+        // Rewording an old account during review is not a new experience. Preserve its clock
+        // and any manual weakening while still dating the new version for historical lookup.
+        if (previous.kind === input.kind && previous.scope === scope && !this.hasNewEvidence(previous.id, sources)) {
+          this.db.prepare(`UPDATE memories SET formed_at=?, stability_days=?, last_reinforced_at=?, strength_scale=? WHERE id=?`)
+            .run(previous.formedAt ?? previous.createdAt, previous.stabilityDays ?? null,
+              previous.lastReinforcedAt ?? null, previous.strengthScale ?? null, memoryId);
+          this.recordChange(memoryId, 'inherit');
+        }
         // A correction invalidates dependent interpretations, while preserving their history.
         if (keepDependents) this.db.prepare('UPDATE memories SET active=0 WHERE id=?').run(previous.id);
-        else this.db.prepare(`WITH RECURSIVE ${restingOnSql} UPDATE memories SET active=0 WHERE id IN (SELECT id FROM dependent) AND id!=?`).run(previous.id, memoryId);
+        else {
+          const withdrawn = this.db.prepare(`WITH RECURSIVE ${restingOnSql} UPDATE memories SET active=0, retired=NULL
+            WHERE id IN (SELECT id FROM dependent) AND id!=? AND (active=1 OR retired=1) RETURNING id`).all(previous.id, memoryId);
+          for (const row of withdrawn) if (row.id !== previous.id) this.recordChange(String(row.id), 'withdraw');
+        }
         this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(memoryId, previous.id);
       }
       this.host.log('memory_written', { id: memoryId, kind: input.kind, supersedes: input.supersedes, ...(scope ? { scope } : {}) });
+      return use && !fictional ? this.reinforce(sources, use) : [];
     });
+    if (use) for (const id of reinforced) use.reinforced.add(id);
     return this.memory(memoryId)!;
+  }
+
+  /** Small, text-free snapshots support as-of replay after diagnostic traces expire. */
+  private recordChange(id: string, operation: 'retire' | 'restore' | 'weaken' | 'withdraw' | 'use' | 'confirm' | 'inherit', at = Date.now()) {
+    this.db.prepare(`INSERT INTO memory_changes(memory_id,at,operation,stability_days,last_reinforced_at,strength_scale,active,retired)
+      SELECT id,?,?,stability_days,last_reinforced_at,strength_scale,active,retired FROM memories WHERE id=?`).run(at, operation, id);
+  }
+
+  private hasNewEvidence(previousId: string, sources: string[]) {
+    const fresh = this.db.prepare(`WITH RECURSIVE prior(id) AS (
+      SELECT ? UNION SELECT source_id FROM sources JOIN prior ON owner_id=prior.id WHERE owner_id GLOB 'm:*'
+    ) SELECT value FROM json_each(?) WHERE value NOT IN (SELECT id FROM prior)`).all(previousId, json(sources));
+    return this.restsOnOthers(fresh.map(row => String(row.value)));
+  }
+
+  private reinforce(sources: string[], use: MemoryUse): string[] {
+    const now = Date.now();
+    const updated: string[] = [];
+    for (const id of sources) {
+      if (!id.startsWith('m:') || use.reinforced.has(id)) continue;
+      const operation = use.confirms === id ? 'confirm' : 'use';
+      if (operation === 'use' && !use.deliberate?.has(id)) continue;
+      const entry = this.memory(id);
+      if (!entry?.active || entry.fictional) continue;
+      if (operation === 'confirm') {
+        // The Agent identifies the claim. Require a separate observed event outside the original evidence.
+        const evidence = sources.filter(source => {
+          if (!source.startsWith('e:') || !use.observed.has(source)) return false;
+          const event = readEvent(this.db, source);
+          return event && !event.source?.own && event.payload.origin !== 'self' && !programEvents.has(event.kind)
+            && event.status !== 'dismissed' && event.status !== 'quarantined' && event.at > entry.createdAt;
+        });
+        if (!evidence.length) continue;
+        const fresh = this.db.prepare(`WITH RECURSIVE prior(id) AS (
+          SELECT ? UNION SELECT source_id FROM sources JOIN prior ON owner_id=prior.id
+        ) INSERT OR IGNORE INTO memory_confirmations(memory_id,event_id)
+          SELECT ?,value FROM json_each(?) WHERE value NOT IN (SELECT id FROM prior)`).run(id, id, json(evidence));
+        if (!fresh.changes) continue;
+      }
+      // Coalesce a conversational burst even across multiple thoughts or a restart.
+      if (entry.lastReinforcedAt != null && now - entry.lastReinforcedAt < 3_600_000) continue;
+      const stability = reinforcedStability(entry, operation, now);
+      this.db.prepare('UPDATE memories SET stability_days=?, last_reinforced_at=?, strength_scale=NULL WHERE id=?').run(stability, now, id);
+      this.recordChange(id, operation, now);
+      updated.push(id);
+    }
+    return updated;
   }
 
   /** The version that replaced a revised memory and still holds, described for whoever would revise or cite the old one. */
@@ -288,7 +347,7 @@ export class MemoryStore {
     const activityEvidence = held.filter(({ reach }) => reach.cites.some(item => item.id === 'state:activity')).at(-1)?.reach.activityEvidence;
     const one = held.length === 1;
     const replaced = held.map(({ memory }) => `${memory.id} replaces ${memory.supersedes}`).join('; ');
-    this.host.transaction(() => {
+    this.write(() => {
       const revision = this.host.receive({ key: `revision:${held.map(({ memory }) => memory.id).join(',')}`, kind: 'memory_revision', at: Date.now(), text: `${one ? 'An understanding was' : 'Understandings were'} revised outside your thoughts: ${replaced}.${withdrawn.length ? ` Memories resting on the old ${one ? 'version' : 'versions'} have left everyday recall: ${list(withdrawn)}.` : ''}${cites.length ? ` What is under way cites ${one ? 'it' : 'them'}: ${list(cites)}; check whether it still holds.` : ''}`, payload: { revisions: held.map(({ memory }) => ({ memoryId: memory.id, supersedes: memory.supersedes ?? null })), withdrawn, cites, ...(activityEvidence && { activityEvidence }) } });
       if (revision) for (const { memory } of held) this.db.prepare('INSERT INTO sources VALUES (?,?)').run(revision.id, memory.id);
     });
@@ -311,13 +370,26 @@ export class MemoryStore {
     return this.db.prepare(`SELECT * FROM memories WHERE active=1 AND scope IN (${scopes.map(() => '?').join(',')}) ORDER BY created_at,rowid`).all(...scopes).map(row => readMemoryRow(this.db, row));
   }
 
-  /** Development that no longer holds leaves everyday use; its history remains. */
-  retireMemory(memoryId: string): Memory {
-    const memory = this.memory(memoryId);
-    if (!memory?.active || !isDevelopment(memory.kind)) throw new Error('Only a current habit, practice, or impression can be retired.');
-    const write = () => { this.db.prepare('UPDATE memories SET active=0 WHERE id=?').run(memoryId); this.host.log('memory_retired', { id: memoryId, kind: memory.kind, scope: memory.scope }); };
-    if (this.db.isTransaction) write(); else this.host.transaction(write);
-    return { ...memory, active: false };
+  /** An operator can undo explicit retirement, never a supersession or an invalidated judgment. */
+  changeMemory(id: string, operation: 'retire' | 'restore' | 'weaken'): Memory {
+    const write = () => {
+      if (operation === 'restore') {
+        const result = this.db.prepare(`UPDATE memories SET active=1, retired=NULL WHERE id=? AND active=0 AND retired=1
+          AND NOT EXISTS (SELECT 1 FROM memories WHERE supersedes=?)`).run(id, id);
+        if (!result.changes) throw new Error('Only a retired entry without a newer version can be restored.');
+      } else {
+        const result = operation === 'retire'
+          ? this.db.prepare('UPDATE memories SET active=0,retired=1 WHERE id=? AND active=1').run(id)
+          : this.db.prepare('UPDATE memories SET strength_scale=coalesce(strength_scale,1)*0.2 WHERE id=? AND active=1').run(id);
+        if (!result.changes) throw new Error(`Only a current memory can be ${operation === 'retire' ? 'retired' : 'weakened'}: ${id}`);
+      }
+      this.recordChange(id, operation);
+      const memory = this.memory(id)!;
+      this.host.log(operation === 'weaken' ? 'memory_weakened' : operation === 'restore' ? 'memory_restored' : 'memory_retired',
+        { id, kind: memory.kind, scope: memory.scope });
+      return memory;
+    };
+    return this.write(write);
   }
 
   /** Once, split habits, practices, and impressions kept as one numbered list into an entry for each item (ADR-0025, ADR-0026). */
@@ -373,8 +445,8 @@ export class MemoryStore {
       }
       if (lexical > 0 && normalizedQuery.length >= 2 && (text.includes(normalizedQuery) || normSubjects.some(subject => subject.includes(normalizedQuery)))) lexical += 3;
       const person = memory.subjects.some(x => subjects.includes(x)) ? 8 : 0;
-      const recency = Math.exp(-(now - memory.createdAt) / (30 * 86_400_000));
-      return { memory, score: lexical + person + memory.importance / 3 + recency, relevant: !normalizedQuery || lexical > 0 || person > 0 };
+      const familiarity = historical ? 0 : retrievability(memory, now);
+      return { memory, score: lexical + person + memory.importance / 3 + familiarity, relevant: !normalizedQuery || lexical > 0 || person > 0 };
     }).filter(x => x.relevant).sort((a, b) => b.score - a.score).slice(0, limit).map(x => x.memory);
   }
 
@@ -399,10 +471,13 @@ export class MemoryStore {
   recallableMeta(includeImpressions = false): Map<string, RecallMeta> {
     const out = new Map<string, RecallMeta>();
     const where = includeImpressions ? rerankCandidateSql : recallableSql;
-    for (const row of this.db.prepare(`SELECT m.id, m.importance, m.created_at, m.subjects, m.conversations_json, coalesce(r.spontaneous,0) AS spontaneous, coalesce(r.deliberate,0) AS deliberate, r.last_at FROM memories m LEFT JOIN memory_recalls r ON r.memory_id=m.id WHERE ${where}`).all()) {
+    for (const row of this.db.prepare(`SELECT m.id, m.kind, m.title, m.importance, m.created_at, m.subjects, m.conversations_json,
+      m.formed_at, m.stability_days, m.last_reinforced_at, m.strength_scale, m.standing, coalesce(r.spontaneous,0) AS spontaneous,
+      coalesce(r.deliberate,0) AS deliberate, r.last_at FROM memories m LEFT JOIN memory_recalls r ON r.memory_id=m.id WHERE ${where}`).all()) {
       const id = String(row.id);
       out.set(id, {
         id,
+        kind: row.kind as MemoryKind, title: String(row.title), ...readStrength(row),
         importance: Number(row.importance),
         createdAt: Number(row.created_at),
         subjects: parse<string[]>(row.subjects),
@@ -480,69 +555,6 @@ export class MemoryStore {
       lines.forEach(({ line, vector }, chunk) => insert.run(memoryId, chunk, model, line, new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength)));
       return true;
     });
-  }
-
-  private plan(root: string, confirming = false) {
-    if (!this.memory(root) && !readEvent(this.db, root)) {
-      if (confirming) throw new ForgetConflict();
-      throw new Error('Record does not exist.');
-    }
-    const graph = forgetGraph(this.db, root);
-    const edits = redactions(this.db, graph);
-    const planVersion = digest([forgetScope(this.db), root, graph.summary, graph.revisions,
-      [...graph.copies.replies], [...graph.sends.keys()].sort(), edits.changes]);
-    return { graph, edits, preview: { ...graph.summary, planVersion } };
-  }
-
-  forgetPreview(root: string): ForgetPreview {
-    if (this.db.isTransaction) return this.plan(root).preview;
-    this.db.exec('BEGIN');
-    try { return this.plan(root).preview; }
-    finally { this.db.exec('ROLLBACK'); }
-  }
-
-  forget(root: string, confirmation: ForgetConfirmation = {}): string[] {
-    const result = this.host.transaction(() => {
-      const { graph, edits, preview } = this.plan(root, confirmation.planVersion !== undefined);
-      if ((preview.hasDrawings && (confirmation.deleteDrawings !== true || !confirmation.planVersion))
-        || (confirmation.planVersion !== undefined && confirmation.planVersion !== preview.planVersion)) {
-        throw new ForgetConflict(preview);
-      }
-      const selected = preview.affectedIds;
-      const { replies } = graph.copies;
-      edits.apply();
-      graph.applyResources();
-      const tombstone = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
-      for (const marker of graph.sends.keys()) tombstone.run(marker);
-      for (const [id, { payload, source }] of replies) this.db.prepare('UPDATE events SET payload=?,source=? WHERE id=?').run(json(payload), json(source), id);
-      for (const selectedId of selected) {
-        const event = readEvent(this.db, selectedId);
-        if (event) {
-          tombstone.run(event.key);
-          const marker = forgottenMarker(event);
-          if (marker && !graph.copies.echoes.has(selectedId)) tombstone.run(marker);
-        }
-        this.db.prepare('DELETE FROM sources WHERE owner_id=? OR source_id=?').run(selectedId, selectedId);
-        this.db.prepare('DELETE FROM event_derivations WHERE derived_id=? OR origin_id=?').run(selectedId, selectedId);
-        this.db.prepare('DELETE FROM memories WHERE id=?').run(selectedId);
-        this.db.prepare('DELETE FROM events WHERE id=?').run(selectedId);
-        this.db.prepare('DELETE FROM wakes WHERE id=?').run(selectedId);
-        this.db.prepare('DELETE FROM pursuits WHERE id=?').run(selectedId);
-        if (selectedId === 'state:activity') {
-          this.host.setSetting('activity', '');
-          this.host.setSetting('activityVersion', '');
-        }
-      }
-      this.db.exec('DELETE FROM working_context; DELETE FROM context_records;');
-      this.host.bumpGeneration();
-      // Survive trace pruning. Only the App Manager can acknowledge cleanup after commit.
-      this.db.exec(`INSERT INTO settings(key,value) VALUES ('forgetSeq','1')
-        ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1`);
-      this.host.log('memory_forgotten', { ids: selected, ...(replies.size ? { redactedReplies: [...replies.keys()] } : {}) });
-      return selected;
-    });
-    retryDrawingCleanup(this.db);
-    return result;
   }
 
   revisitDue(limit: number, experienceChars: number, now = Date.now()): Revisit[] {

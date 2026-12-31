@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -834,7 +835,7 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
   assert.match(root.textContent!, /Memory details/);
   assert.ok(root.querySelector('.feed-lightbox img'));
 
-  store.forget(memory.id);
+  legacyV04(store).forget(memory.id);
   await show();
   assert.deepEqual(reads, ['main', 'lounge', 'lounge', 'lounge']);
   assert.equal(root.querySelector('.feed-lightbox, .local-chat-image, .mem-prose-box'), null);

@@ -9,6 +9,8 @@ import { inspectChronicleMedia, unrelatedHeader } from './chronicle-media.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
 import { developmentKinds, isDevelopment, isMemoryKind, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type RestWatch, type Wake } from '../domain.js';
+import { retrievability, recallDetail } from '../memory-strength.js';
+import { chooseImpressions, impressionPriority } from '../memory-visibility.js';
 import { residentDisplayName, type Config } from '../config.js';
 import { rehydrateContext, type ContextCheckpoint, type StoredContext } from '../context.js';
 import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
@@ -125,7 +127,7 @@ export type ChronicleTimelineItem = {
   | ({ kind: 'pursuit'; change: 'started' | 'updated' | 'finished' | 'dropped' } & ChroniclePursuit)
   | { kind: 'social'; conversation: string; endAt: number; messages: number; notices: number; repliesSent: number; otherActions: number; unconfirmed: number }
   | { kind: 'diary'; memoryId: string; content: string }
-  | { kind: 'growth'; memoryId: string; memoryKind: DevelopmentKind; content: string; change: 'created' | 'revised' | 'retired';
+  | { kind: 'growth'; memoryId: string; memoryKind: DevelopmentKind; content: string; change: 'created' | 'revised' | 'retired' | 'restored';
       supersedes?: string; previous?: string; sourcePreviews: DiaryEntry['sourcePreviews'] }
 );
 
@@ -330,19 +332,6 @@ function dayKey(ms: number): string {
 function hourKey(ms: number): string {
   const d = new Date(ms);
   return `${dayKey(ms)} ${String(d.getHours()).padStart(2, '0')}:00`;
-}
-
-function splitPersonImpressions(entries: Memory[], personChars: number): { inView: Set<string>; usedChars: number } {
-  const ordered = [...entries].sort((a, b) => b.importance - a.importance || b.createdAt - a.createdAt);
-  let used = 0;
-  const inView = new Set<string>();
-  for (const entry of ordered) {
-    const len = CHAR_COUNT(entry.content);
-    if (used && used + len > personChars) continue;
-    used += len;
-    inView.add(entry.id);
-  }
-  return { inView, usedChars: used };
 }
 
 function fileSize(path: string): number {
@@ -748,41 +737,20 @@ export class LifeReader {
         const conversationName = previewText(source.conversationName, secrets) ?? (conversation && chat(conversation));
         return { ...src, actorRef, conversation, conversationName, actorName };
       });
-      return { ...base, scopeName: previewText(base.scopeName, secrets), sources, subjectNames, conversationNames, supersededBy, dependents, recallStats };
+      const strength = base.memory.active ? retrievability(base.memory) : undefined;
+      return { ...base, recallDetail: strength === undefined ? undefined : recallDetail(strength), scopeName: previewText(base.scopeName, secrets), sources, subjectNames, conversationNames, supersededBy, dependents, recallStats };
     }, undefined);
   }
 
-  /** Decorate only the daemon's dry run, in its exact order, in one read snapshot.
-   * The left joins also retain missing and older, unrecognized references. */
-  affectedItems(ids: string[], secrets: readonly string[]) {
-    return this.read(db => db.prepare(`
-      SELECT plan.value AS id,
-        CASE WHEN m.id IS NOT NULL THEN 'memory' WHEN e.id IS NOT NULL THEN 'event'
-          WHEN w.id IS NOT NULL THEN 'wake' WHEN p.id IS NOT NULL THEN 'pursuit'
-          WHEN a.key IS NOT NULL THEN 'activity' END AS entity,
-        coalesce(m.kind, e.kind, w.kind) AS kind, m.fictional,
-        coalesce(m.created_at, e.at, w.due_at, p.updated_at) AS at,
-        coalesce(m.title, w.title, p.title, a.value) AS title,
-        CASE WHEN e.kind='message' AND e.conversation_ref GLOB '*:*:group:*'
-          AND json_valid(e.source) AND json_extract(e.source,'$.conversationType')='group'
-          AND coalesce(json_extract(e.source,'$.ephemeral'),0)=0
-          THEN e.text END AS excerpt,
-        CASE WHEN json_valid(e.source) THEN json_extract(e.source,'$.actorName') END AS actor,
-        CASE WHEN json_valid(e.source) THEN json_extract(e.source,'$.conversationName') END AS chat
-      FROM json_each(?) plan
-      LEFT JOIN memories m ON m.id=plan.value
-      LEFT JOIN events e ON e.id=plan.value
-      LEFT JOIN wakes w ON w.id=plan.value
-      LEFT JOIN pursuits p ON p.id=plan.value
-      LEFT JOIN settings a ON plan.value='state:activity' AND a.key='activity'
-      ORDER BY plan.key`).all(JSON.stringify(ids)).map(row => ({
-        id: String(row.id), entityType: row.entity ?? undefined,
-        ...(row.entity === 'memory' ? memoryClassification(row) : { kind: row.kind ?? undefined }),
-        at: row.at == null ? undefined : Number(row.at),
-        title: previewText(row.entity === 'activity' ? safeParse(row.title, '') : row.title, secrets),
-        excerpt: previewText(row.excerpt, secrets),
-        actorName: previewText(row.actor, secrets), conversationName: previewText(row.chat, secrets),
-      })), ids.map(id => ({ id })));
+  /** Detect a new version, changed visibility or reinforcement, including offline edits.
+   * A pause changes the management generation but leaves a memory editor alone. */
+  memoryRevision() {
+    return this.read(db => {
+      const changes = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_changes'").get();
+      const lastChange = changes ? '(SELECT max(id) FROM memory_changes)' : '0';
+      const row = db.prepare(`SELECT (SELECT max(rowid) FROM memories) AS written, ${lastChange} AS changed`).get()!;
+      return `${row.written ?? 0}/${row.changed ?? 0}`;
+    }, '0/0');
   }
 
   counts(): Record<string, number> { return this.read(db => readMemoryCounts(db), {}); }
@@ -1023,16 +991,24 @@ export class LifeReader {
       ]);
 
       const people: PersonSummary[] = [];
+      const choices = new Map<string, ReturnType<typeof chooseImpressions>>();
+      const now = Date.now();
       for (const personRef of allRefs) {
         const activeList = impressionsByPerson.get(personRef) ?? [];
-        const { inView } = splitPersonImpressions(activeList, personChars);
+        const linkedRefs = linkedPeersOf(adj, personRef);
+        let choice = choices.get(personRef);
+        if (!choice) {
+          const accounts = [personRef, ...linkedRefs];
+          choice = chooseImpressions(accounts.flatMap(ref => impressionsByPerson.get(ref) ?? []), personChars, now);
+          for (const ref of accounts) choices.set(ref, choice);
+        }
+        const { whole: inView, listed } = choice;
         const scopeCharsUsed = activeList.reduce((sum, entry) => sum + CHAR_COUNT(entry.content), 0);
         const name = readLatestActorName(db, personRef) ?? personRef.split(':').at(-1) ?? personRef;
         const platform = personRef.split(':')[0] ?? 'unknown';
         const activity = interactions.get(personRef);
-        const linkedRefs = linkedPeersOf(adj, personRef);
-        const topImpressions = [...activeList]
-          .sort((a, b) => b.importance - a.importance || b.createdAt - a.createdAt)
+        const topImpressions = activeList.filter(entry => inView.has(entry.id) || listed.has(entry.id))
+          .sort((a, b) => impressionPriority(b, now) - impressionPriority(a, now) || b.createdAt - a.createdAt)
           .slice(0, 3)
           .map(entry => entry.title);
 
@@ -1046,8 +1022,8 @@ export class LifeReader {
           name,
           platform,
           impressionCount: activeList.length,
-          inViewCount: inView.size,
-          foldedCount: Math.max(0, activeList.length - inView.size),
+          inViewCount: activeList.filter(entry => inView.has(entry.id)).length,
+          foldedCount: activeList.filter(entry => listed.has(entry.id)).length,
           historicalImpressionCount: historicalImpressions.get(personRef) ?? 0,
           relatedMemoryCount: relatedMemories.get(personRef) ?? 0,
           interactionCount: activity?.count ?? 0,
@@ -1080,7 +1056,12 @@ export class LifeReader {
       const scopeChars = options.scopeChars ?? 2000;
       const scope = `person:${personRef}`;
 
-      const impressionRows = db.prepare("SELECT * FROM memories WHERE kind='impression' AND scope=? ORDER BY importance DESC, created_at DESC").all(scope);
+      const { edges, adj } = readPersonLinkGraph(db);
+      const linkedPeers = linkedPeersOf(adj, personRef);
+      // The model shares one budget across linked accounts. Management still shows each entry in its own scope.
+      const shared = [scope, ...linkedPeers.map(ref => 'person:' + ref)];
+      const impressionRows = db.prepare(`SELECT * FROM memories WHERE kind='impression' AND scope IN (SELECT value FROM json_each(?))
+        AND (active=1 OR scope=?) ORDER BY importance DESC, created_at DESC`).all(JSON.stringify(shared), scope);
       const activeImpressions: Memory[] = [];
       const historicalImpressions: Memory[] = [];
       for (const row of impressionRows) {
@@ -1089,14 +1070,16 @@ export class LifeReader {
         else historicalImpressions.push(mem);
       }
 
-      const { inView, usedChars: personCharsUsed } = splitPersonImpressions(activeImpressions, personChars);
-      const scopeCharsUsed = activeImpressions.reduce((sum, entry) => sum + CHAR_COUNT(entry.content), 0);
+      const { whole: inView, listed } = chooseImpressions(activeImpressions, personChars);
+      const personCharsUsed = activeImpressions.reduce((sum, entry) => sum + (inView.has(entry.id) ? CHAR_COUNT(entry.content) : 0), 0);
+      const local = activeImpressions.filter(entry => entry.scope === scope);
+      const scopeCharsUsed = local.reduce((sum, entry) => sum + CHAR_COUNT(entry.content), 0);
 
       const enrich = (mem: Memory) => {
         const recallRow = db.prepare('SELECT spontaneous, deliberate, last_at FROM memory_recalls WHERE memory_id=?').get(mem.id);
         return {
           ...mem,
-          inView: inView.has(mem.id),
+          inView: inView.has(mem.id), listed: listed.has(mem.id),
           sourceCount: mem.sources.length,
           recalled: recallRow
             ? { spontaneous: Number(recallRow.spontaneous), deliberate: Number(recallRow.deliberate), lastAt: Number(recallRow.last_at) }
@@ -1104,8 +1087,8 @@ export class LifeReader {
         };
       };
 
-      const impressions = activeImpressions.map(enrich);
-      const impressionIndex = impressions.filter(item => !item.inView).map(item => ({ id: item.id, title: item.title, importance: item.importance, createdAt: item.createdAt, chars: CHAR_COUNT(item.content) }));
+      const impressions = local.map(enrich);
+      const impressionIndex = impressions.filter(item => item.listed).map(item => ({ id: item.id, title: item.title, importance: item.importance, createdAt: item.createdAt, chars: CHAR_COUNT(item.content) }));
 
       const relatedRows = db.prepare("SELECT * FROM memories WHERE kind!='impression' AND EXISTS (SELECT 1 FROM json_each(subjects) WHERE value=?) ORDER BY active DESC, created_at DESC LIMIT 60").all(personRef);
       const relatedMemories = relatedRows.map(row => {
@@ -1134,8 +1117,6 @@ export class LifeReader {
         return { id: String(row.id), kind: String(row.kind), at: Number(row.at), text: String(row.text).slice(0, 400), ...(conversation ? { conversation } : {}), ...(conversationName ? { conversationName } : {}) };
       });
 
-      const { edges, adj } = readPersonLinkGraph(db);
-      const linkedPeers = linkedPeersOf(adj, personRef);
       const directSet = adj.get(personRef) ?? new Set<string>();
       const linkedAccounts = linkedPeers.map(ref => ({
         personRef: ref,
@@ -1832,12 +1813,12 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, arc
 
   const evidence = range ? evidenceReader(db) : undefined;
   const columns = range ? ',m.title,m.content,m.supersedes' : '';
-  // A retirement log alone can survive forgetting. Always join it back to a still-existing memory.
-  for (const row of db.prepare(`SELECT m.id,m.kind,m.fictional,m.created_at AS at,0 AS retired${columns}
+  // A single entry can be retired and restored multiple times. Identify each change by its trace.
+  for (const row of db.prepare(`SELECT m.id,m.kind,m.fictional,m.created_at AS at,NULL AS change_kind,NULL AS change_id${columns}
       FROM memories m WHERE m.kind IN ('note','fiction','habit','practice','impression') AND ${within('m.created_at')}
-    UNION ALL SELECT m.id,m.kind,m.fictional,t.at,1${columns}
+    UNION ALL SELECT m.id,m.kind,m.fictional,t.at,t.kind,t.id${columns}
       FROM trace t JOIN memories m ON m.id=json_extract(t.data,'$.id')
-      WHERE t.kind='memory_retired' AND m.kind IN ('habit','practice','impression')
+      WHERE t.kind IN ('memory_retired','memory_restored') AND m.kind IN ('habit','practice','impression')
       AND ${oldest !== undefined ? 't.at>=?' : within('t.at')}`).iterate(...bounds, ...(oldest !== undefined ? [oldest] : bounds))) {
     const fictional = Boolean(row.fictional) || row.kind === 'fiction';
     if (!includeFiction && fictional) continue;
@@ -1845,10 +1826,11 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, arc
     const base = () => ({ id: memoryId, memoryId, at, fictional, title: String(row.title), content: String(row.content) });
     if (isDevelopment(kind)) {
       visit(at, 'growth', () => {
-        const supersedes = !row.retired && row.supersedes ? String(row.supersedes) : undefined;
+        const supersedes = !row.change_kind && row.supersedes ? String(row.supersedes) : undefined;
         const previous = supersedes ? db.prepare('SELECT content FROM memories WHERE id=?').get(supersedes)?.content : undefined;
-        return { ...base(), id: row.retired ? `retired:${memoryId}` : memoryId, kind: 'growth', memoryKind: kind,
-          change: row.retired ? 'retired' : supersedes ? 'revised' : 'created', supersedes,
+        const change = row.change_kind === 'memory_restored' ? 'restored' : row.change_kind ? 'retired' : supersedes ? 'revised' : 'created';
+        return { ...base(), id: row.change_kind ? `${change}:${row.change_id}` : memoryId, kind: 'growth', memoryKind: kind,
+          change, supersedes,
           ...(previous ? { previous: String(previous) } : {}), sourcePreviews: evidence!(memoryId) };
       });
     } else {
@@ -2447,7 +2429,7 @@ function formatChronicle(report: ChronicleReport, options: ChronicleExportOption
         break;
       case 'growth':
         label = { habit: t('Habit', '习惯'), practice: t('Practice', '惯例'), impression: t('Impression', '印象') }[item.memoryKind] +
-          ' · ' + { created: t('New', '新增'), revised: t('Revised', '修订'), retired: t('Retired', '停用') }[item.change];
+          ' · ' + { created: t('New', '新增'), revised: t('Revised', '修订'), retired: t('Retired', '停用'), restored: t('Restored', '恢复') }[item.change];
         detail = clean(item.content);
         break;
     }

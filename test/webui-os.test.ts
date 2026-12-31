@@ -1965,7 +1965,7 @@ test('offline restore switches the live profile including control, SSE, managed 
         return req.args[0] === 'status' ? { pid: process.pid, ready: true, configPath, database: join(dir, raw.database) } : { endpoint };
       }, index ? monitor : undefined)));
     try {
-      const ack = await call('/api/memory/' + encodeURIComponent(memoryB.id) + '/forget', { method: 'POST', body: { yes: false } });
+      const ack = await call('/api/memory/' + encodeURIComponent(memoryB.id) + '/weaken', { method: 'POST', body: {} });
       assert.equal(ack.body.endpoint, 'B');
       assert.equal((await call('/api/service', { method: 'POST', body: { action: 'start' } })).status, 200);
       assert.ok(calls.includes('B:status') && !calls.some(call => call.startsWith('A:')));
@@ -2063,7 +2063,7 @@ test('restore checks the destination before preview and confirm, then verifies e
       assert.ok(!JSON.stringify(await call('/api/overview')).includes(otherFile));
       for (const [path, body] of [
         ['/api/control', { args: ['pause'] }],
-        ['/api/memory/example/forget', { yes: false }],
+        ['/api/memory/example/retire', {}],
         ['/api/service', { action: 'start' }],
         ['/api/service', { action: 'restart' }],
         ['/api/service', { action: 'stop' }],

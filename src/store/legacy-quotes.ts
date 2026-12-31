@@ -1,5 +1,5 @@
 /** Compatibility for receipts and pushes written before App message projections.
- * Offline deletion must still work after the originating App has been removed. */
+ * Honor existing redactions after the originating App has been removed. */
 import type { EnvironmentEvent } from '../domain.js';
 import { parseConversationRef } from '../identity.js';
 

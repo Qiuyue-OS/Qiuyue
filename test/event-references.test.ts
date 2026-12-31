@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
@@ -26,8 +27,8 @@ test('five event spellings agree only on a unique, retained event', t => {
   store.db.prepare('UPDATE events SET id=? WHERE id=?').run(collision, other.id);
   for (const ref of short) assert.throws(() => store.resolve(ref), /ambiguous/);
   for (const id of [source.id, collision]) assert.equal(store.resolve(id), id);
-  store.forget(collision);
-  store.forget(source.id);
+  legacyV04(store).forget(collision);
+  legacyV04(store).forget(source.id);
   for (const ref of short) assert.throws(() => store.resolve(ref), /deleted/);
   assert.throws(() => store.resolve('e:00000000'), /does not exist/);
 });

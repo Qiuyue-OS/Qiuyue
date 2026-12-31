@@ -337,6 +337,11 @@ export interface ThoughtContext {
   handedOn?: { memory: Memory; reach: RevisionReach }[];
   /** Pi owns the first presentation of a lookup. Direct SDK consumers receive it immediately. */
   recallBudget?: number;
+  /** Accepted deliberate reads and actual use are tracked separately from spontaneous candidates. */
+  deliberateReads?: Set<string>;
+  /** External events presented in an accepted request, excluding indirect action and summary lineage. */
+  evidenceAtDecision?: Set<string>;
+  reinforced?: Set<string>;
 }
 export function ensureCurrent(store: Store, context: ThoughtContext, signal?: AbortSignal) {
   signal?.throwIfAborted();

@@ -146,7 +146,7 @@
       "featureList": [
         "Autonomous daily life and chronological Life Chronicle (online reading, multi-day pursuits, diary, self-directed rest)",
         "Natural group-chat timing and first-class Silence with per-turn Thought X-Ray inspection",
-        "Inspectable and editable local SQLite long-term memory with external evidence provenance, versioned diffs, retire, cascading forget, and cross-platform Person Links",
+        "Inspectable and editable local SQLite long-term memory with external evidence provenance, versioned corrections, fading, retirement, restoration and cross-platform Person Links",
         "Five bilingual starter personas, SillyTavern character card import (PNG / CHARX), and habits stored separately from the core persona",
         "16 real Apps (5 built-in + 11 official packages) and zero-dependency MIT App SDK v3 (@qiuyue-os/app-sdk)",
         "Windows, macOS and Linux desktop builds, Docker Compose or Node.js 24 with a cloud vision model or local Ollama"
@@ -470,7 +470,7 @@
     <div class="head">
       <p class="label"><b>03</b><span data-t="memLabel">Memory</span></p>
       <h2 id="h-mem" data-lines="memHeading"><span>What they remember,</span> <span>you can inspect and edit.</span></h2>
-      <p class="body phrases" data-phrases="memBody">You mentioned on QQ that you love jasmine tea. Link your QQ and Discord accounts and your companion can look up that memory on Discord too. You can review, correct, or delete long-term memories on your computer.</p>
+      <p class="body phrases" data-phrases="memBody">You mentioned on QQ that you love jasmine tea. Link your QQ and Discord accounts and your companion can look up that memory on Discord too. You can inspect, correct, weaken or retire long-term memories on your computer.</p>
       <a class="guide-link" href="guides/one-mind/" data-guide="one-mind"><span data-t="guide-one-mind">Link your QQ and Discord accounts</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
     </div>
 
@@ -486,8 +486,9 @@
         <div class="memo-actions">
           <button type="button" data-act="source" aria-expanded="true" aria-controls="mp-source" data-t="actSource">Sources</button>
           <button type="button" data-act="correct" aria-expanded="false" aria-controls="mp-correct" data-t="actCorrect">Correct</button>
+          <button type="button" data-act="weaken" aria-expanded="false" aria-controls="mp-weaken" data-t="actWeaken">Weaken</button>
           <button type="button" data-act="retire" aria-expanded="false" aria-controls="mp-retire" data-t="actRetire">Retire</button>
-          <button type="button" class="danger" data-act="forget" aria-expanded="false" aria-controls="mp-forget" data-t="actForget">Forget</button>
+          <button type="button" data-act="restore" aria-expanded="false" aria-controls="mp-restore" data-t="actRestore" hidden>Restore</button>
         </div>
         <p class="memo-status" role="status" data-status=""></p>
 
@@ -514,16 +515,14 @@
           <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel="" data-t="btnCancel">Cancel</button><button type="button" class="btn btn-primary btn-small" data-confirm="retire" data-t="btnConfirmRetire">Retire entry</button></p>
         </div>
 
-        <div class="panel panel-danger" id="mp-forget" data-panel="forget" hidden>
-          <p class="panel-title" data-t="forgetTitle">Forget memory: Lin</p>
-          <p class="panel-warn" data-t="forgetWarn">Sources, indexes, and derived content are deleted too. This can affect other memories, activities, and commitments.</p>
-          <p class="panel-note" data-forget-count="">2 records will be deleted</p>
-          <ul class="records" data-records="0">
-            <li><span class="tag tag-info" data-t="memoKind">Impression</span><span data-forget-r0="">Lin: Says they are wiped out, mostly wants someone to crack a light joke.</span></li>
-            <li><span class="tag tag-plain" data-t="sourceKind">Group chat</span><span data-forget-r1="">Lin: Finally home, completely wiped</span></li>
-          </ul>
-          <ul class="records" data-records="n" hidden></ul>
-          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel="" data-t="btnCancel">Cancel</button><button type="button" class="btn btn-danger btn-small" data-confirm="forget" data-t="btnConfirmForget">Forget all affected</button></p>
+        <div class="panel" id="mp-weaken" data-panel="weaken" hidden>
+          <p class="panel-note" data-t="weakenNote">This impression of Lin will come to mind less often. It stays available for deliberate lookup.</p>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel="" data-t="btnCancel">Cancel</button><button type="button" class="btn btn-primary btn-small" data-confirm="weaken" data-t="btnConfirmWeaken">Weaken memory</button></p>
+        </div>
+
+        <div class="panel" id="mp-restore" data-panel="restore" hidden>
+          <p class="panel-note" data-t="restoreNote">Return this impression to everyday recall.</p>
+          <p class="panel-actions"><button type="button" class="btn btn-line btn-small" data-cancel="" data-t="btnCancel">Cancel</button><button type="button" class="btn btn-primary btn-small" data-confirm="restore" data-t="btnConfirmRestore">Restore memory</button></p>
         </div>
 
         <div class="history" data-history="" hidden>
@@ -531,7 +530,6 @@
           <div data-versions=""></div>
         </div>
       </div>
-      <div class="memo-gone" data-gone="" hidden><p role="status" data-gone-text="">Forgot 2 records.</p></div>
       <div class="card-foot" data-foot="" hidden><button type="button" class="reset" data-reset=""><svg aria-hidden="true"><use href="#i-reset" /></svg><span data-t="btnReset">Reset</span></button></div>
     </div>
 

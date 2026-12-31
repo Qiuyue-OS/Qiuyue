@@ -357,7 +357,7 @@ for (const moveAgain of [false, true]) for (const fault of ['SIGKILL', 'EIO'] as
     assert.equal(reopened.app.paths.database, target);
     assertExclusiveAvailable(target + RESTORE_GUARD_SUFFIX, fault === 'EIO');
     for (const [ui, expected] of [[old, 409], [bound, 503], [reopened, 503]] as const) {
-      for (const route of [...personaReads, 'config/check', 'pricing/lookup', 'memory/example/forget', 'backups/restore', 'service']) {
+      for (const route of [...personaReads, 'config/check', 'pricing/lookup', 'memory/example/retire', 'backups/restore', 'service']) {
         const { status, body } = await ui.request(route, route === 'service' ? { action: 'start' } : { hash });
         assert.equal(status, expected, route);
         assert.equal(body.maintenance, true);

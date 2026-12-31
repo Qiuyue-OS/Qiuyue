@@ -535,7 +535,7 @@ export interface AppCall {
   continuation?(cursor: string | null): void;
   record(kind: string, result: unknown, options?: {
     sourceIds?: readonly string[];
-    /** Events supplying cached data. Forgetting an origin removes this record, never the reverse. */
+    /** Events supplying cached data. These links document provenance for reused content. */
     derivedFrom?: readonly string[];
     origin?: 'self' | 'external';
     /** A candidate summary. The host decides whether this record can be shown. */
@@ -659,7 +659,7 @@ export interface AppHistory {
   lastSuccessfulAction(operation: string): Action | undefined;
   actions(filter?: AppActionQuery): Action[];
   subscribeActions(listener: (action: Action) => void): () => void;
-  /** Subscribe to explicit memory/event forget events so an App can immediately purge derived local caches (ADR-0003). */
+  /** @deprecated Only for completing pending deletions from older releases (ADR-0042). New memory changes never trigger this callback. */
   subscribeForgotten?(listener: () => void): () => void;
   /** Read-only lookup of a legacy host setting key (e.g. migrating pre-App shared caches). */
   legacySetting<T = unknown>(key: string, fallback?: T): T | undefined;

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -101,7 +102,7 @@ test('away summaries and share cards use independent persisted work and hide cha
   note('private secondhand', 'chat-marker', privateNote.id);
   const old = store.receive({ key: 'old', kind: 'wake', at: since - 1, text: '', payload: {} })!;
   const forgotten = note('gone-page', 'gone-page', old.id);
-  store.forget(forgotten.id);
+  legacyV04(store).forget(forgotten.id);
   store.writeMemory({ kind: 'note', title: 'invented', content: 'invented', importance: 4, fictional: true, sources: [] }, true);
   store.updatePursuit({ title: 'private', progress: 'chat-marker', fictional: false }, [privateMessage.id], false);
   store.updatePursuit({ title: 'invented', progress: 'invented', fictional: true }, [], true);
@@ -252,10 +253,10 @@ test('explicit forget removes separate drawing batches, notes, pursuits and edit
   store.log('recall_error', { memoryId: diary, message: marker });
   const fts = 'SELECT id FROM memories_fts WHERE memories_fts MATCH ?';
   assert.ok(store.db.prepare(fts).get('"' + marker + '"'));
-  const preview = store.forgetPreview(message.id);
+  const preview = legacyV04(store).forgetPreview(message.id);
   assert.equal(preview.drawings.total, 3);
-  assert.throws(() => store.forget(message.id), /preview/);
-  assert.deepEqual(store.forget(message.id, { planVersion: preview.planVersion, deleteDrawings: true }), preview.affectedIds);
+  assert.throws(() => legacyV04(store).forget(message.id), /preview/);
+  assert.deepEqual(legacyV04(store).forget(message.id, { planVersion: preview.planVersion, deleteDrawings: true }), preview.affectedIds);
   assert.equal(store.event(message.id), undefined);
   for (const id of ids) assert.equal(store.memory(id), undefined);
   for (const work of [first, second, edit]) {
@@ -316,8 +317,8 @@ test('the full drawing receipt can veto a gallery entry whose 20 saved sources o
   assert.deepEqual(f.gallery.get(drawingId)!.sourceIds, [...wakes, message.id]);
   f.store.db.prepare('DELETE FROM events WHERE id=?').run(f.store.memory(id)!.sources[0]!);
   await expectExcluded(f, [id]);
-  const { planVersion } = f.store.forgetPreview(message.id);
-  f.store.forget(message.id, { planVersion, deleteDrawings: true });
+  const { planVersion } = legacyV04(f.store).forgetPreview(message.id);
+  legacyV04(f.store).forget(message.id, { planVersion, deleteDrawings: true });
   assert.equal(f.gallery.get(drawingId), undefined);
   for (const wake of wakes) assert.ok(f.store.event(wake));
   await expectExcluded(f, [id]);
@@ -508,14 +509,14 @@ test('four new drawings retain parent identity after the first receipt expires, 
   const byId = await draw('by id', [{ drawingId: first.drawingId }]);
   diaries.push(await remember(marker));
   const works = [first, triggered, byEvent, byId].map(work => work.drawingId);
-  assert.equal(store.forgetPreview(root.id).drawings.total, 4);
+  assert.equal(legacyV04(store).forgetPreview(root.id).drawings.total, 4);
   store.retain(90, Date.now() + 91 * 86_400_000);
   assert.equal(store.event(first.event.id), undefined);
   assert.ok(store.event(root.id));
   for (const id of works) assert.ok(gallery.image(id));
-  const plan = store.forgetPreview(root.id);
+  const plan = legacyV04(store).forgetPreview(root.id);
   assert.deepEqual(new Set(plan.drawings.active), new Set(works));
-  store.forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
+  legacyV04(store).forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
   for (const id of works) {
     assert.equal(gallery.get(id), undefined);
     assert.equal((await f.request('/api/gallery/' + encodeURIComponent(id) + '/image')).status, 404);

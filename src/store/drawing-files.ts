@@ -18,9 +18,6 @@ type Ownership = {
 };
 type Entry = { uuid: string; binding: string | null };
 const databases = new WeakMap<DatabaseSync, string>();
-const writers = new WeakMap<DatabaseSync, string>();
-const profiles = new WeakMap<DatabaseSync, { directory: string; identity: string }>();
-
 export function databaseIdentity(db: DatabaseSync) {
   let identity = databases.get(db);
   if (!identity) {
@@ -30,19 +27,6 @@ export function databaseIdentity(db: DatabaseSync) {
     databases.set(db, identity);
   }
   return identity;
-}
-
-// Only a configured writer can authorize file access. A path from a restored database cannot.
-export function registerDrawingWriter(db: DatabaseSync, directory: string) {
-  writers.set(db, resolve(directory));
-}
-
-export function bindForgetProfile(db: DatabaseSync, directory: string, identity: string) {
-  profiles.set(db, { directory: resolve(directory), identity });
-}
-
-function directoryOf(db: DatabaseSync) {
-  return profiles.get(db)?.directory ?? writers.get(db);
 }
 
 function identity(stat: BigIntStats) {
@@ -123,11 +107,6 @@ export function verifiedDrawingOriginal(db: DatabaseSync, id: string, dir: strin
   } catch { /* Unreadable, moved or substituted. Keep the original proof for cleanup. */ }
 }
 
-export function hasDrawingFiles(db: DatabaseSync, id: string) {
-  const owner = ownerOf(db, id);
-  return !!owner && Object.keys(owner.files).length > 0;
-}
-
 /** Bind once at dispatch, including jobs that may be interrupted before a catalog row exists. */
 export function ownDrawing(db: DatabaseSync, id: string, dir: string) {
   if (!drawingIdPattern.test(id)) throw new Error('Invalid drawing ID.');
@@ -175,17 +154,8 @@ export function prepareThumbnail(db: DatabaseSync, id: string, dir: string) {
   if (!existing) mkdirSync(thumbnails);
 }
 
-export function forgetScope(db: DatabaseSync) {
-  return [databaseIdentity(db), profiles.get(db), directoryOf(db)];
-}
-
 export function drawingCleanupPending(db: DatabaseSync) {
   return !!db.prepare('SELECT 1 FROM settings WHERE key=?').get(queueKey);
-}
-
-export function ownershipVersion(db: DatabaseSync, id: string) {
-  const owner = ownerOf(db, id);
-  return owner ? digest([id, owner]) : null;
 }
 
 function isTemporary(name: string, uuid: string) {
@@ -196,30 +166,6 @@ function isTemporary(name: string, uuid: string) {
 function temporaryNames(dir: string, uuid: string) {
   // readdir must succeed. Glob treats an unreadable directory as an empty result.
   return readdirSync(dir).filter(name => isTemporary(name, uuid));
-}
-
-/** Legacy entries with no proof remain blocked. Never infer ownership from the current gallery. */
-export function enqueueDrawingCleanup(db: DatabaseSync, ids: string[]) {
-  if (!ids.length) return;
-  const pending = readSetting<Entry[]>(db, queueKey, []);
-  for (const id of ids) {
-    const uuid = drawingIdPattern.exec(id)?.[1];
-    if (!uuid) throw new Error('Invalid drawing ID.');
-    const owner = ownerOf(db, id);
-    if (owner) {
-      // Old temporary names may predate per-file tracking. Only adopt at confirmation in a proven root.
-      try {
-        if (verifiedRoot(db, owner)) {
-          for (const name of temporaryNames(owner.directory, uuid)) {
-            owner.files[name] ??= inspectFile(join(owner.directory, name)).stamp;
-          }
-        }
-      } catch { /* The committed queue must survive inaccessible directories. */ }
-      storeOwner(db, id, owner);
-    }
-    pending.push({ uuid, binding: ownershipVersion(db, id) });
-  }
-  db.prepare('INSERT OR REPLACE INTO settings VALUES (?,?)').run(queueKey, json(pending));
 }
 
 function removeDrawing(db: DatabaseSync, owner: Ownership, uuid: string) {
@@ -251,7 +197,7 @@ function removeDrawing(db: DatabaseSync, owner: Ownership, uuid: string) {
   return !temporaryNames(dir, uuid).length && targets.every(name => !lstatSync(join(dir, name), { throwIfNoEntry: false }));
 }
 
-/** File deletion always follows the forget commit. A failed acknowledgement is safe to repeat. */
+/** Finish only file deletions already committed by earlier releases (ADR-0042). A failed acknowledgement is safe to repeat. */
 export function retryDrawingCleanup(db: DatabaseSync) {
   if (db.isTransaction) throw new Error('Drawing cleanup requires a committed transaction.');
   try {

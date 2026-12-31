@@ -391,10 +391,8 @@ test('interface language defaults to English and supports Chinese for monitoring
         assert.ok(model.note.includes(note!));
         assert.equal(model.residentName, language === 'zh' ? '数字生命' : 'Digital Life');
         assert.ok(new Timeline(model).render(100).some(line => plainText(line).includes(state!)));
-        const preview = handleControl(store, { args: ['memory', 'forget', [...model.items.keys()][0]!] }) as { message: string };
-        assert.equal(preview.message, language === 'zh'
-          ? '将清除原始来源及派生记录，核对后使用 --yes 执行。'
-          : 'This deletes original sources and dependent records. Review the affected records, then use --yes to proceed.');
+        assert.throws(() => handleControl(store, { args: ['memory', 'forget', [...model.items.keys()][0]!] }),
+          language === 'zh' ? /已移除永久遗忘/ : /Permanent forgetting has been removed/);
       } finally { monitor.close(); }
     }
   } finally {

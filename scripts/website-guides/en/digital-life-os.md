@@ -12,11 +12,11 @@ One instance of Qiuyue OS hosts the same companion through both moments. Recogni
 
 ## Look at one memory
 
-Open **Memories & people → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, retire it or forget it.
+Open **Memories & people → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, weaken it or retire it.
 
-![A sample impression of Lin with its source count and controls for correcting, retiring or forgetting it.](/assets/guides/impression-en.webp)
+![A sample impression of Lin and its sources.](/assets/guides/impression-en.webp)
 
-Forgetting also [clears dependent indexes, summaries and impressions](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md). If you made backups earlier, keep those snapshots private.
+A retired impression leaves everyday use. You can restore it later. [History and sources stay on the device](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md), so keep backups private.
 
 ## Is it a good fit for me?
 

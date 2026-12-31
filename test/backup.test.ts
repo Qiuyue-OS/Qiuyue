@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, {
@@ -333,7 +334,7 @@ test('snapshot checks are static and treat missing forget watermarks as zero (AD
   store.db.exec("DELETE FROM settings WHERE key='forgetSeq'");
   const old = createBackup(configPath, cfg, versions);
   assert.equal(restoreBackup(old.backupDir, configPath, { dryRun: true }).dryRun, true);
-  store.forget(event(store, 'private entry').id);
+  legacyV04(store).forget(event(store, 'private entry').id);
   assert.equal(store.setting('appsForgetCleanupSeq', null), null, 'the static checks never initialize settings');
   store.close();
 
@@ -349,7 +350,7 @@ test('forget without App settings allows drafts alone but blocks persisted files
   const { dir, configPath, cfg } = setupWorkspace();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new Store(cfg.database);
-  store.forget(event(store, 'unrelated core event').id);
+  legacyV04(store).forget(event(store, 'unrelated core event').id);
   store.close();
   const instance = join(cfg.appsDataDirectory, 'example');
   const drafts = join(instance, '.staging');
@@ -377,7 +378,7 @@ test('forget without App settings allows drafts alone but blocks persisted files
   rmSync(instance, { recursive: true });
   rmSync(cfg.database);
   const target = new Store(join(dir, alternate.database));
-  target.forget(event(target, 'target event').id);
+  legacyV04(target).forget(event(target, 'target event').id);
   target.close();
   const targetCache = join(dir, alternate.appsDataDirectory, 'other');
   mkdirSync(targetCache, { recursive: true });
@@ -397,7 +398,7 @@ test('a forget committed between backup preflight and VACUUM cannot publish a st
   t.mock.method(fs, 'mkdirSync', (...args: Parameters<typeof fs.mkdirSync>) => {
     if (pending && args[0] === dest) {
       pending = false;
-      store.forget(source.id);
+      legacyV04(store).forget(source.id);
     }
     return mkdir(...args);
   });
@@ -422,7 +423,7 @@ test('restore rechecks forget cleanup after locking, before creating its safety 
   const { backupDir } = createBackup(configPath, cfg, join(dir, 'old'));
   const open = fs.openSync;
   t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-    if (args[0] === cfg.database + '.restore.lock') store.forget(source.id);
+    if (args[0] === cfg.database + '.restore.lock') legacyV04(store).forget(source.id);
     return open(...args);
   });
   syncBuiltinESMExports();

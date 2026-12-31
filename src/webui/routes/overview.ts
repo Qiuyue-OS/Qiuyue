@@ -182,7 +182,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       desktop: ctx.desktopInfoPayload(),
       live: { connected: ctx.mirror().connected, message: ctx.mirror().message },
       status: status && redactStatusActions(status, () => ctx.allKnownSecrets({ raw, config }, credentials)),
-      busy: busyReasons(ctx.mirror(), ctx.reader()), activity, counts, forgetRevision: ctx.reader().forgetRevision(),
+      busy: busyReasons(ctx.mirror(), ctx.reader()), activity, counts, memoryRevision: ctx.reader().memoryRevision(), forgetRevision: ctx.reader().forgetRevision(),
       context, onboarding, job: ctx.jobs().job ?? null,
     };
   }, { startup: true });

@@ -4,6 +4,7 @@ import { stableJson } from './brain-observation.js';
 import { contextRecordId } from './context.js';
 import type { EnvironmentEvent } from './domain.js';
 import { recalledEntries, type RecallEntry } from './recall-presentation.js';
+import { parseRuntimeMessage } from './runtime-context.js';
 import type { Store } from './store.js';
 import { ensureCurrent, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 
@@ -88,15 +89,41 @@ export class LookupReads {
     if (!item.offset || through === item.offset) this.readThrough.set(item.id, item.nextOffset ?? null);
   }
 
-  commit(pendingInputs: ReadonlySet<AgentMessage>, pendingRequest: readonly AgentMessage[], signal: AbortSignal) {
+  commit(pendingInputs: ReadonlySet<AgentMessage>, pendingRequest: readonly AgentMessage[], signal: AbortSignal, seen: ReadonlySet<string>) {
     const thought = this.getThought();
+    // Commit evidence at acceptance. Neither a sibling tool in this batch nor a rejected lookup can confirm a memory.
+    const observed = thought.evidenceAtDecision ??= new Set<string>();
+    for (const message of pendingRequest) {
+      if (message.role !== 'observation' || !seen.has(message.batchId)) continue;
+      for (const id of message.eventIds) observed.add(id);
+      for (const id of message.recordEventIds ?? []) observed.add(id);
+    }
     const pages: { recordId: string; ids: string[] }[] = [];
     const ids = new Set<string>();
     const touchedRecords = new Set<string>();
     const pendingRecalls: ToolResultMessage[] = [];
     for (const message of pendingInputs) {
-      if (message.role !== 'toolResult' || message.isError || !pendingRequest.includes(message)) continue;
+      if (!pendingRequest.includes(message)) continue;
+      if (message.role === 'user') {
+        const recent = parseRuntimeMessage(message)?.recentEvents;
+        if (Array.isArray(recent)) for (const row of recent) if (typeof row?.id === 'string') observed.add(row.id);
+        if ('seedEventIds' in message && Array.isArray(message.seedEventIds)) {
+          for (const id of message.seedEventIds) if (typeof id === 'string') observed.add(id);
+        }
+      }
+      if (message.role !== 'toolResult' || message.isError) continue;
       ensureCurrent(this.store, thought, signal);
+      const first = message.content[0];
+      if (message.toolName === 'read_event' && first?.type === 'text') {
+        try {
+          const event = JSON.parse(first.text);
+          if (typeof event?.id === 'string' && event.text) observed.add(event.id);
+        } catch { /* A pruned or withheld page cannot establish confirmation. */ }
+      }
+      if (message.toolName === 'read_chat_record' && first?.type === 'text' && !first.text.includes('[Old tool result pruned;')) {
+        const rows = (message.details as { recordEventIds?: string[] } | undefined)?.recordEventIds;
+        if (rows) for (const id of rows) observed.add(id);
+      }
       if (thought.reviewing && message.toolName === 'read_context') {
         const block = message.content[0];
         if (block?.type !== 'text') continue;
@@ -146,7 +173,10 @@ export class LookupReads {
       pages.push({ recordId: contextRecordId(message), ids: shown });
       for (const item of entries) this.advanceReadThrough(item, ids);
     }
-    if (pages.length || ids.size) this.store.acceptRecallPages(pages, ids, thought.reviewing);
+    if (pages.length || ids.size) {
+      this.store.acceptRecallPages(pages, ids, thought.reviewing);
+      for (const id of ids) (thought.deliberateReads ??= new Set()).add(id);
+    }
   }
 
   requireCompletedReview(last: AssistantMessage | undefined, contextTokens: number, observations: readonly EnvironmentEvent[]) {

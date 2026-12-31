@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
@@ -65,7 +66,7 @@ test('forgetting removes source, derived memories, state, scheduled work and FTS
     const derived = store.writeMemory({ kind: 'note', title: 'Diary', content: source.text, importance: 7, sources: [memory.id] }, false);
     store.setActivity(source.text, [derived.id]); store.schedule(source.text, 'commitment', Date.now() - 1, [memory.id]); store.enqueueDue();
     const action = beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: source.text }, [memory.id]);
-    const affected = store.forget(memory.id);
+    const affected = legacyV04(store).forget(memory.id);
     assert.ok(affected.includes(derived.id)); assert.ok(affected.includes(source.id));
     assert.equal(store.settings().activity, ''); assert.equal(store.wakes().length, 0);
     assert.equal(store.search('mooncake', 10, [], true).length, 0);
@@ -91,11 +92,11 @@ test('forgetting and revising reach what rests on a record, and a plan that had 
     const later = note('Read in the evening', [secondDue]);
 
     // The diary rests on the first plan's wake event: forgetting it takes that event and its plan, not what the plan had in view.
-    const fromDiary = store.forgetPlan(diary.id);
+    const fromDiary = legacyV04(store).forgetPlan(diary.id);
     for (const taken of [diary.id, firstDue, first.id, second.id, secondDue, later.id]) assert.ok(fromDiary.includes(taken));
     for (const kept of [secret.id, bystander.id, unrelated.id]) assert.ok(!fromDiary.includes(kept));
     // Forgetting the secret takes the plan that had it in view and what rests on that plan's wake event; the chain of later plans stops there.
-    const fromSecret = store.forgetPlan(secret.id);
+    const fromSecret = legacyV04(store).forgetPlan(secret.id);
     for (const taken of [secret.id, first.id, firstDue, diary.id]) assert.ok(fromSecret.includes(taken));
     for (const kept of [bystander.id, unrelated.id, second.id, secondDue, later.id]) assert.ok(!fromSecret.includes(kept));
 
@@ -105,7 +106,7 @@ test('forgetting and revising reach what rests on a record, and a plan that had 
     store.writeMemory({ kind: 'note', title: 'Unrelated', content: 'Revised', importance: 5, sources: [bystander.id], supersedes: unrelated.id }, false);
     assert.equal(store.memory(diary.id)!.active, true); assert.equal(store.memory(later.id)!.active, true);
 
-    store.forget(secret.id);
+    legacyV04(store).forget(secret.id);
     assert.equal(store.memory(diary.id), undefined); assert.ok(store.memory(later.id)); assert.ok(store.event(bystander.id));
     assert.deepEqual(store.wakes().map(wake => wake.id), [second.id]);
   } finally { store.close(); }
@@ -219,7 +220,7 @@ test('pursuits are bounded, keep fiction behind its switch, and leave with forgo
     assert.equal(store.pursuits().length, 7);
     assert.throws(() => store.finishPursuit('p:missing', 'done'), /No active pursuit/);
     assert.ok(store.status().pursuits.some(item => item.id === pursuit.id));
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     assert.ok(!store.pursuits().some(item => item.id === pursuit.id));
   } finally { store.close(); }
 });
@@ -277,7 +278,7 @@ test('fiction retains provenance and cannot become real evidence', () => {
     assert.throws(() => store.writeMemory({ ...input, kind: 'experience', sources: [fiction.id] }, false), /Fictional daily life is disabled/);
     const revised = store.writeMemory(revise, true);
     assert.equal(revised.fictional, true);
-    store.forget(fiction.id);
+    legacyV04(store).forget(fiction.id);
     for (const id of [fiction.id, derived.id, revised.id]) assert.equal(store.memory(id), undefined);
   } finally { store.close(); }
 });
@@ -457,7 +458,7 @@ test('temporary attention keeps its original deadline across reopen and clears o
     assert.deepEqual(store.temporarilyAwakeIn(), ['qq:900:group:100']);
     t.mock.timers.tick(1);
     assert.deepEqual(store.temporarilyAwakeIn(), []);
-    store.forget(wake().id);
+    legacyV04(store).forget(wake().id);
     assert.deepEqual(store.temporarilyAwakeIn(), []);
     wake();
     store.setSetting('lifeEnabled', false);

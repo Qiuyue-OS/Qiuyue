@@ -1,6 +1,6 @@
 # Let memories fade and strengthen through use
 
-Accepted on 2027-01-01. Implementation pending. Extends [ADR-0006](0006-experience-understanding-and-continuing-state.md) and revises spontaneous recall in [ADR-0009](0009-embedded-pi-with-local-state-and-cli.md) and impression selection in [ADR-0026](0026-keep-what-is-known-of-a-person-as-entries-and-list-the-rest-by-title.md).
+Accepted on 2027-01-01. Extends [ADR-0006](0006-experience-understanding-and-continuing-state.md) and revises spontaneous recall in [ADR-0009](0009-embedded-pi-with-local-state-and-cli.md) and impression selection in [ADR-0026](0026-keep-what-is-known-of-a-person-as-entries-and-list-the-rest-by-title.md).
 
 The Agent may remember that a friend likes tea long after the details of their first conversation have faded. The name of a particular teahouse might bring the conversation back. A small penalty on vector similarity alone leaves other retrieval paths unaffected. Counting every automatic presentation as practice also lets the retriever keep its own choices fresh indefinitely.
 
@@ -21,7 +21,9 @@ Use replay to tune the initial half-lives, weights, cap and presentation thresho
 
 ## What strengthens a memory
 
-Keep access statistics separate from reinforcement. Deliberately retrieving a memory and using it in a decision can strengthen it a little. A new, independent experience supporting the same understanding can strengthen it more. Count the same evidence once, coalesce repeated mentions in a burst and apply at most one update per memory per thought. When use is uncertain, record only the access.
+Keep access statistics separate from reinforcement. A rewrite using the same evidence inherits the prior formation time, attenuation and reinforcement state. Deliberately retrieving a memory and using it in a decision can strengthen it a little. A new, independent experience supporting the same understanding can strengthen it more. Count the same evidence once, coalesce repeated mentions in a burst and apply at most one update per memory per thought. When use is uncertain, record only the access.
+
+The first implementation counts a deliberate read when the Agent then cites it in a memory write during the same thought. Review alone gives no such credit. For confirmation, `remember.confirms` identifies an existing memory in `sources` alongside a newly observed external event. Only evidence presented in an accepted decision qualifies. A one-hour interval coalesces bursts. The Agent judges whether the new evidence supports the claim.
 
 Automatic presentation, reranking, repeating one's own words, opening a management view and routine review confer no reinforcement. A review can recognize new evidence in what it reads. A retrieval withheld from the model, a rejected request or a retry cannot earn extra credit. Remembering something clearly gives it no extra authority as evidence.
 
@@ -40,6 +42,6 @@ Apply the same policy to vector and lexical candidates, reranked results, fallba
 
 Use the title, description or a supported excerpt. Omit unavailable details. A distinctive quotation, a named shared episode or a precise combination of person, place and time may bring back **one** dormant cue per thought within the ordinary limit. The same speaker or room alone is insufficient. A cue leaves the stored entry intact. The Agent can deliberately look it up in full. For deliberate text search, let familiarity influence ordering while keeping dormant matches findable. Exact ID reads and explicit historical searches remain available under [ADR-0042](0042-revise-and-retire-memories-without-erasing-history.md).
 
-Experiences and diary entries follow the curve. Give lasting understanding and established impressions greater stability than passing details. Preserve important relationship boundaries and standing requests. The Agent revises personal habits through experience. A practice that has fallen out of use can lose priority and come up for review. Use ordinary [Memory Review](0012-self-maintained-development-alongside-the-operator-persona.md) to consolidate repeated experiences into lasting understanding.
+Experiences and diary entries follow the curve. Understanding and ordinary impressions start with twice the half-life in the table. Mark impressions about ongoing boundaries and requests with `standing`. These stay available as time passes. For older impressions without this field, treat importance 9 or 10 as standing until revised. The Agent revises personal habits through experience. A practice that has fallen out of use can lose priority and come up for review. Use ordinary [Memory Review](0012-self-maintained-development-alongside-the-operator-persona.md) to consolidate repeated experiences into lasting understanding.
 
 Core persona, continuing state (including unfinished commitments, pursuits and scheduled wakes), and [unknown action outcomes](0008-preserve-unknown-action-outcomes.md) remain independent of this calculation. Fading changes future presentation. It leaves history, sources, indexes and existing exchanges intact.

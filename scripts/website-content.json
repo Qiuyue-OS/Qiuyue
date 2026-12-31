@@ -1,10 +1,10 @@
 {
   "/": {
-    "hash": "2dcac8b8989164e4a3c8b951c3d4f42d47ea5f05a85d3082476abace4962bf97",
+    "hash": "319bd97cb7c0958bea01a80b34c75f2a5f3638d8a017786e496d2dd19dde8582",
     "lastmod": "2026-12-31"
   },
   "/en/": {
-    "hash": "c9b1d9fc0ad176fea0f9e1547276c6dee2a3ed35062447eb704f80e1828a7654",
+    "hash": "24b2f32ec6ea9d3e759e07b98a8fd963d1f8418f3a34c124f2236d1071096ce4",
     "lastmod": "2026-12-31"
   },
   "/en/guides/ai-companion/": {
@@ -16,8 +16,8 @@
     "lastmod": "2026-12-27"
   },
   "/en/guides/digital-life-os/": {
-    "hash": "79d6883f3b0584cf6efd4839536d7d274d612fec7010a736f4e2fd79b36d30db",
-    "lastmod": "2026-12-29"
+    "hash": "465ef311a7fcdd0e1f88320f60c57a61e97c8b02d987d2deed1f2347bfecf830",
+    "lastmod": "2026-12-31"
   },
   "/en/guides/how-it-works/": {
     "hash": "3195d4ad1208c6987a8e4db1dd9509ab58978c4b89b09db3ae9bafa249d2219f",
@@ -40,8 +40,8 @@
     "lastmod": "2026-12-27"
   },
   "/guides/digital-life-os/": {
-    "hash": "2f20d39798e461f5f24b718bdb1c7cee0498ea274c7ca917cac54e25cc9e1a83",
-    "lastmod": "2026-12-29"
+    "hash": "dacc45d9a444bf011fee9151e6e4bf704a64328fe18ec77e768820f49369dbb8",
+    "lastmod": "2026-12-31"
   },
   "/guides/how-it-works/": {
     "hash": "45dc0b39d83923e0180371927fb11f9d8743e03a91ab4bfb0d1d2576d8ad9dc1",
@@ -60,7 +60,7 @@
     "lastmod": "2026-12-29"
   },
   "/llms-full.txt": {
-    "hash": "cec6fbfeead002332e925ab4748eafd3d81d68a9bfb0de3bd68916782b1e9653",
+    "hash": "d7e85e30e16c36a6038751d34bfc1797ad360cec992bb24cd16079caa26bd975",
     "lastmod": "2026-12-31"
   }
 }

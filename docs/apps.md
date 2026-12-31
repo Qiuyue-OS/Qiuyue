@@ -567,7 +567,7 @@ A write dispatched through `call.apps.action`, `call.apps.perform`, or `call.app
 
 For a target of uncertain type, a native catalog's `conversation()` returns `{ possibleTypes, id? }`. A write is blocked whenever an observe-only policy might apply. Telegram can use `getChat` to resolve the chat before sending. Manual `getUpdates` publishes the full events and returns only update IDs.
 
-History queries can use `messageReferences(operation, args, item)` to return an array of `{ type, id, messageId }` for each result or list item, including embedded quotes. The host scopes these references to the platform account. Forgetting a message removes the entire query snapshot containing it and any dependent memories. Subsequent queries omit affected items or return `null` for a single match.
+History queries can use `messageReferences(operation, args, item)` to return an array of `{ type, id, messageId }` for each result or list item, including embedded quotes. The host scopes these references to the platform account. For legacy deletion markers the host omits affected items or returns `null` for a single match. Weakening, retiring and revising a memory preserve its source messages.
 
 ### Preserving unknown action outcomes (ADR-0008)
 

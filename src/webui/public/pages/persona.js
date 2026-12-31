@@ -4,7 +4,7 @@ import { useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useState } from '../lib.js';
 import { Markdown } from '../markdown.js';
 import { History, useFileReview } from '../history.js';
-import { CorrectMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel, useForgetDialog } from '../memory-modals.js';
+import { MemoryActionModal, MemoryActions, MemoryDetailModal, memoryKindLabel, memoryKindTone, scopeLabel } from '../memory-modals.js';
 import { PromptWorkspace } from './prompt.js';
 import { Portrait, savePersona } from '../persona-portrait.js';
 import { PersonaPacks } from './persona-packs.js';
@@ -75,8 +75,8 @@ function Folded({ text }) {
   return html`<${Markdown} text=${text} class=${long && !open ? 'folded' : ''} />${long ? html`<button class="link small" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? t('Fold', '收起') : t(`Show all ${[...text].length} characters`, `展开全部 ${[...text].length} 字`)}</button>` : null}`;
 }
 
-function Development({ onForget }) {
-  const list = useAsync(() => api('/api/development'));
+function Development({ revision, refresh }) {
+  const list = useAsync(signal => api('/api/development', { signal }), [revision]);
   const [kind, setKind] = useState('');
   const [query, setQuery] = useState('');
   const [inspectId, setInspectId] = useState(null);
@@ -90,13 +90,13 @@ function Development({ onForget }) {
   if (!list.data) return html`<${Loading} state=${list} />`;
   const openAction = (type, entry) => {
     setInspectId(null);
-    if (type === 'forget') onForget(entry);
-    else setDialog({ type, entry });
+    setDialog({ type, entry });
   };
   const close = () => setDialog(null);
   const done = () => {
     setDialog(null);
     list.reload();
+    refresh?.();
   };
   return html`<div class="stack">
     <div class="row wrap filters">
@@ -111,19 +111,16 @@ function Development({ onForget }) {
       <footer class="row wrap"><span class="muted small mono">${time(entry.createdAt)} · ${t('imp', '重要度')} ${entry.importance} · ${t(`${entry.sources.length} ${entry.sources.length === 1 ? 'source' : 'sources'}`, `${entry.sources.length} 条依据`)}</span>
         <span class="spacer"></span>
         <button class="ghost tiny" onClick=${() => setInspectId(entry.id)}>${t('Provenance', '溯源')}</button>
-        <button class="ghost tiny" onClick=${() => setDialog({ type: 'correct', entry })}>${t('Correct', '修正')}</button>
-        <button class="ghost tiny" onClick=${() => setDialog({ type: 'retire', entry })}>${t('Retire', '停用')}</button>
-        <button class="ghost tiny danger" onClick=${() => onForget(entry)}>${t('Forget', '删除')}</button></footer>
+        <${MemoryActions} entry=${entry} onAction=${openAction} /></footer>
     </article>`)}</div>` : html`<${Card}><p class="muted small persona-note">${t('Nothing matches this filter.', '当前筛选下没有内容。')}</p><//>`}
-    ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
-    ${dialog?.type === 'correct' ? html`<${CorrectMemoryModal} entry=${dialog.entry} onClose=${close} onDone=${done} />` : null}
-    ${dialog?.type === 'retire' ? html`<${RetireMemoryModal} entry=${dialog.entry} onClose=${close} onDone=${done} />` : null}
+    ${inspectId ? html`<${MemoryDetailModal} revision=${revision} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
+    ${dialog && html`<${MemoryActionModal} ...${dialog} onClose=${close} onDone=${done} />`}
   </div>`;
 }
 
 export function PersonaPage({ subtab, detail, live, overview, refresh }) {
   const revision = useForgetRevision(overview, live);
-  const forget = useForgetDialog(revision, { overview, live, refresh });
+  const key = JSON.stringify([revision, overview?.configPath, overview?.config?.hash]);
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} />
@@ -134,6 +131,5 @@ export function PersonaPage({ subtab, detail, live, overview, refresh }) {
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} refresh=${refresh} identityName=${overview?.identityName} /></div>
     <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
-    <div hidden=${tab !== 'development'}><${Development} key=${forget.listKey} onForget=${forget.open} /></div>
-    ${forget.modal}`;
+    <div hidden=${tab !== 'development'}><${Development} key=${key} revision=${overview?.memoryRevision} refresh=${refresh} /></div>`;
 }

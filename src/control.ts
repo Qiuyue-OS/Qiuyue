@@ -5,20 +5,19 @@ import { createServer, createConnection, type Server, type Socket } from 'node:n
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
-import { ForgetConflict, type ForgetConfirmation } from './store/forget-graph.js';
-import { bindForgetProfile, drawingCleanupPending, retryDrawingCleanup } from './store/drawing-files.js';
-import { Store, digest } from './store.js';
+import { retryDrawingCleanup } from './store/drawing-files.js';
+import { Store, entryTitle } from './store.js';
 import { redactActionText, redactStatusActions } from './store/conversations.js';
 import { Credentials, redactionSecrets } from './credentials.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
-import { checkControlSocket, resolveDrawingsDirectory, type Config } from './config.js';
+import { checkControlSocket, type Config } from './config.js';
 import { inspectOfflineTasks, type KernelAppJobSummary, type KernelTaskTarget, type LifeRuntime } from './runtime.js';
-import { errorText, isDevelopment } from './domain.js';
+import { errorText } from './domain.js';
 import type { DisplayCursor, Monitor } from './monitor.js';
 import { createBackup } from './backup.js';
 import { inspectHealth, type HealthAppInstanceSummary } from './health.js';
 
-export interface ControlRequest extends ForgetConfirmation { args: string[]; identify?: boolean; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
+export interface ControlRequest { args: string[]; identify?: boolean; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
 export interface ControlContext {
   config?: Config;
   configPath?: string;
@@ -88,12 +87,15 @@ function handleActions(store: Store, request: ControlRequest, context?: ControlC
   }, secrets);
 }
 
-export function configureForget(store: Store, config: Config, path?: string) {
-  bindForgetProfile(store.db, resolveDrawingsDirectory(config, path ? dirname(resolve(path)) : undefined),
-    digest([path && resolve(path), config]));
+function rejectObsoleteMemoryCommand(request: ControlRequest) {
+  if (request.args[0] === 'memory' && request.args[1] === 'forget') {
+    throw new Error(ui('Permanent forgetting has been removed. Use memory weaken or memory retire to keep history.',
+      '已移除永久遗忘。可用 memory weaken 淡化或 memory retire 停用记忆，历史记录会保留。'));
+  }
 }
 
 export function handleControl(store: Store, request: ControlRequest, runtime?: LifeRuntime, apps?: { request(args: string[]): unknown }, context?: ControlContext): unknown {
+  rejectObsoleteMemoryCommand(request);
   const [command, sub, ...rest] = request.args;
   if (command === 'shutdown') {
     if (!context?.requestShutdown) throw new Error('Shutdown requires a running daemon.');
@@ -183,53 +185,35 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     if (sub === 'search') return store.search(rest.join(' '), 30);
     const memoryId = rest[0]; if (!memoryId) throw new Error('A memory or event ID is required.');
     if (sub === 'show') return store.memory(memoryId) ?? store.event(memoryId) ?? null;
-    if (sub === 'forget') {
-      if (context?.config) configureForget(store, context.config, context.configPath);
-      if (request.yes !== true) {
-        const preview = store.forgetPreview(memoryId);
-        const message = preview.hasDrawings
-          ? ui('Permanently deletes the listed originals and thumbnails and cancels pending drawings. Review all affected IDs before using --yes --delete-drawings --plan-version <planVersion>.',
-            '将永久删除所列作品的原图和缩略图，取消在途绘图。核对全部影响后使用 --yes --delete-drawings --plan-version <planVersion>。')
-          : ui('This deletes original sources and dependent records. Review the affected records, then use --yes to proceed.', '将清除原始来源及派生记录，核对后使用 --yes 执行。');
-        return { ...preview, message };
-      }
-      try {
-        const forgotten = store.forget(memoryId, request);
-        runtime?.abort();
-        return drawingCleanupPending(store.db)
-          ? { forgotten, fileCleanupPending: true, message: ui('Database cleared. File cleanup pending.', '库已清理，文件待清理。') }
-          : { forgotten };
-      } catch (error) {
-        if (error instanceof ForgetConflict && request.operator === 'webui') {
-          return { code: 'FORGET_PLAN_CHANGED', preview: error.preview, message: error.message };
-        }
-        throw error;
-      }
-    }
-    if (sub === 'retire') {
+    if (sub === 'retire' || sub === 'restore' || sub === 'weaken') {
       const ids = [...new Set(rest)];
-      for (const id of ids) {
-        const memory = store.memory(id);
-        if (!memory?.active || !isDevelopment(memory.kind)) throw new Error(`Only a current habit, practice, or impression can be retired: ${id}`);
-      }
-      runtime?.abort();
-      const retired = store.transaction(() => {
-        const items = ids.map(id => store.retireMemory(id));
+      const result = store.transaction(() => {
+        const items = ids.map(id => sub === 'retire' ? store.retireMemory(id)
+          : sub === 'restore' ? store.restoreMemory(id) : store.weakenMemory(id));
         store.bumpGeneration();
         return items;
       });
-      return ids.length === 1 ? retired[0] : retired;
+      runtime?.abort();
+      return result.length === 1 ? result[0] : result;
     }
     if (sub === 'correct') {
-      const memory = store.memory(memoryId); if (!memory) throw new Error('Memory does not exist.');
-      const content = rest.slice(1).join(' '); if (!content) throw new Error('Correction content is required.');
-      if ([...content].length > 12000 || !memory.active) throw new Error('Correction content is too long, or the record is not the current version.');
+      const content = rest.slice(1).join(' ').trim();
+      if (!content) throw new Error('Correction content is required.');
+      const result = store.transaction(() => {
+        const memory = store.memory(memoryId);
+        if (!memory) throw new Error('Memory does not exist.');
+        if ([...content].length > 12000 || !memory.active) throw new Error('Correction content is too long, or the record is not the current version.');
+        const source = store.receive({ key: `correction:${crypto.randomUUID()}`, kind: 'operator_correction', at: Date.now(), text: content, payload: { supersedes: memory.id } }, true)!;
+        const reach = store.revisionReach(memory.id);
+        // Even a custom title may assert the old claim. A cue must reflect the correction.
+        const title = entryTitle(content);
+        const corrected = store.writeMemory({ ...memory, content, title, description: undefined, sources: [source.id], supersedes: memory.id }, true);
+        store.noticeRevisions([{ memory: corrected, reach }]);
+        store.bumpGeneration();
+        return corrected;
+      });
       runtime?.abort();
-      const source = store.receive({ key: `correction:${crypto.randomUUID()}`, kind: 'operator_correction', at: Date.now(), text: content, payload: { supersedes: memory.id } }, true)!;
-      const reach = store.revisionReach(memory.id);
-      const corrected = store.writeMemory({ ...memory, content, sources: [source.id], supersedes: memory.id }, true);
-      store.noticeRevisions([{ memory: corrected, reach }]);
-      store.bumpGeneration(); return corrected;
+      return result;
     }
   }
   if (command === 'person') {
@@ -351,6 +335,7 @@ export function daemonStatus(socket: string, profile?: ControlProfile) {
 
 /** Ask the daemon, or with none running, answer from the database under the daemon lease as the daemon would. */
 export async function requestControl(config: Config, request: ControlRequest, configPath?: string, beforeOffline?: () => Promise<void>): Promise<unknown> {
+  rejectObsoleteMemoryCommand(request);
   try { return await callControl(config.socket, request, configPath ? { configPath, database: config.database } : undefined); }
   catch (error) { if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
   // Only a life that already exists answers: opening the store would otherwise create one and use up its first-start settings.
@@ -362,8 +347,7 @@ export async function requestControl(config: Config, request: ControlRequest, co
   try {
     const release = store.acquireDaemon();
     try {
-      configureForget(store, config, configPath);
-      if (!(request.args[0] === 'memory' && request.args[1] === 'forget')) retryDrawingCleanup(store.db);
+      retryDrawingCleanup(store.db);
       return handleControl(store, request, undefined, undefined, { config, ...(configPath ? { configPath } : {}) });
     } finally { release(); }
   }

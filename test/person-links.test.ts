@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -277,7 +278,7 @@ for (const unlink of [false, true]) test(`forget scrubs link evidence ${unlink ?
     for (const entry of changes(store)) assert.deepEqual(entry.data, {
       personA: A, personB: B, via: 'agent', sourceIds: entry.kind === 'person_linked' ? [impression.id, b.id] : [src.id],
     });
-    store.forget(unlink ? src.id : impression.id);
+    legacyV04(store).forget(unlink ? src.id : impression.id);
     assert.equal(provenance(store), unlink ? undefined : null);
     assert.deepEqual(store.linkedPersons(B), unlink ? [B] : [B, A]);
     assert.equal(changes(store).length, unlink ? 2 : 1);
@@ -345,7 +346,7 @@ for (const explicit of [false, true]) for (const unlink of [false, true]) {
       assert.ok(!JSON.stringify(store.recentAssistantMessages()).includes(marker));
       assert.ok(!JSON.stringify(changes(store)).includes(marker));
       if (!unlink) assert.deepEqual(JSON.parse(String(provenance(store))), evidence);
-      handleControl(store, { args: ['memory', 'forget', explicit ? a.id : impression.id], yes: true });
+      legacyV04(store).forget(explicit ? a.id : impression.id);
       assert.ok(!JSON.stringify(monitor.snapshot()).includes(marker));
     } finally { unsubscribe(); monitor.close(); store.close(); }
 
@@ -426,7 +427,7 @@ test('forget() cascades cleanly when person_links exist and deleted impressions 
     assert.deepEqual(new Set(before.development.map(m => m.id)), new Set([secretImp.id, keptImp.id]));
 
     // Forget secretImp -> cascades to qqEvent1 and derived, keeps person_links and unrelated keptImp intact!
-    const forgotten = store.forget(secretImp.id);
+    const forgotten = legacyV04(store).forget(secretImp.id);
     assert.ok(forgotten.includes(secretImp.id) && forgotten.includes(qqEvent1.id) && forgotten.includes(derived.id));
     assert.ok(!forgotten.includes(keptImp.id));
     assert.equal(store.search('草莓派', 10, [], true).length, 0);

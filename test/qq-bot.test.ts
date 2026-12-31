@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { sign as cryptoSign } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -1261,7 +1262,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.ok(readBefore.sourceId, 'getChannelMessage should record its read source');
   assert.equal(readBefore.result?.message?.id, 'gmsg_secret');
 
-  store.forget(secretEv.id);
+  legacyV04(store).forget(secretEv.id);
   assert.equal(store.event(secretEv.id), undefined, 'original event must be deleted');
   assert.equal(store.event(readBefore.sourceId), undefined, 'recorded getChannelMessage copy must also be purged by ADR-0003 forgetting');
 
@@ -1512,8 +1513,8 @@ test('QQ native drawing sends and uploads lose media and captions without retryi
       assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(action.id, id));
       store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(action.id);
     }
-    const preview = store.forgetPreview(root.id);
-    store.forget(root.id, { planVersion: preview.planVersion, deleteDrawings: true });
+    const preview = legacyV04(store).forgetPreview(root.id);
+    legacyV04(store).forget(root.id, { planVersion: preview.planVersion, deleteDrawings: true });
     for (const action of actions) {
       const current = store.actionById(action.id)!;
       assert.deepEqual(current.result, { redacted: true });

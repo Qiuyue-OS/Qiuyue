@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -449,7 +450,7 @@ test('a Telegram reply brings the picture it quotes, named after the event that 
     assert.equal((await quoted[0]!.load())!.mimeType, 'image/png');
     assert.deepEqual(host.images(oldReply!).map(image => image.label), [`Telegram photo from message 99 (quoted in event ${oldReply!.id})`]);
     assert.deepEqual(host.images(ownReply!), []);
-    store.forget(held!.id);
+    legacyV04(store).forget(held!.id);
     const after = store.event(reply!.id)!;
     assert.deepEqual(host.images(after), []);
     assert.doesNotMatch(JSON.stringify(after), /sky_file|sky/);
@@ -1009,7 +1010,7 @@ test('Telegram forgetting removes callback copies, suppresses replay and cleans 
     const other = store.beginAction('other', 'tg_other__getUpdates', { offset: 9 }, []).action;
     store.finishAction(legacy.id, 'unknown', updates);
     store.finishAction(other.id, 'success', updates);
-    assert.ok(store.forget(source.id).includes(callback.id));
+    assert.ok(legacyV04(store).forget(source.id).includes(callback.id));
     assert.deepEqual(store.actionById(legacy.id)?.result, { redacted: true });
     assert.equal(store.actionById(legacy.id)?.status, 'unknown');
     assert.equal(store.beginAction('retry', 'tg_main__getUpdates', { offset: 9 }, []).action.id, legacy.id);

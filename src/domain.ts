@@ -1,4 +1,5 @@
 import { parseConversationRef } from './identity.js';
+import type { MemoryStrength } from './memory-strength.js';
 import { errorText, isHeartbeat, type Action, type EnvironmentEvent } from '@qiuyue-os/app-sdk';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 
@@ -19,7 +20,7 @@ export const memoryKinds = ['experience', 'understanding', 'note', ...developmen
 export type MemoryKind = typeof memoryKinds[number];
 export const isMemoryKind = (kind: string): kind is MemoryKind => (memoryKinds as readonly string[]).includes(kind);
 export const isDevelopment = (kind: string): kind is DevelopmentKind => (developmentKinds as readonly string[]).includes(kind);
-export interface Memory {
+export interface Memory extends MemoryStrength {
   id: string;
   kind: MemoryKind;
   title: string;
@@ -35,6 +36,8 @@ export interface Memory {
   /** Where development applies: global, conversation:<canonical ref>, or person:<canonical ref>. Absent for other kinds. */
   scope?: string;
   active: boolean;
+  /** Explicit retirement is reversible. Superseded or withdrawn versions stay historical. */
+  retired?: boolean;
   createdAt: number;
 }
 export interface RestWatch {

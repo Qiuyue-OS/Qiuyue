@@ -42,6 +42,16 @@ export function memoryClassification(row: Row): Pick<Memory, 'kind' | 'fictional
     : { kind: row.kind, fictional: Boolean(row.fictional) };
 }
 
+export function readStrength(row: Row) {
+  return {
+    ...(row.formed_at != null && { formedAt: Number(row.formed_at) }),
+    ...(row.stability_days != null && { stabilityDays: Number(row.stability_days) }),
+    ...(row.last_reinforced_at != null && { lastReinforcedAt: Number(row.last_reinforced_at) }),
+    ...(row.strength_scale != null && { strengthScale: Number(row.strength_scale) }),
+    ...(row.standing != null && { standing: Boolean(row.standing) }),
+  };
+}
+
 export function readMemoryRow(db: DatabaseSync, row: Row): Memory {
   return {
     id: row.id, ...memoryClassification(row), title: row.title,
@@ -51,6 +61,7 @@ export function readMemoryRow(db: DatabaseSync, row: Row): Memory {
     sources: db.prepare('SELECT source_id FROM sources WHERE owner_id=?').all(row.id).map(item => String(item.source_id)),
     supersedes: row.supersedes ?? undefined, ...(row.scope ? { scope: row.scope } : {}),
     active: Boolean(row.active), createdAt: row.created_at,
+    ...readStrength(row), ...(row.retired ? { retired: true } : {}),
   };
 }
 

@@ -18,8 +18,6 @@ export const parse = <T>(value: unknown): T => JSON.parse(String(value)) as T;
 export const characters = (value: string): number => [...value].length;
 export const makeId = (prefix: string) => `${prefix}:${randomUUID()}`;
 
-/** Memories and events carry evidence on to what cites them; a plan, pursuit, or the activity cites only what its thought had in view. */
-export const carriesEvidence = (recordId: string) => recordId.startsWith('m:') || recordId.startsWith('e:');
 /** A memory and the memories resting on it, through memories alone: what merely had it in view when a plan was set does not rest on it. */
 export const restingOnSql = "dependent(id) AS (SELECT ? UNION SELECT owner_id FROM sources JOIN dependent ON source_id=dependent.id WHERE owner_id LIKE 'm:%')";
 /** A follow-up qualifies by local arrival, even if group debounce crosses the idle deadline.
@@ -128,7 +126,7 @@ export interface DevelopmentLimits { entryChars: number; scopeChars: number; exp
 /** A memory to go back over, with the stretch of each chat its events come from. */
 export interface Revisit { memory: Memory; spans: { conversation: string; from: number; to: number; events: number }[] }
 // Older calls can still say 'fiction'. Only the canonical kind and flag are written.
-export interface MemoryInput { kind: MemoryKind | 'fiction'; title: string; description?: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean }
+export interface MemoryInput { kind: MemoryKind | 'fiction'; title: string; description?: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean; standing?: boolean }
 /** Local receive times of claimable events: earliest waking, latest of any kind, earliest ambient, and optional earliest urgent (non-unaddressed-group) waking event. */
 export interface PendingTiming { first?: number; last?: number; ambient?: number; urgentFirst?: number }
 export type StoreNotice =
@@ -184,6 +182,12 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS memory_vectors(memory_id TEXT NOT NULL, chunk INTEGER NOT NULL, model TEXT NOT NULL, line TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(memory_id,chunk));
     CREATE TRIGGER IF NOT EXISTS memory_vectors_delete AFTER DELETE ON memories BEGIN DELETE FROM memory_vectors WHERE memory_id=old.id; END;
     CREATE TABLE IF NOT EXISTS memory_recalls(memory_id TEXT PRIMARY KEY, spontaneous INTEGER NOT NULL DEFAULT 0, deliberate INTEGER NOT NULL DEFAULT 0, last_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS memory_changes(
+      id INTEGER PRIMARY KEY, memory_id TEXT NOT NULL, at INTEGER NOT NULL, operation TEXT NOT NULL,
+      stability_days REAL, last_reinforced_at INTEGER, strength_scale REAL, active INTEGER NOT NULL, retired INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS memory_changes_by_memory ON memory_changes(memory_id,at);
+    CREATE TABLE IF NOT EXISTS memory_confirmations(memory_id TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(memory_id,event_id));
     CREATE TRIGGER IF NOT EXISTS memory_recalls_delete AFTER DELETE ON memories BEGIN DELETE FROM memory_recalls WHERE memory_id=old.id; END;
     CREATE TABLE IF NOT EXISTS memory_revisits(memory_id TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TRIGGER IF NOT EXISTS memory_revisits_delete AFTER DELETE ON memories BEGIN DELETE FROM memory_revisits WHERE memory_id=old.id; END;
@@ -236,12 +240,37 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
   if (!wakeCols.some(col => col.name === 'watch')) db.exec('ALTER TABLE wakes ADD COLUMN watch TEXT');
   const memoryCols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];
   if (!memoryCols.some(col => col.name === 'description')) db.exec('ALTER TABLE memories ADD COLUMN description TEXT');
+  // NULL uses the original creation time and importance, even in databases with many old recall hits.
+  for (const [name, type] of Object.entries({
+    formed_at: 'INTEGER', stability_days: 'REAL', last_reinforced_at: 'INTEGER', strength_scale: 'REAL', standing: 'INTEGER', retired: 'INTEGER',
+  })) {
+    if (memoryCols.some(col => col.name === name)) continue;
+    db.exec(`ALTER TABLE memories ADD COLUMN ${name} ${type}`);
+    if (name === 'retired') {
+      // Only a recorded retirement can distinguish pre-upgrade retirements from withdrawn judgments.
+      // A later correction to supporting evidence could also have invalidated an already retired entry.
+      db.exec(`WITH RECURSIVE
+        retirements(id, at) AS (
+          SELECT json_extract(data,'$.id'), max(at) FROM trace WHERE kind='memory_retired' AND json_valid(data) GROUP BY 1
+        ), evidence(root, source) AS (
+          SELECT id,id FROM retirements UNION
+          SELECT root,source_id FROM evidence JOIN sources ON owner_id=source WHERE source_id GLOB 'm:*'
+        ), invalidated(id) AS (
+          SELECT root FROM evidence JOIN retirements r ON root=r.id JOIN memories m ON m.supersedes=source
+          WHERE root=source OR m.created_at>=r.at
+        )
+        INSERT INTO memory_changes(memory_id,at,operation,active,retired)
+          SELECT m.id,r.at,'retire',0,1 FROM retirements r JOIN memories m ON m.id=r.id
+          WHERE m.active=0 AND m.id NOT IN (SELECT id FROM invalidated);
+        UPDATE memories SET retired=1 WHERE id IN (SELECT memory_id FROM memory_changes WHERE operation='retire');`);
+    }
+  }
   const linkCols = db.prepare("PRAGMA table_info('person_links')").all();
   if (!linkCols.some(col => col.name === 'provenance')) db.exec('ALTER TABLE person_links ADD COLUMN provenance TEXT');
   db.exec('CREATE INDEX IF NOT EXISTS event_conversation ON events(conversation_ref,at); CREATE INDEX IF NOT EXISTS event_actor ON events(actor_ref,at); CREATE INDEX IF NOT EXISTS action_conversation ON actions(conversation,created_at)');
   // sentMessage runs for every quoted message and lifeWakesSince once a minute while idle; without these each scanned its whole table.
   db.exec("CREATE INDEX IF NOT EXISTS action_message ON actions(json_extract(result,'$.message_id')) WHERE status='success'; CREATE INDEX IF NOT EXISTS event_wakes ON events(at) WHERE kind='wake'; CREATE INDEX IF NOT EXISTS trace_time ON trace(at)");
-  for (const [key, value] of Object.entries({ paused: false, lifeEnabled, generation: 0, forgetSeq: 0, appsForgetCleanupSeq: 0, activity: '', reflectionWatermark: 0, processedTotal: 0, reviewMarks: {}, restingSince: null })) {
+  for (const [key, value] of Object.entries({ paused: false, lifeEnabled, generation: 0, activity: '', reflectionWatermark: 0, processedTotal: 0, reviewMarks: {}, restingSince: null })) {
     db.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run(key, json(value));
   }
 }

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -512,7 +513,7 @@ test('a Discord reply brings the images it quotes, named after the event that ho
     assert.deepEqual(harness.host.images(reply!).map(image => [image.label, image.viewLabel, image.priority]), [[`${name} (quoted in event ${reply!.id})`, name, 'quoted']]);
     assert.deepEqual(harness.host.images(oldReply!).map(image => image.label), [`Discord image 0 (old.png) from message m99 (quoted in event ${oldReply!.id})`]);
     assert.deepEqual(harness.host.images(ownReply!), []);
-    store.forget(held!.id);
+    legacyV04(store).forget(held!.id);
     const after = store.event(reply!.id)!;
     assert.deepEqual(harness.host.images(after), []);
     assert.doesNotMatch(JSON.stringify(after), /sky.png|look/);
@@ -801,7 +802,7 @@ test('Discord forget removes history snapshots and their memories, and filters f
     const legacy = h.runtime.record('app:discord_main:getPinnedMessages', [quoted]);
     store.bindPlatformAccount('discord_other', { platform: 'discord', accountId: '222222222222222222' });
     const other = h.runtime.record('app:discord_other:getChannelMessage', msg);
-    const removed = store.forget(original.id);
+    const removed = legacyV04(store).forget(original.id);
     for (const id of [original.id, sourceId, batch.sourceId, legacy.sourceId]) {
       assert.ok(removed.includes(id), id);
       assert.equal(store.event(id), undefined);
@@ -890,12 +891,12 @@ for (const echoState of ['kept', 'expired', 'missing']) test(`forget follows Dis
     assert.equal(!!store.messageById(chat, message.id), echoState === 'kept');
     assert.ok(store.event(reply.id) && store.memory(quoteDiary.id));
     assert.ok(store.db.prepare('SELECT id FROM memories_fts WHERE memories_fts MATCH ?').get(caption));
-    const plan = store.forgetPreview(root.id);
+    const plan = legacyV04(store).forgetPreview(root.id);
     if (diary && echo) assert.ok(plan.affectedIds.includes(echo.id) && plan.affectedIds.includes(diary.id));
     assert.ok(plan.affectedIds.includes(quoteDiary.id));
     assert.ok(plan.affectedIds.includes(history.sourceId));
     assert.ok(!plan.affectedIds.includes(reply.id));
-    store.forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
+    legacyV04(store).forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
     assert.equal(store.messageById(chat, message.id), undefined);
     thought.generation = store.settings().generation;
     assert.equal((await read()).result, null);

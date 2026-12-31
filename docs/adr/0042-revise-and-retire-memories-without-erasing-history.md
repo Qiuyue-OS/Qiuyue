@@ -1,6 +1,6 @@
 # Revise and retire memories while keeping their history
 
-Accepted on 2027-01-01. Implementation pending. Supersedes the permanent memory deletion rules in [ADR-0003](0003-separate-runtime-control-from-social-requests.md), [ADR-0017](0017-tell-the-working-context-each-thing-once.md), [ADR-0018](0018-draw-apart-from-the-thought-and-send-drawings-by-their-id.md) and [ADR-0034](0034-digital-life-operating-system-architecture.md). [ADR-0041](0041-fade-and-reinforce-memories.md) governs natural fading.
+Accepted on 2027-01-01. Supersedes the permanent memory deletion rules in [ADR-0003](0003-separate-runtime-control-from-social-requests.md), [ADR-0017](0017-tell-the-working-context-each-thing-once.md), [ADR-0018](0018-draw-apart-from-the-thought-and-send-drawings-by-their-id.md) and [ADR-0034](0034-digital-life-operating-system-architecture.md). [ADR-0041](0041-fade-and-reinforce-memories.md) governs natural fading.
 
 ## Why keep history
 
@@ -12,7 +12,7 @@ The Agent can change its mind, rediscover an old experience or form a similar ju
 
 | Operation | Effect on current understanding | History |
 | --- | --- | --- |
-| Weaken | Lower retrievability. A specific cue or later use can bring the entry back to mind. | Keep the active entry and its evidence. |
+| Weaken | Multiply current retrievability by 0.2 until the next effective reinforcement. A specific cue or later use can bring the entry back to mind. | Keep the active entry and its evidence. |
 | Retire | Exclude this entry from ordinary recall, development supplied to the model and lists of current impressions. | Keep the entry available for explicit historical inspection. |
 | Revise | Replace the current judgment with a corrected version. | Keep previous versions and their sources. |
 | Restore | Return a retired entry to current use after checking its version. | Preserve subsequent corrections. Reinstating an older judgment over a newer one requires a new revision. |
@@ -31,6 +31,6 @@ Memory changes leave source messages, other experiences, plans, drawings, worksp
 
 ## Transition from permanent deletion
 
-Existing releases can still delete data. Until the runtime changes, treat `memory forget` and its management controls as destructive. The replacement removes the command, previews, confirmations and associated control routes. Reject obsolete requests without mutation so an old client cannot silently invoke a different operation.
+Older releases can still delete data through `memory forget`. Remove the command, previews, confirmations and associated control routes from current releases. Reject obsolete requests without mutation so an old client cannot silently invoke a different operation.
 
 Stop creating new forget jobs. Phase out `subscribeForgotten`, `forgetSeq`, `appsForgetCleanupSeq` and the corresponding snapshot checks once previously committed cleanup has finished. Preserve existing redactions, deletion markers and file ownership checks. Never reconstruct removed records during migration. Retry outstanding authorized cleanup within its original scope, keeping affected snapshots and safety backups blocked until it succeeds. If the owning App is unavailable or cleanup fails, keep that task visibly pending. Ordinary recovery and App-local deletion safeguards continue to apply.

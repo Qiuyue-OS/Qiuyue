@@ -89,13 +89,13 @@ npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 - `messaging.sendText`、`sendLink`、`sendMedia` 和 `sendVoice` 支持 `local:<accountId>:private:<roomId>` 与 `local:<accountId>:group:<roomId>`。回复可以展示 `drawing:<uuid>` 缩略图或播放已保存的 `voice:<uuid>` 语音。
 - 只读视图 `messages` 返回 `roomDetails` 和按时间倒序排列的消息。使用 `roomId: "*"` 查看所有房间。配置变更支持热重载。升级宿主和应用后，请重新构建并重启常驻进程与 WebUI，以加载新路由和遥测。
 
-## 图片和遗忘
+## 图片和历史记录
 
 已登录的 WebUI 每条消息最多暂存 4 张 PNG、JPEG、WebP 或 GIF 图片。每次 `POST /api/apps/:instanceId/local-chat/uploads` 的 JSON 包含 `mimeType`、`dataBase64` 和可选的 `filename`，JSON 上限为 8 MiB，解码后上限为 5 MiB。下次上传会清理超过 10 分钟未认领的文件。`POST /api/apps/:instanceId/local-chat` 只把 `uploadTokens` 和社交消息字段通过控制套接字传给常驻进程。
 
 应用在自己的私有数据目录中把图片从 `.staging/` 移入 `uploads/`。事件只保存引用。模型原生看图，思考结束后图片折叠。只要来源事件仍保留，仍可使用 `view_event_image` 回看。`maxHistory` 限制的是近期消息列表，证据另按其保留规则管理。
 
-管理端执行 `memory forget` 删除来源事件时，鉴权预览返回 404，应用清除消息缓存、上传文件和归属索引。离线遗忘会立即阻止预览，应用下次启动时完成清理。上传图片不另存缩略图。遗忘也会清除之前的 X-Ray 摘要和实时展示缓存。
+淡化、停用或修正记忆会保留原消息和上传图片。旧版已经提交的清理任务在应用启动时继续执行。上传图片不另存缩略图。
 
 ## 校验与启动
 

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -342,7 +343,7 @@ test('quarantine survives retention, retry resets attempts, dismiss skips percep
     assert.equal(store.claim(10), undefined);
     const origin = store.receive({ key: 'source', kind: 'fixture', text: marker, at: Date.now(), payload: {} }, true)!;
     store.linkEventDerivations(bad.id, [origin.id]);
-    store.forget(origin.id);
+    legacyV04(store).forget(origin.id);
     assert.equal(store.event(bad.id), undefined);
     assert.deepEqual(command('quarantined'), { items: [] });
     assert.equal(store.status().health.quarantined, 0);
@@ -578,7 +579,7 @@ for (const cause of ['rejected', 'unknown', 'timeout'] as const) {
     const dismissed = await f.fail('bad dismissed');
     const forgotten = await f.fail('bad forgotten');
     const second = await f.fail('bad newest');
-    f.store.resolveQuarantined(dismissed, 'dismiss'); f.store.forget(forgotten);
+    f.store.resolveQuarantined(dismissed, 'dismiss'); legacyV04(f.store).forget(forgotten);
     assert.equal(f.store.attentionHealth().category, cause);
     await f.restart();
     event(f.store, 'preempted');

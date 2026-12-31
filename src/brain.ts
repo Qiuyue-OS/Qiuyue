@@ -21,7 +21,7 @@ import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isNativeSummary, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, withoutEventPreviews, type RuntimeSnapshot } from './runtime-context.js';
-import { memoriesInView, memoriesInViewAsync, type MemoryView, type SemanticRecall } from './recall.js';
+import { memoriesInView, memoriesInViewAsync, stillEligible, type MemoryView, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
   buildRuntimeSnapshot,
@@ -195,12 +195,6 @@ export class PiBrain implements Brain {
     compactionBackend?: { model: Model<any>; stream: StreamFn },
     private readonly secrets: RedactionSecrets = redactionSecrets(config, credential),
   ) {
-    if (owner === 'main') {
-      // The monitor rebuilds from trace synchronously on memory_forgotten. Clear derived
-      // summaries in that same transaction, including when an offline CLI does the forget.
-      store.db.exec(`CREATE TRIGGER IF NOT EXISTS forget_thought_xray AFTER INSERT ON trace
-        WHEN NEW.kind = 'memory_forgotten' BEGIN DELETE FROM trace WHERE kind = 'thought_xray'; END`);
-    }
     const use = modelUse(config, owner);
     const { model, stream: transport } = backend ?? createModelBackend(use.thinking, credential, { modelIdleTimeoutMs: config.limits.modelIdleTimeoutMs });
     // Transports that load tools dynamically are told which tool loads the others (ADR-0023).
@@ -307,6 +301,7 @@ export class PiBrain implements Brain {
         this.display(monitor => monitor.preparingRequest());
         ensureCurrent(store, run.thought, signal);
         run.pendingRecalls.clear();
+        run.pendingDormantCueId = undefined;
         const memoryView = await this.resolveThinkingMemoryView(signal)
           ?? memoriesInView(this.config, store, this.recall, run.observations);
         ensureCurrent(store, run.thought, signal);
@@ -391,7 +386,9 @@ export class PiBrain implements Brain {
         }
         const recalled = new Set((selection.recalled as { id: string }[]).map(item => item.id));
         for (const { memory, similarity } of memoryView.recalled) {
-          if (recalled.has(memory.id) && !run.broughtToMind.has(memory.id)) run.pendingRecalls.set(memory.id, similarity);
+          if (!recalled.has(memory.id) || run.broughtToMind.has(memory.id)) continue;
+          run.pendingRecalls.set(memory.id, similarity);
+          if (memory.detail === 'dormant') run.pendingDormantCueId = memory.id;
         }
         run.xray?.prepare(selection, run.observations, run.pendingRecalls);
         // A summary can spend the penultimate call. Use only space left in the prepared request for the reminder.
@@ -465,7 +462,7 @@ export class PiBrain implements Brain {
           // Commit before any tool runs. Never remove evidence a previous turn explicitly read.
           for (const source of run.requestSources) run.thought.sources.add(source);
           if (event.message.stopReason !== 'length' && !isContextOverflow(event.message, this.contextTokens)) {
-            run.reads.commit(this.pendingInputs, run.pendingRequest, run.controller.signal);
+            run.reads.commit(this.pendingInputs, run.pendingRequest, run.controller.signal, run.seen);
             this.pendingInputs.clear();
             if (run.thought.reviewMarks?.size) {
               ensureCurrent(store, run.thought, run.controller.signal);
@@ -634,6 +631,7 @@ export class PiBrain implements Brain {
   private recordPendingRecalls() {
     const run = this.requireRun();
     if (!run.pendingRecalls.size) return;
+    run.dormantCueId ??= run.pendingDormantCueId;
     const fresh = [...run.pendingRecalls.entries()]
       .filter(([id]) => !run.broughtToMind.has(id))
       .map(([id, similarity]) => ({ id, similarity }));
@@ -647,11 +645,11 @@ export class PiBrain implements Brain {
     if (this.owner !== 'main' || !this.recall?.rerankEnabled) return undefined;
     const key = run.observations.map(event => event.id).join(',');
     if (run.rerankCache?.key === key) {
-      const active = this.store.activeMemories(run.rerankCache.recalled.map(item => item.memory.id));
-      const recalled = run.rerankCache.recalled.filter(item => active.has(item.memory.id));
-      const { development, listed, personLinks } = memoriesInView(this.config, this.store, undefined, run.observations);
+      const now = Date.now();
+      const recalled = run.rerankCache.recalled.filter(item => stillEligible(this.store, item.memory, now));
+      const current = memoriesInView(this.config, this.store, undefined, run.observations, now);
       const recalledIds = new Set(recalled.map(item => item.memory.id));
-      return { recalled, development, personLinks, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
+      return { ...current, recalled, listed: current.listed.filter(memory => !recalledIds.has(memory.id)) };
     }
     const view = await memoriesInViewAsync(this.config, this.store, this.recall, run.observations, Date.now(), signal);
     run.rerankCache = { key, recalled: view.recalled };
@@ -719,6 +717,7 @@ export class PiBrain implements Brain {
       actionPerKindCap: action => this.isPrimaryChatAction(action) ? undefined : 2,
       ...(thinking ? { shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
+      dormantCueId: this.active?.dormantCueId,
     });
     // Recent event previews can quote the same archived reading the fresh trial is testing.
     if (this.active?.mode === 'fresh') runtime.recentEvents = [];
@@ -950,7 +949,7 @@ export class PiBrain implements Brain {
       };
       this.agent.state.messages = run.pendingRequest.map(omit);
       // Even the last refusal must leave a safe checkpoint. The original was
-      // archived at turn completion, with its sources for forgetting.
+      // archived at turn completion, with the evidence seen by that decision.
       if (!run.completed && rollback) run.completed = { ...rollback, anchor: rollback.anchor, seen: [], compactions: 0, turns: 0 };
       if (run.completed) {
         run.completed.messages = run.completed.messages.map(omit);

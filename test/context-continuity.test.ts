@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createModels, fauxAssistantMessage as answer, fauxText, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type FauxResponseFactory, type Message } from '@earendil-works/pi-ai';
@@ -447,7 +448,7 @@ test('forgetting between runs clears old exchanges and handoff summaries', async
     const source = event(f.store, 'Original text to forget later');
     f.faux.setResponses([answer('Related judgment only in model exchanges')]);
     await f.brain.run(f.store.claim(20)!);
-    f.store.forget(source.id);
+    legacyV04(f.store).forget(source.id);
     event(f.store, 'An unrelated new topic');
     f.faux.setResponses([context => {
       assert.doesNotMatch(JSON.stringify(context.messages), /Original text to forget later|Related judgment only in model exchanges/);
@@ -476,7 +477,7 @@ test('deletion during summarization invalidates its result before any further mo
     ]);
     const work = f.brain.run(f.store.claim(20)!);
     const rejected = assert.rejects(work, /state changed/);
-    await entered.promise; f.store.forget(source.id); release.resolve(); await rejected;
+    await entered.promise; legacyV04(f.store).forget(source.id); release.resolve(); await rejected;
     assert.equal(furtherCalls, 0);
     assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /Old summary that must not be retained|Judgment that must be forgotten with its source/);
     f.store.releaseClaims();
@@ -590,7 +591,7 @@ test('SQLite checkpoints restore the compacted window, source records and tools 
     }]);
     await f.brain.run(f.store.claim(20)!);
     const source = f.store.recent(10).find(item => item.text === 'Observation before restart')!;
-    f.store.forget(source.id); assert.equal(f.store.contextRecord(recordId), undefined);
+    legacyV04(f.store).forget(source.id); assert.equal(f.store.contextRecord(recordId), undefined);
     f.restart(); event(f.store, 'Recover after forgetting');
     f.faux.setResponses([context => {
       assert.doesNotMatch(JSON.stringify(context.messages), /Handoff summary that must survive restart|Judgment only in working history/);
@@ -928,7 +929,7 @@ test('a refused foreground summary leaves one note, answers both waiting events 
   const receipt = await read('inspect_actions', sent.id);
   assert.equal(receipt.status, 'success');
   assert.deepEqual(receipt.result, sent.result);
-  f.store.forget(earlier.id);
+  legacyV04(f.store).forget(earlier.id);
   assert.equal(f.store.contextRecord(originalId), undefined);
   // Forgetting invalidates the old tool execution generation.
   event(f.store, 'A new thought');
@@ -1406,7 +1407,7 @@ test('deleting a source while a background summary is running prevents its resur
     assert.equal(source.role, 'observation');
     f.faux.setResponses([async () => { entered.resolve(); await release.promise; return answer('Deleted material must never return'); }]);
     rejected = assert.rejects(f.brain.consolidate()); await entered.promise;
-    f.store.forget(source.eventIds[0]!); release.resolve(); await rejected;
+    legacyV04(f.store).forget(source.eventIds[0]!); release.resolve(); await rejected;
     event(f.store, 'After deletion');
     f.faux.setResponses([context => {
       assert.doesNotMatch(JSON.stringify(context.messages), /Deleted material must never return|Judgment from the previous run/);
@@ -1427,7 +1428,7 @@ test('a fresh main working context seeds recent successful chat actions as alter
     const forgotten = event(f.store, 'Secret to forget completely');
     f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Secret reply to forget') }))]);
     await f.brain.run(f.store.claim(20)!);
-    f.store.forget(forgotten.id);
+    legacyV04(f.store).forget(forgotten.id);
 
     // A non-chat / undeclared / unknown action must never be seeded.
     const unknown = f.store.beginAction('u1', 'qq_main__send_group_msg', { group_id: 100, message: 'Unknown outcome' }, [first.id], [], null, 'qq:900:group:100').action;

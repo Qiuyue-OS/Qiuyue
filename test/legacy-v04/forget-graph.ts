@@ -1,12 +1,14 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { drawingIdPattern, drawingKeys, enqueueDrawingCleanup, hasDrawingFiles, ownershipVersion } from './drawing-files.js';
-import { drawingReceipt } from './drawing-provenance.js';
+import { enqueueDrawingCleanup, hasDrawingFiles, ownershipVersion } from './drawing-files.js';
+import { drawingIdPattern, drawingKeys } from '../../src/store/drawing-files.js';
+import { drawingReceipt } from '../../src/store/drawing-provenance.js';
 import { actionEdits, collectConfirmedSends } from './forget-redactions.js';
-import { readSetting } from './queries.js';
+import { readSetting } from '../../src/store/queries.js';
 import { messageCopies, type ConfirmedSends } from './quotes.js';
-import { carriesEvidence, digest, json, parse } from './schema.js';
+import { digest, json, parse } from '../../src/store/schema.js';
 
 type Data = Record<string, any>;
+const carriesEvidence = (id: string) => id.startsWith('m:') || id.startsWith('e:');
 const object = (value: unknown): value is Data => !!value && typeof value === 'object' && !Array.isArray(value);
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [value];
 const drawingKinds = ['drawing', 'app:drawing:drawing', 'app:gallery:drawing'];
@@ -24,9 +26,7 @@ export interface ForgetPreview {
 
 export interface ForgetConfirmation { planVersion?: string; deleteDrawings?: boolean }
 export class ForgetConflict extends Error {
-  constructor(readonly preview?: ForgetPreview) {
-    super('Review the current forget preview and explicitly authorize any permanent drawing deletion. / 请重新预览，核对遗忘范围并明确授权永久删除涉及的画作。');
-  }
+  constructor() { super('Obsolete or missing fixture preview'); }
 }
 
 /** Only the program's own structured records carry these edges. Do not interpret arbitrary App payloads. */

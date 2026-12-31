@@ -5,6 +5,8 @@ import { developmentKinds, type DevelopmentKind } from './domain.js';
 import type { Store } from './store.js';
 import { legacyChatDelivery } from './store/conversations.js';
 import { readScopeName } from './store/queries.js';
+import { drawingCleanupPending } from './store/drawing-files.js';
+import { pendingLegacyAppCleanup } from './store/legacy-cleanup.js';
 import { characters, recallableSql } from './store/schema.js';
 
 export interface ScopeCapWarning {
@@ -286,6 +288,12 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   const behaviorAnomalies: BehaviorAnomaliesReport = { dominantNonSendTools, repeatedSilentNotes };
 
   const warnings: string[] = [];
+  if (drawingCleanupPending(db)) {
+    warnings.push('Legacy drawing cleanup is pending. Backups are blocked until the original files can be verified and removed.');
+  }
+  if (pendingLegacyAppCleanup(db) !== undefined) {
+    warnings.push('Legacy App cleanup is pending. Start or reload the owning Apps to finish cleanup before backing up their data.');
+  }
   if (unknownCount > 0) warnings.push(`${unknownCount} unresolved unknown action(s) awaiting verification (ADR-0008).`);
   for (const tool of dominantNonSendTools) {
     warnings.push(`Non-send tool ${tool.kind} accounted for ${Math.round(tool.share * 100)}% of actions in the last 24h (${tool.count}/${tool.totalActions}).`);

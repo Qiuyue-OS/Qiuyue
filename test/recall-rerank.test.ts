@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -326,7 +327,7 @@ test('Store supports optional memory descriptions, v1->v2 migration, description
       }, false), /240/);
 
       // ADR-0003: forget deletes the memory and its description so it cannot reappear through search or backfill.
-      store.forget(withDesc.id);
+      legacyV04(store).forget(withDesc.id);
       assert.equal(store.memory(withDesc.id), undefined);
       assert.deepEqual(store.search('暗夜骑士', 5), []);
       assert.equal(store.saveMemoryDescription(withDesc.id, '重写'), false);
@@ -621,7 +622,7 @@ test('description backfill revalidates after the gap and before each single retr
   try {
     recall.start(); await turn();
     assert.equal(calls[0]!.length, 8);
-    store.forget(removed.id);
+    legacyV04(store).forget(removed.id);
     t.mock.timers.tick(1000); await turn();
     assert.deepEqual(calls[1], ['keep', 'manual', 'revised']);
     store.writeMemory({ kind: 'experience', title: 'new', content: 'new version', description: 'ready', importance: 5, sources: revised.sources, supersedes: revised.id }, false);

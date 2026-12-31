@@ -61,13 +61,6 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       if (response.status === 409 && ['secret_revision_mismatch', 'credential_binding_mismatch', 'config_changed', 'session_changed'].includes(data?.code)) {
         error.code = data.code;
       }
-      if (response.status === 409 && method === 'POST' && /^\/api\/memory\/[^/]+\/forget$/.test(path)) {
-        error.error = data?.error;
-        if (data?.code === 'FORGET_PLAN_CHANGED') {
-          error.code = data.code;
-          error.preview = data.preview;
-        }
-      }
       throw Object.assign(error, { status: response.status });
     }
     if (data === undefined) throw send ? unconfirmed() : new Error(t('Unexpected response from the server.', '服务返回了无法读取的内容。'));

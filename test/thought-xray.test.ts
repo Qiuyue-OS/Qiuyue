@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { Socket, type AddressInfo } from 'node:net';
@@ -122,7 +123,7 @@ test('a silent local thought projects only bounded spontaneous recall, active de
 
   // A new snapshot and replay from a stale cursor must both drop the title.
   const packets: unknown[] = [];
-  store.forget(memory.id);
+  legacyV04(store).forget(memory.id);
   monitor.subscribe(snapshot.cursor, packet => packets.push(packet))();
   const rebuilt = new Monitor(cfg, store);
   try {
@@ -234,7 +235,7 @@ test('an offline forget clears durable projections even without a running brain 
   const offline = new Store(cfg.database);
   try {
     assert.match(JSON.stringify(offline.logs(50)), /A private title/);
-    offline.forget(source.id);
+    legacyV04(offline).forget(source.id);
     assert.doesNotMatch(JSON.stringify(offline.logs(50)), /A private title|thought_xray/);
     const rebuilt = new Monitor(cfg, offline);
     try { assert.deepEqual(xray(rebuilt.snapshot().items), []); }
@@ -328,7 +329,7 @@ test('the live WebUI stream carries preemption, tool and memory summaries and re
     assert.equal((await nextTrace()).stage, 'prepared');
     assert.equal((await nextTrace()).outcome, 'silent');
 
-    store.forget(remembered.id);
+    legacyV04(store).forget(remembered.id);
     const reset = await next(p => p.type === 'snapshot' && p.items.some(item => item.title === 'memory_forgotten'));
     assert.doesNotMatch(JSON.stringify(reset), /Bob enjoys matcha|thought_xray/);
   } finally {
@@ -491,7 +492,7 @@ test('an operator interruption is distinct from preemption, and a late result ca
     }]);
     const work = brain.run(store.claim(10)!);
     await entered.promise;
-    if (forget) store.forget(source.id);
+    if (forget) legacyV04(store).forget(source.id);
     brain.cancelThought();
     await assert.rejects(work);
     const trace = xray(monitor.snapshot().items);

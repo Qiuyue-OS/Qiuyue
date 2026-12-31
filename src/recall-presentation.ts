@@ -1,6 +1,8 @@
 import type { ToolResultMessage } from '@earendil-works/pi-ai';
 
 export interface RecallEntry {
+  active?: boolean;
+  historical?: boolean;
   preview?: true;
   fictional?: boolean;
   kind?: string;
@@ -36,6 +38,7 @@ export function recallPreview(message: ToolResultMessage, recordId: string, limi
   const tail = [...last.content].slice(-limit).join('');
   const excerpt = (entry: RecallEntry, content: string) => ({
     id: entry.id, content, preview: true,
+    ...(entry.active === false || entry.historical ? { active: false, historical: true } : {}),
     ...(entry.fictional || entry.kind === 'fiction' ? { fictional: true } : {}),
   });
   const memories = first === last

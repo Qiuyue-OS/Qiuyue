@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
@@ -74,7 +75,7 @@ test('development is bounded per kind and scope for the digital life but not for
     assert.equal(store.development(["conversation:qq:900:group:100"]).length, 2);
     const corrected = handleControl(store, { args: ['memory', 'correct', merged.id, 'w'.repeat(80)] }) as { id: string; scope: string };
     assert.equal(corrected.scope, "conversation:qq:900:group:100");
-    assert.throws(() => store.retireMemory(say(store, 7, 'x').id), /Only a current habit/);
+    assert.throws(() => store.retireMemory(say(store, 7, 'x').id), /Only a current memory/);
     const generationBefore = store.settings().generation;
     const retired = handleControl(store, { args: ['memory', 'retire', corrected.id] }) as { id: string; active: boolean };
     assert.deepEqual(retired, { ...store.memory(corrected.id)!, active: false });
@@ -84,7 +85,7 @@ test('development is bounded per kind and scope for the digital life but not for
     assert.ok(store.logs().some(log => log.kind === 'memory_retired'));
     // Batch retire validates every ID before writing and retires all atomically without touching sources.
     const extra = store.writeMemory({ kind: 'impression', title: 'P7', content: 'Likes tea', importance: 5, scope: 'person:qq:user:7', sources: [source.id] }, false, limits);
-    assert.throws(() => handleControl(store, { args: ['memory', 'retire', habit.id, corrected.id] }), /Only a current habit, practice, or impression can be retired/);
+    assert.throws(() => handleControl(store, { args: ['memory', 'retire', habit.id, corrected.id] }), /Only a current memory can be retired/);
     assert.equal(store.memory(habit.id)?.active, true);
     const batch = handleControl(store, { args: ['memory', 'retire', habit.id, extra.id] }) as { id: string; active: boolean }[];
     assert.deepEqual(batch.map(item => [item.id, item.active]), [[habit.id, false], [extra.id, false]]);
@@ -170,10 +171,10 @@ test('a list kept as one entry is split once into its items, which rest on its e
     assert.equal(store.splitDevelopment(40), 0);
     assert.equal(store.memory(corrected.id)?.active, true);
     // Forgetting the evidence takes the list and every entry that came of it (ADR-0003).
-    const plan = store.forgetPlan(seen.id);
+    const plan = legacyV04(store).forgetPlan(seen.id);
     for (const gone of [list.id, bullets.id, person.id, ...known.map(memory => memory.id), habits[1]!.id, habits[2]!.id, revised.id, ...store.development([group]).filter(memory => memory.kind === 'practice').map(memory => memory.id)]) assert.ok(plan.includes(gone));
     assert.ok(!plan.includes(brief.id));
-    store.forget(seen.id);
+    legacyV04(store).forget(seen.id);
     assert.deepEqual(store.development(['global', group]).map(memory => memory.id).sort(), [corrected.id, brief.id].sort());
     assert.equal(store.search('反应词换着来', 8, [], true).length, 0);
   } finally { await runtime.stop(); f.store.close(); }
@@ -267,7 +268,7 @@ test('of what is known of a person the most important comes with a thought, and 
       context => { assert.match(texts(context.messages as Message[]), /My wife means P8/); assert.doesNotMatch(texts(context.messages as Message[]), /Chengdu/); return answer(call('recall', { scope: 'person:qq:user:7' })); },
       context => { assert.match(texts(context.messages as Message[]), /close friend.*Chengdu.*My wife means P8/); return answer(call('recall', {})); },
       context => { assert.match(texts(context.messages as Message[]), /Give a query to search for, an id to read, or a scope to read/); return answer(call('recall', { id: 'm:none' })); },
-      context => { assert.match(texts(context.messages as Message[]), /does not exist or has been forgotten/); return answer('Read'); },
+      context => { assert.match(texts(context.messages as Message[]), /That memory does not exist/); return answer('Read'); },
     ]);
     await f.brain.run(f.store.claim(20)!);
     // Reading one by its ID or a person's entries together counts as recalling them deliberately.
@@ -453,7 +454,7 @@ test('an experience tells one thing, and the longer ones from before are due to 
     store.markRevisited([digest.id, 'm:none']);
     store.writeMemory({ kind: 'experience', title: 'Older, checked', content: 'short', importance: 5, sources: [first.id], supersedes: older.id }, false);
     assert.deepEqual(store.revisitDue(10, 30, now), []);
-    store.forget(digest.id);
+    legacyV04(store).forget(digest.id);
     assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM memory_revisits').get()!.n), 0);
   } finally { store.close(); }
 });

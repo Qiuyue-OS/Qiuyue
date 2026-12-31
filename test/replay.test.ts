@@ -29,6 +29,7 @@ test('a replay asks what was in view at a past moment, with the memories held th
     const lives = remembered(1, { kind: 'impression', title: '住处', content: '住在成都，离学校很近', importance: 3, scope: 'person:qq:user:7', sources: [sang.id] });
     const habit = remembered(1, { kind: 'habit', title: '少说', content: '一句就够', importance: 5, sources: [sang.id] });
     store.retireMemory(habit.id); store.db.prepare("UPDATE trace SET at=? WHERE kind='memory_retired'").run(start + 3 * DAY);
+    store.db.prepare("UPDATE memory_changes SET at=? WHERE operation='retire'").run(start + 3 * DAY);
     const embedder = topics();
     const indexing = new SemanticRecall(cfg, store, embedder); indexing.start(); await indexing.idle(); await indexing.stop();
     const asked = said('那首夜曲你练得怎么样了', 2); const askedLater = said('夜曲练顺了吗', 6); const stranger = said('夜曲和小笼包哪个好', 2, 8); const quiet = said('在吗', 2, 8); const film = said('新番首映去了吗', 6, 8);
@@ -117,13 +118,18 @@ test('replay evaluates fading at simulated historical timestamps without future 
     const linkedImp = writeAt(0, { kind: 'impression', title: '跨平台印象', content: '老熟人', importance: 7, scope: 'person:qq:user:7', sources: [src.id] });
     store.linkPersons('qq:user:7', 'telegram:user:42');
 
-    // Record recall history: recalledTrivia recalled on day 88 (before day 90), trivia recalled ONLY on day 100 (AFTER day 90 — must not leak into day 90!).
+    // Historical display counters are observations, not reinforcements.
     const logRecall = (memoryId: string, day: number) => {
       store.db.prepare('INSERT INTO trace(at,kind,data) VALUES (?,?,?)').run(start + day * DAY, 'memory_recalled', JSON.stringify({ how: 'spontaneous', memories: [{ id: memoryId }] }));
       store.db.prepare('INSERT INTO memory_recalls(memory_id,spontaneous,deliberate,last_at) VALUES (?,1,0,?) ON CONFLICT(memory_id) DO UPDATE SET spontaneous=spontaneous+1,last_at=excluded.last_at').run(memoryId, start + day * DAY);
     };
     logRecall(recalledTrivia.id, 88);
     logRecall(trivia.id, 100);
+    const change = store.db.prepare('INSERT INTO memory_changes(memory_id,at,operation,stability_days,last_reinforced_at,strength_scale,active) VALUES (?,?,?,?,?,?,?)');
+    change.run(trivia.id, start + 100 * DAY, 'confirm', 3, start + 100 * DAY, null, 1);
+    change.run(important.id, start + 91 * DAY, 'retire', null, null, null, 0);
+    change.run(important.id, start + 94 * DAY, 'restore', null, null, null, 1);
+    change.run(important.id, start + 96 * DAY, 'weaken', null, null, 0.04, 1);
 
     const indexing = new SemanticRecall(cfg, store, embedder); indexing.start(); await indexing.idle(); await indexing.stop();
     const askEarly = store.receive(qqEvent({ key: 'ask-early', kind: 'message', at: start + 2 * DAY, text: '聊聊旧话题', groupId: 100, actorId: 8, payload: {} }, store), true)!;
@@ -138,7 +144,11 @@ test('replay evaluates fading at simulated historical timestamps without future 
     const cases: ReplayCase[] = [
       { id: 'early-trivia', triggers: [askEarly.id], gold: [trivia.id] },
       { id: 'late-trivia-faded', triggers: [askLate.id], gold: [trivia.id], query: '甲琐事' },
-      { id: 'late-recalled-kept', triggers: [askLate.id], gold: [recalledTrivia.id] },
+      { id: 'late-only-shown', triggers: [askLate.id], gold: [recalledTrivia.id], query: '乙常提' },
+      { id: 'retired', triggers: [askLate.id], gold: [important.id], at: start + 92 * DAY },
+      { id: 'restored', triggers: [askLate.id], gold: [important.id], at: start + 95 * DAY },
+      { id: 'weakened', triggers: [askLate.id], gold: [important.id], at: start + 97 * DAY, query: '丙重要' },
+      { id: 'confirmed', triggers: [askLate.id], gold: [trivia.id], at: start + 101 * DAY },
       { id: 'late-important-kept', triggers: [askLate.id], gold: [important.id] },
       { id: 'linked-supplied', triggers: [tgHello.id], gold: [linkedImp.id] },
     ];
@@ -146,7 +156,11 @@ test('replay evaluates fading at simulated historical timestamps without future 
     assert.deepEqual(Object.fromEntries(report.results.map(item => [item.id, item.outcome])), {
       'early-trivia': 'recalled',
       'late-trivia-faded': 'findable',
-      'late-recalled-kept': 'recalled',
+      'late-only-shown': 'findable',
+      'retired': 'unrecorded',
+      'restored': 'recalled',
+      'weakened': 'findable',
+      'confirmed': 'recalled',
       'late-important-kept': 'recalled',
       'linked-supplied': 'supplied',
     });

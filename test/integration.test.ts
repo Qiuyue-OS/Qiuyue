@@ -11,7 +11,7 @@ import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { event, fixture } from './helpers.js';
 
-test('management socket changes persistent controls and previews deletion before explicit execution', async () => {
+test('management socket changes memory state, keeps evidence and rejects obsolete deletion', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-control-')); const store = new Store(':memory:');
   const path = join(dir, 'control.sock');
   const server = await serveControl(path, request => handleControl(store, request));
@@ -21,9 +21,17 @@ test('management socket changes persistent controls and previews deletion before
     }
     await callControl(path, { args: ['pause'] }); assert.equal(store.settings().paused, true);
     const source = event(store, 'A past experience');
-    const preview = await callControl(path, { args: ['memory', 'forget', source.id] }) as { affectedIds: string[] };
-    assert.ok(preview.affectedIds.includes(source.id)); assert.ok(store.event(source.id));
-    await callControl(path, { args: ['memory', 'forget', source.id], yes: true }); assert.equal(store.event(source.id), undefined);
+    const saved = store.writeMemory({ kind: 'experience', title: 'A day', content: source.text, importance: 5, sources: [source.id] }, false);
+    const generation = store.settings().generation;
+    for (const yes of [false, true]) {
+      await assert.rejects(callControl(path, { args: ['memory', 'forget', source.id], yes }), /removed|已移除/);
+    }
+    assert.equal(store.settings().generation, generation);
+    await callControl(path, { args: ['memory', 'retire', saved.id] });
+    assert.equal(store.memory(saved.id)?.active, false);
+    assert.ok(store.event(source.id));
+    await callControl(path, { args: ['memory', 'restore', saved.id] });
+    assert.equal(store.memory(saved.id)?.active, true);
     await callControl(path, { args: ['life', 'on'] }); assert.equal(store.settings().lifeEnabled, true);
     await callControl(path, { args: ['resume'] }); assert.equal(store.settings().paused, false);
     // A second daemon, of another database, must not take a socket that is still answered; a stale file is replaced.

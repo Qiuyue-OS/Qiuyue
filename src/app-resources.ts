@@ -47,7 +47,7 @@ type Options = {
   subscribe(listener: (event: EnvironmentEvent) => void): void;
 };
 
-/** Keep resource provenance in the same transaction domain as event admission and offline forget.
+/** Keep resource provenance in the same transaction domain as event admission.
  * Pending records are immutable until completion. No path from an App or a snapshot is opened. */
 export function appResources(options: Options) {
   const { store, appId, instanceId, signal } = options;

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -25,7 +26,7 @@ import { changedSince } from '../src/webui/process.js';
 import { inspectConfig } from '../src/webui/inspect.js';
 import { ServiceJobs, LiveMirror, type LivePacket } from '../src/webui/daemon.js';
 import { html } from '../src/webui/public/lib.js';
-import { ForgetMemoryModal, MemoryDetailModal } from '../src/webui/public/memory-modals.js';
+import { MemoryDetailModal } from '../src/webui/public/memory-modals.js';
 import { WorkbenchPage } from '../src/webui/public/pages/workbench.js';
 import { LifeReader as LifeReaderClass, type LifeReader } from '../src/webui/reader.js';
 import { AppManager } from '../src/app-manager.js';
@@ -37,7 +38,7 @@ import { createTools } from '../src/tools.js';
 import { contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
-import { daemonStatus, handleControl, requestControl, serveControl } from '../src/control.js';
+import { daemonStatus, handleControl, serveControl } from '../src/control.js';
 import { Monitor } from '../src/monitor.js';
 import { deferred, event, fixture } from './helpers.js';
 import { installPackagedApp, installStaticPackageApp } from './packaged-apps.js';
@@ -183,7 +184,7 @@ test('persistent SQLite contention is bounded and does not become a migration er
   assert.equal((await call('/api/overview')).status, 200);
 }));
 
-test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resubscribes without a cursor after offline forget', async t => {
+test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resubscribes without a cursor after legacy offline deletion', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'webui-forget-'));
   const database = join(dir, 'life.sqlite');
   const { cfg, store, brain, faux } = fixture(undefined, new Store(database));
@@ -219,7 +220,7 @@ test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resu
   }, { timeout: 5000 });
   await stopControl();
   await waitForConnection(false);
-  await requestControl(cfg, { args: ['memory', 'forget', memory.id], yes: true });
+  legacyV04(store).forget(memory.id);
   assert.equal(store.memory(memory.id), undefined);
   assert.doesNotMatch(JSON.stringify(store.logs(50)), /thought_xray|Private title/);
   const received: LivePacket[] = [];
@@ -342,7 +343,7 @@ test('overview distinguishes a restored database from ordinary writes and counts
   try {
     assert.match(initial.dbId, /^[a-f0-9]{16}$/);
     assert.deepEqual(initial, { dbId: initial.dbId, forgetSeq: 0, lastForgetTraceId: 0 });
-    assert.equal(store.setting('forgetSeq'), 0);
+    assert.equal(store.setting('forgetSeq', 0), 0);
     store.db.exec("DELETE FROM settings WHERE key='forgetSeq'"); // Simulate an older snapshot.
     target = event(store, 'snapshot target').id;
     backup = createBackup(configPath, config, join(dir, 'snapshots'), undefined, store).backupDir;
@@ -351,11 +352,11 @@ test('overview distinguishes a restored database from ordinary writes and counts
     assert.deepEqual(await revision(), initial);
     store.db.exec(`CREATE TEMP TRIGGER reject_forget BEFORE INSERT ON trace WHEN NEW.kind='memory_forgotten'
       BEGIN SELECT RAISE(ABORT, 'cannot log forget'); END`);
-    assert.throws(() => store.forget(target), /cannot log forget/);
+    assert.throws(() => legacyV04(store).forget(target), /cannot log forget/);
     assert.deepEqual(await revision(), initial);
     assert.ok(store.event(target));
     store.db.exec('DROP TRIGGER reject_forget');
-    for (let i = 0; i < 4; i++) store.forget(event(store, 'temporary ' + i).id);
+    for (let i = 0; i < 4; i++) legacyV04(store).forget(event(store, 'temporary ' + i).id);
     const advanced = await revision();
     assert.equal(advanced.dbId, initial.dbId);
     assert.equal(advanced.forgetSeq, 4);
@@ -368,14 +369,15 @@ test('overview distinguishes a restored database from ordinary writes and counts
   assert.match(restored.dbId, /^[a-f0-9]{16}$/);
   assert.notEqual(restored.dbId, initial.dbId);
   assert.deepEqual(restored, { dbId: restored.dbId, forgetSeq: 0, lastForgetTraceId: 0 });
-  await requestControl(config, { args: ['memory', 'forget', target], yes: true }, configPath);
+  const priorWriter = new Store(config.database);
+  try { legacyV04(priorWriter).forget(target); } finally { priorWriter.close(); }
   const next = await revision();
   assert.equal(next.dbId, restored.dbId);
   assert.equal(next.forgetSeq, 1);
   assert.ok(next.lastForgetTraceId > 0);
 }));
 
-test('switching or closing a memory modal aborts the pending detail or deletion preview request', async t => {
+test('switching or closing a memory modal aborts the pending detail request', async t => {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
   const root = document.querySelector('main')!;
   const globals = { window, document, addEventListener() {}, removeEventListener() {} };
@@ -403,12 +405,6 @@ test('switching or closing a memory modal aborts the pending detail or deletion 
   assert.deepEqual(requests.map(({ init }) => init.signal?.aborted), [true, false]);
   await act(() => { render(null, root); });
   assert.equal(requests[1]!.init.signal?.aborted, true);
-  await act(() => { render(html`<${ForgetMemoryModal} entry=${{ id: 'm:second', title: 'Note' }} />`, root); });
-  assert.equal(requests[2]!.url, '/api/memory/m%3Asecond/forget');
-  assert.equal(requests[2]!.init.body, '{}');
-  assert.equal(requests[2]!.init.signal?.aborted, false);
-  await act(() => { render(null, root); });
-  assert.equal(requests[2]!.init.signal?.aborted, true);
 });
 
 test('a mounted workbench drops action lists, open receipts and pending reads on offline and live forgets', async t => {
@@ -477,7 +473,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   assert.match(root.textContent!, /Private receipt/);
   await act(() => { [...root.querySelectorAll('button')].find(button => button.textContent === 'Re-check')!.click(); });
   assert.equal(reads.health, 2);
-  store.forget(source.id);
+  legacyV04(store).forget(source.id);
   assert.doesNotMatch(JSON.stringify(reader.actionDetail(action.id)), /Private argument|Private receipt/);
   const first = reader.forgetRevision();
   await show(first);
@@ -488,7 +484,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   assert.match(root.textContent!, /Later receipt/);
   await open(pending.id);
   assert.equal(reads.detail, 2);
-  store.forget(later.id);
+  legacyV04(store).forget(later.id);
   const second = reader.forgetRevision();
   await show(first, second.lastForgetTraceId);
   assert.deepEqual(inFlight.map(signal => signal.aborted), [true, true]);
@@ -499,7 +495,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   await show(second);
   assert.equal(reads.health, 4, 'polling the same live forget must not close a new inspector');
   assert.ok(root.querySelector('[role="dialog"]'));
-  store.forget(event(store, 'pruned before polling').id);
+  legacyV04(store).forget(event(store, 'pruned before polling').id);
   store.retain(1, Date.now() + 2 * 86_400_000);
   assert.equal(reader.forgetRevision().lastForgetTraceId, 0);
   await show();
@@ -1421,7 +1417,7 @@ test('model assignments round-trip through the page with readiness, inheritance 
 }));
 
 test('with no daemon the page refuses control and memory changes instead of opening the life database', () => page(async (call, dir) => {
-  for (const [path, body] of [['/api/control', { args: ['pause'] }], ['/api/memory/m%3A1/forget', { yes: true }], ['/api/memory/m%3A1/correct', { content: 'Corrected' }], ['/api/memory/m%3A1/retire', {}]] as const) {
+  for (const [path, body] of [['/api/control', { args: ['pause'] }], ['/api/memory/m%3A1/weaken', {}], ['/api/memory/m%3A1/restore', {}], ['/api/memory/m%3A1/correct', { content: 'Corrected' }], ['/api/memory/m%3A1/retire', {}]] as const) {
     const refused = await call(path, { method: 'POST', body });
     assert.equal(refused.status, 409); assert.match(JSON.stringify(refused.body), /daemon is not running/);
   }
@@ -1939,13 +1935,13 @@ test('credential rotation cannot turn an old v1 store into policy, persona or te
   }
 }));
 
-test('WebUI annotates only the exact daemon forget plan, preserving privacy, lookup and confirmation', () => page(async (call, dir) => {
+test('WebUI rejects obsolete forget requests and keeps evidence through weakening, retirement and restoration', () => page(async (call, dir) => {
   const configPath = join(dir, 'config.json');
   const cfg = loadConfig(configPath);
   const store = new Store(cfg.database);
-  const controls: boolean[] = [];
+  const controls: string[] = [];
   const control = await serveControl(cfg.socket, request => {
-    if (request.args[1] === 'forget') controls.push(Boolean(request.yes));
+    if (request.args[0] === 'memory') controls.push(request.args[1]!);
     return handleControl(store, request);
   }, undefined, { configPath, database: cfg.database });
   try {
@@ -1966,7 +1962,6 @@ test('WebUI annotates only the exact daemon forget plan, preserving privacy, loo
     const wake = store.schedule('Bring the book', 'commitment', Date.now() + 86400000, [message.id]);
     const pursuit = store.updatePursuit({ title: 'Reading', progress: 'On chapter one', fictional: false }, [message.id], true);
     store.setActivity('Choose a book', [message.id]);
-    const plan = store.forgetPlan(memory.id);
     const before = store.db.prepare('SELECT total_changes() AS changes').get();
     const url = '/api/memory/' + encodeURIComponent(memory.id);
     const detail = (await call(url)).body;
@@ -1975,36 +1970,43 @@ test('WebUI annotates only the exact daemon forget plan, preserving privacy, loo
     assert.equal(detail.sources.find((row: any) => row.id === message.id).actorRef, actor);
     const results = await call('/api/memories?query=' + encodeURIComponent(memory.id));
     assert.deepEqual(results.body.items.map((row: any) => row.id), [memory.id]);
-    const preview = url + '/forget';
-    assert.equal((await call(preview, { method: 'POST', headers: { Authorization: '' } })).status, 401);
-    assert.equal((await call(preview, { method: 'POST', headers: { Origin: 'https://invalid.example' } })).status, 403);
-    const { status, body } = await call(preview, { method: 'POST' });
-    assert.equal(status, 200);
-    assert.deepEqual(controls, [false]);
-    assert.deepEqual(body.affectedIds, plan);
-    assert.deepEqual(body.affectedItems.map((row: any) => row.id), plan);
-    const item = (id: string) => body.affectedItems.find((row: any) => row.id === id);
-    assert.equal(item(memory.id).title, memory.title);
-    assert.equal(item(next.id).entityType, 'memory');
-    assert.match(item(message.id).excerpt, /Saturday at noon/);
-    assert.equal(item(message.id).actorName, 'Mira');
-    assert.equal(item(privateMessage.id).excerpt, undefined);
-    assert.equal(item(app.id).excerpt, undefined);
-    assert.equal(item(wake.id).title, wake.title);
-    assert.equal(item(pursuit.id).title, pursuit.title);
-    assert.equal(item('state:activity').title, 'Choose a book');
-    assert.doesNotMatch(JSON.stringify(body), /--yes|private text|secret-not-for-display|sk-old|hidden-payload|full memory body|untrusted app result/);
+    assert.equal(detail.recallDetail, 'full');
+    const post = (verb: string, body = {}) => call(url + '/' + verb, { method: 'POST', body });
+    for (const body of [{}, { yes: true }, { yes: true, deleteDrawings: true, planVersion: 'legacy' }]) {
+      const response = await post('forget', body);
+      assert.equal(response.status, 404);
+      assert.doesNotMatch(JSON.stringify(response.body), /private text|secret-not-for-display|sk-old|hidden-payload|full memory body|untrusted app result/);
+    }
+    assert.deepEqual(controls, []);
     assert.deepEqual(store.db.prepare('SELECT total_changes() AS changes').get(), before);
-    assert.deepEqual(store.forgetPlan(memory.id), plan);
-    assert.equal(store.setting('forgetSeq'), 0);
-    const confirmation = await call(preview, { method: 'POST', body: { yes: true } });
-    assert.deepEqual(controls, [false, true]);
-    assert.deepEqual(confirmation.body, { forgotten: plan });
-    assert.equal(store.setting('forgetSeq'), 1);
-    assert.equal((await call(url)).body, null);
-    assert.equal(store.event(message.id), undefined);
-    assert.equal(store.memory(next.id), undefined);
-    assert.equal(store.settings().activity, '');
+    const revision = async () => (await call('/api/overview')).body.memoryRevision;
+    const initial = await revision();
+    assert.equal((await post('weaken')).status, 200);
+    assert.notEqual(await revision(), initial);
+    assert.notEqual((await call(url)).body.recallDetail, 'full');
+    assert.equal((await post('retire')).status, 200);
+    assert.equal((await call(url)).body.memory.active, false);
+    assert.deepEqual((await call('/api/memories?query=' + memory.id)).body.items, []);
+    const history = (await call('/api/memories?active=inactive&query=' + memory.id)).body;
+    assert.ok(history.items[0].retired);
+    assert.equal((await post('restore')).status, 200);
+    assert.equal((await call(url)).body.memory.active, true);
+    assert.deepEqual(controls, ['weaken', 'retire', 'restore']);
+    assert.ok(store.event(message.id) && store.event(privateMessage.id) && store.event(app.id));
+    assert.ok(store.memory(next.id));
+    assert.equal(store.settings().activity, 'Choose a book');
+    assert.ok(store.wakes().some(item => item.id === wake.id));
+    assert.ok(store.pursuits().some(item => item.id === pursuit.id));
+    assert.equal(store.setting('forgetSeq', 0), 0);
+    const corrected = await post('correct', { content: 'Updated takeaway' });
+    assert.equal(corrected.status, 200);
+    const old = (await call(url)).body;
+    assert.equal(old.memory.active, false);
+    assert.ok(!old.memory.retired);
+    assert.equal(old.supersededBy[0].id, corrected.body.id);
+    assert.ok((await post('restore')).status >= 400);
+    assert.equal(store.memory(corrected.body.id)?.active, true);
+    assert.equal(store.memory(memory.id)?.active, false);
   } finally {
     control.closeClients();
     await new Promise<void>(resolve => control.close(() => resolve()));
@@ -2012,85 +2014,29 @@ test('WebUI annotates only the exact daemon forget plan, preserving privacy, loo
   }
 }));
 
-test('WebUI drawing authorization is scoped to this preview, accepts unrelated arrivals and returns fresh plans on 409', () => page(async (call, dir) => {
-  const configPath = join(dir, 'config.json');
-  const cfg = loadConfig(configPath);
-  const store = new Store(cfg.database);
-  const control = await serveControl(cfg.socket, req => handleControl(store, req), undefined, { configPath, database: cfg.database });
-  try {
-    const root = event(store, '雾港 H7');
-    const post = (body: unknown = {}) => call('/api/memory/' + encodeURIComponent(root.id) + '/forget', { method: 'POST', body });
-    const initial = (await post()).body;
-    assert.equal(initial.hasDrawings, false);
-    const gallery = new DrawingLibrary(store.db, join(dir, 'pictures'));
-    const add = async () => {
-      const id = 'drawing:' + crypto.randomUUID();
-      const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQYlWP4/eMzQcQwqohhEAYBAAyyoXAZ6dyqAAAAAElFTkSuQmCC', 'base64');
-      await gallery.save(id, png, 'png', { prompt: 'private prompt', createdAt: Date.now(), model: 'fixture', sources: gallery.sources([root.id]) });
-      return id;
-    };
-    const first = await add();
-    for (const body of [{ yes: true }, { yes: true, planVersion: initial.planVersion, deleteDrawings: true }]) {
-      const conflict = await post(body);
-      assert.equal(conflict.status, 409);
-      assert.equal(conflict.body.code, 'FORGET_PLAN_CHANGED');
-      assert.deepEqual(conflict.body.preview.drawings.active, [first]);
-      assert.doesNotMatch(JSON.stringify(conflict.body), /private prompt/);
-    }
-    const plan = (await post()).body;
-    assert.equal(plan.hasDrawings, true);
-    assert.equal((await post({ yes: true, planVersion: plan.planVersion })).status, 409);
-    const second = await add();
-    const changed = await post({ yes: true, planVersion: plan.planVersion, deleteDrawings: true });
-    assert.equal(changed.status, 409);
-    const latest = changed.body.preview;
-    assert.equal(latest.drawings.total, 2);
-    assert.ok(store.event(root.id) && gallery.image(first) && gallery.image(second));
-    assert.equal(store.setting('forgetSeq'), 0);
-    const other = event(store, 'unrelated');
-    assert.equal((await post()).body.planVersion, latest.planVersion);
-    const confirmed = await post({ yes: true, planVersion: latest.planVersion, deleteDrawings: true });
-    assert.equal(confirmed.status, 200);
-    assert.deepEqual(confirmed.body.forgotten, latest.affectedIds);
-    assert.ok(store.event(other.id));
-    for (const id of [first, second]) {
-      for (const suffix of ['', '/image', '/image?thumbnail=only']) {
-        assert.equal((await call('/api/gallery/' + encodeURIComponent(id) + suffix)).status, 404);
-      }
-    }
-    assert.equal((await call('/api/gallery?includeDeleted=true')).body.total, 0);
-  } finally {
-    control.closeClients();
-    await new Promise<void>(resolve => control.close(() => resolve()));
-    store.close();
-  }
-}));
-
-test('memory forget POST dispatches once under a write lock or stale confirmation', () => page(async (call, dir) => {
+test('memory management POST dispatches once under a write lock', () => page(async (call, dir) => {
   const configPath = join(dir, 'config.json');
   const cfg = loadConfig(configPath);
   const store = new Store(cfg.database);
   const other = new DatabaseSync(cfg.database);
-  const root = event(store, 'single dispatch');
+  const root = store.writeMemory({ kind: 'note', title: 'Note', content: 'Protected', importance: 5, sources: [event(store).id] }, true);
   let requests = 0;
   const server = await serveControl(cfg.socket, request => {
-    if (request.args[1] === 'forget') requests++;
+    if (request.args[1] === 'retire') requests++;
     return handleControl(store, request);
   }, undefined, { configPath, database: cfg.database });
-  const url = '/api/memory/' + encodeURIComponent(root.id) + '/forget';
+  const url = '/api/memory/' + encodeURIComponent(root.id) + '/retire';
   try {
     store.db.exec('PRAGMA busy_timeout=10');
     other.exec('BEGIN IMMEDIATE');
-    const locked = await call(url, { method: 'POST', body: { yes: true } });
+    const locked = await call(url, { method: 'POST', body: {} });
     assert.match(locked.body.error, /locked|busy/i);
     assert.equal(requests, 1);
     other.exec('ROLLBACK');
-    const stale = await call(url, { method: 'POST', body: { yes: true, planVersion: 'stale' } });
-    assert.equal(stale.status, 409);
-    assert.equal(stale.body.code, 'FORGET_PLAN_CHANGED');
+    assert.ok(store.memory(root.id)?.active);
+    assert.equal((await call(url, { method: 'POST', body: {} })).status, 200);
     assert.equal(requests, 2);
-    assert.ok(store.event(root.id));
-    assert.equal(store.setting('forgetSeq'), 0);
+    assert.ok(store.memory(root.id)?.retired);
   } finally {
     other.close();
     server.closeClients();

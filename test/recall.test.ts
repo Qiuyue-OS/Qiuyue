@@ -1,10 +1,11 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
 import { Store } from '../src/store.js';
 import { handleControl } from '../src/control.js';
-import { EmbeddingClient, SemanticRecall, adaptiveThreshold, contextBoost, fadingPenalty, memoriesInView, memoryLines, queryText } from '../src/recall.js';
+import { EmbeddingClient, SemanticRecall, adaptiveThreshold, contextBoost, memoriesInView, memoryLines, queryText } from '../src/recall.js';
 import type { Embedder } from '../src/embedding.js';
 import { deferred, event, fixture } from './helpers.js';
 import { topics, embeddingConfig } from './embedding-helpers.js';
@@ -65,7 +66,7 @@ test('a correction replaces what is recalled, forgetting removes vectors, a rest
     const asked = event(store, '夜曲练得怎么样');
     await recall.idle();
     assert.deepEqual(recall.recall([asked]).map(item => item.memory.id), [corrected.id]);
-    store.forget(corrected.id);
+    legacyV04(store).forget(corrected.id);
     assert.deepEqual(vectorRows(store), [[lunch.id, 'topics']]);
     assert.deepEqual(recall.recall([asked]), []);
     await recall.stop();
@@ -236,7 +237,7 @@ test('what comes to mind is counted once a thought, with how alike it was, and t
     assert.equal(store.recalls(song.id)?.spontaneous, 2); assert.equal(noted().length, 2);
     // Its text was never in the trace, and its count leaves with it (ADR-0003).
     assert.doesNotMatch(JSON.stringify(noted()), /夜曲|破音/);
-    store.forget(song.id);
+    legacyV04(store).forget(song.id);
     assert.equal(store.recalls(song.id), undefined);
     assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM memory_recalls').get()!.n), 0);
   } finally { await recall.stop(); store.close(); }
@@ -297,19 +298,9 @@ test('quoted messages enrich incoming recall queries, long messages are truncate
   } finally { await recall.stop(); store.close(); }
 });
 
-test('fading gradually recedes old low-importance trivia from spontaneous recall while preserving high-importance, recalled, and deliberate recall', async () => {
+test('fading preserves high-importance and deliberate recall without strengthening repeated access', async () => {
   const DAY = 86_400_000;
   const now = Date.now();
-  // Pure helper invariants: zero within grace period, grows with age, resists high importance and recalls, strictly bounded.
-  assert.equal(fadingPenalty({ importance: 1, createdAt: now - 2 * DAY, spontaneous: 0, deliberate: 0 }, now), 0);
-  const oldTrivia = fadingPenalty({ importance: 1, createdAt: now - 90 * DAY, spontaneous: 0, deliberate: 0 }, now);
-  const oldImportant = fadingPenalty({ importance: 9, createdAt: now - 90 * DAY, spontaneous: 0, deliberate: 0 }, now);
-  const oldRecalled = fadingPenalty({ importance: 1, createdAt: now - 90 * DAY, spontaneous: 3, deliberate: 2, lastRecalledAt: now - 5 * DAY }, now);
-  assert.ok(oldTrivia > 0.08 && oldTrivia <= 0.11, `expected bounded trivia penalty, got ${oldTrivia}`);
-  assert.ok(oldImportant < 0.02, `expected low high-importance penalty, got ${oldImportant}`);
-  assert.ok(oldRecalled < oldTrivia / 4, `expected recalled memory to resist fading, got ${oldRecalled} vs ${oldTrivia}`);
-
-  // End-to-end: cosine similarity 0.70 against threshold 0.65 -> old trivia fades out, while important & recalled stay in view.
   const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
   const embedder: Embedder = {
     model: 'fading-test',
@@ -337,7 +328,7 @@ test('fading gradually recedes old low-importance trivia from spontaneous recall
     const got = recall.recall([query], now).map(item => item.memory.id);
     assert.ok(!got.includes(trivia.id), 'old low-importance trivia should recede from spontaneous recall');
     assert.ok(got.includes(important.id), 'old high-importance memory should resist fading');
-    assert.ok(got.includes(recalled.id), 'frequently/recently recalled memory should resist fading');
+    assert.ok(!got.includes(recalled.id), 'automatic presentation and access counters cannot reinforce a memory');
     // At day 1 (before fading), the trivia WOULD have come to mind spontaneously.
     assert.ok(recall.recall([query], now - 89 * DAY).some(item => item.memory.id === trivia.id));
     // Even after fading, deliberate recall still finds the trivia reliably!
@@ -619,7 +610,7 @@ test('only explicit historical searches backfill inactive versions after an embe
     assert.equal((await recall.search('strings', 8, [], true))[0]?.id, item.id);
     assert.equal(calls.flat().filter(text => text.includes('cello')).length, 1);
     assert.equal(recall.loadedVectorMemoryCount, 1);
-    store.forget(item.id);
+    legacyV04(store).forget(item.id);
     assert.deepEqual(await recall.search('strings', 8, [], true), []);
     assert.ok(!store.memoryVectors('two').some(row => row.memoryId === item.id));
   } finally { await recall.stop(); store.close(); }
@@ -652,7 +643,7 @@ test('a historical search has a bounded backfill and never revives an item forgo
   } finally { await recall.stop(); }
   const removed = inactive(Array.from({ length: 20 }, (_, i) => '夜曲 private detail ' + i).join('\n'));
   const during = topics('topics', texts => {
-    if (texts.some(t => t.includes('private detail 0'))) store.forget(removed.id);
+    if (texts.some(t => t.includes('private detail 0'))) legacyV04(store).forget(removed.id);
     return undefined;
   });
   const next = new SemanticRecall(cfg, store, during);

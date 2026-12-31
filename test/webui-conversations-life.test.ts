@@ -546,7 +546,7 @@ test('Case 3: zero false-409 on live appends vs deterministic 409/404 on forget,
 
     // (a) forgetSeq bump -> 409
     const dbForget = new DatabaseSync(env.dbPath);
-    dbForget.prepare("UPDATE settings SET value='1' WHERE key='forgetSeq'").run();
+    dbForget.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES ('forgetSeq','1')").run();
     dbForget.close();
     const afterForget = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(cursor1)}&revision=${encodeURIComponent(rev1)}`);
     assert.equal(afterForget.status, 409);
@@ -1265,7 +1265,7 @@ test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after forget;
     // Simulate Store.forget deleting the private chat message and bumping forgetSeq.
     const dbForget = new DatabaseSync(env.dbPath);
     dbForget.prepare("DELETE FROM events WHERE id='e:p1-msg'").run();
-    dbForget.prepare("UPDATE settings SET value='1' WHERE key='forgetSeq'").run();
+    dbForget.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES ('forgetSeq','1')").run();
     dbForget.close();
 
     const stale = await env.req(`/api/life-feed?category=all&limit=2&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`);

@@ -47,7 +47,7 @@ ctx.tool({
 - `image({ id, index })` and `image({ id, url })` use the same image lookup as `view_event_image`. A URL must appear in the retained source. History scope, network permissions, and host fetch checks still apply. Lookup validates the selection synchronously. The deferred loader checks the retained event again before and after reading and stops with its owning App.
 - `begin(kind, options)` requires a writable tool. It records the current triggers, any explicit `eventIds`, and any `parents` owned by the same App instance. The ID has the form `resource:<uuid>`. Explicit events enter the thought's sources after the whole list has passed validation. An App with its own existing job format can instead call `sources(eventIds)` for the visible creation sources.
 - `pending()` lists only this App instance's unfinished jobs. On restart, reconcile them with local evidence. Preserve uncertainty about remote actions. A pending job alone never authorizes a retry.
-- `finish(id, result)` saves optional media and emits one self-origin event with kind `app:<instance>:<kind>`, `payload.resourceId`, and optional `payload.data`. Both changes commit together. Duplicate completions and late callbacks for forgotten jobs return `false`.
+- `finish(id, result)` saves optional media and emits one self-origin event with kind `app:<instance>:<kind>`, `payload.resourceId`, and optional `payload.data`. Both changes commit together. Duplicate completions and callbacks for missing jobs return `false`.
 - `read(id)` returns the instance's completed media. `uses(id)` returns the recorded action IDs, timestamps and outcomes for that resource. A recorded attempt may have an unknown outcome.
 - Pending state and completion metadata each have a 128 KiB JSON limit. Supply at most 20 MiB of media per resource. Keep credentials, external file paths and raw bytes out of JSON. The host stores the media bytes in the life database, separately from action arguments and working context. They count towards snapshot size.
 
@@ -79,6 +79,6 @@ Register subscriptions in setup. The producer App, instance and local event kind
 
 ## Retention and compatibility
 
-Forgetting a source follows the saved dependencies into pending jobs, completed media, their completion events and recorded uses. It works even if the producing App has been removed. Independent sources of a derived resource survive. App-owned caches outside this interface still require cleanup through `ctx.history.subscribeForgotten`.
+Sources document how a resource was created. [Memory changes](adr/0042-revise-and-retire-memories-without-erasing-history.md) leave pending jobs, completed media, their events and recorded uses intact. Each App manages its own caches. The deprecated `ctx.history.subscribeForgotten` hook serves only outstanding cleanup from earlier releases.
 
 The existing [Gallery](adr/0018-draw-apart-from-the-thought-and-send-drawings-by-their-id.md) keeps its `drawing:<uuid>` IDs, original files, thumbnails, catalog, pending jobs and version-checked deletion workflow. The same action ledger records uses of both formats. Old ledgers keep their historical media field interpretation. The host adds the resource table and a nullable list of media references on each action when opening an existing profile.

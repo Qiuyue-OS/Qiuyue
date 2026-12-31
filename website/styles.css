@@ -137,10 +137,6 @@
   --site-own: #ffe9a2;
   --radius-field: 10px;
   --type-heading: 18px;
-  --site-danger: #a0302a;
-  --site-danger-line: #e8c6c2;
-  --site-notice: #6b4608;
-  --site-danger-hover: #87251f;
   --site-deleted-bg: #f7eeec;
   --site-deleted: #7d5a55;
   --site-inserted-bg: #eaf4ed;
@@ -681,19 +677,13 @@ button.msg[aria-pressed="true"] .bubble { border-color: var(--accent); box-shado
 .memo-actions button { min-height: 40px; min-width: 76px; padding: 0 var(--space-group); border: 1px solid var(--line-strong); border-radius: var(--radius-control); background: var(--white); font-size: var(--type-body); color: var(--ink); }
 .memo-actions button:hover { border-color: var(--ink); }
 .memo-actions [aria-expanded="true"] { border-color: var(--ink); background: var(--ink); color: var(--white); }
-.memo-actions .danger { margin-left: auto; color: var(--site-danger); }
-.memo-actions .danger[aria-expanded="true"] { border-color: var(--site-danger); background: var(--site-danger); color: var(--white); }
 .memo-status { margin-top: var(--space-field); color: var(--site-ok); }
 .memo-status:empty { display: none; }
 .panel { margin-top: var(--space-group); padding: var(--space-group) var(--space-panel); border: 1px solid var(--line); border-radius: var(--radius-card); animation: fade var(--motion-reveal) ease; }
 @keyframes fade { from { opacity: .3; } }
-.panel-danger { border-color: var(--site-danger-line); }
 .panel-title { font-size: var(--type-reading); font-weight: 600; color: var(--ink); }
 .panel-note { margin-top: var(--space-tight); color: var(--muted); }
-.panel-warn { margin-top: var(--space-item); padding: var(--space-item) var(--space-row); border-radius: var(--radius-field); background: var(--site-warn-soft); color: var(--site-notice); }
 .panel-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-control); margin-top: var(--space-row); }
-.btn-danger { background: var(--site-danger); color: var(--white); }
-.btn-danger:hover { background: var(--site-danger-hover); }
 button:disabled { opacity: .45; cursor: default; }
 .sources li { padding: var(--space-item) 0; border-top: 1px solid var(--line); }
 .sources { margin-top: var(--space-control); }
@@ -713,13 +703,8 @@ textarea { display: block; width: 100%; margin-top: var(--space-item); padding: 
 .version { display: flex; align-items: baseline; gap: var(--space-item); margin-top: var(--space-control); color: var(--ink); overflow-wrap: anywhere; }
 .version .tag { flex: none; }
 .version.old { color: var(--muted); }
-.records { margin-top: var(--space-control); }
-.records li { display: flex; align-items: baseline; gap: var(--space-item); padding: var(--space-control) 0; border-top: 1px solid var(--line); color: var(--ink); overflow-wrap: anywhere; }
-.records li > .tag { flex: none; }
-.records li > span:last-child { min-width: 0; }
 .memo.is-retired .memo-content { color: var(--muted); background: var(--site-retired); }
 .memo.is-retired .avatar { background: var(--wash); color: var(--muted); }
-.memo-gone { padding: var(--space-layout) var(--space-section); text-align: center; font-size: var(--type-reading); color: var(--muted); }
 .card-foot { display: flex; justify-content: flex-end; padding: var(--space-compact) var(--space-row); border-top: 1px solid var(--line); }
 .reset { display: inline-flex; align-items: center; gap: var(--space-inline); min-height: 36px; padding: 0 var(--space-item); border: 0; border-radius: var(--radius-chip); background: none; font-size: var(--type-body); color: var(--muted); }
 .reset:hover { color: var(--accent); }
@@ -981,7 +966,6 @@ dialog::backdrop { background: var(--site-backdrop); -webkit-backdrop-filter: bl
   .memo-content { font-size: var(--type-intro); padding: var(--space-row); }
   .memo-actions { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-compact); }
   .memo-actions button { min-width: 0; padding: 0 var(--space-tight); }
-  .memo-actions .danger { margin-left: 0; }
   .panel { padding: var(--space-row); }
   .source-head { gap: var(--space-hairline) var(--space-control); }
   .source-head time { margin-left: 0; }

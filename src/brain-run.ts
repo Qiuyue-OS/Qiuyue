@@ -36,6 +36,9 @@ export class BrainRun {
   readonly broughtToMind = new Set<string>();
   /** Spontaneous recollections staged for the prepared request; committed only after a turn completes cleanly. */
   readonly pendingRecalls = new Map<string, number>();
+  /** A thought may bring back one dormant cue, even across steering and retries. */
+  dormantCueId?: string;
+  pendingDormantCueId?: string;
   /** Cached Stage-2 reranked recollections for the current observation set so multi-turn tool loops do not re-call the reranker. */
   rerankCache?: { key: string; recalled: Recollection[] };
   readonly requestSources = new Set<string>();

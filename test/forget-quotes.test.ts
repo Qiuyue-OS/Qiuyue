@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -30,10 +31,10 @@ test('forgetting a quoted message takes what rests on a reply to it, but keeps t
     assert.deepEqual(memory.sources, [reply.id]);
     assert.deepEqual([...f.brain.thought.triggers], [reply.id]);
     const derived = store.writeMemory({ kind: 'note', title: 'diary', content: 'tea time', importance: 5, sources: [memory.id] }, false);
-    const plan = store.forgetPlan(original.id);
+    const plan = legacyV04(store).forgetPlan(original.id);
     assert.deepEqual(new Set(plan), new Set([memory.id, derived.id, original.id]));
     assert.ok(store.event(original.id));
-    assert.deepEqual(store.forget(original.id), plan);
+    assert.deepEqual(legacyV04(store).forget(original.id), plan);
     assert.equal(store.search('tea time', 8, [], true).length, 0);
     assert.equal(store.event(reply.id)?.text, 'yes');
     assert.equal(store.event(other.id)?.text, 'coffee');
@@ -53,7 +54,7 @@ test('forgetting a memory about a reply leaves the quoted message, and what rest
     const aboutIt = store.writeMemory({ kind: 'experience', title: 'news', content: 'Seven shared big news', importance: 8, sources: [announcement.id] }, false);
     const reply = say(2, 8, 'lol', 1);
     const laugh = store.writeMemory({ kind: 'experience', title: 'laugh', content: 'Eight laughed', importance: 2, sources: [reply.id] }, false);
-    assert.deepEqual(new Set(store.forget(laugh.id)), new Set([laugh.id, reply.id]));
+    assert.deepEqual(new Set(legacyV04(store).forget(laugh.id)), new Set([laugh.id, reply.id]));
     assert.ok(store.event(announcement.id));
     assert.ok(store.memory(aboutIt.id));
   } finally { store.close(); }
@@ -79,7 +80,7 @@ test('forget invalidates queued and in-flight embeddings that included a quote',
     recall.start();
     const active = say(43, 'one', true), queued = say(44, 'two', true);
     assert.deepEqual(calls, [['tea one']]);
-    store.forget(original.id);
+    legacyV04(store).forget(original.id);
     hold.resolve();
     await recall.idle();
     assert.equal(calls.length, 1);
@@ -126,10 +127,10 @@ for (const platform of ['telegram', 'discord']) {
       store.finishAction(early.id, 'success', result);
       store.finishAction(unrelated.id, 'success', result);
       const quotedBefore = tg ? store.beginAction('quoting', 'reply', { text: 'earlier', reply_parameters: { message_id: 22, quote: 'selected words' } }, [], [], null, original.source!.conversation!).action : undefined;
-      const preview = store.forgetPlan(original.id);
+      const preview = legacyV04(store).forgetPlan(original.id);
       assert.deepEqual(new Set(preview), new Set([original.id, edited.id, memory.id, wake.id]));
       assert.match(JSON.stringify(store.event(reply.id)), /blue_photo/);
-      assert.deepEqual(store.forget(original.id), preview);
+      assert.deepEqual(legacyV04(store).forget(original.id), preview);
       assert.deepEqual(store.actionById(action.id)?.result, { redacted: true });
       store.finishAction(late.id, 'success', result);
       // An action that only quoted the forgotten message keeps its own words and outcome, without the quote.
@@ -190,7 +191,7 @@ for (const platform of ['telegram', 'discord']) {
       const memory = store.writeMemory({ kind: 'experience', title: 'exchange', content: 'the sky and my reply', importance: 5, sources: [original.id, echo.id] }, false);
       const before = tg ? store.beginAction('before', 'reply', { text: 'earlier', reply_parameters: { message_id: 22, quote: 'sky' } }, [], [], null, chat).action : undefined;
       if (before) store.finishAction(before.id, 'success', { message_id: 45, chat: { id: 5 }, text: 'earlier', quote: { text: 'sky', position: 0 } });
-      store.forget(memory.id);
+      legacyV04(store).forget(memory.id);
       if (before) {
         assert.deepEqual(store.actionById(before.id)?.args, { text: 'earlier', reply_parameters: { message_id: 22 } });
         assert.deepEqual(store.actionById(before.id)?.result, { message_id: 45, chat: { id: 5 }, text: 'earlier' });
@@ -249,9 +250,9 @@ test('a missing echo only reaches quotes of a verified own send within the exact
     const gone = affected.map(event => note(event.id));
     const kept = retained.map(event => note(event.id));
     const second = store.schedule('second', 'commitment', Date.now() + 60_000, [gone[0]!.id]);
-    const preview = store.forgetPreview(root.id);
+    const preview = legacyV04(store).forgetPreview(root.id);
     for (const item of gone) assert.ok(preview.affectedIds.includes(item.id));
-    assert.deepEqual(store.forget(root.id), preview.affectedIds);
+    assert.deepEqual(legacyV04(store).forget(root.id), preview.affectedIds);
     for (const item of affected) {
       assert.equal(store.event(item.id)?.text, 'independent');
       assert.doesNotMatch(JSON.stringify(store.event(item.id)), /quoted caption/);

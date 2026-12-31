@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -144,7 +145,7 @@ test('bounded replay restores missed events, detects gaps and never replays forg
     const gap: DisplayPacket[] = []; monitor.subscribe(cursor, packet => gap.push(packet))();
     assert.equal(gap[0]?.type, 'snapshot');
     assert.ok(gap[0]?.type === 'snapshot' && gap[0].reason);
-    store.forget(erased.id);
+    legacyV04(store).forget(erased.id);
     assert.ok(!JSON.stringify([...view.items.values()]).includes('erase-this-content'));
     const reconnect: DisplayPacket[] = []; monitor.subscribe(cursor, packet => reconnect.push(packet))();
     assert.equal(reconnect[0]?.type, 'snapshot');
@@ -184,7 +185,7 @@ test('forget during replay discards both the old ring and changes staged by the 
       packets.push(packet);
       if (packet.type === 'event' && packet.cursor.seq === 1) {
         monitor.embodimentState({ phase: 'acting', activity: 'private-staged-marker' });
-        store.forget(erased.id);
+        legacyV04(store).forget(erased.id);
       }
     })();
     assert.deepEqual(packets.map(p => `${p.type}:${p.cursor.seq}`), ['event:1', 'snapshot:6', 'ready:6']);
@@ -206,7 +207,7 @@ test('an asynchronous observer forgets in-flight replay and can unsubscribe whil
     });
     const stopped: DisplayPacket[] = [];
     monitor.subscribe(cursor, async packet => { stopped.push(packet); await release.promise; })();
-    store.forget(erased.id); release.resolve();
+    legacyV04(store).forget(erased.id); release.resolve();
     await waitFor(() => packets.at(-1)?.type === 'ready');
     assert.deepEqual(packets.map(p => `${p.type}:${p.cursor.seq}`), ['event:1', 'snapshot:5', 'ready:5']);
     assert.doesNotMatch(JSON.stringify(packets), /private-async-marker/);
@@ -224,14 +225,14 @@ test('a forget during staged delivery invalidates the rest and all concurrent li
       if (packet.type === 'ready') {
         monitor.embodimentState('thinking');
         monitor.embodimentState({ phase: 'acting', activity: 'staged-marker' });
-      } else if (packet.type === 'event') store.forget(erased.id);
+      } else if (packet.type === 'event') legacyV04(store).forget(erased.id);
     })();
     assert.deepEqual(packets.map(p => p.type), ['ready', 'event', 'snapshot']);
     assert.doesNotMatch(JSON.stringify(packets), /staged-marker|to delete/);
 
     const live: DisplayPacket[] = [];
     monitor.subscribe(undefined, packet => {
-      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.type === 'environment') store.forget(packet.change.item.id);
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.type === 'environment') legacyV04(store).forget(packet.change.item.id);
     });
     monitor.subscribe(undefined, packet => live.push(packet));
     event(store, 'private-live-marker');
@@ -247,7 +248,7 @@ test('forget from a run or resolution callback cannot publish stale observations
     const packets: DisplayPacket[] = [];
     const stop = monitor.subscribe(undefined, packet => {
       packets.push(packet);
-      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.type === 'run') store.forget(incoming.id);
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.type === 'run') legacyV04(store).forget(incoming.id);
     });
     monitor.startRun('run-id', { batchId: 'batch-id', events: [incoming] });
     stop();
@@ -261,7 +262,7 @@ test('forget from a run or resolution callback cannot publish stale observations
     packets.length = 0;
     monitor.subscribe(undefined, packet => {
       packets.push(packet);
-      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.title === 'action_resolved') store.forget(source.id);
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.title === 'action_resolved') legacyV04(store).forget(source.id);
     });
     store.resolveUnknownAction({ actionId: action.id, status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'private-evidence-marker' });
     const reset = packets.findLastIndex(p => p.type === 'snapshot');
@@ -277,7 +278,7 @@ test('forget in the first monitor suppresses a deleted thought trace for the sec
     const source = event(store);
     const memory = store.writeMemory({ kind: 'experience', title: 'private-recall-marker', content: 'A memory', importance: 5, sources: [source.id] }, false);
     first.subscribe(undefined, packet => {
-      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.title === 'thought_xray') store.forget(memory.id);
+      if (packet.type === 'event' && packet.change.type === 'item' && packet.change.item.title === 'thought_xray') legacyV04(store).forget(memory.id);
     });
     const packets: DisplayPacket[] = [];
     second.subscribe(second.snapshot().cursor, packet => packets.push(packet));
@@ -314,7 +315,7 @@ test('the initial snapshot includes embodiment even after count and byte evictio
     assert.equal(phase(), 'acting');
     for (let n = 0; n < 20; n++) event(store, `${n}` + 'x'.repeat(31_000));
     assert.equal(phase(), 'acting');
-    store.forget(first.id);
+    legacyV04(store).forget(first.id);
     assert.equal(phase(), 'idle');
   } finally { monitor.close(); store.close(); }
 });
@@ -325,7 +326,7 @@ test('a forget reaches connected viewers as the next packet, a snapshot, so they
   try {
     const source = event(store, 'Forget this line'); monitor.flush();
     const before = packets.length; const seq = packets.at(-1)!.cursor.seq;
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     // A viewer over the socket drops the connection when a sequence number is skipped, and would keep the forgotten text on screen.
     const next = packets[before]!;
     assert.equal(next.type, 'snapshot'); assert.equal(next.cursor.seq, seq + 1);
@@ -355,7 +356,7 @@ test('traffic cannot evict the active trigger from the monitor or a connected vi
     assert.equal(monitor.snapshot().items.find(item => item.id === 'run:pinned')?.text.includes('Keep this trigger'), true);
     assert.equal(view.items.get('run:pinned')?.text.includes('Keep this trigger'), true);
     assert.ok(monitor.snapshot().items.length <= 200); assert.ok(view.items.size <= 200);
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     assert.ok(!JSON.stringify(monitor.snapshot()).includes('Keep this trigger'));
     assert.ok(!JSON.stringify([...view.items.values()]).includes('Keep this trigger'));
   } finally { monitor.close(); store.close(); }
@@ -693,7 +694,7 @@ test('forgetting while a model response is in flight prevents old content return
   try {
     await entered.promise;
     const cursor = monitor.snapshot().cursor;
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     release.resolve(); await assert.rejects(running);
     const after: DisplayPacket[] = []; monitor.subscribe(cursor, packet => after.push(packet))();
     assert.ok(!JSON.stringify(after).includes('erase-in-flight'));
@@ -745,7 +746,7 @@ test('Monitor records structured actionCount and lastRun on endRun and clears la
     assert.deepEqual(snap.status.lastRun?.eventIds, [incoming.id]);
 
     // ADR-0003: forgetting must also clear cached lastRun metadata.
-    store.forget(incoming.id);
+    legacyV04(store).forget(incoming.id);
     assert.equal(monitor.snapshot().status.lastRun, undefined);
   } finally { monitor.close(); store.close(); }
 });

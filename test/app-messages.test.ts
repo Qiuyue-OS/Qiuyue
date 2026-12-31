@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -94,7 +95,7 @@ test('a static third-party segment declaration works across recovery, recall, of
     } finally { await f.close(); }
     const offline = new Store(path);
     try {
-      assert.ok(offline.forget(root).length > 1);
+      assert.ok(legacyV04(offline).forget(root).length > 1);
       assert.doesNotMatch(JSON.stringify(offline.event(id)), /paper moon/);
       assert.equal(offline.event(id)?.text, 'reply');
     } finally { offline.close(); }
@@ -146,7 +147,7 @@ test('arbitrary send names, albums, native calls and renamed cross-App actions u
     await ctx.recordAction('star', {}, async () => ({ accepted: ['reaction-id'] }), { conversation: chat });
     assert.equal(ctx.history.hasSentMessage('reaction-id', room), false);
     ctx.publish({ key: 'echo', kind: 'message', messageId: 'peer-b', text: 'echo', conversation: room, own: true });
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     assert.equal(ctx.history.messageById(room, 'peer-b'), undefined);
     assert.equal(ctx.history.hasSentMessage('direct-a', room), false);
     assert.equal(store.isMessageForgotten(chat, 'peer-b', ctx.instanceId), true);
@@ -162,7 +163,7 @@ test('forgetting scrubs only the declared quote copies from arguments and native
     const send = () => ctx.recordAction('announce', { quote: 'private copy', body: 'keep' },
       async () => ({ accepted: ['x'], copy: { body: 'private copy' } }), { conversation: chat });
     const exposed = await send();
-    store.forget(ctx.history.messageById(room, 'original')!.id);
+    legacyV04(store).forget(ctx.history.messageById(room, 'original')!.id);
     for (const id of [exposed.outcome.id, (await send()).outcome.id]) {
       assert.deepEqual(store.actionById(id)?.args, { body: 'keep' });
       assert.deepEqual(store.actionById(id)?.result, { accepted: ['x'] });
@@ -225,7 +226,7 @@ test('edits and snapshots of a sent message follow its confirmation without coun
     const retained = store.claim(10)!.events.find(e => e.kind === callback.kind)!;
     assert.ok(retained);
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM sent_message_ids WHERE action_id=?').get(edited.outcome.id)!.n, 0);
-    store.forget(original.id);
+    legacyV04(store).forget(original.id);
     assert.equal(store.event(retained.id), undefined);
     assert.deepEqual(store.actionById(edited.outcome.id)?.result, { redacted: true });
     ctx.publish({ ...callback, key: 'replay' });
@@ -243,7 +244,7 @@ test('the actual peer dispatch resolves an alias and keeps nested copies distinc
     assert.equal(sent.outcome.status, 'success');
     assert.equal(store.actionById(sent.outcome.id)?.conversation, chat);
     assert.equal(ctx.history.hasSentMessage('OK-a', room), true);
-    store.forget(ctx.history.messageById(room, 'original')!.id);
+    legacyV04(store).forget(ctx.history.messageById(room, 'original')!.id);
     assert.deepEqual(store.actionById(sent.outcome.id)?.args, { title: 'OK' });
     assert.deepEqual(store.actionById(sent.outcome.id)?.result, { receipt: { accepted: ['OK-a','OK-b'], text: 'OK' } });
   } finally { await f.close(); }
@@ -258,7 +259,7 @@ test('forgetting a parent quote also removes its nested relationship without rea
     const child = { id: 'child', channel_id: room.id, content: 'child', referenced_message: parent };
     for (const d of [first, parent, child]) ctx.publish({ kind: 'message', key: d.id, messageId: d.id, conversation: room, text: d.content, payload: { d } });
     assert.equal(ctx.history.messageById(room, child.id)?.source?.message?.quotes?.length, 2);
-    store.forget(ctx.history.messageById(room, parent.id)!.id);
+    legacyV04(store).forget(ctx.history.messageById(room, parent.id)!.id);
     assert.deepEqual(ctx.history.messageById(room, child.id)?.source?.message?.quotes, []);
     assert.equal(ctx.history.messageById(room, first.id)?.text, 'first');
     assert.doesNotMatch(JSON.stringify(ctx.history.messageById(room, child.id)), /first|parent/);

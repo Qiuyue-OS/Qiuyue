@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -84,7 +85,7 @@ for (const image of [false, true]) {
       const archived = () => f.store.db.prepare('SELECT id FROM context_records WHERE instr(message,?)').all(marker);
       assert.equal(archived().length, 1);
       const reading = f.store.recent(30).find(item => item.text.includes(marker))!;
-      f.store.forget(reading.id);
+      legacyV04(f.store).forget(reading.id);
       assert.equal(archived().length, 0);
     }
   });

@@ -40,10 +40,9 @@ import {
 } from './store/schema.js';
 import { readActionRow, readEvent, readEventRow } from './store/queries.js';
 import { databaseGuard, lockDatabase } from './store/database-lock.js';
-import type { ForgetConfirmation } from './store/forget-graph.js';
 import { databaseIdentity } from './store/drawing-files.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
-import { MemoryStore, type RecallMeta } from './store/memory.js';
+import { MemoryStore, type MemoryUse, type RecallMeta } from './store/memory.js';
 import { ConversationStore, readQuarantinedEvents, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
 import { PersonLinkStore, type PersonLink, type PersonLinkEdge, type PersonLinkProvenance } from './store/person-links.js';
 
@@ -470,7 +469,7 @@ export class Store {
     if ((input.kind === 'message' || input.kind.startsWith('notice:') || input.kind.startsWith('request:')) && !input.source) throw new Error('Platform events require a canonical source.');
     processed ||= isHeartbeat(input.kind) || input.source?.attention === 'transport';
     if (this.db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(input.key)) return;
-    // A forgotten message is not taken back, nor kept as the copy a reply carries (ADR-0003).
+    // Honor deletion markers written by earlier releases, including embedded copies (ADR-0042).
     const kept = admitted(this.db, input);
     if (!kept) return;
     input = kept;
@@ -658,7 +657,7 @@ export class Store {
     });
   }
   private requeueQuarantined(ids: readonly string[], limit: number) {
-    // A prior dismiss, forget, or explicit retry must win over automatic recovery.
+    // Prior dismissal or an explicit retry takes precedence over automatic recovery.
     const changed = this.db.prepare(`UPDATE events SET status='pending',failure_attempts=0,failure_category=NULL,quarantined_at=NULL
       WHERE id IN (SELECT id FROM events WHERE status='quarantined' AND id IN (SELECT value FROM json_each(?))
         ORDER BY at,rowid LIMIT ?) RETURNING id`).all(json(ids), limit);
@@ -720,7 +719,7 @@ export class Store {
     return this.transaction(() => {
       this.db.prepare('DELETE FROM working_context WHERE updated_at<?').run(before);
       // Keep the fallback prefix until a portable summary has committed. Expiring or
-      // forgetting the working context itself also releases these references.
+      // Replacing or expiring the working context also releases these references.
       this.db.prepare(`DELETE FROM context_records WHERE at<? AND id NOT IN (
         SELECT j.value FROM working_context,json_each(data,'$.messageIds') j
         UNION ALL SELECT j.value FROM working_context,json_each(data,'$.native.recordIds') j
@@ -908,12 +907,14 @@ export class Store {
   // Memory domain delegates
   memory(memoryId: string): Memory | undefined { return this.memories.memory(memoryId); }
   inspectMemoryWrite(input: Partial<MemoryInput>, limits?: DevelopmentLimits) { return this.memories.inspectMemoryWrite(input, limits); }
-  writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false): Memory { return this.memories.writeMemory(input, allowFiction, limits, keepDependents); }
+  writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false, use?: MemoryUse): Memory { return this.memories.writeMemory(input, allowFiction, limits, keepDependents, use); }
   activeMemories(memoryIds: string[]): Set<string> { return this.memories.activeMemories(memoryIds); }
   revisionReach(memoryId: string): RevisionReach { return this.memories.revisionReach(memoryId); }
   noticeRevisions(revisions: { memory: Memory; reach: RevisionReach }[]) { return this.memories.noticeRevisions(revisions); }
   development(scopes: string[]): Memory[] { return this.memories.development(scopes); }
-  retireMemory(memoryId: string): Memory { return this.memories.retireMemory(memoryId); }
+  retireMemory(id: string): Memory { return this.memories.changeMemory(id, 'retire'); }
+  weakenMemory(id: string): Memory { return this.memories.changeMemory(id, 'weaken'); }
+  restoreMemory(id: string): Memory { return this.memories.changeMemory(id, 'restore'); }
   splitDevelopment(entryChars: number): number { return this.memories.splitDevelopment(entryChars); }
   search(query: string, limit = 8, subjects: string[] = [], historical = false): Memory[] { return this.memories.search(query, limit, subjects, historical); }
   noteRecalled(how: 'spontaneous' | 'deliberate', memories: { id: string; similarity?: number }[], detail: { runId?: string; reviewing?: boolean } = {}) { return this.memories.noteRecalled(how, memories, detail); }
@@ -931,9 +932,6 @@ export class Store {
   missingHistoricalMemoryIds(model: string) { return this.memories.missingHistoricalMemoryIds(model); }
   historicalVectors(model: string) { return this.memories.historicalVectors(model); }
   saveMemoryVectors(memoryId: string, model: string, lines: { line: string; vector: Float32Array }[]) { return this.memories.saveMemoryVectors(memoryId, model, lines); }
-  forgetPlan(root: string) { return this.forgetPreview(root).affectedIds; }
-  forgetPreview(root: string) { return this.memories.forgetPreview(root); }
-  forget(root: string, confirmation?: ForgetConfirmation) { return this.memories.forget(root, confirmation); }
   revisitDue(limit: number, experienceChars: number, now = Date.now()) { return this.memories.revisitDue(limit, experienceChars, now); }
   notedSince(at: number) { return this.memories.notedSince(at); }
   revisitPending(experienceChars: number) { return this.memories.revisitPending(experienceChars); }
@@ -1010,7 +1008,7 @@ export class Store {
       RETURNING source_id`).all(ownerId, json(sourceIds)).map(row => String(row.source_id));
   }
 
-  /** Cache reuse propagates forgetting from an origin to its copies only. */
+  /** Track the origin of a cached copy for provenance and storage retention. */
   linkEventDerivations(derivedId: string, originIds: readonly string[]) {
     return this.db.prepare(`INSERT OR IGNORE INTO event_derivations(derived_id, origin_id)
       SELECT derived.id, origin.id FROM events derived, json_each(?) ids JOIN events origin ON origin.id=ids.value

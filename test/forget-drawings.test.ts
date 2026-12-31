@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { stageDrawingOriginal } from './drawing-recovery.js';
@@ -5,7 +6,7 @@ import fs, { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFi
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { syncBuiltinESMExports } from 'node:module';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { Store } from '../src/store.js';
@@ -18,7 +19,7 @@ import { createBackup, restoreBackup } from '../src/backup.js';
 import { handleControl, requestControl, serveControl } from '../src/control.js';
 import { runCli } from '../src/cli.js';
 import { deferred, event, toPublishedInboundEvent } from './helpers.js';
-import { drawingCleanupPending, retryDrawingCleanup } from '../src/store/drawing-files.js';
+import { drawingCleanupPending, recordDrawingFile, retryDrawingCleanup } from '../src/store/drawing-files.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQYlWP4/eMzQcQwqohhEAYBAAyyoXAZ6dyqAAAAAElFTkSuQmCC', 'base64');
 const drawing = () => 'drawing:' + crypto.randomUUID();
@@ -52,12 +53,42 @@ function setup(t: TestContext, nested = false) {
   };
   const file = (id: string) => join(gallery.dir, id.slice(8) + '.png');
   const thumb = (id: string) => join(gallery.dir, 'thumbnails', id.slice(8) + '.webp');
-  const confirm = (root: string) => ({ planVersion: store.forgetPreview(root).planVersion, deleteDrawings: true });
+  const confirm = (root: string) => ({ planVersion: legacyV04(store).forgetPreview(root).planVersion, deleteDrawings: true });
   const note = (...sources: string[]) => store.writeMemory({ kind: 'note', title: marker, content: marker, importance: 5, sources }, false);
   const receipt = (kind: string, payload: Record<string, unknown>, key: string = crypto.randomUUID()) =>
     store.receive({ key, kind, text: marker, payload, at: Date.now() }, true)!;
   return { dir, path, config, store, gallery, save, file, thumb, confirm, note, receipt };
 }
+
+function legacyDrawingCleanup(database: string, root: string) {
+  const store = new Store(database);
+  try {
+    const writer = legacyV04(store);
+    const preview = writer.forgetPreview(root);
+    writer.forget(root, { planVersion: preview.planVersion, deleteDrawings: true });
+    return { preview, pending: drawingCleanupPending(store.db) };
+  } finally { store.close(); }
+}
+
+test('memory controls leave receipts, unfinished work, drawings and their original sources intact', async t => {
+  const { store, gallery, save, receipt, file } = setup(t);
+  const source = event(store, marker);
+  const memory = store.writeMemory({ kind: 'experience', title: marker, content: source.text, sources: [source.id], importance: 5 }, false);
+  const art = await save([memory.id]);
+  const original = hash(file(art));
+  const delivered = receipt('drawing', { origin: 'self', drawingId: art }, art);
+  const unfinished = { [drawing()]: { sources: [memory.id], prompt: marker } };
+  store.setSetting('drawingsUnderWay', unfinished);
+  for (const command of ['weaken', 'retire', 'restore', 'correct']) {
+    handleControl(store, { args: ['memory', command, memory.id, ...(command === 'correct' ? ['Revised'] : [])] });
+    assert.ok(store.event(source.id) && store.event(delivered.id) && store.memory(memory.id));
+    assert.ok(gallery.get(art));
+    assert.equal(hash(file(art)), original);
+    assert.deepEqual(store.setting('drawingsUnderWay'), unfinished);
+    assert.equal(drawingCleanupPending(store.db), false);
+    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM tombstones').get()!.n, 0);
+  }
+});
 
 test('mixed sources remove the work and its edits, never the parent, sibling, bystander or same-chat control', async t => {
   const { store, gallery, save, file, thumb, confirm, receipt, note } = setup(t);
@@ -82,11 +113,11 @@ test('mixed sources remove the work and its edits, never the parent, sibling, by
   store.log('app_log', { message: 'Painter returned paint refusal detail' });
   const failedNote = note(failure.id);
   const spoof = receipt('app:unrelated:drawing', { data: { drawingId: parent, sources: [a.id] } });
-  const plan = store.forgetPreview(a.id);
+  const plan = legacyV04(store).forgetPreview(a.id);
   assert.deepEqual(plan.drawings, { active: [original], archived: [edit], deleted: [residue], total: 3 });
-  assert.ok(!store.forgetPlan(app.id).includes(original));
+  assert.ok(!legacyV04(store).forgetPlan(app.id).includes(original));
   for (const id of [follow.id, derived.id, pursuit.id, failedNote.id, failure.id]) assert.ok(plan.affectedIds.includes(id));
-  store.forget(a.id, confirm(a.id));
+  legacyV04(store).forget(a.id, confirm(a.id));
   assert.ok(store.event(b.id) && store.event(spoof.id) && store.memory(independent.id));
   assert.doesNotMatch(JSON.stringify(store.logs()), /paint refusal detail/);
   assert.deepEqual(store.pursuits(), [unrelated]);
@@ -105,8 +136,8 @@ test('wake bridges survive missing source links and the in-view budget never res
   const due = String(store.db.prepare('SELECT id FROM events WHERE source_key=?').get(plan.id)!.id);
   store.finishWake(plan.id, 'done');
   store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(due);
-  assert.ok(store.forgetPlan(due).includes(plan.id));
-  assert.ok(!store.forgetPlan(due).includes(a.id));
+  assert.ok(legacyV04(store).forgetPlan(due).includes(plan.id));
+  assert.ok(!legacyV04(store).forgetPlan(due).includes(a.id));
   const work = await save([due]);
   const result = receipt('app:drawing:drawing', { data: { drawingId: work, sources: [due] } });
   const diary = note(result.id);
@@ -117,7 +148,7 @@ test('wake bridges survive missing source links and the in-view budget never res
   const later = note(nextDue);
   const direct = note(diary.id, a.id);
   const strong = store.schedule('stronger arrival', 'life', Date.now() + 5000, [direct.id]);
-  const gone = store.forget(a.id, confirm(a.id));
+  const gone = legacyV04(store).forget(a.id, confirm(a.id));
   for (const id of [plan.id, due, work, result.id, diary.id, strong.id, alsoDirect.id]) assert.ok(gone.includes(id), id);
   assert.deepEqual(store.wakes().map(w => w.id), [next.id]);
   assert.ok(store.event(nextDue) && store.memory(later.id));
@@ -144,7 +175,7 @@ test('only explicit program copies and structured media are redacted, preserving
   store.log('recall_error', { memoryId: memory.id, message: 'private diagnostic' });
   store.log('app_log', { message: 'keep this message' });
   store.log('thought_xray', { title: marker });
-  const gone = store.forget(source.id, confirm(source.id));
+  const gone = legacyV04(store).forget(source.id, confirm(source.id));
   for (const id of [child.id, review.id, correction.id, revision.id]) assert.ok(gone.includes(id));
   for (const id of [shared.id, linked.id, sent.id]) assert.deepEqual(store.actionById(id)?.result, { redacted: true });
   assert.equal(store.actionById(shared.id)?.status, 'unknown');
@@ -160,24 +191,24 @@ test('a changed work revision, pending job or local rewrite scope invalidates au
   const a = event(store, marker);
   const first = await save([a.id]);
   const original = confirm(a.id);
-  assert.throws(() => store.forget(a.id, { planVersion: original.planVersion }), /preview/);
-  assert.throws(() => store.forget(a.id, { deleteDrawings: true }), /preview/);
+  assert.throws(() => legacyV04(store).forget(a.id, { planVersion: original.planVersion }), /preview/);
+  assert.throws(() => legacyV04(store).forget(a.id, { deleteDrawings: true }), /preview/);
   gallery.update(first, { title: 'changed' });
-  assert.throws(() => store.forget(a.id, original), /preview/);
+  assert.throws(() => legacyV04(store).forget(a.id, original), /preview/);
   const beforeJob = confirm(a.id);
   const pending = drawing(), keep = drawing();
   const job = { prompt: marker, sources: [a.id], startedAt: 1, context: [] };
   for (const key of ['app:drawing:drawingsUnderWay', 'drawingsUnderWay']) store.setSetting(key, { [pending]: job, [keep]: { ...job, sources: [], prompt: 'keep' } });
-  assert.throws(() => store.forget(a.id, beforeJob), /preview/);
-  assert.deepEqual(store.forgetPreview(a.id).pendingDrawingTasks, [pending]);
+  assert.throws(() => legacyV04(store).forget(a.id, beforeJob), /preview/);
+  assert.deepEqual(legacyV04(store).forgetPreview(a.id).pendingDrawingTasks, [pending]);
   const beforeAction = confirm(a.id);
   store.beginAction('new', 'text', { text: marker }, [a.id]);
-  assert.throws(() => store.forget(a.id, beforeAction), /preview/);
+  assert.throws(() => legacyV04(store).forget(a.id, beforeAction), /preview/);
   assert.ok(store.event(a.id) && existsSync(file(first)));
-  assert.equal(store.setting('forgetSeq'), 0);
+  assert.equal(store.setting('forgetSeq', 0), 0);
   const valid = confirm(a.id);
   event(store, 'unrelated');
-  store.forget(a.id, valid);
+  legacyV04(store).forget(a.id, valid);
   for (const key of ['app:drawing:drawingsUnderWay', 'drawingsUnderWay']) assert.deepEqual(Object.keys(store.setting<object>(key)), [keep]);
 });
 
@@ -192,10 +223,10 @@ for (const phase of ['statement', 'commit']) test(`forget rolls back on ${phase}
   let notices = 0;
   store.subscribe(() => notices++);
   const version = confirm(a.id);
-  assert.throws(() => store.forget(a.id, version), phase === 'commit' ? /FOREIGN KEY/ : /SQL failure/);
+  assert.throws(() => legacyV04(store).forget(a.id, version), phase === 'commit' ? /FOREIGN KEY/ : /SQL failure/);
   assert.ok(store.event(a.id) && store.memory(diary.id) && gallery.get(art));
   assert.ok(db.prepare('SELECT 1 FROM memories_fts WHERE id=?').get(diary.id));
-  assert.equal(store.setting('forgetSeq'), 0);
+  assert.equal(store.setting('forgetSeq', 0), 0);
   assert.equal(store.settings().generation, 0);
   assert.equal(notices, 0);
   assert.ok(existsSync(file(art)) && existsSync(thumb(art)));
@@ -210,8 +241,9 @@ test('a failed unlink revokes access and blocks all backups until an offline com
   const art = await save([root.id]);
   const temp = file(art) + '.' + crypto.randomUUID() + '.tmp';
   writeFileSync(temp, png);
-  const args = ['memory', 'forget', root.id];
-  const preview = store.forgetPreview(root.id);
+  // This legacy queue already has a proof for the orphan and the original.
+  recordDrawingFile(store.db, art, temp, png, basename(temp));
+  const preview = legacyV04(store).forgetPreview(root.id);
   const original = fs.unlinkSync;
   t.mock.method(fs, 'unlinkSync', (name: string) => {
     if (name === file(art)) throw Object.assign(new Error('denied'), { code: 'EACCES' });
@@ -219,8 +251,8 @@ test('a failed unlink revokes access and blocks all backups until an offline com
   });
   syncBuiltinESMExports();
   try {
-    const result = handleControl(store, { args, yes: true, planVersion: preview.planVersion, deleteDrawings: true }) as any;
-    assert.equal(result.fileCleanupPending, true);
+    legacyV04(store).forget(root.id, { planVersion: preview.planVersion, deleteDrawings: true });
+    assert.equal(drawingCleanupPending(store.db), true);
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   assert.equal(gallery.image(art), undefined);
   assert.equal(new LifeReader(config.database).drawingImage(gallery.dir, art), undefined);
@@ -244,7 +276,7 @@ test('an untrusted symlink is never followed, including on retry', async t => {
   writeFileSync(outside, 'keep');
   rmSync(file(id));
   symlinkSync(outside, file(id));
-  store.forget(a.id, confirm(a.id));
+  legacyV04(store).forget(a.id, confirm(a.id));
   retryDrawingCleanup(store.db);
   assert.ok(drawingCleanupPending(store.db));
   assert.equal(readFileSync(outside, 'utf8'), 'keep');
@@ -261,8 +293,8 @@ test('late generation, preview, recovery and embedding cannot resurrect forgotte
   const drawings = new Drawings(store, { model: 'delayed', paint: async (_, s) => { signal = s; return job.promise; } }, gallery.dir);
   const a = event(store, marker);
   const task = drawings.start(marker, [a.id]).drawingId;
-  assert.deepEqual(store.forgetPreview(a.id).pendingDrawingTasks, [task]);
-  assert.throws(() => store.forget(a.id), /preview/);
+  assert.deepEqual(legacyV04(store).forgetPreview(a.id).pendingDrawingTasks, [task]);
+  assert.throws(() => legacyV04(store).forget(a.id), /preview/);
   const old = store.setting<any>('drawingsUnderWay');
   const art = await save([a.id]);
   const recall = new GalleryRecall(gallery, { model: 'delayed', embed: async () => embedding.promise, queries: () => [] }, store, 0.5);
@@ -270,7 +302,7 @@ test('late generation, preview, recovery and embedding cannot resurrect forgotte
   const inPreview = drawing();
   const preview = gallery.save(inPreview, png, 'png', { createdAt: Date.now(), model: 'fake', prompt: marker, sources: [{ id: a.id }] });
   assert.ok(existsSync(file(inPreview)));
-  store.forget(a.id, confirm(a.id));
+  legacyV04(store).forget(a.id, confirm(a.id));
   assert.ok(signal?.aborted);
   job.resolve(png);
   embedding.resolve([new Float32Array([1, 0])]);
@@ -292,29 +324,26 @@ test('late generation, preview, recovery and embedding cannot resurrect forgotte
   await drawings.stop();
 });
 
-for (const online of [false, true]) test(`CLI ${online ? 'online' : 'offline'} requires the exact preview and deliberate drawing authorization`, async t => {
+for (const online of [false, true]) test(`CLI ${online ? 'online' : 'offline'} rejects obsolete forget commands without modifying messages or drawings`, async t => {
   const { store, config, path, save, file } = setup(t);
   const root = event(store, marker), id = await save([root.id]);
   const plain = event(store, 'ordinary');
   const server = online ? await serveControl(config.socket, req => handleControl(store, req, undefined, undefined, { config, configPath: path }),
     undefined, { configPath: path, database: config.database }) : undefined;
   if (!online) store.close();
-  const run = async (which: string, ...args: string[]) => {
-    const lines: string[] = [];
-    await runCli(['memory', 'forget', which, '--config', path, ...args], { log: line => lines.push(line) });
-    return JSON.parse(lines.join(''));
-  };
+  const run = (which: string, ...args: string[]) => runCli(['memory', 'forget', which, '--config', path, ...args], { log: () => {} });
   try {
-    const plan = await run(root.id);
-    assert.deepEqual(plan.drawings.active, [id]);
-    await assert.rejects(run(root.id, '--yes'), /preview/);
-    await assert.rejects(run(root.id, '--yes', '--plan-version', plan.planVersion), /preview/);
-    await assert.rejects(run(root.id, '--yes', '--delete-drawings', '--plan-version', 'wrong'), /preview/);
+    await assert.rejects(run(root.id), /memory retire/);
+    await assert.rejects(run(root.id, '--yes'), /memory retire/);
+    await assert.rejects(run(root.id, '--yes', '--delete-drawings', '--plan-version', 'old'));
+    await assert.rejects(run(plain.id, '--yes'), /memory retire/);
     assert.ok(existsSync(file(id)));
-    const result = await run(root.id, '--yes', '--delete-drawings', '--plan-version', plan.planVersion);
-    assert.deepEqual(result.forgotten, plan.affectedIds);
-    assert.equal(existsSync(file(id)), false);
-    assert.deepEqual((await run(plain.id, '--yes')).forgotten, [plain.id]);
+    const check = online ? store : new Store(config.database);
+    try {
+      assert.ok(check.event(root.id) && check.event(plain.id));
+      assert.equal(drawingCleanupPending(check.db), false);
+      assert.equal(check.setting('forgetSeq', 0), 0);
+    } finally { if (!online) check.close(); }
   } finally { server?.closeClients(); server?.close(); }
 });
 
@@ -338,7 +367,7 @@ test('legacy receipts combine valid siblings and all trigger IDs without guessin
   const recovery = interrupted.recover();
   const after = drawing();
   store.setSetting('drawingsUnderWay', { ...store.setting<object>('drawingsUnderWay'), [after]: { startedAt: 2, sources: [b.id], prompt: 'keep' } });
-  const affected = store.forget(a.id, confirm(a.id));
+  const affected = legacyV04(store).forget(a.id, confirm(a.id));
   await recovery;
   await interrupted.stop();
   assert.ok(affected.includes(dependent.id) && affected.includes(old) && affected.includes(id));
@@ -354,14 +383,15 @@ test('even identical IDs cannot authorize another database or profile', async t 
   await save([source.id]);
   const args = ['memory', 'forget', source.id];
   const ctx = { config, configPath: path };
-  const plan = handleControl(store, { args }, undefined, undefined, ctx) as { planVersion: string };
+  const plan = legacyV04(store).forgetPreview(source.id);
   const request = { args, yes: true, deleteDrawings: true, planVersion: plan.planVersion };
-  assert.throws(() => handleControl(store, request, undefined, undefined, { config, configPath: path + '-new' }), /preview/);
+  assert.throws(() => handleControl(store, request, undefined, undefined, ctx), /memory retire/);
+  assert.throws(() => handleControl(store, request, undefined, undefined, { config, configPath: path + '-new' }));
   const otherPath = join(dir, 'other.sqlite');
   store.db.prepare('VACUUM INTO ?').run(otherPath);
   const other = new Store(otherPath);
   try {
-    assert.throws(() => handleControl(other, request, undefined, undefined, ctx), /preview/);
+    assert.throws(() => handleControl(other, request, undefined, undefined, ctx));
     assert.ok(other.event(source.id) && store.event(source.id));
   } finally { other.close(); }
 });
@@ -376,7 +406,7 @@ test('a replacement directory with the same filenames cannot receive a queued un
     return original(path);
   });
   syncBuiltinESMExports();
-  try { store.forget(a.id, confirm(a.id)); }
+  try { legacyV04(store).forget(a.id, confirm(a.id)); }
   finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   const previous = gallery.dir + '-old';
   fs.renameSync(gallery.dir, previous);
@@ -430,17 +460,17 @@ test('an activity revision belongs to the cited instance, not a later activity w
   store.setActivity('Sleeping', []);
   const a = event(store, 'new'), current = note(a.id);
   store.setActivity('Reading', [a.id]);
-  const gone = store.forget(a.id);
+  const gone = legacyV04(store).forget(a.id);
   assert.deepEqual(new Set(gone), new Set([a.id, current.id, 'state:activity']));
   assert.ok(store.event(old) && store.event(legacy.id) && store.memory(oldDiary.id) && existsSync(file(oldArt)));
-  assert.ok(store.forgetPreview(b.id).drawings.active.includes(oldArt));
+  assert.ok(legacyV04(store).forgetPreview(b.id).drawings.active.includes(oldArt));
 
   const x = event(store, 'same activity source');
   const y = note(event(store, 'unrelated revision').id);
   store.setActivity('Reading', [x.id, y.id]);
   const linked = revise(y.id);
   const work = await save([linked]);
-  const taken = store.forget(x.id, confirm(x.id));
+  const taken = legacyV04(store).forget(x.id, confirm(x.id));
   assert.ok(taken.includes(linked) && taken.includes(work));
   assert.ok(store.memory(y.id) && existsSync(file(oldArt)));
 });
@@ -457,10 +487,7 @@ test('directory changes cannot transfer work ownership to an unrelated directory
   for (const name of unrelated) writeFileSync(name, 'different work');
   store.close();
   const cfg = { ...config, apps: { ...config.apps, gallery: { ...config.apps.gallery!, settings: { dir: alternate } } } };
-  const args = ['memory', 'forget', a.id];
-  const { planVersion } = await requestControl(cfg, { args }, path) as { planVersion: string };
-  const result = await requestControl(cfg, { args, yes: true, planVersion, deleteDrawings: true }, path) as any;
-  assert.ok(!result.fileCleanupPending);
+  assert.equal(legacyDrawingCleanup(cfg.database, a.id).pending, false);
   assert.ok(!existsSync(file(work)) && !existsSync(thumb(work)));
   for (const name of unrelated) assert.equal(readFileSync(name, 'utf8'), 'different work');
   assert.equal(createBackup(path, config, join(dir, 'after')).manifest.drawings.count, 0);
@@ -477,10 +504,7 @@ test('restoring a snapshot rebinds each verified copy before any Gallery startup
   const copy = join(restored.drawings.targetDir, work.slice(8) + '.png');
   const preview = join(restored.drawings.targetDir, 'thumbnails', work.slice(8) + '.webp');
   assert.ok(existsSync(copy) && existsSync(preview));
-  const args = ['memory', 'forget', a.id];
-  const { planVersion } = await requestControl(out, { args }, destination) as { planVersion: string };
-  const result = await requestControl(out, { args, planVersion, yes: true, deleteDrawings: true }, destination) as any;
-  assert.ok(!result.fileCleanupPending);
+  assert.equal(legacyDrawingCleanup(out.database, a.id).pending, false);
   assert.ok(!existsSync(copy) && !existsSync(preview));
   assert.ok(existsSync(file(work)) && existsSync(thumb(work)));
   assert.equal(createBackup(destination, out, join(dir, 'new-backup')).manifest.drawings.count, 0);
@@ -540,7 +564,7 @@ for (const variant of ['root link', 'inaccessible parent', 'thumbnail folder', '
       if (target !== file(work)) fs.mkdirSync(target);
     };
     const forget = () => {
-      store.forget(a.id, confirm(a.id));
+      legacyV04(store).forget(a.id, confirm(a.id));
       assert.ok(drawingCleanupPending(store.db));
     };
     if (variant === 'root link') {
@@ -570,7 +594,7 @@ test('unproven legacy catalog ownership never adopts a same-named file or acknow
   const { store, save, confirm, file, config, path } = setup(t);
   const a = event(store, marker), id = await save([a.id]);
   store.db.exec('DROP TABLE drawing_owners');
-  store.forget(a.id, confirm(a.id));
+  legacyV04(store).forget(a.id, confirm(a.id));
   retryDrawingCleanup(store.db);
   assert.ok(drawingCleanupPending(store.db) && existsSync(file(id)));
   assert.throws(() => createBackup(path, config), /drawing forget cleanup/);
@@ -604,24 +628,22 @@ for (const recover of [false, true]) for (const mode of [0o300, 0o500, 0o700] as
     const restarted = new Store(config.database);
     const painter = new Drawings(restarted, { model: 'fixture', paint: async () => assert.fail('unexpected dispatch') }, gallery.dir);
     try {
-      const before = restarted.forgetPreview(root.id);
+      const before = legacyV04(restarted).forgetPreview(root.id);
       assert.ok(before.pendingDrawingTasks.includes(task));
       await painter.recover();
       assert.equal(painter.library.get(task), undefined);
       assert.deepEqual(restarted.setting('drawingsUnderWay'), {});
-      assert.throws(() => restarted.forget(root.id, { planVersion: before.planVersion, deleteDrawings: true }), /preview/);
-      assert.throws(() => restarted.forget(root.id), /preview/);
+      assert.throws(() => legacyV04(restarted).forget(root.id, { planVersion: before.planVersion, deleteDrawings: true }), /preview/);
+      assert.throws(() => legacyV04(restarted).forget(root.id), /preview/);
       assert.deepEqual(readFileSync(temp), png);
     } finally { await painter.stop(); restarted.close(); }
   }
-  const args = ['memory', 'forget', root.id];
   await withDrawingPermissions(t, gallery.dir, mode, temp, async () => {
-    const preview = await requestControl(config, { args }, path) as any;
+    const { preview, pending } = legacyDrawingCleanup(config.database, root.id);
     assert.equal(preview.hasDrawings, true);
     assert.deepEqual(preview.pendingDrawingTasks, recover ? [] : [task]);
     assert.deepEqual(preview.drawings.deleted, recover ? [task] : []);
-    const result = await requestControl(config, { args, yes: true, deleteDrawings: true, planVersion: preview.planVersion }, path) as any;
-    assert.equal(!!result.fileCleanupPending, mode !== 0o700);
+    assert.equal(pending, mode !== 0o700);
     if (mode !== 0o700) {
       assert.ok(existsSync(temp));
       assert.throws(() => createBackup(path, config), /drawing forget cleanup/);
@@ -673,7 +695,7 @@ test('echo closure requires a successful scoped send and carries the original on
   store.finishAction(audit.id, 'unknown', { files: [art] });
   store.resolveUnknownAction({ actionId: audit.id, status: 'success', reasonCode: 'confirmed_remote_effect', operator: 'cli', evidence: marker });
   const text = store.beginAction('text', 'send', { content: art }, []).action;
-  const taken = store.forget(root.id, confirm(root.id));
+  const taken = legacyV04(store).forget(root.id, confirm(root.id));
   for (const id of [mine.id, other.id, copy.id, downstream.id]) assert.ok(taken.includes(id), id);
   assert.ok(!taken.includes(keepPlan.id));
   for (const item of kept) assert.ok(store.event(item.id), item.text);
@@ -698,11 +720,9 @@ test('restoring only an unfinished drawing does not bind the job to its old inst
   const destination = join(dir, 'independent-copy', 'config.json');
   restoreBackup(saved.backupDir, destination);
   const copy = loadConfig(destination);
-  const args = ['memory', 'forget', root.id];
-  const plan = await requestControl(copy, { args }, destination) as any;
-  assert.deepEqual(plan.pendingDrawingTasks, [task.drawingId]);
-  const result = await requestControl(copy, { args, planVersion: plan.planVersion, yes: true, deleteDrawings: true }, destination) as any;
-  assert.ok(!result.fileCleanupPending);
+  const { preview, pending } = legacyDrawingCleanup(copy.database, root.id);
+  assert.deepEqual(preview.pendingDrawingTasks, [task.drawingId]);
+  assert.equal(pending, false);
   assert.ok(existsSync(file(task.drawingId)));
   assert.equal(createBackup(destination, copy, join(dir, 'empty-copy')).manifest.drawings.count, 0);
 });
@@ -748,17 +768,17 @@ for (const variant of ['post', 'post-replaced', 'post-replaced-denied', 'post-em
       if (successful) {
         assert.deepEqual(JSON.parse(String(proof())).files[id.slice(8) + '.png'], JSON.parse(String(initial)).files[id.slice(8) + '.png']);
       } else assert.equal(proof(), variant === 'legacy-B' ? undefined : initial);
-      const plan = store.forgetPreview(root.id);
+      const plan = legacyV04(store).forgetPreview(root.id);
       assert.equal(plan.hasDrawings, true);
       assert.equal(plan.drawings.total, 1);
       assert.deepEqual(plan.pendingDrawingTasks, []);
       assert.deepEqual(successful ? plan.drawings.active : plan.drawings.deleted, [id]);
-      assert.throws(() => store.forget(root.id), /preview/);
+      assert.throws(() => legacyV04(store).forget(root.id), /preview/);
       if (variant === 'post-replaced-denied') fs.chmodSync(directory, 0o500);
       const pending = !successful && variant !== 'post-empty-B';
       try {
-        const result = handleControl(store, { args: ['memory', 'forget', root.id], yes: true, ...confirm(root.id) }) as any;
-        assert.equal(!!result.fileCleanupPending, pending);
+        legacyV04(store).forget(root.id, confirm(root.id));
+        assert.equal(drawingCleanupPending(store.db), pending);
       } finally { fs.chmodSync(directory, 0o700); }
       assert.ok(!store.event(root.id));
       if (pending) {
@@ -806,8 +826,8 @@ test('owner-only remnants and interrupted task evidence outlive different recove
   const painter = new Drawings(store, { model: 'test', paint: async () => png }, otherDir);
   try { await painter.recover(); } finally { await painter.stop(); }
   store.db.prepare('DELETE FROM events WHERE source_key=?').run(interrupted);
-  assert.deepEqual(new Set(store.forgetPreview(root.id).drawings.deleted), new Set([byOwner, interrupted]));
-  store.forget(root.id, confirm(root.id));
+  assert.deepEqual(new Set(legacyV04(store).forgetPreview(root.id).drawings.deleted), new Set([byOwner, interrupted]));
+  legacyV04(store).forget(root.id, confirm(root.id));
   assert.equal(existsSync(file(byOwner)), false);
   assert.equal(existsSync(file(interrupted)), false);
   assert.deepEqual(readFileSync(file(untracked)), png);

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -13,7 +14,6 @@ import { act } from 'preact/test-utils';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { createBackup, restoreBackup } from '../src/backup.js';
 import { loadConfig } from '../src/config.js';
-import { requestControl } from '../src/control.js';
 import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { Store } from '../src/store.js';
 import { inspectChronicleMedia } from '../src/webui/chronicle-media.js';
@@ -116,7 +116,7 @@ test('legacy fiction and flagged episodes share one experience filter without tu
   assert.equal(store.db.prepare('SELECT kind FROM memories WHERE id=?').get(old.id)?.kind, 'fiction');
 });
 
-test('memory details and the exact forget preview classify old and new fictional sources alike', t => {
+test('memory details classify old and new fictional sources alike', t => {
   const { store, reader } = fixture(t);
   const input = { kind: 'experience' as const, title: 'Hill', content: 'Walking', importance: 5, sources: [], fictional: true };
   const old = store.writeMemory(input, true);
@@ -130,14 +130,6 @@ test('memory details and the exact forget preview classify old and new fictional
     assert.ok('fictional' in row && row.fictional);
   }
   assert.equal(reader.memory(old.id)!.dependents[0]!.fictional, true);
-  const ids = store.forgetPlan(note.id);
-  const preview = reader.affectedItems(ids, []);
-  assert.deepEqual(preview.map(item => item.id), ids);
-  for (const id of [old.id, newer.id]) {
-    const row = preview.find(item => item.id === id)!;
-    assert.ok('kind' in row && row.kind === 'experience' && 'fictional' in row && row.fictional);
-  }
-  assert.deepEqual(store.forgetPlan(note.id), ids);
 });
 
 test('the Shanghai calendar includes midnight through the last millisecond, counts cards and respects fiction filters', async t => {
@@ -358,7 +350,7 @@ test('a cold day preview serves verified entries before archive inspection and a
     isError: false, content: [{ type: 'text', text: '{"activity":"Reading"}' }] }], [later.id]);
   const next = reader.chroniclePreview({ day });
   assert.ok(next.items.some(item => item.kind === 'life_wake' && item.activity === 'Reading'));
-  store.forget(later.id);
+  legacyV04(store).forget(later.id);
   assert.ok(!reader.chroniclePreview({ day }).items.some(item => item.kind === 'life_wake'));
 });
 
@@ -428,7 +420,7 @@ test('the picker can skip old images on subsequent reads without hiding large or
   insert.run('ctx:' + 'c'.repeat(64), midnight + 86_400_000, activity('Later'), JSON.stringify([wake.id]));
   const updated = reader.chronicle().items.find(item => item.kind === 'life_wake');
   assert.ok(updated?.kind === 'life_wake' && updated.activity === 'Later');
-  store.forget(wake.id);
+  legacyV04(store).forget(wake.id);
   assert.ok(!reader.chronicle().items.some(item => item.kind === 'life_wake'));
 });
 
@@ -620,7 +612,7 @@ test('activity belongs to the source wake even when archived on the following da
   const [card] = reader.chronicle({ day: '2026-07-01' }).items;
   assert.ok(card?.kind === 'life_wake' && card.activity === 'Identifying constellations');
   assert.deepEqual(reader.chronicle({ day }).items, []);
-  store.forget(wake.id);
+  legacyV04(store).forget(wake.id);
   assert.deepEqual(reader.chronicleDays(), []);
 });
 
@@ -649,14 +641,49 @@ test('growth follows external evidence through revisions, and forgetting removes
   assert.match(change.sourcePreviews[0]!.text, /External evidence/);
   assert.match(reader.exportChronicle({ day }).body, /blue cup/);
   assert.doesNotMatch(reader.exportChronicle({ day }).body, /External evidence/);
-  store.forget(evidence.id);
+  legacyV04(store).forget(evidence.id);
   assert.equal(reader.chronicle({ day }).items.length, 0);
   assert.deepEqual(reader.chronicleDays(), []);
   for (const format of ['html', 'markdown'] as const) assert.doesNotMatch(reader.exportChronicle({ day, format }).body, /blue cup|A diary entry|Blue habit/);
   const note = store.writeMemory({ kind: 'note', fictional: true, title: 'Forgotten star', content: 'Pale lilac', importance: 4, sources: [] }, true);
-  store.forget(note.id);
+  legacyV04(store).forget(note.id);
   assert.doesNotMatch(JSON.stringify(reader.chronicle({ day })), /Forgotten star/);
   assert.doesNotMatch(reader.exportChronicle({ day }).body, /Pale lilac/);
+});
+
+test('linked impression budgets reflect fading while history retains every retirement and restore', t => {
+  const { store, reader, message } = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: halfPast });
+  const peer = 'other:user:123';
+  store.linkPersons(actor, peer);
+  const source = message(halfPast, 'Conversation');
+  const entry = (ref: string, title: string, importance: number) => store.writeMemory({
+    title, importance, kind: 'impression', content: title, scope: `person:${ref}`, sources: [source.id],
+  }, false);
+  const home = entry(actor, 'Old favorite', 5);
+  const linked = entry(peer, 'A more important preference', 8);
+  const profile = () => reader.personDetail(actor, { personChars: 10 })!;
+  assert.deepEqual(profile().impressionIndex.map(item => item.id), [home.id]);
+  assert.equal(profile().personCharsUsed, linked.content.length);
+  const initial = reader.memoryRevision();
+  store.weakenMemory(home.id);
+  store.weakenMemory(home.id);
+  assert.notEqual(reader.memoryRevision(), initial);
+  assert.equal(reader.memory(home.id)?.recallDetail, 'dormant');
+  assert.equal(profile().impressions[0]!.id, home.id);
+  assert.equal(profile().impressions[0]!.inView, false);
+  assert.deepEqual(profile().impressionIndex, []);
+  const person = reader.people({ personChars: 10 }).people.find(item => item.personRef === actor)!;
+  assert.equal(person.foldedCount, 0);
+  assert.equal(person.inViewCount, 0);
+  store.retireMemory(home.id);
+  assert.equal(profile().historicalImpressions[0]!.retired, true);
+  store.restoreMemory(home.id);
+  store.retireMemory(home.id);
+  const changes = reader.chronicle({ day }).items.filter(item => item.kind === 'growth' && item.memoryId === home.id);
+  assert.equal(new Set(changes.map(item => item.id)).size, 4);
+  assert.ok(changes.some(item => item.kind === 'growth' && item.change === 'restored'));
+  assert.ok(store.event(source.id));
 });
 
 const emptyReport = {
@@ -851,7 +878,7 @@ test('a mounted chronicle drops open details, dates and late responses across su
   await click('.chron-growth button');
   assert.match(root.querySelector('[role="dialog"]')!.textContent!, /Private habit/);
 
-  store.forget(habit.id);
+  legacyV04(store).forget(habit.id);
   const forgotten = { connected: true, items: [...live.items, { id: 'trace:2', type: 'system', title: 'memory_forgotten' }] };
   await show(forgotten, overview);
   assert.deepEqual(reads, { days: 1, report: 2 });
@@ -860,7 +887,7 @@ test('a mounted chronicle drops open details, dates and late responses across su
   assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail/);
 
   // Only the overview sees the next forget. The previous report still contains the story.
-  store.forget(note.id);
+  legacyV04(store).forget(note.id);
   const updated = { ...overview, status: store.settings(), forgetRevision: reader.forgetRevision() };
   await show(forgotten, updated);
   assert.deepEqual(reads, { days: 2, report: 3 });
@@ -910,7 +937,7 @@ test('a mounted chronicle resets both counters after restore and removes the nex
     payload: { result: { title } } }, true)!;
   const target = article('Restored private article');
   const { backupDir } = createBackup(configPath, config, join(dir, 'snapshots'), undefined, store);
-  for (let i = 0; i < 4; i++) store.forget(article('temporary ' + i).id);
+  for (let i = 0; i < 4; i++) legacyV04(store).forget(article('temporary ' + i).id);
   article('Post-snapshot article');
   store.close();
   const reads = { days: 0, report: 0 };
@@ -940,7 +967,8 @@ test('a mounted chronicle resets both counters after restore and removes the nex
   await show(oldLive, restored);
   assert.deepEqual(reads, { days: 2, report: 2 }, 'a retained live snapshot belongs to the earlier database');
 
-  await requestControl(config, { args: ['memory', 'forget', target.id], yes: true }, configPath);
+  const priorWriter = new Store(config.database);
+  try { legacyV04(priorWriter).forget(target.id); } finally { priorWriter.close(); }
   const after = overview();
   assert.equal(after.forgetRevision.forgetSeq, 1);
   assert.ok(after.forgetRevision.lastForgetTraceId < original.forgetRevision.lastForgetTraceId);
@@ -953,7 +981,7 @@ test('a mounted chronicle resets both counters after restore and removes the nex
   assert.deepEqual(reads, { days: 3, report: 3 });
 });
 
-test('a mounted offline chronicle sees a CLI forget of a single reading event through the overview', async t => {
+test('a mounted offline chronicle sees a legacy deletion of a single reading event through the overview', async t => {
   const { dir, database, store } = fixture(t);
   const configPath = join(dir, 'config.json');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
@@ -984,7 +1012,8 @@ test('a mounted offline chronicle sees a CLI forget of a single reading event th
   assert.equal(before.status, null);
   await show(live, before);
   await t.waitFor(() => assert.match(root.textContent!, /Private article/));
-  await requestControl(config, { args: ['memory', 'forget', event.id], yes: true }, configPath);
+  const priorWriter = new Store(config.database);
+  try { legacyV04(priorWriter).forget(event.id); } finally { priorWriter.close(); }
   const after = await overview();
   assert.equal(after.status, null);
   assert.deepEqual(after.counts, before.counts);

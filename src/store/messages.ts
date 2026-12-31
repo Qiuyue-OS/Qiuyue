@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { AppAccount, MessageAction, MessageContext, MessageQuote, MessageReceipt } from '../app-sdk.js';
 import { parseConversationRef } from '../identity.js';
 
-/** Live only. The operation's App never runs during offline reads, restoration or forgetting. */
+/** Live only. The operation's App never runs during offline reads, restoration or recovery. */
 export interface MessageDispatch extends MessageAction {
   instance: string;
   account: AppAccount;
@@ -62,7 +62,7 @@ export function messageContext(message: MessageContext, messageId: string | unde
   return { type, ...(message.snapshotOwn !== undefined && { snapshotOwn: message.snapshotOwn }), ...(quotes && { quotes }), ...(attachments && { attachments }), ...(semanticText !== undefined && { semanticText }) };
 }
 
-/** Remove only declared fields of this copy. Keep array indices stable for later, independent forgets. */
+/** Remove only declared fields of this copy. Keep array indices stable for remaining quotes. */
 export function stripQuotes<T>(value: T, quotes: readonly MessageQuote[] | undefined, remove: (q: MessageQuote) => boolean) {
   if (!quotes?.length) return;
   const dropped = new Set(quotes.filter(remove));

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -22,7 +23,7 @@ const evidence = (store: Store, id: string) => store.writeMemory({
   kind: 'experience', title: 'Reminder', content: 'Tuesday bridge', importance: 6, sources: [id],
 }, false);
 function dependsOn(store: Store, root: string, expected: boolean) {
-  const plan = store.forgetPlan(root);
+  const plan = legacyV04(store).forgetPlan(root);
   for (const id of ['state:activity', store.wakes()[0]!.id, store.pursuits()[0]!.id]) {
     assert.equal(plan.includes(id), expected, `dependency on ${root} for ${id}`);
   }
@@ -114,8 +115,8 @@ for (const mode of ['overflow', 'idle', 'foreground', 'background', 'seed'] as c
       }, answer('Done')]);
       await f.brain.run(store.claim(10)!);
       const independent = store.wakes().find(item => item.title === 'Independent plan')!;
-      assert.ok(!store.forgetPlan(source.id).includes(independent.id));
-      store.forget(source.id);
+      assert.ok(!legacyV04(store).forgetPlan(source.id).includes(independent.id));
+      legacyV04(store).forget(source.id);
       assert.equal(store.settings().activity, '');
       assert.deepEqual(store.wakes().map(w => w.id), [independent.id]);
       assert.deepEqual(store.pursuits(), []);
@@ -160,7 +161,7 @@ test('a rejected first presentation cannot contribute an event dropped from the 
     await f.brain.run(store.claim(10)!);
     dependsOn(store, hidden.id, false);
     dependsOn(store, latest.id, true);
-    store.forget(hidden.id);
+    legacyV04(store).forget(hidden.id);
     assert.equal(store.settings().activity, marker);
     assert.equal(store.wakes().length, 1);
     assert.equal(store.pursuits().length, 1);
@@ -222,9 +223,9 @@ for (const mode of ['query', 'person', 'page', 'next-page', 'self', 'receipt', '
       dependsOn(store, memory.id, true);
       dependsOn(store, other.id, mode === 'next-page');
       dependsOn(store, after.id, false);
-      store.forget(after.id);
+      legacyV04(store).forget(after.id);
       assert.equal(store.settings().activity, marker);
-      store.forget(memory.id);
+      legacyV04(store).forget(memory.id);
       assert.equal(store.settings().activity, '');
       assert.deepEqual(store.wakes(), []);
       assert.deepEqual(store.pursuits(), []);
@@ -515,7 +516,7 @@ for (const mode of ['foreground', 'overflow'] as const) {
       ]);
       await f.brain.run(store.claim(10)!);
       const independent = store.wakes().find(w => w.title === 'Independent plan')!;
-      assert.ok(!store.forgetPlan(secretMem.id).includes(independent.id), 'independent plan must not be over-forgotten');
+      assert.ok(!legacyV04(store).forgetPlan(secretMem.id).includes(independent.id), 'independent plan must not be over-forgotten');
 
       // Reading archived seedToolResult or archived summary via read_context in a fresh thought must cite secretMem.
       const readCtxEv = event(store, 'Look back at archived summary', 700);
@@ -526,12 +527,12 @@ for (const mode of ['foreground', 'overflow'] as const) {
       ]);
       await f.brain.run(store.claim(10)!);
       const archiveDerived = store.wakes().find(w => w.title === 'Archive-derived plan')!;
-      assert.ok(store.forgetPlan(secretMem.id).includes(archiveDerived.id));
-      assert.ok(!store.forgetPlan(unrelatedMem.id).includes(archiveDerived.id));
+      assert.ok(legacyV04(store).forgetPlan(secretMem.id).includes(archiveDerived.id));
+      assert.ok(!legacyV04(store).forgetPlan(unrelatedMem.id).includes(archiveDerived.id));
       assert.ok(readCtxEv.id && turn1Ev.id);
 
       // Forgetting secretMem clears derived activity/wake/pursuit & archive-derived plan, preserves independent plan, and leaves zero leak on reopen!
-      store.forget(secretMem.id);
+      legacyV04(store).forget(secretMem.id);
       assert.equal(store.settings().activity, '');
       assert.deepEqual(store.wakes().map(w => w.id), [independent.id]);
       assert.deepEqual(store.pursuits(), []);
@@ -736,7 +737,7 @@ for (const scenario of [
         f.cfg.persona += ' Loves autumn tea.';
         f.restart();
       } else {
-        store.forget(unrelatedClearMem.id);
+        legacyV04(store).forget(unrelatedClearMem.id);
         f.restart();
       }
       assert.equal(store.db.prepare('SELECT count(*) AS n FROM working_context').get()?.n, scenario.clearBy === 'unrelated-forget' ? 0 : 1);
@@ -858,7 +859,7 @@ for (const scenario of [
       const derivedChat = scenario.withDerivedChat
         ? store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(`Derived chat ${sentinel}`))
         : undefined;
-      const plan = store.forgetPlan(secretMem.id);
+      const plan = legacyV04(store).forgetPlan(secretMem.id);
       assert.ok(plan.includes('state:activity'), 'forgetPlan must include activity');
       assert.ok(plan.includes(derivedWake.id), 'forgetPlan must include derived wake');
       assert.ok(plan.includes(derivedPursuit.id), 'forgetPlan must include derived pursuit');
@@ -866,10 +867,10 @@ for (const scenario of [
       if (derivedChat) assert.ok(derivedChat.sources.includes(secretMem.id), 'derived chat action sources must include M');
       assert.equal(plan.includes(independentWake.id), false, 'independent wake must NOT be in forgetPlan');
       assert.equal(plan.includes(unrelatedKeepMem.id), false, 'unrelated memory must NOT be in forgetPlan');
-      assert.equal(store.forgetPlan(unrelatedKeepMem.id).includes(seedUserDerivedWake.id), false, 'read_context on seedUser must not taint unrelated memory');
+      assert.equal(legacyV04(store).forgetPlan(unrelatedKeepMem.id).includes(seedUserDerivedWake.id), false, 'read_context on seedUser must not taint unrelated memory');
 
-      // 7. Execute store.forget(M) and verify zero residue & zero over-deletion.
-      store.forget(secretMem.id);
+      // 7. Execute legacyV04(store).forget(M) and verify zero residue & zero over-deletion.
+      legacyV04(store).forget(secretMem.id);
       assert.equal(store.settings().activity, '');
       assert.deepEqual(store.wakes().map(w => w.id), [independentWake.id]);
       assert.deepEqual(store.pursuits(), []);

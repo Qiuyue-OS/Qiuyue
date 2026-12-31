@@ -161,21 +161,27 @@ The primary working context defaults to `compaction.strategy: "auto"`. With a Ch
 
 The encrypted item stays in the local working context. After a change of model, API, subscription registration or switch to an API key, the configured summarizer rebuilds a text summary from the local archive, in chunks when needed. When changing providers, consider that the new model will receive this history. If the service explicitly rejects the item, the Kernel rebuilds the summary and retries the pending decision once. Timeouts, rate limits and temporary server errors leave the checkpoint intact. Rebuilding counts toward call limits.
 
-If the summarizer explicitly refuses the older history, idle maintenance keeps the checkpoint. When a decision needs a replacement, the Kernel supplies a short note with archive references and omits previews of events covered by the refused history. Other recent events remain visible. The original records and long-term memories remain available under their usual retention and forgetting rules.
+If the summarizer explicitly refuses the older history, idle maintenance keeps the checkpoint. When a decision needs a replacement, the Kernel supplies a short note with archive references and omits previews of events covered by the refused history. Other recent events remain visible. The original records and long-term memories remain available under their usual retention rules.
 
-Archive records needed for recovery stay referenced until the working context is replaced or cleared. When records approach the retention deadline or accumulated history grows too large, the Kernel creates a text summary to bound recovery costs. Explicit forgetting clears both the working context and the archive. The `context_compacted` trace records the actual `strategy` and any `fallback` reason.
+Archive records needed for recovery stay referenced until the working context is replaced or cleared. When records approach the retention deadline or accumulated history grows too large, the Kernel creates a text summary to bound recovery costs. Memory changes refresh the current view and preserve the archive. The `context_compacted` trace records the actual `strategy` and any `fallback` reason.
 
 With no `review.model`, review follows `model`. With no `compaction.model`, each context uses its own model for summaries: primary summaries follow the primary model, review summaries follow the review model. An explicit compaction model handles both and may be text-only. Omit an override to inherit; an empty model object or `null` is invalid. Overrides never merge fields with another model and failed requests never silently switch models. Inherited summaries do not explicitly enable extra reasoning; an independent summary uses its own `thinkingLevel` (off by default).
 
 Review can separately set `review.limits.contextTokens` and `review.limits.outputReserveTokens`; omitted fields follow `limits`. `compaction.contextTokens` caps the summary request's window and defaults to the owner's configured window, bounded by the summary model. `compaction.summaryMaxTokens` bounds the saved summary including references. A summary must fit back into the owner's context even when the summarizer has a larger window. Validation reports model assignments, missing credentials, and insufficient budgets. Output reserves include reasoning; budget-based Anthropic reasoning requires more than 1,024 output tokens.
 
-Primary context compaction starts in the background when the context exceeds `compaction.idleRatio` of its input budget (default 85%), thinking has been idle for `compaction.idleAfterMs` (default 30 seconds), and no events are waiting to wake it. New messages can be answered using the existing context while the summary runs. The summary replaces only its original history prefix at a request boundary or after a thought; the current tail, new exchanges, and latest runtime state stay. Requests wait for an existing summary only when the full input budget is exceeded, and compact in the foreground if no usable summary is available. Pause, deletion, and context resets invalidate background work; app reload maintenance drains it.
+Primary context compaction starts in the background when the context exceeds `compaction.idleRatio` of its input budget (default 85%), thinking has been idle for `compaction.idleAfterMs` (default 30 seconds), and no events are waiting to wake it. New messages can be answered using the existing context while the summary runs. The summary replaces only its original history prefix at a request boundary or after a thought; the current tail, new exchanges, and latest runtime state stay. Requests wait for an existing summary only when the full input budget is exceeded, and compact in the foreground if no usable summary is available. Pause, operator memory changes and context resets invalidate background work; app reload maintenance drains it.
 
-After compaction, the snapshot lists recent events in time order when space permits. Events still present in observations or seeded exchanges are omitted. The first decision that sees a replacement snapshot or seeded exchange records its sources, even after an overflow retry or restart. Later thoughts do not inherit the whole cached history. Reading a chat record adds the returned rows to that thought's sources. Trimming a new recall candidate preserves earlier lookups, so forgetting still clears dependent activities, plans and pursuits.
+After compaction, the snapshot lists recent events in time order when space permits. Events still present in observations or seeded exchanges are omitted. The first decision that sees a replacement snapshot or seeded exchange records its sources, even after an overflow retry or restart. Later thoughts do not inherit the whole cached history. Reading a chat record adds the returned rows to that thought's sources. Trimming a new recall candidate preserves earlier lookups for later review.
 
 The management page's Models section offers all three assignments, inheritance controls, budgets, connection tests, and capability probing. Changes normally take effect after restart. The runtime can also pick up a corrected main model or key while waiting for model access, as described below. Changing model settings preserves the primary working context across restarts (handing it off cleanly across different models); only changes to instructions, accounts, or tools begin a fresh working context while retaining memory and continuing state. The Overview's Model usage tab separates primary thinking, review, and each owner's compaction over the last 24 hours. Attempts share the daily call budget; retries count once each. Missing usage and historical purpose information remain unknown, and zero SDK cost is not treated as free service.
 
 ## Memory, scheduling, and policies
+
+### How memories fade
+
+An ordinary experience starts with a 14-day half-life. Passing details fade faster. Important moments and lasting impressions stay familiar longer. Recall can bring up a summary or a short cue. A distinctive reference can surface one otherwise dormant memory. A deliberate lookup can still retrieve the full entry. Automatic display alone never strengthens a memory. Using a deliberate lookup in a new memory or independently confirming it with a fresh experience can make it last longer.
+
+Use **Weaken** to reduce how often a memory comes to mind. **Retire** moves it out of everyday use. **Restore** brings back a retired entry. **Correct** creates a new version. History, original messages, commitments, drawings and App files remain available under their own retention rules. The same fact can be learned again. The former `memory forget` command has been removed. Older releases may still perform destructive deletion.
 
 ### Semantic memory (`embedding`)
 
@@ -242,7 +248,7 @@ Check `health` in `status` or `tasks`. New messages continue to arrive during a 
 - **Retrying** (`retrying`) follows the provider's deadline or waits about 30 seconds, doubling to at most 15 minutes. Use `resume` to clear a local wait. Subscription cooldowns still apply.
 - **Daily limit reached** (`budget_exhausted`) lasts until midnight in `timeZone`.
 
-After an input refusal, a timeout or an unexplained failure, the runtime tries each affected message on its own. A second failure in isolation puts the message in quarantine so other conversations can continue. `health.quarantined` counts these messages even when attention is `ok`. They survive a restart. Retry returns one to the queue. Dismiss skips it without recording it as perceived. Use the separate forget command to delete its source.
+After an input refusal, a timeout or an unexplained failure, the runtime tries each affected message on its own. A second failure in isolation puts the message in quarantine so other conversations can continue. `health.quarantined` counts these messages even when attention is `ok`. They survive a restart. Retry returns one to the queue. Dismiss skips it without recording it as perceived.
 
 If two different messages fail in isolation without a successful thought between them, check the model or gateway. The runtime slows down and shows **Retrying**. Correct the model or key, or run `resume` after fixing the service. If nothing is pending, the runtime tries the oldest affected message first. Once a thought succeeds, the remaining affected messages return to the queue in order. Earlier quarantines stay in place. Use `resume` if a manual key edit or environment change went undetected after restart. See [ADR-0038](adr/0038-recover-attention-and-quarantine-failing-events.md).
 
@@ -287,10 +293,13 @@ Use these commands with `npm start -- <command> --config config.json` after buil
 | `life on` / `life off` | Enable or disable autonomous life |
 | `memory search <query>` | Search memories and personal notes |
 | `memory show <ID>` | Inspect a memory and its sources |
-| `memory forget <ID>` | Preview deletion of an event or memory, its original evidence and dependent records |
+| `memory weaken <ID> [ID...]` | Reduce spontaneous recall while keeping the entry available |
+| `memory retire <ID> [ID...]` | Retire active entries and keep their history and evidence |
+| `memory restore <ID> [ID...]` | Restore explicitly retired entries that have no newer revision |
+| `memory correct <ID> <content>` | Correct an active entry and keep the previous version |
 | `person link\|unlink\|list` | Inspect or change links between a person's accounts |
 
-Run `npm start -- help` for all commands, including memory correction and deletion. Restart the daemon after changing core configuration or restart-required apps (`qq-bot`, `telegram`, `discord`).
+Run `npm start -- help` for all commands, including memory management. Restart the daemon after changing core configuration or restart-required apps (`qq-bot`, `telegram`, `discord`).
 
 ### Recognizing someone across accounts
 
@@ -386,7 +395,7 @@ Open **Apps → Companion view** (`/life`). This window retains your operator se
 
 - **Now** shows the current state and latest private message received. Drawing, reading and search indicators reveal only the activity category. The illustration follows device time and state. Residents named Qiuyue or 秋月 use character artwork. Other residents have a neutral scene.
 - **Chat** uses the first enabled `local-chat` instance's default private room and sender. Browse up to 200 recent visible messages, send pictures and text, open drawings and play available voice clips. During a pause, messages are saved for later. Offline access is read-only. Check the conversation before resending an unconfirmed message.
-- **Us** shows up to 24 confirmed artwork stories of up to 12 moments each. Use **The story behind this drawing** to follow explicit references. Open a moment to see it in Chat even if it predates the recent thread. Forgotten, unshared or unverifiable sources are omitted. Bounded history lookups may leave gaps in older stories.
+- **Us** shows up to 24 confirmed artwork stories of up to 12 moments each. Use **The story behind this drawing** to follow explicit references. Open a moment to see it in Chat even if it predates the recent thread. Missing, unshared or unverifiable sources are omitted. Bounded history lookups may leave gaps in older stories.
 - **Private message alerts** are off by default. Use the companion menu in the desktop app or a supported browser to enable alerts while Life is open. Alerts hide names and message bodies. Enable them again after reopening Life.
 
 #### Connect another browser you own
@@ -413,13 +422,11 @@ Open **Gallery** in the top bar to browse generated images with search, dates, o
 
 The catalog is the source of gallery entries. Startup recovers tracked, interrupted generations and deletions; it does not import old events or unregistered image files. Existing catalog entries and originals remain available. Archiving is reversible; explicit deletion permanently removes the original, thumbnail and search index, retaining a historical deletion marker. Browsing and downloading work with the daemon stopped; edits require the running daemon and `gallery` app. `apps.gallery: false` disables tools and indexing without deleting works. Built-in source changes require one rebuild/restart; subsequent switch or setting changes use `apps reload gallery`.
 
-### Forgetting a source used for drawing
+<a id="forgetting-a-source-used-for-drawing"></a>
 
-Run `npm start -- memory forget <ID>` with the full event or memory ID. Review the affected records, active and archived works, remnants of earlier deletions, and unfinished drawings. A work with multiple sources goes with any forgotten source. Its edits go too. Other sources and independently created works remain. Ordinary expiration, retirement and correction leave the gallery intact. For older records, only surviving evidence can connect a work to its source. Missing receipts or truncated source lists may leave some descendants unidentifiable.
+### Cleanup from earlier releases
 
-For a preview with works or drawing jobs, explicitly confirm with `npm start -- memory forget <ID> --yes --delete-drawings --plan-version <planVersion>` using the exact version returned by the preview. This permanently deletes the listed originals and thumbnails and cancels pending jobs. Review a fresh preview if the scope changes. With no affected works or jobs, `--yes` alone still works.
-
-If `fileCleanupPending` is true, the database has been cleared and access revoked. Restore the original directory, thumbnails and files if moved or replaced, check read and write permissions, then restart or run `npm start -- status` offline to retry, even with Gallery disabled. New backups and pre-restore safety backups are blocked until cleanup succeeds. If an older work lacks ownership evidence, its files stay pending for verification. A matching filename alone cannot authorize deletion. Earlier backups and copies already delivered outside this installation remain.
+Upgrades preserve deletion markers and resume outstanding cleanup authorized on older releases. Check `npm start -- health` for pending work. Start or reload the owning App. For moved or replaced Gallery files, restore the originals and check directory permissions, then restart or run `npm start -- status` offline to retry. Affected backups and pre-restore safety backups remain blocked while old work is pending. Memory changes create no new cleanup jobs.
 
 ## Apps and migration
 

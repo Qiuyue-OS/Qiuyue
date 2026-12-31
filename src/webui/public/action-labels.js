@@ -4,7 +4,7 @@ import { t } from './lib.js';
 // Tool names record intent. Receipts and the outcome of the thought are separate.
 const core = {
   remember: ['Save memory', '写入记忆'], recall: ['Search memories', '主动检索记忆'],
-  retire_memory: ['Retire understanding', '停用旧理解'], inspect_actions: ['Check action outcomes', '核查行动结果'],
+  retire_memory: ['Retire memory', '停用记忆'], inspect_actions: ['Check action outcomes', '核查行动结果'],
   read_context: ['Read earlier context', '查看早先上下文'], read_event: ['Read event', '查看事件'],
   read_chat_record: ['Read chat history', '查看聊天记录'], find_tools: ['Find tools', '查找工具'],
   view_event_image: ['View image', '查看事件图片'], view_event_media: ['View media', '查看事件媒体'],

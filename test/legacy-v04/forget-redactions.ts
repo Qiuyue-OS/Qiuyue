@@ -1,13 +1,14 @@
-import { readActionMessage, stripQuotes, writeActionMessage, type ActionMessage } from './messages.js';
-import { receiptReader } from './receipts.js';
+import { readActionMessage, stripQuotes, writeActionMessage, type ActionMessage } from '../../src/store/messages.js';
+import { receiptReader } from '../../src/store/receipts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { forgetGraph } from './forget-graph.js';
-import { readSetting } from './queries.js';
+import { readSetting } from '../../src/store/queries.js';
 import { legacyUpdateReceipts } from './legacy-messages.js';
-import { sentMarker, sentMessageIds, withoutForgottenQuotes, type ConfirmedSends, type messageCopies } from './quotes.js';
-import { eventRef, json, parse, personLinkTraceSql } from './schema.js';
-import { drawingMedia } from './drawing-provenance.js';
-import { parseConversationRef } from '../identity.js';
+import { sentMarker, sentMessageIds, type ConfirmedSends, type messageCopies } from './quotes.js';
+import { stripLegacyQuotes } from '../../src/store/legacy-quotes.js';
+import { eventRef, json, parse, personLinkTraceSql } from '../../src/store/schema.js';
+import { drawingMedia } from '../../src/store/drawing-provenance.js';
+import { parseConversationRef } from '../../src/identity.js';
 
 export function actionEdits(db: DatabaseSync, chosen: Set<string>, copies: ReturnType<typeof messageCopies>) {
   const ids = json([...chosen]);
@@ -45,8 +46,8 @@ export function actionEdits(db: DatabaseSync, chosen: Set<string>, copies: Retur
     const response = stripQuotes(receipt, message?.resultQuotes, remove);
     if (message && (request || response)) projected.push([id, { ...message, quotes: request?.remaining ?? message.quotes,
       resultQuotes: response?.remaining ?? message.resultQuotes }]);
-    const keptArgs = message ? request?.kept : native && withoutForgottenQuotes(db, chat, args, undefined, native);
-    const keptResult = message ? response?.kept : native && withoutForgottenQuotes(db, chat, receipt, args, native);
+    const keptArgs = message ? request?.kept : native && stripLegacyQuotes(chat, args, undefined, id => native.has(id));
+    const keptResult = message ? response?.kept : native && stripLegacyQuotes(chat, receipt, args, id => native.has(id));
     if (keptArgs || keptResult) quotes.push([keptArgs ? json(keptArgs) : String(row.args),
       keptResult ? json(wrapper ? { ...wrapper, originalResult: keptResult } : keptResult) : row.result == null ? null : String(row.result), id]);
   }

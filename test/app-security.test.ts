@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -561,9 +562,9 @@ test('guardedFetch passes a cloned URL to caller checkUrl and singleton history 
   assert.deepEqual(capturedCtx.history.actions({ operations: ['other_inst__send'] }), []);
   assert.equal(capturedCtx.history.actions({ operations: ['solo_op', 'other_inst__send'] }).length, 1);
 
-  // H9: subscribeForgotten fires synchronously on store.forget()
+  // H9: subscribeForgotten fires synchronously when a legacy deletion commits
   const ev = store.receive({ key: 'ev-1', kind: 'app:solo-app:note', at: Date.now(), text: 'hello', payload: {} }, true)!;
   assert.equal(forgetEvents, 0);
-  store.forget(ev.id);
+  legacyV04(store).forget(ev.id);
   assert.equal(forgetEvents, 1);
 });

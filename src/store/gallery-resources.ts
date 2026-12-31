@@ -1,6 +1,6 @@
 import type { Store } from '../store.js';
 import { DrawingLibrary } from '../apps/gallery/store.js';
-import { drawingForgotten, ownDrawing, registerDrawingWriter } from './drawing-files.js';
+import { drawingForgotten, ownDrawing } from './drawing-files.js';
 import { drawingParents } from './drawing-provenance.js';
 
 /** Host-side compatibility storage for ADR-0018. Keep legacy files, pending jobs and
@@ -9,7 +9,6 @@ import { drawingParents } from './drawing-provenance.js';
 export function galleryResources(store: Store) {
   return {
     open: (dir: string) => new DrawingLibrary(store.db, dir),
-    writer: (dir: string) => registerDrawingWriter(store.db, dir),
     forgotten: (id: string) => drawingForgotten(store.db, id),
     reserve: (id: string, dir: string, events: string[]) => {
       const parents = drawingParents(store.db, events);

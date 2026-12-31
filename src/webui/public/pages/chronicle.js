@@ -197,7 +197,7 @@ function RestEntry({ item, clock }) {
 }
 
 function GrowthEntry({ item, onInspect, clock }) {
-  const changes = { created: t('New', '新增'), revised: t('Revised', '修订'), retired: t('Retired', '停用') };
+  const changes = { created: t('New', '新增'), revised: t('Revised', '修订'), retired: t('Retired', '停用'), restored: t('Restored', '恢复') };
   return html`<div>
     <h3>${item.title} <span class="small muted">${changes[item.change]}</span></h3>
     ${item.previous ? html`<div class="chron-before">${t('Before', '原先')} · ${item.previous}</div>` : null}

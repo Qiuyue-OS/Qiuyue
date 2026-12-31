@@ -88,6 +88,8 @@ const labels = () => ({
   review_started: t('Looking back on recent experiences', '开始整理最近的记忆'), review_finished: t('Memory review completed', '记忆整理完成'), review_stopped: t('Memory review stopped', '记忆整理已中止'),
   connection_opened: t('Connected again', '连接已恢复'), connection_closed: t('Connection interrupted', '连接已断开'), connection_error: t('Connection needs attention', '连接出现异常'),
   runtime_error: t('Something needs attention', '运行出现异常'), thought_error: t('This thought ran into a problem', '这轮思考遇到了问题'), thought_interrupted: t('A management change ended this thought', '管理操作中止了这轮思考'), thought_preempted: t('New information shifted attention', '新消息打断了当前思考'), thought_turns_kept: t('What the thought had already done was kept', '已保留这轮思考做过的事'),
+  memory_retired: t('Memory retired', '记忆已停用'), memory_restored: t('Memory restored', '记忆已恢复'),
+  memory_weakened: t('Memory weakened', '记忆已淡化'),
   memory_forgotten: t('Memory removed', '已遗忘指定记忆'), control: t('Runtime settings changed', '运行状态已调整'),
 });
 

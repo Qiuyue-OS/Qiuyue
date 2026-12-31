@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -248,7 +249,7 @@ test('rediscovery keeps bookmarks and starts an independent page history for cha
   await h.run('browse');
   const revised = await h.run('read', { id });
   assert.equal(revised.result.text, text);
-  h.store.forget(first.sourceId);
+  legacyV04(h.store).forget(first.sourceId);
   assert.equal(h.store.event(last.sourceId), undefined);
   assert.ok(h.store.event(revised.sourceId));
   h.thought.generation = h.store.settings().generation;
@@ -305,7 +306,7 @@ for (const forget of ['discovery', 'first article']) {
     }, false);
     const memoryA = remember(first), memoryB = remember(other);
     const entireFeed = forget === 'discovery';
-    h.store.forget(entireFeed ? discovery.sourceId : first.sourceId);
+    legacyV04(h.store).forget(entireFeed ? discovery.sourceId : first.sourceId);
     assert.equal(h.store.event(first.sourceId)?.id, undefined);
     assert.equal(h.store.event(next.sourceId)?.id, undefined);
     assert.equal(h.store.memory(memoryA.id), undefined);
@@ -338,7 +339,7 @@ test('forgetting an RSS discovery removes a fallback summary but keeps an indepe
   assert.equal((await h.run('history', { savedOnly: true })).items[0].note, b.summary);
   h.thought.sources.clear();
   const sent = await h.run('share', { id: a.id, conversation: 'local:default:private:main' });
-  h.store.forget(discovery.sourceId);
+  legacyV04(h.store).forget(discovery.sourceId);
   assert.equal(h.store.event(summary.sourceId), undefined);
   assert.equal(h.store.event(sent.sourceId), undefined);
   assert.equal((h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any).total, 0);
@@ -378,7 +379,7 @@ test('independent RSS pages and shares stay free of feed metadata after forgetti
   const sibling = await h.run('read', { id: other.id });
   h.thought.sources.clear();
   const sent = await h.run('share', { id: story.id, conversation: 'local:default:private:main' });
-  h.store.forget(discovery.sourceId);
+  legacyV04(h.store).forget(discovery.sourceId);
   h.thought.generation = h.store.settings().generation;
   h.thought.sources.clear();
 
@@ -441,7 +442,7 @@ for (const refresh of ['summary after eviction', 'full feed text']) {
       return response(input, 'B'.repeat(6_000_000), 'text/plain');
     }, { maxArticleBytes: 6_000_000 }, true);
     const forget = (sourceId: string) => {
-      h.store.forget(sourceId);
+      legacyV04(h.store).forget(sourceId);
       h.thought.generation = h.store.settings().generation;
       h.thought.sources.clear();
     };
@@ -556,7 +557,7 @@ test('forgetting a middle RSS page invalidates the entire cached body before an 
   assert.equal(last.result.text, 'Last page');
   assert.equal(requests, 1);
   assert.equal((await h.manager.reload('rss_main')).status, 'done');
-  h.store.forget(middle.sourceId);
+  legacyV04(h.store).forget(middle.sourceId);
   h.thought.generation = h.store.settings().generation;
   h.thought.sources.clear();
   body = '';
@@ -582,7 +583,7 @@ test('forgetting the first RSS page removes later events, their title, navigatio
   assert.deepEqual([first.result.offset, second.result.offset, third.result.offset], [0, 9000, 18000]);
   for (const page of [second, third]) assert.match(h.store.event(page.sourceId)!.text, /Forgotten headline/);
   assert.equal((await h.run('history')).items[0].cover, origin + '/hero.jpg');
-  h.store.forget(first.sourceId);
+  legacyV04(h.store).forget(first.sourceId);
   for (const page of [second, third]) assert.equal(h.store.event(page.sourceId), undefined);
   assert.doesNotMatch(JSON.stringify(h.store.visibleHistory().events), /Forgotten headline/);
   h.thought.generation = h.store.settings().generation;
@@ -780,7 +781,7 @@ test('RSS local notes, search, cards, capability shares, conversation policy and
   assert.doesNotMatch(JSON.stringify(h.store.setting('app:rss_main:history')), /Ask Lin|noteSourceIds/);
   await assert.rejects(h.run('share', { id, conversation: 'local:default:private:silent' }), /observe-only/);
   assert.equal((h.host.manage('local_main', 'view', { roomId: 'silent' }, true) as any).total, 0);
-  h.store.forget(read.sourceId);
+  legacyV04(h.store).forget(read.sourceId);
   assert.equal((h.host.manage('rss_main', 'view', {}, true) as any).total, 0);
 });
 
@@ -800,7 +801,7 @@ test('forgetting an RSS read clears its note but keeps the bookmarked replacemen
   assert.equal(before.note, original);
   assert.equal(before.noteSourceIds, undefined);
 
-  h.store.forget(first.sourceId);
+  legacyV04(h.store).forget(first.sourceId);
   assert.doesNotMatch(JSON.stringify(h.store.setting('app:rss_main:history')), /Words exclusive|noteSourceIds/);
   h.thought.generation = h.store.settings().generation;
   h.thought.sources.clear();
@@ -857,7 +858,7 @@ test('forgetting an RSS read redacts a later share from history and removes its 
   assert.equal(h.store.event(sent.sourceId)?.kind, 'app:rss_main:share');
   assert.equal((await list()).messages[0].text, 'Unreadable after forget\n' + url);
   assert.equal(view().items[0].title, 'Unreadable after forget\n' + url);
-  h.store.forget(read.sourceId);
+  legacyV04(h.store).forget(read.sourceId);
   h.thought.generation = h.store.settings().generation;
   h.thought.sources.clear();
   assert.equal((await h.run('history')).total, 0);
@@ -884,7 +885,7 @@ test('a later RSS share cites the discovery and all pages, including a forgotten
     .all(sent.actionId).map(row => row.source_id), ids);
   assert.equal(h.store.setting('app:local_main:messages', []).length, 1);
   // No list or view has run to promote the outgoing entry in the meantime.
-  h.store.forget(middle.sourceId);
+  legacyV04(h.store).forget(middle.sourceId);
   assert.deepEqual(h.store.setting('app:local_main:messages', []), []);
   assert.ok(h.store.event(discovery.sourceId) && h.store.event(first.sourceId) && h.store.event(last.sourceId));
   assert.equal(h.store.event(sent.sourceId), undefined);
@@ -906,7 +907,7 @@ test('RSS preserves an unknown chat outcome and never re-dispatches the same pen
     if (reused) {
       const original = h.store.actionById(actionId)!;
       assert.deepEqual(original.sources, [discovery.sourceId]);
-      h.store.forget(discovery.sourceId);
+      legacyV04(h.store).forget(discovery.sourceId);
       assert.deepEqual(h.store.actionById(actionId), { ...original, args: {}, result: { redacted: true }, sources: [] });
       h.thought.generation = h.store.settings().generation;
       h.thought.sources.clear();

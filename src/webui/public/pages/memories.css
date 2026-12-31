@@ -271,30 +271,7 @@
 }
 .provenance-excerpt { margin-top: var(--space-compact); padding-left: var(--space-item); border-left: 2px solid var(--accent-line); }
 .version-diff { margin-bottom: var(--space-item); }
-/* Keep the close and review controls reachable even with every ID expanded. */
-.forget-dialog .modal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; grid-template-columns: minmax(0, 1fr); }
-.forget-dialog .modal-body { overflow: auto; margin: -4px; padding: var(--space-tight); }
-.forget-dialog .modal-body > * { flex: none; }
-.forget-dialog .modal-foot button { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
-/* A shorter progress label must not move Cancel under a second press. */
-.forget-dialog .modal-foot .danger { display: grid; }
-.forget-dialog .modal-foot .danger::after { content: attr(data-action); visibility: hidden; grid-area: 1 / 1; }
-.forget-dialog .modal-foot .danger span { grid-area: 1 / 1; }
-.forget-dialog .modal-foot .danger:disabled {
-  pointer-events: auto; color: var(--muted); background: var(--panel-2); border-color: var(--line); opacity: 1;
-}
-.forget-drawings { display: grid; gap: var(--space-compact); overflow-wrap: anywhere; }
-.forget-drawings .row { color: var(--muted); column-gap: var(--space-field); }
-.forget-dialog .note[tabindex="-1"]:focus { outline: none; }
-@media (max-width: 540px) {
-  .forget-dialog .modal-foot .danger { flex: 1; }
-}
-.forget-heading { margin: 0; }
-.forget-list { margin: 0; padding: 0 0 0 2em; font-size: var(--type-label); line-height: 1.6; }
-.forget-list li { padding: var(--space-control) 0; border-bottom: 1px solid var(--line); }
-.forget-list li::marker { color: var(--muted); }
-.forget-list code { display: block; user-select: all; }
-.forget-list, .provenance-item, .mem-facts-grid, .version-diff, .gallery-history, .tech-field,
+.provenance-item, .mem-facts-grid, .version-diff, .gallery-history, .tech-field,
 .local-chat-status, .reply-status-strip, .feed-message-head, .feed-record-meta, .thought-xray-card { overflow-wrap: anywhere; }
 .mem-meta-strip .badge, .thought-xray-card .badge, .app-view-item .badge { white-space: normal; max-width: 100%; }
 .provenance-item button.link, .thought-xray-chip { white-space: normal; min-width: 0; overflow-wrap: anywhere; text-align: start; }

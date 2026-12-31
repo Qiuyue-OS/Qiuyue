@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -144,6 +145,27 @@ test('inspectHealth reports DB size, backlog, scopes >= 75% cap, unknown actions
   }
 });
 
+test('health exposes pending legacy cleanup without creating deletion jobs or modifying sequence numbers', () => {
+  const cfg = config();
+  const store = new Store(':memory:');
+  try {
+    assert.equal('forget' in store, false);
+    assert.equal('forgetPlan' in store, false);
+    assert.equal('forgetPreview' in store, false);
+    assert.equal(store.setting('forgetSeq', null), null);
+    assert.equal(store.setting('appsForgetCleanupSeq', null), null);
+    store.setSetting('forgetSeq', 12);
+    store.setSetting('appsForgetCleanupSeq', 11);
+    store.setSetting('drawingForgetCleanup', [{ uuid: crypto.randomUUID(), binding: null }]);
+    const health = inspectHealth(cfg, store);
+    assert.ok(health.warnings.some(w => w.includes('Legacy drawing cleanup is pending')));
+    assert.ok(health.warnings.some(w => w.includes('Legacy App cleanup is pending')));
+    assert.equal(store.setting('appsForgetCleanupSeq'), 11);
+    assert.equal(store.setting('forgetSeq'), 12);
+    assert.equal(store.setting<unknown[]>('drawingForgetCleanup')!.length, 1);
+  } finally { store.close(); }
+});
+
 test('health control command works through live socket and offline requestControl', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-health-ctl-'));
   const cfg = config();
@@ -186,7 +208,7 @@ test('health drops resolved, retired and forgotten embedding rejections while re
     };
     const id = rejected('still missing');
     store.retireMemory(rejected('inactive'));
-    store.forget(rejected('deleted'));
+    legacyV04(store).forget(rejected('deleted'));
     store.saveMemoryVectors(rejected('recovered'), 'current', [{ line: 'recovered', vector: new Float32Array([1, 0]) }]);
     assert.deepEqual(inspectHealth(cfg, store).embeddings.rejectedMemoryIds, [id]);
     assert.deepEqual(new LifeReader(cfg.database).health(cfg).embeddingIndex.rejectedMemories.map(m => m.memoryId), [id]);

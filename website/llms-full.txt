@@ -18,11 +18,11 @@
 
 ### 你可以从一条印象看起
 
-打开「记忆与人物 → 人物与印象」，选中一位朋友。假如 TA 记下了「小林喜欢茉莉花茶」，点「溯源」就能查到依据。原话可能只是「今天想喝」，你可以修正这条印象，也可以停用或删除它。
+打开「记忆与人物 → 人物与印象」，选中一位朋友。假如 TA 记下了「小林喜欢茉莉花茶」，点「溯源」就能查到依据。原话可能只是「今天想喝」，你可以修正这条印象，也可以淡化或停用它。
 
-![演示数据中的一条印象，下面有溯源、修正、停用和删除四个操作。](https://qiuyue-os.github.io/assets/guides/impression-zh.webp)
+![演示数据中的一条印象及其来源。](https://qiuyue-os.github.io/assets/guides/impression-zh.webp)
 
-删除时，系统也会[清理依赖这条记忆的索引、摘要和印象](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md)。如果你以前做过备份，旧快照仍要单独保管。
+停用的印象会退出日常使用，以后仍可恢复。[历史版本和来源保留在本机](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md)，请保管好备份。
 
 ### 适合我吗？
 
@@ -190,11 +190,11 @@ One instance of Qiuyue OS hosts the same companion through both moments. Recogni
 
 ### Look at one memory
 
-Open **Memories & people → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, retire it or forget it.
+Open **Memories & people → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, weaken it or retire it.
 
-![A sample impression of Lin with its source count and controls for correcting, retiring or forgetting it.](https://qiuyue-os.github.io/assets/guides/impression-en.webp)
+![A sample impression of Lin and its sources.](https://qiuyue-os.github.io/assets/guides/impression-en.webp)
 
-Forgetting also [clears dependent indexes, summaries and impressions](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md). If you made backups earlier, keep those snapshots private.
+A retired impression leaves everyday use. You can restore it later. [History and sources stay on the device](https://github.com/Qiuyue-OS/Qiuyue/blob/main/SECURITY.md), so keep backups private.
 
 ### Is it a good fit for me?
 

@@ -1,3 +1,4 @@
+import { impressionPriority } from './memory-visibility.js';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { textTokens } from './context.js';
 import { isDevelopment, type Action, type Memory } from './domain.js';
@@ -215,8 +216,9 @@ export function runtimeContextTokens(messages: readonly AgentMessage[]): number 
 // Keep ranking metadata off the wire. Ranking determines what leaves, never the order of the surviving entries.
 const impressionOrder = new WeakMap<RuntimeSnapshot, { primary: Set<string>; rank: Map<string, number> }>();
 export function rankRuntimeImpressions(runtime: RuntimeSnapshot, development: Memory[], listed: Memory[]) {
+  const now = Date.now();
   const ranked = (entries: Memory[]) => entries.filter(entry => entry.kind === 'impression')
-    .sort((a, b) => b.importance - a.importance || b.createdAt - a.createdAt);
+    .sort((a, b) => impressionPriority(b, now) - impressionPriority(a, now) || b.createdAt - a.createdAt);
   const whole = ranked(development);
   const scopes = new Set<string>();
   const primary = new Set<string>();

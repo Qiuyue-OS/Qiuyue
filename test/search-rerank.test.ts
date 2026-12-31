@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SearchRerankConfig } from '../src/config.js';
@@ -155,14 +156,14 @@ test('timeout keeps local order, caller cancellation rejects, and a forgotten re
   let calls = 0;
   const search = createSearchReranker(cfg, () => 'key', async (_, init) => {
     if (++calls === 1) {
-      store.forget(c.id);
+      legacyV04(store).forget(c.id);
       return new Promise<Response>((_, reject) => {
         const guard = setTimeout(() => reject(new Error('no timeout')), 1000);
         init!.signal!.addEventListener('abort', () => { clearTimeout(guard); reject(init!.signal!.reason); });
       });
     }
     if (calls === 2) caller.abort();
-    else store.forget(b.id);
+    else legacyV04(store).forget(b.id);
     return answerStandard([1, 0]);
   });
   const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, search);

@@ -567,7 +567,7 @@ export default defineApp({
 
 原生操作的 `conversation()` 对尚未确定类型的目标返回 `{ possibleTypes, id? }`。只要目标可能受只读策略限制，发送就会被拒绝。Telegram 可以先调用 `getChat` 确认账号、群或频道，再发送。手动调用 `getUpdates` 时，正文留在事件中，回执仅含更新编号。
 
-历史查询可通过 `messageReferences(operation, args, item)` 为单条结果或列表中的每一项返回 `{ type, id, messageId }` 数组，包括嵌入的引用。主机按平台账号隔离这些来源。遗忘消息会删除包含它的整页查询快照及依赖记忆。后续查询会过滤相应条目，单条命中时返回 `null`。
+历史查询可通过 `messageReferences(operation, args, item)` 为单条结果或列表中的每一项返回 `{ type, id, messageId }` 数组，包括嵌入的引用。主机按平台账号隔离这些来源。遇到旧版留下的删除标记时，主机会过滤相应条目，单条命中时返回 `null`。淡化、停用或修正记忆都会保留原始消息。
 
 ### 保留未知动作结果（ADR-0008）
 

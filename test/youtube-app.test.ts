@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -343,7 +344,7 @@ test('a sign-in wall keeps the public channel preview distinct from a fresh desc
   assert.equal(result.cover, preview.cover);
   assert.match(result.warnings.join(' '), /sign-in.*preview.*Captions unavailable/);
   assert.equal(result.captions.complete, false);
-  h.store.forget(discovery.sourceId);
+  legacyV04(h.store).forget(discovery.sourceId);
   assert.equal(h.store.event(sourceId), undefined);
 });
 
@@ -373,7 +374,7 @@ test('forgetting a YouTube description removes the sign-in fallback that reused 
   const repeated = await h.run('read', { id });
   assert.equal(repeated.result.description, description);
   assert.ok(h.thought.sources.has(first.sourceId));
-  h.store.forget(first.sourceId);
+  legacyV04(h.store).forget(first.sourceId);
   assert.equal(h.store.event(fallback.sourceId), undefined);
   assert.equal(h.store.event(repeated.sourceId), undefined);
   h.thought.generation = h.store.settings().generation;
@@ -482,7 +483,7 @@ test('YouTube local bookmarks, cards, canonical capability shares and observe-on
   await h.run('keep', { id, saved: false, note: '  ' });
   assert.doesNotMatch(JSON.stringify(h.store.setting('app:yt_main:history')), /Evening sketch|noteSourceIds/);
   assert.equal((await h.run('history', { savedOnly: true })).total, 0);
-  h.store.forget(read.sourceId);
+  legacyV04(h.store).forget(read.sourceId);
   assert.equal((h.host.manage('yt_main', 'view', {}, true) as any).total, 0);
 });
 
@@ -501,7 +502,7 @@ test('forgetting a YouTube read clears its note but keeps the bookmarked replace
   assert.equal(before.note, original);
   assert.equal(before.noteSourceIds, undefined);
 
-  h.store.forget(first.sourceId);
+  legacyV04(h.store).forget(first.sourceId);
   assert.doesNotMatch(JSON.stringify(h.store.setting('app:yt_main:history')), /Words exclusive|noteSourceIds/);
   h.thought.generation = h.store.settings().generation;
   h.thought.sources.clear();
@@ -528,11 +529,11 @@ test('a YouTube note keeps its original discovery across another browse and an i
   h.thought.sources.clear();
   const fresh = await h.run('read', { id });
   const view = () => h.host.manage('yt_main', 'view', { savedOnly: true }, true) as any;
-  h.store.forget(second.sourceId);
+  legacyV04(h.store).forget(second.sourceId);
   assert.ok(h.store.event(fresh.sourceId));
   assert.equal(view().total, 1);
   assert.match(view().items[0].meta, /Early preview/);
-  h.store.forget(first.sourceId);
+  legacyV04(h.store).forget(first.sourceId);
   assert.equal(view().items[0].title, videoTitle);
   assert.doesNotMatch(view().items[0].meta, /Early preview/);
 });
@@ -557,7 +558,7 @@ test('forgetting a YouTube read redacts a later share from history and removes i
   assert.equal(h.store.event(sent.sourceId)?.kind, 'app:yt_main:share');
   assert.equal((await list()).messages[0].text, watch);
   assert.equal(view().items[0].title, watch);
-  h.store.forget(read.sourceId);
+  legacyV04(h.store).forget(read.sourceId);
   h.thought.generation = h.store.settings().generation;
   h.thought.sources.clear();
   assert.equal((await h.run('history')).total, 0);

@@ -30,7 +30,7 @@ export interface Services {
   bundledAppsDir: string | null;
   assertBoundProfile(): void;
   callDaemon(request: ControlRequest): Promise<unknown>;
-  control(args: string[], yes?: boolean, options?: Pick<ControlRequest, 'planVersion' | 'deleteDrawings' | 'operator'>): Promise<unknown>;
+  control(args: string[]): Promise<unknown>;
   probeDaemon(requireOfflineProof?: boolean): Promise<{
     status: Awaited<ReturnType<typeof daemonStatus>> | null; running: boolean; pid?: number; startedAt?: number;
   }>;

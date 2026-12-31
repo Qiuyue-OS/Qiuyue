@@ -74,9 +74,9 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
   try {
     const memories = live.prepare('SELECT * FROM memories').all();
     const links = live.prepare("SELECT owner_id, source_id FROM sources WHERE owner_id LIKE 'm:%'").all().map(row => [String(row.owner_id), String(row.source_id)] as const);
-    const insert = store.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope,description) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
+    const insert = store.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope,description,standing,formed_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
     store.transaction(() => {
-      for (const row of memories) insert.run(row.id!, row.kind!, row.title!, row.content!, row.importance!, row.subjects!, row.conversations_json!, row.fictional!, row.supersedes ?? null, row.active!, row.created_at!, row.scope ?? null, row.description ?? null);
+      for (const row of memories) insert.run(row.id!, row.kind!, row.title!, row.content!, row.importance!, row.subjects!, row.conversations_json!, row.fictional!, row.supersedes ?? null, row.active!, row.created_at!, row.scope ?? null, row.description ?? null, row.standing ?? null, row.formed_at ?? null);
       for (const [owner, source] of links) store.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(owner, source);
       const vector = store.db.prepare('INSERT INTO memory_vectors VALUES (?,?,?,?,?)');
       for (const row of live.prepare('SELECT * FROM memory_vectors WHERE model=?').iterate(embedder.model)) vector.run(row.memory_id!, row.chunk!, row.model!, row.line!, row.vector!);
@@ -87,23 +87,16 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
         for (const row of live.prepare('SELECT person_a, person_b, created_at FROM person_links').all()) insertLink.run(row.person_a!, row.person_b!, row.created_at!);
       }
     });
-    // Historical recall history for fading evaluation at each replayed timestamp without future leakage.
-    const recallTrace = live.prepare("SELECT at, data FROM trace WHERE kind='memory_recalled' ORDER BY at, id").all().map(row => {
-      const data = JSON.parse(String(row.data)) as { how?: string; memories?: { id?: string }[] };
-      return {
-        at: Number(row.at),
-        how: data.how === 'deliberate' ? 'deliberate' as const : 'spontaneous' as const,
-        ids: (data.memories ?? []).map(item => String(item.id ?? '')).filter(Boolean),
-      };
-    });
-    const liveRecalls = live.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_recalls'").get()
-      ? live.prepare('SELECT memory_id, spontaneous, deliberate, last_at FROM memory_recalls').all().map(row => ({
-        memoryId: String(row.memory_id),
-        spontaneous: Number(row.spontaneous),
-        deliberate: Number(row.deliberate),
-        lastAt: Number(row.last_at),
-      }))
-      : [];
+    // Use snapshots of actual reinforcement and status changes. Old access counters cannot tell
+    // us whether the Agent used a memory or merely saw it, and the latest strength can be in the future.
+    const changes = new Map<string, typeof memories>();
+    if (live.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_changes'").get()) {
+      for (const row of live.prepare('SELECT * FROM memory_changes ORDER BY at,id').iterate()) {
+        const id = String(row.memory_id);
+        if (!changes.has(id)) changes.set(id, []);
+        changes.get(id)!.push(row);
+      }
+    }
     // When each memory was held: from when it was written until it was replaced, retired, or withdrawn.
     const sourcesOf = new Map<string, string[]>();
     for (const [owner, source] of links) sourcesOf.set(owner, [...sourcesOf.get(owner) ?? [], source]);
@@ -115,11 +108,11 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
     for (const row of memories) {
       const memoryId = String(row.id);
       const ends = [replaced.get(memoryId), retired.get(memoryId)].filter((at): at is number => at !== undefined);
-      if (!ends.length && !row.active) ends.push(Math.min(...(sourcesOf.get(memoryId) ?? []).map(source => replaced.get(source) ?? Infinity), Infinity));
+      if (!ends.length && !row.active && !changes.has(memoryId)) ends.push(Math.min(...(sourcesOf.get(memoryId) ?? []).map(source => replaced.get(source) ?? Infinity), Infinity));
       // One whose leaving cannot be dated is taken as never held, rather than as held throughout.
       if (ends.length) until.set(memoryId, Math.min(...ends) === Infinity ? 0 : Math.min(...ends));
     }
-    const heldAt = (memoryId: string, at: number) => written.get(memoryId)! < at && (until.get(memoryId) ?? Infinity) > at;
+    const active = new Set<string>();
     const replacedBy = new Map<string, string[]>();
     for (const row of memories) if (row.supersedes) replacedBy.set(String(row.supersedes), [...replacedBy.get(String(row.supersedes)) ?? [], String(row.id)]);
     const earlier = new Map(memories.map(row => [String(row.id), row.supersedes ? String(row.supersedes) : undefined]));
@@ -138,9 +131,7 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
     const development = new Set<string>(developmentKinds);
     const concerns = new Map(memories.map(row => [String(row.id), JSON.parse(String(row.conversations_json)) as string[]]));
     const recallable = memories.filter(row => !development.has(String(row.kind)) && lines.has(String(row.id))).map(row => String(row.id));
-    const setHeld = store.db.prepare('UPDATE memories SET active=? WHERE id=?');
-    const clearRecalls = store.db.prepare('DELETE FROM memory_recalls');
-    const insertRecall = store.db.prepare('INSERT INTO memory_recalls(memory_id,spontaneous,deliberate,last_at) VALUES (?,?,?,?)');
+    const setHeld = store.db.prepare(`UPDATE memories SET active=?,retired=?,stability_days=?,last_reinforced_at=?,strength_scale=? WHERE id=?`);
     const eventRow = live.prepare('SELECT * FROM events WHERE id=?');
     const prevRows = live.prepare("SELECT * FROM events WHERE conversation_ref=? AND kind='message' AND at<? AND at>=? ORDER BY at DESC,rowid DESC LIMIT 4");
     const results: ReplayResult[] = [];
@@ -150,29 +141,15 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
       const at = item.at ?? Math.min(...rows.map(row => Number(row.at)));
       store.transaction(() => {
         store.db.exec('DELETE FROM events');
-        for (const row of memories) setHeld.run(heldAt(String(row.id), at) ? 1 : 0, String(row.id));
-        clearRecalls.run();
-        const history = new Map<string, { spontaneous: number; deliberate: number; lastAt: number }>();
-        for (const entry of recallTrace) {
-          if (entry.at >= at) break;
-          for (const memoryId of entry.ids) {
-            if (!written.has(memoryId) || !heldAt(memoryId, at)) continue;
-            const prev = history.get(memoryId) ?? { spontaneous: 0, deliberate: 0, lastAt: 0 };
-            prev[entry.how]++;
-            prev.lastAt = Math.max(prev.lastAt, entry.at);
-            history.set(memoryId, prev);
-          }
+        active.clear();
+        for (const [id, created] of written) {
+          const change = changes.get(id)?.findLast(entry => Number(entry.at) < at);
+          const current = created < at && (replaced.get(id) ?? Infinity) > at
+            && (change ? !!change.active : (until.get(id) ?? Infinity) > at);
+          if (current) active.add(id);
+          setHeld.run(current ? 1 : 0, change?.retired ?? null, change?.stability_days ?? null,
+            change?.last_reinforced_at ?? null, change?.strength_scale ?? null, id);
         }
-        for (const row of liveRecalls) {
-          if (row.lastAt >= at || !written.has(row.memoryId) || !heldAt(row.memoryId, at)) continue;
-          const prev = history.get(row.memoryId);
-          history.set(row.memoryId, {
-            spontaneous: Math.max(prev?.spontaneous ?? 0, row.spontaneous),
-            deliberate: Math.max(prev?.deliberate ?? 0, row.deliberate),
-            lastAt: Math.max(prev?.lastAt ?? 0, row.lastAt),
-          });
-        }
-        for (const [memoryId, stats] of history) insertRecall.run(memoryId, stats.spontaneous, stats.deliberate, stats.lastAt);
       });
       // Recency and fading are counted from the moment replayed, not from today.
       Date.now = () => at;
@@ -191,12 +168,12 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
         const events = rows.map(row => store.receive({ key: `replay:${item.id}:${row.id}`, kind: String(row.kind), at: Number(row.at), text: String(row.text), payload: JSON.parse(String(row.payload)), ...(row.source ? { source: JSON.parse(String(row.source)) } : {}) }, true)).filter((event): event is EnvironmentEvent => event !== undefined);
         await recall.idle();
         const view = await memoriesInViewAsync(replayConfig, store, recall, events, at);
-        const held = new Set(item.gold.flatMap(gold => [...versions(gold)]).filter(memoryId => written.has(memoryId) && heldAt(memoryId, at)));
+        const held = new Set(item.gold.flatMap(gold => [...versions(gold)]).filter(memoryId => active.has(memoryId)));
         const recalled = view.recalled.map(found => found.memory.id);
         const result: ReplayResult = { id: item.id, at, outcome: 'unrecorded', ...(item.did ? { did: item.did } : {}), held: held.size, recalled: recalled.length, other: recalled.filter(memoryId => !held.has(memoryId)).length };
         if (held.size) {
           const queries = recall.queries(events);
-          const ranked = recallable.filter(memoryId => heldAt(memoryId, at))
+          const ranked = recallable.filter(memoryId => active.has(memoryId))
             .map(memoryId => ({ memoryId, similarity: queries.length ? closestLine(queries, lines.get(memoryId)!).similarity : -1 })).sort((a, b) => b.similarity - a.similarity);
           const place = ranked.findIndex(entry => held.has(entry.memoryId));
           if (place >= 0 && queries.length) { result.similarity = Math.round(ranked[place]!.similarity * 1000) / 1000; result.rank = place + 1; }

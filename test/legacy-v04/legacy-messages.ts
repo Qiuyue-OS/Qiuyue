@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { conversationRef, type PlatformIdentity } from '../identity.js';
-import { readSetting } from './queries.js';
-import { parse } from './schema.js';
+import { conversationRef, type PlatformIdentity } from '../../src/identity.js';
+import { readSetting } from '../../src/store/queries.js';
+import { parse } from '../../src/store/schema.js';
 
 type Targets = Map<string, Set<string>>;
 

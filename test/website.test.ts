@@ -611,9 +611,8 @@ test('bilingual demos show actions, provenance and recall without tool names, en
       click('[data-act="source"]');
       assert.equal(get('[data-sources="n"] .tag').textContent, zh ? '修正记录' : 'Correction');
       assert.equal(get('[data-sources="n"] .source-text').textContent, edit);
-      click('[data-act="forget"]');
-      assert.ok(get('[data-records="n"]').textContent!.includes(original));
-      assert.ok(get('[data-records="n"]').textContent!.includes(zh ? '更新通知' : 'Update'));
+      assert.equal(get('[data-t="sourceText"]').textContent, original);
+      assert.equal(get('[data-content]').textContent, edit);
       checkDemo(document);
     }
     click('#language');
@@ -631,15 +630,16 @@ test('bilingual demos show actions, provenance and recall without tool names, en
     click('[data-confirm="retire"]');
     click('[data-act="source"]');
     assert.equal(get('#mp-source').hidden, false);
-    click('[data-act="forget"]');
-    click('[data-confirm="forget"]');
-    assert.match(get('[data-gone]').textContent!, /8/);
+    click('[data-act="restore"]');
+    click('[data-confirm="restore"]');
+    assert.equal(get('[data-content]').textContent, 'Second edit');
+    assert.equal(document.querySelectorAll('.version.old').length, 2);
     click('[data-reset]');
     assert.doesNotMatch(document.body.innerHTML, debug);
   }
 });
 
-test('retiring and forgetting move focus to a visible next action and keep the status message', () => {
+test('retiring and restoring move focus to a visible next action and keep the status message', () => {
   for (const lang of ['zh', 'en'] as const) {
     const { document, click, get } = openSite(lang);
     const focus: string[] = [];
@@ -652,11 +652,11 @@ test('retiring and forgetting move focus to a visible next action and keep the s
     click('[data-act="retire"]');
     click('[data-confirm="retire"]');
     assert.ok(get('[role="status"][data-status]').textContent);
-    click('[data-act="forget"]');
-    click('[data-confirm="forget"]');
-    assert.ok(document.querySelector('[data-gone]:not([hidden]) [role="status"]')?.textContent);
+    click('[data-act="restore"]');
+    click('[data-confirm="restore"]');
+    assert.ok(document.querySelector('[role="status"][data-status]')?.textContent);
     click('[data-reset]');
-    assert.deepEqual(focus, ['[data-act="source"]', '[data-reset]', '[data-act="source"]']);
+    assert.deepEqual(focus, ['[data-act="source"]', '[data-act="source"]', '[data-act="source"]']);
   }
 });
 
@@ -1039,12 +1039,18 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     click('#group button.mine');
     assert.equal(get('#xray .round[data-round="joke"]').hidden, false);
 
-    // Memory card: trace -> correct (2x) -> delete cascade (2 -> 5 -> 8) -> reset -> retire -> forget -> reset
+    // Memory card: source -> weaken -> correct twice -> reset -> retire -> restore
     assert.equal(get('[data-panel="source"]').hidden, false);
     assert.equal(get('[data-source-count]').textContent, '(1)');
-    click('[data-act="forget"]');
-    assert.match(get('[data-forget-count]').textContent!, /\b2\b/);
-    click('#mp-forget [data-cancel]');
+    assert.equal(document.querySelector('[data-act="forget"]'), null);
+    const original = get('[data-content]').textContent;
+    click('[data-act="weaken"]');
+    click('#mp-weaken [data-cancel]');
+    assert.equal(get('[data-foot]').hidden, true);
+    click('[data-act="weaken"]');
+    click('[data-confirm="weaken"]');
+    assert.equal(get('[data-state]').textContent, language === 'zh' ? '已淡化' : 'Weakened');
+    assert.equal(get('[data-content]').textContent, original);
 
     click('[data-act="correct"]');
     const editor = get('[data-editor]') as unknown as HTMLTextAreaElement;
@@ -1055,13 +1061,11 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     get('[data-panel="correct"]').dispatchEvent(new document.defaultView!.Event('submit', { cancelable: true }));
     assert.equal(get('[data-source-count]').textContent, '(2)');
     assert.equal(get('[data-history]').hidden, false);
-    assert.match(get('[data-forget-count]').textContent!, /\b5\b/);
 
     click('[data-act="correct"]');
     editor.value = language === 'zh' ? '嘴上喊累，想有人陪着聊几句。' : 'Says they are exhausted, really wants casual company.';
     editor.dispatchEvent(new document.defaultView!.Event('input'));
     get('[data-panel="correct"]').dispatchEvent(new document.defaultView!.Event('submit', { cancelable: true }));
-    assert.match(get('[data-forget-count]').textContent!, /\b8\b/);
     assert.equal(document.querySelectorAll('.version.old').length, 2);
 
     click('[data-reset]');
@@ -1074,15 +1078,15 @@ test('interactive life tabs, group chat x-ray, memory card lifecycle, install sw
     assert.equal(get('[data-memo]').classList.contains('is-retired'), true);
     assert.equal(get('[data-act="correct"]').hidden, true);
     assert.equal(get('[data-act="retire"]').hidden, true);
-    click('[data-reset]');
+    assert.equal(get('[data-act="weaken"]').hidden, true);
+    assert.equal(get('[data-act="restore"]').hidden, false);
+    click('[data-act="restore"]');
+    click('[data-confirm="restore"]');
     assert.equal(get('[data-memo]').classList.contains('is-retired'), false);
-
-    click('[data-act="forget"]');
-    click('[data-confirm="forget"]');
-    assert.equal(get('[data-memo-live]').hidden, true);
-    assert.equal(get('[data-gone]').hidden, false);
+    assert.equal(get('[data-content]').textContent, original);
+    assert.equal(get('[data-act="weaken"]').hidden, false);
+    assert.equal(get('[data-act="restore"]').hidden, true);
     click('[data-reset]');
-    assert.equal(get('[data-memo-live]').hidden, false);
 
     // Install OS & deploy tabs + localized commands
     for (const os of ['windows', 'linux', 'mac']) {

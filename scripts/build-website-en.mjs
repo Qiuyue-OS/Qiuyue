@@ -171,10 +171,6 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   };
   setText('[data-state]', m.stateActive);
   setText('[data-content]', m.original);
-  setText('[data-forget-count]', m.forgetCount(2));
-  setText('[data-forget-r0]', m.impressionRow('', m.original));
-  setText('[data-forget-r1]', m.sourceRecordText);
-  setText('[data-gone-text]', m.goneText(2));
 
   // Personas list
   const personasList = document.querySelector('[data-personas]');

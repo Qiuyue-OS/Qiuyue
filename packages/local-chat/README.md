@@ -89,13 +89,13 @@ npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 - `messaging.sendText`, `sendLink`, `sendMedia` and `sendVoice` accept `local:<accountId>:private:<roomId>` and `local:<accountId>:group:<roomId>`. Replies can show a `drawing:<uuid>` thumbnail or play a saved `voice:<uuid>` clip.
 - The read-only `messages` view returns `roomDetails` and newest-first items. Use `roomId: "*"` to inspect all rooms. Configuration changes support hot reload. After upgrading the host and App together, rebuild and restart the daemon and WebUI to load the new routes and telemetry.
 
-## Images and forgetting
+## Images and history
 
 The authenticated WebUI stages up to four PNG, JPEG, WebP or GIF files per message. Each `POST /api/apps/:instanceId/local-chat/uploads` accepts JSON with `mimeType`, `dataBase64` and optional `filename` (8 MiB JSON, 5 MiB decoded). The next upload removes unclaimed files older than ten minutes. Only `uploadTokens` and social fields go through `POST /api/apps/:instanceId/local-chat` to the daemon.
 
 The App moves claimed files from `.staging/` into `uploads/` under its private data directory. Events hold references. The model sees native images, which fold after the thought and can be reopened using `view_event_image` while the source event is retained. `maxHistory` limits the recent list, independently of evidence retention.
 
-When administrative `memory forget` removes the source event, the authenticated preview returns 404 and the App removes the cached message, upload and ownership record. An offline forget denies previews immediately and the next App startup finishes cleanup. No extra upload thumbnails are stored. Forgetting also clears prior X-Ray summaries and the live display cache.
+Weakening, retiring or correcting a memory leaves messages and uploads intact. Startup resumes outstanding cleanup committed by earlier releases. Uploads have no additional thumbnails.
 
 ## Validate & run
 

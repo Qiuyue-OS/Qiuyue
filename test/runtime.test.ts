@@ -458,7 +458,7 @@ test('a life plan that was woken and never finished does not hold free time back
   assert.equal(freeTimeDue({ ...view, plans: [{ ...plan, status: 'pending', dueAt: now + free.gapMs / 2 }] }, free), false);
 });
 
-test('memory forget and correct through control abort both main brain and reviewer', async () => {
+test('memory management changes through control abort both main brain and reviewer', async () => {
   const { handleControl } = await import('../src/control.js');
   const cfg = config(); const store = new Store(':memory:');
   let brainAborts = 0; let reviewAborts = 0;
@@ -472,8 +472,11 @@ test('memory forget and correct through control abort both main brain and review
     const memory = store.writeMemory({ kind: 'experience', title: 'Moment', content: 'Something happened', importance: 5, sources: [source.id] }, false);
     const corrected = handleControl(store, { args: ['memory', 'correct', memory.id, 'Corrected fact'] }, runtime) as { id: string };
     assert.equal(brainAborts, 1); assert.equal(reviewAborts, 1);
-    handleControl(store, { args: ['memory', 'forget', corrected.id], yes: true }, runtime);
-    assert.equal(brainAborts, 2); assert.equal(reviewAborts, 2);
+    for (const op of ['weaken', 'retire', 'restore']) {
+      handleControl(store, { args: ['memory', op, corrected.id] }, runtime);
+    }
+    assert.equal(brainAborts, 4); assert.equal(reviewAborts, 4);
+    assert.ok(store.event(source.id));
   } finally { await runtime.stop(); store.close(); }
 });
 

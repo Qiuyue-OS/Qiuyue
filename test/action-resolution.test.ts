@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -267,7 +268,7 @@ test('forget clears evidence for sources, triggers, and references in private no
     store.resolveUnknownAction({ actionId: short.id, ...verified, evidence: 'See ' + eventRef(source.id) });
     store.resolveUnknownAction({ actionId: quoted.id, ...verified, evidence: 'Log excerpt “' + source.text + '”' });
     const before = store.inspectActionRedacted(cited.id)!.resolutions[0];
-    store.forget(memory.id);
+    legacyV04(store).forget(memory.id);
     store.recover();
     for (const action of [already, pending]) store.resolveUnknownAction({ actionId: action.id, ...rejected });
     for (const action of [cited, trigger, already, pending]) assert.deepEqual(store.actionById(action.id)?.result, { redacted: true });
@@ -297,7 +298,7 @@ test('forget redacts independent quotations of a memory title, content and descr
       assert.equal(before.resolutions[0]?.evidence, evidence);
       return { id, before, row: audit(id) };
     });
-    handleControl(store, { args: ['memory', 'forget', memory.id], yes: true });
+    legacyV04(store).forget(memory.id);
     for (const { id, before, row } of actions) {
       assert.deepEqual(show(id), { ...before, resolutions: [{ ...before.resolutions[0], evidence: '[redacted]' }] });
       assert.deepEqual({ ...audit(id) }, { ...row, evidence: '[redacted]' });
@@ -314,7 +315,7 @@ test('a short forgotten title must be quoted or match the whole evidence', () =>
       store.resolveUnknownAction({ actionId: id, ...verified, evidence });
       return id;
     });
-    store.forget(memory.id);
+    legacyV04(store).forget(memory.id);
     assert.deepEqual(ids.map(id => store.inspectActionRedacted(id)!.resolutions[0]?.evidence),
       ['[redacted]', '[redacted]', 'Remote log R-429']);
   } finally { store.close(); }
@@ -331,7 +332,7 @@ test('forget still finds sent messages and quotes inside a resolved original rec
     const quote = unknown(store, 'quote', [], [], { message_id: 55, reply_to_message: { message_id: 42, text: source.text } });
     const imitation = unknown(store, 'imitation', [], [], { message_id: 42, text: source.text, originalResult: {}, resolution: {} });
     for (const action of [sent, quote]) store.resolveUnknownAction({ actionId: action.id, ...verified });
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     assert.deepEqual(store.actionById(sent.id)?.result, { redacted: true });
     assert.deepEqual(store.actionById(imitation.id)?.result, { redacted: true });
     assert.deepEqual((store.actionById(quote.id)?.result as any).originalResult, { message_id: 55 });
@@ -357,7 +358,7 @@ test('only audited successful sends can supply a nested message ID and its origi
     assert.deepEqual(store.sentMessageSources(45, account, 'chat:self:group:other'), []);
     assert.equal(store.sentMessage(46, account), false);
     assert.equal(store.sentMessage(47, account), false);
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     assert.equal(store.sentMessage(45, account), false);
   } finally { store.close(); }
 });
@@ -387,7 +388,7 @@ test('forget follows legacy getUpdates arrays inside resolved receipts and respe
     store.resolveUnknownAction({ actionId: resolved.id, ...verified });
     const imitation = store.beginAction('unverified', 'tg_main__getUpdates', { offset: 10 }, []).action;
     store.finishAction(imitation.id, 'success', { originalResult: receipt });
-    store.forget(source.id);
+    legacyV04(store).forget(source.id);
     assert.deepEqual(store.actionById(main!)?.result, { redacted: true });
     assert.equal(store.inspectActionRedacted(main!)?.resolutions[0]?.evidence, '[redacted]');
     for (const { id } of [resolved, bare]) assert.deepEqual(store.actionById(id)?.result, { redacted: true });

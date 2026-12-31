@@ -124,7 +124,8 @@ GET /api/people/:ref operator 401 403 404
 GET /api/memory/:id operator 401 403 200
 POST /api/memory/:id/correct operator 401 403 403
 POST /api/memory/:id/retire operator 401 403 403
-POST /api/memory/:id/forget operator 401 403 403
+POST /api/memory/:id/weaken operator 401 403 403
+POST /api/memory/:id/restore operator 401 403 403
 GET /api/providers operator 401 403 200
 GET /api/oauth/deepseek/status operator 401 403 403
 POST /api/oauth/deepseek/start operator 401 403 403

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
@@ -227,7 +228,7 @@ test('deletion invalidates in-flight generation before it can save a derived mem
     const source = event(f.store, 'Content to forget');
     f.faux.setResponses([async () => { entered.resolve(); await release.promise; return answer(call('remember', { kind: 'understanding', title: 'Old content', content: 'Content to forget', importance: 5, sources: [source.id] })); }]);
     const work = f.brain.run(f.store.claim(10)!); const settled = work.catch(() => {});
-    await entered.promise; f.store.forget(source.id); release.resolve(); await settled;
+    await entered.promise; legacyV04(f.store).forget(source.id); release.resolve(); await settled;
     assert.equal(f.store.search('').length, 0); assert.equal(f.store.event(source.id), undefined);
   } finally { release.resolve(); f.store.close(); }
 });
@@ -347,7 +348,7 @@ test('forgetting an unrelated impression leaves a pursuit started during free ti
     await brain.run(store.claim(1)!);
     const [book] = store.pursuits();
     assert.ok(book);
-    const forgotten = store.forget(tea.id);
+    const forgotten = legacyV04(store).forget(tea.id);
     assert.ok(forgotten.includes(impression.id));
     assert.ok(!forgotten.includes(book.id));
     assert.equal(store.pursuits()[0]?.progress, 'Chapter two');
@@ -910,7 +911,7 @@ test('a thought cites what it had in view, not what earlier thoughts in the same
     assert.deepEqual(sources('One'), [first.id]); assert.deepEqual(sources('Two'), [second.id]);
     // Forgetting the first message reaches what was done with it in view, not the plan a later thought set.
     const plan = f.store.wakes()[0]!;
-    assert.ok(!f.store.forgetPlan(first.id).includes(plan.id)); assert.ok(f.store.forgetPlan(second.id).includes(plan.id));
+    assert.ok(!legacyV04(f.store).forgetPlan(first.id).includes(plan.id)); assert.ok(legacyV04(f.store).forgetPlan(second.id).includes(plan.id));
   } finally { f.store.close(); }
 });
 
@@ -1110,7 +1111,7 @@ test('A forgotten impression cannot reappear through a commitment', async () => 
     }, answer('Done')]);
     await f.brain.run(f.store.claim(100)!);
     assert.ok(JSON.stringify(f.store.wakes()).includes('ERASE_MARKER'));
-    assert.ok(f.store.forget(imp.id).includes(src.id));
+    assert.ok(legacyV04(f.store).forget(imp.id).includes(src.id));
     event(f.store, 'Hello');
     let next: string | undefined;
     f.faux.setResponses([ctx => { next = JSON.stringify(ctx); return answer('Hi'); }]);

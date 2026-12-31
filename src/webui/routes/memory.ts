@@ -1,6 +1,6 @@
 import { canonicalLinkPair } from '../../store/person-links.js';
 import type { Routes } from './registry.js';
-import { decoded, HttpError, isPlainObject } from './http.js';
+import { decoded, HttpError } from './http.js';
 import type { Services } from './context.js';
 
 type MemoryContext = Pick<Services, 'current' | 'reader' | 'control'> & {
@@ -62,33 +62,11 @@ export function registerMemory(routes: Routes, ctx: MemoryContext) {
     if (!id) throw new HttpError(400, 'Invalid memory ID.');
     return ctx.control(['memory', 'correct', id, body.content]);
   });
-  routes.on('POST', '/api/memory/:id/retire', ({ params }) => {
-    const id = decoded(params[0]!);
-    if (!id) throw new HttpError(400, 'Invalid memory ID.');
-    return ctx.control(['memory', 'retire', id]);
-  });
-  routes.on('POST', '/api/memory/:id/forget', async ({ params, body }) => {
-    const id = decoded(params[0]!);
-    if (!id) throw new HttpError(400, 'Invalid memory ID.');
-    const reader = ctx.reader();
-    const result = await ctx.control(['memory', 'forget', id], body.yes === true, {
-      operator: 'webui', planVersion: body.planVersion, deleteDrawings: body.deleteDrawings === true,
+  for (const operation of ['retire', 'weaken', 'restore']) {
+    routes.on('POST', `/api/memory/:id/${operation}`, ({ params }) => {
+      const id = decoded(params[0]!);
+      if (!id) throw new HttpError(400, 'Invalid memory ID.');
+      return ctx.control(['memory', operation, id]);
     });
-    if (!isPlainObject(result)) return result;
-    const conflict = result.code === 'FORGET_PLAN_CHANGED';
-    if (!conflict && body.yes === true) return result;
-    if (reader !== ctx.reader()) throw new HttpError(409, 'Database changed. Reopen the preview. / 数据库已更换，请重新预览。');
-    const plan = conflict ? result.preview : result;
-    let preview;
-    if (isPlainObject(plan) && Array.isArray(plan.affectedIds)) {
-      const message = 'Forgetting also removes original sources and dependent records. / 遗忘也会删除原始依据和依赖记录。';
-      preview = { ...plan, message };
-      try {
-        const affectedItems = reader.affectedItems(plan.affectedIds, ctx.redactions());
-        preview = { ...preview, affectedItems };
-      } catch { /* Optional decoration must not hide the actual plan. */ }
-    }
-    if (conflict) throw new HttpError(409, String(result.message), { code: result.code, preview });
-    return preview ?? result;
-  });
+  }
 }

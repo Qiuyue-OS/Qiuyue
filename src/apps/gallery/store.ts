@@ -6,7 +6,7 @@ import type { ResolvedMedia } from '../../app-sdk.js';
 import { closestLine, unit } from '../../embedding.js';
 import { parsePersonRef, requireConversationRef, type EventSource } from '../../identity.js';
 import { drawingMedia, drawingParents } from '../../store/drawing-provenance.js';
-import { drawingIdPattern, drawingForgotten, initializeDrawingOwners, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, registerDrawingWriter, verifiedDrawingOriginal } from '../../store/drawing-files.js';
+import { drawingIdPattern, drawingForgotten, initializeDrawingOwners, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, verifiedDrawingOriginal } from '../../store/drawing-files.js';
 
 export { drawingIdPattern };
 export const REFERENCE_ANCHOR_TAGS = ['reference', 'character-sheet'] as const;
@@ -186,7 +186,6 @@ export class DrawingLibrary {
   constructor(db: DatabaseSync, readonly dir: string) { this.#db = db; }
 
   initialize() {
-    registerDrawingWriter(this.#db, this.dir);
     initializeDrawingOwners(this.#db);
     this.#db.exec(`CREATE TABLE IF NOT EXISTS gallery_drawings(id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS gallery_vectors(drawing_id TEXT PRIMARY KEY, model TEXT NOT NULL, content TEXT NOT NULL, vector BLOB NOT NULL);`);

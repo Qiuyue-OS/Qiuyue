@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -1380,7 +1381,7 @@ test('native history survives retention until a portable checkpoint commits, and
   f.cfg.compaction.idleRatio = .001;
   await f.cycle('latest');
   assert.ok(f.saved().native);
-  f.store.forget(first.id);
+  legacyV04(f.store).forget(first.id);
   assert.equal(f.store.db.prepare('SELECT count(*) n FROM working_context').get()?.n, 0);
   assert.equal(f.store.db.prepare('SELECT count(*) n FROM context_records').get()?.n, 0);
   await f.think('fresh');
@@ -1623,7 +1624,7 @@ test('native background results cannot publish across a forget, even if the requ
   f.replies.push(async () => { entered.resolve(); await release.promise; return compactedOutput(1); });
   const result = assert.rejects(f.brain.consolidate(), /state changed/);
   await entered.promise;
-  f.store.forget(source.id);
+  legacyV04(f.store).forget(source.id);
   release.resolve();
   await result;
   assert.equal(f.store.db.prepare('SELECT count(*) n FROM working_context').get()?.n, 0);

@@ -337,7 +337,6 @@ export class Drawings {
   ) {
     this.storage = asGalleryResources(source);
     this.library = this.storage.open(dir);
-    this.storage.writer(dir);
     this.unsubscribe = this.storage.subscribeForgotten(() => {
       for (const [id, controller] of this.running) if (this.storage.forgotten(id)) controller.abort();
     });

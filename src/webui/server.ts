@@ -395,8 +395,8 @@ export class WebUi {
   private callDaemon(request: ControlRequest) {
     return callControl(this.paths.socket, request, this.profile.owner);
   }
-  private async control(args: string[], yes = false, options?: Pick<ControlRequest, 'planVersion' | 'deleteDrawings' | 'operator'>) {
-    try { return await this.callDaemon({ args, yes, ...options }); }
+  private async control(args: string[]) {
+    try { return await this.callDaemon({ args }); }
     catch (error) {
       if (['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw new HttpError(409, 'The daemon is not running. Start it first; the page does not change the life database itself.');
       throw error;

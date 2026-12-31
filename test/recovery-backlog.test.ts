@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -93,7 +94,7 @@ test('a forget after recovery removes the record line and a later catch-up canno
   ctx.publishBacklog!([message('a', 1), message('a', 2)]);
   const batch = store.claim(1)!;
   const first = ctx.history.messageById('example:10:group:a', '1')!;
-  store.forget(first.id);
+  legacyV04(store).forget(first.id);
   const { text, ids } = await render(store, batch);
   assert.doesNotMatch(text, /line-1/);
   assert.match(text, /line-2/);

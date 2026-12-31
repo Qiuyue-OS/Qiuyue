@@ -29,7 +29,7 @@ import { checkSystemPrompt } from './prompts.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { assertNoOfflineOperation, databaseGuard, lockRestore, RESTORE_GUARD_SUFFIX, RESTORE_LOCK_SUFFIX } from './store/database-lock.js';
 import { drawingCleanupPending, rebindRestoredDrawings } from './store/drawing-files.js';
-import { pendingAppForgetSeq } from './store/memory.js';
+import { pendingLegacyAppCleanup } from './store/legacy-cleanup.js';
 import { assertIdleEndpoint } from './control-connection.js';
 import { isNamedPipe, replaceFileAtomic, sameConfigPath, setPrivateMode, stripWindowsVerbatimPrefix } from './platform-io.js';
 import { acquireDatabaseLeaseLock, assertLeaseLockFree, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, offlineReadPath, type Store } from './store.js';
@@ -997,7 +997,7 @@ function assertAppForgetCleanup(source: DatabaseSync | string, appsDataDirs: rea
   try {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
     if (drawingCleanupPending(db)) throw new Error('Cannot create a backup while drawing forget cleanup is pending. Check the configured directory and file permissions.');
-    if (pendingAppForgetSeq(db) !== undefined && hasUncleanedAppState(db, appsDataDirs)) {
+    if (pendingLegacyAppCleanup(db) !== undefined && hasUncleanedAppState(db, appsDataDirs)) {
       throw new Error(
         'Cannot create a backup while memory forget cleanup for App data is pending. '
         + 'Start the daemon with the affected App instances enabled to clear forgotten records. '

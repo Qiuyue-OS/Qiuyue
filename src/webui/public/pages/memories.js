@@ -9,7 +9,7 @@ import {
 import { Icon } from '../icons.js';
 import { Markdown } from '../markdown.js';
 import {
-  CorrectMemoryModal, MemoryDetailModal, memoryKindLabel, memoryKindTone, RetireMemoryModal, scopeLabel, sourceKindLabel, useForgetDialog,
+  MemoryActionModal, MemoryActions, MemoryDetailModal, memoryKindLabel, memoryKindTone, memoryStatus, scopeLabel, sourceKindLabel,
 } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 
@@ -92,7 +92,7 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
                     <div class="row wrap">
                       <h3>${entry.title || t('Untitled note', '未命名随笔')}</h3>
                       ${entry.fictional ? html`<${Badge} kind="warn">${t('Fictional', '虚构')}<//>` : null}
-                      ${!entry.active ? html`<${Badge} kind="warn">${t('Historical', '历史版本')}<//>` : null}
+                      ${!entry.active ? html`<${Badge} kind="warn">${memoryStatus(entry)}<//>` : null}
                     </div>
                     <div class="row wrap muted small mono">
                       <span>${time(entry.createdAt, false)}</span>
@@ -113,8 +113,7 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
                     <span class="spacer"></span>
                     ${entry.active && !entry.fictional && html`<${ShareCard} diaryId=${entry.id} />`}
                     <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance', '溯源详情')}</button>
-                    ${entry.active ? html`<button class="ghost tiny" onClick=${() => onAction('correct', entry)}>${t('Correct', '修正')}</button>` : null}
-                    <button class="ghost tiny danger" onClick=${() => onAction('forget', entry)}>${t('Forget', '删除')}</button>
+                    <${MemoryActions} entry=${entry} onAction=${onAction} />
                   </footer>
                 </article>`)}
             </div>
@@ -318,27 +317,25 @@ function PeopleDirectory({ initialPerson, onInspect, onAction, onCaptureReplay, 
                   <span class="muted small">${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)}</span>
                   <span class="spacer"></span>
                   <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance', '溯源')}</button>
-                  <button class="ghost tiny" onClick=${() => onAction('correct', entry)}>${t('Correct', '修正')}</button>
-                  <button class="ghost tiny" onClick=${() => onAction('retire', entry)}>${t('Retire', '停用')}</button>
-                  <button class="ghost tiny danger" onClick=${() => onAction('forget', entry)}>${t('Forget', '删除')}</button>
+                  <${MemoryActions} entry=${entry} onAction=${onAction} />
                 </div>
               </article>`)}
-          </div>` : html`<p class="muted small">${t('No active impressions recorded for this person yet.', '还没有关于这位朋友的当前印象。')}</p>`}
+          </div>` : !profile.impressions.length && html`<p class="muted small">${t('No active impressions recorded for this person yet.', '还没有关于这位朋友的当前印象。')}</p>`}
 
-          ${profile.impressionIndex.length ? html`
+          ${profile.impressions.some(i => !i.inView) ? html`
             <div class="folded-index-box">
               <div class="row between wrap">
-                <h3>${t(`More impressions (${profile.impressionIndex.length})`, `更多印象（${profile.impressionIndex.length}）`)}</h3>
+                <h3>${t(`More impressions (${profile.impressions.filter(i => !i.inView).length})`, `更多印象（${profile.impressions.filter(i => !i.inView).length}）`)}</h3>
               </div>
               <div class="folded-index-list">
                 ${profile.impressions.filter(i => !i.inView).map(entry => html`
                   <div key=${entry.id} class="folded-index-item">
                     <div class="row wrap between">
                       <button class="link" onClick=${() => onInspect(entry.id)}>${entry.title}</button>
+                      ${entry.listed === false && html`<${Badge}>${t('Dormant', '沉寂')}<//>`}
                       <span class="row wrap">
                         <span class="muted small mono">${t('imp', '重要度')} ${entry.importance} · ${[...entry.content].length} ${t('chars', '字')}</span>
-                        <button class="ghost tiny" onClick=${() => onAction('correct', entry)}>${t('Correct', '修正')}</button>
-                        <button class="ghost tiny" onClick=${() => onAction('retire', entry)}>${t('Retire', '停用')}</button>
+                        <${MemoryActions} entry=${entry} onAction=${onAction} />
                       </span>
                     </div>
                   </div>`)}
@@ -354,7 +351,7 @@ function PeopleDirectory({ initialPerson, onInspect, onAction, onCaptureReplay, 
                   <div class="row wrap between">
                     <span class="row wrap">
                       <${Badge} kind=${memoryKindTone(mem.kind)}>${memoryKindLabel(mem.kind)}<//>
-                      ${!mem.active ? html`<${Badge} kind="warn">${t('Historical', '历史')}<//>` : null}
+                      ${!mem.active ? html`<${Badge} kind="warn">${memoryStatus(mem)}<//>` : null}
                       <button class="link" onClick=${() => onInspect(mem.id)}>${mem.title}</button>
                     </span>
                     <span class="muted small mono">${time(mem.createdAt, false)}</span>
@@ -391,6 +388,7 @@ function PeopleDirectory({ initialPerson, onInspect, onAction, onCaptureReplay, 
                 <div class="row wrap between">
                   <button class="link" onClick=${() => onInspect(mem.id)}>${mem.title}</button>
                   <span class="muted small mono">${fullDate(mem.createdAt)}</span>
+                  <${MemoryActions} entry=${mem} onAction=${onAction} />
                 </div>
                 <p class="small muted clamp person-history">${mem.content}</p>
               </div>`)}
@@ -474,7 +472,7 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
             <header class="row wrap between">
               <div class="row wrap">
                 <${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//>
-                ${!entry.active ? html`<${Badge} kind="warn">${t('Historical', '历史')}<//>` : null}
+                ${!entry.active ? html`<${Badge} kind="warn">${memoryStatus(entry)}<//>` : null}
                 ${entry.fictional ? html`<${Badge} kind="warn">${t('Fictional', '虚构')}<//>` : null}
                 ${entry.scope ? html`<span class="scope-tag">${scopeName(entry.scope, scopeLabel(entry))}</span>` : null}
               </div>
@@ -490,9 +488,7 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
               </span>
               <span class="spacer"></span>
               <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance & diffs', '溯源与版本')}</button>
-              ${entry.active ? html`<button class="ghost tiny" onClick=${() => onAction('correct', entry)}>${t('Correct', '修正')}</button>` : null}
-              ${entry.active && ['habit', 'practice', 'impression'].includes(entry.kind) ? html`<button class="ghost tiny" onClick=${() => onAction('retire', entry)}>${t('Retire', '停用')}</button>` : null}
-              <button class="ghost tiny danger" onClick=${() => onAction('forget', entry)}>${t('Forget', '删除')}</button>
+              <${MemoryActions} entry=${entry} onAction=${onAction} />
             </footer>
           </article>`)}
       </div>`}
@@ -508,13 +504,14 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
 
 export function MemoriesPage(props) {
   const revision = useForgetRevision(props.overview, props.live);
-  const forget = useForgetDialog(revision, props);
-  return html`<${MemoriesView} key=${forget.listKey} onForget=${forget.open} ...${props} />${forget.modal}`;
+  const key = JSON.stringify([revision, props.overview?.configPath, props.overview?.config?.hash]);
+  return html`<${MemoriesView} key=${key} ...${props} />`;
 }
 
-function MemoriesView({ overview, subtab, onForget, initialPerson }) {
+function MemoriesView({ overview, subtab, refresh, initialPerson }) {
   const [tab, setTab] = useSection('memories', subtab, ['diary', 'people', 'all']);
-  const [version, setVersion] = useState(0);
+  const [localVersion, setVersion] = useState(0);
+  const version = JSON.stringify([overview?.memoryRevision, localVersion]);
   const [inspectId, setInspectId] = useState(null);
   const [actionDialog, setActionDialog] = useState(null);
   const [replaySeed, setReplaySeed] = useState(null);
@@ -522,12 +519,12 @@ function MemoriesView({ overview, subtab, onForget, initialPerson }) {
   const bump = () => setVersion(v => v + 1);
   const openAction = (type, entry) => {
     setInspectId(null);
-    if (type === 'forget') onForget(entry);
-    else setActionDialog({ type, entry });
+    setActionDialog({ type, entry });
   };
   const finishAction = () => {
     setActionDialog(null);
     bump();
+    refresh?.();
   };
 
   const identityName = overview?.identityName || t('Digital Life', '数字生命');
@@ -543,9 +540,8 @@ function MemoriesView({ overview, subtab, onForget, initialPerson }) {
     ${tab === 'people' ? html`<${PeopleDirectory} initialPerson=${initialPerson} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
     ${tab === 'all' ? html`<${AllMemoriesExplorer} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
 
-    ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
-    ${actionDialog?.type === 'correct' ? html`<${CorrectMemoryModal} entry=${actionDialog.entry} onClose=${() => setActionDialog(null)} onDone=${finishAction} />` : null}
-    ${actionDialog?.type === 'retire' ? html`<${RetireMemoryModal} entry=${actionDialog.entry} onClose=${() => setActionDialog(null)} onDone=${finishAction} />` : null}
+    ${inspectId ? html`<${MemoryDetailModal} revision=${version} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
+    ${actionDialog && html`<${MemoryActionModal} ...${actionDialog} onClose=${() => setActionDialog(null)} onDone=${finishAction} />`}
     ${replaySeed ? html`<${ReplayCaptureModal} seed=${replaySeed} onClose=${() => setReplaySeed(null)} />` : null}
   `;
 }

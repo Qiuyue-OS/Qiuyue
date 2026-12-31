@@ -351,11 +351,11 @@ for (const pick of picks) {
   });
 }
 
-/* ---------- one memory: trace, correct, retire, forget, as the console does them ---------- */
+/* ---------- one memory: trace, correct, weaken, retire, restore, as the console does them ---------- */
 const memo = $('[data-memo]');
 let versions = [spec.memory.original];
 let retired = false;
-let gone = false;
+let weakened = false;
 let openPanel = 'source';
 let statusKey = '';
 
@@ -364,19 +364,6 @@ const trigger = name => $(`[data-act="${name}"]`, memo);
 const editor = $('[data-editor]', memo);
 const status = $('[data-status]', memo);
 const tag = (kind, text) => el('span', `tag tag-${kind}`, text);
-
-function records() {
-  const m = spec.memory;
-  const rows = [];
-  for (let k = versions.length - 1; k > 0; k--) {
-    rows.push(['info', m.kindLabel, m.impressionRow(k === versions.length - 1 ? m.currentSuffix : m.historySuffix, versions[k])]);
-    rows.push(['plain', m.correctionRecordLabel, versions[k]]);
-  }
-  rows.push(['info', m.kindLabel, m.impressionRow(versions.length > 1 ? m.historySuffix : '', versions[0])]);
-  rows.push(['plain', spec.text.sourceKind, m.sourceRecordText]);
-  for (let k = versions.length - 1; k > 0; k--) rows.push(['plain', m.revisionLabel, m.revisionNote]);
-  return rows;
-}
 
 function sourcesOfCurrent() {
   const m = spec.memory;
@@ -395,11 +382,13 @@ function renderMemory() {
   const current = versions.length - 1;
   $('[data-content]', memo).textContent = versions[current];
   const state = $('[data-state]', memo);
-  state.textContent = retired ? m.stateRetired : m.stateActive;
+  state.textContent = retired ? m.stateRetired : weakened ? m.stateWeakened : m.stateActive;
   state.className = `tag tag-${retired ? 'warn' : 'ok'}`;
   memo.classList.toggle('is-retired', retired);
   trigger('correct').hidden = retired;
+  trigger('weaken').hidden = retired;
   trigger('retire').hidden = retired;
+  trigger('restore').hidden = !retired;
 
   $('[data-sources="0"]', memo).hidden = current > 0;
   const later = $('[data-sources="n"]', memo);
@@ -407,25 +396,13 @@ function renderMemory() {
   later.replaceChildren(...(current ? sourcesOfCurrent() : []));
   $('[data-source-count]', memo).textContent = current ? '(2)' : '(1)';
 
-  const rows = records();
-  $('[data-forget-r0]', memo).textContent = m.impressionRow('', versions[0]);
-  $('[data-forget-r1]', memo).textContent = m.sourceRecordText;
-  $('[data-records="0"]', memo).hidden = current > 0;
-  const list = $('[data-records="n"]', memo);
-  list.hidden = current === 0;
-  list.replaceChildren(...(current ? rows.map(([kind, label, text]) => el('li', '', tag(kind, label), el('span', '', text))) : []));
-  $('[data-forget-count]', memo).textContent = m.forgetCount(rows.length);
-  $('[data-gone-text]', memo).textContent = m.goneText(rows.length);
-
   $('[data-history]', memo).hidden = current === 0;
   $('[data-versions]', memo).replaceChildren(...versions.map((text, k) => k === current
     ? el('p', 'version', tag('ok', retired ? m.latestTag : m.currentTag), el('span', '', text))
     : el('p', 'version old', tag('plain', m.oldTag), el('del', '', text))).reverse());
 
-  $('[data-memo-live]', memo).hidden = gone;
-  $('[data-gone]', memo).hidden = !gone;
-  $('[data-foot]', memo).hidden = !(current || retired || gone);
-  status.textContent = statusKey === 'corrected' ? m.statusCorrected : statusKey === 'retired' ? m.statusRetired : '';
+  $('[data-foot]', memo).hidden = !(current || retired || weakened || statusKey);
+  status.textContent = statusKey ? m[statusKey] : '';
 }
 
 function focusMemoryControl(control) {
@@ -476,29 +453,26 @@ part('correct').addEventListener('submit', event => {
   const next = editor.value.trim();
   if (!next || next === versions.at(-1)) return;
   versions.push(next);
-  statusKey = 'corrected';
+  weakened = false;
+  statusKey = 'statusCorrected';
   showPanel(null);
   renderMemory();
   focusMemoryControl(trigger('correct'));
 });
-$('[data-confirm="retire"]', memo).addEventListener('click', () => {
-  retired = true;
-  statusKey = 'retired';
-  showPanel(null);
-  renderMemory();
-  focusMemoryControl(trigger('source'));
-});
-$('[data-confirm="forget"]', memo).addEventListener('click', () => {
-  gone = true;
-  statusKey = '';
-  showPanel(null);
-  renderMemory();
-  focusMemoryControl($('[data-reset]', memo));
-});
+for (const action of ['weaken', 'retire', 'restore']) {
+  $(`[data-confirm="${action}"]`, memo).addEventListener('click', () => {
+    if (action === 'weaken') weakened = true;
+    retired = action === 'retire';
+    statusKey = { weaken: 'statusWeakened', retire: 'statusRetired', restore: 'statusRestored' }[action];
+    showPanel(null);
+    renderMemory();
+    focusMemoryControl(trigger('source'));
+  });
+}
 $('[data-reset]', memo).addEventListener('click', () => {
   versions = [spec.memory.original];
   retired = false;
-  gone = false;
+  weakened = false;
   statusKey = '';
   showPanel('source');
   renderMemory();

@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -183,7 +184,7 @@ test('Life verifies long reply chains independently of the story length, includi
   }
   assert.deepEqual(read().messages.map(m => m.text), ['Mine', ...Array.from({ length: 15 }, (_, i) => 'Mine ' + (i + 1))]);
   assert.equal(read({ ...target, senderId: 'guest' }).messages.at(-1)?.id, theirs);
-  store.forget(mine.id);
+  legacyV04(store).forget(mine.id);
   assert.deepEqual(read().messages, []);
 });
 
@@ -263,7 +264,7 @@ test('Life verifies replies and drops forgotten evidence and deleted drawings ev
 
   const cache = store.setting('app:local_main:messages');
   const owners = store.setting('app:local_main:uploadOwners');
-  store.forget(source.id, { planVersion: store.forgetPreview(source.id).planVersion, deleteDrawings: true });
+  legacyV04(store).forget(source.id, { planVersion: legacyV04(store).forgetPreview(source.id).planVersion, deleteDrawings: true });
   assert.equal(gallery.get(second), undefined);
   store.setSetting('app:local_main:messages', cache);
   store.setSetting('app:local_main:uploadOwners', owners);
@@ -350,7 +351,7 @@ test('Life accepts complete audited successes only, with normal recipient, reply
   assert.equal(read().messages.at(-1)?.text, 'Follow-up');
   assert.deepEqual(read().stories.map(s => s.id), [sent.id]);
   assert.doesNotMatch(JSON.stringify(read()), /Private audit|Imitation|Guest/);
-  store.forget(mine.id);
+  legacyV04(store).forget(mine.id);
   assert.deepEqual(read().stories, []);
   assert.doesNotMatch(JSON.stringify(read()), /Follow-up|Verified/);
   store.db.exec('DROP TABLE action_resolutions');
@@ -379,10 +380,10 @@ test('Life bounds the timeline while verifying older reply targets outside the v
   assert.deepEqual(stories.map(s => s.id), [sent.id]);
   assert.deepEqual(stories[0]?.entries.map(m => m.text), ['Source', '0', 'Older message']);
   assert.deepEqual(stories[0]?.entries[0]?.media, [{ kind: 'image', url: '/api/apps/local_main/local-chat/media/' + token }]);
-  store.forget(photo.id, { planVersion: store.forgetPreview(photo.id).planVersion, deleteDrawings: true });
+  legacyV04(store).forget(photo.id, { planVersion: legacyV04(store).forgetPreview(photo.id).planVersion, deleteDrawings: true });
   assert.deepEqual(read().stories, []);
   assert.ok(store.event(original.id));
-  store.forget(original.id);
+  legacyV04(store).forget(original.id);
   assert.deepEqual(read().stories, []);
 });
 
@@ -408,7 +409,7 @@ test('Life keeps old artwork and verified replies across busy chat windows witho
   const revision = await draw([{ drawingId: base }, { drawingId: guestOnly }]);
   await share({ text: 'Guest follow-up', reply_to: hidden.id, media: [revision] });
   const edit = await share({ text: 'Edit', media: [revision], reply_to: note.id });
-  store.forget(forgotten.id);
+  legacyV04(store).forget(forgotten.id);
   const history = read();
   assert.equal(history.messages.length, 200);
   assert.deepEqual(history.messages.slice(-2).map(m => m.text), ['Line 204', 'Edit']);
@@ -422,7 +423,7 @@ test('Life keeps old artwork and verified replies across busy chat windows witho
   store.setAside([guest.id]);
   store.retain(1, Date.now() + 2 * 86_400_000);
   assert.deepEqual(read(), history);
-  store.forget(photo.id, { planVersion: store.forgetPreview(photo.id).planVersion, deleteDrawings: true });
+  legacyV04(store).forget(photo.id, { planVersion: legacyV04(store).forgetPreview(photo.id).planVersion, deleteDrawings: true });
   // Neither share has a verified participant after the original disappears.
   // A reply to the resident's own note cannot establish who received the edit.
   assert.deepEqual(read().stories, []);

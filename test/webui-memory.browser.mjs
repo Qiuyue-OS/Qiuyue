@@ -1,0 +1,115 @@
+// Run with node --import tsx test/webui-memory.browser.mjs. Set PLAYWRIGHT_MODULE and CHROMIUM_PATH as needed.
+// Synthetic state only. Use the real WebUI, control socket and Store.
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { loadConfig } from '../src/config.ts';
+import { handleControl, serveControl } from '../src/control.ts';
+import { Monitor } from '../src/monitor.ts';
+import { Store } from '../src/store.ts';
+import { WebUi } from '../src/webui/server.ts';
+
+const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+
+async function run(width, height, lang) {
+  const txt = (en, zh) => lang === 'zh' ? zh : en;
+  const dir = mkdtempSync(join(tmpdir(), 'memory-ui-'));
+  const configPath = join(dir, 'config.json');
+  writeFileSync(join(dir, 'persona.md'), 'Synthetic fixture');
+  writeFileSync(configPath, JSON.stringify({
+    uiLanguage: lang, database: 'data/life.sqlite', socket: 'data/control.sock', personaFile: 'persona.md',
+    appsDirectory: 'apps', appsDataDirectory: 'data/apps', credentialsFile: 'credentials.json',
+    model: { provider: 'openai', id: 'gpt-4o-mini', apiKeyEnv: 'MODEL_API_KEY' },
+    apps: { gallery: false, drawing: false },
+  }));
+  const config = loadConfig(configPath);
+  const store = new Store(config.database);
+  const monitor = new Monitor(config, store);
+  const commands = [];
+  const control = await serveControl(config.socket, request => {
+    if (request.args[0] === 'memory') commands.push(request.args[1]);
+    return handleControl(store, request, undefined, undefined, { config, configPath });
+  }, monitor, { configPath, database: config.database });
+  const token = randomUUID();
+  const app = new WebUi(configPath, token, WebUi.paths(configPath));
+  const server = await app.listen('127.0.0.1', 0);
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const context = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: width === 375 });
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const dialog = page.getByRole('dialog');
+  const card = title => page.locator('.mem-card, .dev, .diary-card').filter({ hasText: title });
+  const button = (container, name) => container.getByRole('button', { name, exact: true });
+  const confirm = async () => {
+    const save = dialog.locator('.modal-foot .primary');
+    await save.waitFor();
+    assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await save.click();
+    await dialog.waitFor({ state: 'hidden' });
+  };
+  try {
+    const source = store.receive({ key: randomUUID(), kind: 'app:notes:read', at: Date.now(), text: 'History', payload: {} }, true);
+    const entry = (kind, title) => store.writeMemory({ kind, title, content: title, importance: 5, sources: [source.id] }, false);
+    const note = entry('note', txt('A spring walk', '春天散步'));
+    const practice = entry('practice', txt('Make a list', '列个清单'));
+    assert.ok((await context.request.post(base + '/login', { form: { token } })).ok());
+    await page.goto(base + '/#/memories/all');
+    const row = card(note.title);
+    await row.waitFor();
+    assert.equal(await button(row, txt('Forget', '删除')).count(), 0);
+    await button(row, txt('Weaken', '淡化')).click();
+    await confirm();
+    await button(row, txt('Provenance & diffs', '溯源与版本')).click();
+    await dialog.getByText(txt('Faint', '模糊'), { exact: true }).waitFor();
+    await button(dialog, txt('Retire…', '停用…')).click();
+    await confirm();
+    await row.waitFor({ state: 'hidden' });
+    await button(page, txt('Historical', '历史')).click();
+    await button(row, txt('Restore', '恢复')).click();
+    await confirm();
+    await row.waitFor({ state: 'hidden' });
+    await button(page, txt('Active', '生效中')).click();
+    await button(row, txt('Correct', '修正')).click();
+    const correction = txt('A winter walk', '冬天散步');
+    await dialog.locator('textarea').fill(correction);
+    await confirm();
+    await card(correction).waitFor();
+    assert.ok(!store.memory(note.id).active && !store.memory(note.id).retired);
+    await button(page, txt('Historical', '历史')).click();
+    await row.waitFor();
+    assert.equal(await button(row, txt('Restore', '恢复')).count(), 0);
+    await page.goto(base + '/#/persona/development');
+    await button(card(practice.title), txt('Retire', '停用')).click();
+    await confirm();
+    await card(practice.title).waitFor({ state: 'hidden' });
+    assert.equal(store.memory(practice.id).retired, true);
+    assert.equal(store.event(source.id).text, 'History');
+    assert.deepEqual(commands, ['weaken', 'retire', 'restore', 'correct', 'retire']);
+    assert.deepEqual(errors, []);
+    console.log(JSON.stringify({ width, height, lang, browser: browser.version(), commands, errors }));
+  } catch (error) {
+    console.error({ width, height, lang, commands, errors, text: (await page.locator('body').innerText()).slice(-1200) });
+    throw error;
+  } finally {
+    await context.close();
+    await app.closeAsync();
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    control.closeClients();
+    await new Promise(resolve => control.close(resolve));
+    monitor.close();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+try {
+  for (const [width, height] of [[1366, 850], [375, 667]]) {
+    for (const lang of ['en', 'zh']) await run(width, height, lang);
+  }
+} finally { await browser.close(); }

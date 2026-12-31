@@ -87,6 +87,8 @@ export function createTools(config: Config, store: Store, context: () => Thought
     sources: Type.Optional(Type.Array(string('Event ID (e:… or #xxxxxxxx) or current memory ID (m:…). Defaults to messages in view. Required in review.', 100), { maxItems: 50 })),
     subjects: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })),
     supersedes: Type.Optional(string('ID of the previous memory being updated', 100)),
+    confirms: Type.Optional(string('Current memory ID in sources independently confirmed by a new event in sources', 100)),
+    standing: Type.Optional(Type.Boolean({ description: 'An impression recording an ongoing boundary or standing request' })),
     scope: Type.Optional(string('global, conversation:<canonical conversation reference>, or person:<canonical person reference>.', 1024)),
     ...(allowFiction ? { fictional: Type.Optional(Type.Boolean({ description: 'The content includes fictional daily life' })) } : {}),
   });
@@ -245,7 +247,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
         ? requestedIds.map(id => store.memory(id)).filter((memory): memory is NonNullable<typeof memory> => memory !== undefined)
         : undefined;
       if (byId && !foundById!.length) {
-        throw new Error(requestedIds.length === 1 ? 'That memory does not exist or has been forgotten.' : 'None of those memories exist or they have been forgotten.');
+        throw new Error(requestedIds.length === 1 ? 'That memory does not exist.' : 'None of those memories exist.');
       }
       if (!byId && !args.scope && !args.query?.trim()) throw new Error('Give a query to search for, an id to read, or a scope to read.');
       let unindexedHistoricalCount = 0;
@@ -270,17 +272,23 @@ export function createTools(config: Config, store: Store, context: () => Thought
       ensureCurrent(store, context(), signal);
       const thought = context();
       // Conversation search/scope lookups omit raw source UUID arrays to avoid context bloat; recall({ id / ids }) returns full provenance.
-      const entries = byId || thought.reviewing ? memories : memories.map(memory => {
-        const { sources, description: _description, ...rest } = memory as typeof memory & { matchedLine?: string };
+      const entries = memories.map(memory => {
+        const { formedAt, stabilityDays, lastReinforcedAt, strengthScale, ...entry } = memory;
+        const status = memory.active ? {} : { historical: true };
+        if (byId || thought.reviewing) return { ...entry, ...status };
+        const { sources, description: _description, ...rest } = entry;
         return {
-          ...rest,
+          ...rest, ...status,
           ...(sources.length ? { sourceCount: sources.length } : {}),
         };
       });
       const result = recallPage(entries, thought.recallBudget ?? Infinity, args.offset);
       if (thought.recallBudget === undefined) {
         // A direct caller receives this result now. Pi waits for the decision that actually sees it.
-        for (const memory of memories) thought.sources.add(memory.id);
+        for (const memory of memories) {
+          thought.sources.add(memory.id);
+          (thought.deliberateReads ??= new Set()).add(memory.id);
+        }
         store.noteRecalled('deliberate', memories.map(memory => ({ id: memory.id })), thought.reviewing ? { reviewing: true } : {});
       }
       if (unindexedHistoricalCount > 0) {
@@ -297,7 +305,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       }
       return jsonResult(result);
     }, { executionMode: 'parallel' }),
-    validatedMemoryTool(Object.assign(tool('remember', `Save kind and content or revise one entry via supersedes. Cite event IDs (e:… or #xxxxxxxx) or current memory IDs (m:…) in sources. For an action receipt (a:…), cite the evidence behind it. Limits in Unicode characters: experience ${config.memory.experienceChars}. Each habit, practice or impression says one thing in at most ${config.development.entryChars} characters, ${config.development.scopeChars} total per kind and scope excluding the replaced entry. Top ${config.development.personChars} impression characters load in full, others by title. ${rememberFictionGuidance} See find_tools for details.`, rememberParams, args => {
+    validatedMemoryTool(Object.assign(tool('remember', `Save kind and content or revise one entry via supersedes. Cite event IDs (e:… or #xxxxxxxx) or current memory IDs (m:…) in sources. For an action receipt (a:…), cite the evidence behind it. Limits in Unicode characters: experience ${config.memory.experienceChars}. Each habit, practice or impression says one thing in at most ${config.development.entryChars} characters, ${config.development.scopeChars} total per kind and scope excluding the replaced entry. Up to ${config.development.personChars} characters of relevant impressions load in full. ${rememberFictionGuidance} See find_tools for details.`, rememberParams, args => {
       const input = { ...args };
       // What it wrote is in the call; what the revision reached is all the result adds.
       const reach = input.supersedes ? store.revisionReach(input.supersedes) : undefined;
@@ -316,7 +324,15 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (input.importance === undefined || input.importance === null) { input.importance = 5; defaulted.push('importance'); }
       // Going back over an old memory changes how it is kept more often than what it says: what rested on it stays, and the conversations are not woken for it (ADR-0027).
       const revisiting = context().revisiting === true;
-      const memory = store.writeMemory(input, config.life.allowFiction, limits, revisiting);
+      const thought = context();
+      if (input.confirms && (!input.confirms.startsWith('m:') || !input.sources.includes(input.confirms) || input.supersedes === input.confirms)) {
+        throw new Error('Use confirms only for an existing memory cited in sources alongside the new supporting event.');
+      }
+      const memory = store.writeMemory(input, config.life.allowFiction, limits, revisiting, {
+        deliberate: thought.reviewing ? undefined : thought.deliberateReads,
+        observed: thought.evidenceAtDecision ?? thought.triggers,
+        reinforced: thought.reinforced ??= new Set(), confirms: input.confirms,
+      });
       // What a review writes while going back over memories has just been checked against the record.
       if (revisiting) store.markRevisited([memory.id]);
       // Where each memory was written, and how much of it was left to defaults, shows whether things are kept as they are said.
@@ -335,13 +351,16 @@ export function createTools(config: Config, store: Store, context: () => Thought
           note: 'Short personal diary entry or reflection kept in memory (use workspace files for long structured notes/drafts).',
           habit: `Personal way of acting or expressing yourself (≤${config.development.entryChars} chars; global unless clearly group-specific).`,
           practice: `Lasting peer norm or shared slang/joke in a group (≤${config.development.entryChars} chars).`,
-          impression: `One lasting fact, trait, nickname, preference, request, or dynamic about one person (scope person:<platform>:user:<id>; ≤${config.development.entryChars} chars; top ${config.development.personChars} chars load in full).`,
+          impression: `One lasting fact, trait, nickname, preference, request, or dynamic about one person (scope person:<platform>:user:<id>; ≤${config.development.entryChars} chars; up to ${config.development.personChars} chars load in full).`,
         },
         sourceHygiene: 'Copy source IDs verbatim into sources (#xxxxxxxx refs from read_chat_record are valid without expansion). Never place source IDs or #xxxxxxxx inside content.',
         revisions: 'Use supersedes to update one entry while leaving sibling entries intact. The result lists withdrawn dependents and active plans/pursuits/activities that cite the replaced version.',
       }),
     }), store, limits, allowFiction),
-    tool('retire_memory', 'Retire a habit, practice, or impression that no longer holds. It leaves everyday use; its history remains.', Type.Object({ id: string('Memory ID', 100) }), args => store.retireMemory(args.id)),
+    tool('retire_memory', 'Retire any current memory from everyday use while keeping its history and sources.', Type.Object({ id: string('Memory ID', 100) }), args => {
+      const memory = store.retireMemory(args.id);
+      return { id: memory.id, kind: memory.kind, active: false, retired: true };
+    }),
     {
       name: 'read_chat_record', label: 'read_chat_record',
       description: "Read the complete record of a group or private chat in time order: everyone's messages, your own, reactions, and recalls, as they happened. Without from, it starts where your last review stopped; only a review's reading moves that point forward. from reads forward from any time. query or person instead returns the latest items containing a phrase or written by one person. Results are folded out of working context when the thought ends; read again whenever needed. It looks back over what happened; new messages come to you as observations by themselves, so it is not a way to watch for them.",
@@ -352,9 +371,13 @@ export function createTools(config: Config, store: Store, context: () => Thought
         const record = new ChatRecord(store, args.conversation, await plugins.emojiNames(undefined, signal), undefined, action => plugins.actionCaption(action), plugins.recordFormatters(), config.timeZone);
         ensureCurrent(store, context(), signal);
         const sources = context().sources;
-        const evidence = { events: sources, actionSources: sources };
+        const evidence = { events: new Set<string>(), actionSources: sources };
+        const result = (text: string) => {
+          for (const id of evidence.events) sources.add(id);
+          return { content: [{ type: 'text' as const, text }], details: { recordEventIds: [...evidence.events] } };
+        };
         const limit = args.limit ?? config.development.recordLines;
-        if (args.query || args.person) return { content: [{ type: 'text', text: record.matches(limit, { query: args.query, person: args.person }, evidence) }], details: {} };
+        if (args.query || args.person) return result(record.matches(limit, { query: args.query, person: args.person }, evidence));
         if (args.from && (!/(Z|[+-]\d{2}:\d{2})$/.test(args.from) || !Number.isFinite(Date.parse(args.from)))) throw new Error('from must be an ISO time with a timezone.');
         // Multiple pages in one batch share a provisional cursor. Persist only after a decision sees them.
         const pending = context().reviewMarks;
@@ -368,7 +391,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
         }
         // Reading on past the end would only wait for what comes anyway, which is how a conversation falls into polling.
         const caughtUp = page.next === undefined && !context().reviewing;
-        return { content: [{ type: 'text', text: caughtUp ? `${page.text}\n${RUNTIME_FRAMES.caughtUpChatRecordNote}` : page.text }], details: {} };
+        return result(caughtUp ? `${page.text}\n${RUNTIME_FRAMES.caughtUpChatRecordNote}` : page.text);
       },
     },
     runtime.tool('set_activity', 'Change or clear the current activity when it actually changes.', Type.Object({ activity: Type.String({ maxLength: 2000 }) }), args => {

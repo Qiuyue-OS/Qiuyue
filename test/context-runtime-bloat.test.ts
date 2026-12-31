@@ -1,3 +1,4 @@
+import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
@@ -137,7 +138,7 @@ test('P0: recalled omits raw source UUIDs and duplicate matchedLine while keepin
     assert.equal(multiItem.matchedLine, '1. Practiced the Chopin nocturne melody for thirty minutes.');
 
     // Provenance tracking for ADR-0003 forgetting remains intact via thought.sources.
-    assert.ok(f.store.forget(singleLine.id).includes(manySources[0]!));
+    assert.ok(legacyV04(f.store).forget(singleLine.id).includes(manySources[0]!));
   } finally {
     await recall.stop();
     f.store.close();
@@ -814,10 +815,10 @@ for (const pressure of [false, true]) test(`deliberate recall remains evidence f
     assert.equal(store.logs(500).some(log => log.kind === 'context_compacted'), false);
     const dependencies = ['state:activity', store.wakes()[0]!.id, store.pursuits()[0]!.id];
     for (const item of [...read, primary, candidate]) {
-      const plan = store.forgetPlan(item.id);
+      const plan = legacyV04(store).forgetPlan(item.id);
       for (const id of dependencies) assert.equal(plan.includes(id), item !== candidate || !pressure, item.content);
     }
-    store.forget(piece.id);
+    legacyV04(store).forget(piece.id);
     assert.equal(store.settings().activity, '');
     assert.deepEqual(store.wakes(), []);
     assert.deepEqual(store.pursuits(), []);

@@ -7,7 +7,7 @@ import { loadEventMedia, mediaLabel } from './tool-runtime.js';
 import { eventRef } from './store.js';
 import { linkedPersonScopes } from './store/person-links.js';
 import { redactActionPayload, redactHeaderFragments } from './store/conversations.js';
-import type { Action, EnvironmentEvent, Memory, MemoryKind, Observation, Wake } from './domain.js';
+import type { Action, EnvironmentEvent, MemoryKind, Observation, Wake } from './domain.js';
 import { parseConversationRef } from './identity.js';
 import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
@@ -15,6 +15,7 @@ import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX, rememberImageViewer } from './context.js';
 import { actionSummary, developmentBudgets, runtimeActions, rankRuntimeImpressions, trimRuntime, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, type RecordEvidence, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
+import type { PresentedMemory } from './memory-visibility.js';
 import { memoriesInView, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
 import { mediaCarriage } from './model-config.js';
@@ -156,7 +157,7 @@ export function compactMemoryDate(timestamp: number): string {
 }
 
 /** Compact development entry for runtime_data, preserving ID, non-global scope, distinct title, content, and date (ADR-0025/0026). */
-function compactDevelopmentEntry(memory: Memory, clean: (text: string) => string, linkedScopes: Set<string>) {
+function compactDevelopmentEntry(memory: PresentedMemory, clean: (text: string) => string, linkedScopes: Set<string>) {
   const title = clean(memory.title);
   const content = clean(memory.content);
   const prefix = title.endsWith('…') ? title.slice(0, -1).trim() : title.trim();
@@ -168,9 +169,12 @@ function compactDevelopmentEntry(memory: Memory, clean: (text: string) => string
     id: memory.id,
     ...(memory.scope && memory.scope !== 'global' ? { scope: memory.scope } : {}),
     ...(showContext ? { conversations: memory.conversations } : {}),
-    ...(redundantTitle ? {} : { title }),
-    content,
-    createdAt: compactMemoryDate(memory.createdAt),
+    ...(memory.detail === 'cue' ? { title, detail: memory.detail } : {
+      ...(redundantTitle ? {} : { title }),
+      ...(memory.detail && { detail: memory.detail }),
+      content,
+    }),
+    createdAt: memory.detail ? compactMemoryDate(memory.createdAt).slice(0, 7) : compactMemoryDate(memory.createdAt),
   };
 }
 
@@ -187,14 +191,15 @@ function compactRecalledMemory(item: Recollection, clean: (text: string) => stri
     id: memory.id,
     kind: memory.kind,
     title,
-    content,
-    createdAt: compactMemoryDate(memory.createdAt),
+    ...(memory.detail === 'cue' || memory.detail === 'dormant' ? { detail: 'cue' } : { content, ...(memory.detail && { detail: memory.detail }) }),
+    createdAt: memory.detail ? compactMemoryDate(memory.createdAt).slice(0, 7) : compactMemoryDate(memory.createdAt),
+    ...(memory.detail === 'summary' && memory.subjects.length && { subjects: memory.subjects.slice(0, 4).map(clean) }),
     ...(memory.scope ? { scope: memory.scope } : {}),
     ...(memory.conversations.length ? { conversations: memory.conversations } : {}),
     ...(memory.fictional ? { fictional: true } : {}),
     ...(memory.sources.length ? { sourceCount: memory.sources.length } : {}),
     ...(truncated ? { truncated: true } : {}),
-    ...(keepMatchedLine ? { matchedLine: cleanLine } : {}),
+    ...(keepMatchedLine && !memory.detail ? { matchedLine: cleanLine } : {}),
   };
 }
 
@@ -273,20 +278,23 @@ export function buildRuntimeSnapshot(params: {
   recall?: SemanticRecall;
   observations: EnvironmentEvent[];
   memoryView?: MemoryView;
+  dormantCueId?: string;
   actionPerKindCap?: (action: Action) => number | undefined;
 }): RuntimeSnapshot {
   const { config, store, recall, observations, memoryView, actionPerKindCap } = params;
   const { secrets = [] } = params;
-  // Filter free text before clipping it, without changing IDs used for recall and forgetting.
+  // Keep machine-readable IDs intact when redacting model-visible text.
   const clean = (text: string) => redactKnownValues(redactHeaderFragments(text), secrets);
   const settings = store.settings();
   const temporarilyAwakeIn = store.temporarilyAwakeIn();
   // The final cut determines which events still have an observation in view.
   const recent = store.recent(config.memory.recentEvents);
-  const { recalled, development, listed, personLinks = [] } = memoryView ?? memoriesInView(config, store, recall, observations);
+  const view = memoryView ?? memoriesInView(config, store, recall, observations);
+  const { development, listed, personLinks = [], budgetScopes = [] } = view;
+  const recalled = view.recalled.filter(({ memory }) => memory.detail !== 'dormant' || !params.dormantCueId || memory.id === params.dormantCueId);
   const linkedScopes = linkedPersonScopes(personLinks);
   // Reranking can promote an indexed impression into recall, or recall just one entry from another scope.
-  const recalledScopes = new Set(recalled.flatMap(({ memory }) => memory.scope ? [memory.scope] : []));
+  const recalledScopes = new Set([...budgetScopes, ...recalled.flatMap(({ memory }) => memory.scope ? [memory.scope] : [])]);
   const held = [...development, ...listed];
   const budgets = developmentBudgets(recalledScopes.size
     ? [...held.filter(memory => !recalledScopes.has(memory.scope!)), ...store.development([...recalledScopes])]
@@ -318,7 +326,11 @@ export function buildRuntimeSnapshot(params: {
     practices: entries('practice'),
     personLinks,
     impressions: entries('impression'),
-    impressionIndex: listed.map(memory => ({ id: memory.id, scope: memory.scope, title: clean(memory.title) })),
+    impressionIndex: listed.map(memory => ({
+      id: memory.id, scope: memory.scope, title: clean(memory.title),
+      ...(memory.detail === 'summary' && memory.content !== memory.title && { summary: clean(memory.content) }),
+      ...(memory.detail && { detail: memory.detail, createdAt: compactMemoryDate(memory.createdAt).slice(0, 7) }),
+    })),
     ...(budgets.length ? { developmentBudgets: budgets } : {}),
   };
   rankRuntimeImpressions(runtime, development, listed);
