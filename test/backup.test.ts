@@ -8,6 +8,7 @@ import fs, {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -267,6 +268,33 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('createBackup refuses a linked data directory instead of publishing a snapshot without its files', t => {
+  for (const relative of ['data/drawings', 'data/apps']) {
+    const { dir, configPath, cfg } = setupWorkspace();
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    new Store(cfg.database, true).close();
+    const target = join(dir, relative);
+    mkdirSync(target, { recursive: true });
+    renameSync(target, `${target}-elsewhere`);
+    symlinkSync(`${target}-elsewhere`, target, 'dir');
+
+    const dest = join(dir, 'backups');
+    assert.throws(() => createBackup(configPath, cfg, dest), /symbolic link/, relative);
+    assert.deepEqual(readdirSync(dest), [], 'no partial snapshot stays behind');
+  }
+});
+
+test('createBackup still lists installed apps when appsDirectory is a link', t => {
+  const { dir, configPath, cfg } = setupWorkspace({ withExternalApps: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  new Store(cfg.database, true).close();
+  renameSync(join(dir, 'apps'), join(dir, 'apps-elsewhere'));
+  symlinkSync(join(dir, 'apps-elsewhere'), join(dir, 'apps'), 'dir');
+
+  const result = createBackup(configPath, cfg, join(dir, 'backups'));
+  assert.deepEqual(result.manifest.installedApps.map(app => app.id), ['minimal-ext', 'snowluma']);
 });
 
 test('createBackup rotates oldest backups cleanly when keepCount is set and ignores unrelated directories', async () => {

@@ -641,12 +641,8 @@ function copyDrawingsRecursive(
   const label = options.label ?? 'drawings directory';
   const rootStat = lstatIfExists(srcDir);
   if (!rootStat) return { count: 0, bytes: 0 };
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-    if (strict) {
-      throw new Error(`Refusing to back up symbolic link or non-directory ${label}: ${srcDir}`);
-    }
-    return { count: 0, bytes: 0 };
-  }
+  // lstat: a link is not a directory. Skipping it would publish a snapshot without these files.
+  if (!rootStat.isDirectory()) throw new Error(`Refusing to back up symbolic link or non-directory ${label}: ${srcDir}`);
   let count = 0;
   let bytes = 0;
   const walk = (currentSrc: string, currentDest: string) => {
@@ -696,12 +692,8 @@ function copyAppsDataRecursive(
   const label = options.label ?? 'appsDataDirectory';
   const rootStat = lstatIfExists(srcDir);
   if (!rootStat) return { instances: [], count: 0, bytes: 0 };
-  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
-    if (strict) {
-      throw new Error(`Refusing to back up symbolic link or non-directory ${label}: ${srcDir}`);
-    }
-    return { instances: [], count: 0, bytes: 0 };
-  }
+  // lstat: a link is not a directory. Skipping it would publish a snapshot without these files.
+  if (!rootStat.isDirectory()) throw new Error(`Refusing to back up symbolic link or non-directory ${label}: ${srcDir}`);
 
   const instances: string[] = [];
   let totalCount = 0;
@@ -802,9 +794,8 @@ function copyAppsDataRecursive(
 
 /** Statically scan external `appsDirectory` (`app.json` only, never executing external app code per ADR-0020). */
 function scanInstalledApps(appsDir: string): InstalledAppInventoryEntry[] {
-  if (!existsSync(appsDir)) return [];
-  const rootStat = lstatSync(appsDir);
-  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) return [];
+  // The inventory only reads app.json, so a linked appsDirectory is followed as the App loader follows it.
+  if (!statSync(appsDir, { throwIfNoEntry: false })?.isDirectory()) return [];
 
   const installed: InstalledAppInventoryEntry[] = [];
   for (const appId of discoverExternalAppDirs(appsDir)) {
