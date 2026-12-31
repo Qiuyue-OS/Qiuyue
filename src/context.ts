@@ -413,11 +413,16 @@ export const OBSERVATION_PREFIX = 'New environment observations';
 /** How much of a reply that called no tool stays as a note to herself. */
 export const REPLY_NOTE_CHARS = 400;
 const programText = new RegExp(`${OBSERVATION_PREFIX} \\(|</?runtime_data>`);
-/** Unmistakable English meta-protocol / test-harness closing phrases that quickly snowball into verbatim repetition (ADR-0024). */
-const boilerplateNote = /^(?:testing\s+(?:silent|finished|done|restraint|complete)\b|no\s+tools?\s+(?:needed|calls?)\b|(?:end(?:ing)?\s+(?:the\s+)?thought|thought\s+ended)\b|i(?:'ve|\s+have)\s+marked\b.*\b(?:as\s+read|stay\s+quiet)\b)/i;
 /** Normalize a silent self-note so repeated boilerplate drops regardless of minor punctuation or casing drift. */
 function normalizeSilentNote(text: string): string {
   return text.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[。！!？?.,…~～]+$/u, '');
+}
+// Only discard a whole closing formula. A note can start with one and still contain a decision (ADR-0024).
+function isClosingFormula(text: string): boolean {
+  return /^testing (?:silent|finished|done|restraint|complete)(?:; nothing needs to be sent)?$/.test(text)
+    || /^no tools? (?:needed|calls?)(?:[,.;] ending (?:the )?thought)?$/.test(text)
+    || /^(?:end(?:ing)? (?:the )?thought|thought ended)$/.test(text)
+    || /^i(?:'ve| have) marked (?:the|this) message as read(?: and will stay quiet)?$/.test(text);
 }
 /**
  * What stays of a reply that called no tool: her words, as a note to herself (ADR-0024). Nothing stays of a reply that
@@ -428,7 +433,7 @@ function replyNote(message: AssistantMessage): TextContent | undefined {
   if (message.stopReason === 'length') return;
   const blocks = message.content.filter((block): block is TextContent => block.type === 'text');
   const text = blocks.map(block => block.text).join('').trim();
-  if (!text || programText.test(text) || boilerplateNote.test(text)) return;
+  if (!text || programText.test(text)) return;
   const note = [...text].slice(0, REPLY_NOTE_CHARS).join('');
   return blocks.length === 1 && blocks[0]!.text === note ? blocks[0]! : { type: 'text', text: note };
 }
@@ -459,7 +464,7 @@ export function foldReplies(messages: AgentMessage[]): { messages: AgentMessage[
       return [];
     }
     const normalized = normalizeSilentNote(note.text);
-    if (seenSilentNotes.has(normalized)) {
+    if (isClosingFormula(normalized) || seenSilentNotes.has(normalized)) {
       changed++;
       return [];
     }

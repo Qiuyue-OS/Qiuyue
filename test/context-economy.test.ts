@@ -475,36 +475,36 @@ test('idle timestamp-only ticks emit zero superfluous runtime_data deltas across
   } finally { f.store.close(); }
 });
 
-test('silent replyNote deduplication drops verbatim repeats and English meta-protocol boilerplate while keeping first unique notes', async () => {
+test('the next thought keeps distinct silent notes, including facts after a routine closing phrase', async () => {
   const f = fixture();
   try {
-    event(f.store, 'Line 1');
-    f.faux.setResponses([answer('静静看群。')]);
-    await f.brain.run(f.store.claim(10)!);
+    const notes = [
+      '静静看群。',
+      'Testing complete. Mei postponed the demo to Friday.',
+      'No tools needed. I promised to check in tomorrow.',
+      '晚安，睡了。',
+    ] as const;
+    for (const [i, text] of [
+      notes[0], '静静看群', // A repeat, ignoring trailing punctuation.
+      'No tool calls, ending thought.',
+      'Testing finished; nothing needs to be sent.',
+      "I've marked the message as read and will stay quiet.",
+      ...notes.slice(1),
+    ].entries()) {
+      event(f.store, `Line ${i}`);
+      f.faux.setResponses([answer(text)]);
+      await f.brain.run(f.store.claim(10)!);
+    }
 
-    // Same silent note (with different trailing punctuation) is dropped at the tail without mutating the first kept note.
-    event(f.store, 'Line 2');
-    f.faux.setResponses([answer('静静看群')]);
+    event(f.store, 'Continue');
+    f.faux.setResponses([context => {
+      const kept = context.messages
+        .filter(message => message.role === 'assistant')
+        .map(message => message.content.filter(block => block.type === 'text').map(block => block.text).join(''));
+      assert.deepEqual(kept, notes);
+      return answer('Done');
+    }]);
     await f.brain.run(f.store.claim(10)!);
-
-    // Obvious English meta-protocol / test-harness boilerplate is dropped even on first appearance.
-    event(f.store, 'Line 3');
-    f.faux.setResponses([answer('Testing finished; nothing needs to be sent.')]);
-    await f.brain.run(f.store.claim(10)!);
-
-    event(f.store, 'Line 4');
-    f.faux.setResponses([answer("I've marked the message as read and will stay quiet.")]);
-    await f.brain.run(f.store.claim(10)!);
-
-    // A distinct natural note stays.
-    event(f.store, 'Line 5');
-    f.faux.setResponses([answer('晚安，睡了。')]);
-    await f.brain.run(f.store.claim(10)!);
-
-    const silentNotes = f.brain.agent.state.messages
-      .filter(message => message.role === 'assistant')
-      .map(message => message.content.filter(block => block.type === 'text').map(block => block.text).join(''));
-    assert.deepEqual(silentNotes, ['静静看群。', '晚安，睡了。']);
   } finally { f.store.close(); }
 });
 
