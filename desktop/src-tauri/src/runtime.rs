@@ -54,6 +54,9 @@ pub enum Presence {
     Stopped,
     Paused,
     Thinking,
+    ModelUnavailable,
+    BudgetExhausted,
+    Retrying,
     Reviewing,
     Resting,
     Autonomous,
@@ -386,6 +389,12 @@ fn overview_snapshot(val: &serde_json::Value, now: u64) -> Option<DaemonOverview
     let status = &val["status"];
     let service = val["service"]["ActiveState"].as_str();
     let busy = |reason: &str| val["busy"].as_array().is_some_and(|list| list.iter().any(|v| v == reason));
+    let warning = match status["health"]["state"].as_str() {
+        Some("model_unavailable") => Some(Presence::ModelUnavailable),
+        Some("budget_exhausted") => Some(Presence::BudgetExhausted),
+        Some("retrying") => Some(Presence::Retrying),
+        _ => None,
+    };
     let presence = if service == Some("deactivating") {
         Presence::Stopping
     } else if service == Some("activating") || (running && status["ready"] == false) {
@@ -396,6 +405,9 @@ fn overview_snapshot(val: &serde_json::Value, now: u64) -> Option<DaemonOverview
         Presence::Paused
     } else if busy("thinking") {
         Presence::Thinking
+    } else if let Some(warning) = warning {
+        // Only "thinking" confirms a live thought. "calling" can be a recent trace.
+        warning
     } else if busy("reviewing") {
         Presence::Reviewing
     } else if busy("calling") {
@@ -467,6 +479,45 @@ mod tests {
         assert!(overview_response(r#"{"daemon":{"running":true},"status":null}"#).is_none());
         assert_eq!(overview_response(r#"{"daemon":{"running":false}}"#).unwrap().presence, Presence::Stopped);
         assert_eq!(overview_response(r#"{"daemon":{"running":true},"status":{"paused":true}}"#).unwrap().presence, Presence::Paused);
+    }
+
+    #[test]
+    fn overview_reports_attention_health_before_background_activity() {
+        use serde_json::json;
+        let mut data = json!({
+            "daemon": {"running": true},
+            "status": {"paused": false, "lifeEnabled": false},
+        });
+        let phase = |data: &serde_json::Value| overview_snapshot(data, 100).unwrap().presence;
+        assert_eq!(phase(&data), Presence::Ready); // Older daemon.
+        for state in ["ok", "future_state"] {
+            data["status"]["health"] = json!({"state": state, "quarantined": 2});
+            assert_eq!(phase(&data), Presence::Ready);
+        }
+        for (state, expected) in [
+            ("model_unavailable", Presence::ModelUnavailable),
+            ("budget_exhausted", Presence::BudgetExhausted),
+            ("retrying", Presence::Retrying),
+        ] {
+            data["status"]["health"] = json!({"state": state});
+            assert_eq!(phase(&data), expected);
+            data["busy"] = json!(["reviewing", "calling"]);
+            assert_eq!(phase(&data), expected);
+            data["busy"] = json!([]);
+        }
+        data["status"]["lifeEnabled"] = json!(true);
+        data["status"]["wakes"] = json!([{"rest": true, "status": "pending", "dueAt": 200}]);
+        assert_eq!(phase(&data), Presence::Retrying);
+        data["busy"] = json!(["thinking", "reviewing"]);
+        assert_eq!(phase(&data), Presence::Thinking);
+        data["status"]["paused"] = json!(true);
+        assert_eq!(phase(&data), Presence::Paused);
+        data["daemon"]["running"] = json!(false);
+        assert_eq!(phase(&data), Presence::Stopped);
+        data["service"] = json!({"ActiveState": "activating"});
+        assert_eq!(phase(&data), Presence::Starting);
+        data["service"] = json!({"ActiveState": "deactivating"});
+        assert_eq!(phase(&data), Presence::Stopping);
     }
 
     #[test]

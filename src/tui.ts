@@ -1,5 +1,6 @@
 import { ui } from './ui-language.js';
 import { HStack, Markdown, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey, truncateToWidth, visibleWidth, type Component, type MarkdownTheme, type Terminal, type TuiMouseEvent } from '@earendil-works/pi-tui';
+import { readHealth } from './attention-health.js';
 import type { ControlProfile } from './control-connection.js';
 import { callControl } from './control.js';
 import { followDisplay } from './display-client.js';
@@ -92,6 +93,9 @@ export class DisplayModel {
   }
   get residentName(): string {
     return this.identityName || ui('Digital Life', '数字生命');
+  }
+  get health() {
+    return readHealth(this.connected ? this.status?.health : undefined);
   }
   private adoptIdentity(status: DisplayStatus | undefined) {
     const candidate = (status as { identityName?: unknown } | undefined)?.identityName;
@@ -321,6 +325,7 @@ export class ActivityLine implements Component {
     const { accent, warning } = this.model.theme;
     const busy = this.model.connected ? this.model.status?.busy : undefined;
     if (!this.model.connected) return [inset(warning(ui('! Waiting for daemon · Last known state', '! 等待常驻进程 · 显示最后已知状态')), width)];
+    if (!busy && !this.model.status?.paused && this.model.health.state !== 'ok') return [];
     if (!busy) return [inset(this.model.status?.paused ? warning(ui('Ⅱ Paused · Still receiving events', 'Ⅱ 已暂停 · 仍在接收事件')) : dim(ui('· Idle · Waiting for environment events', '· 空闲 · 等待新的环境事件')), width)];
     const now = this.now();
     const modelStage = ['waiting', 'thinking', 'writing', 'calling', 'compacting'].includes(busy.stage);
@@ -338,6 +343,20 @@ export class ActivityLine implements Component {
     if (this.model.showDetails && busy.lastCompletedTool) lines.push(dim(`  ${ui('Last completed', '最近完成')} · ${toolLabel(busy.lastCompletedTool)}`));
     return lines.map(line => inset(line, width));
   }
+}
+
+function attentionWarning(model: DisplayModel) {
+  const { state, resumesAt, quarantined } = model.health;
+  const parts: string[] = [];
+  if (state === 'model_unavailable') parts.push(ui('Model unavailable', '模型不可用'));
+  if (state === 'budget_exhausted') parts.push(ui('Daily budget exhausted', '今日额度已用完'));
+  if (state === 'retrying') parts.push(ui('Model temporarily unavailable', '模型暂时不可用'));
+  if (resumesAt !== null) {
+    const at = time(resumesAt);
+    parts.push(ui(`Resumes ${at}`, `${at} 恢复`));
+  }
+  if (quarantined > 0) parts.push(ui(`${quarantined} ${quarantined === 1 ? 'message' : 'messages'} quarantined`, `已搁置 ${quarantined} 条消息`));
+  return parts.length ? model.theme.warning(`! ${parts.join(' · ')}`) : '';
 }
 
 export interface TuiOptions {
@@ -381,7 +400,9 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
     const left = join();
     const hint = dim(hints.find(text => visibleWidth(text) + visibleWidth(left) + 3 <= available) ?? '');
     const space = available - visibleWidth(left) - visibleWidth(hint);
-    return [inset(space >= 3 ? left + ' '.repeat(space) + hint : left, width)];
+    const alert = attentionWarning(model);
+    return [...(alert ? new Text(alert, gutter(width), 0).render(width) : []),
+      inset(space >= 3 ? left + ' '.repeat(space) + hint : left, width)];
   } };
   const inputRow = new HStack([
     { component: new Text('', 0, 0), basis: 2, shrink: 1 },
@@ -412,7 +433,7 @@ export function createTui(path: string, terminal: Terminal = new ProcessTerminal
     { component: rule, basis: 1, shrink: 1 },
     { component: inputRow, basis: 1, minSize: 1 },
     { component: rule, basis: 1, shrink: 1 },
-    { component: footer, basis: 1, shrink: 1 },
+    { component: footer, basis: 'auto', shrink: 1 },
   ]));
   tui.setFocus(input);
   let stopped = false;

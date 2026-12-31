@@ -135,6 +135,26 @@ fn parse_macos_apple_locale(output: &str) -> Option<bool> {
     }
 }
 
+fn desktop_uses_zh(config_path: &Path, system: impl FnOnce() -> bool) -> bool {
+    // Ignore all other fields. The management page can repair a broken profile.
+    #[derive(serde::Deserialize)]
+    struct Language {
+        #[serde(rename = "uiLanguage")]
+        ui_language: String,
+    }
+    if !config_path.is_file() {
+        return system();
+    }
+    let language = std::fs::read_to_string(config_path).ok()
+        .filter(|json| json.trim_start().starts_with('{'))
+        .and_then(|json| serde_json::from_str::<Language>(&json).ok());
+    match language.as_ref().map(|cfg| cfg.ui_language.as_str()) {
+        Some("zh") => true,
+        Some("en") => false,
+        _ => system(),
+    }
+}
+
 fn detect_zh_locale() -> bool {
     for key in ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"] {
         if let Ok(val) = std::env::var(key) {
@@ -434,6 +454,7 @@ pub fn run() {
                 return Ok(());
             }
             let webview_data_dir = layout.data_dir.join(".webview");
+            let is_zh = desktop_uses_zh(&layout.config_path, detect_zh_locale);
             // One pending wake is enough even when boot and daemon readiness coincide.
             let (refresh, wake) = sync_channel(1);
             let shared_state = Arc::new(AppState::new(layout, Some(lock_file), refresh));
@@ -449,12 +470,14 @@ pub fn run() {
             let companion = companion::Companion::new(width, height);
             let min = companion.minimum;
             app.manage(companion);
-            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            // A fixed fragment localizes the first paint without another IPC command.
+            let splash = tr(is_zh, "index.html#zh", "index.html#en");
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(splash.into()));
             // WebView2 needs its own drop handler to deliver files to the HTML chat composer.
             #[cfg(windows)]
             let builder = builder.disable_drag_drop_handler();
             let window = builder
-                .title("Qiuyue OS")
+                .title(tr(is_zh, "秋月 OS", "Qiuyue OS"))
                 .inner_size(width, height)
                 .min_inner_size(min.width, min.height)
                 .resizable(true)
@@ -471,8 +494,6 @@ pub fn run() {
                     is_allowed_webview_url(url, active_port)
                 })
                 .build()?;
-
-            let is_zh = detect_zh_locale();
 
             tray::install(app, Arc::clone(&shared_state), is_zh, wake)?;
 
@@ -594,6 +615,24 @@ mod tests {
         assert!(is_allowed_webview_url(&Url::parse("http://127.0.0.1:12345/login").unwrap(), Some(12345)));
         assert!(!is_allowed_webview_url(&Url::parse("http://127.0.0.1:9999/evil").unwrap(), Some(12345)));
         assert!(!is_allowed_webview_url(&Url::parse("https://example.com/").unwrap(), Some(12345)));
+    }
+
+    #[test]
+    fn desktop_language_prefers_the_profile_and_falls_back_to_the_system() {
+        let path = std::env::temp_dir().join(format!("qiuyue-language-{}.json", std::process::id()));
+        let zh = |system| desktop_uses_zh(&path, || system);
+        assert!(!zh(false));
+        assert!(zh(true));
+        std::fs::write(&path, r#"{"nested":{"uiLanguage":"en"},"uiLanguage":"zh"}"#).unwrap();
+        assert!(zh(false));
+        std::fs::write(&path, r#"{"uiLanguage":"en","other":[1,2]}"#).unwrap();
+        assert!(!zh(true));
+        for broken in [r#"{"uiLanguage":"zh","#, r#"{"uiLanguage":"fr"}"#, r#"{"nested":{"uiLanguage":"en"}}"#] {
+            std::fs::write(&path, broken).unwrap();
+            assert!(!zh(false));
+            assert!(zh(true));
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

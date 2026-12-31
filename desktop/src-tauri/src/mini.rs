@@ -89,6 +89,12 @@ pub(super) fn toggle(app: &AppHandle, zh: bool) -> Result<(), Box<dyn std::error
         let builder = builder.disable_drag_drop_handler();
         let window = builder
             .title(tr(zh, "迷你聊天", "Mini Chat"))
+            // Life defaults to English before setup. Keep the native title and page in sync.
+            .initialization_script(tr(
+                zh,
+                "window.__QIUYUE_MINI_LANGUAGE__ = 'zh'",
+                "window.__QIUYUE_MINI_LANGUAGE__ = 'en'",
+            ))
             .data_directory(state.data_dir.join(".webview"))
             .inner_size(width, height)
             .min_inner_size(width.min(300.0), height.min(320.0))
