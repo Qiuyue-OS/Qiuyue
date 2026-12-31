@@ -3,7 +3,7 @@ import { credentialTarget, requiresCredentialToEnable, trimCredentialName } from
 import { useUnsavedChanges } from '../../navigation.js';
 import { Icon } from '../../icons.js';
 import {
-  api, Badge, confirmAction, EmptyState, html, Modal, Toggle, t, time, toast, useMemo, useOperation, useState,
+  api, Badge, confirmAction, EmptyState, FieldLabel, html, Modal, Toggle, t, time, toast, useMemo, useOperation, useState,
 } from '../../lib.js';
 import { externalServiceHint, accountIdGuidance, categoryLabel, ParticipationLink } from './shared.js';
 import { PermissionsModal } from './dialog.js';
@@ -247,7 +247,7 @@ export function InstanceEditorModal({
 
     <div class="fields">
       <div class="field field-bool">
-        <div class="field-label"><label for="edit-enabled">${t('Enabled', '启用实例')}</label></div>
+        <div class="field-label"><${FieldLabel} id="edit-enabled" toggle>${t('Enabled', '启用实例')}<//></div>
         <div class="field-control"><${Toggle} id="edit-enabled" value=${enabled} onChange=${next => { setEnabled(next); setError(''); }} /></div>
         <div class="field-help">${t('Disabled instances keep their settings and historical data without exposing tools.', '停用后保留配置与历史数据，不再提供工具或接收推送。')}</div>
       </div>
@@ -485,7 +485,7 @@ export function AddInstanceModal({
             </div>
 
             <div class="field field-bool">
-              <div class="field-label"><label for="add-enabled">${t('Enable immediately', '立即启用')}</label></div>
+              <div class="field-label"><${FieldLabel} id="add-enabled" toggle>${t('Enable immediately', '立即启用')}<//></div>
               <div class="field-control"><${Toggle} id="add-enabled" value=${enabled} onChange=${next => { setEnabled(next); setError(''); }} /></div>
             </div>
 

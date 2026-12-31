@@ -321,6 +321,36 @@ async function preferencesAndFocus() {
   await page.context().close();
 }
 
+async function checkSwitch(row, name) {
+  const input = row.getByRole('checkbox', { name, exact: true });
+  const before = await input.isChecked();
+  await row.getByText(name, { exact: true }).click();
+  assert.equal(await input.isChecked(), before, name + ' caption');
+  await row.click();
+  assert.equal(await input.isChecked(), before, name + ' row');
+  await row.locator('.slider').click();
+  assert.equal(await input.isChecked(), !before, name + ' slider');
+  await input.press('Space');
+  assert.equal(await input.isChecked(), before, name + ' keyboard');
+}
+
+async function switchTargets() {
+  const page = await open(1440, 900, 'dark');
+  await page.goto(base + '/#/config/desktop');
+  await checkSwitch(page.locator('.desktop-switches .switch').first(), 'Start the runtime service when Qiuyue OS opens');
+  await page.goto(base + '/#/models/drawing');
+  await checkSwitch(page.locator('.field-bool:has(#drawing-app-enabled)'), 'Enabled');
+  await page.goto(base + '/#/models/main');
+  await page.locator('.endpoint-choices button[value=custom]:visible').click();
+  await page.locator('.advanced-model:visible > summary').click();
+  const reasoning = page.locator('.field-bool:has([id="field-model.reasoning"])');
+  await checkSwitch(reasoning, 'Reasoning model');
+  const reset = reasoning.getByRole('button', { name: 'Reset Reasoning model' });
+  await reset.click();
+  assert.equal(await reset.count(), 0);
+  await page.context().close();
+}
+
 async function drafts() {
   const page = await open(1440, 900, 'light');
   const testDraft = async (path, field, link) => {
@@ -356,6 +386,8 @@ async function drafts() {
     return { inset: title.top - group.getBoundingClientRect().top, gap: firstField.top - title.bottom };
   });
   assert.ok(inset > 0 && gap > 0, 'Settings group title must clear the top border and the first field');
+  await checkSwitch(dialog.locator('.field-bool:has(#add-enabled)'), 'Enable immediately');
+  await checkSwitch(features.locator('.field-bool').filter({ hasText: 'Stickers' }), 'Stickers');
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   await page.locator('.app-card').filter({ hasText: 'Local Chat' }).getByText('Configure', { exact: true }).click();
@@ -381,6 +413,7 @@ try {
   await visitAll();
   if (process.env.CONTENT_ONLY !== '1') {
     for (const lang of ['en', 'zh']) for (const mobile of [false, true]) await keyboard(lang, mobile);
+    await switchTargets();
     await drafts();
     await preferencesAndFocus();
   }

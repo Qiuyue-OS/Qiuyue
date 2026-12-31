@@ -1,6 +1,6 @@
 import { Choice } from '../../choice.js';
 import { Icon } from '../../icons.js';
-import { Badge, html, jsonError, Toggle, t, useRef, useState } from '../../lib.js';
+import { Badge, FieldLabel, html, jsonError, Toggle, t, useRef, useState } from '../../lib.js';
 import { generateShortObjectId } from './shared.js';
 
 const { InlineSecretControl } = await import('./account-fields.js' + new URL(import.meta.url).search);
@@ -207,10 +207,10 @@ function ObjectArrayField({ validation, fieldsZh, fieldId, fieldKey, prop, value
                   : subKey === 'url' ? 'https://example.com/feed.xml' : subMeta.description || '';
 
                 return html`<div key=${subKey} class=${`schema-array-cell ${subKey === 'url' ? 'is-wide' : ''}`}>
-                  <label class="small" for=${subId}>
+                  <${FieldLabel} class="small" id=${subId} toggle=${subType === 'boolean'}>
                     ${subMeta.title}${subReq && !(subKey === 'id' && autoIdSupported) ? html` <span class="error">*</span>` : null}
                     ${subKey === 'id' && autoIdSupported ? html` <span class="muted">(${t('auto', '自动')})</span>` : null}
-                  </label>
+                  <//>
                   ${subType === 'boolean'
                     ? html`<${Toggle} id=${subId} value=${Boolean(subVal)} onChange=${next => updateRowField(index, subKey, next, subProp)} />`
                     : Array.isArray(subProp.enum)
@@ -418,7 +418,7 @@ export function SchemaFields({ validation, primaryCredential, fieldsZh, schema, 
         const hasFieldDraft = Object.hasOwn(draftTexts, key) || Boolean(validation.has?.(fieldId));
         return html`<div key=${key} class=${`field ${type === 'boolean' ? 'field-bool' : ''} ${type === 'array' || type === 'object' ? 'wide' : ''}`.trim()}>
           <div class="field-label">
-            <label for=${fieldId}>${meta.title}${isReq ? html` <span class="error">*</span>` : null}</label>
+            <${FieldLabel} id=${fieldId} toggle=${type === 'boolean'}>${meta.title}${isReq ? html` <span class="error">*</span>` : null}<//>
             ${unset && !hasFieldDraft && fallback !== undefined ? html`<${Badge}>${t('default', '默认')}<//>` : null}
             ${(!unset || hasFieldDraft) && fallback !== undefined ? html`<button type="button" class="ghost tiny" title=${t('Reset to default', '恢复默认')} onClick=${() => resetField(key, fieldId)}>↺</button>` : null}
           </div>

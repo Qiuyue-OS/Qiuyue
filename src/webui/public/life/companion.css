@@ -26,7 +26,7 @@
   color: var(--life-paper);
   box-shadow: var(--shadow-life-companion);
 }
-.life-companion-menu button {
+.life-pin, .life-alert-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -37,12 +37,12 @@
   font-weight: 600;
   border-radius: var(--radius-chip);
 }
-.life-companion-menu button:hover, .life-pin svg { color: var(--life-gold); }
+.life-pin:hover, .life-pin svg { color: var(--life-gold); }
 .life-companion-menu small { display: block; font: 400 var(--type-body)/1.55 var(--life-sans); color: var(--life-muted); }
 .life-companion-menu p, .life-compact p { margin: var(--space-control) 0 0; font-size: var(--type-body); color: var(--life-companion-note); }
 .life-pin { padding-top: var(--space-compact); }
 .life-pin small { margin-top: var(--space-small); }
-.life-pin:has(+ button) { padding-bottom: var(--space-group); border-bottom: 1px solid var(--life-pin); margin-bottom: var(--space-inline); }
+.life-pin:has(+ .life-alert-row) { padding-bottom: var(--space-group); border-bottom: 1px solid var(--life-pin); margin-bottom: var(--space-inline); }
 .life-pin svg, .life-compact svg {
   flex: none;
   width: 22px;
@@ -62,8 +62,8 @@
   background: var(--life-switch);
 }
 .life-alert-switch::before { content: ""; width: 16px; height: 16px; border-radius: var(--radius-round); background: var(--on-image); }
-[aria-checked=true] > .life-alert-switch { background: var(--life-gold); justify-content: flex-end; }
-[aria-checked=true] > .life-alert-switch::before { background: var(--life-ink); }
+.life-alert-switch[aria-checked=true] { background: var(--life-gold); justify-content: flex-end; }
+.life-alert-switch[aria-checked=true]::before { background: var(--life-ink); }
 
 /* A modal dialog keeps every workbench and Life control behind it inert.
    It stays inside the Life root so the existing stale-view guard covers it. */

@@ -9,7 +9,7 @@ import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSe
 import { credentialTarget } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
-import { api, Badge, Card, confirmAction, ConfigField, failed, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, setPath, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
+import { api, Badge, Card, confirmAction, ConfigField, failed, FieldLabel, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, setPath, Tabs, t, toast, Toggle, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
 const gemini = api => api === 'google-generative-ai' || api === 'google-interactions';
@@ -715,8 +715,8 @@ function DrawingAppEndpoint({ form, profiles }) {
     <p class="muted small">${conflict ? bindingConflict() : t('OpenAI-compatible image generation and editing endpoint.', '兼容 OpenAI 格式的生图与修图接口。')}</p>
     <div class="fields">
       <div class="field field-bool">
-        <div class="field-label"><label for="drawing-app-enabled">${t('Enabled', '启用画图应用')}</label></div>
-        <div class="field-control"><label class="switch"><input id="drawing-app-enabled" type="checkbox" checked=${Boolean(entryObj.enabled)} onChange=${event => updateDrawing({ enabled: event.currentTarget.checked })} /><span class="slider"></span></label></div>
+        <div class="field-label"><${FieldLabel} id="drawing-app-enabled" toggle>${t('Enabled', '启用画图应用')}<//></div>
+        <div class="field-control"><${Toggle} id="drawing-app-enabled" value=${entryObj.enabled} onChange=${enabled => updateDrawing({ enabled })} /></div>
       </div>
       <div class="field">
         <div class="field-label"><label for="drawing-app-url">${t('Base URL', '接口地址')}</label></div>

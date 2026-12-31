@@ -256,10 +256,11 @@ function Controls({ data, openChat, desktop }) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3H5a2 2 0 0 0-2 2v12M21 8V5a2 2 0 0 0-2-2M3 19a2 2 0 0 0 2 2h2"/><rect x="10" y="11" width="11" height="10" rx="2"/></svg>
       </button>`}
       ${data.configured && html`
-        <button type="button" role="switch" aria-checked=${alerts} aria-label=${notification}
-          aria-describedby="life-alert-privacy" disabled=${Boolean(busy)} onClick=${toggleAlerts}>
-          ${notification}<span class="life-alert-switch" aria-hidden="true"></span>
-        </button>
+        <div class="life-alert-row">
+          <span>${notification}</span>
+          <button type="button" class="life-alert-switch" role="switch" aria-checked=${alerts} aria-label=${notification}
+            aria-describedby="life-alert-privacy" disabled=${Boolean(busy)} onClick=${toggleAlerts}></button>
+        </div>
         <small id="life-alert-privacy">${t('While Life is open. Names and message text stay hidden.', '仅在生活页面打开时提醒，隐藏姓名和消息内容。')}</small>
       `}
       ${error && html`<p role="alert">${error}</p>`}

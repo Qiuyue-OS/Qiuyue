@@ -8,7 +8,7 @@ import { CHATGPT } from '../setup-models.js';
 import { BACKUPS_ROUTE } from '../setup-flow.js';
 import { runtimeState } from '../runtime-state.js';
 import { useSection } from '../navigation.js';
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, getLang, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useOperation, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, FieldLabel, getLang, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useOperation, useState } from '../lib.js';
 import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
@@ -455,8 +455,8 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
         </div>
         <div class="service-meta">
           <div class="row">
-            <label for="live-life">${t('Autonomous life', '自主生活')}</label>
-            ${lifeEnabled == null ? '—' : html`<${Toggle} value=${lifeEnabled} label=${lifeEnabled ? t('On', '已开启') : t('Off', '已关闭')} id="live-life" accessibleName=${t('Autonomous life', '自主生活')}
+            <${FieldLabel} id="live-life" toggle>${t('Autonomous life', '自主生活')}<//>
+            ${lifeEnabled == null ? '—' : html`<${Toggle} value=${lifeEnabled} label=${lifeEnabled ? t('On', '已开启') : t('Off', '已关闭')} id="live-life"
               disabled=${!ready || Boolean(changing)} onChange=${next => control(['life', next ? 'on' : 'off'])} />`}
           </div>
           ${daemon.running && daemon.startedAt && html`<span>${t('Uptime', '运行时长')} · ${duration(Date.now() - daemon.startedAt)}</span>`}

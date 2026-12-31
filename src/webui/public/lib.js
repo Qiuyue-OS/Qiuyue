@@ -301,8 +301,22 @@ export function Segments({ children, class: extra = '', ...props }) {
   </span>`;
 }
 
+// A switch's caption names the control without making the text a click target.
+const toggleLabelId = id => `label-${id}`;
+
+export function FieldLabel({ id, toggle, children, ...props }) {
+  return toggle
+    ? html`<span id=${toggleLabelId(id)} ...${props}>${children}</span>`
+    : html`<label for=${id} ...${props}>${children}</label>`;
+}
+
 export function Toggle({ value, onChange, disabled, label, id, accessibleName }) {
-  return html`<label class=${`switch ${disabled ? 'disabled' : ''}`}><input id=${id} aria-label=${accessibleName} type="checkbox" checked=${Boolean(value)} disabled=${disabled} onChange=${event => onChange(event.currentTarget.checked)} /><span class="slider"></span>${label ? html`<span>${label}</span>` : null}</label>`;
+  return html`<span class=${`switch ${disabled ? 'disabled' : ''}`}>
+    <input class="slider" type="checkbox" id=${id} aria-labelledby=${id ? toggleLabelId(id) : undefined}
+      aria-label=${id ? undefined : accessibleName ?? label} checked=${Boolean(value)} disabled=${disabled}
+      onChange=${event => onChange(event.currentTarget.checked)} />
+    ${label ? html`<span>${label}</span>` : null}
+  </span>`;
 }
 export function Badge({ kind = '', children, title }) { return html`<span title=${title} class=${`badge ${kind}`.trim()}>${children}</span>`; }
 export function PageHeader({ title, description, children }) {
@@ -572,7 +586,7 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
       ${buffered?.error ? html`<p class="field-help error" id=${'invalid-' + path}>${buffered.error}</p>` : null}`;
   } else control = html`<input id=${`field-${path}`} type="text" value=${value ?? ''} placeholder=${fallback ?? placeholder ?? ''} onInput=${event => set(event.currentTarget.value === '' ? undefined : event.currentTarget.value)} spellcheck="false" />`;
   return html`<div class=${`field ${type === 'bool' ? 'field-bool' : ''} ${wide ? 'wide' : ''}`.trim()}>
-    <div class="field-label"><label for=${`field-${path}`}>${displayLabel}</label>${unset && fallback !== undefined ? html`<${Badge}>${t('default', '默认')}<//>` : null}
+    <div class="field-label"><${FieldLabel} id=${`field-${path}`} toggle=${type === 'bool'}>${displayLabel}<//>${unset && fallback !== undefined ? html`<${Badge}>${t('default', '默认')}<//>` : null}
       ${!unset ? html`<button class="ghost tiny" title=${t('Back to the default', '恢复默认')} aria-label=${t(`Reset ${displayLabel}`, `重置${displayLabel}`)} onClick=${() => form.set(path, undefined)}>↺</button>` : null}</div>
     <div class="field-control">${control}</div>
     ${help ? html`<div class="field-help">${help}</div>` : null}

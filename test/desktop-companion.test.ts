@@ -229,6 +229,8 @@ test('browser consent never replays messages received before permission or while
   await show({ operator: false });
   await click('.life-tool');
   assert.equal(element('.life-pin'), null);
+  await click('.life-alert-row > span');
+  assert.equal(element('[role=switch]').getAttribute('aria-label'), 'Private message alerts');
   assert.equal(element('[role=switch]').getAttribute('aria-checked'), 'false');
   assert.equal(requests(), 0);
   await click('[role=switch]');
