@@ -691,14 +691,14 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
   const path = `/api/actions/${encodeURIComponent(id)}`;
   const detail = useAsync(signal => api(path, { signal }), [id]);
   const [status, setStatus] = useState('');
-  const [saving, setSaving] = useState(false);
+  const [saving, run] = useOperation();
   const [error, setError] = useState('');
   const action = detail.data?.action;
   const unresolved = action?.status === 'unknown';
   const canSave = unresolved && daemonRunning && !saving && !detail.loading && status;
-  const resolve = async () => {
+  const resolve = () => run('resolve', async () => {
     if (!canSave) return;
-    setSaving(true); setError('');
+    setError('');
     try {
       await api(path + '/resolve', { method: 'POST', body: { status } });
       setStatus('');
@@ -708,12 +708,11 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
     } finally {
       // A lost control reply may follow a committed decision. Read back before allowing another submission.
       await Promise.all([detail.reload(), onRefresh()]);
-      setSaving(false);
     }
-  };
+  });
   const close = () => { if (!saving) onClose(); };
   return html`<${Modal} title=${t('Action details and verification', '行动详情与核实')} onClose=${close} wide
-    footer=${html`<button class="ghost" disabled=${saving} onClick=${close}>${t('Close', '关闭')}</button>
+    footer=${html`<button class="ghost" disabled=${Boolean(saving)} onClick=${close}>${t('Close', '关闭')}</button>
       ${unresolved ? html`<button class="primary" disabled=${!canSave} onClick=${resolve}>
         ${saving ? t('Recording…', '记录中…') : t('Record verified outcome', '确认结案')}
       </button>` : null}`}>
@@ -741,7 +740,7 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
           ? t('Record a verified result without resending. Leave it open if unsure.', '只记录已核实的结果，不会重发。尚未确认时可以保留原状。')
           : t('Start the daemon or use actions resolve offline.', '请启动常驻进程，或使用 actions resolve 离线记录结果。')}</p>
         <label for="action-status">${t('Verified outcome', '核实结果')}</label>
-        <select id="action-status" value=${status} disabled=${saving || !daemonRunning} onChange=${e => setStatus(e.currentTarget.value)}>
+        <select id="action-status" value=${status} disabled=${Boolean(saving) || !daemonRunning} onChange=${e => setStatus(e.currentTarget.value)}>
           <option value="">${t('Unconfirmed', '未确认')}</option>
           <option value="success">${t('Confirmed applied', '已确认生效')}</option>
           <option value="failed">${t('Confirmed no effect', '已确认未生效')}</option>

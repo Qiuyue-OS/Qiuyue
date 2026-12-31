@@ -20,6 +20,9 @@ import { sentMessageIds, withoutForgottenQuotes } from './quotes.js';
 import { actionFingerprint, characters, json, makeId, parse, REST_IDLE_MS, restFollowUpSql, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
 
+// A quick follow-up such as “did that send?” can still be about the same attempt.
+const CHAT_RETRY_WINDOW_MS = 5 * 60_000;
+
 // Older ledgers have no behavior bit. A conversation alone could be moderation.
 // A successful delivery receipt also needs to identify a message in that conversation.
 export function legacyChatDelivery(kind: string, conversation: unknown, status: unknown, result: unknown): boolean {
@@ -556,9 +559,9 @@ export class ConversationStore {
           AND (a.status='pending'
             OR (a.status='unknown' AND (a.chat_action IS NOT 1 OR a.conversation IS NOT :target OR NOT EXISTS (
               SELECT 1 FROM events WHERE id IN triggers AND conversation_ref=:target AND kind='message'
-                AND json_extract(source,'$.own')=0)))
+                AND json_extract(source,'$.own')=0 AND received_at >= a.created_at + :retryWindow)))
             OR EXISTS (SELECT 1 FROM action_triggers WHERE action_id=a.id AND event_id IN triggers))
-        LIMIT 1`).get({ fingerprint, triggers: json(triggers), target: target ?? null });
+        LIMIT 1`).get({ fingerprint, triggers: json(triggers), target: target ?? null, retryWindow: CHAT_RETRY_WINDOW_MS });
       if (prior) return { action: readActionRow(prior), fresh: false };
       if (hourlyLimit != null && this.hourlyActions() >= hourlyLimit) throw new Error('The external action rate limit has been reached.');
       const actionId = makeId('a');

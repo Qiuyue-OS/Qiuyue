@@ -299,7 +299,7 @@ test('a local chat HTTP success without an instance does not confirm installatio
   assert.equal(root.querySelector('.toast'), null);
 });
 
-test('overview points to the fix and never offers to retry an unconfirmed action', async t => {
+test('overview surfaces missing credentials and leaves old receipts in diagnostics', async t => {
   const { root, show } = mount(t);
   const current = { ...overview,
     status: { actions: [{ id: 'a:7', kind: 'send', status: 'unknown', createdAt: Date.now() }] },
@@ -307,7 +307,7 @@ test('overview points to the fix and never offers to retry an unconfirmed action
   };
   await show(html`<${Overview} overview=${current} live=${live} />`);
   assert.ok(root.querySelector('.attention-list a[href="#/models/credentials"]'));
-  assert.ok(root.querySelector('.attention-list a[href="#/workbench/health"]'));
+  assert.equal(root.querySelector('.attention-list a[href="#/workbench/health"]'), null);
   assert.ok(!root.querySelector('.attention-list button'));
 });
 

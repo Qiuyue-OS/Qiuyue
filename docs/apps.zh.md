@@ -574,6 +574,7 @@ export default defineApp({
 所有经由 `call.action` 与 `call.apps.*` 发出的外部写操作共享宿主动作账本与 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 语义：
 
 - 请求派发后的超时、取消、重启或无法识别的传输错误一律记为 **`unknown`**，绝不自动重发；只有确认 `success` 后才能据此更新本地远端状态缓存。
+- 聊天发送结果未确认时，目标会话在该次尝试至少五分钟后收到的新消息可以触发相同回复。重放原触发事件、复用动作键或同一请求仍在执行时，继续复用已有记录。其他未确认的写操作在结果明确前仍会拦截相同请求。
 - 若请求尚未派发即确定失败（如参数非法、本地文件缺失或本地配额耗尽），抛出 `ActionNotDispatchedError`（或携带 `dispatched = false` 的 `Error`），该次尝试记为 **`failed`**，不会阻塞后续重试。
 - 原生平台应用可抛出带结构化响应与 `definitelyFailed(action)` 判断方法的 `NativeApiError`。由于外部应用经 esbuild 独立打包，宿主跨模块域按**结构特征**识别 `isActionNotDispatched` 与 `isNativeApiError` / `definitelyFailed`，任何模糊情形均保守记为 `unknown`。上述六个辅助工具均由 `qiuyue-digital-life/app-sdk` 导出。
 

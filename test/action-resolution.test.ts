@@ -169,18 +169,22 @@ test('old unknown receipts redact paired and serialized headers before list prev
   } finally { store.close(); }
 });
 
-test('independent messages can prompt identical replies without replaying earlier attempts', () => {
+test('independent messages can prompt identical replies without replaying earlier attempts', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const store = new Store(':memory:');
   try {
     const first = event(store, 'Good night');
-    const other = event(store, 'Elsewhere', 200);
-    const next = event(store, 'Another evening');
     const send = (key: string, triggers: string[]) => store.beginAction(key, 'chat__send', { text: 'Good night' },
       [], triggers, null, first.source!.conversation, true);
     const original = send('original', [first.id]).action;
+    t.mock.timers.tick(60_000);
+    const followUp = event(store, 'Did you send it?');
+    t.mock.timers.tick(86_400_000);
+    const other = event(store, 'Elsewhere', 200);
+    const next = event(store, 'Another evening');
     assert.equal(send('in-flight', [next.id]).fresh, false);
     store.finishAction(original.id, 'unknown', { message: 'Lost reply' });
-    for (const triggers of [[], [first.id], [other.id], [first.id, next.id]]) {
+    for (const triggers of [[], [first.id], [followUp.id], [other.id], [first.id, next.id]]) {
       assert.equal(send('replay', triggers).action.id, original.id);
     }
     assert.equal(send('original', [next.id]).fresh, false);
