@@ -7,6 +7,7 @@ import { act } from 'preact/test-utils';
 import { html, setLang } from '../src/webui/public/lib.js';
 import { defaultFading } from '../src/memory-strength.js';
 import { canLeavePage } from '../src/webui/public/navigation.js';
+import { AnalyticsPage } from '../src/webui/public/pages/analytics.js';
 import { GalleryPage } from '../src/webui/public/pages/gallery.js';
 import { AppsPage } from '../src/webui/public/pages/apps.js';
 import { ConfigPage } from '../src/webui/public/pages/config.js';
@@ -407,6 +408,47 @@ test('late model tests do not label another endpoint as verified', async t => {
   assert.doesNotMatch(root.textContent!, /old-test-response/);
   assert.equal(test.disabled, false);
 });
+
+test('pricing previews default unquoted cache rates to zero for existing and new models', async t => {
+  const Pricing = () => html`<${AnalyticsPage} subtab="pricing" />`;
+  const previous = { input: 1.5, cacheRead: 0.075, cacheWrite: 1.5, output: 7.5 };
+  const quotes = [
+    { key: 'gateway/one', source: 'openrouter', modelId: 'vendor/one', rate: { input: 1.5, cacheRead: 0.075, output: 7.5 } },
+    { key: 'gateway/two', source: 'provider', modelId: 'two', rate: { input: 2, cacheWrite: 0, output: 8 } },
+  ];
+  const saved: unknown[] = [];
+  const { root, field, click } = await editor(t, Pricing, async (url, init) => {
+    if (url.startsWith('/api/model-usage')) return Response.json({ modelGroups: [{ provider: 'gateway', model: 'two' }] });
+    if (url === '/api/pricing/lookup') {
+      const { models } = JSON.parse(String(init.body));
+      return Response.json({ results: quotes.filter(item => models.includes(item.key)) });
+    }
+    assert.equal(url, '/api/pricing');
+    if (init.method === 'GET') return Response.json({ currency: 'USD', models: { 'gateway/one': previous } });
+    saved.push(JSON.parse(String(init.body)));
+    return Response.json(saved[0]);
+  });
+  const fetchRate = '.pricing-rates button.ghost';
+  const write = '[aria-label="gateway/one · Cache write / 1M"]';
+  await click(fetchRate);
+  assert.match(root.querySelector('.modal-body')?.textContent ?? '', /Cache write 0 \(unlisted\)/, 'resetting the old cache rate requires confirmation');
+  await click('.modal-foot button.ghost');
+  assert.equal(field(write).value, '1.5');
+  await click(fetchRate);
+  await click('.modal-foot button.primary');
+  assert.equal(field(write).value, '0');
+  await click('.pricing-note button:not(.ghost)');
+  assert.equal(field('[aria-label="gateway/two · Cache read / 1M"]').value, '0');
+  const defaults = [...root.querySelectorAll('.pricing-rates td[data-label] .muted')];
+  assert.deepEqual(defaults.map(note => note.parentElement!.dataset.label), ['Cache write / 1M', 'Cache read / 1M']);
+  assert.equal(saved.length, 0);
+  await click('.card button.primary');
+  assert.deepEqual(saved, [{ currency: 'USD', models: {
+    'gateway/one': { ...previous, cacheWrite: 0 },
+    'gateway/two': { input: 2, cacheRead: 0, cacheWrite: 0, output: 8 },
+  } }]);
+});
+
 test('a failed gallery request has a functional retry and the empty gallery has no dead pager', async t => {
   let reads = 0;
   const { click, root } = await editor(t, GalleryPage, async () => ++reads === 1

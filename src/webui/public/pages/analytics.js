@@ -287,18 +287,19 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
         const previous = row && (Object.hasOwn(pricingState.data.models, key) || Object.values(row).some(Boolean)) ? row : undefined;
         const updated = {
           input: rate.input,
-          cacheRead: rate.cacheRead ?? previous?.cacheRead ?? rate.input,
-          cacheWrite: rate.cacheWrite ?? previous?.cacheWrite ?? rate.input,
+          cacheRead: rate.cacheRead ?? 0,
+          cacheWrite: rate.cacheWrite ?? 0,
           output: rate.output,
         };
         if (previous && fields.some(([field]) => updated[field] !== previous[field])) {
+          const preview = field => updated[field] + (rate[field] == null ? t(' (unlisted)', '（未单列）') : '');
           const prompt = t(
-            `Replace rates for ${key} with ${priceSource(result)}?\nInput ${updated.input} · Cache read ${updated.cacheRead} · Cache write ${updated.cacheWrite} · Output ${updated.output} (USD / 1M)`,
-            `用${priceSource(result)}替换 ${key} 的单价？\n输入 ${updated.input} · 缓存读 ${updated.cacheRead} · 缓存写 ${updated.cacheWrite} · 输出 ${updated.output}（USD / 百万 tokens）`);
+            `Replace rates for ${key} with ${priceSource(result)}?\nInput ${updated.input} · Cache read ${preview('cacheRead')} · Cache write ${preview('cacheWrite')} · Output ${updated.output} (USD / 1M)`,
+            `用${priceSource(result)}替换 ${key} 的单价？\n输入 ${updated.input} · 缓存读 ${preview('cacheRead')} · 缓存写 ${preview('cacheWrite')} · 输出 ${updated.output}（USD / 百万 tokens）`);
           if (!await confirmAction(prompt)) continue;
         }
         next[key] = updated;
-        sources[key] = { ...result, hadPrevious: Boolean(previous) };
+        sources[key] = result;
         if (key === newKey.trim()) setNewKey('');
       }
       setDraft({ ...draft, models: next });
@@ -398,7 +399,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
             </td>
             ${fields.map(([field, label]) => html`<td key=${field} data-label=${label}>
               <input type="number" aria-label=${key + ' · ' + label} min="0" step="0.000001" class="price-input mono" disabled=${!!busy} value=${rate[field]} onInput=${event => setRate(key, field, event.currentTarget.value)} />
-              ${quote && quote.rate[field] == null ? html`<div class="muted small">${quote.hadPrevious ? t('Kept previous rate', '缺价，沿用原值') : t('Uses input rate', '缺价，按输入价估算')}</div>` : null}
+              ${quote && quote.rate[field] == null ? html`<div class="muted small">${t('Unlisted, defaults to 0', '未单列，默认 0')}</div>` : null}
             </td>`)}
             <td class="nowrap">
               <button type="button" class="ghost tiny" disabled=${!!busy || !usd} onClick=${() => lookup([key])}>${t('Fetch rate', '获取单价')}</button>

@@ -438,7 +438,7 @@ Select a recent group, channel or thread, or enter the canonical reference provi
 
 Open **Usage & cost → Pricing rates** and select **Fill missing rates** for the selected time window or **Fetch rate** for one model. The WebUI checks the configured provider’s `/models` listing for OpenRouter `pricing` or LiteLLM `model_info` token rates. If no usable price is available, it downloads the [OpenRouter catalog](https://openrouter.ai/docs/guides/overview/models) without credentials and matches model IDs locally.
 
-These USD base rates may differ from your bill. Missing cache rates keep their previous values or use the input rate for new rows. Review the amounts per million tokens and select **Save rates** to update local estimates. Enter other currencies manually.
+These USD base rates may differ from your bill. If a quote omits a cache read or write rate, the editor fills in 0 for that rate. You can edit it manually. The editor asks before replacing existing rates. Review the amounts per million tokens and select **Save rates** to update local estimates. Enter other currencies manually.
 
 ## Gallery
 
