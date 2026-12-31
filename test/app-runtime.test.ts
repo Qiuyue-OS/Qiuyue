@@ -647,6 +647,51 @@ test('AppLoader rejects symlinks, validates exported traits against app.json, an
 // 5. Global platform:accountId uniqueness across instances and different apps
 // ============================================================================
 
+test('AppManager checks tool permissions against what an app registers, including extraOperations', async t => {
+  const dir = makeTempDir();
+  const appsDir = join(dir, 'apps');
+  const store = new Store(':memory:');
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  writeExternalApp(
+    appsDir,
+    'extra',
+    { id: 'extra', apiVersion: 3, extraOperations: ['hidden'] },
+    `export default { id: 'extra', apiVersion: 3, setup(ctx) {
+      ctx.tool({ name: 'hidden', description: 'Hidden', parameters: { type: 'object', properties: {} }, execute: async () => ({}) });
+    } };`,
+    { 'catalog.json': JSON.stringify({ actions: [{ name: 'listed', readOnly: true, inputSchema: { type: 'object', properties: {} } }] }) },
+  );
+  const start = async (denied: string) => {
+    const manager = new AppManager({
+      config: {
+        appsDirectory: appsDir,
+        appsDataDirectory: join(dir, 'data'),
+        appReloadTimeoutMs: 5000,
+        apps: { extra: { app: 'extra', essential: false, tools: { allow: '*', deny: [denied] } } },
+      },
+      registry: new AppRegistry({ builtins: [], appsDirectory: appsDir }),
+      host: new AppHost(),
+      store,
+    });
+    t.after(() => manager.dispose());
+    await manager.start();
+    return manager.list().find(item => item.instanceId === 'extra')!;
+  };
+
+  const accepted = await start('hidden');
+  assert.equal(accepted.error, null);
+  assert.equal(accepted.state, 'running');
+
+  const snapshots = () => readdirSync(join(appsDir, 'extra', '.qiuyue-cache')).length;
+  const before = snapshots();
+  const unknown = await start('nonsense');
+  assert.match(unknown.error ?? '', /Unknown operation\(s\) in tools permissions: nonsense/);
+  // In the catalog but never registered: refused by the host, after the source snapshot is taken.
+  const unregistered = await start('listed');
+  assert.match(unregistered.error ?? '', /Unknown operation\(s\) in tools permissions: listed/);
+  assert.equal(snapshots(), before, 'a refused instance leaves no source snapshot behind');
+});
+
 test('AppManager enforces global platform:accountId uniqueness across instances and different apps', async () => {
   const dir = makeTempDir();
   const store = new Store(':memory:');

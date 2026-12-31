@@ -500,15 +500,6 @@ export class AppManager {
       sourceHash = loaded.sourceHash;
       onCleanup = loaded.cleanup;
       appDirectory = loaded.directory;
-      // Validate tools against the snapshot's catalog too in case catalog.json changed between scan and snapshot.
-      if (loaded.catalog) {
-        try {
-          validateToolPermissions(plan.permissions, loaded.catalog);
-        } catch (error) {
-          loaded.cleanup();
-          throw error;
-        }
-      }
     }
 
     const legacyCleanup = this.legacyCleanupSeq === undefined
