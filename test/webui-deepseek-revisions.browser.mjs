@@ -145,7 +145,7 @@ async function run(lang, width) {
   };
   const btn = (page, en, zh) => page.getByRole('button', { name: pick(en, zh), exact: true });
   const test = page => btn(page, 'Send a test request', '发送测试请求');
-  const method = page => page.getByRole('radio', { name: pick('DeepSeek sign-in', 'DeepSeek 登录') });
+  const method = page => btn(page, 'Sign in with DeepSeek', 'DeepSeek 登录');
   const keyButton = page => btn(page, 'Use DeepSeek API key', '改用 DeepSeek API Key');
   const amount = (page, value) => page.locator('.deepseek-currency').getByText(value, { exact: true }).first().waitFor();
   const confirm = page => page.locator('.modal-foot button.primary');
@@ -200,7 +200,7 @@ async function run(lang, width) {
     await method(page).click();
     await amount(page, '811.22');
     await keyButton(page).click();
-    await page.getByRole('radio', { name: pick('Custom endpoint', '自定义接口') }).check();
+    await page.locator('.endpoint-choices:visible').getByRole('button', { name: pick('Custom', '自定义接口') }).click();
     await address.fill(second.baseUrl);
     await page.locator('.model-editor:visible .advanced-model summary').click();
     await page.locator('[id="field-model.apiKeyEnv"]').fill(key);
@@ -237,7 +237,7 @@ async function run(lang, width) {
     for (const button of [test(ambiguous), btn(ambiguous, 'List', '获取列表'), btn(ambiguous, 'Probe capabilities', '探测能力')]) {
       assert.ok(await button.isDisabled());
     }
-    await ambiguous.getByRole('radio', { name: pick('Built-in catalog', '内置模型') }).check();
+    await btn(ambiguous, 'Online services', '其他在线服务').click();
     await ambiguous.locator('#model-models-provider option[value=deepseek]').waitFor({ state: 'attached' });
     assert.equal(await ambiguous.locator('#model-models-provider').inputValue(), 'deepseek');
     await ambiguous.locator('#model-models-id').selectOption(direct.id);
@@ -315,7 +315,7 @@ async function run(lang, width) {
     await check409(stale);
     await clear(one);
     assert.equal((await get('/api/config')).hash, prior.hash);
-    assert.ok(await method(one).isChecked());
+    assert.equal(await method(one).getAttribute('aria-pressed'), 'true');
     await shot(one, 'stale-account');
     for (const op of ['eval/run', 'eval/model', 'probe/model']) {
       await check409(await send('/api/' + op, { role: 'main', model: account, configHash: prior.hash, secretRevision: rev }));

@@ -65,7 +65,7 @@ function message(outcome) {
   })[outcome];
 }
 
-export function DeepSeekPanel({ session, oauth, onChange, disabled, binding, standalone }) {
+export function DeepSeekPanel({ session, oauth, onUseKey, disabled, binding }) {
   const { view, act, check, secretRevision } = session;
   const { busy, pending, fault, observing } = view;
   const status = session.review.blocked ? session.review.state.status : view.status;
@@ -77,12 +77,8 @@ export function DeepSeekPanel({ session, oauth, onChange, disabled, binding, sta
   const previous = oauth && ['failed', 'cancelled', 'expired'].includes(outcome);
   // A different provider can be selected while the browser is still open.
   // Keep cancellation and recovery accessible without changing that draft.
-  if (!onChange && !binding && !pending && fault !== 'secrets') return null;
+  if (!oauth && !binding && !pending && fault !== 'secrets') return null;
   return html`<div class="deepseek-panel">
-    ${onChange && !standalone ? html`<div class="plan-method" role="group" aria-label=${t('DeepSeek connection', 'DeepSeek 连接方式')}>
-      <button type="button" aria-pressed=${!oauth} disabled=${disabled} onClick=${() => oauth && onChange(false)}>API Key</button>
-      <button type="button" aria-pressed=${oauth} disabled=${disabled} onClick=${() => !oauth && onChange(true)}>${t('Sign in with DeepSeek', '使用 DeepSeek 登录')}</button>
-    </div>` : null}
     ${oauth || pending || source || fault && (binding || fault === 'secrets') ? html`<div class="deepseek-account">
       ${fault ? html`<div class="row between wrap" role="alert">
         ${fault === 'secrets' ? t('Could not refresh credentials.', '未能更新凭据状态。') : t('Could not check DeepSeek status.', '未能查询 DeepSeek 状态。')}
@@ -105,7 +101,7 @@ export function DeepSeekPanel({ session, oauth, onChange, disabled, binding, sta
       </div>` : null}
       ${source ? html`<${Balance} key=${JSON.stringify([source, secretRevision, view.version, binding])} session=${session} binding=${binding} source=${source} disabled=${disabled} previous=${previous} />` : null}
     </div>` : null}
-    ${standalone ? html`<div><button type="button" class="link small" disabled=${disabled} onClick=${() => onChange(false)}>
+    ${oauth && onUseKey ? html`<div><button type="button" class="link small" disabled=${disabled} onClick=${onUseKey}>
       ${t('Use DeepSeek API key', '改用 DeepSeek API Key')}</button></div>` : null}
   </div>`;
 }

@@ -86,6 +86,8 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 ## 模型
 
+在管理页的**模型与凭据 → 主模型**中，选择 **DeepSeek 登录**、**ChatGPT 登录**或**自定义接口**。选「自定义接口」后，可在「其他在线服务」中选择内置供应商，在「本地模型」中连接本地服务，或在第二行选择「自定义接口」手填地址和接口格式。已有供应商可直接填入。记忆复盘和上下文压缩开启「独立配置」后也使用这套菜单。
+
 ### 使用 ChatGPT 登录
 
 运行 `npm run dev -- auth openai login --config config.json`。CLI 先绑定 `127.0.0.1:1455` 再打开浏览器。端口占用时可用 `--port 0` 自动选择空闲端口，或指定其他端口。使用 SSH 或 Docker 时可加 `--no-browser` 并转发回环端口，或在十分钟内将浏览器最终跳转的完整网址粘贴回等待中的终端。请勿分享这两个链接。CLI 与 WebUI 复登保留主机标识和回调路径，每次尝试重新生成 state、nonce 和 PKCE 参数。关闭 CLI 即取消本次尝试。

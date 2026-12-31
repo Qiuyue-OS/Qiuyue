@@ -60,7 +60,7 @@ async function run(width, a, b) {
     if (message.type() === 'error' && !(checkingConflict && /Failed to load resource:.*409/.test(message.text()))) errors.push(message.text());
   });
   const action = name => page.getByRole('button', { name, exact: true });
-  const custom = page.getByRole('radio', { name: 'Custom endpoint', exact: true });
+  const custom = action('Custom');
   const address = page.locator('[id="field-model.baseUrl"]');
   const id = page.locator('#model-models-id');
   const checks = [['List', '/api/providers/models'], ['Send a test request', '/api/test/model'], ['Probe capabilities', '/api/probe/model']];
@@ -94,7 +94,7 @@ async function run(width, a, b) {
     await page.locator('#model-models option[value="vision"]').waitFor({ state: 'attached' });
     await perform('Send a test request');
     await perform('Probe capabilities');
-    await custom.check();
+    await custom.click();
     await id.fill('vision');
     // On the vulnerable revision these controls dispatch B's key to A.
     for (const [label] of checks) if (await action(label).isEnabled()) await perform(label);
@@ -104,7 +104,7 @@ async function run(width, a, b) {
     await assertBlocked();
     await action('Discard').click();
     assert.equal(await page.locator('#model-models-base').inputValue(), a.baseUrl);
-    await custom.check();
+    await custom.click();
     await address.fill(a.baseUrl);
     await id.fill('vision');
     await assertBlocked();

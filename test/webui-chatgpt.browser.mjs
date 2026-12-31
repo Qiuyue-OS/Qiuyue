@@ -159,7 +159,7 @@ async function run(lang, width, theme, partial = false) {
     }
     await page.goto(base + '/');
     const method = btn('Sign in with ChatGPT', 'ChatGPT 登录');
-    await page.locator('.plan-method button:enabled').first().waitFor();
+    await page.locator('.model-choices button:enabled').first().waitFor();
     await method.press('Enter');
     const start = btn('Continue with ChatGPT', '使用 ChatGPT 继续');
     await start.waitFor();
@@ -180,8 +180,7 @@ async function run(lang, width, theme, partial = false) {
     assert.equal(await page.locator('.plan-paste input').count(), 0);
     await page.goto(base + '/#/models');
     await page.reload();
-    const plan = page.getByRole('radio', { name: pick('ChatGPT plan', 'ChatGPT 订阅') });
-    await plan.press('Space');
+    await method.press('Space');
     await start.waitFor();
     await checkText(start, 'models continue');
     await capture('models-login');
@@ -190,7 +189,7 @@ async function run(lang, width, theme, partial = false) {
     if (inSetup) {
       await page.goto(base + '/');
       await page.reload();
-      await page.locator('.plan-method button:enabled').first().waitFor();
+      await page.locator('.model-choices button:enabled').first().waitFor();
       await method.press('Enter');
       await start.waitFor();
     }
@@ -212,7 +211,7 @@ async function run(lang, width, theme, partial = false) {
     if (inSetup) {
       await page.goto(base + '/#/models');
       await page.reload();
-      await plan.press('Space');
+      await method.press('Space');
     }
     const picker = page.locator('#model-models-id');
     await picker.selectOption('gpt-4.1');

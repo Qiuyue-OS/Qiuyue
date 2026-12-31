@@ -1,6 +1,7 @@
 import { api, html, t, useAsync, useEffect, useMemo, useState } from './lib.js';
+import { Icon } from './icons.js';
 import { DEEPSEEK_OAUTH } from './deepseek-session.js';
-import { CHATGPT, validEndpoint } from './setup-models.js';
+import { CHATGPT, SPECIAL_CUSTOM_PRESETS, validEndpoint } from './setup-models.js';
 import { ModelIssue } from './model-feedback.js';
 
 export const LOCAL_NO_AUTH = 'QIUYUE_LOCAL_NO_AUTH';
@@ -141,16 +142,49 @@ export function LocalServers({ discovery, baseUrl, onSelect, keyed, onKeyed, lis
   </div>`;
 }
 
-export function ModelChoices({ deepseek, plan, onDeepSeek, onPlan, onCustom, disabled, available }) {
-  const custom = !deepseek && !plan;
-  return html`<div class="plan-method model-choices" role="group" aria-label=${t('How to connect', '连接方式')}>
-    <button type="button" disabled=${disabled || !available} aria-pressed=${deepseek} onClick=${() => !deepseek && onDeepSeek()}>
-      ${t('Sign in with DeepSeek', 'DeepSeek 登录')}</button>
-    <button type="button" disabled=${disabled} aria-pressed=${plan} onClick=${() => !plan && onPlan()}>
-      ${t('Sign in with ChatGPT', 'ChatGPT 登录')}</button>
-    <button type="button" disabled=${disabled} aria-pressed=${custom} aria-expanded=${custom} aria-controls="wizard-routes"
-      onClick=${() => !custom && onCustom()}>${t('Custom endpoint', '自定义接口')}</button>
-  </div>`;
+function moveChoice(event) {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
+  const buttons = [...event.currentTarget.querySelectorAll('button:enabled')];
+  const index = buttons.indexOf(event.target);
+  if (index < 0) return;
+  event.preventDefault();
+  const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+  const next = buttons[(index + step + buttons.length) % buttons.length];
+  next.focus();
+  next.click();
+}
+
+// The editor can restore a previous endpoint draft when the parent is picked.
+// Selecting the manual form in the second row is always explicit.
+export function ModelChoices({ id, source, onSelect, disabled, available, children }) {
+  const connection = source === 'deepseek' || source === 'plan' ? source : 'endpoints';
+  const open = connection === 'endpoints';
+  const routesId = id + '-routes';
+  const select = value => () => {
+    if (value !== connection && value !== source) onSelect(value);
+  };
+  return html`
+    <div class="model-choices" role="group" aria-label=${t('How to connect', '连接方式')} onKeyDown=${moveChoice}>
+      <button type="button" value="deepseek" disabled=${disabled || !available} aria-pressed=${source === 'deepseek'} onClick=${select('deepseek')}>
+        ${t('Sign in with DeepSeek', 'DeepSeek 登录')}</button>
+      <button type="button" value="plan" disabled=${disabled} aria-pressed=${source === 'plan'} onClick=${select('plan')}>
+        ${t('Sign in with ChatGPT', 'ChatGPT 登录')}</button>
+      <button type="button" value="endpoints" disabled=${disabled} aria-pressed=${open} aria-expanded=${open} aria-controls=${routesId}
+        onClick=${select('endpoints')}>${t('Custom endpoint', '自定义接口')}</button>
+    </div>
+    <div id=${routesId} class="model-routes" hidden=${!open}>
+      <div class="endpoint-choices" role="group" aria-label=${t('Endpoint type', '接口类型')} onKeyDown=${moveChoice}>
+        <button type="button" value="catalog" disabled=${disabled} aria-pressed=${source === 'catalog'} onClick=${select('catalog')}>
+          <${Icon} name="social" />${t('Online services', '其他在线服务')}
+        </button>
+        ${SPECIAL_CUSTOM_PRESETS.map(item => html`
+          <button key=${item.id} type="button" value=${item.id} disabled=${disabled}
+            aria-pressed=${source === item.id} onClick=${select(item.id)}>
+            <${Icon} name=${item.id === 'local' ? 'database' : 'sliders'} />${t(item.labelEn, item.labelZh)}
+          </button>`)}
+      </div>
+      ${children}
+    </div>`;
 }
 
 export function ModelGuide() {

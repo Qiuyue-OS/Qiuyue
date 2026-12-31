@@ -86,6 +86,8 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 ## Models
 
+Under **Models & keys → Primary**, sign in with DeepSeek or ChatGPT, or choose **Custom endpoint**. The second row offers **Online services** for built-in providers, **Local models** for local servers, and **Custom** to enter the URL and API format or fill them from a saved provider. Review and compaction use the same menu when you select **Configure independently**.
+
 ### Sign in with ChatGPT
 
 Run `npm run dev -- auth openai login --config config.json`. The CLI binds `127.0.0.1:1455` before opening the browser. If busy, use `--port 0` for a free port or specify another port. For SSH or Docker, use `--no-browser` with a forwarded loopback port or paste the complete final redirect URL back into the waiting CLI within ten minutes. Keep both URLs private. The host identifier and callback path remain fixed across CLI and WebUI sign-ins. Each attempt has fresh state, nonce and PKCE values. Closing the CLI cancels the attempt.

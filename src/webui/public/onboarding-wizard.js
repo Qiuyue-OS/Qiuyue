@@ -258,8 +258,9 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     && canUseEnvironment(discovery, builtinCatalogProviders, keyTarget, binding);
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
   const local = !oauth && isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
-  const customRoute = !oauth && !subscription;
-  const providersOpen = customRoute && !localMode && preset.id !== 'custom';
+  const source = oauth ? 'deepseek' : subscription ? 'plan'
+    : localMode || preset.id === 'custom' ? preset.id : 'catalog';
+  const providersOpen = source === 'catalog';
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
   const modelLocked = keyConflict || review.blocked || step2Locked || fetchingRemoteModels || (subscription && !planReady) || (oauth && !oauthReady)
@@ -620,6 +621,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setCapabilities(null);
     setRemoteModelList([]);
     bumpDraft();
+  };
+
+  const selectSource = next => {
+    if (next === 'deepseek') return handleSelectPreset('deepseek', true);
+    if (next === 'plan') return handleSelectPreset('openai', true);
+    if (next === 'catalog') return handleSelectPreset(featuredPresets.find(item => item.id !== 'deepseek')?.id ?? 'openai');
+    handleSelectPreset(next === 'endpoints' ? 'custom' : next);
   };
 
   const changeLocalKey = keyed => {
@@ -1367,25 +1375,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <p class="muted">${t('Your model needs to understand words and pictures.',
         '选择一个既懂文字又能看图的模型，之后也可以更换。')}</p>
       ${snapshotNote}
-      <${ModelChoices} plan=${subscription} deepseek=${oauth}
-        available=${allPresets.some(item => item.id === 'deepseek')} disabled=${step2Locked || fetchingRemoteModels}
-        onDeepSeek=${() => handleSelectPreset('deepseek', true)} onPlan=${() => handleSelectPreset('openai', true)}
-        onCustom=${() => handleSelectPreset('custom')} />
-      <div id="wizard-routes" class="meeting-routes" hidden=${!customRoute}>
-        <div class="meeting-methods" role="group" aria-label=${t('Endpoint type', '接口类型')}>
-          <button class="meeting-way" type="button" disabled=${step2Locked || fetchingRemoteModels}
-            aria-expanded=${providersOpen} aria-controls="wizard-providers" aria-pressed=${providersOpen}
-            onClick=${() => !providersOpen && handleSelectPreset(featuredPresets.find(item => item.id !== 'deepseek')?.id ?? 'openai')}>
-            <${Icon} name="social" />${t('Online services', '其他在线服务')}
-          </button>
-          ${SPECIAL_CUSTOM_PRESETS.map(item => html`
-            <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
-              class=${`meeting-way preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
-              onClick=${() => handleSelectPreset(item.id)}>
-              <${Icon} name=${item.id === 'local' ? 'database' : 'sliders'} />
-              <strong>${t(item.labelEn, item.labelZh)}</strong>
-            </button>`)}
-        </div>
+      <${ModelChoices} id="wizard" source=${source} onSelect=${selectSource}
+        available=${allPresets.some(item => item.id === 'deepseek')} disabled=${step2Locked || fetchingRemoteModels}>
         <div id="wizard-providers" class="wizard-field meeting-providers" hidden=${!providersOpen}>
           <div class=${`preset-grid ${lang === 'zh' ? 'cols-4' : ''}`} role="group" aria-label=${t('Model provider', '模型服务商')}>
             ${featuredPresets.map(item => html`
@@ -1406,13 +1397,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </select>
           </div>` : null}
         </div>
-      </div>
+      <//>
       ${localMode ? html`<${LocalServers} discovery=${discovery} baseUrl=${customBaseUrl} onSelect=${chooseLocal}
         keyed=${localKeyed} onKeyed=${changeLocalKey} list=${localList} disabled=${step2Locked} onFix=${fix} />` : null}
       ${preset.custom ? customEndpoint() : null}
-      <${DeepSeekPanel} session=${account} oauth=${oauth} standalone=${oauth} disabled=${step2Locked || conflict}
+      <${DeepSeekPanel} session=${account} oauth=${oauth} disabled=${step2Locked || conflict}
         binding=${deepSeek && !oauth && !apiKey && profiles && walletTarget(keyTarget, targets, secretsSnap?.entries)}
-        onChange=${oauth ? () => handleSelectPreset('deepseek') : null} />
+        onUseKey=${() => handleSelectPreset('deepseek')} />
       ${subscription ? html`
         <${ChatGPTPanel} session=${session} disabled=${step2Locked} onRepair=${event => { event.preventDefault(); void handleSkip(false, true); }} />
         <div><button class="link small" type="button" disabled=${step2Locked} onClick=${() => handleSelectPreset('openai')}>

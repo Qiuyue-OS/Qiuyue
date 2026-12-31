@@ -313,7 +313,7 @@ test('leaving keyless local mode cannot pair the old URL or a new draft with a d
     assert.ok(buttons().every(button => button.disabled));
   };
   const base = '[id="field-model.baseUrl"]', key = '[id="field-model.apiKeyEnv"]';
-  await update(() => field('input[name="model-models-source"][value="custom"]').dispatchEvent(new window.Event('change')));
+  await update(() => field('.endpoint-choices button[value="custom"]').click());
   assert.equal(field(base).value, '');
   assert.equal(field(key).value, '');
   await enter('#model-models-id', 'vision');

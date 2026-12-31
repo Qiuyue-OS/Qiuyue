@@ -362,9 +362,9 @@ function dom(t: TestContext, handler: Handler = () => undefined) {
   });
   const show = (content: ReturnType<typeof html>) => update(() => render(content, mount));
   const source = (value: string) => update(() => {
-    const input = mount.querySelector<HTMLInputElement>(`input[name="model-models-source"][value="${value}"]`);
-    assert.ok(input && !input.disabled);
-    input.dispatchEvent(new window.Event('change'));
+    const button = mount.querySelector<HTMLButtonElement>(`.model-choice button[value="${value}"]`);
+    assert.ok(button && !button.disabled && !button.closest('[hidden]'));
+    button.click();
   });
   return { document, window, mount, click, select, source, show, update, calls, settings, writes, opens: () => opens };
 }
@@ -420,7 +420,7 @@ test('wizard isolates unsaved API keys, uses display labels in order and saves t
   assert.equal(calls.filter(c => c.path === modelTest).length, 1);
 });
 
-test('the primary editor leads with custom endpoints and restores the gateway after a plan selection', async t => {
+test('the primary editor restores both menu levels and the gateway after a plan selection', async t => {
   const model = { provider: 'gateway', api: 'openai-responses', baseUrl: 'https://gateway.example/v1',
     id: 'vision', apiKeyEnv: 'GATEWAY_KEY', input: ['text', 'image'], contextWindow: 131072, maxTokens: 32768 };
   const { show, mount, source, select, calls } = dom(t, path => {
@@ -428,18 +428,21 @@ test('the primary editor leads with custom endpoints and restores the gateway af
   });
   await show(html`<${ModelsPage} />`);
   const editor = mount.querySelector('.model-editor')!;
-  const sources = [...editor.querySelectorAll<HTMLInputElement>('input[name="model-models-source"]')];
-  assert.deepEqual(sources.map(input => input.value), ['custom', 'catalog', 'local', 'deepseek', 'plan']);
-  const selected = () => sources.filter(input => input.hasAttribute('checked')).map(input => input.value);
-  assert.deepEqual(selected(), ['custom']);
-  assert.equal(editor.querySelector('.model-choices, .chatgpt-panel, .deepseek-panel'), null);
+  const choices = (selector: string) => [...editor.querySelectorAll(selector)].map(button => button.getAttribute('value'));
+  assert.deepEqual(choices('.model-choices button'), ['deepseek', 'plan', 'endpoints']);
+  assert.deepEqual(choices('.endpoint-choices button'), ['catalog', 'local', 'custom']);
+  const selected = () => choices('.model-choice button[aria-pressed=true]');
+  assert.deepEqual(selected(), ['endpoints', 'custom']);
+  assert.equal(editor.querySelector('.chatgpt-panel, .deepseek-panel'), null);
   assert.equal(editor.querySelector('.fields input')?.id, 'field-model.baseUrl');
   assert.ok(!calls.some(c => c.path === statusPath || c.path === directory));
   await source('plan');
   await select('#model-models-id', 'z-new');
   assert.deepEqual(selected(), ['plan']);
-  await source('custom');
-  assert.deepEqual(selected(), ['custom']);
+  assert.ok(editor.querySelector('.model-routes[hidden]'));
+  await source('endpoints');
+  assert.deepEqual(selected(), ['endpoints', 'custom']);
+  assert.ok(!editor.querySelector('.model-routes[hidden]'));
   assert.equal(editor.querySelector<HTMLInputElement>('[id="field-model.baseUrl"]')!.value, model.baseUrl);
   assert.equal(editor.querySelector<HTMLInputElement>('#model-models-id')!.value, model.id);
   assert.equal(editor.querySelector<HTMLInputElement>('#model-models-key')!.value, model.apiKeyEnv);
@@ -469,10 +472,30 @@ test('DeepSeek sign-in uses only the official account and preserves a same-name 
   await click('Send a test request');
   assert.deepEqual(calls.find(c => c.path === modelTest)?.body.model,
     { provider: 'deepseek', id: 'catalog-vision', apiKeyEnv: 'DEEPSEEK_PLATFORM_OAUTH' });
-  await source('custom');
+  await source('endpoints');
   assert.equal(mount.querySelector<HTMLInputElement>('[id="field-model.baseUrl"]')!.value, model.baseUrl);
   assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, model.apiKeyEnv);
   assert.ok(!calls.some(c => c.method === 'PUT' || c.path.endsWith('/start')));
+});
+
+test('a saved ChatGPT plan opens a blank manual endpoint or the OpenAI key route explicitly', async t => {
+  const model = { provider: 'openai', id: 'a-known', apiKeyEnv: CHATGPT };
+  const { show, mount, source, calls, click } = dom(t, path => {
+    if (path === '/api/config') return { raw: { model }, effective: { model }, hash: 'h' };
+  });
+  await show(html`<${ModelsPage} />`);
+  const selected = () => mount.querySelector('.endpoint-choices [aria-pressed=true]')?.getAttribute('value');
+  assert.ok(mount.querySelector('.model-routes[hidden]'));
+  await source('endpoints');
+  assert.equal(selected(), 'custom');
+  assert.equal(mount.querySelector<HTMLInputElement>('[id="field-model.baseUrl"]')!.value, '');
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-id')!.value, '');
+  assert.ok(!mount.querySelector('#model-models-key')?.textContent?.includes(CHATGPT));
+  await source('plan');
+  await click('Use OpenAI API key');
+  assert.equal(selected(), 'catalog');
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, 'OPENAI_API_KEY');
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path === modelTest || c.path.endsWith('/start')));
 });
 
 test('selecting DeepSeek in the catalog uses its default and survives a ChatGPT preview', async t => {
@@ -498,7 +521,7 @@ test('selecting DeepSeek in the catalog uses its default and survives a ChatGPT 
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
   assert.equal(mount.querySelectorAll('.chatgpt-panel').length, 1);
   assert.ok(mount.querySelector('.plan-models option[value="a-known"]'));
-  await source('catalog');
+  await source('endpoints');
   assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, 'DEEPSEEK_API_KEY');
   assert.ok(!calls.some(c => c.method === 'PUT'));
 });
@@ -521,7 +544,7 @@ test('model editor retains the API draft and discards test results that cross ac
   await click('Refresh status');
   await update(() => late.resolve({ ...estimate, ms: 10101 }));
   assert.doesNotMatch(mount.textContent!, /10101|Capability probe passed/);
-  await source('catalog');
+  await source('endpoints');
   assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')?.value, 'SAVED_KEY');
   assert.ok(!calls.some(c => c.method === 'PUT' || c.path === '/api/onboarding/model'));
   assert.equal(calls.filter(c => c.path === modelTest).length, 1);
@@ -759,7 +782,7 @@ test('leaving the OpenAI method invalidates a late start even when another role 
   await source('plan');
   await update(() => {});
   await click('Continue with ChatGPT');
-  await source('catalog');
+  await source('endpoints');
   await update(() => late.resolve(login()));
   assert.equal(calls.filter(c => c.path === root + 'start').length, 1);
   assert.equal(opens(), 0);

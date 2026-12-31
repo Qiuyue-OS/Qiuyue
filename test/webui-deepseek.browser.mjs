@@ -194,9 +194,8 @@ async function run(browser, lang, width, theme) {
   const button = (en, zh) => page.getByRole('button', { name: pick(en, zh), exact: true });
   const panel = page.locator('.deepseek-panel:visible');
   const wait = (en, zh) => panel.getByText(pick(en, zh), { exact: true }).waitFor();
-  const method = button('Sign in with DeepSeek', '使用 DeepSeek 登录');
-  const wizardLogin = button('Sign in with DeepSeek', 'DeepSeek 登录');
-  const key = button('API Key', 'API Key');
+  const method = button('Sign in with DeepSeek', 'DeepSeek 登录');
+  const key = button('Use DeepSeek API key', '改用 DeepSeek API Key');
   const test = button('Test connection', '测试连接');
   const refresh = button('Refresh', '刷新');
   const cancel = button('Cancel sign-in', '取消登录');
@@ -226,7 +225,7 @@ async function run(browser, lang, width, theme) {
     const input = page.locator('#wizard-api-key');
     await input.fill('fixture-key');
     assert.equal(await panel.locator('.deepseek-balance').count(), 0);
-    await wizardLogin.click();
+    await method.click();
     await button('Continue in browser ↗', '在浏览器中登录 ↗').click();
     await cancel.waitFor();
     await capture('waiting');
@@ -283,7 +282,7 @@ async function run(browser, lang, width, theme) {
     const slow = page.waitForRequest(req => req.url().includes('source=oauth'));
     await refresh.click();
     await slow;
-    await button('Use DeepSeek API key', '改用 DeepSeek API Key').click();
+    await key.click();
     assert.ok(await input.inputValue() === 'fixture-key');
     await test.click();
     await page.locator('.wizard-progress.ok').waitFor();
@@ -293,7 +292,7 @@ async function run(browser, lang, width, theme) {
     await delay(760);
     assert.ok(!(await panel.innerText()).includes('777.77'));
     state.balanceMode = 'normal';
-    await wizardLogin.click();
+    await method.click();
     await wait('8.20', '8.20');
     assert.equal(state.saves.length, 0);
     await button('Save & continue', '保存并继续').click();
@@ -303,9 +302,9 @@ async function run(browser, lang, width, theme) {
     await page.goto(base + '/#/models');
     await page.reload();
     await wait('8.20', '8.20');
-    const catalog = page.getByRole('radio', { name: pick('Built-in catalog', '内置模型') });
-    const account = page.getByRole('radio', { name: pick('DeepSeek sign-in', 'DeepSeek 登录') });
-    assert.ok(await account.isChecked());
+    const catalog = button('Online services', '其他在线服务');
+    assert.equal(await method.getAttribute('aria-pressed'), 'true');
+    assert.ok(await catalog.isHidden());
     await button('Send a test request', '发送测试请求').click();
     await page.locator('.model-editor:visible .note.ok').waitFor();
     assert.deepEqual(state.tests.at(-1), { model: oauthModel, requireVision: true, configHash: 'hx', secretRevision: 'r' + state.revision });
@@ -317,9 +316,9 @@ async function run(browser, lang, width, theme) {
     assert.equal(await page.locator('.model-editor:visible .note.ok,.deepseek-balance').count(), 0);
     assert.equal(state.calls.slice(state.calls.lastIndexOf(auth + 'logout') + 1).find(path => path === '/api/secrets' || path.includes('balance')), '/api/secrets');
     await capture('logout');
-    await button('Use DeepSeek API key', '改用 DeepSeek API Key').click();
+    await key.click();
     await wait('5.21', '5.21');
-    assert.ok(await catalog.isChecked());
+    assert.equal(await catalog.getAttribute('aria-pressed'), 'true');
     await button('Replace key', '更换密钥').click();
     await page.getByRole('dialog').waitFor();
     await capture('key-dialog');
@@ -357,6 +356,8 @@ async function run(browser, lang, width, theme) {
     state.phase = 'cancelled';
     await change.click();
     await cancel.waitFor();
+    await button('Custom endpoint', '自定义接口').click();
+    assert.equal(await catalog.getAttribute('aria-pressed'), 'true');
     await page.locator('#review-model-models-provider').selectOption('openai');
     await cancel.click();
     await cancel.waitFor({ state: 'hidden' });

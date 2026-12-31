@@ -168,30 +168,9 @@
 /* Keep the connection choices in place when a longer form opens below. */
 .meeting[data-step="2"] .wizard-body { margin-block-start: 0; padding-block: var(--space-block); gap: var(--space-field); }
 .meeting .model-guide { margin: 0; }
-.meeting .model-choices.plan-method { flex: none; }
+.meeting .model-choices { flex: none; }
 .meeting .server-options button { font-size: var(--type-label); }
-.meeting-routes { display: grid; gap: var(--space-field); }
-.meeting-methods {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-accent);
-  padding: var(--space-accent);
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-}
-.meeting-routes .meeting-way {
-  background: transparent;
-  border-color: transparent;
-  color: var(--muted);
-  box-shadow: none;
-  font-size: var(--type-label);
-  font-weight: 550;
-  gap: var(--space-compact);
-  padding: var(--space-item) var(--space-small);
-  min-height: 38px;
-}
-.meeting-routes .meeting-way[aria-pressed=true] { color: var(--accent); background: var(--panel); border-color: var(--line); box-shadow: var(--shadow-sm); }
+.meeting .model-routes { display: grid; gap: var(--space-field); }
 .meeting .preset-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-compact); }
 .meeting .preset-grid.cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .meeting .preset-grid .preset-tile { font-size: var(--type-label); min-height: 38px; }
@@ -253,8 +232,6 @@
   .meeting .wizard-topbar button { font-size: var(--type-label); }
   .meeting .wizard-starters { gap: var(--space-inline); }
   .meeting .wizard-starters strong { font-size: var(--type-label); }
-  .meeting-routes .meeting-way { flex-wrap: wrap; font-size: var(--type-label); gap: var(--space-tight); }
-  .meeting-routes .meeting-way svg { display: none; }
   .meeting .preset-grid.cols-4 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .meeting .wizard-pair { grid-template-columns: minmax(0, 1fr); }
   .meeting .wizard-foot, .meeting .wizard-foot > .row { gap: var(--space-compact); }
@@ -266,7 +243,6 @@
 }
 @media (max-width: 420px) {
   .meeting.wizard-shell { --wizard-padding: 14px; }
-  .meeting:lang(zh) .model-choices button { font-size: var(--type-caption); padding-inline: var(--space-tight); }
   .meeting-language button { font-size: var(--type-micro); padding-inline: var(--space-inline); }
   .meeting-brand { font-size: var(--type-lead); }
   .meeting .wizard-body h1 { font-size: var(--type-banner); }

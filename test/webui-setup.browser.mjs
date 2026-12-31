@@ -126,7 +126,7 @@ async function run(lang, width, theme, local) {
     assert.equal(await plan.count(), 1);
     assert.ok(await routes.isHidden());
     await custom.click();
-    assert.equal(await routes.locator('.meeting-way:visible').count(), 3);
+    assert.equal(await routes.locator('.endpoint-choices button:visible').count(), 3);
     await page.locator('#wizard-base-url').waitFor();
     assert.ok(await page.locator('#wizard-providers').isHidden());
     assert.ok(Math.abs(await menuTop() - top) <= 1);
@@ -202,9 +202,13 @@ async function run(lang, width, theme, local) {
     await page.locator('.health-panel').waitFor();
     assert.equal(new URL(page.url()).hash, '#/workbench/health');
     await page.goto(base + '/#/models/main');
-    const source = (en, zh) => page.getByRole('radio', { name: pick(en, zh), exact: true });
-    assert.ok(await source('Local models', '本地模型').isChecked());
-    await source('Custom endpoint', '自定义接口').check();
+    const endpoints = page.locator('.model-editor:visible .endpoint-choices');
+    const manual = endpoints.getByRole('button', { name: pick('Custom', '自定义接口'), exact: true });
+    assert.equal(await custom.getAttribute('aria-expanded'), 'true');
+    assert.equal(await button('Local models', '本地模型').getAttribute('aria-pressed'), 'true');
+    await custom.click();
+    assert.equal(await button('Local models', '本地模型').getAttribute('aria-pressed'), 'true');
+    await manual.click();
     const credentialHint = page.locator('#model-models-key option:checked');
     assert.equal(await credentialHint.innerText(), pick('Enter the base URL first', '请先填写接口地址'));
     await page.locator('[id="field-model.baseUrl"]').fill('https://gateway.example/v1');
@@ -212,18 +216,22 @@ async function run(lang, width, theme, local) {
     await inspect('editor-custom');
     await button('Enter a new credential name', '填写新凭据名称').click();
     assert.equal(await page.evaluate(() => document.activeElement.id), 'field-model.apiKeyEnv');
-    await source('ChatGPT plan', 'ChatGPT 订阅').check();
+    await custom.press('ArrowLeft');
     await page.locator('.chatgpt-panel').waitFor();
-    await source('DeepSeek sign-in', 'DeepSeek 登录').check();
+    assert.equal(await plan.getAttribute('aria-pressed'), 'true');
+    assert.ok(await endpoints.isHidden());
+    await deepseek.click();
     await button('Continue in browser ↗', '在浏览器中登录 ↗').waitFor();
     await page.locator('#model-models-id option[value=deepseek-flash]').waitFor({ state: 'attached' });
     assert.equal(await page.locator('#model-models-id').inputValue(), 'deepseek-flash');
     assert.equal(count('/api/oauth/deepseek/start'), 0);
-    assert.equal(await page.locator('.chatgpt-panel:visible, .model-editor:visible .plan-method').count(), 0);
+    assert.equal(await page.locator('.chatgpt-panel:visible').count(), 0);
+    assert.ok(await endpoints.isHidden());
     await inspect('editor-deepseek-login');
-    await source('Custom endpoint', '自定义接口').check();
+    await custom.click();
+    assert.equal(await manual.getAttribute('aria-pressed'), 'true');
     assert.equal(await page.locator('[id="field-model.baseUrl"]').inputValue(), 'https://gateway.example/v1');
-    await source('Built-in catalog', '内置模型').check();
+    await button('Online services', '其他在线服务').click();
     await page.locator('#model-models-provider').selectOption('deepseek');
     await page.locator('#model-models-id option[value=deepseek-flash]').waitFor({ state: 'attached' });
     // Only the dark fixture has the catalog's environment key. The saved
@@ -233,7 +241,7 @@ async function run(lang, width, theme, local) {
     else assert.ok(await test.isDisabled());
     assert.equal(await page.locator('#model-models-id').inputValue(), 'deepseek-flash');
     await inspect('editor');
-    await source('Local models', '本地模型').check();
+    await button('Local models', '本地模型').click();
     await page.locator('.server-options button').nth(2).click();
     await page.locator('#model-models-base').fill(local);
     await page.locator('#model-models option[value="vision-0"]').waitFor({ state: 'attached' });
@@ -241,6 +249,26 @@ async function run(lang, width, theme, local) {
     await button('Send a test request', '发送测试请求').click();
     await page.locator('.model-check').waitFor();
     await inspect('editor-local');
+    // Independent roles start from the saved local model. Their menu and draft
+    // must not switch the primary connection or leave a preview open.
+    await page.reload();
+    for (const tab of ['review', 'compaction']) {
+      await page.goto(base + '/#/models/' + tab);
+      const independent = page.getByRole('checkbox', { name: pick('Configure independently', '独立配置') });
+      await independent.check();
+      const address = page.locator('#' + tab + '-model-models-base');
+      assert.equal(await address.inputValue(), local + '/v1');
+      await plan.click();
+      assert.ok(await endpoints.isHidden());
+      await custom.click();
+      assert.equal(await address.inputValue(), local + '/v1');
+      await manual.click();
+      assert.equal(await page.locator('[id="field-' + tab + '.model.baseUrl"]').inputValue(), '');
+      await independent.uncheck();
+    }
+    await page.goto(base + '/#/models/main');
+    assert.equal(await page.locator('#model-models-base').inputValue(), local + '/v1');
+    assert.ok(await page.locator('.savebar').isHidden());
     for (const req of requests) {
       if (!['/api/providers/models', '/api/test/model', '/api/onboarding/model'].includes(new URL(req.url()).pathname)) continue;
       const payload = req.postDataJSON();

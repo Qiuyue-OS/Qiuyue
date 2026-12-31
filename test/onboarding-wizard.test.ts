@@ -163,7 +163,7 @@ test('overview refresh keeps the selected wizard language through first initiali
     assert.ok(routes.hasAttribute('hidden'));
     await click('自定义接口');
     assert.ok(!routes.hasAttribute('hidden'));
-    assert.deepEqual([...routes.querySelectorAll('.meeting-way')].map(el => el.textContent!.trim()),
+    assert.deepEqual([...routes.querySelectorAll('.endpoint-choices button')].map(el => el.textContent!.trim()),
       ['其他在线服务', '本地模型', '自定义接口']);
     assert.ok(root.querySelector('#wizard-base-url'));
     await click('本地模型');
@@ -315,7 +315,7 @@ test('the Ollama wizard sends a real image, rejects a text-only model and saves 
 test('only the saved Ollama provider on the local Ollama port selects the Ollama preset', async () => {
   for (const baseUrl of [ollama.baseUrl, 'http://localhost:11434/v1/']) {
     await withWizard({ ...ollama, baseUrl, id: 'gemma3:12b' }, async ({ root }) => {
-      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'Local models');
+      assert.equal(root.querySelector('.endpoint-choices [aria-pressed=true]')?.textContent?.trim(), 'Local models');
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, baseUrl);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, 'gemma3:12b');
       assert.match(root.textContent!, /OLLAMA_API_KEY/);
@@ -334,7 +334,7 @@ test('only the saved Ollama provider on the local Ollama port selects the Ollama
     { ...ollama, baseUrl: 'http://127.0.0.1:11435/v1' },
   ]) {
     await withWizard(model, async ({ root }) => {
-      assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'Custom');
+      assert.equal(root.querySelector('.endpoint-choices [aria-pressed=true]')?.textContent?.trim(), 'Custom');
     });
   }
 });
