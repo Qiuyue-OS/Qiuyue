@@ -79,6 +79,15 @@ export {
 } from './record.js';
 
 export {
+  chatAttachments,
+  chatImageOnly,
+  chatAvatarTarget,
+  chatSendContent,
+  type AppChatPresentation,
+  type ChatAttachment,
+} from './chat-presentation.js';
+
+export {
   displayImageUrl,
   displayTextParts,
   sanitizeDisplayMessage,

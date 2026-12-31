@@ -1421,7 +1421,7 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     const expectedVersions: Record<string, string> = {
       discord: '1.0.1',
       telegram: '1.0.2',
-      'qq-bot': '1.0.1',
+      'qq-bot': '1.0.2',
       'local-chat': '1.0.1',
       'voice-tts': '1.0.2',
       music: '1.0.2',

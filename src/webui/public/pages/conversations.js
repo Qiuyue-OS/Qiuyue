@@ -27,15 +27,13 @@ function speaker(message, identity, local) {
   return name || t('Participant', '会话成员');
 }
 
-const imageMarkers = text => /^\s*(?:\[(?:image|mface|图片)\]\s*)+$/i.test(text);
-
 function snippet(room, identity) {
   const last = room.snippet;
   if (!last) return t('No messages yet', '还没有消息');
   if (last.deliveryState === 'pending') return t('Sending…', '发送中…');
   if (waiting(last.deliveryState)) return verifyLabel();
   if (last.deliveryState === 'failed') return t('Failed to send', '发送失败');
-  const summary = room.platform === 'qq' && last.hasMedia && (!last.text || imageMarkers(last.text))
+  const summary = last.imageOnly && last.hasMedia
     ? t('[Image]', '[图片]') : last.text || (last.hasMedia ? t('[Attachment]', '[附件]') : '');
   if (!summary) return t('Message recorded', '有消息记录');
   const local = room.platform === 'local';
@@ -46,18 +44,15 @@ function snippet(room, identity) {
   return speaker(last, identity, local) + t(': ', '：') + summary;
 }
 
-function qqImage(room, url, avatar) {
-  if (room.platform !== 'qq' || typeof url !== 'string') return;
-  const match = /^\/api\/conversations\/([\w-]+)\/images\/((?:group|user)-[1-9]\d{4,15}|event-\d+-\d)-[a-f0-9]{32}$/.exec(url);
-  if (!match || match[1] !== room.key) return;
-  if (avatar === undefined ? match[2].startsWith('event-') : match[2] === avatar) return url;
+function conversationImage(room, url, avatar = false) {
+  if (typeof url !== 'string') return;
+  const match = /^\/api\/conversations\/([\w-]+)\/images\/(avatar-(?:user|group)-(?:id|event)-[\w-]{1,256}|event-\d+-\d)-[a-f0-9]{32}$/.exec(url);
+  if (match && match[1] === room.key && match[2].startsWith('avatar-') === avatar) return url;
 }
 
 function Face({ name, resident, group, room, item }) {
   const [failed, setFailed] = useState(null);
-  const id = item ? /^qq:user:(\d+)$/.exec(item.speakerRef)?.[1] : room.roomId;
-  const avatar = (group ? 'group-' : 'user-') + id;
-  const url = !resident && qqImage(room, item ? item.avatarUrl : room.avatarUrl, avatar);
+  const url = !resident && conversationImage(room, item ? item.avatarUrl : room.avatarUrl, true);
   return html`<span aria-hidden="true" class="conversation-face">
     ${url && url !== failed
       ? html`<img key=${url} src=${url} loading="lazy" alt="" onError=${() => setFailed(url)} />`
@@ -78,9 +73,7 @@ function describe(room, platform, identity, roomNumbers, duplicated) {
   const group = room.chatType !== 'private';
   let title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef);
   if (!title && resident && room.pinned) title = identity;
-  if (!title && !group && room.platform === 'qq' && /^\d{5,}$/.test(room.roomId)) {
-    title = `QQ ••••${room.roomId.slice(-4)}`;
-  }
+  if (!title && !group) title = nameOf(room.fallbackName, room.roomId, room.accountId);
   if (!title) {
     if (!roomNumbers.has(room.key)) roomNumbers.set(room.key, roomNumbers.size + 1);
     title = `${chatType(room.chatType)} ${roomNumbers.get(room.key)}`;
@@ -161,12 +154,13 @@ function ConversationList({ showHeading, filters, update, platforms, rows, selec
 function mediaUrl(media, room, item) {
   if (media?.available !== true || typeof media.url !== 'string') return;
   const { url, kind } = media;
-  if (kind === 'image' && room.platform === 'qq') return qqImage(room, url);
-  if (room.platform !== 'local' && (room.platform !== 'qq' || kind !== 'drawing')) return;
+  if (kind === 'image' && room.platform !== 'local') return conversationImage(room, url);
+  if (room.platform !== 'local' && room.capabilities?.canPreviewDrawings !== true) return;
   if (kind === 'drawing' || kind === 'voice') {
     if (item.speakerRole !== 'resident' || item.delivery?.status !== 'success' || item.delivery.needsVerification) return;
   }
   if (kind === 'drawing' && /^\/api\/gallery\/drawing%3A[0-9a-f-]{36}\/image\?thumbnail=true$/i.test(url)) return url;
+  if (room.platform !== 'local') return;
   const match = /^\/api\/apps\/([a-z0-9_-]+)\/local-chat\/media\/([^/]+)$/.exec(url);
   if (!match || match[1] !== room.instanceId) return;
   if (kind === 'voice' && /^voice%3A[0-9a-f-]{36}$/i.test(match[2])) return url;
@@ -240,7 +234,7 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
   const local = room.platform === 'local';
   const resident = item.speakerRole === 'resident';
   const right = local ? item.speakerRole === 'owner' : resident;
-  const placeholder = room.platform === 'qq' && item.media?.length && imageMarkers(item.text);
+  const placeholder = item.media?.length && item.imageOnly;
   const name = speaker(item, identity, local);
   const date = new Date(item.at);
   const stamp = !previous || item.at - previous.at >= 600_000 || date.toDateString() !== new Date(previous.at).toDateString();

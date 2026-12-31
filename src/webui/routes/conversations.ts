@@ -1,12 +1,15 @@
+import { join } from 'node:path';
+import { loadAppManifestFromDir } from '../../app-manifest.js';
 import {
   ConversationNotFoundError,
+  decodeConversationKey,
   RevisionMismatchError,
   listConversationsReadOnly,
   readAutonomousLifeFeed,
   readConversationMessagesReadOnly,
 } from '../conversations-life.js';
 import { BinaryMedia } from '../app-media.js';
-import { checkConversationImageUrl, conversationImageTarget, imageScope } from '../conversation-images.js';
+import { checkConversationImageUrl, conversationImageTarget, effectivePresentation, imageScope } from '../conversation-images.js';
 import { hash } from '../files.js';
 import type { publicFetch } from '../../web.js';
 import type { Routes } from './registry.js';
@@ -63,16 +66,29 @@ export function registerConversations(routes: Routes, ctx: ConversationsContext)
   });
   routes.on('GET', '/api/conversations/:key/images/:token', async ({ params }) => {
     const missing = new HttpError(404, 'Image unavailable.');
-    const resolveImage = () => conversationImageTarget(ctx.paths().database,
-      imageScope(hash(ctx.files.configText()), ctx.reader().forgetRevision()), params[0]!, params[1]!);
     try {
-      const target = resolveImage();
-      if (!target) throw missing;
+      const [key = '', token] = params;
+      const tuple = decodeConversationKey(key);
+      if (!tuple || !token) throw missing;
+      const [platform, instanceId, accountId] = tuple;
+      const { config } = ctx.current();
+      const instance = config?.apps[instanceId];
+      if (!config || !instance?.enabled || instance.accountId !== accountId) throw missing;
+      const resolveImage = () => {
+        const manifest = loadAppManifestFromDir(join(config.appsDirectory, instance.app), instance.app);
+        const presentation = effectivePresentation(manifest);
+        if (!presentation || manifest.traits?.account?.platform !== platform) throw missing;
+        const scope = imageScope(hash(ctx.files.configText()), ctx.reader().forgetRevision());
+        const target = conversationImageTarget(ctx.paths().database, scope, key, tuple, token, presentation);
+        if (!target) throw missing;
+        return { target, presentation };
+      };
+      const { target, presentation } = resolveImage();
       const { data } = await ctx.fetchConversationImage(target, {
-        checkUrl: checkConversationImageUrl, timeoutMs: 10_000, maxBytes: LOCAL_IMAGE_LIMIT,
+        checkUrl: url => checkConversationImageUrl(presentation, url), timeoutMs: 10_000, maxBytes: LOCAL_IMAGE_LIMIT,
       });
       const mime = localImageType(data);
-      if (!mime || resolveImage() !== target) throw missing;
+      if (!mime || resolveImage().target !== target) throw missing;
       return new BinaryMedia(data, mime);
     } catch {
       // Upstream errors can contain the signed URL.

@@ -1,3 +1,4 @@
+import { validateChatPresentation } from './chat-presentation.js';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { isAbsolute } from 'node:path';
@@ -469,7 +470,11 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     }
   }
 
+  if (value.chatPresentation !== undefined && (value.category !== 'chat' || !traits?.account)) {
+    throw new Error(`App "${id}".chatPresentation requires a chat App with an account trait.`);
+  }
   const manifest: AppManifest = {
+    ...(value.chatPresentation !== undefined ? { chatPresentation: validateChatPresentation(value.chatPresentation) } : {}),
     id,
     apiVersion: 3,
     ...(value.name !== undefined ? { name: value.name as string } : {}),

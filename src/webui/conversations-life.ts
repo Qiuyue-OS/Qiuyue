@@ -10,24 +10,12 @@ import { redactActionText } from '../store/conversations.js';
 import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
 import { parse } from '../store/schema.js';
 import { LOCAL_VOICE_REF_RE } from './app-media.js';
-import { imageScope, peerAvatar, qqImages, qqMedia, roomAvatar, type SafeMediaDescriptor } from './conversation-images.js';
-
-export type ConversationKeyTuple = readonly [
-  platform: string,
-  instanceId: string,
-  accountId: string,
-  chatType: ConversationType,
-  roomId: string,
-];
+import { chatAttachments, chatImageOnly, chatSendContent, type AppChatPresentation } from '../app-sdk.js';
+import { chatMedia, imageScope, peerAvatar, roomAvatar, effectivePresentation } from './conversation-images.js';
+import type { ConfiguredChatInstance, ConversationCapabilities, ConversationKeyTuple, SafeMediaDescriptor } from './conversation-types.js';
 
 export type SpeakerRole = 'owner' | 'resident' | 'peer';
 export type LifeFeedCategory = 'read' | 'create' | 'diary' | 'rest';
-
-export interface ConversationCapabilities {
-  canSend: boolean;
-  canUpload: boolean;
-  canXray: boolean;
-}
 
 export interface ConversationSnippet {
   text: string | null;
@@ -35,11 +23,13 @@ export interface ConversationSnippet {
   speakerName: string | null;
   deliveryState: 'success' | 'failed' | 'unknown' | 'pending' | null;
   hasMedia: boolean;
+  imageOnly?: boolean;
 }
 
 export interface ConversationListItem {
   key: string;
   avatarUrl?: string;
+  fallbackName?: string;
   conversationRef: string;
   platform: string;
   instanceId: string;
@@ -62,6 +52,7 @@ export interface ConversationMessageItem {
   at: number;
   speakerRole: SpeakerRole;
   speakerRef: string | null;
+  imageOnly?: boolean;
   speakerName: string | null;
   text: string;
   replyTo: { id: string; speakerName: string | null; text: string } | null;
@@ -106,24 +97,11 @@ export class ConversationNotFoundError extends Error {
   }
 }
 
-export interface ConfiguredChatInstance {
-  instanceId: string;
-  appId: string;
-  platform: string;
-  accountId: string;
-  defaultRoom?: string;
-  defaultSenderId?: string;
-  readOnly: boolean;
-  capabilities: ConversationCapabilities;
-}
-
 const VALID_CHAT_TYPES = new Set<ConversationType>(['private', 'group', 'channel', 'thread']);
 const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
 const MAX_PROVENANCE_DEPTH = 64;
 const PLATFORM_LABELS: Readonly<Record<string, string>> = {
   local: 'Local',
-  qqbot: 'QQ',
-  qq: 'QQ',
   discord: 'Discord',
   telegram: 'Telegram',
 };
@@ -249,7 +227,7 @@ function computeRevision(
     db.prepare("SELECT coalesce(max(id), 0) AS id FROM trace WHERE kind='memory_forgotten'").get()?.id ?? 0,
   );
   const instancesSig = instances
-    .map(i => [i.instanceId, i.appId, i.platform, i.accountId])
+    .map(i => [i.instanceId, i.appId, i.platform, i.accountId, JSON.stringify(i.presentation)])
     .sort((a, b) => a[0]!.localeCompare(b[0]!));
   const revision = sha256Short(JSON.stringify([
     configHash ?? '',
@@ -331,15 +309,16 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
     const entry = registry?.get(inst.app);
     const isChat = entry
       ? entry.manifest.category === 'chat'
-      : inst.app === DEFAULT_LOCAL_CHAT_APP_ID || ['discord', 'telegram', 'qq-bot'].includes(inst.app);
+      : inst.app === DEFAULT_LOCAL_CHAT_APP_ID || ['discord', 'telegram'].includes(inst.app);
     if (!isChat) continue;
     const platform = entry?.traits.account?.platform
-      ?? (inst.app === DEFAULT_LOCAL_CHAT_APP_ID ? 'local' : inst.app === 'qq-bot' ? 'qqbot' : inst.app);
+      ?? (inst.app === DEFAULT_LOCAL_CHAT_APP_ID ? 'local' : inst.app);
     const accountId = typeof inst.accountId === 'string' && inst.accountId.trim()
       ? inst.accountId.trim()
       : platform === 'local' ? 'local' : '';
     if (!accountId) continue;
     const isLocal = platform === 'local';
+    const presentation = entry && effectivePresentation(entry.manifest);
     const rawDefaultRoom = inst.settings?.defaultRoom;
     const defaultRoom = isLocal && typeof rawDefaultRoom === 'string' && rawDefaultRoom.trim() ? rawDefaultRoom.trim() : isLocal ? 'main' : undefined;
     const rawSender = inst.settings?.defaultSenderId;
@@ -347,6 +326,7 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
     result.push({
       instanceId,
       appId: inst.app,
+      presentation,
       platform,
       accountId,
       ...(defaultRoom ? { defaultRoom } : {}),
@@ -354,7 +334,8 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
       readOnly: !isLocal,
       capabilities: isLocal
         ? { canSend: true, canUpload: true, canXray: true }
-        : { canSend: false, canUpload: false, canXray: false },
+        : { canSend: false, canUpload: false, canXray: false,
+          canPreviewDrawings: !!(presentation?.segments?.drawingField || presentation?.sentDrawingFields?.length) },
     });
   }
   return result.sort((a, b) => a.instanceId.localeCompare(b.instanceId));
@@ -406,14 +387,13 @@ function extractActionMessageId(result: unknown): string | undefined {
   return undefined;
 }
 
-function extractActionText(args: Record<string, unknown>, platform: string): string {
+function extractActionText(args: Record<string, unknown>, presentation?: AppChatPresentation): string {
   for (const field of ['text', 'content', 'caption', 'message']) {
     const v = args[field];
     if (typeof v === 'string' && v.trim()) return v;
   }
-  if (platform === 'qq' && Array.isArray(args.message)) {
-    return args.message.map(part => part?.type === 'text' && typeof part.data?.text === 'string' ? part.data.text : '').join('');
-  }
+  const caption = presentation && chatSendContent(presentation, args).caption;
+  if (caption) return caption;
   if (typeof args.url === 'string' && args.url.trim()) {
     return typeof args.title === 'string' && args.title.trim() ? `${args.title.trim()}\n${args.url.trim()}` : args.url.trim();
   }
@@ -485,15 +465,6 @@ function externalAttachmentDescriptors(platform: string, payload: Record<string,
       if (m.audio) media.push({ kind: 'audio', filename: m.audio.file_name ?? null, mimeType: m.audio.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
       if (m.video || m.video_note) media.push({ kind: 'video', filename: m.video?.file_name ?? null, mimeType: m.video?.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
       if (m.document) media.push({ kind: 'document', filename: m.document.file_name ?? null, mimeType: m.document.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
-    }
-  } else if (platform === 'qqbot' && Array.isArray(payload.d?.attachments)) {
-    for (const att of payload.d.attachments.slice(0, 10)) {
-      const mime = typeof att?.content_type === 'string' ? att.content_type.split(';')[0]!.trim().toLowerCase() : null;
-      const filename = typeof att?.filename === 'string' ? att.filename : null;
-      const kind: SafeMediaDescriptor['kind'] = mime?.startsWith('image/') ? 'image'
-        : mime?.startsWith('audio/') ? 'audio'
-        : mime?.startsWith('video/') ? 'video' : 'file';
-      media.push({ kind, filename, mimeType: mime, available: false, reason: 'external_media_unavailable' });
     }
   }
   return media;
@@ -594,53 +565,33 @@ function belongsToInstance(sourceJson: string | null, instanceId: string): boole
 }
 
 /** Resolve a verified peer display name for an untitled external private chat, strictly scoped to this conversation_ref + instance + non-own incoming events. */
-function readScopedExternalDmPeerName(
-  db: DatabaseSync,
-  chatRef: string,
-  instanceId: string,
-): string | undefined {
-  const rows = db.prepare(`
-    SELECT source, payload FROM events
-    WHERE conversation_ref=? AND kind='message'
-      AND coalesce(json_extract(source,'$.own'), 0)=0
-      AND (trim(json_extract(source,'$.actorName')) <> ''
-        OR trim(json_extract(payload,'$.sender.nickname')) <> ''
-        OR trim(json_extract(payload,'$.sender.card')) <> '')
-    ORDER BY at DESC, rowid DESC LIMIT 16
-  `).all(chatRef) as Record<string, any>[];
-  for (const row of rows) {
-    if (!belongsToInstance(row.source == null ? null : String(row.source), instanceId)) continue;
-    const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
-    if (evSource.own === true) continue;
-    if (typeof evSource.actorName === 'string' && evSource.actorName.trim()) {
-      return evSource.actorName.trim();
-    }
-    const evPayload = row.payload ? safeParse<Record<string, any>>(row.payload, {}) : {};
-    const sender = evPayload.sender;
-    if (sender && typeof sender === 'object') {
-      const candidate = typeof sender.card === 'string' && sender.card.trim()
-        ? sender.card.trim()
-        : typeof sender.nickname === 'string' && sender.nickname.trim()
-          ? sender.nickname.trim()
-          : undefined;
-      if (candidate) return candidate;
-    }
-  }
-  return undefined;
+function readScopedExternalDmPeerName(db: DatabaseSync, chatRef: string, inst: ConfiguredChatInstance): string | undefined {
+  const fields = inst.presentation?.privatePeer?.nameFields ?? [];
+  const candidates = [
+    "CASE WHEN json_type(source,'$.actorName')='text' THEN json_extract(source,'$.actorName') END",
+    ...fields.map(() => "CASE WHEN json_type(payload,?)='text' THEN json_extract(payload,?) END"),
+  ];
+  const row = db.prepare(`
+    SELECT coalesce(${candidates.map(expr => `nullif(trim(${expr}),'')`).join(', ')}, NULL) AS name FROM events
+    WHERE conversation_ref=? AND kind='message' AND coalesce(json_extract(source,'$.own'), 0)=0
+      AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=? AND name IS NOT NULL
+    ORDER BY at DESC, rowid DESC LIMIT 1
+  `).get(...fields.flatMap(path => ['$.' + path, '$.' + path]), chatRef, inst.instanceId, inst.instanceId);
+  return typeof row?.name === 'string' ? row.name : undefined;
 }
 
-// QQ private room IDs are user IDs. Group messages can carry the platform
-// nickname even when private messages omit it. Never reuse a group card.
-function readQqPeerNickname(db: DatabaseSync, inst: ConfiguredChatInstance, peerRef: string): string | undefined {
-  const prefix = `qq:${encodeURIComponent(inst.accountId)}:group:`;
+// A group alias may differ from a platform nickname. Only use the field
+// explicitly designated by the App, within this account and instance.
+function readPeerNickname(db: DatabaseSync, inst: ConfiguredChatInstance, peerRef: string, path: string): string | undefined {
+  const prefix = `${inst.platform}:${encodeURIComponent(inst.accountId)}:group:`;
   const row = db.prepare(`
-    SELECT json_extract(payload,'$.sender.nickname') AS nickname FROM events
+    SELECT json_extract(payload,?) AS nickname FROM events
     WHERE actor_ref=? AND kind='message' AND conversation_ref>=? AND conversation_ref<?
       AND json_extract(source,'$.instance')=?
       AND coalesce(json_extract(source,'$.own'), 0)=0
-      AND json_type(payload,'$.sender.nickname')='text' AND trim(nickname)<>''
+      AND typeof(nickname)='text' AND trim(nickname)<>''
     ORDER BY at DESC, rowid DESC LIMIT 1
-  `).get(peerRef, prefix, prefixUpperBound(prefix), inst.instanceId);
+  `).get('$.' + path, peerRef, prefix, prefixUpperBound(prefix), inst.instanceId);
   return typeof row?.nickname === 'string' ? row.nickname.trim() : undefined;
 }
 
@@ -655,13 +606,29 @@ function resolveConversationNames(
   let rawName = readConversationName(db, chatRef)?.trim();
   let peerRef: string | undefined;
   if (inst.platform !== 'local' && chatType === 'private') {
-    if (!rawName || rawName === roomId) rawName = readScopedExternalDmPeerName(db, chatRef, inst.instanceId);
-    if (inst.platform === 'qq' && /^\d+$/.test(roomId) && roomId !== inst.accountId) {
+    if (!rawName || rawName === roomId) rawName = readScopedExternalDmPeerName(db, chatRef, inst);
+    const nickname = inst.presentation?.privatePeer?.groupNicknameField;
+    if (nickname && roomId !== inst.accountId) {
       peerRef = personRef(inst.platform, roomId);
-      if (!rawName || rawName === roomId) rawName = readQqPeerNickname(db, inst, peerRef);
+      if (!rawName || rawName === roomId) rawName = readPeerNickname(db, inst, peerRef, nickname);
     }
   }
   return { displayName: rawName ? scrubText(rawName, secrets, 160) : null, peerRef };
+}
+
+function avatarEvent(inst: ConfiguredChatInstance, type: ConversationType, id: string, row?: Record<string, any>) {
+  const avatars = inst.presentation?.avatars;
+  if (!row || !avatars || !(type === 'group' ? avatars.groupField : avatars.userField)) return;
+  if (type === 'private' && (row.actor_ref !== personRef(inst.platform, id) || safeParse<{ own?: boolean }>(row.source, {})?.own)) return;
+  return { id: String(row.id), rowid: Number(row.rowid), payload: safeParse(row.payload, {}) };
+}
+
+function latestAvatarEvent(db: DatabaseSync, inst: ConfiguredChatInstance, ref: string, type: ConversationType, id: string) {
+  const avatars = inst.presentation?.avatars;
+  if (!avatars || !(type === 'group' ? avatars.groupField : avatars.userField)) return;
+  const row = db.prepare(`SELECT rowid, id, payload, source, actor_ref FROM events WHERE conversation_ref=? AND kind='message'
+    AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=? ORDER BY at DESC, rowid DESC LIMIT 1`).get(ref, inst.instanceId, inst.instanceId);
+  return avatarEvent(inst, type, id, row);
 }
 
 function convListItemFingerprint(item: ConversationListItem): string {
@@ -691,7 +658,7 @@ export function listConversationsReadOnly(
   const platformsMap = new Map<string, string>();
   for (const inst of instances) {
     if (!platformsMap.has(inst.platform)) {
-      platformsMap.set(inst.platform, PLATFORM_LABELS[inst.platform] ?? inst.platform);
+      platformsMap.set(inst.platform, inst.presentation?.label ?? PLATFORM_LABELS[inst.platform] ?? inst.platform);
     }
   }
   const platforms = [...platformsMap.entries()].map(([platform, label]) => ({ platform, label }));
@@ -755,7 +722,7 @@ export function listConversationsReadOnly(
     }
 
     const latestEventStmt = db.prepare(`
-      SELECT id, at, text, actor_ref, source, payload FROM events
+      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
       WHERE conversation_ref=? AND kind='message'
       ORDER BY at DESC, rowid DESC LIMIT 4
     `);
@@ -844,14 +811,17 @@ export function listConversationsReadOnly(
             : rawStatus === 'pending' ? 'pending' : 'unknown';
           const text = deliveryState === 'unknown'
             ? null
-            : result?.redacted ? null : scrubText(extractActionText(args, inst.platform), secrets, 160) || null;
+            : result?.redacted ? null : scrubText(extractActionText(args, inst.presentation), secrets, 160) || null;
+          const sentImage = inst.presentation && deliveryState === 'success' && !!extractActionMessageId(result)
+            && chatSendContent(inst.presentation, args).drawings.length > 0;
           snippet = {
             text,
+            imageOnly: sentImage && !text,
             speakerRole: 'resident',
             speakerName: null,
             deliveryState,
             hasMedia: (Array.isArray(result?.media) && result.media.length > 0)
-              || (inst.platform === 'qq' && deliveryState === 'success' && !result?.redacted && qqImages(args).length > 0),
+              || !!sentImage,
           };
         } else if (latestEv) {
           lastAt = evAt;
@@ -865,10 +835,12 @@ export function listConversationsReadOnly(
             ? evSource.actorName.trim()
             : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
+          const attachments = inst.presentation ? chatAttachments(inst.presentation, evPayload) : [];
           const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
-            || (inst.platform === 'qq' && qqImages(evPayload).length > 0)
+            || attachments.length > 0
             || externalAttachmentDescriptors(inst.platform, evPayload).length > 0;
           snippet = {
+            imageOnly: inst.presentation && chatImageOnly(inst.presentation, String(latestEv.text ?? ''), attachments),
             text: scrubText(String(latestEv.text ?? ''), secrets, 160) || null,
             speakerRole,
             speakerName: rawActorName ? scrubText(rawActorName, secrets, 80) : null,
@@ -881,7 +853,7 @@ export function listConversationsReadOnly(
           const hay = [
             displayName ?? '',
             inst.platform,
-            PLATFORM_LABELS[inst.platform] ?? '',
+            platformsMap.get(inst.platform) ?? '',
             inst.accountId,
             inst.instanceId,
             parsed.id,
@@ -893,7 +865,9 @@ export function listConversationsReadOnly(
         seenKeys.add(key);
         collected.push({
           key,
-          avatarUrl: roomAvatar(images, key, inst.platform, parsed.type, parsed.id),
+          avatarUrl: roomAvatar(images, key, inst, parsed.type, parsed.id, avatarEvent(inst, parsed.type, parsed.id, latestEv)),
+          fallbackName: parsed.type === 'private' && inst.presentation?.privatePeer?.showMaskedId && parsed.id.length > 4
+            ? `${platformsMap.get(inst.platform)} ••••${parsed.id.slice(-4)}` : undefined,
           conversationRef: ref,
           platform: inst.platform,
           instanceId: inst.instanceId,
@@ -1127,7 +1101,7 @@ export function readConversationMessagesReadOnly(
         if (row && isChatSendAction(String(row.kind), row.chat_action)) {
           const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-          const text = result?.redacted ? '' : scrubText(extractActionText(args, platform), secrets, 4000);
+          const text = result?.redacted ? '' : scrubText(extractActionText(args, inst.presentation), secrets, 4000);
           anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
@@ -1363,11 +1337,11 @@ export function readConversationMessagesReadOnly(
         const msgId = extractActionMessageId(result);
         const status = String(row.status);
         const deliveryStatus = deliveryStatusOf(status);
-        const text = result?.redacted ? '' : scrubText(extractActionText(args, platform), secrets, 4000);
+        const text = result?.redacted ? '' : scrubText(extractActionText(args, inst.presentation), secrets, 4000);
         const media = inst.platform === 'local'
           ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
-          : platform === 'qq' && status === 'success' && msgId
-          ? qqImages(args).flatMap(part => drawingPreview(gallery, part.data?.file))
+          : inst.presentation && status === 'success' && msgId
+          ? chatSendContent(inst.presentation, args).drawings.flatMap(ref => drawingPreview(gallery, ref))
           : [];
         const replyInfo = extractReplyInfo(platform, {}, args, roomId);
         recordPageMessage(msgId, entry.at, null, text);
@@ -1407,9 +1381,10 @@ export function readConversationMessagesReadOnly(
           : actorRef ? resolveActorName(actorRef) : undefined;
         const speakerName = rawActorName ? scrubText(rawActorName, secrets, 80) : null;
         const text = scrubText(String(row.text ?? ''), secrets, 4000);
+        const attachments = inst.presentation ? chatAttachments(inst.presentation, evPayload) : [];
         const media = inst.platform === 'local'
           ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
-          : inst.platform === 'qq' ? qqMedia(images, rawKey, entry.rowid, entry.id, evPayload)
+          : inst.presentation && attachments.length ? chatMedia(images, rawKey, inst.presentation, entry.rowid, entry.id, attachments)
           : externalAttachmentDescriptors(inst.platform, evPayload);
         const replyInfo = extractReplyInfo(inst.platform, evPayload, undefined, roomId);
         recordPageMessage(msgId, entry.at, speakerName, text);
@@ -1418,7 +1393,9 @@ export function readConversationMessagesReadOnly(
           at: entry.at,
           speakerRole,
           speakerRef: actorRef,
-          avatarUrl: platform === 'qq' && speakerRole === 'peer' ? peerAvatar(images, rawKey, actorRef) : undefined,
+          avatarUrl: speakerRole === 'peer' ? peerAvatar(images, rawKey, inst, chatType, actorRef,
+            { rowid: entry.rowid, id: entry.id, payload: evPayload }) : undefined,
+          imageOnly: inst.presentation && chatImageOnly(inst.presentation, text, attachments),
           speakerName,
           text,
           replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
@@ -1504,7 +1481,7 @@ export function readConversationMessagesReadOnly(
         best = {
           at,
           speakerName: null,
-          text: scrubText(extractActionText(args, platform), secrets, 4000).slice(0, 120),
+          text: scrubText(extractActionText(args, inst.presentation), secrets, 4000).slice(0, 120),
         };
         break;
       }
@@ -1551,7 +1528,8 @@ export function readConversationMessagesReadOnly(
     return {
       revision,
       conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName,
-        avatarUrl: roomAvatar(images, rawKey, platform, chatType, roomId), readOnly: inst.readOnly },
+        avatarUrl: roomAvatar(images, rawKey, inst, chatType, roomId, latestAvatarEvent(db, inst, chatRef, chatType, roomId)),
+        readOnly: inst.readOnly },
       items,
       nextBefore,
       hasMore,

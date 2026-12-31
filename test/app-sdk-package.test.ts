@@ -204,3 +204,37 @@ test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', (
     assert.ok(readme.includes(symbol), `sdk/app-sdk/README.md must document ${symbol}`);
   }
 });
+
+test('chat presentation validates static selectors, avatar templates and image origins', () => {
+  const manifest = { id: 'example', apiVersion: 3, category: 'chat', traits: { account: { platform: 'example' } } };
+  const rules = {
+    imageHosts: ['images.example.org'],
+    avatars: { user: 'https://images.example.org/{accountId}/{id}' },
+    segments: {
+      path: 'post.blocks', kindField: 'format', imageKinds: ['photo'], imageFields: ['preview.src'],
+      textKind: 'caption', textField: 'body', drawingField: 'asset', imageMarkers: ['<pic>'],
+    },
+  };
+  const parsed = sdk.validateAppManifest({ ...manifest, chatPresentation: rules }).chatPresentation!;
+  assert.deepEqual(parsed, rules);
+  assert.equal(sdk.chatAvatarTarget(parsed, 'user', 'account', 'person', 'group'), 'https://images.example.org/account/person');
+  assert.equal(sdk.chatAvatarTarget(parsed, 'user', 'account', 'thread:one', 'private'), undefined);
+  const post = { blocks: [
+    { format: 'photo', preview: { src: 'https://images.example.org/test' }, asset: 'drawing:fixture' },
+    { format: 'caption', body: 'hello' },
+  ] };
+  const photos = sdk.chatAttachments(parsed, { post });
+  assert.equal(photos[0]?.target, 'https://images.example.org/test');
+  assert.equal(sdk.chatImageOnly(parsed, '<pic>', photos), true);
+  assert.equal(sdk.chatImageOnly(parsed, '<pic> hello', photos), false);
+  assert.deepEqual(sdk.chatSendContent(parsed, { post }), { caption: 'hello', drawings: ['drawing:fixture'] });
+  for (const chatPresentation of [
+    { ...rules, imageHosts: ['*.example.org'] },
+    { ...rules, avatars: { user: 'https://{id}.example.org/file' } },
+    { ...rules, avatars: { user: 'https://unlisted.example.org/{id}' } },
+    { ...rules, attachments: { path: 'post.blocks' } },
+    { ...rules, segments: { ...rules.segments, imageFields: ['__proto__.url'] } },
+    { ...rules, privatePeer: { groupNicknameField: 'invalid[0]' } },
+  ]) assert.throws(() => sdk.validateAppManifest({ ...manifest, chatPresentation }), /chatPresentation/);
+  assert.throws(() => sdk.validateAppManifest({ ...manifest, category: 'utility', chatPresentation: rules }), /chatPresentation/);
+});
