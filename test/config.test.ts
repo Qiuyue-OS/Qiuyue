@@ -456,21 +456,21 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
 
     const searchDisabled = load({ ...on, apiKeyEnv: 'EMBED_KEY', searchRerank: { enabled: false } });
     assert.deepEqual(searchDisabled.embedding.searchRerank, {
-      enabled: false, api: 'standard', url: '', model: '', apiKeyEnv: '', timeoutMs: 2000,
+      enabled: false, api: 'flat', url: '', model: '', apiKeyEnv: '', timeoutMs: 2000,
     });
     assert.equal(credentialNames(searchDisabled).includes(''), false);
     const searchOn = { enabled: true, url: 'https://rerank.example/v1/rerank', model: 'reranker-v1', apiKeyEnv: 'SEARCH_RERANK_KEY' };
     const search = load({ ...on, apiKeyEnv: 'EMBED_KEY', searchRerank: searchOn }).embedding;
-    assert.deepEqual(search.searchRerank, { ...searchOn, api: 'standard', timeoutMs: 2000 });
+    assert.deepEqual(search.searchRerank, { ...searchOn, api: 'flat', timeoutMs: 2000 });
     assert.equal(search.rerank?.enabled, false);
-    const dashscopeUrl = 'https://rerank.example/api/v1/services/rerank/text-rerank/text-rerank';
-    assert.deepEqual(
-      load({ ...on, searchRerank: { ...searchOn, api: 'dashscope', url: dashscopeUrl, timeoutMs: 3500 } }).embedding.searchRerank,
-      { ...searchOn, api: 'dashscope', url: dashscopeUrl, timeoutMs: 3500 },
-    );
+    for (const [api, expected] of [['flat', 'flat'], ['nested', 'nested'], ['standard', 'flat'], ['dashscope', 'nested']]) {
+      const searchRerank = { ...searchOn, api, timeoutMs: 3500 };
+      assert.deepEqual(load({ ...on, searchRerank }).embedding.searchRerank, { ...searchRerank, api: expected });
+      assert.equal(JSON.parse(readFileSync(path, 'utf8')).embedding.searchRerank.api, api);
+    }
     assert.throws(() => load({ ...on, searchRerank: true }), /embedding\.searchRerank must be an object/);
     assert.throws(() => load({ ...on, searchRerank: { ...searchOn, enabled: 'yes' } }), /searchRerank\.enabled/);
-    for (const api of ['cohere', 'openai', '', null]) assert.throws(() => load({ ...on, searchRerank: { ...searchOn, api } }), /searchRerank\.api/);
+    for (const api of ['cohere', 'openai', '', null]) assert.throws(() => load({ ...on, searchRerank: { ...searchOn, api } }), /searchRerank\.api must be "flat" or "nested"/);
     for (const url of [undefined, '', ' ', 'ftp://rerank.example/rerank', 'https://user:pass@rerank.example/rerank', 'https://rerank.example/rerank?k=1', 'https://rerank.example/rerank#x', ' https://rerank.example/rerank', 42]) {
       assert.throws(() => load({ ...on, searchRerank: { ...searchOn, url } }), /searchRerank\.url/);
     }

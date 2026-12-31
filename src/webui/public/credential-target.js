@@ -89,6 +89,11 @@ export function credentialTarget(id, manifest, tokenEnv, settings, providerKeys)
   };
 }
 
+// Drafts retain the spelling from disk. Compare and display the same formats as loadConfig.
+export function searchRerankFormat(api) {
+  return api === 'standard' ? 'flat' : api === 'dashscope' ? 'nested' : api;
+}
+
 // Explicit model edits are checked per role. Keeping a role can still give its
 // key to a new consumer when an override is removed or another endpoint is enabled.
 export function addsModelCredentialUse(before, after, name) {
@@ -108,7 +113,7 @@ export function addsModelCredentialUse(before, after, name) {
       embedding: embedding?.enabled && uses(embedding) ? embedding.baseUrl : null,
       rerank: rerank?.enabled && firstCredentialName(rerank.apiKeyEnv, embedding.apiKeyEnv, 'MODEL_API_KEY') === name
         ? rerank.baseUrl ?? embedding.baseUrl : null,
-      search: search?.enabled && search.apiKeyEnv === name ? JSON.stringify([search.api ?? 'standard', search.url]) : null,
+      search: search?.enabled && search.apiKeyEnv === name ? JSON.stringify([searchRerankFormat(search.api) ?? 'flat', search.url]) : null,
     };
   };
   const previous = endpoints(before);

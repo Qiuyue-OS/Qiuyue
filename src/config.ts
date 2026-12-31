@@ -62,12 +62,12 @@ export interface NormalizedAppInstanceConfig extends AppInstanceConfig {
 }
 
 /** Supported wire formats for deliberate text-search reranking endpoints. */
-export type SearchRerankApi = 'standard' | 'dashscope';
+export type SearchRerankApi = 'flat' | 'nested';
 
 /** Optional rerank endpoint that reorders deliberate text searches independently of spontaneous recall. */
 export interface SearchRerankConfig {
   enabled: boolean;
-  /** `standard` uses flat `{ model, query, documents, top_n, return_documents }` -> `{ results }`; `dashscope` uses nested `input`/`parameters` -> `{ output: { results } }`. */
+  /** `flat` uses top-level query, documents and results. `nested` uses input, parameters and output.results. */
   api: SearchRerankApi;
   /** Full HTTP/HTTPS rerank endpoint URL (for example `https://api.example.com/v1/rerank`). */
   url: string;
@@ -778,10 +778,12 @@ export function loadConfig(path: string): Config {
   }
   if (raw.embedding?.searchRerank !== undefined) {
     if (!isPlainObject(raw.embedding.searchRerank)) throw new Error('embedding.searchRerank must be an object.');
-    const search = { enabled: false, api: 'standard' as SearchRerankApi, url: '', model: '', apiKeyEnv: '', timeoutMs: 2_000, ...raw.embedding.searchRerank };
+    const search = { enabled: false, api: 'flat', url: '', model: '', apiKeyEnv: '', timeoutMs: 2_000, ...raw.embedding.searchRerank };
     if (typeof search.enabled !== 'boolean') throw new Error('embedding.searchRerank.enabled must be a boolean.');
-    if (search.api !== 'standard' && search.api !== 'dashscope') {
-      throw new Error('embedding.searchRerank.api must be "standard" or "dashscope".');
+    // Accept the original names on input without rewriting the operator's file.
+    const api = search.api === 'standard' ? 'flat' : search.api === 'dashscope' ? 'nested' : search.api;
+    if (api !== 'flat' && api !== 'nested') {
+      throw new Error('embedding.searchRerank.api must be "flat" or "nested".');
     }
     if (!Number.isSafeInteger(search.timeoutMs) || search.timeoutMs <= 0) {
       throw new Error('embedding.searchRerank.timeoutMs must be a positive integer.');
@@ -805,7 +807,7 @@ export function loadConfig(path: string): Config {
       throw new Error('embedding.searchRerank.apiKeyEnv must be an environment variable name.');
     }
     if (search.enabled) requireIndependentKey(search.apiKeyEnv, 'search reranking');
-    embedding.searchRerank = search;
+    embedding.searchRerank = { ...search, api };
   }
   const rerank = embedding.rerank!;
   for (const [key, value] of Object.entries({ enabled: rerank.enabled, disableThinking: rerank.disableThinking, generateDescriptions: rerank.generateDescriptions })) {

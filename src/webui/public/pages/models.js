@@ -6,7 +6,7 @@ import { ChatGPTPanel, PlanModels, UsageLink, independentKeyMessage } from '../c
 import { useChatGPT } from '../chatgpt-session.js';
 import { DeepSeekPanel } from '../deepseek-oauth.js';
 import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSeek } from '../deepseek-session.js';
-import { addsModelCredentialUse, credentialTarget } from '../credential-target.js';
+import { addsModelCredentialUse, credentialTarget, searchRerankFormat } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { api, Badge, Card, confirmAction, ConfigField, failed, FieldLabel, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, setPath, Tabs, t, toast, Toggle, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
@@ -684,7 +684,7 @@ function RerankSettings({ form, profiles, role }) {
     baseUrl: embedding.baseUrl ?? '', apiKeyEnv: embedding.apiKeyEnv || 'MODEL_API_KEY',
     timeoutMs: 2000, candidates: 18, temperature: 0, maxTokens: 200, disableThinking: true,
     generateDescriptions: true, descriptionMaxTokens: 1800, descriptionTimeoutMs: Math.max(15000, 5 * (settings.timeoutMs ?? 2000)),
-  } : { api: 'standard', timeoutMs: 2000 };
+  } : { api: 'flat', timeoutMs: 2000 };
   const [test, setTest, execute] = useTargetResult([form.hash, form.credentialRevision, embedding]);
   const saved = !form.revisionReview.blocked && embedding.enabled && settings.enabled
     && JSON.stringify(embedding) === JSON.stringify(form.raw.embedding);
@@ -717,7 +717,12 @@ function RerankSettings({ form, profiles, role }) {
           ? t('Leave blank to use the embedding key. Set a separate name for a different service.', '留空沿用 Embedding 的凭据。使用其他服务时请单独填写凭据名称。')
           : t('Required. This endpoint does not inherit the embedding key.', '必填，此接口不会继承 Embedding 凭据。') })}
         ${chat ? field('candidates', t('Candidate memories', '候选记忆数'), { type: 'int', min: 4, max: 40, help: t('4–40 before selection.', '筛选前的候选数量，范围 4～40。') })
-          : field('api', t('API format', '接口格式'), { type: 'select', options: [['standard', t('Standard', '标准')], ['dashscope', 'DashScope']] })}
+          : field('api', t('API format', '接口格式'), {
+            form: { ...form, get: key => searchRerankFormat(form.get(key)) },
+            type: 'select', options: [['flat', t('Flat', '扁平格式')], ['nested', t('Nested', '嵌套格式')]],
+            help: t('Flat uses query, documents and results at the top level. Nested uses input, parameters and output.results.',
+              '扁平格式把 query、documents 和返回的 results 放在顶层。嵌套格式使用 input、parameters 和 output.results。'),
+          })}
         ${field('timeoutMs', t('Timeout', '超时'), { type: 'ms', min: 1 })}
         ${chat ? field('temperature', t('Temperature', '温度（Temperature）'), { type: 'number', min: 0, max: 2, help: t('0–2 for both selection and descriptions.', '范围 0～2，精排与后台摘要共用。') }) : null}
         ${chat ? field('generateDescriptions', t('Backfill descriptions', '后台补写摘要'), { type: 'bool', wide: true, help: t('Sends the text of memories missing descriptions to this model.', '会把缺少摘要的记忆正文发送给这个模型。') }) : null}

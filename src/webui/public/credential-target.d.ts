@@ -2,6 +2,7 @@ import type { AppCredentialPolicy, AppManifest, AppTraits } from '@qiuyue-os/app
 import type { Config } from '../../config.js';
 
 export function addsModelCredentialUse(before: Config, after: Config, name: string): boolean;
+export function searchRerankFormat(api: string | undefined): string | undefined;
 
 export const CREDENTIAL_ENV_RE: RegExp;
 

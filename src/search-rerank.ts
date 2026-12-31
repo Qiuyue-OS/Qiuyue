@@ -18,7 +18,7 @@ export type SearchReranker = (query: string, candidates: SearchCandidate[], sign
 
 /** Only a permutation of the input can change local search results. Scores are relative to this query. */
 function orderOf(payload: unknown, count: number, api: SearchRerankApi): number[] {
-  const results = api === 'dashscope'
+  const results = api === 'nested'
     ? (payload as { output?: { results?: unknown } } | null)?.output?.results
     : (payload as { results?: unknown } | null)?.results;
   if (!Array.isArray(results) || results.length !== count || results.some(item =>
@@ -48,7 +48,7 @@ export function createSearchReranker(config: Config, credential: CredentialReade
     });
     const day = recordDay(Date.now(), config.timeZone);
     const datedQuery = `Today is ${day}.\n${safeSlice(query, 500)}`;
-    const body = settings.api === 'dashscope'
+    const body = settings.api === 'nested'
       ? { model: settings.model, input: { query: datedQuery, documents }, parameters: { top_n: documents.length, return_documents: false } }
       : { model: settings.model, query: datedQuery, documents, top_n: documents.length, return_documents: false };
     const response = await request(settings.url, {

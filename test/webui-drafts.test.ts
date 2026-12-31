@@ -775,6 +775,33 @@ test('turning off drawing can be saved without reauthorizing a conflicting revie
   assert.match(field('.savebar').textContent!, /Review.*REVIEW_KEY.*conflicting endpoints/i);
 });
 
+test('search reranking shows generic formats without rewriting an old setting until it is changed', async t => {
+  for (const [legacy, format, other] of [['standard', 'flat', 'nested'], ['dashscope', 'nested', 'flat']] as const) {
+    await t.test(legacy, async st => {
+      const searchRerank = { enabled: true, api: legacy, model: 'search', url: 'https://search.example/rerank', apiKeyEnv: 'SEARCH_KEY' };
+      const initial = { ...raw, embedding: { enabled: true, searchRerank } };
+      const checked: string[] = [];
+      const { root, field, click, enter, update } = await editor(st, ModelsPage, async (url, init) => {
+        if (url === '/api/config/check') checked.push(JSON.parse(String(init.body)).raw.embedding.searchRerank.api);
+        return Response.json({});
+      }, {}, initial);
+      const select = field('[id="field-embedding.searchRerank.api"]');
+      const labels = select.closest('.choice-segments')!;
+      assert.deepEqual([...select.querySelectorAll('option')].map(option => option.value), ['flat', 'nested']);
+      assert.equal(labels.querySelector('.selected')?.textContent, format === 'flat' ? 'Flat' : 'Nested');
+      assert.ok(!root.querySelector('.savebar'));
+      await enter('[id="field-embedding.searchRerank.model"]', 'updated');
+      await click('.savebar .primary');
+      await update(() => {
+        Object.defineProperty(select, 'value', { configurable: true, value: other });
+        select.dispatchEvent(new window.Event('change'));
+      });
+      await click('.savebar .primary');
+      assert.deepEqual(checked, [legacy, other]);
+    });
+  }
+});
+
 test('retrieval settings use draft inheritance, independent search credentials and fresh embedding test options', async t => {
   const embedding = { enabled: true, baseUrl: 'https://embed.example/v1', model: 'vector', dimensions: 512, apiKeyEnv: 'EMB_KEY',
     rerank: { enabled: true, model: 'chat', baseUrl: 'https://chat.example/v1', apiKeyEnv: 'CHAT_KEY' },

@@ -7,16 +7,16 @@ import { Store } from '../src/store.js';
 import { embeddingConfig, topics } from './embedding-helpers.js';
 import { event, fixture } from './helpers.js';
 
-const standardUrl = 'https://rerank.example/v1/rerank';
-const dashscopeUrl = 'https://rerank.example/api/v1/services/rerank/text-rerank/text-rerank';
+const flatUrl = 'https://rerank.example/v1/rerank';
+const nestedUrl = 'https://rerank.example/api/rerank';
 const searchRerank: SearchRerankConfig = {
-  enabled: true, api: 'standard', url: standardUrl, model: 'reranker-v1', apiKeyEnv: 'SEARCH_KEY', timeoutMs: 2000,
+  enabled: true, api: 'flat', url: flatUrl, model: 'reranker-v1', apiKeyEnv: 'SEARCH_KEY', timeoutMs: 2000,
 };
 const config = (overrides: Partial<SearchRerankConfig> = {}) => embeddingConfig({ searchRerank: { ...searchRerank, ...overrides } });
-const answerStandard = (indices: number[]) => Response.json({
+const answerFlat = (indices: number[]) => Response.json({
   results: indices.map((index, rank) => ({ index, relevance_score: 1 / (rank + 1) })),
 });
-const answerDashscope = (indices: number[]) => Response.json({
+const answerNested = (indices: number[]) => Response.json({
   output: { results: indices.map((index, rank) => ({ index, relevance_score: 1 / (rank + 1) })) },
 });
 function seed(store: Store, title: string, importance: number) {
@@ -26,7 +26,7 @@ function seed(store: Store, title: string, importance: number) {
   }, false);
 }
 
-test('standard search reranking reorders only fused deliberate results, preserving lines, sources and spontaneous selection', async () => {
+test('flat search reranking reorders only fused deliberate results, preserving lines, sources and spontaneous selection', async () => {
   const store = new Store(':memory:');
   const a = seed(store, '甲', 9), b = seed(store, '乙', 4);
   seed(store, '丙', 1);
@@ -37,7 +37,7 @@ test('standard search reranking reorders only fused deliberate results, preservi
   const posts: { url: string; init: RequestInit }[] = [];
   const rerank = createSearchReranker(cfg, name => name === 'SEARCH_KEY' ? 'secret' : undefined, async (url, init) => {
     posts.push({ url: String(url), init: init! });
-    return answerStandard([1, 0]);
+    return answerFlat([1, 0]);
   });
   const recall = new SemanticRecall(cfg, store, topics(), undefined, chat, undefined, rerank);
   const f = fixture(undefined, store, recall);
@@ -52,7 +52,7 @@ test('standard search reranking reorders only fused deliberate results, preservi
     assert.equal(chats, 1);
     assert.equal(posts.length, 1);
     const { url, init } = posts[0]!;
-    assert.equal(url, standardUrl);
+    assert.equal(url, flatUrl);
     assert.equal(init.method, 'POST');
     assert.equal(init.redirect, 'error');
     assert.equal(new Headers(init.headers).get('authorization'), 'Bearer secret');
@@ -87,27 +87,27 @@ test('standard search reranking reorders only fused deliberate results, preservi
   } finally { await recall.stop(); store.close(); }
 });
 
-test('dashscope search reranking uses the nested request and response format and stays English regardless of uiLanguage', async () => {
+test('nested search reranking keeps the request text in English regardless of uiLanguage', async () => {
   const store = new Store(':memory:');
   const a = store.writeMemory({
     kind: 'experience', title: '甲', content: '甲练习夜曲，记录今天的进度。', importance: 9,
     description: '甲的演奏', subjects: ['小林', '阿明'], sources: [event(store, 'unrelated source 甲').id],
   }, false);
   const b = seed(store, '乙', 4);
-  const cfg = config({ api: 'dashscope', url: dashscopeUrl, model: 'qwen3-rerank' });
+  const cfg = config({ api: 'nested', url: nestedUrl, model: 'nested-reranker' });
   cfg.uiLanguage = 'zh';
   const posts: { url: string; body: any }[] = [];
   const rerank = createSearchReranker(cfg, () => 'secret', async (url, init) => {
     posts.push({ url: String(url), body: JSON.parse(String(init?.body)) });
-    return answerDashscope([1, 0]);
+    return answerNested([1, 0]);
   });
   const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, rerank);
   try {
     const hits = await recall.search('夜曲', 2);
     assert.deepEqual(hits.map(x => x.id), [b.id, a.id]);
     assert.equal(posts.length, 1);
-    assert.equal(posts[0]!.url, dashscopeUrl);
-    assert.equal(posts[0]!.body.model, 'qwen3-rerank');
+    assert.equal(posts[0]!.url, nestedUrl);
+    assert.equal(posts[0]!.body.model, 'nested-reranker');
     assert.deepEqual(posts[0]!.body.parameters, { top_n: 2, return_documents: false });
     assert.match(posts[0]!.body.input.query, /^Today is \d{4}-\d{2}-\d{2}\.\n夜曲$/);
     assert.equal(posts[0]!.body.input.documents.length, 2);
@@ -122,13 +122,13 @@ test('search reranking is opt-in, rejects invalid permutations and missing keys,
   assert.equal(createSearchReranker(embeddingConfig(), () => 'key'), undefined);
   assert.equal(createSearchReranker({ ...cfg, embedding: { ...cfg.embedding, enabled: false } }, () => 'key'), undefined);
   const replies = [
-    answerStandard([1]), answerStandard([0, 0]), answerStandard([1, 2]), answerStandard([-1, 0]), answerStandard([0.5, 1]),
-    answerDashscope([1, 0]),
+    answerFlat([1]), answerFlat([0, 0]), answerFlat([1, 2]), answerFlat([-1, 0]), answerFlat([0.5, 1]),
+    answerNested([1, 0]),
     Response.json({ results: [{ index: 0 }, { index: 1 }] }),
     new Response('private provider text', { status: 503 }), new Response('bad JSON'),
   ];
   const baseline = new SemanticRecall(cfg, store, topics());
-  const search = createSearchReranker(cfg, () => 'key', async () => replies.shift() ?? answerStandard([1, 0]));
+  const search = createSearchReranker(cfg, () => 'key', async () => replies.shift() ?? answerFlat([1, 0]));
   const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, search);
   const missingKeyCalls: string[] = [];
   const unauthed = createSearchReranker(cfg, name => { missingKeyCalls.push(name); return name === 'MODEL_API_KEY' ? 'embed-key' : undefined; });
@@ -163,7 +163,7 @@ test('timeout and successful reranking both drop newly retired hits, and caller 
     }
     if (calls === 2) caller.abort();
     else store.retireMemory(b.id);
-    return answerStandard([1, 0]);
+    return answerFlat([1, 0]);
   });
   const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, search);
   try {
