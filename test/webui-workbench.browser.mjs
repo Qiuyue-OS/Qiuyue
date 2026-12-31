@@ -80,7 +80,7 @@ async function run(width, height, colorScheme) {
       [raw.model.provider + '/' + raw.model.id]: { input: 1, cacheRead: 0.1, cacheWrite: 1, output: 5 },
     } } })).ok());
     await page.goto(base + '/#/overview');
-    await page.locator('.hero-name .badge.ok').waitFor();
+    await page.locator('.service-name .badge.ok').waitFor();
     const midnight = new Date().setHours(24, 0, 0, 0);
     for (const [state, category, resumesAt, tone] of [
       ['ok', null, null, 'ok'], ['retrying', 'rejected', now + 300_000, 'warn'],
@@ -91,7 +91,7 @@ async function run(width, height, colorScheme) {
       const poll = page.waitForResponse(base + '/api/overview');
       await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
       await poll;
-      await page.locator('.hero-name .badge.' + tone).waitFor();
+      await page.locator('.service-name .badge.' + tone).waitFor();
       const top = page.locator('.connection-state');
       assert.equal(await top.getAttribute('data-runtime-tone'), tone);
       assert.equal((await top.innerText()).trim(), await page.locator('.runtime-label').innerText());

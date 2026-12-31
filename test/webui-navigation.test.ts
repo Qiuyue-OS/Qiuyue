@@ -27,6 +27,7 @@ test('Now and Memory are daily pages, people stay within Memory, legacy links st
       assert.equal(route.replace, undefined);
     }
   }
+  assert.deepEqual(parseRoute('#/overview/timeline'), { ...parseRoute('#/now/timeline'), replace: '#/now/timeline' });
   assert.deepEqual(parseRoute('#/prompt'), parseRoute('#/persona/prompt'));
   assert.deepEqual(parseRoute('#/plugins/view:desk'), { ...parseRoute('#/apps/view:desk'), replace: '#/apps/view:desk' });
   assert.deepEqual(parseRoute('#/unknown'), parseRoute(''));

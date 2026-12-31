@@ -1,10 +1,12 @@
-import { Badge, html, t, useEffect, useRef, useState } from '../lib.js';
+import { Badge, html, t, Tabs, useEffect, useMemo, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
-import { momentCategories, useMoments } from '../moments.js';
+import { Moments, momentCategories, useMoments } from '../moments.js';
 import { ReadNotice } from '../projection.js';
 import { runtimeState } from '../runtime-state.js';
 import { buildLocalChatInstance } from './apps.js';
-import { useForgetRevision } from './chronicle.js';
+import { calendar, DayEntries, moveDay, useCurrentLive } from './chronicle.js';
+import { wakeLabel } from '../feed-model.js';
+import { useSection } from '../navigation.js';
 import { ConversationsPage } from './conversations.js';
 import { DrawingDetails } from './gallery.js';
 
@@ -40,26 +42,20 @@ function useLastSeen(dbId, at) {
   return { first, previous };
 }
 
-function Activity({ overview, shared, starter }) {
+function Activity({ overview, shared, starter, clock, today }) {
   const { page, error, reload } = useMoments(overview, 'all', true);
   const [drawing, selectDrawing] = useState();
   const items = page?.items ?? [];
   const { first, previous } = useLastSeen(overview.forgetRevision?.dbId, items[0]?.at);
   if (!page) return html`<${ReadNotice} error=${error} retry=${reload} />`;
-  const options = { timeZone: overview.timeZone };
-  const day = at => new Date(at).toLocaleDateString('sv-SE', options);
-  const today = day(Date.now());
   const date = at => new Date(at).toLocaleDateString(t('en-US', 'zh-CN'), {
-    ...options, weekday: 'short', month: 'long', day: 'numeric',
-    year: day(at).slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric',
-  });
-  const clock = at => new Date(at).toLocaleTimeString(t('en-GB', 'zh-CN'), {
-    ...options, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    timeZone: overview.timeZone, weekday: 'short', month: 'long', day: 'numeric',
+    year: clock.day(at).slice(0, 4) === today.slice(0, 4) ? undefined : 'numeric',
   });
   const categories = momentCategories();
   return html`
-    ${(!items.length || day(items[0].at) !== today) && html`<p class="now-quiet">
-      <${Icon} name="moon" />${t('No new activity today.', '今天还没有新动态。')}</p>`}
+    ${(!items.length || clock.day(items[0].at) !== today) && html`<p class="now-quiet">
+      <${Icon} name="moon" />${t('No autonomous activity today.', '今天还没有自主动态。')}</p>`}
     <ol class="now-timeline">
       ${items.map((item, index) => {
         const newer = items[index - 1];
@@ -70,16 +66,16 @@ function Activity({ overview, shared, starter }) {
         const image = item.category === 'create' && item.media?.available === true
           && /^drawing:[a-f0-9-]+$/i.test(item.id) && item.media.thumbnailUrl === '/api/gallery/' + encodeURIComponent(item.id) + '/image?thumbnail=true';
         const canDiscuss = image && shared.split(' ').includes(item.media.thumbnailUrl);
-        const startsDay = !newer || day(newer.at) !== day(item.at);
+        const startsDay = !newer || clock.day(newer.at) !== clock.day(item.at);
         return html`<li key=${item.id}>
           ${previous > 0 && newer?.at > previous && item.at <= previous &&
             html`<div class="now-marker">${t('Last seen here', '上次看到这里')}</div>`}
           ${startsDay && html`<div class="now-date">${date(item.at)}</div>`}
           <div class="now-entry" data-kind=${item.category}>
-            <time dateTime=${new Date(item.at).toISOString()}>${clock(item.at)}</time>
+            <time dateTime=${new Date(item.at).toISOString()}>${clock.time(item.at)}</time>
             <span class="now-symbol"><${Icon} name=${icon} /></span>
             <div>
-              <a ref=${index === 0 ? first : null} class="now-title" href=${'#/chronicle/' + day(item.at)}>
+              <a ref=${index === 0 ? first : null} class="now-title" href=${'#/chronicle/' + clock.day(item.at)}>
                 ${label !== title && html`<span>${label} · </span>`}<bdi>${title}</bdi></a>
               ${copy && copy !== title && html`<p dir="auto">${copy}</p>`}
               ${image && html`<button class="now-art ghost" type="button" onClick=${() => selectDrawing(item.id)}>
@@ -98,34 +94,101 @@ function Activity({ overview, shared, starter }) {
       onClose=${() => selectDrawing(null)} onSelect=${selectDrawing} preview />`}`;
 }
 
-function Pursuits({ status }) {
-  const pursuits = status?.pursuits ?? [];
+function More({ count, expanded, toggle }) {
+  if (count <= 0) return null;
+  return html`<button type="button" class="link small now-more" aria-expanded=${expanded} onClick=${toggle}>
+    ${expanded ? t('Show less', '收起') : t(`Show ${count} more`, `展开其余 ${count} 项`)}
+  </button>`;
+}
+
+function Upcoming({ wakes = [], today, clock }) {
+  const [expanded, setExpanded] = useState(false);
+  const pending = wakes.filter(wake => wake.status === 'pending' || wake.status === 'queued')
+    .sort((a, b) => a.dueAt - b.dueAt);
+  if (!pending.length) return null;
+  const tomorrow = moveDay(today, 1);
+  const shown = expanded ? pending : pending.slice(0, 5);
+  return html`<section class="now-upcoming">
+    <header><h2>${t('Coming up', '接下来的安排')}</h2></header>
+    <ol>
+      ${shown.map((wake, index) => {
+        const day = clock.day(wake.dueAt);
+        const first = !index || day !== clock.day(shown[index - 1].dueAt);
+        const commitment = wake.kind === 'commitment';
+        return html`<li key=${wake.id}>
+          ${first && html`<div class="now-day-label">
+            ${day === today ? t('Today', '今天') : day === tomorrow ? t('Tomorrow', '明天') : ''}
+            <span>${day.slice(0, 4) === today.slice(0, 4) ? day.slice(5) : day}</span>
+          </div>`}
+          <div class="now-plan">
+            <time dateTime=${new Date(wake.dueAt).toISOString()}>${clock.time(wake.dueAt)}</time>
+            <div>
+              <div class="row wrap small muted">
+                <span>${commitment ? t('Commitment', '承诺') : wake.rest ? t('Rest until', '休息至此时') : t('Life', '生活')}</span>
+                ${wake.status === 'queued' && html`<${Badge} kind="info">${t('Queued', '已进入队列')}<//>`}
+              </div>
+              <p dir="auto">${commitment ? wake.title : wakeLabel(wake.title)}</p>
+            </div>
+          </div>
+        </li>`;
+      })}
+    </ol>
+    <${More} count=${pending.length - 5} expanded=${expanded} toggle=${() => setExpanded(!expanded)} />
+  </section>`;
+}
+
+function Pursuits({ pursuits = [], clock }) {
+  const [expanded, setExpanded] = useState(false);
   if (!pursuits.length) return null;
   return html`<section class="now-pursuits">
-    <header><h2>${t('In progress', '还在做的事')}</h2><${Link} to="#/chronicle">${t('See progress', '看进展')}<//></header>
-    ${pursuits.slice(0, 3).map(item => html`<div key=${item.id} class="now-project">
-      <${Icon} name="bookmark" /><div><strong dir="auto">${item.title}</strong>
-        ${item.fictional && html` <${Badge} kind="warn">${t('Fiction', '虚构')}<//>`}
-        <p dir="auto">${item.progress}</p></div>
+    <header><h2>${t('In progress', '持续在做的事')}</h2></header>
+    ${(expanded ? pursuits : pursuits.slice(0, 3)).map(item => html`<div key=${item.id} class="now-project">
+      <${Icon} name="bookmark" /><div>
+        <div class="row wrap"><strong dir="auto">${item.title}</strong>
+          ${item.fictional && html`<${Badge} kind="warn">${t('Fiction', '虚构')}<//>`}
+          ${Number.isFinite(item.updatedAt) && html`<a class="small" href=${'#/chronicle/' + clock.day(item.updatedAt)}>
+            ${t('Updated', '更新于')} ${clock.moment(item.updatedAt)}</a>`}
+        </div>
+        <p dir="auto">${item.progress}</p>
+      </div>
     </div>`)}
+    <${More} count=${pursuits.length - 3} expanded=${expanded} toggle=${() => setExpanded(!expanded)} />
   </section>`;
 }
 
 export function NowPage(props) {
   const { overview, live, accessLost, stale } = props;
-  const revision = useForgetRevision(overview, live);
+  const { revision, live: filtered } = useCurrentLive(overview, live);
+  const clock = useMemo(() => calendar(overview.timeZone), [overview.timeZone]);
+  const today = clock.day(Date.now());
+  const [tab, setTab] = useSection('now', props.subtab, ['recent', 'today', 'yesterday', 'timeline']);
+  const day = tab === 'today' ? today : tab === 'yesterday' ? moveDay(today, -1) : null;
   const [shared, setShared] = useState('');
   const starter = useRef(null);
   const state = runtimeState(overview, live, stale);
   const scope = JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, revision]);
   const local = buildLocalChatInstance(overview.onboarding);
+  // The live forget notification may arrive before the polled plans catch up.
+  const ahead = filtered.items?.some(item => item.title === 'memory_forgotten'
+    && Number(item.id?.split(':')[1]) > (overview.forgetRevision?.lastForgetTraceId ?? 0));
+  const status = !stale && !ahead ? overview.status : null;
+  const activity = status && state.ready && !state.paused && (state.current.activity ?? status.activity);
   if (accessLost || !overview.config.valid) return html`<${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />
     <a href="#/overview">${t('Open management', '打开管理')}</a>`;
   return html`<div class="now-page">
     <section class="now-activity">
-      <header><h1 tabindex="-1">${t('Recent activity', '最近动态')}</h1><${Link} to="#/chronicle">${t('All records', '全部记录')}<//></header>
+      <header><h1 tabindex="-1">${t('Life chronicle', '生活记录')}</h1>
+        <${Link} to=${day ? '#/chronicle/' + day : '#/chronicle'}>${t('Browse by date', '按日回看')}<//>
+      </header>
+      ${activity && html`<div class="now-current"><${Icon} name="pulse" /><bdi>${activity}</bdi></div>`}
+      <${Tabs} value=${tab} onChange=${setTab} tabs=${[
+        ['recent', t('Recent', '最近动态')], ['today', t('Today', '今天')],
+        ['yesterday', t('Yesterday', '昨天')], ['timeline', t('All activity', '全部动态')],
+      ]} />
       ${stale ? html`<${ReadNotice} error=${{}} />`
-        : html`<${Activity} key=${scope} overview=${overview} shared=${shared} starter=${starter} />`}
+        : day ? html`<${DayEntries} key=${scope + day} day=${day} instanceMeta=${overview.instanceMeta} />`
+          : tab === 'timeline' ? html`<${Moments} key=${scope} overview=${overview} clock=${clock} />`
+            : html`<${Activity} key=${scope} overview=${overview} shared=${shared} starter=${starter} clock=${clock} today=${today} />`}
     </section>
     <div class="now-side">
       <section>
@@ -136,7 +199,8 @@ export function NowPage(props) {
         ${local ? html`<${ConversationsPage} ...${props} preview discussion=${{ starter, setShared }} />`
           : html`<a class="now-service" href="#/apps">${t('Set up Local Chat', '设置本地对话')}</a>`}
       </section>
-      ${!stale && html`<${Pursuits} status=${overview.status} />`}
+      ${status && html`<${Upcoming} wakes=${status.wakes} clock=${clock} today=${today} />`}
     </div>
+    ${status && html`<${Pursuits} pursuits=${status.pursuits} clock=${clock} />`}
   </div>`;
 }

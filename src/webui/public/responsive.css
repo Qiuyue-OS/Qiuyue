@@ -37,13 +37,12 @@
   .pricing-rates td:first-child, .pricing-rates td:last-child { grid-column: 1 / -1; }
   .pricing-rates td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); margin-bottom: var(--space-tight); }
   .pricing-rates .price-input { min-width: 0; max-width: none; }
-  .editor-layout, .grid2, .overview-grid, .eval-history-grid, .people-split, .diary-day-group { grid-template-columns: 1fr; }
+  .editor-layout, .grid2, .eval-history-grid, .people-split, .diary-day-group { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .purpose-grid, .eval-case-grid, .kernel-task-grid, .kernel-meta-strip { grid-template-columns: 1fr; }
   .people-list-panel { position: static; max-height: 360px; }
   .diary-day-rail { position: static; border-right: 0; border-bottom: 1px solid var(--accent-line); padding: 0 0 var(--space-control); flex-direction: row; align-items: baseline; justify-content: space-between; }
   .diary-day-dot { display: none; }
-  .hero-copy { width: 72%; }
   .overview-metrics a { padding-left: var(--space-panel); }
   .overview-metrics a strong { font-size: var(--type-title); }
 }
@@ -111,14 +110,11 @@
   .toc .toc-advanced { margin-top: 0; border: none; padding-top: 0; }
   .toc .toc-sub { flex-direction: row; flex-wrap: wrap; }
   .toc button { white-space: nowrap; padding: var(--space-control) var(--space-field); }
-  .activity-hero { padding: var(--space-panel); }
-  .hero-copy { width: 100%; }
-  .hero-name h2 { font-size: var(--type-title); }
-  .hero-copy > p { font-size: var(--type-label); max-width: 86%; }
-  .hero-controls { gap: var(--space-inline); margin-top: var(--space-group); }
-  .hero-controls button { padding-inline: var(--space-field); }
-  .hero-controls button:not(.primary) svg { display: none; }
-  .moon-scene { top: 0; right: -10px; bottom: auto; width: 45%; opacity: .6; }
+  .service-bar { padding: var(--space-group) var(--space-group) var(--space-field); }
+  .service-meta { padding: 0 var(--space-group) var(--space-group); gap: var(--space-item) var(--space-group); }
+  .overview-tools a, .service-meta a:last-child { margin-left: 0; }
+  .service-controls button { min-height: 40px; padding-inline: var(--space-item); }
+  .service-controls .ui-icon { display: none; }
   .overview-head .tabs { max-width: 100%; }
   .overview-head .tabs button { min-height: 34px; padding-inline: var(--space-item); }
   .overview-metrics { grid-template-columns: repeat(2, minmax(0,1fr)); }
@@ -145,12 +141,6 @@
   .topbar-right .restart-badge:lang(en) > span { display: none; }
   .live-notice { width: 26px; height: 26px; min-height: 26px; padding: 0; gap: 0; justify-content: center; }
   .live-notice-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .hero-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .hero-controls > :only-child { grid-column: 1 / -1; }
-  .hero-controls button.ghost.danger { border-color: var(--line); }
-  .hero-controls button { min-height: 40px; }
-  .activity-hero { padding: var(--space-group); }
-  .hero-copy > p { max-width: 72%; }
   .overview-head .tabs button { padding-inline: var(--space-button); }
 }
 @media (max-width: 360px) {

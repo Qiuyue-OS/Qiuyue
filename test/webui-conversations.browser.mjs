@@ -36,12 +36,26 @@ async function run(width, lang, colorScheme) {
   const txt = (en, zh) => lang === 'zh' ? zh : en;
   const name = txt('Qiuyue', '秋月');
   // Avoid crossing midnight when comparing the gap and group markers.
-  const now = new Date().setHours(18, 5, 0, 0);
+  const now = Date.parse('2026-12-31T22:55:00+08:00');
+  await page.clock.setFixedTime(now);
+  const midnight = Date.parse('2027-01-01T00:00:00+08:00');
   const overview = {
     lang, identityName: name, config: { valid: true, hash: 'config' }, daemon: { running: true, changed: [], startedAt: now - 500_000 },
-    status: { pursuits: [
-      { id: 'p1', title: txt('Street sounds', '街边声音集'), progress: txt('Listen for the last drops after the rain.', '想再找一段雨停时的声音。') },
-      { id: 'p2', title: txt('A cover for each season', '给四季各画一张封面'), progress: txt('The winter cover is ready.', '冬天这张完成了，下一张想试试春天的屋顶。') },
+    timeZone: 'Asia/Shanghai',
+    context: { apps: ['local-chat', 'reading', 'gallery'] },
+    service: { ActiveState: 'active' },
+    budget: { currency: 'USD', modelCallsToday: 24, modelCallsPerDayLimit: 100, remainingCalls: 76,
+      apiCostToday: 0.65, subscriptionEquivalentToday: 0.17 },
+    status: { activity: txt('Sorting the recordings from the station', '正在整理车站的雨声录音'), wakes: [
+      { id: 'a', dueAt: now - 60000, title: txt('Finish the evening notes', '整理今晚的随笔'), kind: 'life', status: 'queued' },
+      { id: 'b', dueAt: midnight - 1200000, title: txt('Listen to the latest mix', '去阳台听一遍下午剪好的混音'), kind: 'life', status: 'pending' },
+      { id: 'c', dueAt: midnight - 60000, title: txt('Remind the book club to open the countdown', '提醒读书会的朋友打开跨年倒计时'), kind: 'commitment', status: 'pending' },
+      { id: 'd', dueAt: midnight, title: txt('Send New Year wishes to the sound club', '给录音小组的朋友们送上新年祝福'), kind: 'commitment', status: 'pending' },
+      { id: 'e', dueAt: midnight, title: txt('Share the cover with the listening group', '把刚完成的冬季封面分享给听歌会的朋友'), kind: 'commitment', status: 'pending' },
+      { id: 'f', dueAt: midnight + 3600000, title: 'Later plan', kind: 'life', status: 'pending' },
+    ], pursuits: [
+      { id: 'p1', updatedAt: now - 860000, title: txt('Street sounds', '街边声音集'), progress: txt('Listen for the last drops after the rain.', '想再找一段雨停时的声音。') },
+      { id: 'p2', updatedAt: now - 86399800, fictional: true, title: txt('A cover for each season', '给四季各画一张封面'), progress: txt('The winter cover is ready.', '冬天这张完成了，下一张想试试春天的屋顶。') },
     ], paused: false, lifeEnabled: true, ready: true, actions: [], memories: 12, pendingEvents: 0, modelCallsToday: 2 },
     activity: {}, counts: {}, live: { connected: true }, forgetRevision: { dbId: 'fixture', forgetSeq: 0, lastForgetTraceId: 0 },
     onboarding: { configValid: true, ready: true, modelReady: true, configExists: true, personaExists: true, hasEvents: true,
@@ -118,6 +132,13 @@ async function run(width, lang, colorScheme) {
       return reply({}, 503);
     }
     if (path === '/api/overview') return reply(overview);
+    if (path === '/api/chronicle') {
+      const day = query.get('day');
+      return reply({ summary: { day, timeZone: overview.timeZone }, items: [
+        { id: 'note', at: day === '2026-12-31' ? now : now - 86400000, kind: 'diary', fictional: true,
+          title: txt('Winter street', '冬日街景'), content: txt('The windows lit up one by one.', '整条街的灯一盏一盏亮了起来。') },
+      ] });
+    }
     if (path === '/api/life-feed' && home) return reply({ revision, items: quiet ? [] : highlights });
     if (path === '/api/apps') return reply({ daemonRunning: true, instances: [
       { instanceId: 'local_private', name: 'Local Chat', appId: 'local-chat', state: 'running', views: [{ id: 'messages', title: 'Messages' }] },
@@ -172,7 +193,7 @@ async function run(width, lang, colorScheme) {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     assert.ok(overflow <= 1, 'overflow ' + overflow);
     assert.doesNotMatch(await page.locator('body').innerText(), /secret_account_|private_slot_|local_private|raw-request|Technical details|技术详情/);
-    if (process.env.SCREENSHOTS) await page.screenshot({ path: join(process.env.SCREENSHOTS, file + '-' + width + '.png') });
+    if (process.env.SCREENSHOTS) await page.screenshot({ path: join(process.env.SCREENSHOTS, file + '-' + width + '.png'), fullPage: ['now', 'overview'].includes(file) });
   };
   const visible = text => page.getByText(text, { exact: true }).first().waitFor();
   const row = i => page.locator('.conversation-row').nth(i);
@@ -193,10 +214,31 @@ async function run(width, lang, colorScheme) {
     await discuss.waitFor();
     await page.waitForFunction(() => document.querySelector('.now-art img')?.naturalWidth > 0);
     assert.ok(await page.locator('.daily-nav').evaluate(nav => nav.scrollWidth <= nav.clientWidth + 1));
+    assert.equal(await page.locator('.now-plan').count(), 5);
+    assert.equal(await page.locator('.now-plan time').nth(2).innerText(), '23:59');
+    assert.equal(await page.locator('.now-plan time').nth(3).innerText(), '00:00');
+    assert.equal(await page.locator('.now-plan time').nth(4).innerText(), '00:00');
+    assert.match(await page.locator('.now-day-label').last().innerText(), /2027-01-01/);
+    assert.equal(await page.locator('.now-current').innerText(), overview.status.activity);
+    assert.ok(!reads.some(path => path.startsWith('/api/chronicle')));
     await capture('now');
+    const morePlans = page.locator('.now-upcoming .now-more');
+    await morePlans.click();
+    await visible('Later plan');
+    await morePlans.click();
     await discuss.click();
     assert.ok((await input.inputValue()).includes(highlights[0].title));
     await input.fill('same room only');
+    for (const [name, day] of [[txt('Today', '今天'), '2026-12-31'], [txt('Yesterday', '昨天'), '2026-12-30']]) {
+      await page.getByRole('tab', { name, exact: true }).click();
+      await page.getByRole('tab', { name, exact: true, selected: true }).waitFor();
+      await page.locator('.now-day .chron-entry.is-fiction').waitFor();
+      assert.equal(await page.locator('.now-activity .now-link').getAttribute('href'), '#/chronicle/' + day);
+      assert.ok(reads.some(path => path.startsWith('/api/chronicle?') && path.includes('day=' + day)));
+      assert.equal(await input.inputValue(), 'same room only');
+      await capture(day);
+    }
+    assert.ok(!reads.some(path => path.startsWith('/api/chronicle/days')));
     await page.locator('.area-link[href="#/library"]').click();
     await page.locator('.app-library a[href="#/conversations/local"]').waitFor();
     assert.equal(await page.locator('.app-library > *').count(), 2);
@@ -221,17 +263,15 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('.daily-nav [aria-current=page]').getAttribute('href'), '#/memories');
     assert.deepEqual(writes, []);
     await page.goto(base + '/#/overview');
-    await page.locator('.moment').first().waitFor();
-    assert.equal(await page.locator('.moment').count(), 4);
+    await page.locator('.service-bar').waitFor();
+    assert.equal(await page.locator('.overview-head [role=tab]').count(), 2);
+    assert.equal(await page.locator('.now-project, .now-plan, .autonomous-feed, .hero-shortcut-primary').count(), 0);
+    assert.ok(!(await page.locator('main').innerText()).includes(overview.status.activity));
     assert.ok(!reads.some(path => path.startsWith('/api/events/recent')));
     await capture('overview');
+    await page.goto(base + '/#/overview/timeline');
+    await page.waitForURL(base + '/#/now/timeline');
     const feed = page.locator('.autonomous-feed');
-    await feed.evaluate(el => el.scrollIntoView({ block: 'center' }));
-    const head = await feed.locator('.feed-heading').boundingBox();
-    const all = await feed.locator('.feed-all').boundingBox();
-    assert.ok(Math.abs(head.y + head.height / 2 - all.y - all.height / 2) < 4);
-    if (mobile) await capture('recent');
-    await page.locator('.autonomous-feed .feed-all').click();
     await page.locator('.autonomous-feed .feed-filters').waitFor();
     const records = page.locator('.moment summary');
     await records.nth(3).waitFor();
@@ -248,7 +288,8 @@ async function run(width, lang, colorScheme) {
     await page.locator('.autonomous-feed .feed-filters button').nth(2).click();
     await page.waitForFunction(() => document.querySelectorAll('.moment').length === 1);
     await page.goto(base + '/#/overview');
-    await page.locator('.hero-shortcut-primary').click();
+    await page.locator('.daily-nav a[href="#/conversations"]').click();
+    if (mobile) await row(0).click();
     await input.waitFor();
     assert.equal(await page.locator('.conversation-message.mine').count(), 2);
     assert.equal(await page.locator('.thought-xray').count(), 0);

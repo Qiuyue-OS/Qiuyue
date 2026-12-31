@@ -19,14 +19,8 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 
 .read-notice, .thread-placeholder { display: grid; justify-items: center; gap: var(--space-item); margin: auto; text-align: center; color: var(--muted); padding: var(--space-section) var(--space-group); }
 .read-notice p { margin: 0; }
-.card.autonomous-feed { --feed-gutter: 24px; padding: 0 var(--feed-gutter) 8px; }
-.autonomous-feed > .card-head { padding: var(--space-row) 0; border-bottom: 1px solid var(--line); gap: var(--space-compact); flex-wrap: nowrap; }
-.autonomous-feed .card-head > .row { flex: none; }
-.autonomous-feed .card-head-title { flex: 1 1 auto; min-width: 0; }
-.autonomous-feed .feed-heading { flex-wrap: wrap; }
 .autonomous-feed .feed-filters { margin-top: var(--space-field); }
 .autonomous-feed .feed-day { margin: var(--space-row) 0 var(--space-hairline); }
-.autonomous-feed .feed-heading small { font-size: var(--type-micro); color: var(--muted); font-weight: 500; }
 .autonomous-feed .moment { border-bottom: 1px solid var(--line); }
 .autonomous-feed .moment:last-child { border: none; }
 .autonomous-feed .moment-feed { padding: 0; }
@@ -171,10 +165,6 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
   .composer-line button { border-radius: var(--radius-round); }
   .composer-line .local-chat-composer-fields textarea { background: var(--panel-2); padding-inline: var(--space-row); font-size: var(--type-lead); border-radius: var(--radius-panel); }
   .composer-line .local-chat-composer-fields textarea:focus-visible { outline: 1px solid var(--accent); }
-  .card.autonomous-feed { --feed-gutter: 14px; }
-  .autonomous-feed .card-head { padding: var(--space-item) 0; }
-  .autonomous-feed .feed-heading { gap: var(--space-compact); }
-  .autonomous-feed button.feed-all { padding-inline: var(--space-inline); gap: var(--space-tight); }
   .autonomous-feed .feed-filters { gap: var(--space-hairline); }
   .autonomous-feed .feed-filters button { padding: var(--space-compact) var(--space-inline); }
   .autonomous-feed .moment-summary { gap: var(--space-button); }

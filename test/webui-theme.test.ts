@@ -273,21 +273,21 @@ test('modals portal directly onto document.body so topbar, KPI metrics, and swit
   });
 
   // Confirm the page renders the exact stacking-context triggers from the bug report:
-  // .topbar (sticky z-index:12), .activity-hero (isolation:isolate), .overview-metrics, and .switch.
-  const hero = app.querySelector('.activity-hero')!;
+  // .topbar (sticky z-index:12), .service-bar, .overview-metrics, and .switch.
+  const hero = app.querySelector('.service-bar')!;
   const topbar = app.querySelector('.topbar')!;
-  assert.ok(hero, 'expected .activity-hero');
+  assert.ok(hero, 'expected .service-bar');
   assert.ok(app.querySelector('.overview-metrics'), 'expected KPI metrics row');
   assert.ok(app.querySelector('.switch .slider'), 'expected autonomous life toggle switch');
 
-  // 1. Open "Restart…" inside .activity-hero (isolation: isolate).
+  // 1. Open "Restart…" inside .service-bar.
   const restartBtn = [...hero.querySelectorAll('button')].find(btn => btn.textContent?.includes('Restart'))!;
-  assert.ok(restartBtn, 'expected Restart button inside .activity-hero');
+  assert.ok(restartBtn, 'expected Restart button inside .service-bar');
   await act(() => { restartBtn.click(); });
 
   const restartBackdrop = document.querySelector('.modal-back')!;
   assert.ok(restartBackdrop, 'expected restart modal backdrop');
-  assert.equal(hero.querySelector('.modal-back'), null, 'restart modal must NOT be trapped inside .activity-hero');
+  assert.equal(hero.querySelector('.modal-back'), null, 'restart modal must NOT be trapped inside .service-bar');
   assert.equal(app.querySelector('.modal-back'), null, 'restart modal must portal outside #app / .shell');
   assert.equal(restartBackdrop.parentElement?.parentElement, document.body, 'modal portal must mount directly under document.body');
 

@@ -3,21 +3,18 @@ import { ReplySummary } from '../local-chat.js';
 import { TechnicalDetails } from '../technical-details.js';
 import { sourceKindLabel } from '../memory-modals.js';
 import { useCurrentLive } from './chronicle.js';
-import { wakeLabel } from '../feed-model.js';
 import { ModelIssue } from '../model-feedback.js';
 import { CHATGPT } from '../setup-models.js';
 import { BACKUPS_ROUTE } from '../setup-flow.js';
 import { runtimeState } from '../runtime-state.js';
-import { MoonScene } from '../moon-scene.js';
 import { useSection } from '../navigation.js';
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, getLang, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, getLang, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useOperation, useState } from '../lib.js';
 import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
-import { Moments } from '../moments.js';
 import { ActivityFeed } from '../activity-feed.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { computeOverallReplyStatus } from '../reply-status.js';
-import { AppViewModal, buildLocalChatInstance, notifyAppReload } from './apps.js';
+import { notifyAppReload } from './apps.js';
 
 function ServiceControls({ overview, refresh, state, stale }) {
   const [confirm, setConfirm] = useState(null);
@@ -308,23 +305,6 @@ function Attention({ overview, hiddenSetup, issues, mainFailure, state }) {
   </section>`;
 }
 
-function Schedule({ status }) {
-  const wakes = status.wakes ?? [], pursuits = status.pursuits ?? [];
-  return html`<${Card} class="schedule" title=${html`<span class="feed-heading"><${Icon} name="calendar" />${t('Coming up', '接下来的安排')}</span>`}
-    actions=${html`<a class="feed-all" href="#/chronicle">${t('Chronicle', '生活记录')} <${Icon} name="next" /></a>`}>
-    ${wakes.length ? html`<ul class="schedule-list">${wakes.map(wake => html`
-      <li key=${wake.id}><time>${time(wake.dueAt, false)}</time>
-        <div><span class="small muted">${wake.kind === 'commitment' ? t('Commitment', '承诺') : t('Life', '生活')}${wake.rest ? t(' · Rest', ' · 休息') : ''}</span>
-        <p>${wake.kind === 'life' ? wakeLabel(wake.title) : wake.title}</p>
-        ${wake.status === 'queued' ? html`<span class="small muted">${t('Queued', '已进入队列')}</span>` : null}</div></li>`)}</ul>`
-    : html`<p class="muted small">${t('Nothing scheduled.', '暂无唤醒计划。')}</p>`}
-    ${pursuits.length ? html`<h3>${t('In progress', '持续在做的事')}</h3>
-      <ul class="plain">${pursuits.map(pursuit => html`<li key=${pursuit.id}><strong>${pursuit.title}</strong>
-        ${pursuit.fictional ? html` <${Badge} kind="warn">${t('Fiction', '虚构')}<//>` : null}
-        <div class="muted small">${pursuit.progress} · ${ago(pursuit.updatedAt)}</div></li>`)}</ul>` : null}
-  <//>`;
-}
-
 function TodayCosts({ budget }) {
   const amount = (value, monthly) => html`<strong>${money(value, budget.currency)}</strong>
     ${monthly != null ? html`<small>${t('Monthly est.', '月预估')} ${money(monthly, budget.currency)}</small>` : null}`;
@@ -382,8 +362,6 @@ function QuickTools({ ready }) {
     ${manual ? html`<textarea readonly rows="6" aria-label=${t('Redacted diagnostics', '脱敏诊断')} value=${manual}
       onFocus=${event => event.currentTarget.select()} />` : null}
     <a href=${BACKUPS_ROUTE}>${t('Migrate & restore', '迁移与恢复')} <${Icon} name="next" /></a>
-    <p class="small muted">${t('Copy the snapshot folder to data/backups on the new host, then reconnect your accounts.',
-      '将整个快照目录复制到新设备的 data/backups，恢复后重新配置凭据。')}</p>
   </div>`;
 }
 
@@ -411,14 +389,13 @@ function Metrics({ status, current, context, budget }) {
   </div>`;
 }
 
-export function Overview({ overview, live: snapshot, refresh, subtab, stale, onSetup, onOpenLocalChat, autoOpenLocalChat = false, onConsumedAutoOpenLocalChat }) {
+export function Overview({ overview, live: snapshot, refresh, subtab, stale, onSetup }) {
   const { revision, live } = useCurrentLive(overview, snapshot);
   // The polled action arguments may still describe a record just forgotten on SSE.
   const actionsStale = live.items.some(item => item.title === 'memory_forgotten'
     && Number(item.id?.split(':')[1]) > (overview.forgetRevision?.lastForgetTraceId ?? 0));
-  const [tab, setTab] = useSection('overview', subtab, ['now', 'timeline', 'logs']);
+  const [tab, setTab] = useSection('overview', subtab, ['now', 'logs']);
   const [hideOnboarding, setHideOnboarding] = useState(false);
-  const [localChatOpen, setLocalChatOpen] = useState(false);
   const [changing, perform] = useOperation();
   const state = runtimeState(overview, live, stale);
   const status = overview.status ?? {};
@@ -431,46 +408,28 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     finally { await refresh?.(); }
   });
   const onboarding = overview.onboarding;
-  const localChatInstance = buildLocalChatInstance(onboarding);
-  const openLocalChat = () => {
-    if (!localChatInstance || !ready) return;
-    if (onOpenLocalChat) onOpenLocalChat();
-    else setLocalChatOpen(true);
-  };
   const needsSetup = Boolean(onboarding && (!onboarding.modelReady || !onboarding.hasEnabledChat ||
-    !onboarding.configValid || !onboarding.personaExists || (!daemon.running && !overview.service) ||
-    (onboarding.ready && !onboarding.hasEvents)));
+    !onboarding.configValid || !onboarding.personaExists || (!daemon.running && !overview.service)));
   const showOnboarding = needsSetup && !hideOnboarding;
   const replyStatus = computeOverallReplyStatus({ overview, live });
   const { issues, mainFailure } = activeIssues(overview, live, state);
   const hasReplyIssue = mainFailure || state.health.quarantined || issues.some(issue => issue.target === 'main' || issue.target === 'runtime');
   const showReplyStrip = ready && !(replyStatus.kind === 'error' && hasReplyIssue)
-    && ['error', 'received', 'silent', 'turn_limit', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
+    && ['error', 'turn_limit', 'unknown', 'interrupted'].includes(replyStatus.kind);
   const busy = current.busy;
-  const activity = current.activity || status.activity;
   const summary = stale ? t('Waiting for a fresh status.', '正在等待最新状态。')
     : state.transitioning ? t('Waiting for the service to finish.', '正在等待服务完成操作。')
       : !daemon.running ? t('You can still edit settings and browse saved records.', '仍可修改设置、查看已保存的记录。')
         : paused ? t('Thinking is paused. New messages are still saved.', '思考已暂停，新消息仍会保存。')
           : !ready ? t('Waiting for the service to become ready.', '正在等待服务就绪。')
             : !live.connected ? t('Waiting for live updates.', '正在等待实时动态恢复。')
-              : state.attention?.detail || activity || (busy ? t('Thinking', '正在思考') : overview.activity?.reviewing
-                ? t('Reviewing recent experiences', '正在整理最近的经历') : t('No current activity.', '当前没有进行中的活动。'));
-
-  useEffect(() => {
-    if (autoOpenLocalChat && localChatInstance && ready) {
-      if (onOpenLocalChat) onOpenLocalChat();
-      else setLocalChatOpen(true);
-      onConsumedAutoOpenLocalChat?.();
-    }
-  }, [autoOpenLocalChat, Boolean(localChatInstance), ready]);
+              : state.attention?.detail;
 
   return html`
     <header class="overview-head">
       <h1 tabindex="-1">${t('Overview', '运行总览')}</h1>
       <${Tabs} value=${tab} onChange=${setTab} tabs=${[
         ['now', t('Status', '运行状态')],
-        ['timeline', t('All activity', '全部动态')],
         ['logs', t('Logs & trace', '日志与追踪')],
       ]} />
     </header>
@@ -481,65 +440,47 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
       <${Attention} key=${revision} issues=${issues} mainFailure=${mainFailure} state=${state} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 
+      ${showReplyStrip && html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
+        <${ReplySummary} status=${replyStatus} busy=${busy} />
+      </div>`}
       <section class="overview-summary">
-        <div class="activity-hero">
-          <${MoonScene} />
-          <div class="hero-copy">
-            <div class="row wrap hero-name">
+        <div class="service-bar">
+          <div class="service-copy">
+            <div class="row wrap service-name">
               <h2>${overview.identityName || t('Digital Life', '数字生命')}</h2>
               <${Badge} kind=${state.tone}>
-                <span class=${`dot ${state.tone}`.trim()}></span>
+                <span class=${`dot ${state.tone}`.trim()} aria-hidden="true"></span>
                 <span><span class="runtime-label">${state.label}</span>${state.phaseLabel && ` · ${state.phaseLabel}`}</span>
               <//>
-              ${state.liveNotice ? html`<${Badge} kind="warn" title=${state.liveNotice.title}><${Icon} name="alert" />${state.liveNotice.label}<//>` : null}
+              ${state.liveNotice && html`<${Badge} kind="warn" title=${state.liveNotice.title}><${Icon} name="alert" />${state.liveNotice.label}<//>`}
             </div>
-            <p>${summary}</p>
-            ${busy ? html`<p class="small">${t(`${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} requests · ${busy.completedTools ?? 0} tools`, `已进行 ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} 次请求 · ${busy.completedTools ?? 0} 次工具调用`)}</p>` : null}
-            <div class="hero-controls row wrap">
-              ${localChatInstance && daemon.running ? html`<button type="button" class="primary hero-shortcut-primary" disabled=${!ready} onClick=${openLocalChat}><${Icon} name="chat" />${t('Local chat', '本地对话')}</button>` : null}
-              ${daemon.running ? html`<button disabled=${!ready || Boolean(changing) || paused == null} onClick=${() => control([paused ? 'resume' : 'pause'])}>
-                <${Icon} name=${paused ? 'play' : 'pause'} />${changing && changing !== 'life' ? t('Updating…', '正在切换…') : paused ? t('Resume thinking', '恢复思考') : t('Pause thinking', '暂停思考')}</button>` : null}
-              <${ServiceControls} overview=${overview} refresh=${refresh} state=${state} stale=${stale} />
-              ${needsSetup && hideOnboarding ? html`<button class="ghost" onClick=${() => setHideOnboarding(false)}>${t('Show setup', '展开设置')}</button>` : null}
-            </div>
+            ${summary && html`<p>${summary}</p>`}
+            ${busy && html`<p>${t(`${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} requests · ${busy.completedTools ?? 0} tools`, `已进行 ${duration(Date.now() - busy.since)} · ${busy.requestCount ?? 0} 次请求 · ${busy.completedTools ?? 0} 次工具调用`)}</p>`}
+          </div>
+          <div class="service-controls row wrap">
+            ${daemon.running && html`<button disabled=${!ready || Boolean(changing) || paused == null} onClick=${() => control([paused ? 'resume' : 'pause'])}>
+              <${Icon} name=${paused ? 'play' : 'pause'} />${changing && changing !== 'life' ? t('Updating…', '正在切换…') : paused ? t('Resume thinking', '恢复思考') : t('Pause thinking', '暂停思考')}</button>`}
+            <${ServiceControls} overview=${overview} refresh=${refresh} state=${state} stale=${stale} />
+            ${needsSetup && hideOnboarding && html`<button class="ghost" onClick=${() => setHideOnboarding(false)}>${t('Show setup', '展开设置')}</button>`}
           </div>
         </div>
+        <div class="service-meta">
+          <div class="row">
+            <label for="live-life">${t('Autonomous life', '自主生活')}</label>
+            ${lifeEnabled == null ? '—' : html`<${Toggle} value=${lifeEnabled} label=${lifeEnabled ? t('On', '已开启') : t('Off', '已关闭')} id="live-life" accessibleName=${t('Autonomous life', '自主生活')}
+              disabled=${!ready || Boolean(changing)} onChange=${next => control(['life', next ? 'on' : 'off'])} />`}
+          </div>
+          ${daemon.running && daemon.startedAt && html`<span>${t('Uptime', '运行时长')} · ${duration(Date.now() - daemon.startedAt)}</span>`}
+          <a href="#/apps">${t('Configured apps', '已启用应用')} · ${number(overview.context?.apps?.length)} <${Icon} name="next" /></a>
+          <a href="#/workbench/health">${t('Health diagnostics', '健康诊断')} <${Icon} name="next" /></a>
+        </div>
         <${Metrics} status=${status} current=${current} context=${overview.context} budget=${overview.budget} />
-        ${overview.budget ? html`<${TodayCosts} budget=${overview.budget} />` : null}
+        ${overview.budget && html`<${TodayCosts} budget=${overview.budget} />`}
       </section>
-
-      <div class="grid2 overview-grid">
-        <div class="stack">
-          ${showReplyStrip ? html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
-            <${ReplySummary} status=${replyStatus} busy=${busy} />
-          </div>` : null}
-          ${tab === 'now' ? html`<${Moments} key=${revision} overview=${overview} live=${live} stale=${stale} compact onExpand=${() => setTab('timeline')} />` : null}
-        </div>
-        <div class="stack">
-          <${Card} class="quick-status" title=${t('Service', '运行信息')} actions=${html`<a class="feed-all" href="#/workbench/health">${t('Health', '健康诊断')} <${Icon} name="next" /></a>`}>
-            <dl>
-              <div><dt><label for="live-life">${t('Autonomous life', '自主生活')}</label></dt>
-                <dd>${lifeEnabled == null ? '—' : html`<${Toggle} value=${lifeEnabled} label=${lifeEnabled ? t('On', '已开启') : t('Off', '已关闭')} id="live-life" accessibleName=${t('Autonomous life', '自主生活')}
-                  disabled=${!ready || Boolean(changing)} onChange=${next => control(['life', next ? 'on' : 'off'])} />`}</dd></div>
-              <div><dt>${t('Uptime', '运行时长')}</dt><dd>${daemon.running && daemon.startedAt ? duration(Date.now() - daemon.startedAt) : '—'}</dd></div>
-              <div><dt>${t('Configured apps', '已启用应用')}</dt><dd><a href="#/apps">${number(overview.context?.apps?.length)} <${Icon} name="next" /></a></dd></div>
-              <div><dt>${t('Memory', '记忆条目')}</dt><dd><a href="#/memories/all">${number(status.memories ?? (Object.keys(overview.counts ?? {}).length ? Object.values(overview.counts).reduce((a, b) => a + b, 0) : null))} <${Icon} name="next" /></a></dd></div>
-            </dl>
-            <div class="quick-links">
-              <a href="#/memories/diary"><${Icon} name="diary" />${t('Diary', '翻阅日记')}</a>
-              <a href="#/memories/people"><${Icon} name="people" />${t('People', '人物印象')}</a>
-              <a href="#/analytics"><${Icon} name="analytics" />${t('Usage', '查看用量')}</a>
-            </div>
-            <${QuickTools} key=${overview.configPath} ready=${ready && overview.job?.state !== 'waiting'} />
-          <//>
-          <${Schedule} status=${status} />
-        </div>
-      </div>
+      <${QuickTools} key=${overview.configPath} ready=${ready && overview.job?.state !== 'waiting'} />
     </div>
 
-    ${tab === 'timeline' ? html`<${Moments} key=${revision} overview=${overview} live=${live} stale=${stale} />` : null}
     ${tab === 'logs' && !stale ? html`<${ActivityFeed} title=${t('Live diagnostics', '实时诊断')} instanceMeta=${overview.instanceMeta} key=${revision} items=${live.items} connected=${live.connected} />
       <${StoredRecentEvents} key=${`events-${revision}`} />` : null}
-    <div hidden=${tab !== 'logs'}><${Logs} key=${revision} /></div>
-    ${!onOpenLocalChat && localChatOpen && localChatInstance ? html`<${AppViewModal} instance=${localChatInstance} overview=${overview} live=${live} refresh=${refresh} onClose=${() => setLocalChatOpen(false)} />` : null}`;
+    <div hidden=${tab !== 'logs'}><${Logs} key=${revision} /></div>`;
 }

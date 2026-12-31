@@ -16,11 +16,11 @@ const category = kind => kind === 'social' ? 'social' : ['diary', 'growth'].incl
 const dayUrl = day => day ? `#/chronicle/${day}` : '#/chronicle';
 const entryCount = n => t(`${n} ${n === 1 ? 'entry' : 'entries'}`, `${n} 条记录`);
 // Arithmetic on calendar labels, independent of the browser's time zone and the day's duration.
-const moveDay = (day, delta) => new Date(Date.parse(`${day}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
+export const moveDay = (day, delta) => new Date(Date.parse(`${day}T00:00:00Z`) + delta * 86400000).toISOString().slice(0, 10);
 const dayLabel = day => new Date(`${day}T12:00:00Z`).toLocaleDateString(t('en-US', 'zh-CN'), {
   timeZone: 'UTC', weekday: 'long', year: 'numeric', month: 'long', day: 'numeric',
 });
-function calendar(timeZone, day) {
+export function calendar(timeZone, day) {
   const clock = new Intl.DateTimeFormat('en-GB', { timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit' });
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
   return {
@@ -253,7 +253,9 @@ function EntryBody({ instanceMeta, item, onInspect, onPreviewDrawing, clock }) {
   }
 }
 
-function Timeline({ instanceMeta, items, clock, onInspect, onPreviewDrawing }) {
+function Timeline({ instanceMeta, items, clock }) {
+  const [inspect, setInspect] = useState(null);
+  const [previewDrawing, setPreviewDrawing] = useState(null);
   const labels = { rest: t('Rest', '休息'), life_wake: t('Life wake', '生活唤醒'), online: t('Online activity', '线上探索'),
     drawing: t('Gallery', '画廊创作'), pursuit: t('Pursuit', '跨天追求'), social: t('Social', '社交互动'), diary: t('Diary', '日记') };
   return html`<ol class="chron-timeline">
@@ -265,10 +267,12 @@ function Timeline({ instanceMeta, items, clock, onInspect, onPreviewDrawing }) {
       <span class="chron-marker"><${Icon} name=${icon[item.kind]} /></span>
       <article>
         <header><strong>${item.kind === 'growth' ? memoryKindLabel(item.memoryKind) : labels[item.kind]}</strong><${Origin} item=${item} /></header>
-        <${EntryBody} instanceMeta=${instanceMeta} item=${item} onInspect=${onInspect} onPreviewDrawing=${onPreviewDrawing} clock=${clock} />
+        <${EntryBody} instanceMeta=${instanceMeta} item=${item} onInspect=${setInspect} onPreviewDrawing=${setPreviewDrawing} clock=${clock} />
       </article>
     </li>`)}
-  </ol>`;
+  </ol>
+  ${previewDrawing ? html`<${Modal} title=${previewDrawing.title || t('Drawing', '画作')} wide class="feed-lightbox" onClose=${() => setPreviewDrawing(null)} footer=${html`<a class="button ghost" href=${`/api/gallery/${encodeURIComponent(previewDrawing.id)}/image?download=true`} download>${t('Download original', '下载原图')}</a>`}><img src=${`/api/gallery/${encodeURIComponent(previewDrawing.id)}/image`} alt=${previewDrawing.description || previewDrawing.title || t('Drawing', '画作')} /><//>` : null}
+  ${inspect ? html`<${MemoryDetailModal} id=${inspect} onClose=${() => setInspect(null)} onSelectMemory=${setInspect} />` : null}`;
 }
 
 function ExportModal({ report, includeFiction, onClose }) {
@@ -429,6 +433,28 @@ function useReport(subtab, includeFiction, refresh) {
   return { ...state, reload: () => setResult({ query, data: preview, loading: true }) };
 }
 
+// Mounted only when the operator picks a day on Now. Use the same preview
+// and complete report as the archive, without requesting its date index.
+export function DayEntries({ day, instanceMeta }) {
+  const state = useReport(day, true);
+  const report = state.data;
+  if (!report) return html`<${Loading} state=${state} />`;
+  const items = report.items.filter(item => !report.partial || item.kind !== 'rest').reverse();
+  return html`<div class="chronicle now-day">
+    <div class="row between wrap">
+      <span class="small muted">${dayLabel(day)}</span>
+      <button type="button" class="ghost icon" aria-label=${t('Refresh entries', '刷新记录')}
+        disabled=${state.loading} onClick=${state.reload}><${Icon} name="refresh" /></button>
+    </div>
+    ${report.partial && (state.error ? html`<${Loading} state=${state} />`
+      : html`<p role="status">${t('Loading the rest of the day…', '正在补全当天记录…')}</p>`)}
+    ${items.length ? html`<${Timeline} instanceMeta=${instanceMeta} items=${items.slice(0, 6)}
+      clock=${calendar(report.summary.timeZone, day)} />`
+      : !report.partial && html`<p class="muted">${t('No entries for this day.', '这天还没有记录。')}</p>`}
+    ${items.length > 6 && html`<a href=${dayUrl(day)}>${t('View the full day', '查看当天全部记录')} →</a>`}
+  </div>`;
+}
+
 // A change of day or filter postpones a queued index read, but can reuse
 // one already in flight. Only an explicit refresh or invalidation replaces it.
 function useDays(refresh, waiting) {
@@ -453,16 +479,12 @@ function useDays(refresh, waiting) {
 }
 
 function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
-  const [inspect, setInspect] = useState(null);
-  const [previewDrawing, setPreviewDrawing] = useState(null);
   const [exporting, setExporting] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision(value => value + 1);
   const state = useReport(subtab, includeFiction, revision);
   const days = useDays(revision, state.loading);
   useLayoutEffect(() => {
-    setInspect(null);
-    setPreviewDrawing(null);
     setExporting(false);
   }, [subtab, includeFiction, revision]);
   useLayoutEffect(() => {
@@ -498,7 +520,7 @@ function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction
           <button class="tiny ghost" onClick=${() => setNewest(value => !value)}>${newest ? t('↓ Newest first', '↓ 从晚到早') : t('↑ Oldest first', '↑ 从早到晚')}</button>
         </div>
         ${partial ? null : html`<${HourStrip} items=${items} clock=${clock} />`}
-        <${Timeline} instanceMeta=${instanceMeta} items=${items} clock=${clock} onInspect=${setInspect} onPreviewDrawing=${setPreviewDrawing} />
+        <${Timeline} instanceMeta=${instanceMeta} items=${items} clock=${clock} />
       ` : partial ? null : report.items.length || !includeFiction ? html`
         <${EmptyState} icon=${html`<${Icon} name="search" />`} title=${t('No entries match these filters', '当前筛选下没有记录')}
           action=${html`<button onClick=${() => { setFilter('all'); setIncludeFiction(true); }}>${t('Show everything', '查看全部')}</button>`} />
@@ -508,8 +530,6 @@ function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction
           : t('Autonomous life is off. You can turn it on in Overview or start a local chat.', '自主生活已关闭。可以在总览开启「自主生活」，也可以去本地对话聊几句。')}
         action=${!report.lifeEnabled ? html`<a class="button" href="#/overview">${t('Go to Overview', '前往总览')}</a>` : null} />`}
       ${exporting && !partial ? html`<${ExportModal} report=${report} includeFiction=${includeFiction} onClose=${() => setExporting(false)} />` : null}
-      ${previewDrawing ? html`<${Modal} title=${previewDrawing.title || t('Drawing', '画作')} wide class="feed-lightbox" onClose=${() => setPreviewDrawing(null)} footer=${html`<a class="button ghost" href=${`/api/gallery/${encodeURIComponent(previewDrawing.id)}/image?download=true`} download>${t('Download original', '下载原图')}</a>`}><img src=${`/api/gallery/${encodeURIComponent(previewDrawing.id)}/image`} alt=${previewDrawing.description || previewDrawing.title || t('Drawing', '画作')} /><//>` : null}
-      ${inspect ? html`<${MemoryDetailModal} id=${inspect} onClose=${() => setInspect(null)} onSelectMemory=${setInspect} />` : null}
     `}
   </div>`;
 }

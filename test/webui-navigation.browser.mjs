@@ -70,12 +70,13 @@ async function open(width, height, colorScheme, lang = 'en') {
 
 const parents = { participation: 'apps', access: 'config' };
 const headings = {
-  now: 'Recent activity', library: 'Apps', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
+  now: 'Life chronicle', library: 'Apps', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
   gallery: 'Gallery', apps: 'Apps & accounts', participation: 'Group participation', models: 'Models & credentials',
   persona: 'Persona & prompt', config: 'Configuration', access: 'Life access', analytics: 'Usage & cost', workbench: 'Health & evaluation',
 };
 const tabs = {
-  overview: { now: 'Status', timeline: 'All activity', logs: 'Logs & trace' },
+  now: { recent: 'Recent', today: 'Today', yesterday: 'Yesterday', timeline: 'All activity' },
+  overview: { now: 'Status', logs: 'Logs & trace' },
   memories: { diary: 'Diary timeline', people: 'People & impressions', all: 'All memories' },
   apps: { active: 'My apps', catalog: 'Add Apps' },
   models: { main: 'Primary', credentials: 'Credentials', providers: 'Providers', review: 'Review', compaction: 'Compaction', embedding: 'Embeddings', drawing: 'Drawing' },

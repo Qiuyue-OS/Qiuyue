@@ -186,7 +186,6 @@ export function App({ initial }) {
   const { overview, error, refresh } = useOverview(initial);
   const accessLost = error?.status === 401 || error?.status === 403;
   const [wizardActive, setWizardActive] = useState(() => shouldOpenSetup(initial, location.hash));
-  const [autoOpenLocalChat, setAutoOpenLocalChat] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const live = useLive();
@@ -283,7 +282,7 @@ export function App({ initial }) {
           if (opts?.openLife) { setWizardActive(false); location.hash = '#/now'; return; }
           setWizardActive(false);
           window.scrollTo?.(0, 0);
-          if (opts?.openLocalChat) setAutoOpenLocalChat(true);
+          if (opts?.openLocalChat) { location.hash = '#/conversations/local'; return; }
           if (location.hash !== '#/overview') location.hash = '#/overview';
         }}
       />
@@ -405,9 +404,7 @@ export function App({ initial }) {
           live=${live}
           refresh=${refresh}
           subtab=${route.subtab}
-          onOpenLocalChat=${current.id === 'overview' ? () => { location.hash = '#/conversations/local'; } : openLocalChat}
-          autoOpenLocalChat=${current.id === 'overview' && autoOpenLocalChat}
-          onConsumedAutoOpenLocalChat=${() => setAutoOpenLocalChat(false)}
+          onOpenLocalChat=${openLocalChat}
         />
         <//>
       </main>

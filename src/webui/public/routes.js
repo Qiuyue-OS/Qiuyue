@@ -41,13 +41,15 @@ export const groups = [
 ].map(group => ({ ...group, items: pages.filter(page => page.group === group.id && !page.parent) }));
 
 export function parseRoute(hash) {
-  const [head = 'overview', ...rest] = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const [requested = 'overview', ...rest] = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const movedTimeline = requested === 'overview' && rest[0] === 'timeline';
+  const head = movedTimeline ? 'now' : requested;
   const page = pages.find(item => item.id === head || item.alias === head) ?? pages.find(item => item.id === 'overview');
   const entryId = page.parent ?? page.id;
   const sections = pages.filter(item => item.id === entryId || item.parent === entryId);
   // Keep #/prompt as written, and preserve the suffix when canonicalizing #/plugins.
   const alias = page.alias === head;
   const [subtab = '', detail = ''] = alias && page.aliasTab ? [page.aliasTab] : rest;
-  const replace = alias && !page.aliasTab ? '#/' + [page.id, ...rest].join('/') : undefined;
+  const replace = movedTimeline ? '#/now/timeline' : alias && !page.aliasTab ? '#/' + [page.id, ...rest].join('/') : undefined;
   return { page, entryId, sections, subtab, detail, replace };
 }

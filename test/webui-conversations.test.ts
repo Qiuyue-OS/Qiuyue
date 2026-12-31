@@ -7,6 +7,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html } from '../src/webui/public/lib.js';
 import { ConversationsPage } from '../src/webui/public/pages/conversations.js';
+import { NowPage } from '../src/webui/public/pages/now.js';
 import { Overview } from '../src/webui/public/pages/overview.js';
 
 const live = { connected: true, status: {}, items: [] };
@@ -274,6 +275,47 @@ test('the legacy Local Chat fallback is offered only when the directory API is a
   assert.equal(root.querySelector('.conversation-row, .thread-dock'), null);
 });
 
+test('Now orders plans by profile date, preserves tied commitments and hides outdated private state', async t => {
+  const { root, show, click } = mount(t, () => Response.json({ revision: 'r', items: [] }));
+  const midnight = Date.parse('2027-01-01T00:00:00+08:00');
+  t.mock.timers.enable({ apis: ['Date'], now: midnight - 120000 });
+  const status = {
+    ...overview.status, lifeEnabled: true, activity: 'Earlier activity',
+    wakes: [
+      { id: 'rest', dueAt: midnight + 90000, title: 'Listen later', kind: 'life', rest: true, status: 'pending' },
+      { id: 'dropped', dueAt: midnight - 30000, title: 'Removed', kind: 'life', status: 'cancelled' },
+      { id: '1', dueAt: midnight, title: 'First promise', kind: 'commitment', status: 'pending' },
+      { id: '2', dueAt: midnight, title: 'Second promise', kind: 'commitment', status: 'pending' },
+      { id: '3', dueAt: midnight - 180000, title: 'Early plan', kind: 'life', status: 'queued' },
+    ],
+    pursuits: Array.from({ length: 4 }, (_, i) => ({
+      id: i, title: 'Project ' + i, updatedAt: midnight - 600000, progress: 'Progress ' + i, fictional: i === 0,
+    })),
+  };
+  const profile = { ...overview, timeZone: 'Asia/Shanghai', status, onboarding: { ...overview.onboarding, localChatInstalled: false } };
+  const snapshot = { ...live, status: { activity: 'Current activity' } };
+  const display = (extra: object = {}) => show(html`<${NowPage} overview=${profile} live=${snapshot} ...${extra} />`);
+  await display();
+  assert.match(root.textContent!, /Current activity/);
+  assert.doesNotMatch(root.textContent!, /Earlier activity|Removed|Progress 3/);
+  assert.deepEqual([...root.querySelectorAll('.now-plan time')].map(node => node.textContent), ['23:57', '00:00', '00:00', '00:01']);
+  assert.match(root.querySelector('.now-upcoming')!.textContent!, /Queued.*Early plan.*Tomorrow.*2027-01-01.*First promise.*Second promise.*Rest/s);
+  assert.match(root.querySelector('.now-project')!.textContent!, /Fiction/);
+  assert.ok(root.querySelector('.now-project a[href="#/chronicle/2026-12-31"]'));
+  await click('.now-pursuits .now-more');
+  assert.match(root.textContent!, /Progress 3/);
+  await display({ stale: true });
+  assert.doesNotMatch(root.textContent!, /Current activity|Early plan|promise|Project/);
+  await display({ live: { ...snapshot, items: [{ type: 'system', id: 'trace:7', title: 'memory_forgotten' }] } });
+  assert.doesNotMatch(root.textContent!, /Current activity|Early plan|promise|Project/);
+  await display({ accessLost: true });
+  assert.equal(root.querySelector('.now-page'), null);
+  await show(html`<${Overview} overview=${profile} live=${snapshot} />`);
+  assert.doesNotMatch(root.textContent!, /Current activity|Earlier activity|Early plan|promise|Project|All activity/);
+  assert.ok(root.querySelector('#live-life'));
+  assert.ok(root.querySelector('.overview-tools'));
+});
+
 test('only the verified life projection can populate either feed, including on errors and when chat dominates the live buffer', async t => {
   const paths: string[] = [];
   const item = { category: 'read', at: 900, id: 'record-1', title: 'Autonomous reading', provenance: { verified: true } };
@@ -289,8 +331,12 @@ test('only the verified life projection can populate either feed, including on e
   const snapshot = { ...live, items: Array.from({ length: 300 }, (_, index) => ({
     id: 'e:' + index, type: 'environment', eventKind: 'message', at: index, text: 'Incoming chat',
   })) };
-  const display = (tab: string) => show(html`<${Overview} overview=${overview} live=${snapshot} subtab=${tab} />`);
-  await display('now');
+  await show(html`<${Overview} overview=${overview} live=${snapshot} />`);
+  assert.deepEqual(paths, [], 'management does not read the life feed');
+  assert.doesNotMatch(root.textContent!, /Autonomous reading|Incoming chat/);
+  const profile = { ...overview, onboarding: { ...overview.onboarding, localChatInstalled: false } };
+  const display = (tab: string) => show(html`<${NowPage} overview=${profile} live=${snapshot} subtab=${tab} />`);
+  await display('recent');
   assert.match(root.textContent!, /Autonomous reading/);
   assert.doesNotMatch(root.textContent!, /Incoming chat|Recent actions/);
   await display('timeline');

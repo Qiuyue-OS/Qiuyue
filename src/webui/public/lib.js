@@ -379,7 +379,7 @@ export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, c
     </div></div>`;
 
   // Mount every modal in a top-level portal on document.body so ancestor
-  // stacking contexts (e.g. .activity-hero isolation, .topbar sticky z-index)
+  // stacking contexts (e.g. .topbar sticky z-index)
   // can never trap the backdrop below unrelated page controls.
   useLayoutEffect(() => {
     const previous = document.activeElement;

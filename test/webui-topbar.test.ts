@@ -220,8 +220,8 @@ test('topbar and hero use live health, keep pause and disconnect priority, and l
     assert.equal(top.textContent?.trim(), label);
     assert.equal(top.getAttribute('href'), href);
     assert.equal(top.getAttribute('data-runtime-tone'), tone);
-    assert.equal(root.querySelector('.hero-name .runtime-label')?.textContent, label);
-    assert.ok(root.querySelector(`.hero-name .badge.${tone} .dot.${tone}`));
+    assert.equal(root.querySelector('.service-name .runtime-label')?.textContent, label);
+    assert.ok(root.querySelector(`.service-name .badge.${tone} .dot.${tone}`));
     const notices = root.querySelectorAll('.attention-item');
     assert.equal(notices.length, cause ? 1 : 0);
     if (cause) assert.equal(notices[0]!.querySelector('span')?.textContent, cause);
@@ -236,7 +236,7 @@ test('topbar and hero use live health, keep pause and disconnect priority, and l
     check(label, tone, href, cause);
     if (cause) assert.equal(root.querySelector('.attention-list a')?.getAttribute('href'), href);
     if (health.category === 'rejected') {
-      assert.match(root.querySelector('.hero-copy p')!.textContent!, /检查模型设置/);
+      assert.match(root.querySelector('.service-copy p')!.textContent!, /检查模型设置/);
       assert.doesNotMatch(root.textContent!, /请检查消息内容/);
     }
     await emitLive({ type: 'change', change: { type: 'status', status: { paused: true, health } } });
@@ -525,10 +525,11 @@ test('topbar always shows identity name and true runtime state across overview s
   };
 
   assertConsistentPaused('overview/now');
-  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /秋月.*已暂停/);
+  assert.match(root.querySelector('.service-bar .service-name')?.textContent ?? '', /秋月.*已暂停/);
 
   await navigate('#/overview/timeline');
-  assertConsistentPaused('overview/timeline');
+  assertConsistentPaused('now/timeline');
+  assert.ok(root.querySelector('.now-page .autonomous-feed'));
   await navigate('#/overview/logs');
   assertConsistentPaused('overview/logs');
   await navigate('#/chronicle');
@@ -542,7 +543,7 @@ test('topbar always shows identity name and true runtime state across overview s
   assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), '运行中');
   assert.ok(root.querySelector('.topbar .connection-state .dot.ok'));
   assert.doesNotMatch(root.querySelector('.topbar')?.textContent ?? '', /控制面板|实时更新中/);
-  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /运行中 · 空闲/);
+  assert.match(root.querySelector('.service-bar .service-name')?.textContent ?? '', /运行中 · 空闲/);
 });
 
 test('SSE disconnect and reconnect notices stay independent from paused/running state and disappear on recovery', async t => {
@@ -565,7 +566,7 @@ test('SSE disconnect and reconnect notices stay independent from paused/running 
   assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), '已暂停');
   assert.equal(root.querySelector('.topbar .live-notice')?.textContent?.trim(), '实时重连中');
   assert.match(root.querySelector('.topbar .live-notice')?.getAttribute('title') ?? '', /网页连接中断/);
-  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /已暂停.*实时重连中/);
+  assert.match(root.querySelector('.service-bar .service-name')?.textContent ?? '', /已暂停.*实时重连中/);
 
   // Daemon mirror disconnect while paused on another page: still shows both 已暂停 and 动态未连接
   await navigate('#/chronicle');
@@ -620,7 +621,7 @@ test('SSE disconnect while running keeps Running primary state, and error/loadin
   assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Running');
   assert.ok(root.querySelector('.topbar .connection-state .dot.ok'));
   assert.equal(root.querySelector('.topbar .live-notice')?.textContent?.trim(), 'Live feed disconnected');
-  assert.match(root.querySelector('.activity-hero .hero-name')?.textContent ?? '', /Running.*Live feed disconnected/);
+  assert.match(root.querySelector('.service-bar .service-name')?.textContent ?? '', /Running.*Live feed disconnected/);
 
   // Poll error -> Status unavailable, no duplicate SSE pill, refresh-error banner visible
   mode = 'error';
@@ -737,7 +738,7 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
     Object.defineProperty(file, 'files', { value: [{ name: 'fixture.png', type: 'image/png', size: 1 }] });
     file.dispatchEvent(new window.Event('change'));
   });
-  for (const path of ['#/overview', '#/overview/timeline', '#/overview']) {
+  for (const path of ['#/overview', '#/overview/logs', '#/overview']) {
     await navigate(path);
     assert.equal(input()?.value, 'unsent');
     assert.ok(document.querySelector('.local-chat-attachments img'));

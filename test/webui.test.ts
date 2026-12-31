@@ -283,11 +283,9 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
   });
   const snapshot = (title: string) => push({ type: 'snapshot', connected: true, items: [trace(title)], status: { activity: 'Live activity marker' } });
   await snapshot('Initial title');
-  // The overview shortcut routes to the new page. The top bar still opens
-  // this in-place Local Chat view and its opt-in inspector.
-  await act(() => { root.querySelector<HTMLElement>('.hero-shortcut-primary')!.click(); });
-  assert.equal(location.hash, '#/conversations/local');
-  location.hash = '';
+  assert.equal(root.querySelector('.hero-shortcut-primary'), null);
+  assert.ok(root.querySelector('.daily-nav a[href="#/conversations"]'));
+  // Management keeps a single in-place shortcut for the opt-in inspector.
   await act(() => { root.querySelector<HTMLElement>('.top-chat')!.click(); });
   await t.waitFor(() => assert.equal(root.querySelector('.app-view-item-title')?.textContent, historyTitle));
   assert.equal(root.querySelector('#thought-xray'), null);
@@ -302,7 +300,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     () => act(() => { source.onerror(); }),
   ]) {
     await push({ type: 'change', change: { type: 'item', item: trace('Private title') } });
-    assert.match(root.querySelector('.activity-hero')!.textContent!, /Live activity marker/);
+    assert.doesNotMatch(root.querySelector('.overview-now')!.textContent!, /Live activity marker/);
     assert.equal(root.querySelector('.tabs .tab-count'), null, 'the autonomous feed must not count thought traces');
     assert.match(root.querySelector('.thought-xray-card')!.textContent!, /Private title/);
     await act(() => { root.querySelector<HTMLElement>('.thought-xray-recall button')!.click(); });
@@ -312,7 +310,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     historyTitle += ' updated';
     await disconnect();
     assert.ok(!root.querySelector('.thought-xray-card'), 'disconnect must remove the previous X-Ray card');
-    assert.doesNotMatch(root.querySelector('.activity-hero')!.textContent!, /Live activity marker/);
+    assert.doesNotMatch(root.querySelector('.service-bar')!.textContent!, /Live activity marker/);
     assert.ok(!root.querySelector('.app-view-item-title'), 'room history can also be forgotten offline');
     assert.match(root.querySelector('#thought-xray')!.textContent!, /disconnect|connection lost/i);
     assert.doesNotMatch(root.textContent!, /Private title|Private detail|Live activity marker/);

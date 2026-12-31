@@ -882,11 +882,11 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
         mountRoot,
       );
       const phaseExpected = lang === 'zh' ? '运行中 · 思考中' : 'Running · Thinking';
-      await waitUntil(() => root.querySelector('.hero-name .badge')?.textContent === phaseExpected, `${lang}: Overview embodiment phase badge rendered`);
+      await waitUntil(() => root.querySelector('.service-name .badge')?.textContent === phaseExpected, `${lang}: Overview embodiment phase badge rendered`);
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: Overview unmounted`);
 
-      // 4. Overview: First-run onboarding card, Local chat shortcut, and explicit silent reply-status strip
+      // 4. A ready installation needs no setup or social prompts in management.
       render(
         lib.html`<${Overview}
           overview=${{
@@ -938,12 +938,9 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
           refresh=${() => {}} />`,
         mountRoot,
       );
-      await waitUntil(
-        () => Boolean(root.querySelector('.onboarding-card'))
-          && Boolean(root.querySelector('.hero-shortcut-primary'))
-          && root.innerHTML.includes(lang === 'zh' ? '本次选择不回复' : 'Chose not to reply'),
-        `${lang}: Overview rendered onboarding card, local-chat shortcut, and silent status strip`,
-      );
+      await waitUntil(() => !!root.querySelector('.service-name .badge'), `${lang}: service status rendered`);
+      assert.equal(root.querySelector('.onboarding-card, .hero-shortcut-primary, .reply-status-strip'), null);
+      assert.ok(root.querySelector('#live-life'));
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: Overview onboarding unmounted`);
     }
