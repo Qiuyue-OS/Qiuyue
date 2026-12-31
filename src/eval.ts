@@ -135,6 +135,12 @@ export interface EvalReport {
   results: EvalCaseResult[];
 }
 
+export interface EvalProgress {
+  completed: number;
+  total: number;
+  caseId: string;
+}
+
 export interface EvalOptions {
   config: Config;
   role?: 'main' | 'review';
@@ -146,6 +152,8 @@ export interface EvalOptions {
   cases?: readonly (EvalCase | DeclarativeEvalCase)[];
   caseIds?: readonly string[];
   timeoutMs?: number;
+  /** Counts selected cases once, regardless of repeat runs or pass/fail outcomes. */
+  onCaseStart?: (progress: EvalProgress) => void;
 }
 
 const EVAL_ADAPTER_ID = 'chat_main';
@@ -1403,6 +1411,7 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   const categories = new Map<EvalCategory, { passed: number; total: number }>();
   let passed = 0;
   for (const item of selectedCases) {
+    options.onCaseStart?.({ completed: results.length, total: selectedCases.length, caseId: item.id });
     const attempts = [];
     for (let i = 0; i < runs; i++) {
       if (session) await session.wait();

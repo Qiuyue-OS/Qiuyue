@@ -23,6 +23,40 @@ const categoryTone = cat => ({
 
 const evalBilling = entry => entry.billingMode === 'subscription' ? ' · ' + t('ChatGPT plan', 'ChatGPT 订阅') : '';
 
+function EvalProgress({ id, count }) {
+  const [elapsed, setElapsed] = useState(0);
+  const { data, error, poll } = useAsync(signal => id ? api(`/api/eval/progress/${id}`, {
+    signal, sensitive: true, reloadOnSignOut: false,
+  }) : null, [id], { retainOnError: true });
+  // Account checks can outlast the server's progress record on either side of the POST.
+  const latest = useRef({ completed: 0, total: count });
+  if (data) latest.current = data;
+  useEffect(() => {
+    if (!id) return;
+    const started = Date.now();
+    const timer = setInterval(() => {
+      setElapsed(Date.now() - started);
+      if (!document.hidden) void poll();
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [id, poll]);
+
+  const { total, caseId } = latest.current;
+  const completed = id ? latest.current.completed : total;
+  return html`<div class="eval-progress small">
+    <div class="row between wrap">
+      <strong role="status">${t(`${completed} / ${total} completed`, `已完成 ${completed} / ${total}`)} · ${percent(completed / total, 0)}</strong>
+      <span class="muted">${t('Elapsed', '已用时')} ${duration(elapsed)}</span>
+    </div>
+    <progress aria-label=${t('Evaluation progress', '评测进度')} max=${total} value=${completed}></progress>
+    <div class="muted">${!id ? t('Loading report…', '正在加载报告…')
+      : error ? t('Reconnecting for progress updates…', '正在重新获取评测进度…')
+      : !data && caseId ? t('Waiting for report…', '正在等待报告…')
+      : caseId ? html`${t('Running', '正在评测')} <span class="mono">${caseId}</span>`
+      : t('Preparing evaluation…', '正在准备评测…')}</div>
+  </div>`;
+}
+
 function EvalWorkbench({ overview }) {
   const [role, setRole] = useState('main');
   const casesState = useAsync(signal => api(`/api/eval/cases?role=${encodeURIComponent(role)}`, { signal }), [role]);
@@ -30,6 +64,7 @@ function EvalWorkbench({ overview }) {
   const [selectedCases, setSelectedCases] = useState([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [running, execute] = useOperation();
+  const [progressId, setProgressId] = useState(null);
   const config = useAsync(signal => api('/api/config', { signal }));
   const secrets = useAsync(signal => api('/api/secrets', { signal, sensitive: true }));
   const review = useRevisionReview(snapshot => { config.set(snapshot.config); secrets.set(snapshot.secrets); });
@@ -77,10 +112,13 @@ function EvalWorkbench({ overview }) {
     const picked = (selectedCases ?? []).filter(id => validIds.has(id));
     if (!picked.length) { failed(new Error(t('Select at least one eval case.', '请至少选择一个评测用例。'))); return; }
     try {
-      const body = { role, caseIds: picked, configHash: config.data.hash, secretRevision };
+      const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
+      setProgressId(id);
+      const body = { role, caseIds: picked, configHash: config.data.hash, secretRevision, progressId: id };
       const { entry } = session ? await session.run('/api/eval/run', { ...body, model }, session.view.version, 0)
         : await api('/api/eval/run', { method: 'POST', sensitive: true, body });
       if (current.current !== version) return;
+      setProgressId(null);
       await historyState.reload();
       if (current.current !== version) return;
       setActiveId(entry.runId);
@@ -130,7 +168,8 @@ function EvalWorkbench({ overview }) {
       ${session ? html`<${PlanStatus} session=${session} />
         <div class="row wrap"><a href="#/models">${t('Check ChatGPT account', '查看 ChatGPT 账号')}</a>
           ${!session.view.status?.quotaExceeded && !session.view.status?.retryAt ? html`<${UsageLink} />` : null}</div>` : null}
-      ${!casesLoadedForRole ? html`<${Loading} state=${casesState} />` : html`
+      ${running ? html`<${EvalProgress} id=${progressId} count=${selectedCases.length} />`
+        : !casesLoadedForRole ? html`<${Loading} state=${casesState} />` : html`
         <div class="row between wrap">
           <div class="row wrap">
             <span class="muted small">${t(`${selectedCases?.length ?? 0} of ${allCases.length} built-in cases selected`, `已选 ${selectedCases?.length ?? 0} / ${allCases.length} 个内置用例`)}</span>

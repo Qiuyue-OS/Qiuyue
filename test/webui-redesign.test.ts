@@ -417,10 +417,12 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
   assert.equal(reviewCases.body.cases[0].id, builtinReviewEvalCases[0]!.id);
   assert.ok(!reviewCases.body.cases.some((c: any) => c.id === 'silence_technical_chatter'));
 
+  const progress: unknown[] = [];
   const mockModelServer = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    progress.push((await call('/api/eval/progress/mock-run')).body);
     const chunk = {
       id: 'eval-run', object: 'chat.completion.chunk', created: 1, model: body.model,
       choices: [{ index: 0, delta: { role: 'assistant', content: 'Quiet.' }, finish_reason: 'stop' }],
@@ -443,12 +445,18 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
       method: 'POST',
       body: {
         role: 'main', model, secretRevision: (await call('/api/secrets')).body.revision,
-        caseIds: ['silence_technical_chatter'],
+        progressId: 'mock-run',
+        caseIds: ['silence_chorus', 'silence_technical_chatter', 'silence_chorus'],
       },
     });
     assert.equal(run.status, 200);
     assert.equal(run.body.entry.ok, true);
-    assert.equal(run.body.entry.passed, 1);
+    assert.equal(run.body.entry.passed, 2);
+    assert.deepEqual(progress, [
+      { completed: 0, total: 2, caseId: 'silence_technical_chatter' },
+      { completed: 1, total: 2, caseId: 'silence_chorus' },
+    ]);
+    assert.equal((await call('/api/eval/progress/mock-run')).body, null);
     const historyFile = join(dir, 'data/webui/eval-history.json');
     assert.ok(existsSync(historyFile));
     assert.ok(!readFileSync(historyFile, 'utf8').includes('sk-secret-do-not-leak-9999'), 'eval history never persists credential values');

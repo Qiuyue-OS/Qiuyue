@@ -1,6 +1,24 @@
 /* ==========================================================================
    Eval, Replay & Health Workbench
    ========================================================================== */
+.eval-progress {
+  display: grid;
+  gap: var(--space-compact);
+  margin-top: var(--space-field);
+  font-variant-numeric: tabular-nums;
+}
+.eval-progress progress {
+  width: 100%;
+  height: 8px;
+  appearance: none;
+  border: 0;
+  border-radius: var(--radius-pill);
+  overflow: hidden;
+  background: var(--panel-3);
+}
+.eval-progress progress::-webkit-progress-bar { background: transparent; }
+.eval-progress progress::-webkit-progress-value { background: var(--accent-fill); border-radius: inherit; transition: width var(--motion-reveal) ease; }
+.eval-progress progress::-moz-progress-bar { background: var(--accent-fill); border-radius: inherit; }
 .eval-case-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

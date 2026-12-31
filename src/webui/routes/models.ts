@@ -5,7 +5,7 @@ import { CredentialConflictError, createRedactionSecretSource } from '../../cred
 import { modelReadiness, modelUse } from '../../model.js';
 import { LOCAL_NO_AUTH } from '../../model-config.js';
 import { probeModel } from '../../probe.js';
-import { builtinEvalCases, builtinReviewEvalCases, evalModel } from '../../eval.js';
+import { builtinEvalCases, builtinReviewEvalCases, evalModel, type EvalProgress } from '../../eval.js';
 import { ConflictError } from '../files.js';
 import { allowsSetupEnvironment, catalog, remoteModelList, testEmbedding, testModel, type ProviderProfile } from '../providers.js';
 import { diagnoseError, safeDetail } from '../diagnostics.js';
@@ -152,7 +152,11 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
     if (!ctx.evalHistory().remove(id)) throw new HttpError(404, 'Eval history entry not found.');
     return { removed: true, runId: id };
   });
-  const evaluate = ({ body, origin }: Parameters<Handler>[0]) => {
+  // Only the original POST runs the suite and records its report. Readers see
+  // just the current built-in case and counts for their in-flight request.
+  const activeEvals = new Map<string, EvalProgress>();
+  routes.on('GET', '/api/eval/progress/:id', ({ params }) => activeEvals.get(params[0]!) ?? null);
+  const evaluate = ({ body, origin }: Parameters<Handler>[0], onCaseStart?: (progress: EvalProgress) => void) => {
     const current = ctx.current();
     const { config } = current;
     if (!config) throw new HttpError(400, 'Fix configuration errors before running behavioral evaluation.');
@@ -170,6 +174,7 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
     return evalModel({
       config,
       role,
+      onCaseStart,
       ...(body.model ? { modelOverride: body.model } : {}),
       credential: target.apiKeyEnv === DEEPSEEK ? confirmedDeepSeekReader(credentials.get, credentials.revision)
         : inline ? name => name === target.apiKeyEnv ? inline : undefined : credentials.get,
@@ -179,10 +184,18 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
   };
   routes.on('POST', '/api/eval/model', evaluate);
   routes.on('POST', '/api/eval/run', async request => {
-    const report = await evaluate(request);
-    // Persist only the case IDs from the sanitized report.
-    const entry = ctx.evalHistory().record(report.role, report);
-    return { entry, report };
+    const id = request.body.progressId;
+    if (id !== undefined && (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || activeEvals.has(id))) {
+      throw new HttpError(400, 'Invalid or already active evaluation progress ID.');
+    }
+    try {
+      const report = await evaluate(request, id ? progress => activeEvals.set(id, progress) : undefined);
+      // Persist only the case IDs from the sanitized report.
+      const entry = ctx.evalHistory().record(report.role, report);
+      return { entry, report };
+    } finally {
+      if (id) activeEvals.delete(id);
+    }
   });
 
   routes.on('POST', '/api/test/embedding', ({ body }) => {

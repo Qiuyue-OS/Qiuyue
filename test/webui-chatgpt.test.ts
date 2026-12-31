@@ -662,6 +662,51 @@ test('eval history marks only subscription entries and does not replay the suite
   assert.equal(evals[0]!.body.configHash, 'h');
 });
 
+test('the workbench follows one subscription evaluation through progress read failures and stops polling on completion', async t => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1000 });
+  const run = deferred<any>();
+  const cases = [{ id: 'first' }, { id: 'second' }];
+  let polls = 0;
+  const { show, mount, calls, click, update } = dom(t, path => {
+    if (path === '/api/config') return { raw: { model: { apiKeyEnv: CHATGPT } }, hash: 'h' };
+    if (path === '/api/eval/history') return { entries: [] };
+    if (path === '/api/eval/cases?role=main') return { role: 'main', cases };
+    if (path === '/api/eval/run') return run.promise;
+    if (path.startsWith('/api/eval/progress/')) {
+      polls++;
+      if (polls === 1) return Response.json(null); // The account check can precede the POST.
+      if (polls === 2) return Response.json({}, { status: 503 });
+      if (polls === 4) return Response.json(null); // The report arrived at the server before the client.
+      return { completed: 1, total: 2, caseId: 'second' };
+    }
+  });
+  await show(html`<${WorkbenchPage} overview=${{}} live=${{}} subtab="eval" />`);
+  await update(() => {});
+  await click('Run 2');
+  const progress = () => mount.querySelector('.eval-progress')?.textContent ?? '';
+  assert.match(progress(), /0 \/ 2 completed · 0%/);
+  await update(() => t.mock.timers.tick(1000));
+  assert.match(progress(), /Reconnecting/);
+  await update(() => t.mock.timers.tick(1000));
+  assert.match(progress(), /1 \/ 2 completed · 50%/);
+  assert.match(progress(), /Elapsed 2s/);
+  assert.match(progress(), /Running second/);
+  assert.equal(mount.querySelector('progress')!.getAttribute('aria-label'), 'Evaluation progress');
+  await update(() => t.mock.timers.tick(1000));
+  assert.match(progress(), /1 \/ 2 completed · 50%/);
+  assert.match(progress(), /Waiting for report/);
+  const requests = calls.filter(c => c.path === '/api/eval/run');
+  assert.equal(requests.length, 1);
+  const { progressId } = requests[0]!.body;
+  assert.ok(progressId);
+  assert.ok(calls.filter(c => c.path.startsWith('/api/eval/progress/'))
+    .every(c => c.method === 'GET' && c.path === '/api/eval/progress/' + progressId));
+  await update(() => run.resolve({ entry: { runId: 'one', passed: 1, total: 2, score: 0.5 } }));
+  assert.equal(mount.querySelector('progress'), null);
+  await update(() => t.mock.timers.tick(5000));
+  assert.equal(polls, 4);
+});
+
 test('initial setup can log out an inactive account by ID without reading a sibling configuration', async t => {
   const status = signed();
   const { show, mount, click, select, calls } = dom(t, (path, body) => {

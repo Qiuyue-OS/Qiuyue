@@ -144,6 +144,7 @@ POST /api/probe/model operator 401 403 403
 GET /api/eval/cases operator 401 403 200
 GET /api/eval/history operator 401 403 200
 DELETE /api/eval/history/:id operator 401 403 403
+GET /api/eval/progress/:id operator 401 403 200
 POST /api/eval/model operator 401 403 403
 POST /api/eval/run operator 401 403 403
 GET /api/replay-drafts operator 401 403 200

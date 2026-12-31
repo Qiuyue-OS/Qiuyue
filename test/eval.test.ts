@@ -33,6 +33,7 @@ import {
   hasSourceRefInContent,
   hasStageDirections,
   type DeclarativeEvalCase,
+  type EvalProgress,
 } from '../src/eval.js';
 import { config } from './helpers.js';
 
@@ -138,10 +139,17 @@ test('evalModel counts independent attempts, preserving a failing example for a 
     if (lastObservationText(messages).includes('nginx') && ++attempt === 2) return answer(say('我来帮忙！'));
     return answer('Quiet.');
   });
+  const progress: EvalProgress[] = [];
   const report = await evalModel({
     config: evalCfg(), backend, runs: 2,
     caseIds: ['silence_technical_chatter', 'silence_peer_back_and_forth', 'single_message_default'],
+    onCaseStart: state => progress.push(state),
   });
+  assert.deepEqual(progress, [
+    { completed: 0, total: 3, caseId: 'silence_technical_chatter' },
+    { completed: 1, total: 3, caseId: 'silence_peer_back_and_forth' },
+    { completed: 2, total: 3, caseId: 'single_message_default' },
+  ]);
   assert.equal(report.role, 'main');
   assert.equal(report.thinkingLevel, 'off');
   assert.equal(report.runs, 2);
