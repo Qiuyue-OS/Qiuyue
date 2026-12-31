@@ -41,14 +41,23 @@ const SNOWBALL_THRESHOLD = 4;
 
 /** A corrected page request can repair the same lookup. Split ID batches
  * repair only the memories actually returned, never an unrelated read. */
-function reviewTargets(result: ToolResultMessage, args: Record<string, unknown>): unknown[] {
+function reviewTargets(store: Store, result: ToolResultMessage, args: Record<string, unknown>): unknown[] {
+  const eventId = () => {
+    if (typeof args.id !== 'string') return args.id;
+    try { return store.resolve(args.id); }
+    catch { return args.id; } // An unknown or ambiguous reference still has its own unresolved lookup.
+  };
   switch (result.toolName) {
     case 'read_chat_record': return [[args.conversation, args.person, args.query]];
-    case 'read_event':
+    case 'read_event': return [eventId()];
     case 'read_context':
     case 'inspect_actions': return [args.id];
-    case 'view_event_image':
-    case 'view_event_media': return [[args.id, args.index ?? 0, args.url]];
+    case 'view_event_image': {
+      const url = typeof args.url === 'string' ? args.url.replaceAll('&amp;', '&') : args.url;
+      // Without a selector only a single image can be opened, at index zero.
+      return [[eventId(), args.index ?? (url == null ? 0 : undefined), url ?? undefined]];
+    }
+    case 'view_event_media': return [[eventId(), args.index ?? 0]];
     case 'recall': {
       const ids = [args.id, ...(Array.isArray(args.ids) ? args.ids : [])].filter(id => typeof id === 'string' && id);
       if (ids.length) return result.isError ? ids : recalledEntries(result).map(entry => entry.id);
@@ -712,7 +721,7 @@ export class PiBrain implements Brain {
         // Pi returns results in call order, even when parallel tools finish out of order.
         if (this.thought.reviewing) for (const [index, result] of event.toolResults.entries()) {
           if (!isLookup(this.tools, result.toolName) || this.noopCalls.has(result.toolCallId)) continue;
-          for (const target of reviewTargets(result, toolCalls[index]?.arguments ?? {})) {
+          for (const target of reviewTargets(store, result, toolCalls[index]?.arguments ?? {})) {
             const key = stableJson([result.toolName, target]);
             if (result.isError) this.failedReviewReads.set(key, result.toolName);
             else this.failedReviewReads.delete(key);

@@ -262,12 +262,17 @@ export function resolveEventImage(
   args: { id: string; index?: number; url?: string },
   loadUrl: typeof fetchImage = fetchImage,
 ): ResolvedEventImage {
-  if ((args.index === undefined) === (args.url === undefined)) throw new Error('Specify exactly one of index or url.');
+  if (args.index !== undefined && args.url !== undefined) throw new Error('Specify exactly one of index or url.');
   if (args.index !== undefined && (!Number.isSafeInteger(args.index) || args.index < 0)) throw new Error('Image index must be a non-negative integer.');
   const event = store.eventForModel(args.id);
   if (!event) throw new Error('The experience does not exist or has been deleted.');
-  if (args.index !== undefined) {
-    const provided = plugins.images(event)[args.index];
+  if (args.url === undefined) {
+    const images = plugins.images(event);
+    if (args.index === undefined && images.length !== 1) {
+      if (!images.length) throw new Error('Specify exactly one of index or url. This event has no indexed images, so use url only if it contains an image URL.');
+      throw new Error(`This event has ${images.length} images. Choose an index from 0 to ${images.length - 1}.`);
+    }
+    const provided = images[args.index ?? 0];
     if (!provided) throw new Error('The image does not exist or has no readable URL.');
     if (provided.missingReason) throw new Error(provided.missingReason);
     return {

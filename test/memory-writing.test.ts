@@ -5,8 +5,119 @@ import { event, fixture } from './helpers.js';
 import { pruneToolResults } from '../src/context.js';
 import { createModelBackend } from '../src/model.js';
 import { handleControl } from '../src/control.js';
+import { buildRuntimeSnapshot } from '../src/brain-observation.js';
+import { applyRuntimeUpdate, runtimeUpdate } from '../src/runtime-context.js';
+import { eventRef } from '../src/store.js';
 
 const results = (messages: Message[]) => messages.filter(message => message.role === 'toolResult');
+
+test('remember distinguishes an action receipt from missing, revised and valid sources without saving', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  const { store } = f;
+  f.brain.thought.lifeOnly = false;
+  const source = event(store);
+  const action = store.beginAction('send', 'send', {}, [source.id]).action;
+  store.finishAction(action.id, 'success', {});
+  const base = { kind: 'note' as const, title: 'Test', content: 'Old', importance: 5, sources: [source.id] };
+  const old = store.writeMemory(base, false);
+  const current = store.writeMemory({ ...base, content: 'New', supersedes: old.id }, false);
+  const sources = [action.id, 'a:unknown', old.id, eventRef(source.id)];
+  const checked = store.inspectMemoryWrite({ sources });
+  assert.deepEqual(checked.sources, [source.id]);
+  assert.equal(checked.problems.length, 3);
+  assert.ok(checked.problems[0]!.includes(action.id));
+  assert.match(checked.problems[0]!, /action receipt.*evidence.*events or memories/i);
+  assert.equal(checked.problems[1], 'Source does not exist or has been deleted: a:unknown');
+  assert.match(checked.problems[2]!, new RegExp(`revised.*${old.id}.*${current.id}`));
+  const remember = f.tools.current().find(tool => tool.name === 'remember')!;
+  assert.match(remember.description, /event.*memory.*action/i);
+  assert.throws(() => remember.prepareArguments!({ ...base, sources }), /action receipt[\s\S]*a:unknown[\s\S]*revised[\s\S]*Nothing was saved/);
+  await assert.rejects(remember.execute('invalid', { ...base, sources }), /action receipt/);
+  assert.equal(store.status().memories, 2);
+});
+
+test('near-full development budgets include title-only impressions and clear when space returns', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { cfg, store } = fixture();
+  t.after(() => store.close());
+  const source = event(store);
+  const scope = `person:${source.source!.actor}`;
+  const group = `conversation:${source.source!.conversation}`;
+  const base = { title: 'Entry', importance: 5, sources: [source.id] };
+  const write = (kind: 'habit' | 'practice' | 'impression', scope: string, length: number) =>
+    store.writeMemory({ ...base, kind, scope, content: '🙂'.repeat(length) }, false);
+  const first = write('impression', scope, 100);
+  const second = write('impression', scope, 78);
+  write('habit', 'global', 100);
+  write('practice', 'global', 78);
+  write('practice', group, 200);
+  write('impression', 'person:qq:user:999', 200);
+  const snapshot = (scopeChars: number) => buildRuntimeSnapshot({
+    config: { ...cfg, development: { ...cfg.development, scopeChars, personChars: 100, entryChars: 100 } },
+    store, observations: [source],
+  });
+  const near = snapshot(200);
+  assert.equal((near.impressionIndex as unknown[]).length, 1);
+  assert.deepEqual(near.developmentBudgets, [
+    { kind: 'impression', scope, used: 178, remaining: 22, limit: 200 },
+    { kind: 'practice', scope: group, used: 200, remaining: 0, limit: 200 },
+  ]);
+  const promoted = buildRuntimeSnapshot({
+    config: { ...cfg, development: { ...cfg.development, scopeChars: 200, entryChars: 100 } },
+    store, observations: [source],
+    memoryView: { development: [first], listed: [], recalled: [{ memory: second, line: second.content, similarity: 1 }] },
+  });
+  assert.deepEqual(promoted.developmentBudgets, [{ kind: 'impression', scope, used: 178, remaining: 22, limit: 200 }]);
+  const { developmentBudgets, ...original } = near;
+  const plenty = snapshot(300);
+  assert.equal(JSON.stringify(plenty), JSON.stringify(original));
+  assert.equal(JSON.stringify(plenty), JSON.stringify(snapshot(2000)));
+  const delta = runtimeUpdate(plenty, near)!;
+  assert.deepEqual(delta.developmentBudgets, []);
+  assert.equal(runtimeUpdate(plenty, applyRuntimeUpdate(near, delta)), undefined);
+});
+
+test('remember reports remaining characters after each write and frees the superseded entry', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  f.cfg.development.scopeChars = 200;
+  f.cfg.development.entryChars = 100;
+  f.restart();
+  const source = event(f.store);
+  const base = { kind: 'impression', scope: `person:${source.source!.actor}`, sources: [source.id] };
+  const save = (length: number) => call('remember', { ...base, content: '🙂'.repeat(length) });
+  let supersedes: string;
+  f.reviewFaux.setResponses([
+    answer([save(100), save(78), save(10)]),
+    ctx => {
+      const written = results(ctx.messages).map(result => {
+        const block = result.content[0]!;
+        assert.ok(!result.isError && block.type === 'text');
+        return JSON.parse(block.text);
+      });
+      assert.deepEqual(written.map(entry => entry.remainingChars), [undefined, 22, 12]);
+      supersedes = written[1].id;
+      return answer(call('remember', { ...base, content: '字'.repeat(91), supersedes }));
+    },
+    ctx => {
+      const last = results(ctx.messages).at(-1)!;
+      assert.equal(last.isError, true);
+      assert.match(JSON.stringify(last.content), /90 characters left/);
+      return answer(call('remember', { ...base, content: '字'.repeat(90), supersedes }));
+    },
+    ctx => {
+      const last = results(ctx.messages).at(-1)!;
+      assert.equal(last.isError, false);
+      const block = last.content[0]!;
+      assert.ok(block.type === 'text');
+      assert.equal(JSON.parse(block.text).remainingChars, 0);
+      return answer('Done');
+    },
+  ]);
+  await f.reviewer.review({ batchId: 'test', events: [source] });
+  assert.equal(f.store.development([base.scope]).length, 3);
+});
 
 test('remember requests strict schemas only on providers that support them, without a network request', async () => {
   const f = fixture();

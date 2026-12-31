@@ -1,7 +1,8 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { textTokens } from './context.js';
-import type { Action, Memory } from './domain.js';
-import type { Store } from './store.js';
+import { isDevelopment, type Action, type Memory } from './domain.js';
+import type { DevelopmentLimits, Store } from './store.js';
+import { characters } from './store/schema.js';
 import { linkedPersonScopes, type PersonLinkEdge } from './store/person-links.js';
 import { redactActionPayload } from './store/conversations.js';
 
@@ -16,6 +17,22 @@ export function actionSummary(action: Action, previewLength = 2000, secrets: rea
 }
 
 export type RuntimeSnapshot = Record<string, unknown>;
+
+/** Count full entries before title-only presentation or redaction, with a separate limit per kind and scope. */
+export function developmentBudgets(entries: Memory[], { scopeChars: limit, entryChars }: DevelopmentLimits) {
+  const totals = new Map<string, { kind: string; scope: string; used: number }>();
+  for (const { kind, scope, content } of entries) {
+    if (!scope || !isDevelopment(kind)) continue;
+    const key = `${kind}:${scope}`;
+    const total = totals.get(key) ?? { kind, scope, used: 0 };
+    total.used += characters(content);
+    totals.set(key, total);
+  }
+  return [...totals.values()].flatMap(total => {
+    const remaining = Math.max(0, limit - total.used);
+    return remaining < entryChars ? [{ ...total, remaining, limit }] : [];
+  });
+}
 
 /** At most ten older unresolved attempts accompany the recent window. Already
  * shown unknowns still receive a correction when they fall outside both windows.
@@ -95,6 +112,8 @@ const equal = (a: unknown, b: unknown) => stableValue(a) === stableValue(b);
 export function runtimeUpdate(current: RuntimeSnapshot, previous?: RuntimeSnapshot): RuntimeSnapshot | undefined {
   if (!previous) return { format: 'snapshot', ...current };
   const changes: RuntimeSnapshot = {};
+  // Omitted fields persist in a delta. Clear the last warning once, keeping ordinary snapshots byte-identical.
+  if (!current.developmentBudgets && (previous.developmentBudgets as unknown[] | undefined)?.length) changes.developmentBudgets = [];
   for (const [key, value] of Object.entries(current)) {
     if (key === 'now' || snapshotOnly.has(key) || equal(value, previous[key])) continue;
     if (collections.has(key)) {
