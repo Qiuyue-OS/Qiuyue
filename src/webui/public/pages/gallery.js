@@ -1,3 +1,5 @@
+import { followPrivateChat } from '../chat/client.js';
+import { LifeStories } from '../chat/stories.js';
 import { Choice } from '../choice.js';
 import { actionLabel } from '../action-labels.js';
 import { distinctNames } from '../feed-model.js';
@@ -130,8 +132,43 @@ export function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, 
   <//>`;
 }
 
-export function GalleryPage({ overview, live, sections }) {
+function SharedWorks() {
+  const [data, setData] = useState();
+  const [failed, setFailed] = useState(false);
+  const [storyId, openStory] = useState();
+  const [entryId, inspect] = useState();
+  const subscription = useRef();
+  useEffect(() => {
+    const conceal = () => { setData(undefined); inspect(); };
+    const live = subscription.current = followPrivateChat(next => {
+      setData(next);
+      setFailed(false);
+    }, { conceal, unavailable: () => { conceal(); setFailed(true); } });
+    return live.stop;
+  }, []);
+  // A drawing can cite only one of several images in a message. Resolve the
+  // selected fragment from this story again whenever its visibility changes.
+  const story = data?.stories.find(item => item.id === storyId);
+  const entry = story?.entries.find(item => item.id === entryId);
+  return html`<div class="shared-works">
+    <a class="button ghost" href="#/gallery"><${Icon} name="previous" />${t('Gallery', '作品')}</a>
+    ${data ? html`<${LifeStories} name=${data.name} stories=${data.stories} storyId=${storyId}
+      openStory=${openStory} inspect=${inspect} />`
+      : failed ? html`<button type="button" onClick=${() => subscription.current.refresh()}>${t('Retry', '重试')}</button>`
+        : html`<p role="status">${t('Loading…', '载入中…')}</p>`}
+    ${entry && html`<${Modal} wide title=${story.title || t('Shared work', '共同作品')} onClose=${() => inspect()}>
+      <div class="muted">${entry.from === 'me' ? t('You', '你') : data.name} · ${date(entry.at)}</div>
+      ${entry.text && html`<p class="gallery-prose" dir="auto">${entry.text}</p>`}
+      ${entry.media.map(media => media.kind === 'voice'
+        ? html`<audio controls preload="none" src=${media.url}></audio>`
+        : html`<img class="shared-source" src=${media.url} alt=${media.title || t('Reference image', '参考图片')} />`)}
+    <//>`}
+  </div>`;
+}
+
+export function GalleryPage({ overview, live, sections, subtab, accessLost }) {
   const revision = useForgetRevision(overview, live);
+  if (subtab === 'shared') return !accessLost && html`<${SharedWorks} key=${JSON.stringify([revision, overview.config?.hash])} />`;
   return html`<${GalleryView} key=${revision} overview=${overview} sections=${sections} />`;
 }
 
@@ -156,7 +193,9 @@ function GalleryView({ overview, sections }) {
   const search = event => { event.preventDefault(); setOffset(0); setFilter({ ...form }); };
   const stats = state.data?.stats;
   return html`
-    <${PageHeader} title=${t('Gallery', '作品')}><button class="ghost" disabled=${state.loading} onClick=${refresh}>${t('Refresh', '刷新')}</button><//>
+    <${PageHeader} title=${t('Gallery', '作品')}>
+      ${overview.onboarding?.hasEnabledLocalChat && html`<a class="button ghost" href="#/gallery/shared">${t('Shared works', '共同作品')}</a>`}
+      <button class="ghost" disabled=${state.loading} onClick=${refresh}>${t('Refresh', '刷新')}</button><//>
     ${sections}
     ${stats && (stats.missing > 0 || stats.needsDescription > 0) ? html`<div class="note warn small row wrap gallery-warning">
       ${stats.missing > 0 ? html`<span>${t(`${stats.missing} missing original file(s)`, `${stats.missing} 件作品缺失原图`)}</span>` : null}

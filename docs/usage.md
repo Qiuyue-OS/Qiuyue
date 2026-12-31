@@ -411,22 +411,21 @@ A web page for the same work: live status, embodiment phase telemetry, and timel
 - **Credentials:** the page automatically discovers credential keys across core models, embedding, WebUI, and every configured app instance (`tokenEnv`, `traits.account.defaultTokenEnv`, and `credential: true` schema fields). It shows masked values and their sources, refuses edits to externally injected values, and saves new values only to `credentialsFile`. Connection tests read the latest files with the same precedence as the daemon. Reload affected hot-reloadable apps to apply updated credentials; restart-required apps and core consumers require a daemon restart, and changing the login token requires a management-page restart.
 - **Providers:** the page keeps provider endpoints in `data/webui/providers.json`; choosing one copies its address, API, and key variable into the selected thinking/review/compaction model, `embedding`, or `apps.drawing`. The daemon reads only `config.json`.
 
-### Life
+### Private chat
 
-Open **Apps → Companion view** (`/life`). This window retains your operator session. Use the gear to return to the workbench. Keep this window and the management token private.
+Open the pinned Local Chat thread in **Conversations**. It uses the first enabled Local Chat instance and its default sender. **Mini Chat** in the tray and linked browsers use the same identity. They show up to 200 recent visible messages and support text, images, drawings and voice playback. You can leave messages while paused. Only saved history is available offline.
 
-- **Now** shows the current state and latest private message received. Drawing, reading and search indicators reveal only the activity category. The illustration follows device time and state. Residents named Qiuyue or 秋月 use character artwork. Other residents have a neutral scene.
-- **Chat** uses the first enabled `local-chat` instance's default private room and sender. Browse up to 200 recent visible messages, send pictures and text, open drawings and play available voice clips. During a pause, messages are saved for later. Offline access is read-only. Check the conversation before resending an unconfirmed message.
-- **Us** shows up to 24 confirmed artwork stories of up to 12 moments each. Use **The story behind this drawing** to follow explicit references. Open a moment to see it in Chat even if it predates the recent thread. Missing, unshared or unverifiable sources are omitted. Bounded history lookups may leave gaps in older stories.
-- **Private message alerts** are off by default. Use the companion menu in the desktop app or a supported browser to enable alerts while Life is open. Alerts hide names and message bodies. Enable them again after reopening Life.
+- Enable **Private message alerts** under **Desk companion and alerts** in the main window or **Message alerts** in supported browsers. Only new replies in the primary private chat trigger alerts. Alerts omit names and message text. Enable them again after reopening the page.
+- **Gallery → Shared works** shows drawings confirmed as shared in that chat. Select a work to see the photos, earlier drawings and messages it refers to. Up to 24 works appear, each with up to 12 entries. Missing or unverifiable sources are omitted.
+- Open **Life chronicle → Past seven days** to review recent activity, catch up on highlights or generate a share card.
 
 #### Connect another browser you own
 
-A connected browser can read the same private conversation and shared artwork and send messages as you. Use only trusted devices you control.
+A linked browser can read your primary private chat and shared works and send messages as you. Only connect devices you control.
 
-1. Open **Configuration → Life access** in the workbench. Name the browser and create a one-time code. It expires after five minutes. Creating another code replaces it.
-2. Open `/life` in a separate browser profile without operator access and enter the code. The service listens locally by default. For a second machine, use a secure tunnel and the forwarded address. Keep the workbench off the public internet.
-3. Use **Disconnect** in Life or revoke the browser in **Configuration → Life access**. Up to eight browsers can connect for up to 24 hours. Restarting the management service or restoring a snapshot clears access. Reconnect after a change of primary chat or identity. Signing into the management page separately grants operator privileges in that browser.
+1. In **Manage → Apps & accounts**, select **Link browser** on the primary Local Chat card. Name the device and create a one-time code. It expires after five minutes. A new code replaces the previous one.
+2. Open `/chat` in a separate browser profile without operator access and enter the code. The service listens locally by default. For a second machine, use a secure tunnel and the forwarded address. Keep the workbench off the public internet.
+3. Disconnect in the chat window or revoke access under **Linked browsers**. Up to eight browsers can connect for up to 24 hours. Restarting the management service or restoring a snapshot clears access. Reconnect after a change of primary chat or identity. Signing into the management page separately grants operator privileges in that browser.
 
 #### Set up group participation
 

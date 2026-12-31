@@ -58,7 +58,7 @@ Setup resumes from the saved files. After **Set up later**, use **Overview** to 
 
 ## System Tray, Offline Apps & Upgrades
 
-- Select **Desk companion and alerts** in [Life](usage.md#life). **Desk companion** pins the current window in compact mode. Press Escape or use the restore button to return. Private alerts require opt-in and omit names and message text. Pinning and delivery depend on the window manager, permissions and installation.
+- Select **Desk companion and alerts** in the top bar of the main window. **Desk companion** pins the current window in compact mode. Press Escape or use the restore button to return. [Private message alerts](usage.md#private-chat) require opt-in and omit names and message text. **Mini Chat** in the tray opens your primary private chat in a separate window. Pinning and delivery depend on the window manager, permissions and installation.
 
 - **Close to tray:** Closing the window minimizes Qiuyue OS to the system tray so the digital life keeps running in the background. Right-click the tray icon to pause/resume, toggle launch-at-login (off by default), open the data folder, or quit cleanly.
 - The startup screen, tray and Mini Chat use the profile’s interface language. They follow the system language if the setting is missing or unreadable. Quit from the tray and reopen the app to apply a language change.

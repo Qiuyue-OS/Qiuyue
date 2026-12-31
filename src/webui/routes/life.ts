@@ -59,8 +59,13 @@ export function registerLife(routes: Routes, ctx: LifeContext) {
     }
     return { ...target, binding: appInstanceBinding(config, target.instanceId) };
   };
-  routes.on('GET', '/api/life', ({ session }) => {
+  routes.on('GET', '/api/life', ({ session, url }) => {
     const { target, revision, viewKey, config, raw, history, drawing } = ctx.lifeView(true, session);
+    if (!session && url.searchParams.get('alerts') === '1') {
+      // The workbench only needs a baseline and new message IDs for notifications.
+      return { viewKey, configured: Boolean(target), operator: true,
+        messages: history.messages.map(({ id, at, from }) => ({ id, at, from })) };
+    }
     const snapshot = ctx.mirror().snapshot();
     return {
       revision, viewKey, name: identityName(config, raw),

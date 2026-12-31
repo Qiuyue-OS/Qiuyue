@@ -62,7 +62,6 @@ async function open(width, height, colorScheme, lang = 'en') {
       const response = await route.fetch();
       return route.fulfill({ json: { ...await response.json(), lang } });
     }
-    if (url.pathname === '/api/life-access') return route.fulfill({ json: { available: true, devices: [] } });
     if (url.pathname === '/api/desktop/updates') return route.fulfill({ json: { updateAvailable: false } });
     if (url.pathname === '/api/setup/local-probes') return route.fulfill({ json: { env: {} } });
     return route.continue();
@@ -72,11 +71,11 @@ async function open(width, height, colorScheme, lang = 'en') {
   return page;
 }
 
-const parents = { participation: 'config', access: 'config' };
+const parents = { participation: 'config', devices: 'apps' };
 const headings = {
   now: 'Life chronicle', library: 'Apps', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
   gallery: 'Gallery', apps: 'Apps & accounts', participation: 'Group participation', models: 'Models & credentials',
-  persona: 'Persona & prompt', config: 'Configuration', access: 'Life access', analytics: 'Usage & cost', workbench: 'Health & evaluation',
+  persona: 'Persona & prompt', config: 'Configuration', devices: 'Linked browsers', analytics: 'Usage & cost', workbench: 'Health & evaluation',
 };
 const tabs = {
   now: { recent: 'Recent', today: 'Today', yesterday: 'Yesterday', timeline: 'All activity' },
@@ -95,13 +94,8 @@ const configSections = {
 const promptViews = { edit: 'Preferences', preview: 'Final prompt preview', context: 'Working Context', history: 'Versions' };
 
 async function checkSections(page, id) {
-  const sections = page.locator('.page-sections');
-  if (id === 'config' || id === 'access') {
-    assert.equal(await sections.locator('[aria-current=page]').getAttribute('href'), '#/' + id);
-    assert.equal(await sections.locator('a').count(), 2);
-  } else {
-    assert.equal(await sections.count(), 0, id);
-  }
+  assert.equal(await page.locator('.page-sections').count(), 0, id);
+  assert.equal(await page.locator('a[href="/life"],a[href="#/access"]').count(), 0, id);
 }
 
 async function visitAll() {
@@ -251,7 +245,8 @@ async function keyboard(lang, mobile) {
   const participation = text('Group participation', '群聊参与');
   const heading = text('Group participation', '在群里，怎么参与？');
   const config = text('Configuration', '运行配置');
-  const access = text('Life access', '生活访问');
+  await go(page.locator('.app-card a[href="#/devices"]'), 'devices', text('Linked browsers', '浏览器配对'));
+  await go(page.locator('.chat-devices a[href="#/apps"]').first(), 'apps', text('Apps & accounts', '应用与账号'));
   const picker = page.locator('.participation-target select');
   const choices = () => picker.evaluate(select => [...select.options].map(option => option.value).filter(Boolean));
   await go(page.locator('.app-card').getByRole('link', { name: participation }), 'participation/local/desk', heading);
@@ -265,13 +260,7 @@ async function keyboard(lang, mobile) {
     await keys.press('Enter');
   }
   await go(nav.getByRole('link', { name: config, exact: true }), 'config', config, !mobile);
-  const sections = page.locator('.page-sections');
-  await go(sections.getByRole('link', { name: access, exact: true }), 'access', access);
-  if (!mobile) {
-    console.log(await sections.ariaSnapshot());
-    console.log(await nav.ariaSnapshot());
-  }
-  await go(sections.getByRole('link', { name: config, exact: true }), 'config', config);
+  assert.equal(await page.locator('.page-sections').count(), 0);
   await tabTo(page.getByRole('tab', { name: text('Settings', '配置项'), exact: true }));
   await keys.press('ArrowRight');
   await page.waitForURL(base + '/#/config/raw');
@@ -288,8 +277,8 @@ async function preferencesAndFocus() {
   await page.reload();
   assert.equal(await manage.getAttribute('aria-expanded'), 'false');
   assert.equal(await maintenance.getAttribute('aria-expanded'), 'false');
-  await page.goto(base + '/#/access');
-  await page.locator('.life-access').waitFor();
+  await page.goto(base + '/#/devices');
+  await page.locator('.chat-devices').waitFor();
   assert.equal(await manage.getAttribute('aria-expanded'), 'true');
   assert.equal(await manage.getAttribute('aria-disabled'), 'true');
   await page.locator('.daily-nav a[href="#/memories"]').click();
@@ -404,12 +393,130 @@ async function drafts() {
   assert.ok((await manual.boundingBox()).y > outlineBottom, 'Manual input must clear the conversation picker’s focus outline');
   await testDraft('participation/local/desk', manual, page.locator('.side nav a[href="#/apps"]'));
   await page.goto(base + '/#/config');
-  await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator('.page-sections a[href="#/access"]'));
-  await testDraft('access', page.getByLabel('Device name', { exact: true }), page.locator('.page-sections a[href="#/config"]'));
+  await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator('.side nav a[href="#/apps"]'));
+  await page.locator('.app-card a[href="#/devices"]').click();
+  await page.waitForURL(base + '/#/devices');
+  await testDraft('devices', page.getByLabel('Device name', { exact: true }), page.locator('.chat-devices a[href="#/apps"]'));
+  await page.context().close();
+}
+
+// Use the real device grant, cookie, static allowlist and private history.
+// The two contexts never share an operator cookie.
+async function linkBrowser() {
+  const page = await open(1280, 800, 'light');
+  await page.goto(base + '/#/apps');
+  await page.getByRole('link', { name: 'Link browser' }).click();
+  await page.getByLabel('Device name').fill('Tablet');
+  await page.getByRole('button', { name: 'Create a one-time code' }).click();
+  const code = await page.locator('.pair-code').innerText();
+  assert.equal(await page.locator('.chat-devices code').last().innerText(), base + '/chat');
+  const linked = await browser.newContext({ viewport: { width: 380, height: 560 } });
+  const chat = await linked.newPage();
+  chat.setDefaultTimeout(6500);
+  chat.on('pageerror', e => errors.push(e.message));
+  await linked.route('**/*', route => {
+    const url = new URL(route.request().url());
+    if (url.origin !== base) { errors.push('Unexpected external request'); return route.abort(); }
+    if (url.pathname.startsWith('/api/') && url.pathname !== '/api/life') errors.push('Unexpected read ' + url.pathname);
+    return route.continue();
+  });
+  await chat.goto(base + '/chat');
+  await chat.locator('#pair-code').fill(code);
+  await chat.locator('.login-submit').click();
+  await chat.locator('.life-chat textarea').waitFor();
+  assert.equal(chat.url(), base + '/chat');
+  assert.equal(await chat.locator('nav, .topbar, .life-pin, a[href^="/#"]').count(), 0);
+  assert.equal((await linked.request.get(base + '/api/overview')).status(), 403);
+  await page.getByRole('button', { name: 'Disconnect', exact: true }).click({ timeout: 8500 });
+  await chat.locator('#pair-code').waitFor({ timeout: 11000 });
+  assert.equal(await chat.locator('.life-chat').count(), 0);
+  await linked.close();
+  await page.context().close();
+}
+
+// Feed a synthetic story with a source outside the recent message window.
+async function sharedWorks() {
+  const page = await open(1200, 800, 'dark');
+  const drawing = { id: 'art', at: now, from: 'resident', text: 'Night sky',
+    media: [{ kind: 'drawing', url: '/app/life/day.webp' }] };
+  const source = { id: 'origin', at: now - 50000, from: 'me', text: 'Our window',
+    media: [{ kind: 'image', url: '/app/life/room.webp' }] };
+  await page.route(base + '/api/life', route => route.fulfill({ json: {
+    name: 'Robin', messages: [drawing], stories: [{ id: drawing.id, title: 'By the window', entries: [source, drawing] }],
+  } }));
+  await page.goto(base + '/#/gallery');
+  await page.getByRole('link', { name: 'Shared works' }).click();
+  await page.getByTitle('View the story').click();
+  assert.equal(await page.getByTitle('View source').count(), 2);
+  await page.getByTitle('View source').first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByText('Our window').waitFor();
+  assert.deepEqual(await dialog.locator('img').evaluateAll(images => images.map(img => img.getAttribute('src'))), ['/app/life/room.webp']);
+  await page.keyboard.press('Escape');
+  await page.getByRole('link', { name: 'Open private chat' }).click();
+  await page.locator('.conversation-thread[data-primary-chat]').waitFor();
+  await page.goto(base + '/#/chronicle');
+  await page.getByRole('button', { name: 'Past seven days' }).click();
+  await page.locator('.life-week time').first().waitFor();
+  await page.keyboard.press('Escape');
+  await page.context().close();
+}
+
+async function privateAlerts() {
+  const page = await open(1100, 780, 'light');
+  await page.evaluate(() => {
+    window.notices = [];
+    window.Notification = class {
+      static permission = 'granted';
+      static requestPermission() { return 'granted'; }
+      constructor(title, options) { window.notices.push({ title, options, banner: this }); }
+      close() {}
+    };
+  });
+  let replies = 1;
+  let viewKey = 'first';
+  const alerts = base + '/api/life?alerts=1';
+  let polls = 0;
+  await page.route(url => url.href === alerts, route => {
+    polls++;
+    return route.fulfill({ json: {
+      viewKey, configured: true, operator: true, messages: Array.from({ length: replies }, (_, at) => ({
+        id: 'private-' + at, at, from: 'resident',
+      })),
+    } });
+  });
+  const trigger = page.getByRole('button', { name: 'Message alerts', exact: true });
+  await trigger.click();
+  assert.equal(polls, 0);
+  const toggle = page.getByRole('switch', { name: 'Private message alerts' });
+  await Promise.all([page.waitForResponse(alerts), toggle.click()]);
+  assert.equal(await page.evaluate(() => window.notices.length), 0);
+  await page.goto(base + '/#/gallery');
+  await page.locator('.gallery-filters').waitFor();
+  const refresh = async () => {
+    replies++;
+    await Promise.all([page.waitForResponse(alerts), page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))]);
+  };
+  await refresh();
+  await page.waitForFunction(() => window.notices.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.notices[0].options), {
+    body: 'New private message', tag: 'qiuyue-life', renotify: false,
+  });
+  await page.evaluate(() => window.notices[0].banner.onclick());
+  await page.waitForURL(base + '/#/conversations/local');
+  await page.locator('.conversation-thread[data-primary-chat] .thread-stream').waitFor();
+  await refresh();
+  viewKey = 'another';
+  await refresh();
+  await page.locator('.life-tool[data-alerts=false]').waitFor();
+  assert.equal(await page.evaluate(() => window.notices.length), 1);
   await page.context().close();
 }
 
 try {
+  await privateAlerts();
+  await linkBrowser();
+  await sharedWorks();
   await visitAll();
   if (process.env.CONTENT_ONLY !== '1') {
     for (const lang of ['en', 'zh']) for (const mobile of [false, true]) await keyboard(lang, mobile);

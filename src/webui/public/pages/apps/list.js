@@ -27,7 +27,7 @@ const stateBadge = (inst, daemonRunning) => {
 };
 
 export function InstanceList({
-  instances, category, needle, clearFilters, data, templateMap, canHotReload, updates, writePending,
+  primaryChatId, instances, category, needle, clearFilters, data, templateMap, canHotReload, updates, writePending,
   handleToggleEnabled, setEditing, setViewingInstance, setPermInstance, handleReload, reloadingTarget, setDeleting,
 }) {
   const filteredInstances = instances.filter(inst => {
@@ -82,6 +82,8 @@ export function InstanceList({
         </div>
 
         <div class="row wrap app-card-foot">
+          ${inst.appId === 'local-chat' && inst.instanceId === primaryChatId && !inst.removedFromConfig && html`
+            <a class="button ghost tiny" href="#/devices"><${Icon} name="access" />${t('Link browser', '浏览器配对')}</a>`}
           ${inst.category === 'chat' && !inst.removedFromConfig && html`<${ParticipationLink} app=${inst} instanceId=${inst.instanceId} />`}
           ${!inst.removedFromConfig ? html`
             <button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => setEditing({ instance: inst })}>

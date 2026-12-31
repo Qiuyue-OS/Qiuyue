@@ -5,13 +5,13 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { getLang, html, setLang } from '../src/webui/public/lib.js';
-import { LifeCompanion, wantsBackgroundUpdates } from '../src/webui/public/life/companion.js';
+import { LifeCompanion, wantsBackgroundUpdates } from '../src/webui/public/chat/companion.js';
 
 const message = (at: number, id = String(at), from = 'resident') =>
   ({ at, id, from, text: 'Do not publish this', media: [] });
 
 function mount(t: TestContext, desktop = false) {
-  const { document, window: dom } = parseHTML('<html><body><div id="life"><div><header></header></div></div></body></html>');
+  const { document, window: dom } = parseHTML('<html><body><div id="private-chat"><div data-private-view><header></header></div></div></body></html>');
   const root = document.querySelector('header')!;
   const calls: [string, Record<string, unknown>][] = [];
   const chats: (string | undefined)[] = [];
@@ -67,7 +67,7 @@ function mount(t: TestContext, desktop = false) {
   const show = (props = {}) => act(async () => {
     const data = { operator: true, configured: true, revision: 'one', name: 'Secret', phase: 'thinking',
       messages: [message(10)], ...props };
-    render(html`<${LifeCompanion} data=${data} openChat=${(id?: string) => chats.push(id)} />`, root);
+    render(html`<${LifeCompanion} reading=${window.location.hash === '#/chat'} data=${data} openChat=${(id?: string) => chats.push(id)} />`, root);
     await setImmediate();
   });
   const element = (selector: string) => root.querySelector<HTMLButtonElement>(selector)!;
@@ -94,7 +94,7 @@ test('Mini Chat keeps the shell language when Life returns its default before se
   const { window, document, ipc, calls } = mount(t, true);
   Object.assign(ipc, { metadata: { currentWindow: { label: 'mini' } } });
   Object.assign(window, { __QIUYUE_MINI_LANGUAGE__: 'zh' });
-  const root = document.getElementById('life')!;
+  const root = document.getElementById('private-chat')!;
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'location');
   Object.defineProperty(globalThis, 'location', { configurable: true, value: { hash: '#/chat' } });
   t.mock.method(globalThis, 'fetch', async (path: string) => {
@@ -105,7 +105,7 @@ test('Mini Chat keeps the shell language when Life returns its default before se
     throw new TypeError('offline');
   });
   try {
-    await act(async () => { await import('../src/webui/public/life/main.js'); await setImmediate(); });
+    await act(async () => { await import('../src/webui/public/chat/main.js'); await setImmediate(); });
     await act(() => setImmediate());
     assert.equal(document.documentElement.lang, 'zh-CN');
     assert.match(root.textContent!, /尚未设置本地对话/);
@@ -171,7 +171,7 @@ test('the compact dialog releases modal focus for the reconnect screen and retur
   await show();
   await click('.life-tool');
   await click('.life-pin');
-  const view = document.querySelector<HTMLElement>('#life > div')!;
+  const view = document.querySelector<HTMLElement>('[data-private-view]')!;
   view.hidden = true;
   await setImmediate();
   assert.ok(element('dialog'));

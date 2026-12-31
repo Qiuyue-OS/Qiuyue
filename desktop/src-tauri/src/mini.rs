@@ -58,7 +58,7 @@ pub(super) fn toggle(app: &AppHandle, zh: bool) -> Result<(), Box<dyn std::error
 
     let state = app.state::<Arc<AppState>>();
     let session = state.running_webui().ok_or("Not ready")?;
-    let url = Url::parse(&format!("http://127.0.0.1:{}/life/#/chat", session.port))?;
+    let url = Url::parse(&format!("http://127.0.0.1:{}/chat", session.port))?;
     let main = app
         .get_webview_window("main")
         .ok_or("Main window unavailable")?;
@@ -89,7 +89,7 @@ pub(super) fn toggle(app: &AppHandle, zh: bool) -> Result<(), Box<dyn std::error
         let builder = builder.disable_drag_drop_handler();
         let window = builder
             .title(tr(zh, "迷你聊天", "Mini Chat"))
-            // Life defaults to English before setup. Keep the native title and page in sync.
+            // The private chat defaults to English before setup. Keep the native title and page in sync.
             .initialization_script(tr(
                 zh,
                 "window.__QIUYUE_MINI_LANGUAGE__ = 'zh'",
@@ -109,14 +109,7 @@ pub(super) fn toggle(app: &AppHandle, zh: bool) -> Result<(), Box<dyn std::error
                 if !local_page(url, active) {
                     return false;
                 }
-                // Life's management and setup shortcuts belong in the full window.
-                if url.path() == "/" && matches!(url.fragment(), Some("/overview" | "/apps")) {
-                    if let Some(main) = handle.get_webview_window("main") {
-                        let _ = main.navigate(url.clone());
-                        show_main_window(&handle);
-                    }
-                }
-                matches!(url.path(), "/life" | "/life/")
+                matches!(url.path(), "/chat" | "/chat/")
             })
             .build()?;
 
@@ -183,15 +176,15 @@ mod tests {
 
     #[test]
     fn mini_only_accepts_the_active_loopback_origin_without_credentials() {
-        let allowed = Url::parse("http://127.0.0.1:5151/life/#/chat").unwrap();
+        let allowed = Url::parse("http://127.0.0.1:5151/chat").unwrap();
         assert!(local_page(&allowed, 5151));
         assert!(!local_page(&allowed, 0));
         assert!(!local_page(&allowed, 5252));
         for other in [
-            "https://example.com:5151/life/",
-            "http://localhost:5151/life/",
-            "http://127.0.0.1:5151/life/?token=value",
-            "http://user@127.0.0.1:5151/life/",
+            "https://example.com:5151/chat/",
+            "http://localhost:5151/chat/",
+            "http://127.0.0.1:5151/chat/?token=value",
+            "http://user@127.0.0.1:5151/chat/",
         ] {
             assert!(!local_page(&Url::parse(other).unwrap(), 5151));
         }

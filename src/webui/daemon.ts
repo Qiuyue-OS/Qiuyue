@@ -308,7 +308,7 @@ export class ManagedDaemon {
   }
 
   /** Share only the in-flight handshake. Leave time for SQLite contention
-   * within the Life page's 12s timeout. Repairs and shutdown never wait here. */
+   * within the private chat's 12s timeout. Repairs and shutdown never wait here. */
   async waitForStartup() {
     if (!this.startup) return;
     let timer: NodeJS.Timeout | undefined;

@@ -1,18 +1,11 @@
 import { api, t } from '../lib.js';
 
-export function lifeRoute(hash) {
-  if (hash === '#/week') return { tab: 'week' };
-  const [, tab, ref, story] = /^#\/(chat|stories)(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(hash) ?? [];
-  if (!tab || (story && tab !== 'chat')) return { tab: 'now' };
-  try {
-    const id = ref && decodeURIComponent(ref);
-    return story ? { tab, id, storyId: decodeURIComponent(story) } : { tab, id };
-  } catch { return { tab }; }
-}
-
 // Never display an operator feed or let status polling replay a submission.
 // Suppress stale reads that were overtaken by a send, a forget or a restore.
-export function followLife(receive, unavailable, conceal, background = () => false, signedOut = unavailable) {
+export function followPrivateChat(receive, {
+  unavailable = () => {}, conceal = () => {}, background = () => false, signedOut = unavailable, alertsOnly = false,
+} = {}) {
+  const path = alertsOnly ? '/api/life?alerts=1' : '/api/life';
   let active;
   let timer;
   let stopped = false;
@@ -23,7 +16,7 @@ export function followLife(receive, unavailable, conceal, background = () => fal
     if (document.hidden && !background()) return;
     const controller = active = new AbortController();
     try {
-      const data = await api('/api/life', { signal: controller.signal, timeout: 12_000, reloadOnSignOut: false });
+      const data = await api(path, { signal: controller.signal, timeout: 12_000, reloadOnSignOut: false });
       if (!controller.signal.aborted) receive(data);
     } catch (error) {
       if (controller.signal.aborted) return;

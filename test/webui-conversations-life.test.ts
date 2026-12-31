@@ -220,7 +220,7 @@ async function pairLife(env: TestEnv) {
     body: JSON.stringify({ label: 'Phone' }),
   });
   assert.equal(issued.status, 200);
-  const redeemRes = await fetch(`${env.url}/life/connect`, {
+  const redeemRes = await fetch(`${env.url}/chat/connect`, {
     method: 'POST',
     redirect: 'manual',
     headers: { 'content-type': 'application/x-www-form-urlencoded', origin: env.url },

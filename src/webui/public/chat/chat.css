@@ -304,3 +304,33 @@
   .life-chat { --chat-gap: 8px; padding-block: var(--space-compact); }
   .life-chat .life-chat-compose { max-height: 55%; }
 }
+.life-welcome {
+  --avatar-size: clamp(68px, 10vh, 94px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: min(100%, 570px);
+  margin: 4vh auto 1em;
+  padding: clamp(22px, 4vh, 46px) clamp(15px, 4vw, 48px);
+  background: radial-gradient(ellipse at top, var(--life-welcome-glow), transparent 55%), var(--portrait-fill);
+  color: var(--life-welcome-ink);
+  border-radius: var(--radius-sheet);
+  text-align: center;
+  box-shadow: var(--shadow-life-welcome);
+}
+.life-welcome .life-chat-avatar { background: var(--brand-accent); color: var(--on-image); font-size: var(--type-initial); box-shadow: var(--shadow-life-avatar); }
+.life-welcome small { color: var(--life-greeting); margin: var(--space-panel) 0 var(--space-accent); font-size: var(--type-body); letter-spacing: .05em; }
+.life-welcome h3 { font: 600 var(--type-editorial-heading)/1.3 var(--life-serif); margin: 0; }
+.life-welcome p { margin: var(--space-field) 0 0; font: 400 var(--type-life-greeting)/1.7 var(--life-serif); text-wrap: pretty; }
+.life-welcome > div { display: flex; flex-wrap: wrap; gap: var(--space-item); justify-content: center; margin-top: var(--space-section); }
+.life-chat .life-welcome button {
+  background: var(--life-suggest);
+  color: var(--life-suggest-ink);
+  border: 1px solid var(--life-suggest-line);
+  border-radius: var(--radius-panel);
+  font-size: var(--type-reading);
+  min-height: 42px;
+  padding: var(--space-button) var(--space-group);
+  overflow-wrap: anywhere;
+}
+.life-chat .life-welcome button:hover:not(:disabled) { background: var(--life-suggest-hover); color: var(--on-image); }

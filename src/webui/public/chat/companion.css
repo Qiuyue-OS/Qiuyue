@@ -1,6 +1,35 @@
 /* Keep the popover on the header's containing block, including at phone widths. */
-.life-companion { flex: none; }
-.life-companion > .life-tool { position: relative; }
+.life-companion { flex: none; --life-margin: var(--space-field); }
+.life-companion button, .life-compact button {
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+.life-companion > .life-tool {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-control);
+}
+.life-tool > svg { width: 21px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
+.topbar .life-tool { color: var(--muted); }
+.topbar .life-tool:is(:hover, [aria-expanded=true]) { color: var(--accent); background: var(--accent-soft); }
+.topbar .life-companion-menu {
+  --life-menu: var(--panel);
+  --life-paper: var(--text);
+  --life-muted: var(--muted);
+  --life-menu-line: var(--line);
+  --life-pin: var(--line);
+  --life-gold: var(--accent);
+  --life-companion-note: var(--bad);
+}
+@media (max-width: 540px) {
+  .topbar .life-tool { width: 28px; }
+}
 .life-companion > .life-tool[data-alerts=true]::after {
   content: "";
   position: absolute;
@@ -14,6 +43,7 @@
 }
 .life-companion-menu {
   position: absolute;
+  z-index: 1;
   right: var(--life-margin);
   top: 95%;
   width: min(332px, 100vw - 2 * var(--life-margin));
@@ -37,10 +67,10 @@
   font-weight: 600;
   border-radius: var(--radius-chip);
 }
-.life-pin:hover, .life-pin svg { color: var(--life-gold); }
+.life-companion .life-pin:hover, .life-pin svg { color: var(--life-gold); }
 .life-companion-menu small { display: block; font: 400 var(--type-body)/1.55 var(--life-sans); color: var(--life-muted); }
 .life-companion-menu p, .life-compact p { margin: var(--space-control) 0 0; font-size: var(--type-body); color: var(--life-companion-note); }
-.life-pin { padding-top: var(--space-compact); }
+.life-companion .life-pin { padding-top: var(--space-compact); }
 .life-pin small { margin-top: var(--space-small); }
 .life-pin:has(+ .life-alert-row) { padding-bottom: var(--space-group); border-bottom: 1px solid var(--life-pin); margin-bottom: var(--space-inline); }
 .life-pin svg, .life-compact svg {
@@ -53,23 +83,23 @@
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.life-alert-switch {
+.life-companion .life-alert-switch {
   display: flex;
+  justify-content: flex-start;
   flex: none;
+  min-height: 0;
   padding: var(--space-accent);
   width: 40px;
   border-radius: var(--radius-pill);
   background: var(--life-switch);
 }
 .life-alert-switch::before { content: ""; width: 16px; height: 16px; border-radius: var(--radius-round); background: var(--on-image); }
-.life-alert-switch[aria-checked=true] { background: var(--life-gold); justify-content: flex-end; }
-.life-alert-switch[aria-checked=true]::before { background: var(--life-ink); }
+.life-companion .life-alert-switch[aria-checked=true] { background: var(--life-gold); justify-content: flex-end; }
+.life-companion .life-alert-switch[aria-checked=true]::before { background: var(--life-ink); }
 
-/* A modal dialog keeps every workbench and Life control behind it inert.
-   It stays inside the Life root so the existing stale-view guard covers it. */
+/* Keep the workbench inert until the main window is restored. */
 .life-compact {
-  --life-gold: var(--life-gold);
-  --compact-scene: url('./room.webp');
+  --compact-scene: url('/app/life/room.webp');
   color-scheme: dark;
   position: fixed;
   inset: 0;
@@ -87,10 +117,8 @@
     var(--compact-scene) 72% 26% / cover no-repeat, var(--life-ink);
 }
 .life-compact::backdrop { background: var(--life-ink); }
-.life[data-scene=studio] .life-compact { --compact-scene: url('./studio.webp'); }
-.life[data-scene=day] .life-compact { --compact-scene: url('./day.webp'); }
 .life-compact[open] { display: flex; flex-direction: column; }
-.life-expand {
+.life-compact .life-expand {
   display: grid;
   place-items: center;
   align-self: flex-end;
@@ -101,35 +129,33 @@
   background: var(--life-expand);
   border: 1px solid var(--life-expand-line);
 }
-.life-expand:hover { background: var(--life-ink); color: var(--life-gold); }
+.life-compact .life-expand:hover { background: var(--life-ink); color: var(--life-gold); }
 .life-compact-body { margin: auto 0 0 var(--space-compact); text-shadow: 0 2px 10px var(--life-compact-shadow); }
 .life-compact h1 {
   margin: 0;
-  font: 600 var(--type-life-companion)/1.25 var(--life-serif);
+  font: 600 var(--type-display)/1.25 var(--life-serif);
   letter-spacing: .035em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.life-compact-status { display: flex; align-items: center; gap: var(--space-button); margin-top: var(--space-accent); font-size: var(--type-reading); }
+.life-compact-status { display: flex; align-items: center; gap: var(--space-button); margin-top: var(--space-accent); font-size: var(--type-lead); }
 .life-compact-status::before { content: ""; width: 19px; height: 3px; border-radius: var(--radius-control); background: var(--life-gold); }
 .life-compact-status:is([data-phase=offline], [data-phase=paused])::before { background: var(--life-offline); }
-.life-compact .life-cta { margin-top: var(--space-row); }
+.life-compact .life-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-inline);
+  min-height: 44px;
+  margin-top: var(--space-row);
+  padding: var(--space-control) var(--space-panel);
+  background: var(--life-gold);
+  color: var(--life-on-gold);
+  border-radius: var(--radius-pill);
+}
 .life-compact .life-cta:hover { background: var(--life-gold-hover); }
 .life-compact .life-cta svg { width: 18px; }
 @media (max-height: 400px) {
   .life-compact { padding: var(--space-item) var(--space-field) var(--space-row); }
   .life-compact .life-cta { margin-top: var(--space-button); }
-  .life-compact h1 { font-size: var(--type-feature); }
-}
-@media (max-width: 540px) {
-  .life-header:has(.life-companion) { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--space-control); }
-  .life-header:has(.life-companion) nav { gap: var(--space-small); }
-  .life-header:has(.life-companion) nav a { letter-spacing: .025em; }
-  .life-header:has(.life-companion) .life-tool { width: 34px; }
-}
-@media (max-width: 360px) {
-  .life-header:has(.life-companion) { padding-inline: var(--space-control); column-gap: var(--space-accent); }
-  .life-header:has(.life-companion) nav { gap: var(--space-hairline); }
-  .life-header:has(.life-companion) nav a { font-size: var(--type-reading); }
 }

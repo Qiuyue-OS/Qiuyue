@@ -5,8 +5,7 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { getLang, html, setLang } from '../src/webui/public/lib.js';
-import { LifeChat } from '../src/webui/public/life/chat.js';
-import { lifeRoute } from '../src/webui/public/life/client.js';
+import { LifeChat } from '../src/webui/public/chat/chat.js';
 
 const photo = {
   id: 'private:/#1', at: new Date(2025, 4, 3, 15, 2).getTime(), from: 'me', text: 'From the park',
@@ -144,15 +143,6 @@ test('an adjacent single-photo source opens its original and never replaces an u
   await show({ focusId: drawing.id, messages: [single, drawing], stories: [{ ...story, entries: [drawing] }] });
   assert.equal(field('.life-chat-quoted'), null);
   assert.equal(field('.life-chat-source'), null);
-});
-
-test('only chat routes accept an extra encoded story ID and malformed IDs drop the whole focus', () => {
-  const path = '#/chat/' + encodeURIComponent(photo.id);
-  assert.deepEqual(lifeRoute(path), { tab: 'chat', id: photo.id });
-  assert.deepEqual(lifeRoute(path + '/art%2F%23%3F'), { tab: 'chat', id: photo.id, storyId: 'art/#?' });
-  assert.deepEqual(lifeRoute(path + '/bad%'), { tab: 'chat' });
-  assert.deepEqual(lifeRoute('#/stories/a/b'), { tab: 'now' });
-  assert.deepEqual(lifeRoute('#/chat/a/b/c'), { tab: 'now' });
 });
 
 test('a story selects its own photo in both recent and retained messages with the same ID', async t => {

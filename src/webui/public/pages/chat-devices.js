@@ -1,7 +1,7 @@
 import { useUnsavedChanges } from '../navigation.js';
 import { api, Card, failed, fullDate, html, Loading, PageHeader, t, toast, useAsync, useEffect, useOperation, useState } from '../lib.js';
 
-export function LifeAccessPage({ sections }) {
+export function ChatDevicesPage() {
   const state = useAsync(signal => api('/api/life-access', { signal }));
   const [label, setLabel] = useState('');
   useUnsavedChanges(Boolean(label));
@@ -43,13 +43,12 @@ export function LifeAccessPage({ sections }) {
       toast(t('Code copied.', '已复制连接码。'), 'ok');
     } catch { toast(t('Select the code to copy it manually.', '请选中连接码手动复制。')); }
   };
-  return html`<section class="life-access stack">
-    <${PageHeader} title=${t('Life access', '生活访问')} description=${t(
+  return html`<section class="chat-devices stack">
+    <${PageHeader} title=${t('Linked browsers', '浏览器配对')} description=${t(
       'Use your private chat on another trusted browser without giving it access to the workbench.',
-      '在另一个可信浏览器延续你的私聊，保留工作台的管理权限。')}>
-      <a class="button ghost" href="/life">${t('Companion view', '陪伴视图')} ↗</a>
+      '允许自己的其他浏览器使用默认私聊，不授予管理权限。')}>
+      <a class="button ghost" href="#/apps">${t('Apps & accounts', '应用与账号')}</a>
     <//>
-    ${sections}
     ${!data ? html`<${Loading} state=${state} />` : html`
       <${Card} title=${t('Connect your browser', '连接自己的浏览器')}>
         <p>${t(
@@ -68,12 +67,12 @@ export function LifeAccessPage({ sections }) {
               <code class="pair-code">${code}</code><button class="ghost" onClick=${copy}>${t('Copy', '复制')}</button>
             </div>`}
             <div>${t('Open this address in a separate browser profile and enter the code before', '在独立浏览器环境中打开下方地址，输入连接码，有效期至')} ${fullDate(data.pending)}。</div>
-            <code>${location.origin}/life</code>
+            <code>${location.origin}/chat</code>
             <button class="ghost" disabled=${!!busy} onClick=${() => revoke('pending')}>${t('Cancel code', '取消连接码')}</button>
           </div>`}
           <p class="small muted">${t(
             'Codes expire in 5 minutes. For another machine, use your own secure tunnel to this local service. Do not expose the workbench to the internet.',
-            '连接码 5 分钟内有效。跨设备请通过安全隧道连接本机服务，在对应地址打开 /life。请勿将工作台暴露到公网。')}</p>
+            '连接码 5 分钟内有效。跨设备请通过安全隧道连接本机服务，在对应地址打开 /chat。请勿将工作台暴露到公网。')}</p>
         ` : html`<a href="#/apps">${t('Set up and start Local Chat first', '请先配置并启动本地对话')} ↗</a>`}
       <//>
       <${Card} title=${t('Connected browsers', '已连接的浏览器')} subtitle=${t(

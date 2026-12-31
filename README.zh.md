@@ -77,7 +77,7 @@
 
 完成[桌面端三步设置](docs/desktop.zh.md)后，在**此刻**看最近动态、接着聊，去**作品**看画，在**记忆 → 人物与印象**里了解 TA 认识的人。无需外部聊天账号。右上角的**管理**可打开运行总览。
 
-[![秋月的生活界面，使用示例对话](docs/assets/life-zh.webp)](docs/usage.zh.md#生活界面)
+[![「此刻」页面，使用示例动态和私聊](docs/assets/now-zh.png)](docs/usage.zh.md#私聊)
 
 ## 认识秋月
 

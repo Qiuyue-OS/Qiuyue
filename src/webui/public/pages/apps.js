@@ -50,7 +50,6 @@ export function AppLibrary({ overview, live, stale, accessLost, refresh }) {
     <a class="button ghost" href="#/apps"><${Icon} name="config" />${t('Apps & accounts', '应用与账号')}</a>
   <//>
   <div class="app-library">
-    <a href="/life">${tile('moon', t('Companion view', '陪伴视图'), t('Room, shared stories and alerts', '房间、共同作品与提醒'))}</a>
     ${!accessLost && available.map(app => {
       const name = localizeApp(app.appId, app.name, app.description, app.management).name;
       const caption = app.account?.alias || (counts.get(app.appId) > 1
@@ -62,6 +61,7 @@ export function AppLibrary({ overview, live, stale, accessLost, refresh }) {
         ${tile('apps', name, caption)}</button>`;
     })}
   </div>
+  ${apps.data && !available.length && html`<p class="muted">${t('No apps with available views.', '暂无可打开的应用。')}</p>`}
   ${!apps.data && html`<${Loading} state=${apps} />`}
   ${current && !accessLost && html`<${AppViewModal} instance=${current} overview=${overview}
     refresh=${refresh} live=${live} stale=${stale} onClose=${() => select('')} />`}`;
@@ -293,6 +293,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
     </div>
 
     ${activeTab === 'active' ? html`<${InstanceList}
+      primaryChatId=${overview?.onboarding?.localChatInstances?.find(instance => instance.enabled)?.instanceId}
       instances=${instances} category=${category} needle=${needle} clearFilters=${clearFilters}
       data=${data} templateMap=${templateMap} canHotReload=${canHotReload} updates=${updates} writePending=${writePending}
       handleToggleEnabled=${handleToggleEnabled} setEditing=${setEditing} setViewingInstance=${setViewingInstance}

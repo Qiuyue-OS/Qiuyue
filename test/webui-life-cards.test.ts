@@ -5,7 +5,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { api, html } from '../src/webui/public/lib.js';
 import { Away } from '../src/webui/public/life/cards.js';
-import { useLifeDialog } from '../src/webui/public/life/dialog.js';
+import { useLifeDialog } from '../src/webui/public/chat/dialog.js';
 import { lines, renderPaper, thumbnail } from '../src/webui/public/life/paper.js';
 import { savePersona } from '../src/webui/public/persona-portrait.js';
 
@@ -45,8 +45,8 @@ test('the summary only shows supplied highlights and an explicit downtime note',
 });
 
 test('a Life dialog releases its modal lock while the reconnect screen is visible', async t => {
-  const { document, window } = parseHTML('<html><body><div id="life"><div></div></div></body></html>');
-  const view = document.querySelector<HTMLElement>('#life > div')!;
+  const { document, window } = parseHTML('<html><body><div id="private-chat"><div data-private-view></div></div></body></html>');
+  const view = document.querySelector<HTMLElement>('[data-private-view]')!;
   const originals = Object.getOwnPropertyDescriptors(globalThis);
   Object.assign(globalThis, { document, MutationObserver: window.MutationObserver });
   t.after(() => {

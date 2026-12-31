@@ -40,7 +40,7 @@ async function setup(t: TestContext) {
 test('WebUI revalidates both pages and static types with the same security headers and exact file bytes', async t => {
   const { get } = await setup(t);
   for (const [path, file] of [
-    ['/', 'index.html'], ['/index.html', 'index.html'], ['/life', 'life/index.html'], ['/life/', 'life/index.html'],
+    ['/', 'index.html'], ['/index.html', 'index.html'], ['/chat', 'chat/index.html'], ['/chat/', 'chat/index.html'],
     ['/app/main.js', 'main.js'], ['/app/style.css', 'style.css'], ['/app/chatgpt-logo-white.svg', 'chatgpt-logo-white.svg'],
     ['/app/tokens.css', 'tokens.css'], ['/app/login.css', 'login.css'], ['/app/workbench.css', 'workbench.css'],
     ['/app/favicon.svg', 'favicon.svg'], ['/app/life/room.webp', 'life/room.webp'],
@@ -139,7 +139,7 @@ test('authentication, path checks and HEAD precede static revalidation, and dyna
   const headers = { 'Accept-Encoding': 'br, gzip', 'If-None-Match': '*' };
   const anonymous = { ...headers, Authorization: '' };
   for (const [path, status, extra] of [
-    ['/login', 401, anonymous], ['/life', 401, anonymous], ['/app/main.js', 401, anonymous],
+    ['/login', 401, anonymous], ['/chat', 401, anonymous], ['/app/main.js', 401, anonymous],
     ['/vendor/preact/dist/preact.module.js', 401, anonymous], ['/api/overview', 200, headers], ['/api/secrets', 200, headers],
     ['/app/..%2fserver.js', 404, headers], ['/app/%zz.js', 404, headers], ['/vendor/unknown/main.js', 404, headers],
     ['/app/main.js', 421, { ...headers, Host: 'foreign.example' }],

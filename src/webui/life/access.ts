@@ -100,11 +100,13 @@ export class LifeAccess {
 }
 
 export const sharedAssets: ReadonlySet<string> = new Set([
-  '/life', '/life/', '/app/lib.js', '/app/navigation.js', '/app/desktop-bridge.js', '/app/icons.js',
+  '/chat', '/chat/', '/app/lib.js', '/app/navigation.js', '/app/desktop-bridge.js', '/app/icons.js',
+  '/app/chat/main.js', '/app/chat/window.css', '/app/chat/chat.js', '/app/chat/chat.css',
+  '/app/chat/stories.js', '/app/chat/stories.css', '/app/chat/client.js', '/app/chat/dialog.js',
+  '/app/chat/companion.js', '/app/chat/companion.css', '/app/life/portrait.webp',
   '/vendor/preact/dist/preact.module.js', '/vendor/preact/hooks/dist/hooks.module.js',
   '/vendor/htm/dist/htm.module.js', '/vendor/htm/preact/index.module.js',
 ]);
-export const lifeAssetPattern = /^\/app\/life\/[a-z-]+\.(?:js|css|webp)$/;
 
 export const lifeMediaPath = (url: string) => '/api/life/media/' + hash(url);
 
@@ -121,15 +123,15 @@ export function connectPage(failed: boolean, language?: string) {
   return `<!doctype html>
 <html lang="${text('en', 'zh-CN')}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${text('Connect to Life', '连接生活界面')} · Qiuyue OS</title>
+<title>${text('Connect to private chat', '连接私聊')} · Qiuyue OS</title>
 <link rel="stylesheet" href="/app/tokens.css">
 <link rel="stylesheet" href="/app/style.css">
 <link rel="stylesheet" href="/app/login.css"><link rel="icon" href="/app/favicon.svg"></head>
 <body class="login-page life-connect"><main class="login-main"><section class="login-panel">
 <div class="brand"><span class="brand-moon" aria-hidden="true"></span> Qiuyue OS</div>
-<h1>${text('Connect to Life', '连接生活界面')}</h1>
-<p class="login-intro">${text('On your trusted device, open Life access in the workbench to get a one-time code.', '在已登录的管理工作台打开「生活访问」，获取一次性连接码。')}</p>
-<form action="/life/connect" method="post" class="login-form">
+<h1>${text('Connect to private chat', '连接私聊')}</h1>
+<p class="login-intro">${text('Get a one-time code from Apps & accounts → Local Chat → Link browser on your trusted device.', '在自己的管理工作台打开「应用与账号 → 本地对话 → 浏览器配对」，获取一次性连接码。')}</p>
+<form action="/chat/connect" method="post" class="login-form">
 <label for="pair-code">${text('One-time code', '一次性连接码')}</label>
 <input name="code" type="password" id="pair-code" required maxlength="64" autocomplete="one-time-code" spellcheck="false" autocapitalize="none">
 ${failed ? `<p class="login-error" role="alert">${text('Invalid or expired code. Generate a new code in the workbench.', '连接码无效或已过期，请在工作台重新生成。')}</p>` : ''}

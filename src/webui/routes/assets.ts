@@ -7,7 +7,7 @@ import * as management from '../bundled-management.mjs';
 import { StaticAssets } from '../static.js';
 import type { ResponseHandler, Routes } from './registry.js';
 import { decoded, htmlType, send } from './http.js';
-import { sharedAssets, lifeAssetPattern } from '../life/access.js';
+import { sharedAssets } from '../life/access.js';
 
 const publicDir = resolve(fileURLToPath(new URL('../public/', import.meta.url)));
 const modulesDir = resolve(fileURLToPath(new URL('../../../node_modules/', import.meta.url)));
@@ -19,10 +19,10 @@ const loginAssets = new Set(['/app/tokens.css', '/app/style.css', '/app/login.cs
 // Keep the cascade in one operator-only response. Read the sources together so
 // edits also invalidate the compressed representation and ETag in development.
 const workbenchStyles = [
-  'shell', 'pages/life-access', 'components', 'pages/overview', 'pages/memories', 'pages/analytics',
+  'shell', 'pages/chat-devices', 'components', 'pages/overview', 'pages/memories', 'pages/analytics',
   'pages/workbench', 'pages/models', 'pages/config', 'editors', 'pages/persona', 'pages/prompt',
   'overlays', 'pages/gallery', 'activity-feed', 'pages/apps', 'chat-composer', 'responsive',
-  'wizard', 'local-chat', 'pages/chronicle', 'onboarding', 'participation', 'life/share', 'conversations', 'pages/now',
+  'wizard', 'local-chat', 'pages/chronicle', 'onboarding', 'participation', 'life/share', 'life/cards', 'chat/companion', 'chat/stories', 'conversations', 'pages/now',
 ];
 export function workbenchCss() {
   return Buffer.concat(workbenchStyles.map(name => readFileSync(resolve(publicDir, name + '.css'))));
@@ -47,7 +47,7 @@ export function registerAssets(routes: Routes) {
       return sendAsset(response, readFileSync(new URL(import.meta.resolve('@qiuyue-os/app-sdk/credential'))), types['.js']!);
     }
     if (pathname === '/app/workbench.css') return sendAsset(response, workbenchCss(), types['.css']!);
-    if (pathname === '/life' || pathname === '/life/') return indexPage(response, 'life/index.html');
+    if (pathname === '/chat' || pathname === '/chat/') return indexPage(response, 'chat/index.html');
     if (pathname === '/' || pathname === '/index.html') return indexPage(response, 'index.html');
     let root: string; let relative: string;
     if (pathname.startsWith('/app/')) { root = publicDir; relative = pathname.slice(5); }
@@ -74,6 +74,5 @@ export function registerAssets(routes: Routes) {
   const file: ResponseHandler = ({ url, response }) => asset(url.pathname, response);
   for (const path of loginAssets) routes.direct('GET', path, file, 'public');
   for (const path of sharedAssets) routes.direct('GET', path, file, 'life');
-  routes.direct('GET', '/app/life/:file', file, 'life', lifeAssetPattern);
   for (const path of ['/', '/index.html', '/app/*', '/vendor/*']) routes.direct('GET', path, file);
 }

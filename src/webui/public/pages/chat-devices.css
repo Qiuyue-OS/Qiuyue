@@ -1,0 +1,5 @@
+.chat-devices :is(code,strong) { overflow-wrap: anywhere; }
+.chat-devices .pair-code { font-size: var(--type-lead); user-select: all; }
+.chat-devices form input { flex: 1 1 12em; min-width: 0; }
+.chat-devices .card { display: grid; gap: 1rem; }
+.chat-devices .note { display: grid; justify-items: start; gap: .6rem; }

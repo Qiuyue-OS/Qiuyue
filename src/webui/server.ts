@@ -459,7 +459,7 @@ export class WebUi {
     this.lifeAccess.bind(scope);
     if (session && (scope !== session.scope || !this.lifeAccess.active(session))) {
       this.lifeAccess.revoke(session.id);
-      throw new HttpError(401, 'Life access ended.');
+      throw new HttpError(401, 'Private chat access ended.');
     }
     const revision = hash(JSON.stringify([configHash, target, dbId, forgetSeq, session?.id]));
     // Reset private UI state on forget, identity, conversation or session
@@ -492,7 +492,7 @@ export class WebUi {
     const login: ResponseHandler = ({ request, response }) => this.login(request, response);
     routes.direct('GET', '/login', login, 'public');
     routes.direct('POST', '/login', login, 'public');
-    routes.direct('POST', '/life/connect', ({ request, response }) => {
+    routes.direct('POST', '/chat/connect', ({ request, response }) => {
       const operator = this.authorized(request);
       const session = operator ? undefined : this.lifeAccess.find(request.headers.cookie);
       if (operator || this.reopenRequired || this.changingProfile) return send(response, 409, '{}');
@@ -631,7 +631,7 @@ export class WebUi {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (!this.allowedHost(request, host)) return send(response, 421, 'Unknown host.', 'text/plain; charset=utf-8');
     const match = this.routes.match(request.method, url.pathname);
-    if (this.vault?.locked && (url.pathname.startsWith('/life') || url.pathname.endsWith('/callback'))) {
+    if (this.vault?.locked && (url.pathname.startsWith('/chat') || url.pathname.endsWith('/callback'))) {
       return send(response, 423, '{}');
     }
     if (match?.route.kind === 'response' && match.route.access === 'public') {
@@ -641,7 +641,7 @@ export class WebUi {
     const operator = this.authorized(request);
     const session = operator ? undefined : this.lifeAccess.find(request.headers.cookie);
     if (!operator && !(session && match?.route.access === 'life')) {
-      if (request.method === 'GET' && (url.pathname === '/life' || url.pathname === '/life/')) {
+      if (request.method === 'GET' && (url.pathname === '/chat' || url.pathname === '/chat/')) {
         return this.lifeSignIn(response, false);
       }
       if (!url.pathname.startsWith('/api/')) return this.signInPage(response, false);
@@ -678,7 +678,7 @@ export class WebUi {
       finally {
         this.activeRequests--;
         // A paired client may be asleep throughout a switch and switch back.
-        // Observe operator changes even when no Life page is polling.
+        // Observe operator changes even when no linked browser is polling.
         if (!independent && operator && this.lifeAccess.hasGrants && request.method !== 'GET' && !url.pathname.startsWith('/api/life')) {
           try { this.lifeView(false); } catch { this.lifeAccess.clear(); }
         }
@@ -727,7 +727,7 @@ export class WebUi {
     if (!value) return this.lifeSignIn(response, true);
     if (previous) this.lifeAccess.revoke(previous.id);
     return send(response, 303, '', 'text/plain', {
-      Location: '/life',
+      Location: '/chat',
       'Set-Cookie': `${lifeCookie}=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${lifetime}${origin.startsWith('https:') ? '; Secure' : ''}`,
     });
   }

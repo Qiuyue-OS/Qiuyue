@@ -62,11 +62,11 @@ test('portable startup protects onboarding and only the local authenticated oper
   const first = await launch(t, dir);
   assert.deepEqual(await first.state(), { provider: 'password', creating: true, legacy: false, pending: false });
   const create = { ...await first.state(), password };
-  for (const path of ['/api/secrets', '/api/life', '/api/config', '/api/live', '/life', '/oauth/callback']) {
+  for (const path of ['/api/secrets', '/api/life', '/api/config', '/api/live', '/chat', '/oauth/callback']) {
     assert.equal((await first.call(path)).status, 423, path);
   }
   assert.equal((await first.call('/api/onboarding/init', {})).status, 423);
-  assert.equal((await first.call('/life/connect', {})).status, 423);
+  assert.equal((await first.call('/chat/connect', {})).status, 423);
   assert.equal((await first.call(endpoint, create, { Authorization: '' })).status, 401);
   assert.equal((await first.call(endpoint, create, { Origin: 'https://other.invalid' })).status, 403);
   assert.equal((await first.call(endpoint, create, { Origin: '' })).status, 403);

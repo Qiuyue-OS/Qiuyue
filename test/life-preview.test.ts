@@ -9,7 +9,7 @@ import type { DisplayStatus, EmbodimentPhase } from '../src/monitor.js';
 import { lifeActivity, lifePhase } from '../src/webui/life/preview.js';
 import { LifeAccess, lifeCookie, lifetime } from '../src/webui/life/access.js';
 import { awaitingLifeStartup, openLifeAtLaunch } from '../src/webui/public/setup-flow.js';
-import { followLife, lifeRoute, sendMessage } from '../src/webui/public/life/client.js';
+import { followPrivateChat, sendMessage } from '../src/webui/public/chat/client.js';
 import type { LivePacket } from '../src/webui/daemon.js';
 import { deferCleanup } from './cleanup.js';
 
@@ -104,10 +104,10 @@ test('Life access is single use, scoped, revocable and time limited', () => {
   assert.equal(access.redeem(pending.code, 'a', 11), undefined);
 });
 
-for (const mode of ['desktop', 'offline', 'paired', 'unclassified', 'browser']) {
-  test('Life checks updates only for a desktop operator and stays usable (' + mode + ')', async t => {
-    const { document } = parseHTML('<html><body><div id="life"></div></body></html>');
-    const root = document.getElementById('life')!;
+for (const mode of ['desktop', 'paired', 'unclassified', 'browser']) {
+  test('Private chat ignores old navigation and keeps management controls out (' + mode + ')', async t => {
+    const { document } = parseHTML('<html><body><div id="private-chat"></div></body></html>');
+    const root = document.getElementById('private-chat')!;
     const window = Object.assign(new EventTarget(), mode === 'browser' ? {} : {
       __TAURI_INTERNALS__: { invoke: async () => false },
     });
@@ -133,25 +133,19 @@ for (const mode of ['desktop', 'offline', 'paired', 'unclassified', 'browser']) 
         operator: mode === 'unclassified' ? undefined : !limited,
         configured: true, messages: [], stories: [],
       });
-      if (path === '/api/desktop/updates' && mode !== 'offline') return Response.json({ updateAvailable: true });
       throw new TypeError('offline');
     });
-    await act(async () => { await import(`../src/webui/public/life/main.js?updates=${mode}`); await setImmediate(); });
+    await act(async () => { await import(`../src/webui/public/chat/main.js?updates=${mode}`); await setImmediate(); });
     await act(() => setImmediate());
     await act(() => setImmediate());
-    assert.ok(root.querySelector('.life-moment'));
-    const desktop = mode === 'desktop' || mode === 'offline';
+    assert.ok(root.querySelector('.life-chat'));
     const expected = ['GET /api/life'];
-    if (desktop) expected.push('GET /api/desktop/updates');
-    if (!limited) expected.push('GET /api/life/welcome', 'GET /api/life/away-summary');
+    if (!limited) expected.push('GET /api/life/welcome');
     assert.deepEqual(requests.sort(), expected.sort());
-    assert.equal(Boolean(root.querySelector('[href="#/week"]')), !limited);
-    assert.equal(root.querySelector('.life-week, .life-welcome, .life-away, .life-portrait, .share-card'), null);
-    const management = root.querySelector('.life-tools a[href="/#/overview"]');
-    assert.equal(Boolean(management), !limited);
-    assert.equal(management?.getAttribute('data-update') === 'true', mode === 'desktop');
+    assert.equal(root.querySelector('nav, .life-moment, .life-week, .life-away, .share-card, .life-pin, a[href="/#/overview"]'), null);
+    assert.equal(Boolean(root.querySelector('.chat-disconnect')), limited);
     if (mode === 'paired') {
-      assert.equal(root.querySelector('.life-intro h1')?.textContent, 'Temporarily unable to respond');
+      assert.equal(root.querySelector('.private-toolbar span')?.textContent, 'Temporarily unable to respond');
       Object.assign(window, { confirm: async () => false });
       const button = root.querySelector<HTMLButtonElement>('[aria-label="Disconnect this browser"]')!;
       await act(() => button.click());
@@ -163,12 +157,6 @@ for (const mode of ['desktop', 'offline', 'paired', 'unclassified', 'browser']) 
     }
   });
 }
-
-test('Life route accepts exact encoded references and ignores malformed or management paths', () => {
-  assert.deepEqual(lifeRoute('#/stories/photo%2F%23%3F'), { tab: 'stories', id: 'photo/#?' });
-  assert.deepEqual(lifeRoute('#/chat/bad%'), { tab: 'chat' });
-  assert.deepEqual(lifeRoute('#/config'), { tab: 'now' });
-});
 
 test('A background or superseded read cannot restore a forgotten message or the previous profile', async t => {
   const doc = Object.assign(new EventTarget(), { hidden: false });
@@ -184,7 +172,9 @@ test('A background or superseded read cannot restore a forgotten message or the 
   const calls: ((value: Response) => void)[] = [];
   t.mock.method(globalThis, 'fetch', () => new Promise<Response>(resolve => calls.push(resolve)));
   const seen: string[] = [];
-  const sub = followLife((data: string) => seen.push(data), () => seen.push('error'), () => seen.push('hidden'));
+  const sub = followPrivateChat((data: string) => seen.push(data), {
+    unavailable: () => { seen.push('error'); }, conceal: () => { seen.push('hidden'); },
+  });
   deferCleanup(t, () => sub.stop());
   doc.hidden = true;
   doc.dispatchEvent(new Event('visibilitychange'));

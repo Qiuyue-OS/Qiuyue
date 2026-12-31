@@ -160,24 +160,34 @@ GET /auth/callback public 400 400 400
 GET /auth/openai/callback public 400 400 400
 GET /login public 401 401 401
 POST /login public 401 401 403
-POST /life/connect public 401 401 403
+POST /chat/connect public 401 401 403
 GET /app/tokens.css public 200 200 200
 GET /app/style.css public 200 200 200
 GET /app/login.css public 200 200 200
 GET /app/favicon.svg public 200 200 200
 GET /app/login.js public 200 200 200
 GET /app/theme.js public 200 200 200
-GET /life life 401 200 200
-GET /life/ life 401 200 200
+GET /chat life 401 200 200
+GET /chat/ life 401 200 200
 GET /app/lib.js life 401 200 200
 GET /app/navigation.js life 401 200 200
 GET /app/desktop-bridge.js life 401 200 200
 GET /app/icons.js life 401 200 200
+GET /app/chat/main.js life 401 200 200
+GET /app/chat/window.css life 401 200 200
+GET /app/chat/chat.js life 401 200 200
+GET /app/chat/chat.css life 401 200 200
+GET /app/chat/stories.js life 401 200 200
+GET /app/chat/stories.css life 401 200 200
+GET /app/chat/client.js life 401 200 200
+GET /app/chat/dialog.js life 401 200 200
+GET /app/chat/companion.js life 401 200 200
+GET /app/chat/companion.css life 401 200 200
+GET /app/life/portrait.webp life 401 200 200
 GET /vendor/preact/dist/preact.module.js life 401 200 200
 GET /vendor/preact/hooks/dist/hooks.module.js life 401 200 200
 GET /vendor/htm/dist/htm.module.js life 401 200 200
 GET /vendor/htm/preact/index.module.js life 401 200 200
-GET /app/life/:file life 401 200 200
 GET / operator 401 401 200
 GET /index.html operator 401 401 200
 GET /app/* operator 401 401 200
@@ -196,7 +206,6 @@ POST /api/life/logout life 401 200 403
 function sample(path: string) {
   if (path === '/app/*') return '/app/main.js';
   if (path === '/vendor/*') return '/vendor/preact/dist/preact.min.js';
-  if (path === '/app/life/:file') return '/app/life/main.js';
   if (path === '/api/life/media/:id') return '/api/life/media/' + '0'.repeat(64);
   return path.replace(/:\w+/g, 'sample');
 }
@@ -222,7 +231,7 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
     method: 'POST', headers: { ...operator, 'Content-Type': 'application/json' }, body: '{"label":"Test"}',
   });
   assert.equal(issue.status, 200);
-  const pair = await client(origin + '/life/connect', {
+  const pair = await client(origin + '/chat/connect', {
     method: 'POST', headers: { Origin: origin }, body: new URLSearchParams({ code: (await issue.json()).code }), redirect: 'manual',
   });
   assert.equal(pair.status, 303);
@@ -236,7 +245,7 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
     assert.equal((await client(origin + path)).status, 401, path);
     assert.equal((await client(origin + path, { headers: { Cookie: cookie } })).status, 401, path);
   }
-  for (const [path, headers] of [['/login', {}], ['/life', { Cookie: cookie }]] as const) {
+  for (const [path, headers] of [['/login', {}], ['/chat', { Cookie: cookie }]] as const) {
     const html = await (await client(origin + path, { headers })).text();
     const styles = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(match => match[1]!);
     assert.ok(styles.includes('/app/tokens.css'));
@@ -249,7 +258,7 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
 
   for (const { method, path, access, statuses } of routes) {
     const request = async (headers: Record<string, string>) => {
-      const form = path === '/login' || path === '/life/connect';
+      const form = path === '/login' || path === '/chat/connect';
       const response = await client(origin + sample(path), {
         method, redirect: 'manual',
         headers: { Origin: origin, 'Content-Type': form ? 'application/x-www-form-urlencoded' : 'application/json', ...headers },

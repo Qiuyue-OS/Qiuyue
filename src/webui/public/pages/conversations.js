@@ -311,7 +311,7 @@ function Message({ onPerson, item, previous, identity, group, room, compactNames
 
 const defaults = { q: '', platform: 'all', type: 'all' };
 
-function Thread({ preview, discussion, onPerson, mobileThread, focusHeader, row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
+function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focusHeader, row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
   onDirty, locks, invalidate, loaded }) {
   const { title, meta, room, platform } = row;
   const group = useId();
@@ -395,7 +395,7 @@ function Thread({ preview, discussion, onPerson, mobileThread, focusHeader, row,
     ...(item.parts ?? []).flatMap(part => [part.kind === 'mention' && part.id ? '@' + part.id : part.id, part.name]),
     ...(item.cards ?? []).flatMap(card => [card.source, card.title, card.description])].some(text =>
     text?.toLowerCase().includes(query.trim().toLowerCase()))) : items;
-  return html`<section class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>
+  return html`<section data-primary-chat=${primaryChat && !preview ? '' : undefined} class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>
     ${!preview && html`<header class="thread-head">
       <button class="icon ghost conversation-back" aria-label=${t('Back to conversations', '返回对话列表')}
         disabled=${locked} onClick=${back}><${Icon} name="previous" /></button>
@@ -591,6 +591,20 @@ function Directory({ preview, discussion, onPerson, overview, live, refresh, sub
     if (listRef.current) listRef.current.scrollTop = 0;
     if (direct) location.hash = '#/conversations';
   };
+  // A notification can be activated while another thread is selected, even
+  // when the URL is already #/conversations/local. Keep drafts in the session.
+  useLayoutEffect(() => {
+    if (preview) return;
+    const openPrimary = () => {
+      if (locked) return;
+      preferences.choice = '';
+      preferences.filters = defaults;
+      choose('');
+      update(defaults);
+    };
+    window.addEventListener('qiuyue:open-private-chat', openPrimary);
+    return () => window.removeEventListener('qiuyue:open-private-chat', openPrimary);
+  }, [preview, locked]);
   const localReady = primary && runtimeState(overview, live).ready;
   const detail = Boolean(open);
   // Check before the list is hidden. On a phone the thread heading replaces
@@ -604,7 +618,7 @@ function Directory({ preview, discussion, onPerson, overview, live, refresh, sub
     ${!preview && html`<${ConversationList} showHeading=${!mobileThread || !detail} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
       selected=${selected?.room.key} select=${select} data=${data} drafts=${drafts} identity=${identity} locked=${locked}
       listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady} />`}
-    ${detail ? html`<${Thread} preview=${preview} discussion=${discussion} onPerson=${onPerson} mobileThread=${mobileThread} focusHeader=${focusHeader} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
+    ${detail ? html`<${Thread} primaryChat=${selected === pinned} preview=${preview} discussion=${discussion} onPerson=${onPerson} mobileThread=${mobileThread} focusHeader=${focusHeader} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
       selected.room.readOnly, selected.room.capabilities?.canSend, selected.room.capabilities?.canUpload])}
       row=${selected} revision=${data.page.revision} overview=${overview} live=${live} refresh=${refresh}
       reloadList=${data.reload} identity=${identity} back=${back} drafts=${drafts} positions=${positions}

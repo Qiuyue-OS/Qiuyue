@@ -116,7 +116,7 @@ impl Model {
     }
 
     fn can_toggle_mini(&self) -> bool {
-        // The Life page can still be available while a daemon probe times out.
+        // Private chat can still be available while a daemon probe times out.
         !self.toggling_mini && match &self.status {
             Status::Connected(snap) => snap.presence != Presence::VaultLocked,
             Status::Disconnected => true,

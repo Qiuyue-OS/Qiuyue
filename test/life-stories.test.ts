@@ -4,7 +4,7 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { getLang, html, setLang } from '../src/webui/public/lib.js';
-import { LifeStories } from '../src/webui/public/life/stories.js';
+import { LifeStories } from '../src/webui/public/chat/stories.js';
 
 const photo = {
   id: 'photo:1', at: new Date(2024, 11, 31, 23, 59).getTime(), from: 'me', text: '沿着小河走。',

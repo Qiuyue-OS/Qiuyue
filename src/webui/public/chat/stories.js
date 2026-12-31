@@ -32,7 +32,7 @@ function StoryImage({ media }) {
     alt=${media.title || (media.kind === 'drawing' ? t('Drawing', '画作') : t('Image', '图片'))} />`;
 }
 
-function StoryPrint({ entry, name, storyTitle, onOpen }) {
+function StoryPrint({ entry, name, storyTitle, inspect, onOpen }) {
   const cover = storyTitle !== undefined;
   const images = cover ? [entry.media.find(item => item.kind === 'drawing')]
     : entry.media.filter(item => item.kind !== 'voice');
@@ -40,7 +40,7 @@ function StoryPrint({ entry, name, storyTitle, onOpen }) {
   const caption = storyTitle ?? (entry.text.trim() || images[0]?.title);
   return html`<li>
     <button type="button" class="story-print" onClick=${onOpen}
-      title=${cover ? t('Open story', '查看故事') : t('View in chat', '在聊天中查看')}>
+      title=${cover ? t('View the story', '查看来历') : inspect ? t('View source', '查看来历') : t('View in chat', '在聊天中查看')}>
       <span class="story-art">
         ${images.length ? images.map(image => html`<${StoryImage} key=${image?.url} media=${image} />`)
           : caption ? html`<span class="story-excerpt" dir="auto">${caption}</span>`
@@ -54,7 +54,7 @@ function StoryPrint({ entry, name, storyTitle, onOpen }) {
 
 const storyTitle = story => story.title.trim() || t('Untitled', '未命名作品');
 
-export function LifeStories({ name, stories, storyId, openStory, openChat }) {
+export function LifeStories({ name, stories, storyId, openStory, openChat, inspect }) {
   const all = storyId === undefined;
   // A cover and the return link belong to the shared drawing, never to a reference photo.
   const covers = stories.map(story => ({
@@ -63,21 +63,21 @@ export function LifeStories({ name, stories, storyId, openStory, openChat }) {
   const selected = all ? undefined : covers.find(({ story }) => story.id === storyId)?.story;
   const entries = selected?.entries.filter(entry => entry.id) ?? [];
   const count = all ? covers.length : entries.length;
-  const title = all ? t('Our stories', '我们的故事')
+  const title = all ? t('Shared works', '共同作品')
     : selected ? storyTitle(selected) : t('Story unavailable', '故事已不可用');
   return html`<section class="life-storybook" key=${storyId} aria-label=${title}>
     <div class="story-page">
       ${!all && html`<button type="button" class="story-back" onClick=${() => openStory()}>
         <svg viewBox="0 0 16 20" aria-hidden="true" fill="none" stroke="currentColor"><path d="m11 3-7 7 7 7" /></svg>
-        ${t('All stories', '全部故事')}
+        ${t('All shared works', '全部共同作品')}
       </button>`}
       <div class="story-heading">
-        <h1><bdi>${title}</bdi><${WindowSketch} /></h1>
+        <h1 tabindex="-1"><bdi>${title}</bdi><${WindowSketch} /></h1>
         ${count > 0 && html`<span class="story-count">
           <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
             <rect x="3" y="7" width="15" height="14" rx="1.5" /><path d="M7 3h13a1 1 0 0 1 1 1v12M3 17l5-5 5 5 3-3 2 2" />
           </svg>
-          ${all ? t(count === 1 ? '1 story' : `${count} stories`, `${count} 个故事`)
+          ${all ? t(count === 1 ? '1 work' : `${count} works`, `${count} 件作品`)
             : t(count === 1 ? '1 moment' : `${count} moments`, `${count} 个片段`)}
         </span>`}
       </div>
@@ -85,17 +85,18 @@ export function LifeStories({ name, stories, storyId, openStory, openChat }) {
         ${all ? covers.map(({ story, entry }) => html`
           <${StoryPrint} key=${story.id} entry=${entry} name=${name} storyTitle=${storyTitle(story)} onOpen=${() => openStory(story.id)} />`)
           : entries.map(entry => html`
-            <${StoryPrint} key=${entry.id} entry=${entry} name=${name} onOpen=${() => openChat(entry.id, selected.id)} />`)}
+            <${StoryPrint} key=${entry.id} entry=${entry} name=${name} inspect=${inspect} onOpen=${() => inspect ? inspect(entry.id) : openChat(entry.id, selected.id)} />`)}
       </ol>` : html`<p class="story-empty" role="status">${all
         ? t(`Drawings ${name} shares in chat will appear here.`, `${name}在聊天里分享的画，会收在这里。`)
         : t('This story is no longer in the collection.', '这个故事已不在故事集里了。')}</p>`}
       ${selected && html`<div class="story-foot">
+        ${inspect ? html`<a class="button" href="#/conversations/local">${t('Open private chat', '打开私聊')}</a>` : html`
         <button type="button" class="story-chat" onClick=${() => openChat(selected.id, selected.id)}>
           ${t('Back to chat', '回到聊天')}
           <svg viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5">
             <path d="M4 16 16 4M4 4h12v12" />
           </svg>
-        </button>
+        </button>`}
       </div>`}
     </div>
   </section>`;

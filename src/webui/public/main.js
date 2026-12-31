@@ -13,6 +13,7 @@ import { OnboardingWizard } from './onboarding-wizard.js';
 import { AppViewModal, buildLocalChatInstance } from './pages/apps.js';
 import { ConfigPage } from './pages/config.js';
 import { VaultPanel } from './vault.js';
+import { LifeCompanion } from './chat/companion.js';
 import { useConversationDrafts } from './pages/conversations.js';
 import { groups, parseRoute } from './routes.js';
 
@@ -374,6 +375,13 @@ export function App({ initial }) {
             ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
             : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
                 onClick=${handlePendingRestart}><${Icon} name="refresh" /><span>${t('Restart needed', '待重启')}</span></button>` : null}
+          ${!accessLost && html`<${LifeCompanion} workbench data=${{
+            name: panelLabel, configured: Boolean(localChatInstance), operator: true,
+            statusLabel: state.phaseLabel || state.label, phase: !state.ready ? 'offline' : state.paused ? 'paused' : 'idle',
+          }} openChat=${() => {
+            window.dispatchEvent(new Event('qiuyue:open-private-chat'));
+            location.hash = '#/conversations/local';
+          }} />`}
           <${Appearance} />
         </div>
       </header>

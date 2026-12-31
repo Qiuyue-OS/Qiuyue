@@ -1,8 +1,9 @@
 import { getLang, html, t, useEffect, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
+import { followPrivateChat } from './client.js';
 import { useLifeDialog } from './dialog.js';
 import { invokeDesktop, isDesktopShell } from '../desktop-bridge.js';
 
-// Consent and the message cursor belong to this open Life view only. No
+// Consent and the message cursor belong to this window only. No
 // names, message IDs, chat text or permissions are written to web storage.
 let subscription;
 export const wantsBackgroundUpdates = () => Boolean(subscription);
@@ -77,7 +78,7 @@ function SmallWindow({ data, restore, busy, error }) {
     </button>
     <div class="life-compact-body">
       <h1 dir="auto" title=${data.name}>${data.name}</h1>
-      <div role="status" class="life-compact-status" data-phase=${data.phase}>${phaseLabel(data)}</div>
+      <div role="status" class="life-compact-status" data-phase=${data.phase}>${data.statusLabel || phaseLabel(data)}</div>
       ${error && html`<p role="alert">${error}</p>`}
       <button type="button" class="life-cta" disabled=${busy} onClick=${() => restore(true)}>
         ${data.configured ? t('Open chat', '打开聊天') : t('Set up local chat', '设置本地对话')}
@@ -93,7 +94,7 @@ async function windowMode(compact) {
   return result;
 }
 
-function Controls({ data, openChat, desktop }) {
+function Controls({ data, openChat, desktop, workbench, reading }) {
   const [expanded, setExpanded] = useState(false);
   const [compact, setCompact] = useState(false);
   const [alerts, setAlerts] = useState(false);
@@ -111,6 +112,7 @@ function Controls({ data, openChat, desktop }) {
     if (!active) return;
     current.current = undefined;
     if (subscription === active) subscription = undefined;
+    active.poll?.stop();
     active.release();
     active.banner?.close();
     setAlerts(false);
@@ -134,7 +136,19 @@ function Controls({ data, openChat, desktop }) {
       const release = await claimAlerts();
       if (!release) return setError(t('Alerts are on in another tab.', '已在其他标签页开启提醒。'));
       if (request !== page.current || !latest.current?.configured) return release();
-      subscription = current.current = { release, advance: messageCursor(latest.current.messages) };
+      const active = subscription = current.current = { release };
+      if (workbench) {
+        // Only poll after consent. Never read the operator event stream for alerts.
+        active.poll = followPrivateChat(next => {
+          if (active !== current.current) return;
+          if (!next.operator || !next.configured || (active.advance && active.viewKey !== next.viewKey)) return stopAlerts();
+          if (active.advance) notify(active, next.messages);
+          else {
+            active.viewKey = next.viewKey;
+            active.advance = messageCursor(next.messages);
+          }
+        }, { alertsOnly: true, background: wantsBackgroundUpdates, signedOut: stopAlerts });
+      } else active.advance = messageCursor(latest.current.messages);
       setAlerts(true);
     } catch { alertFailed(); }
   });
@@ -142,7 +156,7 @@ function Controls({ data, openChat, desktop }) {
   function enterChat(id) {
     setExpanded(false);
     if (data.configured) openChat(id);
-    else window.location.assign('/#/apps');
+    else window.location.hash = '#/apps';
   }
 
   const resize = (small, chat = false) => run('window', async () => {
@@ -189,8 +203,15 @@ function Controls({ data, openChat, desktop }) {
     if (!active) return;
     if (!data.configured) return stopAlerts();
     if (!desktop && window.Notification?.permission !== 'granted') return alertFailed();
-    const id = active.advance(data.messages);
-    if (!id || (!compact && !document.hidden && document.hasFocus?.() && /^#\/chat(?:\/|$)/.test(window.location.hash))) return;
+    if (!workbench) notify(active, data.messages);
+  }, [data]);
+
+  function notify(active, messages) {
+    const id = active.advance(messages);
+    const inChat = workbench
+      ? document.querySelector('.conversation-thread[data-primary-chat] .thread-stream') && !document.querySelector('.life-compact[open]')
+      : reading;
+    if (!id || (inChat && !document.hidden && document.hasFocus?.())) return;
     const fail = () => { if (current.current === active) alertFailed(); };
     if (desktop) {
       invokeDesktop('notify_private_message', { zh: getLang() === 'zh' }).catch(fail);
@@ -205,11 +226,11 @@ function Controls({ data, openChat, desktop }) {
         if (active !== current.current || banner !== active.banner) return;
         banner.close();
         window.focus();
-        enterChat(latest.current.messages.some(m => m.id === id) ? id : undefined);
+        enterChat(!workbench && latest.current.messages.some(m => m.id === id) ? id : undefined);
       };
       banner.onerror = () => { if (banner === active.banner) fail(); };
     } catch { fail(); }
-  }, [data]);
+  }
 
   useEffect(() => {
     if (!desktop || !alerts) return;
@@ -241,7 +262,7 @@ function Controls({ data, openChat, desktop }) {
   const label = desktop ? t('Desk companion and alerts', '桌面陪伴与提醒') : t('Message alerts', '消息提醒');
   const notification = t('Private message alerts', '私信提醒');
   return html`<div class="life-companion" ref=${tools}>
-    <button type="button" class="life-tool" ref=${toggle} title=${label} aria-label=${label}
+    <button type="button" class="life-tool" ref=${toggle} title=${expanded ? undefined : label} aria-label=${label}
       aria-expanded=${expanded} data-alerts=${alerts} onClick=${() => setExpanded(!expanded)}>
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <rect x="2" y="3.5" width="20" height="14.5" rx="3"/>
@@ -261,7 +282,7 @@ function Controls({ data, openChat, desktop }) {
           <button type="button" class="life-alert-switch" role="switch" aria-checked=${alerts} aria-label=${notification}
             aria-describedby="life-alert-privacy" disabled=${Boolean(busy)} onClick=${toggleAlerts}></button>
         </div>
-        <small id="life-alert-privacy">${t('While Life is open. Names and message text stay hidden.', '仅在生活页面打开时提醒，隐藏姓名和消息内容。')}</small>
+        <small id="life-alert-privacy">${t('Only while this window is open. Names and messages stay hidden.', '仅在此窗口打开时提醒，隐藏姓名和消息内容。')}</small>
       `}
       ${error && html`<p role="alert">${error}</p>`}
     </section>`}
@@ -270,8 +291,8 @@ function Controls({ data, openChat, desktop }) {
   </div>`;
 }
 
-export function LifeCompanion({ data, openChat }) {
+export function LifeCompanion({ data, openChat, workbench = false, reading = false }) {
   const desktop = isDesktopShell();
   if (desktop ? data.operator !== true : !data.configured || typeof window.Notification?.requestPermission !== 'function') return null;
-  return html`<${Controls} key=${data.viewKey ?? data.revision} data=${data} openChat=${openChat} desktop=${desktop} />`;
+  return html`<${Controls} key=${data.viewKey ?? data.revision} data=${data} openChat=${openChat} desktop=${desktop} workbench=${workbench} reading=${reading} />`;
 }

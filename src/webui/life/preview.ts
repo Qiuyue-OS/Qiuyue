@@ -4,7 +4,7 @@ import type { EmbodimentPhase } from '../../monitor.js';
 import type { LivePacket } from '../daemon.js';
 import { DEFAULT_LOCAL_CHAT_APP_ID, summarizeLocalChatInstances } from '../../init.js';
 
-/** Life always opens the same primary instance as the workbench shortcut.
+/** Private chat opens the same primary instance as the workbench shortcut.
  * Config has already merged the installed manifest defaults. Browser-supplied
  * room IDs and simulated speakers have no place in this conversation. */
 export function primaryChat(config?: Config) {

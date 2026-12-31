@@ -5,8 +5,8 @@ export function useLifeDialog() {
   useLayoutEffect(() => {
     const dialog = panel.current;
     // A modal under a hidden ancestor still makes the rest of the document
-    // inert. Release it while Life shows its reconnect / retry screen.
-    const view = dialog.closest('#life > div');
+    // inert. Release it while the private chat shows its reconnect / retry screen.
+    const view = dialog.closest('[data-private-view]');
     const sync = () => {
       if (view?.hidden) dialog.close();
       else if (!dialog.open) dialog.showModal();

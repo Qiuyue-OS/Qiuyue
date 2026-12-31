@@ -449,8 +449,6 @@
   --shadow-participation: 0 10px 38px #141c3f09;
   --shadow-reply: 0 3px 12px #22284a08;
   --shadow-life-share: 0 16px 64px #28150740;
-  --shadow-life-menu: 0 15px 50px #080f2542;
-  --shadow-life-post: 0 7px 48px #0b0f2938;
   --shadow-life-art: 0 18px 42px #02072666;
   --shadow-life-companion: 0 15px 50px #080f255e;
   --shadow-life-welcome: 0 15px 70px #08102b44;
@@ -551,36 +549,22 @@
   --participation-self-end: #b0a6eb;
 }
 
-/* Life scene */
+/* Private chat and shared artwork */
 :root {
   --life-gold: #ffde79;
   --life-ink: #10172c;
   --life-paper: #faf8f2;
   --life-surface: #fffefb;
   --life-focus: #8cabff;
-  --life-sky: #071127bf;
-  --life-horizon: #071127ad;
-  --life-tool-hover: #a0a7be35;
   --life-menu: #171f39;
   --life-line: #ffffff36;
-  --life-divider: #ffffff29;
   --life-backdrop: #070e22ad;
   --life-muted: #ccd4ec;
   --life-button: #ffffff1c;
   --life-danger: #ffb4a9;
-  --life-stories-accent: #f5c54f;
-  --life-chat-glow: #213360;
   --life-chat-base: #0f162e;
-  --life-scene-top: #07102a99;
-  --life-scene-bottom: #0b132d73;
-  --life-intro-shadow: #070f28aa;
-  --life-intro: #f2f0ed;
-  --life-post: #131931bc;
-  --life-post-line: #e0e7ffab;
   --life-on-gold: #211b1b;
   --life-gold-hover: #ffebad;
-  --life-portrait-top: #08112c9e;
-  --life-portrait-bottom: #080f25f2;
   --life-serif: "Iowan Old Style", "Palatino Linotype", Georgia, "Songti SC", STSong, "Noto Serif CJK SC", serif;
   --life-sans: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
 }
@@ -630,7 +614,6 @@
   --life-highlight-label: #9f481a;
   --life-highlight: #9b461c;
   --life-week: #fbf8f3;
-  --life-week-ink: #42291d;
   --life-week-link: #9c4317;
   --life-week-line: #e8ceae;
   --life-share-ink: #402a22;
@@ -644,27 +627,8 @@
 
 /* Life type follows the scene or storybook container. */
 :root {
-  --type-life-brand: clamp(20px, 1.85vw, 30px);
-  --type-life-nav: clamp(17px, 1.44vw, 25px);
-  --type-life-time: clamp(16px, 1.45vw, 24px);
-  --type-life-title: clamp(36px, 4.45vw, 86px);
-  --type-life-intro: clamp(14px, 1.11vw, 19px);
-  --type-life-meta: clamp(13px, 1.06vw, 19px);
-  --type-life-post: clamp(19px, 1.58vw, 28px);
-  --type-life-action: clamp(15px, 1.24vw, 22px);
-  --type-life-portrait: clamp(34px, 7vw, 58px);
   --type-life-chat: clamp(17px, 1.45vw, 23px);
-  --type-life-companion: clamp(27px, 10vw, 44px);
   --type-life-greeting: clamp(17px, 1.4vw, 21px);
-  --type-life-week: clamp(24px, 4vw, 48px);
-  --type-life-section: clamp(20px, 2vw, 26px);
-  --type-life-count: clamp(16px, 1.5cqw, 22px);
-  --type-life-story-title: clamp(34px, 4.4cqw, 64px);
-  --type-life-caption: clamp(16px, 6.5cqw, 32px);
-  --type-life-placeholder: clamp(14px, 4.5cqw, 18px);
-  --type-life-byline: clamp(15px, 1.5cqw, 22px);
-  --type-life-story-line: clamp(19px, 2.1cqw, 31px);
-  --type-life-empty: clamp(18px, 1.75cqw, 25px);
 }
 
 /* Website and Stories use these values through their checked local copies. */

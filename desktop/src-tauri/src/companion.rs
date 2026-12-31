@@ -143,7 +143,10 @@ fn trusted_page(label: &str, url: &Url, port: u16) -> bool {
         && url.scheme() == "http"
         && url.host_str() == Some(WEBUI_HOST)
         && url.port_or_known_default() == Some(port)
-        && matches!(url.path(), "/life" | "/life/")
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && matches!(url.path(), "/" | "/index.html")
 }
 
 fn operator_cookie(cookie: &Cookie<'_>, token: &str) -> bool {
@@ -285,18 +288,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn desktop_access_is_scoped_to_the_current_life_window() {
-        let url = Url::parse("http://127.0.0.1:52777/life/#/chat").unwrap();
+    fn desktop_access_is_scoped_to_the_current_workbench_window() {
+        let url = Url::parse("http://127.0.0.1:52777/#/conversations/local").unwrap();
         assert!(trusted_page("main", &url, 52777));
         assert!(!trusted_page("other", &url, 52777));
         assert!(!trusted_page("main", &url, 0));
         assert!(!trusted_page("main", &url, 52778));
         for other in [
-            "http://127.0.0.1:52777/",
-            "http://127.0.0.1:52777/life/extra",
-            "https://127.0.0.1:52777/life",
-            "http://localhost:52777/life",
-            "tauri://localhost/life",
+            "http://127.0.0.1:52777/chat",
+            "http://127.0.0.1:52777/life",
+            "http://127.0.0.1:52777/login",
+            "http://127.0.0.1:52777/?query",
+            "https://127.0.0.1:52777/",
+            "http://localhost:52777/",
+            "tauri://localhost/",
         ] {
             assert!(!trusted_page("main", &Url::parse(other).unwrap(), 52777));
         }
@@ -304,7 +309,7 @@ mod tests {
 
     #[test]
     fn wk_store_requires_the_current_loopback_operator_cookie() {
-        let url = Url::parse("http://127.0.0.1:52777/life").unwrap();
+        let url = Url::parse("http://127.0.0.1:52777/").unwrap();
         assert_eq!(url.domain(), None);
         let login = Cookie::build(("qiuyue_webui", "current"))
             .domain(url.host_str().unwrap())

@@ -749,7 +749,7 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
     assert.equal(response.status, 200);
     return (await response.json()).code as string;
   };
-  const redeem = (code: string, site = origin) => fetch(origin + '/life/connect', {
+  const redeem = (code: string, site = origin) => fetch(origin + '/chat/connect', {
     method: 'POST', headers: { Origin: site }, body: new URLSearchParams({ code }), redirect: 'manual',
   });
   const pair = async () => {
@@ -757,7 +757,7 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
     assert.equal((await redeem(code, 'https://other.example')).status, 403);
     const response = await redeem(code);
     assert.equal(response.status, 303);
-    assert.equal(response.headers.get('location'), '/life');
+    assert.equal(response.headers.get('location'), '/chat');
     const cookie = response.headers.get('set-cookie')!;
     assert.match(cookie, /^qiuyue_life=[^;]+; HttpOnly; SameSite=Strict/);
     assert.doesNotMatch(cookie, /local-test-token/);
@@ -767,7 +767,11 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
   assert.equal((await fetch(origin + '/api/life-access/issue', { method: 'POST' })).status, 401);
   const a = await pair();
   const b = await pair();
-  assert.equal((await a('/life')).status, 200);
+  assert.equal((await a('/chat')).status, 200);
+  assert.equal((await a('/app/chat/main.js')).status, 200);
+  for (const path of ['/app/main.js', '/app/life/paper.js', '/app/life/cards.js', '/app/life/room.webp']) {
+    assert.equal((await a(path)).status, 401, path);
+  }
   for (const path of ['/api/overview', '/api/live', '/api/life-access', '/api/chronicle', '/api/gallery', '/api/config',
     '/api/life/welcome', '/api/life/away-summary', '/api/life/share-card?kind=week', '/api/persona/avatar']) {
     assert.equal((await a(path)).status, 403, path);
@@ -776,7 +780,7 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
     '/api/persona/export-card-png']) {
     assert.equal((await a(path, {})).status, 403, path);
   }
-  assert.equal((await a('/app/life/%2e%2e%2fmain.js')).status, 401);
+  assert.equal((await a('/app/chat/%2e%2e%2fmain.js')).status, 401);
   const read = async () => (await a('/api/life')).json();
   const { revision, operator } = await read();
   assert.equal(operator, false);
@@ -869,12 +873,15 @@ test('Life refuses a new sender under the same account until Local Chat loads th
 
 test('Life binds uploads and social sends to one private room, then invalidates stale data and drafts after an offline legacy deletion', async t => {
   const { request, host, store, frames, root, manager } = await localWebUi(t);
-  for (const route of ['/life', '/api/life', '/app/life/main.js', '/app/life/studio.webp']) {
+  for (const route of ['/chat', '/api/life', '/app/chat/main.js', '/app/life/studio.webp']) {
     assert.equal((await request(route, undefined, { Authorization: '' })).status, 401);
   }
-  const page = await request('/life');
+  for (const retired of ['/life', '/life/', '/app/life/main.js', '/app/life/index.html', '/app/life/life.css']) {
+    assert.equal((await request(retired)).status, 404, retired);
+  }
+  const page = await request('/chat');
   assert.match(page.headers.get('content-security-policy')!, /script-src 'self' 'sha256-/);
-  assert.match(await page.text(), /src="\/app\/life\/main.js"/);
+  assert.match(await page.text(), /src="\/app\/chat\/main.js"/);
   assert.match((await request('/app/life/day.webp')).headers.get('content-type')!, /image\/webp/);
   const read = async () => (await request('/api/life')).json();
   const { revision, name, configured } = await read();
@@ -892,6 +899,10 @@ test('Life binds uploads and social sends to one private room, then invalidates 
   const { token } = await (await upload()).json();
   const { messageId } = await (await send({ text: 'A window', uploadTokens: [token] })).json();
   assert.ok(messageId);
+  const alerts = await (await request('/api/life?alerts=1')).json();
+  assert.equal(alerts.messages.length, 1);
+  assert.deepEqual(Object.keys(alerts.messages[0]).sort(), ['at', 'from', 'id']);
+  assert.equal(alerts.stories, undefined);
   assert.ok(frames.some(raw => raw.includes('--expect-binding') && !raw.includes('dataBase64')));
   const event = store.messageById('local:desk:private:main', messageId)!;
   assert.equal(event.source?.actor, 'local:user:owner');

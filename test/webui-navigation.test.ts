@@ -17,14 +17,10 @@ test('Now and Memory are daily pages, people stay within Memory, legacy links st
   const people = parseRoute('#/memories/people');
   assert.equal(people.entryId, 'memories');
   assert.equal(people.subtab, 'people');
-  for (const id of ['config', 'access']) {
-    const route = parseRoute('#/' + id);
-    assert.ok(route.page);
-    assert.equal(route.page.id, id);
-    assert.equal(route.entryId, 'config');
-    assert.deepEqual(route.sections.map(item => item.id), ['config', 'access']);
-    assert.equal(route.replace, undefined);
-  }
+  assert.deepEqual(parseRoute('#/config').sections.map(item => item.id), ['config']);
+  assert.deepEqual(parseRoute('#/access'), parseRoute(''));
+  assert.equal(parseRoute('#/devices').entryId, 'apps');
+  assert.deepEqual(parseRoute('#/devices').sections, []);
   assert.deepEqual(parseRoute('#/overview/timeline'), { ...parseRoute('#/now/timeline'), replace: '#/now/timeline' });
   assert.deepEqual(parseRoute('#/prompt'), parseRoute('#/persona/prompt'));
   assert.deepEqual(parseRoute('#/plugins/view:desk'), { ...parseRoute('#/apps/view:desk'), replace: '#/apps/view:desk' });

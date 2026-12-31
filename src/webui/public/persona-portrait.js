@@ -8,7 +8,7 @@ export async function savePersona(text, hash, avatarDataUrl) {
       method: 'PUT', timeout: 30_000, body: { text, hash, avatarDataUrl },
     });
     if (!saved?.hash) throw new Error(t('Check the saved persona before trying again.', '请先核对已保存的人设。'));
-    // Refresh other open Life windows without persisting the draft or identity.
+    // Refresh other open windows without persisting the draft or identity.
     if (globalThis.window?.BroadcastChannel) {
       const channel = new window.BroadcastChannel('qiuyue.persona');
       channel.postMessage('saved');

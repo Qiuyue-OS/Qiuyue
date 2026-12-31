@@ -77,7 +77,7 @@ Follow a sunset photo as it becomes an album cover in the [interactive story](ht
 
 After the [three-step desktop setup](docs/desktop.md), catch up and reply in **Now**, browse the **Gallery**, or visit **Memories → People & impressions**. No external chat account is required. Select **Manage** for the runtime overview.
 
-[![Life with Qiuyue, showing a sample conversation](docs/assets/life-en.webp)](docs/usage.md#life)
+[![Now with sample activities and a private conversation](docs/assets/now-en.png)](docs/usage.md#private-chat)
 
 ## Meet Qiuyue
 

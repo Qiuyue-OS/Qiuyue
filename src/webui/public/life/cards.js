@@ -3,15 +3,6 @@ import { openExternalUrl } from '../desktop-bridge.js';
 import { counts, thumbnail } from './paper.js';
 import { CardDialog, ShareCard } from './share.js';
 
-export function useLifeCards(operator, revision, visit) {
-  const load = (path, signal) => operator === true
-    ? api('/api/life/' + path, { signal, reloadOnSignOut: false }) : undefined;
-  const welcome = useAsync(signal => load('welcome', signal), [operator, revision, visit]);
-  const away = useAsync(signal => load('away-summary', signal), [operator, revision, visit]);
-  if (operator !== true) return {};
-  return { welcome: welcome.data, summary: away.data };
-}
-
 function Drawing({ url, title }) {
   const [missing, setMissing] = useState(false);
   const src = thumbnail(url);
@@ -86,16 +77,23 @@ export function Away({ summary, timeZone, folded, toggle, dismiss }) {
   </aside>`;
 }
 
-export function Week({ visit }) {
-  const { data, loading, reload } = useAsync(signal => api('/api/life/share-card?kind=week', { signal }), [visit]);
-  return html`<section class="life-week">
-    <article>
-      <header>
-        <div><h1>${t('Seven days', '这七天')}</h1>
-          ${data && html`<time>${data.startDate} — ${data.endDate}</time>`}
-        </div>
-        ${data && html`<${ShareCard} />`}
-      </header>
+export function Recap({ timeZone }) {
+  const [open, setOpen] = useState(false);
+  return html`<button class="ghost" onClick=${() => setOpen(true)}>${t('Past seven days', '近七天')}</button>
+    ${open && html`<${Week} timeZone=${timeZone} close=${() => setOpen(false)} />`}`;
+}
+
+function Week({ timeZone, close }) {
+  const { data, loading, reload } = useAsync(signal => api('/api/life/share-card?kind=week', { signal }));
+  const away = useAsync(signal => api('/api/life/away-summary', { signal }));
+  const [folded, fold] = useState(true);
+  const [dismissed, dismiss] = useState(false);
+  return html`<${CardDialog} title=${t('Past seven days', '近七天')} close=${close}
+    footer=${data && html`<${ShareCard} />`}>
+    <article class="life-week">
+      ${!dismissed && html`<${Away} timeZone=${timeZone} summary=${away.data} folded=${folded}
+        toggle=${() => fold(!folded)} dismiss=${() => dismiss(true)} />`}
+      ${data && html`<time>${data.startDate} — ${data.endDate}</time>`}
       ${data ? html`
         <h2>${counts(data)}</h2>
         <div class="week-themes">${data.themes.map(theme => html`<span>${'# ' + theme}</span>`)}</div>
@@ -107,5 +105,5 @@ export function Week({ visit }) {
       ` : loading ? html`<p role="status">${t('Loading…', '载入中…')}</p>`
         : html`<button onClick=${reload}>${t('Try again', '重试')}</button>`}
     </article>
-  </section>`;
+  <//>`;
 }

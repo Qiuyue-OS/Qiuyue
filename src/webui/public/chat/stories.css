@@ -27,7 +27,7 @@
   display: inline-flex;
   align-items: center;
   gap: .6em;
-  font-size: var(--type-life-count);
+  font-size: var(--type-lead);
   letter-spacing: .055em;
   line-height: 1.4;
 }
@@ -51,7 +51,7 @@
   align-items: center;
   gap: .5em;
   margin: 0;
-  font-size: var(--type-life-story-title);
+  font-size: var(--type-title);
   font-weight: 600;
   line-height: 1.25;
   letter-spacing: .065em;
@@ -112,7 +112,7 @@
   overflow: hidden;
   align-self: center;
   margin-inline: 12%;
-  font-size: var(--type-life-caption);
+  font-size: var(--type-heading);
   line-height: 1.65;
   white-space: pre-wrap;
   text-wrap: balance;
@@ -133,14 +133,14 @@
   padding: 1em;
   color: var(--life-story-placeholder);
   text-align: center;
-  font: 400 var(--type-life-placeholder)/1.6 var(--life-sans);
+  font: 400 var(--type-body)/1.6 var(--life-sans);
 }
 .life-storybook .story-byline {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   margin-top: clamp(14px, 1.55cqw, 22px);
-  font-size: var(--type-life-byline);
+  font-size: var(--type-body);
   letter-spacing: .04em;
   line-height: 1.45;
   color: var(--life-story-count);
@@ -150,7 +150,7 @@
   display: block;
   margin-top: clamp(5px, .65cqw, 10px);
   white-space: pre-wrap;
-  font-size: var(--type-life-story-line);
+  font-size: var(--type-lead);
   letter-spacing: .045em;
   line-height: 1.45;
   font-weight: 500;
@@ -165,7 +165,7 @@
   min-height: 44px;
   padding: .4em 1.32em;
   border-radius: var(--radius-pill);
-  font-size: var(--type-life-empty);
+  font-size: var(--type-lead);
   background: var(--life-ink);
   color: var(--life-paper);
 }
@@ -175,7 +175,7 @@
   max-width: 28em;
   text-align: center;
   color: var(--life-story-placeholder);
-  font-size: var(--type-life-empty);
+  font-size: var(--type-lead);
   line-height: 1.65;
 }
 
@@ -205,5 +205,27 @@
   .life-storybook .story-page { width: min(89%, 480px); }
   .life-storybook .story-count { display: none; }
   .life-storybook .story-prints[data-count] { display: flex; flex-direction: column; }
-  .life-storybook .story-caption { font-size: var(--type-section); }
 }
+
+.shared-works .life-storybook {
+  container-type: inline-size;
+  height: auto;
+  overflow: visible;
+  font-family: var(--sans);
+  --life-ink: var(--text);
+  --life-gold: var(--accent);
+  --life-story-rule: var(--line);
+  --life-story-count: var(--muted);
+  --life-story-placeholder: var(--muted);
+  --life-story-art: var(--panel-3);
+}
+.shared-works .story-page { width: 100%; }
+.shared-works .story-back, .shared-works .story-print {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+}
+.shared-works .story-print { display: block; white-space: normal; }
+.shared-works .story-art { border-radius: var(--radius-card); }
+.shared-source { max-width: 100%; max-height: 65dvh; object-fit: contain; }

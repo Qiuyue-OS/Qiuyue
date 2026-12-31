@@ -10,7 +10,7 @@ import { ParticipationPage } from './pages/participation.js';
 import { ModelsPage } from './pages/models.js';
 import { PersonaPage } from './pages/persona.js';
 import { ConfigPage } from './pages/config.js';
-import { LifeAccessPage } from './pages/life-access.js';
+import { ChatDevicesPage } from './pages/chat-devices.js';
 import { AnalyticsPage } from './pages/analytics.js';
 import { WorkbenchPage } from './pages/workbench.js';
 
@@ -26,7 +26,7 @@ const pages = [
   { id: 'models', group: 'manage', label: () => t('Models & keys', '模型与凭据'), icon: 'models', Page: ModelsPage },
   { id: 'persona', group: 'manage', label: () => t('Persona & prompt', '人格与提示词'), icon: 'persona', Page: PersonaPage, alias: 'prompt', aliasTab: 'prompt' },
   { id: 'config', group: 'manage', label: () => t('Configuration', '运行配置'), icon: 'config', Page: ConfigPage },
-  { id: 'access', group: 'manage', parent: 'config', label: () => t('Life access', '生活访问'), icon: 'access', Page: LifeAccessPage },
+  { id: 'devices', group: 'manage', parent: 'apps', standalone: true, label: () => t('Linked browsers', '浏览器配对'), icon: 'access', Page: ChatDevicesPage },
   { id: 'participation', group: 'manage', parent: 'config', standalone: true, label: () => t('Group participation', '群聊参与'), icon: 'participation', Page: ParticipationPage },
   { id: 'analytics', group: 'maintenance', label: () => t('Usage & cost', '用量与费用'), icon: 'analytics', Page: AnalyticsPage },
   { id: 'workbench', group: 'maintenance', label: () => t('Health & evaluation', '诊断与评测'), icon: 'workbench', Page: WorkbenchPage },

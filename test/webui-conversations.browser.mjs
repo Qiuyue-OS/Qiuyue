@@ -258,7 +258,8 @@ async function run(width, lang, colorScheme) {
     assert.ok(!reads.some(path => path.startsWith('/api/chronicle/days')));
     await page.locator('.area-link[href="#/library"]').click();
     await page.locator('.app-library a[href="#/conversations/local"]').waitFor();
-    assert.equal(await page.locator('.app-library > *').count(), 2);
+    assert.equal(await page.locator('.app-library > *').count(), 1);
+    assert.equal(await page.locator('a[href="/life"]').count(), 0);
     assert.equal(await page.locator('.side').count(), 0);
     quiet = true;
     await page.locator('.daily-nav a[href="#/now"]').click();

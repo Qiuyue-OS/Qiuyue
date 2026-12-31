@@ -231,7 +231,7 @@ function chatStatus(data) {
   }
 }
 
-export function LifeChat({ name, messages, stories, phase, activity, focusId, focusStoryId, canSend, notice, onSend, openStory, avatarUrl, welcome, summary }) {
+export function LifeChat({ name, messages, stories, phase, activity, focusId, focusStoryId, canSend, notice, onSend, openStory, avatarUrl, welcome }) {
   const status = messages.at(-1)?.from === 'me' ? chatStatus({ phase, activity }) : null;
   // Keep only the selection in state. Refreshes may remove an image or its provenance.
   const [view, setView] = useState(null);
@@ -287,7 +287,7 @@ export function LifeChat({ name, messages, stories, phase, activity, focusId, fo
     place();
     if (view?.manual) closeButton.current?.focus({ preventScroll: true });
     else if (opener.current) { opener.current.focus({ preventScroll: true }); opener.current = null; }
-    // The shell keeps inactive pages mounted. Defer positioning until the thread has a size.
+    // Shared works hide the thread without discarding its draft. Defer positioning until the thread has a size.
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(place);
     observer.observe(el);
@@ -307,7 +307,6 @@ export function LifeChat({ name, messages, stories, phase, activity, focusId, fo
       toggle=${toggle} close=${close} closeButton=${closeButton} />`}
     <div class="life-chat-conversation">
       <h2>${icon('lock')}<span>${heading}</span></h2>
-      ${summary}
       ${focusId && !focus && html`<div role="status">${t('This message is unavailable.', '这条消息暂时无法查看。')}</div>`}
       <div class="life-chat-log" hidden=${welcome && !messages.length} ref=${log} tabIndex="0" onScroll=${track}>
         ${!welcome && !messages.length && html`<div class="life-chat-empty">

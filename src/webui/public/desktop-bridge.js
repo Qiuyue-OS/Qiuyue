@@ -4,7 +4,7 @@ import { failed, t } from './lib.js';
 
 function tauriInvoke() {
   const bridge = typeof window !== 'undefined' && window.__TAURI_INTERNALS__;
-  // Only the main window has desktop permissions. The mini chat uses ordinary Life controls.
+  // Only the main window has desktop permissions. The mini chat uses ordinary browser controls.
   if (bridge?.metadata?.currentWindow?.label === 'mini') return null;
   return typeof bridge?.invoke === 'function' ? bridge.invoke : null;
 }

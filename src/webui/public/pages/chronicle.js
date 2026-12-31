@@ -1,3 +1,4 @@
+import { Recap } from '../life/cards.js';
 import { ShareCard } from '../life/share.js';
 import { instanceLabel } from '../action-labels.js';
 import { api, Badge, EmptyState, html, Loading, Modal, t, Toggle, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
@@ -502,6 +503,7 @@ function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction
     <div class="chron-toolbar">
       <${DateNavigator} day=${day} today=${report?.today} days=${days} loading=${state.loading} onReload=${refresh}
         defaultDay=${!subtab} partial=${partial} />
+      <${Recap} timeZone=${report?.summary.timeZone} />
       <button class="primary" disabled=${!report || partial} onClick=${() => setExporting(true)}>
         <${Icon} name="download" />${t('Export anonymized journal', '导出脱敏手账')}
       </button>

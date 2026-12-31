@@ -1,5 +1,5 @@
 import { api, downloadFile, html, t, useAsync, useRef, useState } from '../lib.js';
-import { useLifeDialog } from './dialog.js';
+import { useLifeDialog } from '../chat/dialog.js';
 import { renderPaper } from './paper.js';
 
 export function CardDialog({ title, close, children, footer }) {
@@ -32,7 +32,6 @@ function Preview({ diaryId, close }) {
   <//>`;
 }
 
-// Mounted by the signed-in workbench and operator-only Life views.
 export function ShareCard({ diaryId }) {
   const [open, setOpen] = useState(false);
   return html`<button class="ghost tiny share-card" type="button" onClick=${() => setOpen(true)}>${t('Share card', '生成分享卡')}</button>
