@@ -1099,7 +1099,6 @@ export class VoiceTtsService {
         outcome: outcome.status,
         reused,
         error: outcome.result,
-        instruction: 'Use inspect_actions to check the action record.',
       }));
     }
 

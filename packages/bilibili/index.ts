@@ -322,7 +322,7 @@ export class BilibiliReader implements OnlineReader {
         const messageId = resolved.extractMessageId(receipt);
         return { ...(messageId === undefined ? {} : { message_id: messageId }), receipt, id: bvid, title: video.title, url: webUrl, instance, card };
       }, { target: chat });
-      if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
+      if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result }));
       const saved = (outcome.result ?? {}) as { message_id?: string | number; receipt?: unknown; id?: string; title?: string; url?: string };
       const summary = {
         id: saved.id ?? bvid, title: saved.title ?? '', url: saved.url ?? webUrl,
@@ -335,7 +335,7 @@ export class BilibiliReader implements OnlineReader {
     }
 
     const { outcome, reused } = await sendChatLink(call, resolved, { url: webUrl }, actionArgs);
-    if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
+    if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result }));
     const receiptObj = outcome.result && typeof outcome.result === 'object' ? (outcome.result as Record<string, unknown>) : null;
     const messageId = resolved.extractMessageId(receiptObj);
     const summary = {

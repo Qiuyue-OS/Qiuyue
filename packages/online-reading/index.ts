@@ -556,7 +556,7 @@ export function registerOnlineReading(
   ctx.activity({
     activity: descriptions.activity,
     tools: ['browse', 'read', 'history', 'keep', 'like', ...(descriptions.extraTools ?? [])],
-    instructions: `Follow your own interests without manufacturing topics.${browseHint} Previews are not full reading; open an item with ${toolRef('read')} before relying on or sharing it. ${toolRef('history')} is local navigation state (not live account state or new evidence). ${toolRef('like')} and ${toolRef('keep')} update the logged-in account (no quotas; never blindly retry unknown outcomes) and do not enter memory—use remember with sourceId and URL to keep a good find. Updates are checked on demand, not pushed.`,
+    instructions: `Follow your own interests without manufacturing topics.${browseHint} Previews are not full reading; open an item with ${toolRef('read')} before relying on or sharing it. ${toolRef('history')} is local navigation state (not live account state or new evidence). ${toolRef('like')} and ${toolRef('keep')} update the logged-in account and do not enter memory—use remember with sourceId and URL to keep a good find. Updates are checked on demand, not pushed.`,
   });
   const browseSpec = descriptions.catalog
     ? catalogOperation(descriptions.catalog, 'browse')
@@ -616,7 +616,7 @@ export function registerOnlineReading(
     : {
         name: 'like',
         readOnly: false,
-        description: `Like (liked:true) or unlike (liked:false) a discovered ${platform} item on your logged-in account (requires login; verify unknown outcomes before retrying).`,
+        description: `Like (liked:true) or unlike (liked:false) a discovered ${platform} item on your logged-in account.`,
         parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, liked: { type: 'boolean' } }, required: ['id', 'liked'], additionalProperties: false },
       };
   ctx.tool({
@@ -625,7 +625,7 @@ export function registerOnlineReading(
       const item = history.get(id);
       if (!item) throw new Error('Read or discover this item before liking it.');
       const receipt = await reader.like(item, liked, call);
-      if (!receipt.confirmed) return { ...receipt, localUpdated: false, warning: 'The requested account state is not confirmed. Local like state was not changed; verify before retrying.' };
+      if (!receipt.confirmed) return { ...receipt, localUpdated: false, warning: 'The requested account state is not confirmed. Local like state was not changed.' };
       call.signal.throwIfAborted();
       return { ...receipt, localUpdated: true, local: history.like(id, liked) };
     },
@@ -635,7 +635,7 @@ export function registerOnlineReading(
     : {
         name: 'keep',
         readOnly: false,
-        description: `Favorite (saved:true) or unfavorite (saved:false) a discovered ${platform} item on your logged-in account (requires login; note stays local; verify unknown outcomes before retrying).`,
+        description: `Favorite (saved:true) or unfavorite (saved:false) a discovered ${platform} item on your logged-in account (note stays local).`,
         parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, saved: { type: 'boolean' }, note: { type: 'string', maxLength: 1000 } }, required: ['id', 'saved'], additionalProperties: false },
       };
   ctx.tool({
@@ -644,7 +644,7 @@ export function registerOnlineReading(
       const item = history.get(id);
       if (!item) throw new Error('Read or discover this item before favoriting it.');
       const receipt = await reader.favorite(item, saved, call);
-      if (!receipt.confirmed) return { ...receipt, localUpdated: false, warning: 'The requested account state is not confirmed. Local favorite state was not changed; verify before retrying.' };
+      if (!receipt.confirmed) return { ...receipt, localUpdated: false, warning: 'The requested account state is not confirmed. Local favorite state was not changed.' };
       call.signal.throwIfAborted();
       return { ...receipt, localUpdated: true, local: history.keep(id, saved, note, receipt.collectionId) };
     },

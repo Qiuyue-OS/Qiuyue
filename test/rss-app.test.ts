@@ -918,7 +918,7 @@ test('RSS preserves an unknown chat outcome and never re-dispatches the same pen
       const report = JSON.parse(error.message);
       assert.equal(report.reused, reused);
       assert.equal(report.outcome, 'unknown');
-      assert.match(report.instruction, /inspect_actions/);
+      assert.equal(typeof report.actionId, 'string');
       if (reused) assert.equal(report.actionId, actionId);
       actionId = report.actionId;
       return true;

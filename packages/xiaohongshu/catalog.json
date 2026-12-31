@@ -82,7 +82,7 @@
     {
       "name": "keep",
       "category": "interactions",
-      "summary": "Favorite (saved:true) or unfavorite (saved:false) a discovered Xiaohongshu note on the logged-in account (note stays local; verify unknown outcomes before retrying).",
+      "summary": "Favorite (saved:true) or unfavorite (saved:false) a discovered Xiaohongshu note on the logged-in account (note stays local).",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -110,7 +110,7 @@
     {
       "name": "like",
       "category": "interactions",
-      "summary": "Like (liked:true) or unlike (liked:false) a discovered Xiaohongshu note on the logged-in account (verify unknown outcomes before retrying).",
+      "summary": "Like (liked:true) or unlike (liked:false) a discovered Xiaohongshu note on the logged-in account.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",

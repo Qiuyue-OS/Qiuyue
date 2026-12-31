@@ -626,13 +626,13 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   assert.deepEqual(tgUploads[0]!.file?.bytes, audioBytes);
   assert.equal(store.actionById(tgRes.actionId)?.conversation, `telegram:${TG_ACCOUNT_ID}:thread:-100123%2F5`);
 
-  // 4. ADR-0008 unknown outcome preservation: transport error after dispatch records status='unknown' and points to inspect_actions.
+  // 4. ADR-0008 unknown outcome preservation: transport error after dispatch records status='unknown'.
   failQqNext = true;
   let unknownActionId = '';
   await assert.rejects(sendTool.execute('s4', { voiceId, group_id: 100 }), err => {
     const body = JSON.parse((err as Error).message);
     assert.equal(body.outcome, 'unknown');
-    assert.match(body.instruction, /inspect_actions/);
+    assert.equal(typeof body.actionId, 'string');
     unknownActionId = body.actionId;
     return true;
   });

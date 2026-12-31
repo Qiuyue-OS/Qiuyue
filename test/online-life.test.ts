@@ -905,7 +905,11 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
 
   // Unpatched SnowLuma (missing qqdocurl) and unsigned cards fail before sending (status=failed).
   arkMode = 'unpatched';
-  await assert.rejects(run('bili_main__share', { input: video, group_id: 100 }), /without qqdocurl/);
+  await assert.rejects(run('bili_main__share', { input: video, group_id: 100 }), (error: Error) => {
+    assert.match(error.message, /without qqdocurl/);
+    assert.doesNotMatch(error.message, /inspect_actions/);
+    return true;
+  });
   assert.equal(qqCalls.filter(c => c.action === 'send_group_msg').length, 0);
   assert.equal(f.store.actions().at(-1)?.status, 'failed');
   arkMode = 'unsigned';

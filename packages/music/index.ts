@@ -591,7 +591,7 @@ export class MusicClient {
       { instance, ...target, id: entry.id },
     );
     if (outcome.status !== 'success') {
-      throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
+      throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result }));
     }
     const receiptObj = outcome.result && typeof outcome.result === 'object' ? (outcome.result as Record<string, unknown>) : null;
     const messageId = resolved.extractMessageId(receiptObj);

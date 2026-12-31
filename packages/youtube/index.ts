@@ -548,7 +548,7 @@ export function setup(ctx: AppContext) {
       const { instance } = target;
       const { outcome, reused } = await sendChatLink(call, target, { url }, { instance, ...target.target, id }, sourceIds);
       const result = { id, url, instance, ...target.target, actionId: outcome.id, outcome: outcome.status, reused };
-      if (outcome.status !== 'success') throw new Error(JSON.stringify({ ...result, error: outcome.result, instruction: 'Check inspect_actions before considering another send.' }));
+      if (outcome.status !== 'success') throw new Error(JSON.stringify({ ...result, error: outcome.result }));
       const receipt = outcome.result && typeof outcome.result === 'object' ? outcome.result as Record<string, unknown> : null;
       const sent = { ...result, message_id: target.extractMessageId(receipt) };
       return { ...sent, sourceId: call.record('share', sent, { derivedFrom: sourceIds }).sourceId };

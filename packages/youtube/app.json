@@ -1,7 +1,7 @@
 {
   "id": "youtube",
   "apiVersion": 3,
-  "version": "1.0.4",
+  "version": "1.0.5",
   "name": "YouTube",
   "description": "Browse public channels, read descriptions, chapters and captions, bookmark videos locally and share links. Search, comments and video playback are optional.",
   "management": {

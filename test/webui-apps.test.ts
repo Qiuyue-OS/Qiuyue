@@ -1446,28 +1446,18 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     })));
     assert.equal(migrated.status, 200);
     assert.deepEqual(migrated.body.failed, []);
-    const expectedVersions: Record<string, string> = {
-      discord: '1.0.2',
-      telegram: '1.0.3',
-      'qq-bot': '1.0.3',
-      'local-chat': '1.0.2',
-      'voice-tts': '1.0.3',
-      music: '1.0.3',
-      bilibili: '1.0.4',
-      xiaohongshu: '1.0.4',
-      'mcp-bridge': '1.0.3',
-      youtube: '1.0.4',
-      rss: '1.0.1',
-    };
+    const expectedVersions: Record<string, string> = Object.fromEntries(changed.map(id => [
+      id, JSON.parse(readFileSync(new URL(`../packages/${id}/app.json`, import.meta.url), 'utf8')).version,
+    ]));
     for (const id of changed) {
       const dest = join(dir, 'apps', id);
       assert.equal(JSON.parse(readFileSync(join(dest, 'app.json'), 'utf8')).version, expectedVersions[id]);
       assert.deepEqual(readFileSync(join(dest, 'index.mjs')), readFileSync(join(bundledDir, id, 'index.mjs')));
     }
 
-    // A profile from an earlier 1.0.1 release upgrades every package bumped past 1.0.1 while leaving RSS at 1.0.1.
+    // Selectively upgrade older packages while leaving one current package installed.
     const updatedFrom101 = Object.entries(expectedVersions)
-      .filter(([, version]) => version !== '1.0.1')
+      .filter(([id, version]) => id !== 'rss' && version !== '1.0.1')
       .map(([id]) => id)
       .sort();
     for (const id of updatedFrom101) {
@@ -1486,7 +1476,7 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     assert.equal(updateRest.body.upgraded.length, selected.length - 1);
     const finished = (await call('/api/apps/packages')).body.installed;
     assert.deepEqual(finished.filter((pkg: any) => pkg.updateAvailable), []);
-    assert.equal(finished.find((pkg: any) => pkg.id === 'rss').manifest.version, '1.0.1');
+    assert.equal(finished.find((pkg: any) => pkg.id === 'rss').manifest.version, expectedVersions.rss);
 
     // 5. Create an enabled instance referencing demo-tool -> DELETE /api/apps/packages/demo-tool MUST refuse with 409 (even with force: true)
     let configHash = (await call('/api/apps')).body.configHash;

@@ -227,7 +227,7 @@ export class XiaohongshuReader implements OnlineReader {
     const source = reference.source || entry?.locator?.source || 'pc_share';
     const url = xiaohongshuShareLink(reference.id, token, source);
     const { outcome, reused } = await sendChatLink(call, resolved, { url }, { instance, ...target, id: reference.id });
-    if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result, instruction: 'Use inspect_actions to check the action record.' }));
+    if (outcome.status !== 'success') throw new Error(JSON.stringify({ actionId: outcome.id, outcome: outcome.status, reused, error: outcome.result }));
     const receiptObj = outcome.result && typeof outcome.result === 'object' ? (outcome.result as Record<string, unknown>) : null;
     const messageId = resolved.extractMessageId(receiptObj);
     const summary = {
