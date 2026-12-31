@@ -112,6 +112,10 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 `model` 负责日常思考与行动。可选的 `review.model` 和 `compaction.model` 接受同样的完整模型配置，包括自定义端点能力、凭据名称和思考强度。`model` 与 `review.model` 须支持图片输入；`compaction.model` 支持纯文本模型（上下文中的图片会在发送摘要请求时自动降级为占位说明）。三者共享同一人格、长期记忆和持续状态。
 
+在「模型与凭据 → 主模型 → 高级设置」中调整采样参数。记忆复盘默认跟随主模型，在「记忆复盘」中勾选「独立配置」后可以单独调整。例如，日常对话的 `model.samplingParams.temperature` 可以设为 `0.7`，复盘的 `review.model.samplingParams.temperature` 可以设为 `0.2`，让复盘输出更稳定。清空字段即可恢复模型默认值，填 `0` 会明确传入零。
+
+OpenAI 兼容的 Chat Completions 和 Responses 接口还可设置 `top_p`。Chat Completions 另支持频率惩罚（`frequency_penalty`）和存在惩罚（`presence_penalty`）。建议每次先调一项，保存前发送测试请求。部分模型限制采样参数，Anthropic Messages 开启扩展思考时会省略温度。通过 ChatGPT 或 DeepSeek 账号登录时，管理页不提供采样设置。
+
 在首次引导与内置供应商目录选择中，默认视觉模型严格按嵌入的 Pi 模型目录实际存在的条目选取，不会虚构目录中不存在的模型 ID：`google` 默认选用 `gemini-helium`，聚合渠道（`openrouter`、`vercel-ai-gateway`）默认选用 `deepseek/deepseek-v4.1-flash`（`opencode` 为 `deepseek-v4.1-flash`），而 `deepseek` 官方直连在目录支持视觉版 `deepseek-v4.1-flash` 时优先选用，否则保留可用的直连视觉回落模型 `deepseek-flash`。
 
 ### 自定义端点

@@ -308,6 +308,58 @@ test('browsing model sources leaves the draft and its credential bindings alone'
   assert.ok(!root.querySelector('.savebar'));
 });
 
+test('sampling edits stay with their role, preserve gateway options and reset to model defaults', async t => {
+  const model = { ...raw.model, baseUrl: 'https://gateway.example/v1' };
+  const initial = { ...raw, model: { ...model, samplingParams: { temperature: 0.7, top_k: 30 } }, review: { model } };
+  const checked: unknown[] = [];
+  const { root, field, click, enter } = await editor(t, ModelsPage, async (url, init) => {
+    if (url === '/api/config/check') checked.push(JSON.parse(String(init.body)).raw);
+    return Response.json({});
+  }, {}, initial);
+  const main = '[id="field-model.samplingParams.temperature"]';
+  const review = '[id="field-review.model.samplingParams.temperature"]';
+  const topP = '[id="field-model.samplingParams.top_p"]';
+  assert.equal(field(main).value, '0.7');
+  assert.equal(field(review).value, '');
+  await enter(review, '0');
+  assert.equal(field(main).value, '0.7');
+  await enter(review, '');
+  assert.ok(!root.querySelector('.savebar'), 'clearing the last override removes the sampling object');
+  await enter(topP, '1.1');
+  assert.ok(field('.savebar .primary').disabled);
+  assert.match(field('.savebar').textContent!, /Top P/);
+  await enter(topP, '0.9');
+  await enter('[id="field-model.samplingParams.presence_penalty"]', '-0.25');
+  await click('[aria-label="Reset Temperature"]');
+  await enter(review, '0');
+  await click('.savebar .primary');
+  assert.deepEqual(checked, [{ ...initial, model: { ...model, samplingParams: { top_k: 30, top_p: 0.9, presence_penalty: -0.25 } },
+    review: { model: { ...model, samplingParams: { temperature: 0 } } } }]);
+});
+
+test('changing protocols clears incompatible sampling settings while browsing leaves the draft intact', async t => {
+  const model = { ...raw.model, baseUrl: 'https://gateway.example/v1', samplingParams: { temperature: 0.4, frequency_penalty: 1 } };
+  const { root, field, click, update } = await editor(t, ModelsPage, async () => Response.json({}), {}, { ...raw, model });
+  const input = (key: string) => field(`[id="field-model.samplingParams.${key}"]`);
+  const select = (api: string) => update(() => {
+    const el = field('#model-models-api');
+    Object.defineProperty(el, 'value', { configurable: true, value: api });
+    el.dispatchEvent(new window.Event('change'));
+  });
+  await click('.model-choice button[value="plan"]');
+  assert.ok(!input('temperature'));
+  await click('.model-choice button[value="endpoints"]');
+  assert.equal(input('temperature').value, '0.4');
+  assert.ok(!root.querySelector('.savebar'));
+  await select('openai-responses');
+  assert.equal(input('temperature').value, '');
+  assert.ok(input('top_p') && !input('frequency_penalty'));
+  await select('google-generative-ai');
+  assert.ok(input('temperature') && !input('top_p'));
+  await select('openai-completions');
+  assert.equal(input('frequency_penalty').value, '');
+});
+
 test('the first advanced field edit adopts the previewed model for review', async t => {
   const checked: unknown[] = [];
   const { root, click, field, enter, update } = await editor(t, ModelsPage, async (url, init) => {

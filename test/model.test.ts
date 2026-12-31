@@ -42,6 +42,28 @@ test('custom model uses the declared capabilities without a catalog entry', () =
   assert.deepEqual(model.compat, custom.compat);
 });
 
+test('sampling overrides reach the selected transport and respect thinking restrictions', async () => {
+  const payload = async (api: ModelConfig['api'], samplingParams?: ModelConfig['samplingParams'], thinking = false) => {
+    const { model, stream } = createModelBackend({ ...custom, api, compat: undefined, samplingParams, reasoning: thinking }, () => 'test');
+    let body: any;
+    await stream(model, { messages: [{ role: 'user', content: 'Hello', timestamp: 1 }] }, {
+      reasoning: thinking ? 'medium' : undefined,
+      onPayload: data => { body = data; throw new Error('captured before dispatch'); },
+    }).result();
+    assert.ok(body, api);
+    return body;
+  };
+  const params = { temperature: 0, top_p: 0.85, frequency_penalty: 0.25, presence_penalty: -0.4, top_k: 40 };
+  const chat = await payload('openai-completions', params);
+  for (const [key, value] of Object.entries(params)) assert.equal(chat[key], value);
+  assert.equal((await payload('openai-completions')).temperature, undefined);
+  assert.equal((await payload('openai-responses', { top_p: 0.9 })).top_p, 0.9);
+  assert.equal((await payload('google-generative-ai', { temperature: 0 })).config.temperature, 0);
+  assert.equal((await payload('google-interactions', { temperature: 0.7 })).generation_config.temperature, 0.7);
+  assert.equal((await payload('anthropic-messages', { temperature: 0.3 })).temperature, 0.3);
+  assert.equal((await payload('anthropic-messages', { temperature: 0.3 }, true)).temperature, undefined);
+});
+
 test('the configured thinking level reaches every model turn and needs a reasoning model', async () => {
   assert.throws(() => resolveModel({ ...custom, thinkingLevel: 'deep' as never }), /model.thinkingLevel/);
   assert.throws(() => resolveModel({ ...custom, thinkingLevel: 'medium' }), /reasoning model/);

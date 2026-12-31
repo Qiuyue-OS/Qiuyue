@@ -110,6 +110,7 @@ export interface ModelUseSummary {
   thinkingLevel: string;
   effectiveThinkingLevel: ModelThinkingLevel;
   supportedThinkingLevels: ModelThinkingLevel[];
+  temperatureOmitted?: 'model' | 'thinking';
   inheritedFrom?: string;
   addsToolsInPlace: boolean;
 }

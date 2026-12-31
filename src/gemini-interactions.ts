@@ -103,6 +103,7 @@ export function interactionRequest(model: Model<Api>, context: TranscriptContext
     ...(tools.length ? { tools: tools.map(tool => tool.name === loader ? { ...declaration(tool), type: 'tool_search', execution: 'client' } : declaration(tool)) } : {}),
     generation_config: {
       ...(model.reasoning ? { thinking_level: options.thinkingLevel ?? 'low', thinking_summaries: 'auto' } : {}),
+      ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
       ...(options.maxTokens === undefined ? {} : { max_output_tokens: options.maxTokens }),
       ...(options.toolChoice ? { tool_choice: options.toolChoice } : {}),
     },

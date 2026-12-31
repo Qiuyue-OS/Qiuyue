@@ -562,6 +562,7 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
   const set = next => form.set(path, next);
   const buffered = form.buffers[path];
   const text = buffered?.text;
+  const [decimal, setDecimal] = useState(null);
   const [unit, setUnit] = useState(() => typeof shown === 'number' && shown >= 60000 ? 60000 : typeof shown === 'number' && shown >= 1000 ? 1000 : 1);
   const displayLabel = type === 'ms' ? label.replace(/\s*\(ms\)|（毫秒）/g, '') : label;
   let control;
@@ -570,9 +571,17 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
   else if (type === 'int' || type === 'number' || type === 'ms') {
     const isNull = shown === null;
     const scale = type === 'ms' ? unit : 1;
+    // Reassigning a numeric value while typing discards the decimal point,
+    // trailing zeros and the minus sign in inputs such as -0.05.
+    const display = isNull || value === undefined ? ''
+      : type === 'number' && decimal !== null && Number(decimal) === value ? decimal : String(value / scale);
     control = html`<div class="row">
-      <input id=${`field-${path}`} type="number" class="num" value=${isNull || value === undefined ? '' : value / scale} placeholder=${isNull ? t('unlimited', '不限') : fallback == null ? placeholder ?? '' : fallback / scale} min=${min == null ? undefined : min / scale} max=${max == null ? undefined : max / scale} step=${step ?? (type === 'number' || type === 'ms' ? 'any' : 1)} disabled=${isNull}
-        onInput=${event => { const raw = event.currentTarget.value; set(raw === '' ? undefined : type === 'number' ? Number(raw) : Math.round(Number(raw) * scale)); }} />
+      <input id=${`field-${path}`} type="number" class="num" value=${display} placeholder=${isNull ? t('unlimited', '不限') : fallback == null ? placeholder ?? '' : fallback / scale} min=${min == null ? undefined : min / scale} max=${max == null ? undefined : max / scale} step=${step ?? (type === 'number' || type === 'ms' ? 'any' : 1)} disabled=${isNull}
+        onInput=${event => {
+          const raw = event.currentTarget.value;
+          if (type === 'number') setDecimal(raw);
+          set(raw === '' ? undefined : type === 'number' ? Number(raw) : Math.round(Number(raw) * scale));
+        }} onBlur=${() => setDecimal(null)} />
       ${type === 'ms' ? html`<${Segments} class="time-unit" aria-label=${t(`${displayLabel} unit`, `${displayLabel}单位`)} value=${unit} onChange=${event => setUnit(Number(event.currentTarget.value))}>${[[1, t('ms', '毫秒')], [1000, t('seconds', '秒')], [60000, t('minutes', '分钟')], [3600000, t('hours', '小时')]].map(([scale, name]) => html`<option value=${scale}>${name}</option>`)}<//>` : null}
       ${nullable ? html`<label class="check"><input type="checkbox" checked=${isNull} onChange=${event => set(event.currentTarget.checked ? null : fallback ?? 1)} />${t('unlimited', '不限')}</label>` : null}
     </div>`;

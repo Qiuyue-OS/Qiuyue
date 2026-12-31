@@ -19,14 +19,18 @@ const api = 'openai-completions';
 async function endpoint() {
   const hits = [];
   const server = createServer(async (req, res) => {
-    hits.push({ url: req.url, auth: req.headers.authorization != null, matches: req.headers.authorization === 'Bearer ' + token });
+    const hit = { url: req.url, auth: req.headers.authorization != null, matches: req.headers.authorization === 'Bearer ' + token };
+    hits.push(hit);
     if (req.url === '/v1/models') {
       res.writeHead(200, { 'content-type': 'application/json' });
       return res.end(JSON.stringify({ data: [{ id: 'vision' }] }));
     }
     let body = '';
     for await (const chunk of req) body += chunk;
-    const name = JSON.parse(body).tools?.[0]?.function?.name;
+    const payload = JSON.parse(body);
+    hit.temperature = payload.temperature;
+    hit.frequencyPenalty = payload.frequency_penalty;
+    const name = payload.tools?.[0]?.function?.name;
     const call = name === 'probe_ok' || name === 'probe_echo';
     const delta = call ? { role: 'assistant', tool_calls: [{ index: 0, id: 'check', type: 'function',
       function: { name, arguments: '{"word":"ok","items":[]}' } }] } : { role: 'assistant', content: 'OK' };
@@ -124,13 +128,19 @@ async function run(width, a, b) {
     await address.fill(a.baseUrl);
     await assertBlocked();
     await page.getByRole('combobox', { name: 'Fill from provider', exact: true }).selectOption('service-b');
+    // A single fill() won't catch a controlled input losing the decimal point on each keystroke.
+    await page.locator('[id="field-model.samplingParams.temperature"]').pressSequentially('0.75');
+    await page.locator('[id="field-model.samplingParams.frequency_penalty"]').pressSequentially('-0.05');
     await action('Review and save…').click();
     await action('Save').click();
     await page.locator('.savebar').waitFor({ state: 'hidden' });
     assert.equal(read().model.baseUrl, b.baseUrl);
     assert.equal(read().model.apiKeyEnv, 'CUSTOM_API_KEY');
+    assert.deepEqual(read().model.samplingParams, { temperature: 0.75, frequency_penalty: -0.05 });
     await page.reload();
     await perform('Send a test request');
+    assert.equal(b.hits.at(-1).temperature, 0.75);
+    assert.equal(b.hits.at(-1).frequencyPenalty, -0.05);
     await proof('bound');
     await id.fill('vision-draft');
     // A second operator removes B while the first page still has its saved binding.

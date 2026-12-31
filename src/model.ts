@@ -198,6 +198,9 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
     }
     const headers = config.headers || options?.headers ? { ...(config.headers ?? {}), ...(options?.headers ?? {}) } : undefined;
     const samplingParams = config.samplingParams || options?.samplingParams ? { ...(config.samplingParams ?? {}), ...(options?.samplingParams ?? {}) } : undefined;
+    // Only Pi's OpenAI-compatible adapters merge samplingParams into the body.
+    // Use the named option so other adapters can apply their own reasoning restrictions.
+    const temperature = samplingParams?.temperature;
     const thinkingBudgets = config.thinkingBudgets || options?.thinkingBudgets ? { ...(config.thinkingBudgets ?? {}), ...(options?.thinkingBudgets ?? {}) } : undefined;
     const request = {
       ...options,
@@ -208,6 +211,7 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
       maxRetries: options?.maxRetries ?? defaultRetries,
       maxRetryDelayMs: options?.maxRetryDelayMs ?? defaultRetryDelayMs,
       ...(headers ? { headers } : {}),
+      ...(!oauth && !deepSeek && typeof temperature === 'number' && options?.temperature === undefined ? { temperature } : {}),
       ...(samplingParams ? { samplingParams } : {}),
       ...(thinkingBudgets ? { thinkingBudgets } : {}),
     };

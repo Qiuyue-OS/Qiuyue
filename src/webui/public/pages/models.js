@@ -23,6 +23,53 @@ const deferredModes = () => [['', t('auto (default)', 'auto（默认）')], ['au
 const sameEndpoint = (profile, section) => section?.baseUrl && profile.apiKeyEnv === section.apiKeyEnv && (!section.api || profile.api === section.api) && new URL(profile.baseUrl).href.replace(/\/+$/, '') === new URL(section.baseUrl).href.replace(/\/+$/, '');
 const safeSame = (profile, section) => { try { return sameEndpoint(profile, section); } catch { return false; } };
 const modelPaths = ['model', 'review.model', 'compaction.model'];
+
+function withoutSampling({ samplingParams, ...model }) { return model; }
+
+const samplingFields = () => [
+  { key: 'temperature', min: 0, max: 2, label: t('Temperature', '温度（Temperature）'),
+    help: t('Lower values make replies more predictable. Higher values add variety.', '调低后回答更稳定，调高后表达更多样。') },
+  { key: 'top_p', min: 0, max: 1, label: 'Top P',
+    help: t('Lower values narrow the choice of words. Try adjusting this or temperature first.', '调低后用词范围更窄。建议先只调温度或 Top P 其中一项。') },
+  { key: 'frequency_penalty', min: -2, max: 2, label: t('Frequency penalty', '频率惩罚'),
+    help: t('Positive values make frequently used words less likely to recur.', '设为正值时，一个词出现得越多，再次使用它的概率就越低。') },
+  { key: 'presence_penalty', min: -2, max: 2, label: t('Presence penalty', '存在惩罚'),
+    help: t('Positive values discourage reusing a word even if it appeared only once.', '设为正值时，只要一个词出现过，就会降低再次使用它的概率。') },
+];
+
+// These ranges guide edits here. Existing gateway-specific values remain portable in config.json.
+function samplingIssue(model, saved) {
+  if (!model?.samplingParams) return;
+  for (const { key, label, min, max } of samplingFields()) {
+    const value = model.samplingParams[key];
+    if (value === undefined || value === saved?.samplingParams?.[key]) continue;
+    if (!Number.isFinite(value) || value < min || value > max) {
+      return t(`${label} must be between ${min} and ${max}.`, `${label}的范围为 ${min} 到 ${max}。`);
+    }
+  }
+}
+
+function SamplingFields({ form, path, api, temperatureOmitted }) {
+  const chat = api === 'openai-completions';
+  const responses = api === 'openai-responses' || api === 'azure-openai-responses';
+  const group = path + '.samplingParams';
+  const fields = samplingFields().filter(({ key }) => key === 'temperature' || chat || (responses && key === 'top_p'));
+  const samplingForm = { ...form, set(field, value) {
+    const next = setPath(form.get(group), field.slice(group.length + 1), value);
+    form.set(group, Object.keys(next).length ? next : undefined);
+  } };
+  return html`<div class="fields">
+    ${fields.map(({ key, label, min, max, help }) => html`<${ConfigField} key=${key} form=${samplingForm} path=${group + '.' + key}
+      type="number" min=${min} max=${max} label=${label} wide=${fields.length === 1}
+      placeholder=${t('Model default', '模型默认')} help=${`${min} – ${max} · ${help}`} />`)}
+    <div class=${'field wide field-help' + (temperatureOmitted ? ' warn' : '')}>${temperatureOmitted === 'model'
+      ? t('This model does not accept temperature. Requests omit it.', '当前模型不支持温度，发送请求时会省略此项。')
+      : temperatureOmitted === 'thinking'
+      ? t('Requests omit temperature while extended thinking is on.', '当前已开启扩展思考，发送请求时会省略温度。')
+      : t('Leave blank to use model defaults. Send a test request to check compatibility.', '留空沿用模型默认值。可发送测试请求检查兼容性。')}</div>
+  </div>`;
+}
+
 const isLocalModel = model => model?.api === 'openai-completions'
   && (model.apiKeyEnv === LOCAL_NO_AUTH || localServers.some(item => item.provider === model.provider));
 
@@ -348,7 +395,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   const apiDraft = isEndpoint ? draft : priorApi.current?.hash === form.hash ? priorApi.current.model : null;
   const setModel = next => {
     if (isEndpoint && (isPlan(next) || isDeepSeekOAuth(next))) priorApi.current = { hash: form.hash, model: draft };
-    form.set(path, next);
+    form.set(path, isPlan(next) || isDeepSeekOAuth(next) ? withoutSampling(next) : next);
   };
   const chooseLocal = item => setModel(localModel(item, requireVision));
   const changeKey = keyed => {
@@ -396,7 +443,8 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   const selectPlanModel = id => setModel(planModel(id, entries, model, requireVision));
   const canCheck = form.canCheck(model);
   const unavailable = plan ? !subscription || !form.available(model.id)
-    : !canCheck || oauth && !model.id || (local && (!model.id?.trim() || !localBase(model.baseUrl)));
+    : !canCheck || oauth && !model.id || (local && (!model.id?.trim() || !localBase(model.baseUrl)))
+      || Boolean(samplingIssue(model, getPath(form.raw, path)));
   const selectSource = next => {
     if (next === draftSource || (next === 'endpoints' && isEndpoint)) return form.previewSource(null);
     if (next === 'plan') return form.previewSource({ provider: 'openai', id: '', apiKeyEnv: CHATGPT });
@@ -409,23 +457,24 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     if (next === 'endpoints' && apiDraft) return form.previewSource(apiDraft);
     if (next === 'local') return form.previewSource(localModel(localServers[0], requireVision));
     if (next === 'custom' || next === 'endpoints') return form.previewSource({
-      ...(next === 'endpoints' || local ? { provider: 'custom', id: '' } : model),
+      ...(next === 'endpoints' || local ? { provider: 'custom', id: '' } : withoutSampling(model)),
       api: 'openai-completions', baseUrl: '', apiKeyEnv: '',
       input: requireVision ? ['text', 'image'] : ['text'],
       contextWindow: model.contextWindow ?? 131072, maxTokens: model.maxTokens ?? 32768,
     });
     if (local) return form.previewSource({ provider: 'openai', id: '', apiKeyEnv: 'OPENAI_API_KEY' });
-    const { api: _a, baseModel: _bm, input: _i, contextWindow: _c, maxTokens: _m, reasoning: _r, compat: _p, baseUrl: _b, ...rest } = model;
+    const { api: _a, baseModel: _bm, input: _i, contextWindow: _c, maxTokens: _m, reasoning: _r, compat: _p, baseUrl: _b, ...rest } = withoutSampling(model);
     form.previewSource({ ...rest, apiKeyEnv: form.visionProviders?.find(entry => entry.id === model.provider)?.apiKeyEnv ?? '' });
   };
   const pick = profile => {
-    const { compat: _old, ...rest } = model;
+    const { compat: _old, ...rest } = safeSame(profile, model) ? model : withoutSampling(model);
     const cleaned = filterCompat(profile.api, profile.compat, compatKeysByApi);
     setModel({ ...rest, provider: profile.name, api: profile.api, baseUrl: profile.baseUrl, apiKeyEnv: profile.apiKeyEnv, ...(cleaned ? { compat: cleaned } : {}) });
   };
   const changeCustomApi = nextApi => {
+    if (nextApi === model.api) return;
     const cleaned = filterCompat(nextApi, model.compat, compatKeysByApi);
-    const { compat: _old, ...rest } = model;
+    const { compat: _old, ...rest } = withoutSampling(model);
     setModel(editRoute(rest, { api: nextApi, ...(cleaned ? { compat: cleaned } : {}) }));
   };
   const run = (probe = false) => execute(async active => {
@@ -445,6 +494,12 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   };
   const input = model.input ?? [];
   const selectedCatalog = !custom ? entries?.find(item => item.id === model.id) : undefined;
+  const selectCatalogModel = id => {
+    // A single catalog provider can serve both Chat Completions and Messages.
+    const nextApi = entries?.find(item => item.id === id)?.api;
+    const changedApi = selectedCatalog && nextApi && selectedCatalog.api !== nextApi;
+    setModel({ ...(changedApi ? withoutSampling(model) : model), id });
+  };
   // The picker cannot dispatch a change for an already selected default.
   const canAdopt = preview && model.id && (oauth || model === apiDraft
     || selectedCatalog && (!requireVision || selectedCatalog.input.includes('image')));
@@ -501,7 +556,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
         : html`<div class="field"><div class="field-label"><label for=${listId + '-provider'}>${t('Provider', '供应商')}</label></div><${Choice} mode="search" icon="social" id=${listId + '-provider'} value=${model.provider ?? ''} onChange=${event => {
           const provider = event.currentTarget.value;
           if (provider === 'deepseek' && deepseek) return setModel({ provider, id: deepseek.defaultModel, apiKeyEnv: deepseek.apiKeyEnv });
-          setModel({ ...model, provider, id: '', baseUrl: undefined,
+          setModel({ ...withoutSampling(model), provider, id: '', baseUrl: undefined,
             apiKeyEnv: form.visionProviders?.find(entry => entry.id === provider)?.apiKeyEnv ?? '' });
         }}>
           <option value="">—</option>${(providers.data?.providers ?? []).map(id => html`<option value=${id}>${id}</option>`)}<//></div>`}
@@ -509,7 +564,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
           <div class="row"><input id=${listId + '-id'} list=${listId} value=${model.id ?? ''} placeholder=${t('Select or enter model ID', '选择或输入模型 ID')} onInput=${event => setModel({ ...model, id: event.currentTarget.value })} spellcheck="false" />
           <button class="ghost tiny" disabled=${!canCheck} onClick=${local && keyless ? localList.reload : () => canCheck && listModels(form, { id: path, name: model.provider || 'model', api: model.api, baseUrl: model.baseUrl, apiKeyEnv: keyName }, setModels)}>${t('List', '获取列表')}</button></div>
           <${ModelList} id=${listId} models=${local && keyless ? localList.models : models} value=${model.id} /></div>`
-        : html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model', '模型')}</label></div><${Choice} mode="search" icon="models" id=${listId + '-id'} value=${model.id ?? ''} onChange=${event => setModel({ ...model, id: event.currentTarget.value })}>
+        : html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model', '模型')}</label></div><${Choice} mode="search" icon="models" id=${listId + '-id'} value=${model.id ?? ''} onChange=${event => selectCatalogModel(event.currentTarget.value)}>
           <option value="">—</option>${(entries ?? []).map(item => html`<option value=${item.id} selected=${item.id === model.id} disabled=${requireVision && !item.input.includes('image')}>${model.provider === 'deepseek' && item.name ? item.name : item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}${item.reasoning ? t(' · reasoning', ' · 推理') : ''}</option>`)}<//></div>`}
       ${builtinDeepSeek && !oauth && form.activePath === path ? html`
         <${DeepSeekPanel} session=${form.deepSeek} binding=${!form.editingKey && form.wallet(model)} />` : null}
@@ -556,7 +611,8 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     ${main ? html`<${ModelGuide} />` : null}
     ${providers.error || catalog.error ? html`<${Loading} state=${providers.error ? providers : catalog} />` : null}
     ${!oauth && (!plan || subscription && custom) ? html`<details class="advanced-model">
-      <summary>${t('Advanced settings', '高级设置')}<span>${subscription ? t('Model capabilities', '模型能力') : t('Key name, limits & compatibility', '凭据名称、用量限制与兼容性')}</span></summary>
+      <summary>${t('Advanced settings', '高级设置')}<span>${subscription ? t('Model capabilities', '模型能力') : t('Sampling, key name, limits & compatibility', '采样参数、凭据名称、用量限制与兼容性')}</span></summary>
+      ${!subscription ? html`<${SamplingFields} form=${fields} path=${path} api=${model.api ?? selectedCatalog?.api ?? resolvedUse?.api} temperatureOmitted=${resolvedUse?.temperatureOmitted} />` : null}
       <div class="fields">
         ${!subscription && (!keyless || !local) ? html`<${ConfigField} form=${routeForm} path=${`${path}.apiKeyEnv`} label=${t('Credential name', '凭据名称')} help=${t('Enter the name only. Save the value with Set key.', '这里只填名称，密钥值请通过「填写密钥」保存。')} />` : null}
       ${custom ? html`
@@ -883,6 +939,7 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
     return form.binding(model) !== 'conflict' || JSON.stringify(model) !== JSON.stringify(getPath(form.raw, path))
       || credentialBinding(savedModelTargets(form.draft, profiles.data.providers), model) !== 'matched';
   });
+  for (const path of paths) form.blocked ||= samplingIssue(form.get(path), getPath(form.raw, path));
   if (blockedPath) form.blocked ||= form.binding(form.get(blockedPath)) === 'conflict' ? bindingConflict()
     : t('Choose a matching credential or a new name for the endpoint.', '请为此接口选择匹配的凭据或指定新凭据名。');
   const assignments = resolved.data;

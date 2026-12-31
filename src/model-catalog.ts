@@ -261,8 +261,15 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
           if (outputCap < 64) throw new Error('summaryMaxTokens must leave at least 64 tokens of content after framing and source references.');
           if (ownerBudget !== undefined && budget < ownerBudget) throw new Error(`summary input budget ${budget} cannot cover the ${owner} input budget ${ownerBudget}; increase compaction.contextTokens or reduce the owner's context window.`);
         }
-        if (model.api === 'anthropic-messages' && effectiveLevel !== 'off' && (model.compat as AnthropicMessagesCompat | undefined)?.forceAdaptiveThinking !== true && outputCap <= 1024) {
-          throw new Error('Anthropic budget-based reasoning needs more than 1024 output tokens after any summary framing; increase the reserve or turn reasoning off.');
+        let temperatureOmitted: ModelUseSummary['temperatureOmitted'];
+        if (model.api === 'anthropic-messages') {
+          const compat = model.compat as AnthropicMessagesCompat | undefined;
+          if (effectiveLevel !== 'off' && compat?.forceAdaptiveThinking !== true && outputCap <= 1024) {
+            throw new Error('Anthropic budget-based reasoning needs more than 1024 output tokens after any summary framing; increase the reserve or turn reasoning off.');
+          }
+          // Pi omits the named temperature in these cases even on a successful request.
+          if (compat?.supportsTemperature === false || compat?.supportsMidConvoEffort) temperatureOmitted = 'model';
+          else if (effectiveLevel !== 'off') temperatureOmitted = 'thinking';
         }
         if (purpose === 'thinking' && requestedLevel !== effectiveLevel) {
           warnings.push(`${owner} ${purpose}: requested thinkingLevel "${requestedLevel}" is not supported by ${model.id} (supported: ${supported.join(', ')}); effective level will be "${effectiveLevel}".`);
@@ -280,6 +287,7 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
           thinkingLevel: requestedLevel,
           effectiveThinkingLevel: effectiveLevel,
           supportedThinkingLevels: supported,
+          ...(temperatureOmitted ? { temperatureOmitted } : {}),
           ...(inheritedFrom ? { inheritedFrom } : {}),
           addsToolsInPlace: addsToolsInPlace(model),
         });

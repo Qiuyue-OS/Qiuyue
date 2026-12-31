@@ -112,6 +112,10 @@ Usage marked `billingMode: "subscription"` estimates the equivalent API cost at 
 
 `model` runs everyday thinking and actions. Optional `review.model` and `compaction.model` accept the same complete model configuration, including custom endpoint capabilities, credential name, and thinking level. `model` and `review.model` must understand images; `compaction.model` may be text-only (images are downgraded to text placeholders automatically). They share one persona, long-term memory, and continuing state.
 
+Open **Models & keys → Primary → Advanced settings** to adjust sampling. Review follows the primary model until you select **Configure independently** under **Review**. For example, set `model.samplingParams.temperature` to `0.7` and `review.model.samplingParams.temperature` to `0.2` for more consistent reviews. Clearing a field restores the model default. Zero is an explicit value.
+
+OpenAI-compatible Chat Completions and Responses also offer `top_p`. Chat Completions adds `frequency_penalty` and `presence_penalty`. Try changing one parameter at a time and send a test request before saving. Some models restrict sampling, and Anthropic Messages omits temperature during extended thinking. The ChatGPT and DeepSeek sign-in options do not expose sampling controls.
+
 In first-run onboarding and built-in catalog selection, default vision models are chosen strictly from models actually present in the embedded Pi catalog (never fabricating unavailable IDs): `google` defaults to `gemini-helium`, aggregator gateways (`openrouter`, `vercel-ai-gateway`) default to `deepseek/deepseek-v4.1-flash` (`opencode` uses `deepseek-v4.1-flash`), and direct `deepseek` prefers `deepseek-v4.1-flash` when available as a vision model in the catalog and otherwise falls back to `deepseek-flash`.
 
 ### Custom endpoints

@@ -42,6 +42,17 @@ test('whole-model inheritance, independent budgets, and readiness use the same a
   assert.match(modelReadiness(cfg).problems.join('\n'), /summary input budget.*review input budget/);
 });
 
+test('temperature availability follows each effective model and thinking level', () => {
+  const cfg = config();
+  cfg.model = { ...model, api: 'anthropic-messages', samplingParams: { temperature: 0.6 } };
+  cfg.review = { model: { ...reviewModel, api: 'anthropic-messages', thinkingLevel: 'off', compat: { supportsTemperature: false } } };
+  const ready = modelReadiness(cfg);
+  assert.deepEqual(ready.problems, []);
+  assert.equal(ready.uses.find(use => use.purpose === 'thought')?.temperatureOmitted, 'thinking');
+  assert.equal(ready.uses.find(use => use.purpose === 'review')?.temperatureOmitted, 'model');
+  assert.equal(ready.uses.find(use => use.owner === 'main' && use.purpose === 'compaction')?.temperatureOmitted, undefined);
+});
+
 test('config rejects partial overrides and invalid role settings while allowing separate summary reserves', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-role-config-'));
   try {
