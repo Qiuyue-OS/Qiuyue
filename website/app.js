@@ -11,7 +11,7 @@ const phone = typeof matchMedia === 'function' ? matchMedia('(max-width: 760px)'
 function reveal(element, block = 'nearest') {
   if (!phone.matches || !element?.getBoundingClientRect) return;
   const box = element.getBoundingClientRect();
-  if (box.top < 64 || box.bottom > innerHeight) {
+  if (box.top < topBar.getBoundingClientRect().bottom || box.bottom > innerHeight) {
     element.scrollIntoView({ block, behavior: reduceMotion ? 'auto' : 'smooth' });
   }
 }
@@ -218,6 +218,7 @@ function showDay(index) {
   next.setAttribute('aria-label', last ? spec.aria.replay : spec.aria.nextDay);
   $('use', next).setAttribute('href', last ? '#i-reset' : '#i-chevron');
   $('span', turn).textContent = [spec.text.sendPhoto, spec.text.seeCover, spec.text.compare][day];
+  $('.story-note', story).textContent = day === 0 ? spec.text.storyNote : spec.text.drawingNote;
   $('use', turn).setAttribute('href', last ? '#i-compare' : '#i-arrow');
   $('.story-get', story).hidden = !last;
   if (last) turn.setAttribute('aria-haspopup', 'dialog');
@@ -269,6 +270,19 @@ turn.addEventListener('click', () => day === scenes.length - 1 ? inspectPrint() 
 previous.addEventListener('click', () => showDay(day - 1));
 next.addEventListener('click', () => showDay((day + 1) % scenes.length));
 pages.forEach((page, i) => page.addEventListener('click', () => showDay(i)));
+let swipeStart;
+story.addEventListener('touchstart', event => {
+  swipeStart = event.touches.length === 1 ? event.touches[0] : null;
+}, { passive: true });
+story.addEventListener('touchcancel', () => { swipeStart = null; });
+story.addEventListener('touchend', event => {
+  if (!swipeStart) return;
+  const touch = event.changedTouches[0];
+  const dx = touch.clientX - swipeStart.clientX;
+  const dy = touch.clientY - swipeStart.clientY;
+  swipeStart = null;
+  if (Math.abs(dx) > Math.max(36, Math.abs(dy) * 1.5)) showDay(day + (dx < 0 ? 1 : -1));
+}, { passive: true });
 story.addEventListener('keydown', event => {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
   const index = { ArrowLeft: day - 1, ArrowRight: day + 1, Home: 0, End: scenes.length - 1 }[event.key];
@@ -798,6 +812,7 @@ function applyLanguage(nextLang) {
   renderDownloads();
   $('[data-source-note]').innerHTML = spec.sourceNoteHtml;
   $('[data-code="source"]').textContent = spec.sourceCmd;
+  $('[data-recall-guide]').href = spec.recallGuide;
   for (const [a, zhHref, enHref] of docLinks) {
     a.href = lang === 'en' ? enHref : zhHref;
   }

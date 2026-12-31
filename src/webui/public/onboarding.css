@@ -297,6 +297,7 @@
   .meeting[data-step="2"] .wizard-topbar { padding-top: 14px; }
   .meeting[data-step="2"] .wizard-body { padding-block: 22px; gap: 14px; }
   .meeting[data-step="2"] .wizard-foot { padding-block: 13px; }
+  .meeting .wizard-summary > div { padding-block: 11px; }
 }
 @media (max-height: 700px) and (min-width: 821px) {
   .meeting .wizard-topbar { padding-top: 14px; }

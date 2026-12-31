@@ -201,6 +201,7 @@ export function renderEnglishHtml(zhHtml, spec = COPY.en) {
   setText('[data-code="source"]', spec.sourceCmd);
 
   // Localized documentation links
+  setAttr('[data-recall-guide]', 'href', spec.recallGuide);
   for (const a of document.querySelectorAll('[data-doc]')) {
     const href = a.getAttribute('href');
     if (href) a.setAttribute('href', href.replace('.zh.md', '.md'));

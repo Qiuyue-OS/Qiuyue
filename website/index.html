@@ -208,6 +208,7 @@
 <header class="top" data-top>
   <div class="top-row">
     <a class="brand" href="#top" aria-label="秋月 OS 首页" data-aria="brandAria"><img class="moon" src="assets/moon.svg" width="40" height="36" alt=""><span data-t="brand">秋月 OS</span></a>
+    <p class="story-position" data-t="position">AI 伙伴的开源操作系统</p>
     <nav class="top-end" aria-label="页面导航" data-aria="navAria">
       <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub 仓库" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git"/></svg></a>
       <a class="lang-switch" id="language" href="en/" lang="en" hreflang="en" aria-label="Switch to English">EN</a>
@@ -311,12 +312,12 @@
       <h2 id="h-life" data-lines="lifeHeading"><span>没人找时，</span><span>TA 忙自己的。</span></h2>
       <p class="body phrases" data-phrases="lifeBody"><span class="nb">开启自主生活后，</span><span class="nb">TA 可以接着做昨天的事。</span><span class="nb">接好绘图模型，</span><span class="nb">秋月就能像故事里那样，</span><span class="nb">参考你发的照片画一张封面。</span><span class="nb">翻开</span><span class="nb">「生活记录」，</span><span class="nb">看看 TA 今天做了什么。</span></p>
       <div class="rows" role="tablist" aria-label="在生活记录里看" data-aria="lifeTabsAria" aria-orientation="vertical">
-        <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">找东西看</b><span data-t="lifeTabOnlineDesc">读网页、刷订阅和视频</span></button>
+        <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">找东西看</b><span data-t="lifeTabOnlineDesc">读网页，添加应用后还能刷订阅、看视频</span></button>
         <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">追好几天的事</b><span data-t="lifeTabPursuitDesc">一部剧、一本书、一个爱好，记着做到哪了</span></button>
         <button type="button" role="tab" id="lt-diary" aria-selected="false" aria-controls="day-card" data-focus="diary" tabindex="-1"><b data-t="lifeTabDiaryTitle">写日记</b><span data-t="lifeTabDiaryDesc">用自己的话记下在意的事</span></button>
         <button type="button" role="tab" id="lt-rest" aria-selected="false" aria-controls="day-card" data-focus="rest" tabindex="-1"><b data-t="lifeTabRestTitle">到点睡觉</b><span data-t="lifeTabRestDesc">群消息先攒着，醒来翻一遍；被 @ 照样叫得醒</span></button>
       </div>
-      <p class="row-desc" data-row-desc aria-hidden="true">读网页、刷订阅和视频</p>
+      <p class="row-desc" data-row-desc aria-hidden="true">读网页，添加应用后还能刷订阅、看视频</p>
       <a class="guide-link" href="guides/autonomous-life/" data-guide="autonomous-life"><span data-t="guide-autonomous-life">没人聊天时，TA 怎样过自己的一天？</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
       <figure class="window product">
         <picture>
@@ -444,7 +445,7 @@
     <div class="head">
       <p class="label"><b>03</b><span data-t="memLabel">记忆</span></p>
       <h2 id="h-mem" data-lines="memHeading"><span>记得的事，</span><span>你看得到，也改得了。</span></h2>
-      <p class="body phrases" data-phrases="memBody"><span class="nb">你在 QQ 里说过爱喝茉莉花茶。</span><span class="nb">关联你的 QQ 和 Discord 账号后，</span><span class="nb">换到 Discord 说加班累了，</span><span class="nb">TA 也能想起你爱喝的茶。</span><span class="nb">长期记忆保存在本地，</span><span class="nb">可以查看原话、</span><span class="nb">修正或删除。</span></p>
+      <p class="body phrases" data-phrases="memBody"><span class="nb">你在 QQ 里说过爱喝茉莉花茶。</span><span class="nb">关联你的 QQ 和 Discord 账号后，</span><span class="nb">换到 Discord，</span><span class="nb">TA 也能查到这段记忆。</span><span class="nb">长期记忆保存在本地，</span><span class="nb">可以查看原话、</span><span class="nb">修正或删除。</span></p>
       <a class="guide-link" href="guides/one-mind/" data-guide="one-mind"><span data-t="guide-one-mind">如何关联 QQ 和 Discord 账号</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
     </div>
 
@@ -510,7 +511,7 @@
     </div>
 
     <div class="card recall-card">
-      <div class="card-head"><h3 data-t="recallHeading">回话前想起了什么，也看得见。</h3><span class="tag tag-accent" data-t="recallTag">私聊 · 小林</span></div>
+      <div class="card-head"><h3 data-t="recallHeading">在「思考透视」里看 TA 想起了什么。</h3><span class="tag tag-accent" data-t="recallTag">私聊 · 小林</span></div>
       <div class="stream">
         <p class="msg"><span class="who" data-t="recallMsg1Who">小林</span><span class="bubble" data-t="recallMsg1Text">加班到现在，我感觉自己已经被压成一张 A4 纸了</span></p>
         <div class="recalled">
@@ -520,7 +521,7 @@
         </div>
         <p class="msg mine"><span class="who" data-t="recallMsg2Who">秋月</span><span class="bubble" data-t="recallMsg2Text">快泡壶茉莉花茶把自己舒展开，记得先闻三秒再喝</span></p>
       </div>
-      <p class="recall-note phrases" data-phrases="recallNote"><span class="nb">私聊里说一句加班累瘫了，</span><span class="nb">TA 回话前自动想起了你爱喝的茶。</span><span class="nb">每一轮想起什么、</span><span class="nb">做了什么，</span><span class="nb">都列在</span><span class="nb">「思考透视」里。</span></p>
+      <p class="recall-note"><span data-t="recallNote">自动回忆默认关闭，需自行接入向量模型（Embedding）。</span> <a data-recall-guide href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#语义记忆-embedding" target="_blank" rel="noopener noreferrer" data-t="recallSetup">设置方法 ↗</a></p>
       <p class="card-hint"><span data-t="recallActionLabel">本轮动作</span> <span class="tag tag-ok" data-t="recallReply">已回复小林</span></p>
     </div>
     </div>
@@ -551,7 +552,7 @@
     <div class="head">
       <p class="label"><b>05</b><span data-t="appsLabel">接入</span></p>
       <h2 id="h-apps" data-lines="appsHeading"><span>接进你常用的地方。</span></h2>
-      <p class="body phrases" data-phrases="appsBody"><span class="nb">本地对话装好就能用；</span><span class="nb">QQ、</span><span class="nb">Discord、</span><span class="nb">Telegram、</span><span class="nb">B 站、</span><span class="nb">YouTube、</span><span class="nb">小红书、</span><span class="nb">RSS 等应用按需添加，</span><span class="nb">也可以用 App SDK 写自己的。</span></p>
+      <p class="body phrases" data-phrases="appsBody"><span class="nb">完成向导就能用本地对话。</span><span class="nb">QQ、</span><span class="nb">Discord、</span><span class="nb">Telegram 等外部应用按需安装和设置，</span><span class="nb">也可以用 App SDK 写自己的。</span></p>
       <a class="guide-link" href="guides/how-it-works/" data-guide="how-it-works"><span data-t="guide-how-it-works">同一个 TA 如何跨应用切换注意力？</span><svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
     </div>
     <div class="apps">
@@ -567,8 +568,8 @@
       <div class="card app-group" data-category="social">
         <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-globe"/></svg><span data-t="catSocial">线上生活</span></h3></div>
         <ul>
-          <li data-app="bilibili"><b>B 站</b><span>搜索、看关注动态、分段看视频</span></li>
-          <li data-app="xiaohongshu"><b>小红书</b><span>图文一起读、分段看视频笔记</span></li>
+          <li data-app="bilibili"><b>B 站</b><span>搜索、分段看视频，登录后可看关注动态</span></li>
+          <li data-app="xiaohongshu"><b>小红书</b><span>接入已登录的服务后，读图文、分段看视频笔记</span></li>
           <li data-app="youtube"><b>YouTube</b><span>公开频道、章节与字幕</span></li>
           <li data-app="rss"><b>RSS 订阅</b><span>订阅源与文章分页阅读</span></li>
           <li data-app="music"><b>音乐与歌词</b><span>搜歌、读歌词、记听歌记录</span></li>
@@ -577,15 +578,15 @@
       <div class="card app-group" data-category="creative">
         <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-spark"/></svg><span data-t="catCreative">创作</span></h3></div>
         <ul>
-          <li data-app="drawing"><b>图像生成</b><em>内置</em><span>生成图片，或照参考图改图</span></li>
+          <li data-app="drawing"><b>图像生成</b><em>内置</em><span>接入绘图模型后可生成图片或照参考图改图</span></li>
           <li data-app="gallery"><b>作品画廊</b><em>内置</em><span>保存、检索和复用自己的画</span></li>
-          <li data-app="voice-tts"><b>自定义语音合成</b><span>合成语音，发到聊天里</span></li>
+          <li data-app="voice-tts"><b>自定义语音合成</b><span>接入语音合成服务后可在聊天里发语音</span></li>
         </ul>
       </div>
       <div class="card app-group" data-category="utility">
         <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-search"/></svg><span data-t="catUtility">工具</span></h3></div>
         <ul>
-          <li data-app="web-search"><b>联网搜索</b><em>内置</em><span>搜公开网页，后端可换</span></li>
+          <li data-app="web-search"><b>联网搜索</b><em>内置</em><span>设置搜索服务后可查找公开网页，支持更换服务商</span></li>
           <li data-app="web-reader"><b>网页阅读</b><em>内置</em><span>读公开网页的正文</span></li>
         </ul>
       </div>

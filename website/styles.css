@@ -68,6 +68,14 @@ svg.fill { fill: currentColor; stroke: none; }
 .top-row { display: flex; align-items: center; gap: 20px; min-height: var(--top-height); }
 .brand { display: inline-flex; align-items: center; gap: .48em; color: var(--ink); font: 600 clamp(21px, 1.82vw, 32px)/1.4 var(--serif); letter-spacing: .045em; text-decoration: none; white-space: nowrap; }
 .brand .moon { width: 1.7em; }
+.story-position {
+  border-left: 1px solid currentColor;
+  padding-left: 20px;
+  color: var(--ink);
+  font-size: clamp(15px, 1.18vw, 21px);
+  font-weight: 600;
+  line-height: 1.4;
+}
 .top-end { display: flex; align-items: center; gap: clamp(12px, 1.6vw, 30px); margin-left: auto; color: var(--ink); font-size: clamp(15px, 1.13vw, 21px); font-weight: 600; }
 .top-end a { display: inline-flex; align-items: center; justify-content: center; min-height: 42px; white-space: nowrap; text-decoration: none; }
 .top-guide { margin-inline: .45em; }
@@ -89,6 +97,7 @@ svg.fill { fill: currentColor; stroke: none; }
 /* ---------- three days at the desk ---------- */
 .story {
   --ochre: #ffb611;
+  touch-action: pan-y pinch-zoom;
   --edge: clamp(26px, 3.2vw, 88px);
   position: relative;
   isolation: isolate;
@@ -539,6 +548,7 @@ textarea { display: block; width: 100%; margin-top: 10px; padding: 12px 14px; bo
 .card.recall-card .card-head h3 { font: 600 16px/1.6 var(--sans); letter-spacing: 0; }
 .recall-card .stream { gap: 12px; }
 .recall-note { padding: 14px 22px; border-top: 1px solid var(--line); color: var(--muted); line-height: 1.8; }
+.recall-note a { color: var(--accent); text-underline-offset: 3px; white-space: nowrap; }
 .recalled { padding: 10px 14px; border: 1px dashed #a5b0d5; border-radius: 12px; background: #f5f6ff; }
 .recalled-label { color: var(--muted); }
 .recalled-title { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; font-weight: 600; color: var(--accent-deep); }
@@ -720,6 +730,26 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
 }
 
 /* ---------- phones ---------- */
+@media (max-width: 980px), (max-aspect-ratio: 1/1) {
+  .top:not(.scrolled) { background: #fff6e8c9; backdrop-filter: blur(8px); }
+}
+@media (max-width: 980px) {
+  .top, .top + main { --top-height: 80px; }
+  .top .top-row {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: 50px auto;
+    gap: 0 8px;
+  }
+  .story-position {
+    grid-area: 2 / 1 / 3 / -1;
+    align-self: start;
+    padding: 0;
+    border: 0;
+    text-align: center;
+    font-size: 14px;
+  }
+}
 @media (max-width: 760px) {
   .wrap { width: calc(100% - 32px); }
   :root { --top-height: 56px; }
@@ -739,10 +769,10 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
   .meta, .download-info { line-height: 1.7; font-size: 12px; }
   .top-nav { margin-top: 10px; justify-content: center; padding-top: 10px; gap: 0; display: grid; grid-template-columns: repeat(3,1fr); text-align: center; }
   .top-nav a { font-size: 14px; }
-  /* Phones get their own capture, shown at the size the console draws it. */
-  .product picture img { max-width: 420px; margin: 0 auto; }
+  /* The interactive timeline already tells the same day. */
+  #life .product { display: none; }
 
-  .sec { padding: 72px 0; }
+  .sec { padding: 44px 0; }
   .head { margin-bottom: 28px; }
   h2 { margin: 12px 0 12px; font-size: clamp(25px, 7.2vw, 34px); }
   .body { font-size: 15px; }
@@ -836,7 +866,6 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
 /* Stack the print above the caption on narrow screens. The scene keeps
    its original aspect ratio, so each button stays aligned with the desk. */
 @media (max-width: 560px), (max-width: 760px) and (orientation: portrait), (max-aspect-ratio: 1/1) {
-  .top:not(.scrolled) { background: #fff6e8c9; backdrop-filter: blur(8px); }
   .story {
     --desk-width: clamp(100vw, 100svh - 80px, 185vw);
     --edge: 5vw;
@@ -899,7 +928,7 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
   .story-pages { margin-left: 12px; }
 }
 @media (max-width: 760px) and (max-height: 719px) {
-  .story { --desk-width: clamp(100vw, 100svh - 118px, 174vw); }
+  .story { --desk-width: clamp(100vw, 100svh - 164px, 174vw); }
   .story-copy { margin-top: -3vw; }
   .story-foot { margin-top: 6px; }
   .story-title, .story:lang(en) .story-title { margin: 6px auto 16px; }
@@ -938,7 +967,14 @@ dialog::backdrop { background: rgba(11, 18, 43, .76); -webkit-backdrop-filter: b
   .story-copy { width: 40vw; }
   .story-note { font-size: 11px; line-height: 1.3; }
   .story-count, .story:lang(en) .story-count { font-size: 12px; white-space: nowrap; }
-  .story-art { width: min(100%, 162svh); right: 0; left: auto; transform: translateY(-50%); mask-image: linear-gradient(90deg, transparent, #000 26%); }
+  .story-art {
+    width: min(100%, (100svh - var(--top-height)) * 1.9);
+    top: calc(50% + var(--top-height) * .35);
+    right: 0;
+    left: auto;
+    transform: translateY(-50%);
+    mask-image: linear-gradient(90deg, transparent, #000 26%);
+  }
   .story-title, .story:lang(en) .story-title { font-size: 7.6svh; margin: .26em 0 .48em; }
   .story-count::before { display: none; }
   .story-line, .story:lang(en) .story-line { font-size: 14px; margin-bottom: .4em; line-height: 1.32; min-height: 2.64em; }

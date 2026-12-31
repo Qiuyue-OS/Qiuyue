@@ -233,6 +233,7 @@
 <header class="top" data-top="">
   <div class="top-row">
     <a class="brand" href="#top" aria-label="Qiuyue OS home" data-aria="brandAria"><img class="moon" src="../assets/moon.svg" width="40" height="36" alt=""><span data-t="brand">Qiuyue OS</span></a>
+    <p class="story-position" data-t="position">An open-source OS for AI companions</p>
     <nav class="top-end" aria-label="Page navigation" data-aria="navAria">
       <a class="top-git" href="https://github.com/Qiuyue-OS/Qiuyue" target="_blank" rel="noopener noreferrer" aria-label="GitHub repository" data-aria="gitAria"><svg aria-hidden="true" class="fill"><use href="#i-git" /></svg></a>
       <a class="lang-switch" id="language" href="../" lang="zh-CN" hreflang="zh-CN" aria-label="切换到中文">中文</a>
@@ -336,12 +337,12 @@
       <h2 id="h-life" data-lines="lifeHeading"><span>When no one writes,</span> <span>they have their own day.</span></h2>
       <p class="body phrases" data-phrases="lifeBody">With autonomous life on, Qiuyue can pick up a project between chats. Connect an image model and they can draw a cover from a photo you shared, just as they did in the story. Life Chronicle shows what they did and when.</p>
       <div class="rows" role="tablist" aria-label="Explore in Life Chronicle" data-aria="lifeTabsAria" aria-orientation="vertical">
-        <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">Explore online</b><span data-t="lifeTabOnlineDesc">Browse web pages, feeds, and videos</span></button>
+        <button type="button" role="tab" id="lt-online" aria-selected="true" aria-controls="day-card" data-focus="online"><b data-t="lifeTabOnlineTitle">Explore online</b><span data-t="lifeTabOnlineDesc">Read web pages. Add apps for feeds and videos.</span></button>
         <button type="button" role="tab" id="lt-pursuit" aria-selected="false" aria-controls="day-card" data-focus="pursuit" tabindex="-1"><b data-t="lifeTabPursuitTitle">Ongoing pursuits</b><span data-t="lifeTabPursuitDesc">A series, a book, or a hobby — tracked across days</span></button>
         <button type="button" role="tab" id="lt-diary" aria-selected="false" aria-controls="day-card" data-focus="diary" tabindex="-1"><b data-t="lifeTabDiaryTitle">Write a diary</b><span data-t="lifeTabDiaryDesc">Record what stood out in their own words</span></button>
         <button type="button" role="tab" id="lt-rest" aria-selected="false" aria-controls="day-card" data-focus="rest" tabindex="-1"><b data-t="lifeTabRestTitle">Rest on their own</b><span data-t="lifeTabRestDesc">Group chatter waits while they sleep and catches up on waking; direct @mentions still wake them</span></button>
       </div>
-      <p class="row-desc" data-row-desc="" aria-hidden="true">Browse web pages, feeds, and videos</p>
+      <p class="row-desc" data-row-desc="" aria-hidden="true">Read web pages. Add apps for feeds and videos.</p>
       <a class="guide-link" href="guides/autonomous-life/" data-guide="autonomous-life"><span data-t="guide-autonomous-life">A life of their own between chats</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
       <figure class="window product">
         <picture>
@@ -469,7 +470,7 @@
     <div class="head">
       <p class="label"><b>03</b><span data-t="memLabel">Memory</span></p>
       <h2 id="h-mem" data-lines="memHeading"><span>What they remember,</span> <span>you can inspect and edit.</span></h2>
-      <p class="body phrases" data-phrases="memBody">You mentioned on QQ that you love jasmine tea. Link your QQ and Discord accounts, and when you mention a late shift on Discord, your companion can recall your favorite tea. You can review, correct, or delete long-term memories on your computer.</p>
+      <p class="body phrases" data-phrases="memBody">You mentioned on QQ that you love jasmine tea. Link your QQ and Discord accounts and your companion can look up that memory on Discord too. You can review, correct, or delete long-term memories on your computer.</p>
       <a class="guide-link" href="guides/one-mind/" data-guide="one-mind"><span data-t="guide-one-mind">Link your QQ and Discord accounts</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
     </div>
 
@@ -535,7 +536,7 @@
     </div>
 
     <div class="card recall-card">
-      <div class="card-head"><h3 data-t="recallHeading">See what came to mind before they replied.</h3><span class="tag tag-accent" data-t="recallTag">DM · Lin</span></div>
+      <div class="card-head"><h3 data-t="recallHeading">See what came to mind in Thought X-Ray.</h3><span class="tag tag-accent" data-t="recallTag">DM · Lin</span></div>
       <div class="stream">
         <p class="msg"><span class="who" data-t="recallMsg1Who">Lin</span><span class="bubble" data-t="recallMsg1Text">Still at work — pretty sure I have been flattened into a sheet of A4 paper</span></p>
         <div class="recalled">
@@ -545,7 +546,7 @@
         </div>
         <p class="msg mine"><span class="who" data-t="recallMsg2Who">Qiuyue</span><span class="bubble" data-t="recallMsg2Text">Go brew a pot of jasmine tea to unfold yourself — remember to smell it first</span></p>
       </div>
-      <p class="recall-note phrases" data-phrases="recallNote">Say you are buried in overtime in a DM, and before replying they recall the tea you like. Every turn’s recall and actions are listed in Thought X-Ray.</p>
+      <p class="recall-note"><span data-t="recallNote">Automatic recall is off until you connect an embedding model.</span> <a data-recall-guide="" href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md#semantic-memory-embedding" target="_blank" rel="noopener noreferrer" data-t="recallSetup">Setup guide ↗</a></p>
       <p class="card-hint"><span data-t="recallActionLabel">Action</span> <span class="tag tag-ok" data-t="recallReply">Replied to Lin</span></p>
     </div>
     </div>
@@ -576,7 +577,7 @@
     <div class="head">
       <p class="label"><b>05</b><span data-t="appsLabel">Apps</span></p>
       <h2 id="h-apps" data-lines="appsHeading"><span>Connects where you already hang out.</span></h2>
-      <p class="body phrases" data-phrases="appsBody">Local Chat works out of the box. Add QQ, Discord, Telegram, Bilibili, YouTube, Xiaohongshu, RSS, and more as needed — or build your own with the App SDK.</p>
+      <p class="body phrases" data-phrases="appsBody">Local Chat is ready after setup. Install and configure other apps like QQ, Discord or Telegram as needed, or build your own with the App SDK.</p>
       <a class="guide-link" href="guides/how-it-works/" data-guide="how-it-works"><span data-t="guide-how-it-works">How one mind moves across apps</span><svg aria-hidden="true"><use href="#i-arrow" /></svg></a>
     </div>
     <div class="apps">
@@ -592,8 +593,8 @@
       <div class="card app-group" data-category="social">
         <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-globe" /></svg><span data-t="catSocial">Online life</span></h3></div>
         <ul>
-          <li data-app="bilibili"><b>Bilibili</b><span>Search, following feed, and segmented video watching</span></li>
-          <li data-app="xiaohongshu"><b>Xiaohongshu</b><span>Read image posts together and watch video notes</span></li>
+          <li data-app="bilibili"><b>Bilibili</b><span>Search and watch in segments. Sign in for your following feed.</span></li>
+          <li data-app="xiaohongshu"><b>Xiaohongshu</b><span>Connect a signed-in service to read posts with images and watch video notes in segments</span></li>
           <li data-app="youtube"><b>YouTube</b><span>Public channels, chapters, and captions</span></li>
           <li data-app="rss"><b>RSS</b><span>Subscriptions and paginated article reading</span></li>
           <li data-app="music"><b>Music &amp; Lyrics</b><span>Search tracks, read lyrics, and log listening</span></li>
@@ -602,15 +603,15 @@
       <div class="card app-group" data-category="creative">
         <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-spark" /></svg><span data-t="catCreative">Creative</span></h3></div>
         <ul>
-          <li data-app="drawing"><b>Drawing</b><em>Built-in</em><span>Generate images or edit from references</span></li>
+          <li data-app="drawing"><b>Drawing</b><em>Built-in</em><span>Connect an image model to draw or edit from references</span></li>
           <li data-app="gallery"><b>Gallery</b><em>Built-in</em><span>Save, search, and reuse their own drawings</span></li>
-          <li data-app="voice-tts"><b>Voice TTS</b><span>Synthesize voice notes and send them in chat</span></li>
+          <li data-app="voice-tts"><b>Voice TTS</b><span>Connect a speech service to send voice notes in chat</span></li>
         </ul>
       </div>
       <div class="card app-group" data-category="utility">
         <div class="card-head"><h3><svg aria-hidden="true"><use href="#i-search" /></svg><span data-t="catUtility">Utility</span></h3></div>
         <ul>
-          <li data-app="web-search"><b>Web Search</b><em>Built-in</em><span>Search public web pages with swappable backends</span></li>
+          <li data-app="web-search"><b>Web Search</b><em>Built-in</em><span>Set up a search provider for public pages. You can switch providers later.</span></li>
           <li data-app="web-reader"><b>Web Reader</b><em>Built-in</em><span>Read clean text from public web pages</span></li>
         </ul>
       </div>

@@ -1,11 +1,11 @@
 {
   "/": {
-    "hash": "2f7462cfbd0fd700bf68df0458cb253d7f9f86eca1362c4bc1ef66a86cfb087f",
-    "lastmod": "2026-12-30"
+    "hash": "2dcac8b8989164e4a3c8b951c3d4f42d47ea5f05a85d3082476abace4962bf97",
+    "lastmod": "2026-12-31"
   },
   "/en/": {
-    "hash": "0df9caf516f8c1c5affa35fe58e52c37128be5c9a9d4c96d571fead3272c63f9",
-    "lastmod": "2026-12-30"
+    "hash": "c9b1d9fc0ad176fea0f9e1547276c6dee2a3ed35062447eb704f80e1828a7654",
+    "lastmod": "2026-12-31"
   },
   "/en/guides/ai-companion/": {
     "hash": "04b6fc44b55aa84d5205969cc8ae320e7d7517ccd929443ec94552641fcd0307",
@@ -60,7 +60,7 @@
     "lastmod": "2026-12-29"
   },
   "/llms-full.txt": {
-    "hash": "677e4ed423f950b69a442eb4eb676f5baa6f6c9c91ddc68a86679eafc13d1d64",
-    "lastmod": "2026-12-29"
+    "hash": "e876c8a71537ca6c558c516e943249dc08ce91f73ecbe3954465f901ed2e2a93",
+    "lastmod": "2026-12-31"
   }
 }

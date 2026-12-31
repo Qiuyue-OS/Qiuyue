@@ -625,6 +625,35 @@ test('setup wizard opens for incomplete desktop and standalone/Docker profiles w
   assert.equal(shouldOpenSetup({ onboarding: { ready: true } }, ''), false);
 });
 
+test('the last step links to optional recall settings without enabling embeddings or blocking startup', async () => {
+  for (const lang of ['en', 'zh'] as const) {
+    const zh = lang === 'zh';
+    await withWizard({
+      provider: 'local-model', api: 'openai-responses', baseUrl: 'http://127.0.0.1:5701/v1', id: 'vision',
+      input: ['text', 'image'], apiKeyEnv: 'LOCAL_EXAMPLE_KEY',
+    }, async ({ root, click, configPath, calls }) => {
+      const selector = 'a[href="#/models/embedding"]';
+      assert.equal(root.querySelector(selector), null);
+      await fill('#wizard-api-key', 'example-key');
+      await click(zh ? '保存并继续' : 'Save & continue');
+      await until(() => !!root.querySelector('.wizard-summary'));
+      const link = root.querySelector<HTMLAnchorElement>(selector);
+      assert.ok(link);
+      assert.equal(link.textContent, zh ? '模型与凭据 → 向量检索' : 'Models & credentials → Embeddings');
+      assert.match(link.closest('p')!.textContent!, zh ? /联想回忆默认关闭.*向量模型/ : /Recall by association is off.*embedding model/);
+      assert.ok(root.querySelector('.wizard-foot button.primary:not([disabled])'));
+      const writes = () => calls.filter(call => !call.startsWith('GET '));
+      const saved = writes();
+      link.click();
+      await delay(0);
+      assert.equal(location.hash, '#/models/embedding');
+      assert.equal(sessionStorage.getItem('qiuyue_wizard_step'), null);
+      assert.deepEqual(writes(), saved);
+      assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).embedding?.enabled, false);
+    }, { lang });
+  }
+});
+
 test('the existing custom API, header and model limits survive a key-only wizard change', () => {
   const model: ModelConfig = {
     provider: 'local-model', api: 'openai-responses', baseUrl: 'http://127.0.0.1:5701/v1', id: 'vision',
