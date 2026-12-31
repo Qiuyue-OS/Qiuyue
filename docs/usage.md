@@ -154,7 +154,7 @@ The example leaves daily, hourly and whole-thought limits off. Each limit in thi
 | `actionsPerHour` | A further external action within the hour is refused, and the digital life is told so. |
 | `runTimeoutMs` | A thought is aborted after this long. |
 | `modelIdleTimeoutMs` | Main, review and compaction models, including subscriptions, can go up to `120000` ms (2 minutes) without data by default. The clock starts before the first byte and resets with each chunk. Raise it if a local model takes longer to produce its first token. |
-| `toolTimeoutMs` | Each App tool call has `300000` ms (5 minutes) by default, shared with any calls to other Apps. On expiry the thought can continue. A dispatched action without confirmation stays unknown. Verify it before repeating it. Background drawing continues independently. |
+| `toolTimeoutMs` | Each App tool call has `300000` ms (5 minutes) by default, shared with any calls to other Apps. On expiry the thought can continue. An unconfirmed dispatch is recorded as unknown until a definite receipt arrives or you verify the outcome. Check before retrying. Background drawing continues independently. |
 | `maxTurnsPerRun` | Each thought or review has its own allowance. Foreground summaries and retries count toward it. The final tool batch can finish, and its action receipts are retained. |
 
 For a model that sends no data, the longest wait per call is one idle interval (2 minutes by default), including provider retries and backoff. Neither `maxRetries` nor `compaction.retries` retries an idle timeout. A stream that keeps sending data has no total time limit from this setting. A shorter `runTimeoutMs` or a provider's own timeout can end a wait sooner.

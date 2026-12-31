@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { setImmediate as tick, setTimeout as delay } from 'node:timers/promises';
 import { fauxAssistantMessage as answer, fauxToolCall as call, normalizeContext } from '@earendil-works/pi-ai';
-import { defineApp } from '../src/app-sdk.js';
+import { ActionNotDispatchedError, NativeApiError, defineApp } from '../src/app-sdk.js';
 import { PiBrain } from '../src/brain.js';
 import { runCli } from '../src/cli.js';
 import { controlSocketProblem, loadConfig } from '../src/config.js';
@@ -18,7 +18,7 @@ import { loadUiLanguage } from '../src/ui-language.js';
 import { forReview } from '../src/tools.js';
 import { classifyError } from '../src/webui/diagnostics.js';
 import { OperatorFiles } from '../src/webui/files.js';
-import { config, createTools, deferred, event, fixture } from './helpers.js';
+import { config, createTools, deferred, event, fixture, qqEvent, textMsg } from './helpers.js';
 import { TestWebUi } from './webui-server.js';
 
 const parameters = { type: 'object', properties: {} };
@@ -99,6 +99,140 @@ for (const name of ['deliver', 'custom_send', 'secondary_send', 'peer_send', 'pr
     } finally { await f.plugins.stop(); f.store.close(); }
   });
 }
+
+for (const stop of ['cancelThought', 'preemption']) {
+  test(`a detached action still records connection reset after ${stop} in the next turn`, { timeout: 3000 }, async () => {
+    const deciding = deferred(), fail = deferred();
+    let action!: Promise<unknown>, dispatchSignal!: AbortSignal;
+    const f = fixture(undefined, undefined, undefined, () => [defineApp({
+      id: 'queue', apiVersion: 3,
+      setup(ctx) {
+        ctx.tool({ name: 'queue_post', parameters, description: 'Post in the background', execute() {
+          action = ctx.recordAction('post', {}, async signal => {
+            dispatchSignal = signal;
+            await fail.promise;
+            throw new Error('connection reset');
+          });
+          return 'queued';
+        } });
+      },
+    })]);
+    const message = (text: string) => f.store.receive(qqEvent({
+      key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, actorId: 7,
+      payload: { message_type: 'private', message: textMsg(text) },
+    }, f.store));
+    try {
+      f.faux.setResponses([
+        answer(call('queue_post', {})),
+        async (_context, options) => {
+          deciding.resolve();
+          await new Promise(resolve => options?.signal?.addEventListener('abort', resolve, { once: true }));
+          return answer('', { stopReason: 'aborted' });
+        },
+      ]);
+      message('Start');
+      const run = f.brain.run(f.store.claim(10)!);
+      await deciding.promise;
+      assert.equal(dispatchSignal.aborted, false);
+      if (stop === 'cancelThought') {
+        f.brain.cancelThought();
+        await assert.rejects(run, /abort/i);
+      } else {
+        message('Wait');
+        assert.equal(await f.brain.steer(f.store.claim(10)!), false);
+        await run;
+        assert.ok(f.store.logs().some(entry => entry.kind === 'thought_preempted'));
+      }
+      assert.equal(dispatchSignal.aborted, true);
+      fail.resolve();
+      await action;
+      assert.deepEqual(f.store.actions().map(a => [a.status, a.result]), [['unknown', { message: 'connection reset' }]]);
+    } finally { fail.resolve(); await f.plugins.stop(); f.store.close(); }
+  });
+}
+
+function sendingTool(dispatch: (signal: AbortSignal) => Promise<unknown>) {
+  const f = fixture(undefined, undefined, undefined, () => [defineApp({
+    id: 'sender', apiVersion: 3,
+    setup(ctx) {
+      ctx.tool({ name: 'post', parameters, description: 'Send a post', execute: (_, request) => request.action('send', {}, dispatch) });
+    },
+  })]);
+  f.brain.thought.lifeOnly = false;
+  return { ...f, tool: f.tools.current().find(item => item.name === 'post')! };
+}
+
+for (const stop of ['operator stop', 'tool timeout']) {
+  test(`an App confirming it never sent on ${stop} records a definite failure`, { timeout: 3000 }, async () => {
+    const entered = deferred();
+    const f = sendingTool(signal => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(new ActionNotDispatchedError('Not sent.')), { once: true });
+      entered.resolve();
+    }));
+    try {
+      if (stop === 'operator stop') {
+        event(f.store);
+        f.faux.setResponses([answer(call('post', {}))]);
+        const run = f.brain.run(f.store.claim(10)!);
+        await entered.promise;
+        f.brain.cancelThought();
+        await assert.rejects(run, /abort/i);
+      } else {
+        f.cfg.limits.toolTimeoutMs = 40;
+        const result = await f.tool.execute('timed', {});
+        assert.deepEqual(result.details, { outcome: 'failed' });
+      }
+      await tick();
+      assert.deepEqual(f.store.actions().map(a => [a.status, a.result]), [['failed', { message: 'Not sent.' }]]);
+    } finally { await f.plugins.stop(); f.store.close(); }
+  });
+}
+
+for (const late of ['unknown', 'rejected', 'audited']) {
+  test(`a late ${late} result respects the existing timeout receipt and operator resolution`, async () => {
+    const release = deferred();
+    const f = sendingTool(async () => {
+      await release.promise;
+      if (late === 'unknown') throw new Error('connection reset');
+      throw new NativeApiError({ reason: 'refused' }, 'Rejected', 'failed');
+    });
+    try {
+      f.cfg.limits.toolTimeoutMs = 40;
+      await f.tool.execute('timed', {});
+      const [action] = f.store.actions();
+      assert.ok(action && action.status === 'unknown');
+      if (late === 'audited') {
+        f.store.resolveUnknownAction({ actionId: action.id, status: 'success', reasonCode: 'confirmed_remote_effect',
+          evidence: 'Synthetic delivery log', operator: 'cli' });
+      }
+      const before = f.store.actionById(action.id);
+      release.resolve();
+      await tick();
+      const after = f.store.actionById(action.id);
+      if (late === 'rejected') assert.deepEqual([after?.status, after?.result], ['failed', { reason: 'refused' }]);
+      else assert.deepEqual(after, before);
+    } finally { release.resolve(); await f.plugins.stop(); f.store.close(); }
+  });
+}
+
+test('a tool ignoring the operator stop remains bounded by its original deadline', { timeout: 3000 }, async () => {
+  const entered = deferred();
+  let signal!: AbortSignal;
+  const f = sendingTool(s => { signal = s; entered.resolve(); return never(); });
+  try {
+    f.cfg.limits.toolTimeoutMs = 80;
+    const parent = new AbortController();
+    const start = performance.now();
+    const work = f.tool.execute('stuck', {}, parent.signal);
+    await entered.promise;
+    parent.abort();
+    assert.equal(signal.aborted, true);
+    const result = await work;
+    assert.ok(performance.now() - start >= 79);
+    assert.match(JSON.stringify(result), /timed out after 80 ms/i);
+    assert.deepEqual(f.store.actions().map(a => a.status), ['unknown']);
+  } finally { await f.plugins.stop(); f.store.close(); }
+});
 
 test('a slow custom peer query ends preparation without dispatch and cannot send later', { timeout: 3000 }, async () => {
   let sent = 0, signal: AbortSignal | undefined;

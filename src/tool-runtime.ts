@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import { callTimer, waitFor } from './async.js';
 import { ui } from './ui-language.js';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
@@ -332,14 +333,16 @@ export type ToolResult = Omit<AgentToolResult<any>, 'content'> & { content: Cont
 export const jsonResult = (result: unknown): AgentToolResult<any> => ({ content: [{ type: 'text', text: JSON.stringify(result) }], details: {} });
 
 // One deadline follows the model's call through nested operations. Parallel calls never share receipts.
-const appCall = new AsyncLocalStorage<{ signal: AbortSignal; actions: Map<string, () => boolean> }>();
+interface TrackedAction { dispatched: () => boolean; settledByTimeout: boolean }
+interface AppToolCall { actions?: Map<string, TrackedAction> }
+const appCall = new AsyncLocalStorage<AppToolCall>();
 
-/** A timeout settles pending rows even if dispatch never returns. Only a late success can improve an unknown receipt. */
+/** Only a timeout that settled this row can suppress a late unknown. Definite results still reach the ledger. */
 export function trackToolAction(store: Store, id: string, dispatched: () => boolean) {
-  const call = appCall.getStore();
-  call?.actions.set(id, dispatched);
+  const action = { dispatched, settledByTimeout: false };
+  appCall.getStore()?.actions?.set(id, action);
   return (status: Action['status'], result: unknown, conversation?: string) => {
-    if (call?.signal.aborted && (status !== 'success' || !dispatched())) return;
+    if (action.settledByTimeout && status === 'unknown') return;
     store.finishAction(id, status, result, conversation);
   };
 }
@@ -352,18 +355,22 @@ export class ToolRuntime {
     if (ms == null) return tool.execute(id, args, parent, update);
     const controller = new AbortController();
     const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
-    const actions = new Map<string, () => boolean>();
+    const actions = new Map<string, TrackedAction>();
+    const scope: AppToolCall = { actions };
     const timer = callTimer(ms, () => controller.abort(new Error(ui(
       `The app tool timed out after ${ms} ms.`, `应用工具等待 ${ms} 毫秒后超时。`,
     ))));
     try {
-      const work = appCall.run({ signal, actions }, () => tool.execute(id, args, signal, update));
-      return await waitFor(work, signal);
+      const work = appCall.run(scope, () => tool.execute(id, args, signal, update));
+      // Forward parent cancellation to the App, but give it until the original deadline to report the outcome.
+      return await waitFor(work, controller.signal);
     } catch (error) {
-      if (!signal.aborted) throw error;
+      if (!controller.signal.aborted) throw error;
+      // Let immediate abort handlers report a definite outcome before taking the receipt snapshot.
+      if (actions.size) await nextTurn();
       const unsent = ui('No external action was dispatched.', '没有发出对外操作。');
       const outcomes = [];
-      for (const [actionId, dispatched] of actions) {
+      for (const [actionId, tracked] of actions) {
         const action = this.store.actionById(actionId);
         if (!action) continue;
         if (action.status !== 'pending') {
@@ -371,14 +378,15 @@ export class ToolRuntime {
           outcomes.push({ id: actionId, status: action.status });
           continue;
         }
-        const sent = dispatched();
+        const sent = tracked.dispatched();
         const status = sent ? 'unknown' : 'failed';
         const note = sent ? ui('Outcome unknown. Verify before retrying.', '结果未知，请先核实再重试。') : unsent;
         const result = { message: `${error instanceof Error ? error.message : error} ${note}` };
         this.store.finishAction(actionId, status, result);
+        tracked.settledByTimeout = true;
         outcomes.push({ id: actionId, status, result });
       }
-      if (!controller.signal.aborted || tool.readOnly) throw error;
+      if (tool.readOnly) throw error;
       const message = controller.signal.reason.message;
       if (!outcomes.length) throw new ActionNotDispatchedError(`${message} ${unsent}`);
       const outcome = outcomes.find(item => item.status === 'unknown') ?? outcomes.at(-1)!;
@@ -388,7 +396,8 @@ export class ToolRuntime {
       };
     } finally {
       timer.stop();
-      actions.clear();
+      // Background work may retain this async context beyond the lifetime of the tool.
+      scope.actions = undefined;
     }
   }
   scoped(instance: string) { return new ToolRuntime(this.config, this.store, this.context, this.extensions, instance); }
