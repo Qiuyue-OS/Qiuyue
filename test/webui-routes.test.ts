@@ -16,6 +16,8 @@ import { startTestWebUi } from './webui-server.js';
 // Recorded against 5cad7de. Columns: method, path, access, anonymous, paired Life,
 // foreign Origin (operator for protected routes, anonymous for public ones).
 // Leave logout last so the paired cookie stays valid throughout the matrix.
+// Sign-in and device connection need tokens, base elements and the login form.
+// Life also links the public tokens, so no duplicate Life route is required.
 const routes = `
 GET /api/setup/local-probes operator 401 403 200
 GET /api/diagnostics/bundle operator 401 403 200
@@ -156,7 +158,9 @@ GET /auth/openai/callback public 400 400 400
 GET /login public 401 401 401
 POST /login public 401 401 403
 POST /life/connect public 401 401 403
+GET /app/tokens.css public 200 200 200
 GET /app/style.css public 200 200 200
+GET /app/login.css public 200 200 200
 GET /app/favicon.svg public 200 200 200
 GET /app/login.js public 200 200 200
 GET /app/theme.js public 200 200 200
@@ -224,6 +228,21 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
   const label = ({ method, path, access }: { method: string; path: string; access: string }) =>
     [method, path, access].join(' ');
   assert.deepEqual(app.listRoutes().map(label).sort(), routes.map(label).sort());
+
+  for (const path of ['/app/workbench.css', '/app/pages/apps.css', '/app/shell.css']) {
+    assert.equal((await client(origin + path)).status, 401, path);
+    assert.equal((await client(origin + path, { headers: { Cookie: cookie } })).status, 401, path);
+  }
+  for (const [path, headers] of [['/login', {}], ['/life', { Cookie: cookie }]] as const) {
+    const html = await (await client(origin + path, { headers })).text();
+    const styles = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(match => match[1]!);
+    assert.ok(styles.includes('/app/tokens.css'));
+    for (const style of styles) {
+      const response = await client(origin + style, { headers });
+      assert.equal(response.status, 200, style);
+      assert.match(response.headers.get('content-type')!, /^text\/css/);
+    }
+  }
 
   for (const { method, path, access, statuses } of routes) {
     const request = async (headers: Record<string, string>) => {

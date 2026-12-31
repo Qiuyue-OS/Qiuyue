@@ -1,0 +1,890 @@
+/* Widths (px): 360, 420, 540, 680, 760, 900, 980, 1080, 1180
+   Heights (px): 400, 480, 600, 720, 820, 900, 1320
+   Use max-width/height at a stop and min-width/height one pixel above it.
+   Custom properties cannot be substituted into media conditions.
+   760 also controls routing layouts in conversations.js and website/app.js.
+   Container queries follow the space within the storybook, not the viewport.
+
+   Run node scripts/check-design-tokens.mjs --write after changing tokens
+   or the selectable palette definitions used by theme.js and the swatches. */
+
+/* Named palettes: start */
+:root {
+  --bg: #F8F8F6;
+  --panel: #FFFFFF;
+  --panel-2: #F6F5F2;
+  --panel-3: #EFEDE8;
+  --text: #2A2926;
+  --muted: #66645F;
+  --line: #E6E5E0;
+  --line-strong: #D6D4CD;
+  --accent: #B44D19;
+  --accent-fill: #B44D19;
+  --on-accent: #FFFFFF;
+  --accent-hover: #A04516;
+  --accent-soft: #F9F1ED;
+  --accent-line: #EFD8CC;
+  --accent-art: #DE854A;
+  --side-bg: #FFFEFC;
+  --side-hover: #F6F5F2;
+  --side-text: #464540;
+  --side-muted: #746F66;
+  --side-line: #E9E7E1;
+  --side-strong: #302B26;
+  --side-ok: #2E7D4F;
+  --nav-active: #FCEDE2;
+  --nav-text: #A44216;
+  --moon-from: #FFE7A6;
+  --moon-to: #F7B23F;
+  --moon-ink: #F7B23F;
+}
+:root[data-theme="dark"] {
+  --bg: #1C1411;
+  --panel: #261B16;
+  --panel-2: #31231C;
+  --panel-3: #3D2C23;
+  --text: #F9EEE6;
+  --muted: #C0A89A;
+  --line: #3F2E25;
+  --line-strong: #564033;
+  --accent: #F4A265;
+  --accent-fill: #F4A265;
+  --on-accent: #2A1407;
+  --accent-hover: #F5AC76;
+  --accent-soft: #493223;
+  --accent-line: #785136;
+  --accent-art: #B0673F;
+  --side-bg: #150F0C;
+  --side-hover: #241F1C;
+  --side-text: #EFDFD4;
+  --side-muted: #A89083;
+  --side-line: #332E2C;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #3D281D;
+  --nav-text: #FFC896;
+  --moon-from: #FFE7A6;
+  --moon-to: #F7B23F;
+  --moon-ink: #F7B23F;
+}
+:root[data-palette="moonlit"] {
+  --bg: #F8F4ED;
+  --panel: #FFFFFF;
+  --panel-2: #F3EFE6;
+  --panel-3: #ECE6DB;
+  --text: #1C2436;
+  --muted: #5A6377;
+  --line: #E5DFD3;
+  --line-strong: #D2CBBC;
+  --accent: #2E4E7E;
+  --accent-fill: #2E4E7E;
+  --on-accent: #FFFFFF;
+  --accent-hover: #294570;
+  --accent-soft: #EEF1F5;
+  --accent-line: #D1D8E3;
+  --accent-art: #93B5CF;
+  --side-bg: #142334;
+  --side-hover: #233141;
+  --side-text: #DCE2EE;
+  --side-muted: #93A1BA;
+  --side-line: #33404E;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #FBF5E4;
+  --nav-text: #1F3A66;
+  --moon-from: #FBE6B0;
+  --moon-to: #F0C239;
+  --moon-ink: #F0C239;
+}
+:root[data-palette="moonlit"][data-theme="dark"] {
+  --bg: #0D1422;
+  --panel: #141D2F;
+  --panel-2: #1B2539;
+  --panel-3: #232E46;
+  --text: #ECEFF6;
+  --muted: #9AA5BD;
+  --line: #263149;
+  --line-strong: #36425E;
+  --accent: #9DBBEA;
+  --accent-fill: #9DBBEA;
+  --on-accent: #0D1422;
+  --accent-hover: #A8C2EC;
+  --accent-soft: #2B384F;
+  --accent-line: #4B5C7A;
+  --accent-art: #6E8FC0;
+  --side-bg: #09101D;
+  --side-hover: #19202C;
+  --side-text: #D5DCEA;
+  --side-muted: #8391AB;
+  --side-line: #292F3A;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #24314E;
+  --nav-text: #F7DA94;
+  --moon-from: #FBE6B0;
+  --moon-to: #F0C239;
+  --moon-ink: #F0C239;
+}
+:root[data-palette="dusk"] {
+  --bg: #F6F4FA;
+  --panel: #FFFFFF;
+  --panel-2: #F1EEF7;
+  --panel-3: #E9E5F2;
+  --text: #221F35;
+  --muted: #635E7A;
+  --line: #E2DEEC;
+  --line-strong: #CEC8DD;
+  --accent: #5B5399;
+  --accent-fill: #5B5399;
+  --on-accent: #FFFFFF;
+  --accent-hover: #514A88;
+  --accent-soft: #F2F1F7;
+  --accent-line: #DBD9E9;
+  --accent-art: #B0A4E3;
+  --side-bg: #2B2650;
+  --side-hover: #39345B;
+  --side-text: #E5E2F4;
+  --side-muted: #A8A1CC;
+  --side-line: #474267;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #F1EDFC;
+  --nav-text: #453C85;
+  --moon-from: #FFF1C9;
+  --moon-to: #F7DA94;
+  --moon-ink: #EBC15C;
+}
+:root[data-palette="dusk"][data-theme="dark"] {
+  --bg: #121020;
+  --panel: #1A172D;
+  --panel-2: #221F39;
+  --panel-3: #2B2747;
+  --text: #EFEDF8;
+  --muted: #A39DBF;
+  --line: #2F2B4A;
+  --line-strong: #413C62;
+  --accent: #B9AEEB;
+  --accent-fill: #B9AEEB;
+  --on-accent: #171330;
+  --accent-hover: #C1B7ED;
+  --accent-soft: #35314D;
+  --accent-line: #5A5379;
+  --accent-art: #8076A3;
+  --side-bg: #0D0B19;
+  --side-hover: #1D1B28;
+  --side-text: #DDD9EE;
+  --side-muted: #8F88B0;
+  --side-line: #2C2B37;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #2D2853;
+  --nav-text: #D5CCF7;
+  --moon-from: #FFF1C9;
+  --moon-to: #F7DA94;
+  --moon-ink: #EBC15C;
+}
+:root[data-palette="breeze"] {
+  --bg: #F5F9FC;
+  --panel: #FFFFFF;
+  --panel-2: #EDF4F9;
+  --panel-3: #E3EDF5;
+  --text: #17293B;
+  --muted: #566B80;
+  --line: #DCE7F0;
+  --line-strong: #BACCD9;
+  --accent: #1772B4;
+  --accent-fill: #1772B4;
+  --on-accent: #FFFFFF;
+  --accent-hover: #1465A0;
+  --accent-soft: #ECF4F9;
+  --accent-line: #CCE0EF;
+  --accent-art: #93B5CF;
+  --side-bg: #E6F0F8;
+  --side-hover: #DAE9F5;
+  --side-text: #2C4763;
+  --side-muted: #4F6983;
+  --side-line: #CCDDEC;
+  --side-strong: #143250;
+  --side-ok: #1F6E4A;
+  --nav-active: #FFFFFF;
+  --nav-text: #125F98;
+  --moon-from: #F8DF72;
+  --moon-to: #F2BE45;
+  --moon-ink: #F2BE45;
+}
+:root[data-palette="breeze"][data-theme="dark"] {
+  --bg: #0C141D;
+  --panel: #121D29;
+  --panel-2: #192634;
+  --panel-3: #213040;
+  --text: #EAF2F8;
+  --muted: #94A9BD;
+  --line: #23344A;
+  --line-strong: #33485F;
+  --accent: #6FB8EA;
+  --accent-fill: #6FB8EA;
+  --on-accent: #08192D;
+  --accent-hover: #7FC0EC;
+  --accent-soft: #22374A;
+  --accent-line: #375B76;
+  --accent-art: #4E7CA1;
+  --side-bg: #0F1A26;
+  --side-hover: #1F2934;
+  --side-text: #D3E2EF;
+  --side-muted: #8199B0;
+  --side-line: #2E3842;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #1D3247;
+  --nav-text: #A9D7F5;
+  --moon-from: #F8DF72;
+  --moon-to: #F2BE45;
+  --moon-ink: #F2BE45;
+}
+:root[data-palette="maple"] {
+  --bg: #FBF7F0;
+  --panel: #FFFFFF;
+  --panel-2: #F5EFE6;
+  --panel-3: #EEE5D9;
+  --text: #2B1F23;
+  --muted: #705F63;
+  --line: #E9DFD2;
+  --line-strong: #D8CABA;
+  --accent: #8E354A;
+  --accent-fill: #8E354A;
+  --on-accent: #FFFFFF;
+  --accent-hover: #7E2F42;
+  --accent-soft: #F6EFF1;
+  --accent-line: #E6D3D7;
+  --accent-art: #D9A08F;
+  --side-bg: #361C25;
+  --side-hover: #432B33;
+  --side-text: #F0E1E0;
+  --side-muted: #BC9AA0;
+  --side-line: #503A41;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #FBF0DC;
+  --nav-text: #7A2A3D;
+  --moon-from: #FCE3A6;
+  --moon-to: #F2BE45;
+  --moon-ink: #F2BE45;
+}
+:root[data-palette="maple"][data-theme="dark"] {
+  --bg: #171013;
+  --panel: #20161A;
+  --panel-2: #2A1D22;
+  --panel-3: #35252B;
+  --text: #F5ECEC;
+  --muted: #B39EA2;
+  --line: #38272E;
+  --line-strong: #4C363E;
+  --accent: #E59AAB;
+  --accent-fill: #E59AAB;
+  --on-accent: #2A0E15;
+  --accent-hover: #E8A5B4;
+  --accent-soft: #412C33;
+  --accent-line: #6F4B54;
+  --accent-art: #8E5A62;
+  --side-bg: #10090C;
+  --side-hover: #20191C;
+  --side-text: #E9D9DA;
+  --side-muted: #9D848A;
+  --side-line: #2F292C;
+  --side-strong: #F6F3E8;
+  --side-ok: #7FD4A1;
+  --nav-active: #3E232D;
+  --nav-text: #F2BE45;
+  --moon-from: #FCE3A6;
+  --moon-to: #F2BE45;
+  --moon-ink: #F2BE45;
+}
+/* Named palettes: end */
+
+:root {
+  --ok: #1f6e4a;
+  --ok-soft: #e6f4ec;
+  --warn: #915f12;
+  --warn-soft: #fbf1df;
+  --bad: #b3353a;
+  --bad-soft: #fceae9;
+  --info: #285f8f;
+  --info-soft: #e6f0fa;
+  --chart-cache: #2d7a58;
+  --chart-input: #4b79a1;
+  --chart-output: #c48436;
+  --shadow-sm: 0 1px 2px rgba(20, 24, 22, 0.04);
+  --shadow-card: 0 2px 4px -3px rgba(45, 39, 24, 0.09);
+  --shadow-modal: 0 24px 72px -12px rgba(15, 22, 20, 0.28);
+  --serif: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", Georgia, "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC", serif;
+  --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Hiragino Sans GB", sans-serif;
+  --mono: ui-monospace, "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --ok: #6fd19d;
+  --ok-soft: #173224;
+  --warn: #e8bc66;
+  --warn-soft: #352916;
+  --bad: #f29393;
+  --bad-soft: #3d1f24;
+  --info: #7cc0f0;
+  --info-soft: #182f42;
+  --chart-cache: #56b888;
+  --chart-input: #6fa6d8;
+  --chart-output: #e4a853;
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.26), 0 12px 28px -14px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  --shadow-modal: 0 28px 80px -12px rgba(0, 0, 0, 0.65);
+  --boot-line: var(--line-strong);
+  --boot-glow: var(--panel-2);
+  color-scheme: dark;
+}
+
+/* Workbench type. The display size adapts to wide Chronicle and participation covers. */
+:root {
+  --type-micro: 11px;
+  --type-caption: 12px;
+  --type-label: 13px;
+  --type-body: 14px;
+  --type-lead: 16px;
+  --type-heading: 18px;
+  --type-title: 23px;
+  --type-display: clamp(26px, 2.5vw, 38px);
+}
+
+/* Editorial and brand type */
+:root {
+  --type-editorial-heading: clamp(28px, 3vw, 40px);
+  --type-signature: 9px;
+  --type-reading: 15px;
+  --type-intro: 17px;
+  --type-brand: 19px;
+  --type-subtitle: 20px;
+  --type-section: 22px;
+  --type-headline: 24px;
+  --type-feature: 26px;
+  --type-banner: 28px;
+  --type-poster: 32px;
+  --type-masthead: 36px;
+}
+
+/* Relative type */
+:root {
+  --type-emblem: 1.5em;
+  --type-detail: .85em;
+  --type-byline: 1.16em;
+  --type-secondary: .9em;
+  --type-aside: .8em;
+  --type-subhead: 1.2em;
+  --type-emphasis: 1.1em;
+  --type-initial: 1.8em;
+}
+
+/* Spacing */
+:root {
+  --space-hairline: 2px;
+  --space-accent: 3px;
+  --space-tight: 4px;
+  --space-small: 5px;
+  --space-compact: 6px;
+  --space-inline: 7px;
+  --space-control: 8px;
+  --space-button: 9px;
+  --space-item: 10px;
+  --space-field: 12px;
+  --space-row: 14px;
+  --space-group: 16px;
+  --space-panel: 18px;
+  --space-card: 20px;
+  --space-block: 22px;
+  --space-section: 24px;
+  --space-stack: 28px;
+  --space-header: 30px;
+  --space-page: 32px;
+  --space-gutter: 36px;
+  --space-layout: 40px;
+  --space-region: 48px;
+}
+
+/* Corners */
+:root {
+  --radius-mark: 2px;
+  --radius-tag: 4px;
+  --radius-chip: 6px;
+  --radius-control: 8px;
+  --radius-field: 10px;
+  --radius-card: 13px;
+  --radius-bubble: 16px;
+  --radius-panel: 20px;
+  --radius-sheet: 24px;
+  --radius-pill: 999px;
+  --radius-round: 50%;
+  --radius-art: clamp(18px, 1.5vw, 30px);
+}
+
+/* Motion */
+:root {
+  --motion-tap: .12s;
+  --motion-control: .14s;
+  --motion-hover: .2s;
+  --motion-reveal: .25s;
+  --motion-page: .32s;
+  --motion-underline: .44s;
+  --motion-enter: .52s;
+  --motion-spin: .85s;
+  --motion-shimmer: 1.4s;
+  --motion-pulse: 1.6s;
+}
+
+/* Elevation */
+:root {
+  --shadow-login: 0 18px 60px -25px rgba(43, 31, 22, .2);
+  --shadow-toggle: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --shadow-sticky: 0 4px 18px rgba(0, 0, 0, .1);
+  --shadow-composer: 0 2px 10px -4px rgba(24, 20, 16, 0.08);
+  --shadow-composer-dark: 0 2px 14px -4px rgba(0, 0, 0, 0.35);
+  --shadow-composer-focus: 0 4px 16px -6px rgba(20, 18, 15, 0.12);
+  --shadow-participation: 0 10px 38px #141c3f09;
+  --shadow-reply: 0 3px 12px #22284a08;
+  --shadow-life-share: 0 16px 64px #28150740;
+  --shadow-life-menu: 0 15px 50px #080f2542;
+  --shadow-life-post: 0 7px 48px #0b0f2938;
+  --shadow-life-art: 0 18px 42px #02072666;
+  --shadow-life-companion: 0 15px 50px #080f255e;
+  --shadow-life-welcome: 0 15px 70px #08102b44;
+  --shadow-life-avatar: 0 0 0 4px #fff, 0 5px 22px #af673d30;
+  --shadow-site-nav: 0 1px 0 #15182c14;
+  --shadow-site-turn: 0 8px 20px #19223d26;
+  --shadow-site-print: 1px 4px 9px #43240944, 12px 28px 32px #4e310c38;
+  --shadow-site-page: 0 1px 2px #5c390d22;
+  --shadow-site-illustration: 3px 4px 10px #0d113775;
+  --shadow-site-dialog: 0 40px 100px -40px rgba(0, 0, 0, .6);
+  --shadow-book: 0 3px #fffaf1, 0 4px #e6d7bf, 0 7px #fffaf2, 0 8px #e8dbc8, 0 24px 56px -22px #67340835;
+}
+
+/* Shared accents and controls */
+:root {
+  --on-image: #fff;
+  --brand-accent: #b44d19;
+  --brand-moon: #f7b23f;
+  --on-danger-dark: #28100c;
+  --auth-action: #111;
+  --portrait-fill: #fff7ee;
+  --marker-drawing: #e57959;
+  --marker-pursuit: #289566;
+  --marker-growth: #9161cf;
+}
+
+/* Surfaces */
+:root {
+  --overlay: rgba(12, 18, 22, 0.52);
+  --overlay-light: rgba(12, 18, 22, 0.28);
+  --swatch-line: rgba(0, 0, 0, 0.14);
+  --image-label: rgba(16, 26, 22, 0.78);
+  --site-backdrop: rgba(11, 18, 43, .76);
+  --life-story-rule: rgb(16 23 44 / 52%);
+  --life-bubble: rgb(50 65 117 / .77);
+}
+
+/* Splash */
+:root {
+  --boot-glow: #faf1ec;
+  --boot-line: var(--line);
+}
+
+/* Connect to Life */
+:root {
+  --connect-glow: #324477;
+  --connect-sky: #11182f;
+  --connect-paper: #fcfaf4;
+  --connect-action: #141d39;
+  --connect-hover: #2b385f;
+  --connect-moon: #f7bf44;
+}
+
+/* First meeting */
+:root {
+  --meeting-focus: #5378cc;
+  --meeting-sky: #091228aa;
+  --meeting-shade: #0b122abb;
+  --meeting-floor: #0b122af5;
+  --meeting-label-shadow: #0b122a;
+  --meeting-language-line: #ffffff80;
+  --meeting-language-bg: #121b32c9;
+  --meeting-caption-shadow: #050e29;
+  --meeting-step: #f6be38;
+  --meeting-starter-line: #d7d7d6;
+  --meeting-custom-line: #acb2bf;
+  --meeting-advanced: #f1f0eb;
+  --meeting-sky-mobile: #0b122a44;
+  --meeting-shade-mobile: #0b122ad6;
+}
+
+/* First meeting type */
+:root {
+  --type-meeting-brand: clamp(20px, 1.9vw, 32px);
+  --type-meeting-caption: clamp(15px, 1.2vw, 21px);
+  --type-meeting-name: clamp(44px, 5.4vw, 104px);
+  --type-meeting-title: clamp(32px, 3.12vw, 52px);
+  --type-meeting-intro: clamp(15px, 1.18vw, 18px);
+  --type-meeting-starter: clamp(14px, 1.12vw, 18px);
+}
+
+/* Participation */
+:root {
+  --participation-ink: #171f41;
+  --participation-focus: #4155be;
+  --participation-invalid: #c95249;
+  --participation-radio: #202849;
+  --participation-note: #474858;
+  --participation-glow: #a4b4ff24;
+  --participation-avatar-ink: #63402a;
+  --participation-avatar-start: #ffedc5;
+  --participation-avatar-end: #eab090;
+  --participation-guest-ink: #173951;
+  --participation-guest-start: #dcf0ff;
+  --participation-guest-end: #94c6c6;
+  --participation-self-ink: #3a3361;
+  --participation-self-start: #f3deec;
+  --participation-self-end: #b0a6eb;
+}
+
+/* Life scene */
+:root {
+  --life-gold: #ffde79;
+  --life-ink: #10172c;
+  --life-paper: #faf8f2;
+  --life-surface: #fffefb;
+  --life-focus: #8cabff;
+  --life-sky: #071127bf;
+  --life-horizon: #071127ad;
+  --life-tool-hover: #a0a7be35;
+  --life-menu: #171f39;
+  --life-line: #ffffff36;
+  --life-divider: #ffffff29;
+  --life-backdrop: #070e22ad;
+  --life-muted: #ccd4ec;
+  --life-button: #ffffff1c;
+  --life-danger: #ffb4a9;
+  --life-stories-accent: #f5c54f;
+  --life-chat-glow: #213360;
+  --life-chat-base: #0f162e;
+  --life-scene-top: #07102a99;
+  --life-scene-bottom: #0b132d73;
+  --life-intro-shadow: #070f28aa;
+  --life-intro: #f2f0ed;
+  --life-post: #131931bc;
+  --life-post-line: #e0e7ffab;
+  --life-on-gold: #211b1b;
+  --life-gold-hover: #ffebad;
+  --life-portrait-top: #08112c9e;
+  --life-portrait-bottom: #080f25f2;
+  --life-serif: "Iowan Old Style", "Palatino Linotype", Georgia, "Songti SC", STSong, "Noto Serif CJK SC", serif;
+  --life-sans: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+/* Life chat and companion */
+:root {
+  --life-chat-muted: #c0c9e3;
+  --life-caption-line: #c6d1ff48;
+  --life-hover: #ffffff14;
+  --life-chat-line: #c1d1ff45;
+  --life-avatar: #404d7b;
+  --life-thumb: #1d2a4e8c;
+  --life-selected: #37477e99;
+  --life-alert: #ffbbb5;
+  --life-input-line: #c1ccefcc;
+  --life-input: #10172c59;
+  --life-placeholder: #afb8d1;
+  --life-file: #263660;
+  --life-filename: #0a1236c9;
+  --life-menu-line: #c4cee13d;
+  --life-companion-note: #ffe1ba;
+  --life-pin: #ffffff26;
+  --life-switch: #697591;
+  --life-compact-glow: #10172c30;
+  --life-compact-sky: #0c142c16;
+  --life-compact-shade: #0b132ced;
+  --life-expand: #0e162ecc;
+  --life-expand-line: #faf8f273;
+  --life-compact-shadow: #07112c;
+  --life-offline: #cbd4ee;
+}
+
+/* Life cards and stories */
+:root {
+  --life-welcome-glow: #ffe6b966;
+  --life-welcome-ink: #442c22;
+  --life-greeting: #9b4c1d;
+  --life-suggest: #ffeddb;
+  --life-suggest-ink: #92380e;
+  --life-suggest-line: #e9b890;
+  --life-suggest-hover: #a44314;
+  --life-away: #fff7eef7;
+  --life-dismiss: #983c10;
+  --life-downtime: #866148;
+  --life-highlight-line: #76573222;
+  --life-highlight-hover: #ffe8ce;
+  --life-highlight-label: #9f481a;
+  --life-highlight: #9b461c;
+  --life-week: #fbf8f3;
+  --life-week-ink: #42291d;
+  --life-week-link: #9c4317;
+  --life-week-line: #e8ceae;
+  --life-share-ink: #402a22;
+  --life-share-backdrop: #140e0cc4;
+  --life-share-close: #783312;
+  --life-share-hover: #f7e7d8;
+  --life-story-count: #363c51;
+  --life-story-art: #f0ede6;
+  --life-story-placeholder: #555562;
+}
+
+/* Life type follows the scene or storybook container. */
+:root {
+  --type-life-brand: clamp(20px, 1.85vw, 30px);
+  --type-life-nav: clamp(17px, 1.44vw, 25px);
+  --type-life-time: clamp(16px, 1.45vw, 24px);
+  --type-life-title: clamp(36px, 4.45vw, 86px);
+  --type-life-intro: clamp(14px, 1.11vw, 19px);
+  --type-life-meta: clamp(13px, 1.06vw, 19px);
+  --type-life-post: clamp(19px, 1.58vw, 28px);
+  --type-life-action: clamp(15px, 1.24vw, 22px);
+  --type-life-portrait: clamp(34px, 7vw, 58px);
+  --type-life-chat: clamp(17px, 1.45vw, 23px);
+  --type-life-companion: clamp(27px, 10vw, 44px);
+  --type-life-greeting: clamp(17px, 1.4vw, 21px);
+  --type-life-week: clamp(24px, 4vw, 48px);
+  --type-life-section: clamp(20px, 2vw, 26px);
+  --type-life-count: clamp(16px, 1.5cqw, 22px);
+  --type-life-story-title: clamp(34px, 4.4cqw, 64px);
+  --type-life-caption: clamp(16px, 6.5cqw, 32px);
+  --type-life-placeholder: clamp(14px, 4.5cqw, 18px);
+  --type-life-byline: clamp(15px, 1.5cqw, 22px);
+  --type-life-story-line: clamp(19px, 2.1cqw, 31px);
+  --type-life-empty: clamp(18px, 1.75cqw, 25px);
+}
+
+/* Website and Stories use these values through their checked local copies. */
+:root {
+  --site-text: #2b334c;
+  --site-muted: #515970;
+  --site-line: #e1dfd7;
+  --site-line-strong: #bfc2c9;
+  --site-wash: #f3f2ee;
+  --site-accent: #304b89;
+  --site-accent-deep: #213768;
+  --site-serif: 'QY Serif', 'Noto Serif CJK SC', 'Source Han Serif SC', 'Songti SC', serif;
+  --site-sans: 'Plus Jakarta Sans', 'QY Sans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', system-ui, sans-serif;
+  --site-mono: 'JetBrains Mono', 'QY Sans', ui-monospace, Menlo, monospace;
+  --site-shadow: 0 24px 72px -42px #0e18352e, 0 4px 16px -10px #0e18351a;
+  --site-en-serif: 'Newsreader', 'QY Serif', Georgia, serif;
+}
+
+/* Website navigation and artwork */
+:root {
+  --site-focus: #2f7bd0;
+  --site-nav-start: #fff8ed33;
+  --site-nav-mid: #fff8ed05;
+  --site-nav-end: #fff8edc7;
+  --site-nav-scrolled: #faf8f2f5;
+  --site-nav-studio: #0d152db3;
+  --site-story-sun: #ffb611;
+  --site-story-paper: #fff4e7;
+  --site-story-hover: #273559;
+  --site-story-note: #555361;
+  --site-artist-bg: #fff9f0d9;
+  --site-artist: #1d253e;
+  --site-disabled: #77747b;
+  --site-pagination: #10172c36;
+  --site-print-caption: #32385c;
+  --site-print-edge: #fffaf1e8;
+  --site-print-paper: #fbefde;
+  --site-print-light: #f4dca0ba;
+  --site-cover: #0d1843;
+  --site-cover-moon: #ffe098;
+  --site-reflection: #ffffff12;
+  --site-spine: #090e22;
+  --site-spine-light: #353954;
+  --site-spine-dark: #0c1022;
+  --site-cover-edge: #20243a;
+  --site-cover-fold: #080e25;
+  --site-cover-line: #55566c;
+  --site-cover-shade: #1c15285e;
+  --site-print-divider: #15223f88;
+  --site-hero: #0c1531;
+  --site-hero-start: #0d152dd9;
+  --site-hero-mid: #0d152db5;
+  --site-hero-end: #0d152d1c;
+  --site-action-hover: #ffecab;
+  --site-action-line: #fcfbf999;
+  --site-meta: #e1e4ee;
+  --site-nav-line: #ffffff4f;
+  --site-window: #f8f8f6;
+  --site-section: #f2f1ec;
+  --site-label: #efb11e;
+  --site-nav-mobile: #fff6e8c9;
+  --site-hero-clear: #0d143300;
+  --site-hero-shade: #0e152866;
+  --site-hero-floor: #10172cfa;
+  --site-story-mobile: #fceee0;
+}
+
+/* Website examples */
+:root {
+  --site-ok-soft: #e8f3ec;
+  --site-ok: #276541;
+  --site-info-soft: #e9f0f9;
+  --site-info: #2a567f;
+  --site-warn-soft: #fbf0da;
+  --site-warn: #7a500a;
+  --site-tag: #eef1fa;
+  --site-current: #f5f6ff;
+  --site-selection: #4464b81c;
+  --site-rest: #806014;
+  --site-stream: #faf9f6;
+  --site-own-line: #e6c766;
+  --site-own: #ffe9a2;
+  --site-danger: #a0302a;
+  --site-danger-line: #e8c6c2;
+  --site-notice: #6b4608;
+  --site-danger-hover: #87251f;
+  --site-deleted-bg: #f7eeec;
+  --site-deleted: #7d5a55;
+  --site-inserted-bg: #eaf4ed;
+  --site-inserted: #23573a;
+  --site-retired: #f4f2ef;
+  --site-recalled: #a5b0d5;
+}
+
+/* Website type */
+:root {
+  --type-site-brand: clamp(21px, 1.82vw, 32px);
+  --type-site-nav: clamp(15px, 1.18vw, 21px);
+  --type-site-tools: clamp(15px, 1.13vw, 21px);
+  --type-site-story: clamp(14px, 1.23vw, 24px);
+  --type-site-story-title: 4.78vw;
+  --type-site-story-line: clamp(17px, 1.75vw, 34px);
+  --type-site-story-link: clamp(14px, 1.15vw, 22px);
+  --type-site-story-turn: clamp(18px, 1.72vw, 34px);
+  --type-site-story-note: clamp(13px, 1.04vw, 22px);
+  --type-site-story-artist: clamp(14px, 1.02vw, 21px);
+  --type-site-controls: clamp(17px, 1.27vw, 26px);
+  --type-site-en-title: 5.36vw;
+  --type-site-en-line: clamp(15px, 1.35vw, 26px);
+  --type-site-en-turn: clamp(15px, 1.18vw, 24px);
+  --type-site-en-count: clamp(13px, 1.02vw, 22px);
+  --type-site-print: 1.65vw;
+  --type-site-print-cover: 1.32vw;
+  --type-site-title: clamp(34px, 4.2vw, 66px);
+  --type-site-tagline: clamp(19px, 1.7vw, 26px);
+  --type-site-compact-title: clamp(34px, min(4.2vw, 8.6svh), 66px);
+  --type-site-compact-heading: clamp(28px, 4.2svh, 40px);
+  --type-site-mobile-title: min(8.6vw, 52px);
+  --type-site-mobile-en-title: clamp(32px, 9.2vw, 48px);
+  --type-site-mobile-heading: clamp(25px, 7.2vw, 34px);
+  --type-site-mobile-count: clamp(13px, 2.3vw, 17px);
+  --type-site-mobile-story: min(8.3vw, 5.1svh);
+  --type-site-mobile-en-story: min(7.9vw, 5svh);
+  --type-site-mobile-line: clamp(16px, 3.7vw, 23px);
+  --type-site-mobile-en-line: clamp(15px, 3.2vw, 19px);
+  --type-site-mobile-turn: clamp(18px, 3.8vw, 23px);
+  --type-site-landscape-line: 1.94vw;
+  --type-site-landscape-en: clamp(14px, 1.7vw, 16px);
+  --type-site-landscape-title: min(5vw, 9svh);
+  --type-site-shallow-title: 7.6svh;
+}
+
+/* Stories */
+:root {
+  --book-paper: #faf6ed;
+  --book-ink: #382a22;
+  --book-muted: #796756;
+  --book-orange: #ad421f;
+  --book-gold: #d6993d;
+  --book-rule: #e7d8c3;
+  --book-serif: 'Newsreader', 'Story Song', 'Songti SC', 'Noto Serif CJK SC', Georgia, serif;
+  --book-sans: 'Plus Jakarta Sans', 'PingFang SC', 'Noto Sans CJK SC', 'Microsoft YaHei', 'Story Song', sans-serif;
+}
+
+/* Story collection */
+:root {
+  --book-glow: #ffedcf82;
+  --book-header: #faf6edf7;
+  --book-page: #fffaf0;
+  --book-page-light: #fffefa;
+  --book-page-mid: #fffdf8;
+  --book-crease: #ebdecb;
+  --book-ribbon: #eab454;
+  --book-editor: #e5bf7d;
+  --book-editor-ink: #594737;
+  --book-mark: #ffe09c;
+  --book-disabled: #958473;
+  --book-hover: #903116;
+  --book-contents: #bba489;
+}
+
+/* Story collection type */
+:root {
+  --type-book-title: clamp(28px, 2.6vw, 36px);
+  --type-book-en-title: clamp(31px, 3.45vw, 42px);
+  --type-book-chapter: clamp(32px, 3.1vw, 44px);
+  --type-book-prose: clamp(20px, 1.73vw, 25px);
+  --type-book-en-prose: clamp(22px, 1.9vw, 28px);
+  --type-book-mobile-title: clamp(23px, 7.1vw, 32px);
+  --type-book-mobile-chapter: clamp(24px, 7.6vw, 36px);
+  --type-book-mobile-en-chapter: clamp(26px, 8vw, 38px);
+  --type-book-mobile-prose: clamp(18px, 5.25vw, 22px);
+  --type-book-mobile-en-prose: clamp(20px, 5.5vw, 25px);
+  --type-book-long-heading: clamp(23px, 6.8vw, 36px);
+}
+
+/* Local palettes override the inherited theme in these views only. */
+.meeting, .meeting-import {
+  --paper: var(--life-paper);
+  --gold: var(--life-gold);
+  --text: var(--life-ink);
+  --muted: #575f73;
+  --panel: var(--life-surface);
+  --bg: var(--paper);
+  --panel-2: #f3f0e7;
+  --line: #dfded8;
+  --line-strong: #c4c6cf;
+  --accent: #313e65;
+  --accent-fill: #17213c;
+  --accent-soft: #e8ebf2;
+  --accent-line: #c6cdda;
+  --accent-hover: #2d3a60;
+  --on-accent: #fffdf6;
+  --bad: #a13531;
+  --bad-soft: #ffece8;
+  --ok: #155d46;
+  --ok-soft: #e4f3e8;
+  --info: var(--accent);
+  --info-soft: #edf1fa;
+  --warn: #755218;
+  --warn-soft: #fff2ce;
+  --shadow-sm: none;
+  --radius-control: var(--radius-field);
+}
+.participation {
+  --ink: var(--participation-ink);
+  --pencil: #505675;
+  --hairline: #242c552f;
+  --butter: #fff1c6;
+  --paper: #fcfaf6;
+  --wash: #ecedf9;
+  --bubble: var(--on-image);
+  --focus: var(--participation-focus);
+}
+:root[data-theme="dark"] .participation {
+  --ink: #fbf9f0;
+  --pencil: #c7cfe6;
+  --hairline: #e2e7ff36;
+  --paper: #191f38;
+  --wash: #232b4c;
+  --bubble: #374165;
+  --focus: #adbdff;
+}

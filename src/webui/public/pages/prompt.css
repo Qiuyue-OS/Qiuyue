@@ -1,0 +1,30 @@
+/* Prompt composition and the last saved Working Context */
+.token-breakdown { font-variant-numeric: tabular-nums; }
+.token-breakdown strong { font-size: var(--type-heading); }
+.token-stack { display: flex; height: 12px; border-radius: var(--radius-chip); overflow: hidden; background: var(--panel-2); }
+.token-stack span + span { box-shadow: inset 1px 0 var(--panel); }
+.token-swatch { display: inline-block; width: 9px; height: 9px; margin-inline-end: var(--space-compact); border-radius: var(--radius-mark); }
+.token-breakdown .table :is(td, th):not(:first-child) { text-align: end; white-space: nowrap; }
+.token-breakdown .table td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+.token-breakdown button.link { text-align: start; white-space: normal; max-width: calc(100% - 22px); vertical-align: top; }
+.token-breakdown .token-detail { color: var(--muted); background: var(--panel-2); }
+.token-breakdown .token-detail td { padding-block: var(--space-compact); }
+.token-breakdown .token-detail td:first-child { padding-inline-start: var(--space-page); }
+.token-breakdown pre.preview { margin: 0; max-height: 34vh; }
+.context-items { margin-top: var(--space-group); }
+.context-items details { padding: var(--space-accent) var(--space-item); border-top: 1px solid var(--line); }
+.context-items > summary, .context-strip summary { color: var(--accent); font-weight: 600; }
+.context-strip { padding: var(--space-control) var(--space-item); border-radius: var(--radius-control); background: var(--accent-soft); }
+.context-strip summary { margin: 0; font-size: var(--type-caption); }
+.context-strip p { margin: var(--space-control) 0 var(--space-accent); }
+.context-strip a { display: inline-block; margin-top: var(--space-control); }
+@media (max-width: 680px) {
+  .token-breakdown .table, .token-breakdown :is(thead, tbody) { display: block; }
+  .token-breakdown thead { position: sticky; top: 0; z-index: 1; }
+  .token-breakdown tr { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .token-breakdown .table th:first-child { display: none; }
+  .token-breakdown .table th:not(:first-child) { white-space: normal; padding: var(--space-control) var(--space-small); }
+  .token-breakdown .table td { padding: var(--space-tight) var(--space-small) var(--space-control); }
+  .token-breakdown .table td:first-child { grid-column: 1 / -1; padding: var(--space-control) var(--space-control) 0; border-bottom: none; }
+  .token-breakdown .table .token-detail td:first-child { padding-inline-start: var(--space-section); }
+}

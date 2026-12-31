@@ -13,7 +13,19 @@ const modulesDir = resolve(fileURLToPath(new URL('../../../node_modules/', impor
 const vendored = new Set(['preact', 'htm', 'markdown-it']);
 const types: Record<string, string> = { '.html': htmlType, '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.webp': 'image/webp' };
 // These contain presentation only. Management modules and every API still require authentication.
-const loginAssets = new Set(['/app/style.css', '/app/favicon.svg', '/app/login.js', '/app/theme.js']);
+const loginAssets = new Set(['/app/tokens.css', '/app/style.css', '/app/login.css', '/app/favicon.svg', '/app/login.js', '/app/theme.js']);
+
+// Keep the cascade in one operator-only response. Read the sources together so
+// edits also invalidate the compressed representation and ETag in development.
+const workbenchStyles = [
+  'shell', 'pages/life-access', 'components', 'pages/overview', 'pages/memories', 'pages/analytics',
+  'pages/workbench', 'pages/models', 'pages/config', 'editors', 'pages/persona', 'pages/prompt',
+  'overlays', 'pages/gallery', 'activity-feed', 'pages/apps', 'chat-composer', 'responsive',
+  'wizard', 'local-chat', 'pages/chronicle', 'onboarding', 'participation', 'life/share', 'conversations',
+];
+export function workbenchCss() {
+  return Buffer.concat(workbenchStyles.map(name => readFileSync(resolve(publicDir, name + '.css'))));
+}
 
 export function registerAssets(routes: Routes) {
   const staticAssets = new StaticAssets();
@@ -24,6 +36,7 @@ export function registerAssets(routes: Routes) {
     send(response, status, body, type, headers);
   }
   function asset(pathname: string, response: ServerResponse) {
+    if (pathname === '/app/workbench.css') return sendAsset(response, workbenchCss(), types['.css']!);
     if (pathname === '/life' || pathname === '/life/') return indexPage(response, 'life/index.html');
     if (pathname === '/' || pathname === '/index.html') return indexPage(response, 'index.html');
     let root: string; let relative: string;

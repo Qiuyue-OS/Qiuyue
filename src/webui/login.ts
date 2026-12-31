@@ -9,7 +9,9 @@ export function loginPage(failed: boolean, tokenEnv: string) {
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>${ui('Sign in · Qiuyue OS', '登录 · 秋月 OS')}</title>
   <link rel="icon" type="image/svg+xml" href="/app/favicon.svg">
+  <link rel="stylesheet" href="/app/tokens.css">
   <link rel="stylesheet" href="/app/style.css">
+  <link rel="stylesheet" href="/app/login.css">
   <script type="module" src="/app/login.js"></script>
 </head>
 <body class="login-page">

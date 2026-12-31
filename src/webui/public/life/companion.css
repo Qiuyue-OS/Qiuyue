@@ -8,7 +8,7 @@
   height: 8px;
   right: 13%;
   top: 16%;
-  border-radius: 50%;
+  border-radius: var(--radius-round);
   background: var(--life-gold);
   box-shadow: 0 0 0 2px var(--life-ink);
 }
@@ -19,30 +19,30 @@
   width: min(332px, 100vw - 2 * var(--life-margin));
   max-height: calc(100dvh - 84px);
   overflow: auto;
-  padding: 12px 20px 18px;
-  border: 1px solid #c4cee13d;
-  border-radius: 18px;
-  background: #171f39;
+  padding: var(--space-field) var(--space-card) var(--space-panel);
+  border: 1px solid var(--life-menu-line);
+  border-radius: var(--radius-bubble);
+  background: var(--life-menu);
   color: var(--life-paper);
-  box-shadow: 0 15px 50px #080f255e;
+  box-shadow: var(--shadow-life-companion);
 }
 .life-companion-menu button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-field);
   width: 100%;
   min-height: 44px;
   text-align: start;
   font-weight: 600;
-  border-radius: 6px;
+  border-radius: var(--radius-chip);
 }
-.life-companion-menu button:hover, .life-pin svg { color: #ffde79; }
-.life-companion-menu small { display: block; font: 400 14px/1.55 var(--life-sans); color: #ccd4ec; }
-.life-companion-menu p, .life-compact p { margin: 8px 0 0; font-size: 14px; color: #ffe1ba; }
-.life-pin { padding-top: 6px; }
-.life-pin small { margin-top: 5px; }
-.life-pin:has(+ button) { padding-bottom: 16px; border-bottom: 1px solid #ffffff26; margin-bottom: 7px; }
+.life-companion-menu button:hover, .life-pin svg { color: var(--life-gold); }
+.life-companion-menu small { display: block; font: 400 var(--type-body)/1.55 var(--life-sans); color: var(--life-muted); }
+.life-companion-menu p, .life-compact p { margin: var(--space-control) 0 0; font-size: var(--type-body); color: var(--life-companion-note); }
+.life-pin { padding-top: var(--space-compact); }
+.life-pin small { margin-top: var(--space-small); }
+.life-pin:has(+ button) { padding-bottom: var(--space-group); border-bottom: 1px solid var(--life-pin); margin-bottom: var(--space-inline); }
 .life-pin svg, .life-compact svg {
   flex: none;
   width: 22px;
@@ -56,19 +56,19 @@
 .life-alert-switch {
   display: flex;
   flex: none;
-  padding: 3px;
+  padding: var(--space-accent);
   width: 40px;
-  border-radius: 30px;
-  background: #697591;
+  border-radius: var(--radius-pill);
+  background: var(--life-switch);
 }
-.life-alert-switch::before { content: ""; width: 16px; height: 16px; border-radius: 50%; background: white; }
-[aria-checked=true] > .life-alert-switch { background: #ffde79; justify-content: flex-end; }
+.life-alert-switch::before { content: ""; width: 16px; height: 16px; border-radius: var(--radius-round); background: var(--on-image); }
+[aria-checked=true] > .life-alert-switch { background: var(--life-gold); justify-content: flex-end; }
 [aria-checked=true] > .life-alert-switch::before { background: var(--life-ink); }
 
 /* A modal dialog keeps every workbench and Life control behind it inert.
    It stays inside the Life root so the existing stale-view guard covers it. */
 .life-compact {
-  --life-gold: #ffde79;
+  --life-gold: var(--life-gold);
   --compact-scene: url('./room.webp');
   color-scheme: dark;
   position: fixed;
@@ -83,7 +83,7 @@
   overflow: auto;
   color: var(--life-paper);
   background:
-    linear-gradient(180deg, #10172c30, transparent 22%, #0c142c16 41%, #0b132ced 76%, #10172c),
+    linear-gradient(180deg, var(--life-compact-glow), transparent 22%, var(--life-compact-sky) 41%, var(--life-compact-shade) 76%, var(--life-ink)),
     var(--compact-scene) 72% 26% / cover no-repeat, var(--life-ink);
 }
 .life-compact::backdrop { background: var(--life-ink); }
@@ -97,39 +97,39 @@
   width: 42px;
   height: 42px;
   flex: none;
-  border-radius: 50%;
-  background: #0e162ecc;
-  border: 1px solid #faf8f273;
+  border-radius: var(--radius-round);
+  background: var(--life-expand);
+  border: 1px solid var(--life-expand-line);
 }
 .life-expand:hover { background: var(--life-ink); color: var(--life-gold); }
-.life-compact-body { margin: auto 0 0 6px; text-shadow: 0 2px 10px #07112c; }
+.life-compact-body { margin: auto 0 0 var(--space-compact); text-shadow: 0 2px 10px var(--life-compact-shadow); }
 .life-compact h1 {
   margin: 0;
-  font: 600 clamp(27px, 10vw, 44px)/1.25 var(--life-serif);
+  font: 600 var(--type-life-companion)/1.25 var(--life-serif);
   letter-spacing: .035em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.life-compact-status { display: flex; align-items: center; gap: 9px; margin-top: 3px; font-size: 15px; }
-.life-compact-status::before { content: ""; width: 19px; height: 3px; border-radius: 9px; background: var(--life-gold); }
-.life-compact-status:is([data-phase=offline], [data-phase=paused])::before { background: #cbd4ee; }
-.life-compact .life-cta { margin-top: 14px; }
-.life-compact .life-cta:hover { background: #ffebad; }
+.life-compact-status { display: flex; align-items: center; gap: var(--space-button); margin-top: var(--space-accent); font-size: var(--type-reading); }
+.life-compact-status::before { content: ""; width: 19px; height: 3px; border-radius: var(--radius-control); background: var(--life-gold); }
+.life-compact-status:is([data-phase=offline], [data-phase=paused])::before { background: var(--life-offline); }
+.life-compact .life-cta { margin-top: var(--space-row); }
+.life-compact .life-cta:hover { background: var(--life-gold-hover); }
 .life-compact .life-cta svg { width: 18px; }
-@media (max-height: 345px) {
-  .life-compact { padding: 10px 12px 14px; }
-  .life-compact .life-cta { margin-top: 9px; }
-  .life-compact h1 { font-size: 26px; }
+@media (max-height: 400px) {
+  .life-compact { padding: var(--space-item) var(--space-field) var(--space-row); }
+  .life-compact .life-cta { margin-top: var(--space-button); }
+  .life-compact h1 { font-size: var(--type-feature); }
 }
-@media (max-width: 500px) {
-  .life-header:has(.life-companion) { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: 8px; }
-  .life-header:has(.life-companion) nav { gap: 5px; }
+@media (max-width: 540px) {
+  .life-header:has(.life-companion) { grid-template-columns: minmax(0, 1fr) auto auto; column-gap: var(--space-control); }
+  .life-header:has(.life-companion) nav { gap: var(--space-small); }
   .life-header:has(.life-companion) nav a { letter-spacing: .025em; }
   .life-header:has(.life-companion) .life-tool { width: 34px; }
 }
 @media (max-width: 360px) {
-  .life-header:has(.life-companion) { padding-inline: 8px; column-gap: 3px; }
-  .life-header:has(.life-companion) nav { gap: 2px; }
-  .life-header:has(.life-companion) nav a { font-size: 15px; }
+  .life-header:has(.life-companion) { padding-inline: var(--space-control); column-gap: var(--space-accent); }
+  .life-header:has(.life-companion) nav { gap: var(--space-hairline); }
+  .life-header:has(.life-companion) nav a { font-size: var(--type-reading); }
 }

@@ -1,0 +1,5 @@
+.life-access :is(code,strong) { overflow-wrap: anywhere; }
+.life-access .pair-code { font-size: var(--type-lead); user-select: all; }
+.life-access form input { flex: 1 1 12em; min-width: 0; }
+.life-access .card { display: grid; gap: 1rem; }
+.life-access .note { display: grid; justify-items: start; gap: .6rem; }

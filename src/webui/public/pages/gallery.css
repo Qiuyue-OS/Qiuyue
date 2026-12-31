@@ -1,0 +1,66 @@
+/* ==========================================================================
+   Gallery
+   ========================================================================== */
+.gallery-filters { padding: var(--space-group) var(--space-panel); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+.gallery-filters .gallery-search { flex: 1; min-width: 180px; }
+.gallery-filters select { width: auto; }
+.gallery-filters details { margin-top: var(--space-item); font-size: var(--type-caption); color: var(--muted); }
+.gallery-filter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-field); margin-top: var(--space-field); }
+.gallery-filter-grid label, .gallery-form label { display: flex; flex-direction: column; gap: var(--space-compact); font-size: var(--type-caption); }
+.gallery-result-count { margin: var(--space-tight) 0 0; }
+.gallery-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(236px, 1fr)); gap: var(--space-panel); }
+.gallery-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+  transition: transform var(--motion-control) ease, border-color var(--motion-control) ease, box-shadow var(--motion-control) ease;
+}
+.gallery-card:hover:not(:disabled) {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  background: var(--panel);
+  color: var(--text);
+}
+.gallery-card-image { position: relative; aspect-ratio: 4 / 3; width: 100%; display: flex; align-items: center; justify-content: center; background: var(--panel-2); color: var(--muted); overflow: hidden; }
+.gallery-card-image img { width: 100%; height: 100%; object-fit: cover; }
+.gallery-star { position: absolute; right: 10px; top: 10px; color: var(--accent); background: var(--panel); padding: var(--space-hairline) var(--space-control); border-radius: var(--radius-pill); box-shadow: var(--shadow-sm); }
+.gallery-card-copy { padding: var(--space-row) var(--space-group); width: 100%; }
+.gallery-card-copy strong { font-size: var(--type-body); font-weight: 600; overflow-wrap: anywhere; }
+.gallery-card-copy p { color: var(--muted); margin: var(--space-compact) 0 var(--space-item); font-size: var(--type-caption); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 34px; }
+.gallery-tags { display: flex; flex-wrap: wrap; gap: var(--space-small); margin-bottom: var(--space-item); }
+.gallery-tags span { font-size: var(--type-micro); padding: var(--space-hairline) var(--space-inline); border-radius: var(--radius-tag); background: var(--accent-soft); color: var(--accent); }
+.gallery-pagination { margin: var(--space-control) 0; }
+.gallery-detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--space-section); }
+.gallery-preview img { width: 100%; max-height: 62vh; object-fit: contain; border-radius: var(--radius-field); background: var(--panel-2); border: 1px solid var(--line); }
+.gallery-preview .empty-state {
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  padding: var(--space-card);
+  margin-bottom: var(--space-item);
+  border-radius: var(--radius-field);
+  background: var(--panel-2);
+  border: 1px dashed var(--line);
+  color: var(--muted);
+  font-size: var(--type-label);
+  text-align: center;
+}
+.gallery-preview a { margin-top: var(--space-item); }
+.gallery-form fieldset { border: 0; padding: 0; margin: 0 0 var(--space-group); display: grid; gap: var(--space-field); }
+.gallery-form label.check { flex-direction: row; align-items: center; }
+.gallery-prose { font-size: var(--type-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gallery-refs { margin-top: var(--space-control); }
+.gallery-refs ul { margin: var(--space-tight) 0 0; padding-left: var(--space-panel); display: grid; gap: var(--space-tight); }
+.gallery-history { border-top: 1px solid var(--line); margin-top: var(--space-card); padding-top: var(--space-field); }
+.gallery-history h3 { font-size: var(--type-body); font-weight: 600; }
+.gallery-source { border-left: 2px solid var(--accent-line); padding: var(--space-accent) var(--space-field); margin-bottom: var(--space-item); }
+.gallery-source p { font-size: var(--type-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
+.gallery-modal .spacer { flex: 1; }

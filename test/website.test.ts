@@ -892,7 +892,9 @@ test('the static site preserves SEO infrastructure, local story assets and local
 
   const codeRule = /\.code\s*\{([^}]+)\}/.exec(mainCss)?.[1] ?? '';
   assert.match(codeRule, /display:\s*grid/, '.code must reserve a dedicated track for the copy button');
-  const padMatch = /padding:\s*(\d+)px/.exec(codeRule);
+  const paddingToken = /padding:\s*var\((--space-[\w-]+)\)/.exec(codeRule)?.[1];
+  assert.ok(paddingToken, '.code top padding uses the shared spacing scale');
+  const padMatch = new RegExp(paddingToken + ':\\s*(\\d+)px;').exec(mainCss);
   assert.ok(padMatch && Number(padMatch[1]) <= 20, `.code top padding must stay compact (got ${padMatch?.[0]})`);
   const copyRule = /\.copy\s*\{([^}]+)\}/.exec(mainCss)?.[1] ?? '';
   assert.doesNotMatch(copyRule, /position:\s*absolute/, '.copy must not float over code text');
