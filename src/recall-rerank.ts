@@ -88,6 +88,17 @@ export interface RecallReranker {
 const RERANK_SYSTEM_PROMPT = loadPromptTemplate('auxiliary/recall-rerank.md').trim();
 const DESCRIBE_SYSTEM_PROMPT = loadPromptTemplate('auxiliary/memory-describe.md').trim();
 
+class InvalidSelection extends Error {}
+
+/** Provider replies, JSON parser errors and transport messages can all quote private input. */
+export function rerankErrorMessage(error: unknown) {
+  if (error instanceof InvalidSelection) return error.message;
+  if (error instanceof Error && error.name === 'TimeoutError') return 'TimeoutError';
+  const status = (error as { status?: unknown } | null)?.status;
+  return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599
+    ? `The rerank request failed: HTTP ${status}.` : 'The rerank request failed.';
+}
+
 function formatMonthDay(ms: number, timeZone = 'Asia/Shanghai'): string {
   try {
     const parts = Object.fromEntries(
@@ -264,7 +275,7 @@ export class ChatRerankClient implements RecallReranker {
     const { content, inputTokens, cachedTokens } = await this.postChat(RERANK_SYSTEM_PROMPT, userPrompt, 200, this.config.timeoutMs, signal);
     const selectedIds = parseSelectedIds(content, valid, req.limit);
     // An empty or unreadable reply (reasoning that used up the output, a refusal, prose) is a failed call, not "nothing relevant".
-    if (!selectedIds) throw new Error(`The rerank reply was not a selection: ${content.trim() ? JSON.stringify(safeSlice(content.trim(), 80)) : 'empty content'}.`);
+    if (!selectedIds) throw new InvalidSelection(`The rerank reply was not a selection: ${content.trim() ? 'invalid format' : 'empty content'}.`);
     return {
       selectedIds,
       latencyMs: Math.round(performance.now() - started),

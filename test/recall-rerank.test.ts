@@ -444,6 +444,56 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     const fallback3 = await memoriesInViewAsync(cfg, store, recall, [msg], t0 + 94_000);
     assert.deepEqual(fallback3.recalled.map(r => r.memory.id), [song.id]);
     assert.equal(calls.length, callsAfterTrip, 'circuit breaker must skip reranker during cooldown');
+
+    const traces = store.logs(50).reverse().filter(log => log.kind === 'recall_reranked' || log.kind === 'recall_error');
+    assert.deepEqual(traces.map(log => log.kind), ['recall_reranked', 'recall_reranked', 'recall_error', 'recall_error']);
+    assert.deepEqual(traces[0]!.data, { candidates: req.candidates.length, selected: 3, latencyMs: 15 });
+    assert.deepEqual(traces[1]!.data, { candidates: calls[1]!.candidates.length, selected: 0, latencyMs: 12 });
+    for (const [i, trace] of traces.slice(2).entries()) {
+      const { latencyMs } = trace.data as { latencyMs: number };
+      assert.ok(Number.isInteger(latencyMs) && latencyMs >= 0);
+      assert.deepEqual(trace.data, { stage: 'rerank', candidates: calls[i + 2]!.candidates.length, latencyMs, message: 'The rerank request failed: HTTP 500.' });
+    }
+  } finally { await recall.stop(); store.close(); }
+});
+
+test('automatic rerank measures timeout and HTTP fallback without logging private text or caller cancellation', async () => {
+  const store = new Store(':memory:');
+  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  const cfg = rerankConfig({ generateDescriptions: false, timeoutMs: 25 });
+  const caller = new AbortController();
+  let calls = 0;
+  const client = new ChatRerankClient(cfg.embedding.rerank!, async (_, init) => {
+    calls++;
+    if (calls === 3) return new Response('private provider reply', { status: 503 });
+    return new Promise<Response>((_, reject) => {
+      const guard = setTimeout(() => reject(new Error('timeout missing')), 1000);
+      const signal = init!.signal!;
+      signal.addEventListener('abort', () => { clearTimeout(guard); reject(signal.reason); }, { once: true });
+      if (calls === 2) caller.abort();
+    });
+  }, () => 'private token');
+  const recall = new SemanticRecall(cfg, store, topics(), undefined, client);
+  try {
+    const source = event(store, 'private source');
+    const song = store.writeMemory({ kind: 'experience', title: 'private title', content: '夜曲 private text', importance: 6, sources: [source.id] }, false);
+    recall.start();
+    const msg = event(store, '夜曲 private message');
+    await recall.idle();
+    const attempt = (signal?: AbortSignal) => recall.recallWithRerank([msg], new Set(), ['private speaker'], Date.now(), signal);
+    const baseline = recall.recall([msg]);
+    assert.deepEqual(baseline.map(item => item.memory.id), [song.id]);
+    assert.deepEqual(await attempt(), baseline);
+    await assert.rejects(attempt(caller.signal), { name: 'AbortError' });
+    assert.deepEqual(await attempt(), baseline);
+    assert.deepEqual(await attempt(), baseline);
+    assert.equal(calls, 3);
+    const traces = store.logs(50).reverse().filter(log => log.kind === 'recall_reranked' || log.kind === 'recall_error');
+    assert.deepEqual(traces.map(log => log.kind), ['recall_error', 'recall_error']);
+    const [timeout, http] = traces.map(log => log.data as { latencyMs: number });
+    assert.ok(timeout!.latencyMs >= 15);
+    assert.deepEqual(timeout, { stage: 'rerank', candidates: 1, latencyMs: timeout!.latencyMs, message: 'TimeoutError' });
+    assert.deepEqual(http, { stage: 'rerank', candidates: 1, latencyMs: http!.latencyMs, message: 'The rerank request failed: HTTP 503.' });
   } finally { await recall.stop(); store.close(); }
 });
 
@@ -473,7 +523,7 @@ test('a rerank reply that is not a selection fails the call, so recall falls bac
   let calls = 0;
   const client = new ChatRerankClient(
     { ...cfg.embedding.rerank!, baseUrl: 'https://rerank.example/v1', apiKeyEnv: 'RERANK_KEY' },
-    (async () => { calls++; return new Response(JSON.stringify({ choices: [{ message: { content: '' } }] }), { status: 200, headers: { 'Content-Type': 'application/json' } }); }) as typeof fetch,
+    async () => Response.json({ choices: [{ message: { content: ++calls === 1 ? '' : 'private reply quoting a title' } }] }),
     () => 'secret-token',
   );
   const recall = new SemanticRecall(cfg, store, topics(), undefined, client);
@@ -491,6 +541,8 @@ test('a rerank reply that is not a selection fails the call, so recall falls bac
     assert.equal(errors().length, 1);
     assert.match(String((errors()[0]!.data as { message: string }).message), /not a selection: empty content/);
     assert.deepEqual((await recall.recallWithRerank([msg], new Set(), [], t0 + 62_000)).map(item => item.memory.id), [song.id]);
+    assert.equal(errors().length, 2);
+    assert.doesNotMatch(JSON.stringify(errors()), /private reply|夜曲|小七/);
     const afterTrip = calls;
     assert.deepEqual((await recall.recallWithRerank([msg], new Set(), [], t0 + 63_000)).map(item => item.memory.id), [song.id]);
     assert.equal(calls, afterTrip, 'the breaker skips the reranker while it is open');

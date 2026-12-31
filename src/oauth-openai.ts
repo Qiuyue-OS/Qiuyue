@@ -21,6 +21,39 @@ class InvalidClient extends Error {}
 class QuotaExceeded extends Error {}
 const validToken = (v: unknown): v is string => typeof v === 'string' && !!v && !/[\s\0]/.test(v);
 
+type FailureStage = 'token' | 'connect' | 'response';
+
+// fetch can wrap a multi-address connection failure in both a cause and an
+// AggregateError. Inspect codes only, never echo a message, address or code.
+function failureCause(error: unknown) {
+  const errors = new Set([error]);
+  for (const item of errors) {
+    if (!item || typeof item !== 'object') continue;
+    const { code, cause } = item as NodeJS.ErrnoException;
+    if (item instanceof Error && item.name === 'TimeoutError') return 'timeout';
+    if (typeof code === 'string') {
+      if (/^(ETIMEDOUT|ESOCKETTIMEDOUT|ERR_SOCKET_CONNECTION_TIMEOUT|ERR_TLS_HANDSHAKE_TIMEOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT)$/.test(code)) return 'timeout';
+      if (code === 'ECONNREFUSED') return 'refused';
+      if (/^(ECONNRESET|EPIPE|UND_ERR_SOCKET|ERR_STREAM_PREMATURE_CLOSE)$/.test(code)) return 'reset';
+      if (/^(ENOTFOUND|EAI_AGAIN|EAI_FAIL|EAI_NONAME)$/.test(code)) return 'dns';
+      if (/^(ERR_TLS_|ERR_SSL_|CERT_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|UNABLE_TO_(GET_ISSUER_CERT|VERIFY_LEAF_SIGNATURE))/.test(code)) return 'tls';
+      if (/^(UND_ERR_PRX_TLS|UND_ERR_SOCKS5_|UND_ERR_PROXY|ERR_PROXY_|ERR_TUNNEL_CONNECTION_FAILED)/.test(code)) return 'proxy';
+    }
+    if (cause) errors.add(cause);
+    if (item instanceof AggregateError) for (const nested of item.errors) errors.add(nested);
+  }
+  return 'internal';
+}
+
+// Login also uses grant directly. Keep its safe message without retaining the raw error.
+class TokenRequestError extends Error {
+  readonly reason;
+  constructor(message: string, error: unknown) {
+    super(message);
+    this.reason = failureCause(error);
+  }
+}
+
 async function grant(fields: Record<string, string>, onAccepted?: () => void) {
   const refreshing = fields.grant_type === 'refresh_token';
   const exchange = async () => fetch(TOKEN_URL, {
@@ -28,22 +61,23 @@ async function grant(fields: Record<string, string>, onAccepted?: () => void) {
     headers: { accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ ...fields, resource: RESOURCE }),
   });
-  const response = await exchange().catch(() => { throw new Error('ChatGPT token service unavailable.'); });
+  const response = await exchange().catch(error => { throw new TokenRequestError('ChatGPT token service unavailable.', error); });
   if (!response.ok) {
-    const data = await response.json().catch(() => null);
+    const message = `ChatGPT token request failed (HTTP ${response.status}).`;
+    const data = await response.json().catch(error => { throw new TokenRequestError(message, error); });
     const code = typeof data?.error === 'string' ? data.error : data?.error?.code;
     if (response.status < 500 && response.status !== 429) {
       if (refreshing && terminal.has(code)) throw new InvalidGrant(REAUTH);
       if (!refreshing && code === 'invalid_grant') throw new Error('Authorization code expired. Start sign-in again.');
       if (code === 'invalid_client') throw new InvalidClient('Invalid ChatGPT client configuration.');
     }
-    throw new Error(`ChatGPT token request failed (HTTP ${response.status}).`);
+    throw new Error(message);
   }
 
   // Once a successful refresh has reached us the predecessor may be spent,
   // even when the rest of the body or signing keys never arrive.
   onAccepted?.();
-  const data = await response.json().catch(() => null);
+  const data = await response.json().catch(error => { throw new TokenRequestError('Invalid ChatGPT token response. ' + REAUTH, error); });
   if (!data || typeof data !== 'object' || Array.isArray(data)
     || (refreshing && !validToken(data.refresh_token))
     || (data.client_id !== undefined && data.client_id !== fields.client_id)
@@ -398,7 +432,7 @@ async function recordCooldown(file: string, session: SubscriptionSession, delay:
 export function subscriptionFetch(credential: CredentialReader, request: typeof fetch = fetch, bound?: SubscriptionSession): typeof fetch {
   let session: SubscriptionSession;
   try { session = bound ?? captureSubscription(credential); }
-  catch (error) { return async () => localError(error); }
+  catch (error) { return async () => localError(error, 'token'); }
   const file = fileFor(credential);
   return async (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
@@ -411,6 +445,7 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
     const signal = AbortSignal.any([cancel.signal, ...(init?.signal ? [init.signal] : []),
       ...(input instanceof Request ? [input.signal] : [])]);
     const check = () => awaitSubscription(credential, session, signal);
+    let stage: FailureStage = 'token';
     const send = async () => {
       signal.throwIfAborted();
       let doc = readOAuth(file);
@@ -421,7 +456,9 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
       const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
       headers.delete('host');
       headers.set('Authorization', 'Bearer ' + token);
+      stage = 'connect';
       const response = await request(input instanceof Request ? input.clone() : url, { ...init, method, headers, signal, redirect: 'error' });
+      stage = 'response';
       const receivedAt = Date.now();
       try { await check(); } catch (error) { await response.body?.cancel(); throw error; }
       return { response, token, receivedAt, signal };
@@ -431,6 +468,7 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
       let attempt = await send();
       if (attempt.response.status === 401) {
         await attempt.response.body?.cancel();
+        stage = 'token';
         await resolveAccessToken(file, { session, signal, force: true, rejected: attempt.token });
         attempt = await send();
         // A second admission rejection is not a terminal refresh error. It may
@@ -440,14 +478,15 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
       return await protectResponse(attempt, catalog, check, delay => recordCooldown(file, session, delay, signal), () => cancel.abort());
     } catch (error) {
       if (signal.aborted) throw new DOMException('ChatGPT request cancelled.', 'AbortError');
-      return localError(error);
+      return localError(error, stage);
     }
   };
 }
 
-function localError(error: unknown) {
+function localError(error: unknown, stage: FailureStage) {
   if (error instanceof InvalidClient) return failure(400, error.message, 'invalid_client');
   if (error instanceof InvalidGrant) return failure(401, error.message, 'reauth_required');
   if (error instanceof QuotaExceeded) return failure(429, error.message, 'temporarily_unavailable');
-  return failure(503, 'ChatGPT service unavailable. Try again later.');
+  const cause = error instanceof TokenRequestError ? error.reason : failureCause(error);
+  return failure(503, `ChatGPT service unavailable. Try again later. stage=${stage} cause=${cause}`);
 }

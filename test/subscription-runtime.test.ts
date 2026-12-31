@@ -9,6 +9,7 @@ import { Type } from 'typebox';
 import { createModelBackend } from '../src/model.js';
 import { Credentials } from '../src/credentials.js';
 import { ACCOUNT, CHATGPT, DIRECT_SCOPE, RESOURCE, oauthStatus, updateOAuth } from '../src/oauth-store.js';
+import { subscriptionFetch } from '../src/oauth-openai.js';
 import { remoteModels, testModel } from '../src/webui/providers.js';
 import { WebUi } from '../src/webui/server.js';
 import { EmbeddingClient } from '../src/embedding.js';
@@ -335,6 +336,141 @@ async function brains(t: TestContext, paidReview = false, onSend?: () => Promise
   const report = () => new LifeReader(cfg.database).modelUsage();
   return { ...auth, cfg, store, main, reviewer, run, review, report, sends: () => sends, identity: contextIdentity(cfg, tools) };
 }
+
+const privateDetails = ['synthetic-bearer-token', 'private-account-id', '/home/private-operator/credentials.json', 'https://private.invalid/path?secret=private-query'];
+const privateMessage = privateDetails.join(' ');
+const transportError = (code: string) => Object.assign(new Error(privateMessage), { code });
+const failedCancellation = (error: Error) => new Response(new ReadableStream({ cancel() { throw error; } }), { status: 401 });
+
+test('subscription 503s expose only the stage and an allowlisted cause, including nested and aggregate errors', async t => {
+  const { credential } = await setup(t);
+  let fault: Error;
+  let grants = 0;
+  t.mock.method(globalThis, 'fetch', async () => { grants++; throw fault; });
+  const cases = [
+    ['timeout', new DOMException(privateMessage, 'TimeoutError')],
+    ['timeout', transportError('UND_ERR_CONNECT_TIMEOUT')],
+    ['timeout', transportError('ETIMEDOUT')],
+    ['refused', transportError('ECONNREFUSED')],
+    ['reset', transportError('ECONNRESET')],
+    ['dns', transportError('EAI_AGAIN')],
+    ['dns', transportError('ENOTFOUND')],
+    ['tls', transportError('ERR_TLS_CERT_ALTNAME_INVALID')],
+    ['tls', transportError('UNABLE_TO_VERIFY_LEAF_SIGNATURE')],
+    ['proxy', transportError('UND_ERR_PRX_TLS')],
+    ['proxy', transportError('UND_ERR_SOCKS5_AUTH_FAILED')],
+    ['internal', Object.assign(transportError(privateMessage), { message: 'timeout ECONNRESET ' + privateMessage })],
+  ] as const;
+  for (const stage of ['token', 'connect', 'response']) for (const [cause, error] of cases) {
+    const unknown = transportError(privateMessage);
+    unknown.cause = unknown;
+    fault = new TypeError(privateMessage, { cause: new AggregateError([unknown, new Error(privateMessage, { cause: error })], privateMessage) });
+    grants = 0;
+    let calls = 0;
+    const send = subscriptionFetch(credential, async () => {
+      calls++;
+      if (stage === 'token') return new Response(null, { status: 401 });
+      if (stage === 'response') return failedCancellation(fault);
+      throw fault;
+    });
+    const reply = await send(RESOURCE + '/responses', { method: 'POST' });
+    assert.deepEqual([calls, grants, reply.status, reply.headers.get('x-should-retry')], [1, Number(stage === 'token'), 503, 'false']);
+    assert.deepEqual(await reply.json(), { error: {
+      status: 503, code: 'chatgpt_request_failed', message: `ChatGPT service unavailable. Try again later. stage=${stage} cause=${cause}`,
+    } });
+  }
+});
+
+test('a lost token response keeps its cause and never repeats an accepted grant', async t => {
+  const { credential, file } = await setup(t);
+  let grants = 0, calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    grants++;
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(Buffer.from('{"access_token":"')); },
+      pull(controller) { controller.error(new TypeError(privateMessage, { cause: transportError('UND_ERR_SOCKET') })); },
+    }));
+  });
+  const request = subscriptionFetch(credential, async () => { calls++; return new Response(null, { status: 401 }); });
+  const reply = await request(RESOURCE + '/models');
+  assert.equal(reply.status, 503);
+  const text = await reply.text();
+  assert.match(text, /stage=token cause=reset/);
+  for (const secret of privateDetails) assert.ok(!text.includes(secret));
+  assert.equal(oauthStatus(file).recovery, 'refresh_unknown');
+  assert.equal((await subscriptionFetch(credential)(RESOURCE + '/models')).status, 401);
+  assert.deepEqual([calls, grants], [1, 1]);
+});
+
+test('subscription grant, client, quota, session and caller cancellation keep their exact answers', async t => {
+  const { credential, file, switchAccount } = await setup(t);
+  const call = (send: typeof fetch) => send(RESOURCE + '/responses', { method: 'POST' });
+  const expectFailure = async (reply: Response, status: number, code: string, message: string) => {
+    assert.equal(reply.status, status);
+    assert.equal(reply.headers.get('x-should-retry'), 'false');
+    assert.deepEqual(await reply.json(), { error: { status, code, message } });
+  };
+  const stop = new AbortController();
+  const cancel = subscriptionFetch(credential, async () => { stop.abort(privateMessage); throw transportError('ETIMEDOUT'); });
+  await assert.rejects(cancel(RESOURCE + '/responses', { method: 'POST', signal: stop.signal }),
+    { name: 'AbortError', message: 'ChatGPT request cancelled.' });
+  const changed = subscriptionFetch(credential, async () => { await switchAccount('next'); return new Response(); });
+  await expectFailure(await call(changed), 401, 'reauth_required', 'ChatGPT session changed. Start a new request.');
+  const until = Date.now() + 60_000;
+  await updateOAuth(file, doc => { doc.accounts[ACCOUNT]!.quotaUntil = until; });
+  await expectFailure(await call(subscriptionFetch(credential)), 429, 'temporarily_unavailable',
+    `ChatGPT subscription usage limit reached (retry after ${until}). See https://chatgpt.com/settings/usage`);
+  await switchAccount();
+  let code = 'invalid_client';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: code, error_description: privateMessage }, { status: 400 }));
+  const denied = subscriptionFetch(credential, async () => new Response(null, { status: 401 }));
+  await expectFailure(await call(denied), 400, 'invalid_client', 'Invalid ChatGPT client configuration.');
+  code = 'invalid_grant';
+  await expectFailure(await call(denied), 401, 'reauth_required', 'Sign in again with ChatGPT using qiuyue auth openai login.');
+});
+
+for (const [stage, cause, code] of [
+  ['token', 'dns', 'ENOTFOUND'], ['connect', 'timeout', 'UND_ERR_CONNECT_TIMEOUT'], ['response', 'reset', 'ECONNRESET'],
+] as const) test(`subscription ${stage} failure reaches thought_error and overview without provider text`, async t => {
+  const f = await brains(t);
+  const path = join(f.dir, 'config.json');
+  writeFileSync(path, JSON.stringify({ model: selected, database: f.cfg.database, socket: 'test.sock' }));
+  const app = new WebUi(path, 'test-operator', WebUi.paths(path));
+  const server = await app.listen('127.0.0.1', 0);
+  f.cleanup.defer(async () => { app.close(); server.closeAllConnections(); await server[Symbol.asyncDispose](); });
+  const local = globalThis.fetch;
+  if (stage === 'token') await updateOAuth(f.file, doc => { doc.accounts[ACCOUNT]!.expiresAt = Date.now() + 60_000; });
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => {
+    requests.push(String(url));
+    const fault = new TypeError(privateMessage, { cause: transportError(code) });
+    if (stage === 'response') return failedCancellation(fault);
+    throw fault;
+  });
+  f.cfg.limits.tickMs = 100_000;
+  const runtime = new LifeRuntime(f.cfg, f.store, f.main, f.reviewer);
+  try {
+    event(f.store);
+    runtime.start();
+    await runtime.idle();
+    assert.equal(requests.length, 1);
+    assert.ok(requests[0]!.endsWith(stage === 'token' ? '/oauth/token' : '/responses'));
+    const trace = f.store.logs(100);
+    const errors = trace.filter(row => row.kind === 'thought_error');
+    assert.equal(errors.length, 1);
+    const message = (errors[0]!.data as { message: string }).message;
+    assert.ok(message.includes(`stage=${stage} cause=${cause}`) && message.includes('HTTP 503'), message);
+    const port = (server.address() as { port: number }).port;
+    const result = await local(`http://127.0.0.1:${port}/api/overview`, { headers: { authorization: 'Bearer test-operator' } });
+    assert.equal(result.status, 200);
+    const overview = await result.json();
+    const diagnostic = overview.runtimeErrors[0];
+    assert.equal(diagnostic.source, 'thought_error');
+    assert.equal(diagnostic.safeDetail, message);
+    assert.ok(['network', 'server_error'].includes(diagnostic.errorCategory));
+    for (const secret of privateDetails) assert.ok(!JSON.stringify([trace, overview]).includes(secret));
+  } finally { await runtime.stop(); }
+});
 
 test('changing the sign-in before an HTTP retry, result delivery or tool dispatch never uses the next account', async t => {
   const f = await brains(t);
