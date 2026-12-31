@@ -8,7 +8,7 @@ import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-
 import type { Brain } from '../src/brain.js';
 import { HEALTHY, ThoughtTimeoutError } from '../src/attention-health.js';
 import { callControl, handleControl } from '../src/control.js';
-import { classifyError, providerRetryAt } from '../src/failure-policy.js';
+import { classifyError, contentRefusal, providerRetryAt } from '../src/failure-policy.js';
 import { Monitor, type DisplayPacket } from '../src/monitor.js';
 import { LifeRuntime, inspectOfflineTasks } from '../src/runtime.js';
 import { Store, digest } from '../src/store.js';
@@ -192,7 +192,7 @@ test('completed turns stay perceived when a later steered observation fails', as
   try {
     const first = event(f.store, 'first');
     const refused = answer('', { stopReason: 'error', errorMessage: '400: blocked' });
-    f.faux.setResponses([answer(call('qq_main__get_msg', { message_id: -42 })), refused, refused]);
+    f.faux.setResponses([answer(call('qq_main__get_msg', { message_id: -42 })), refused, refused, refused]);
     runtime.start(); await reading.promise;
     const later = event(f.store, 'later');
     await runtime.tick(); await new Promise(resolve => setImmediate(resolve));
@@ -203,7 +203,7 @@ test('completed turns stay perceived when a later steered observation fails', as
     await step(runtime);
     assert.equal(f.store.event(later.id)?.status, 'quarantined');
     assert.equal(f.store.processedCount(), 1);
-    assert.equal(f.store.dailyCalls(), 3);
+    assert.equal(f.store.dailyCalls(), 4, 'one retry without the unread lookup before isolation');
   } finally { release.resolve(); await runtime.stop(); f.store.close(); }
 });
 
@@ -409,6 +409,22 @@ test('quarantined rest backlogs stay out of both chronicle day counts and the ti
 const keyRejection = 'API key not valid. Please pass a valid API key.';
 const noCredit = 'Your credit balance is too low to access the Anthropic API.';
 
+test('only an explicit provider diagnostic names a content refusal', () => {
+  for (const error of [
+    { status: 400, code: 'content_filter', message: 'Blocked' },
+    { status: 400, error: { type: 'content_policy_violation' } },
+    'API error (400): {"error":{"type":"safety_block","message":"Refused"}}',
+    'HTTP 400 content_filter', '400: content policy violation', '400: blocked by the safety filter', 'Provider finish_reason: content_filter',
+  ]) assert.equal(contentRefusal(error), true, JSON.stringify(error));
+  for (const error of [
+    '400: invalid field', '400: refused user text "content_filter"', '400: "content policy"',
+    '400: {"error":{"message":"Malformed input","prompt":"safety block"}}',
+    '400: {"message":"content_filter","role":"user"}', '400: {"input":{"code":"content_filter"}}',
+    { role: 'user', message: 'content_filter' },
+    '400: {"error":{"message":"Unrecognized property: content_filter","type":"bad_request"}}',
+  ]) assert.equal(contentRefusal(error), false, JSON.stringify(error));
+});
+
 test('provider account diagnostics in a 400 are distinct from quoted input and content refusals', () => {
   for (const [message, category] of [[keyRejection, 'auth'], [noCredit, 'quota_or_rate_limit']] as const) {
     const body = { message, status: 'INVALID_ARGUMENT' };
@@ -536,15 +552,15 @@ test('two different isolated refusals throttle the queue, yet a good fourth mess
   assert.deepEqual(health, { state: 'retrying', category: 'rejected', since: start, resumesAt: start + 30_000, quarantined: 2 });
   event(f.store, 'bad three'); event(f.store, 'good');
   t.mock.timers.tick(29_999);
-  await f.tick(); assert.equal(f.calls.length, 4);
+  await f.tick(); assert.equal(f.calls.length, 5, 'one fresh context trial at the second quarantine');
   await f.restart();
-  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls.length, 5);
   assert.equal(f.store.attentionHealth().resumesAt, health.resumesAt);
   await f.next(); assert.equal(f.store.attentionHealth().resumesAt, Date.now() + 60_000);
   await f.next(); assert.equal(f.store.attentionHealth().resumesAt, Date.now() + 120_000);
   await f.next();
   assert.deepEqual(f.answers, ['good']);
-  assert.equal(f.calls.length, 7);
+  assert.equal(f.calls.length, 8);
   assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 3 });
   await f.restart(() => { f.cfg.model.id = 'different'; });
   f.resume(); event(f.store, 'next'); await f.next(); await f.next();
@@ -595,7 +611,7 @@ for (const change of ['key', 'model', 'resume']) for (const restart of [false, t
     assert.equal(f.store.attentionHealth().quarantined, 4);
     f.key('secret-1', 'unrelated');
     await f.tick();
-    assert.equal(f.calls.length, 8);
+    assert.equal(f.calls.length, 9);
     f.repair();
     const repair = () => {
       if (change === 'model') f.cfg.model.id = 'new-model';
@@ -603,12 +619,12 @@ for (const change of ['key', 'model', 'resume']) for (const restart of [false, t
     };
     if (restart) {
       await f.restart(repair);
-      if (change === 'resume') assert.equal(f.calls.length, 8, 'an unrelated file edit cannot release the wait');
+      if (change === 'resume') assert.equal(f.calls.length, 9, 'an unrelated file edit cannot release the wait');
     } else repair();
     if (change === 'resume') f.resume();
     for (let i = 0; i < 5; i++) await f.tick();
     assert.deepEqual(f.answers, messages);
-    assert.equal(f.calls.length, 12);
+    assert.equal(f.calls.length, 13);
     assert.equal(f.store.pending(), 0);
     assert.deepEqual(f.store.attentionHealth(), HEALTHY);
   });
@@ -628,7 +644,7 @@ test('unrelated saved credentials and a plain restart cannot confirm recovery', 
   };
   f.repair();
   await f.restart(() => save('OTHER', 'unrelated'));
-  assert.equal(f.calls.length, 4);
+  assert.equal(f.calls.length, 5);
   assert.equal(f.store.attentionHealth().state, 'retrying');
   await f.restart(() => save(f.cfg.model.apiKeyEnv, 'secret-2'));
   await f.tick(); await f.tick();

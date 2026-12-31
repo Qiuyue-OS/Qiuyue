@@ -6,7 +6,7 @@ import { loadConfig, type Config } from './config.js';
 import { Credentials } from './credentials.js';
 import type { AttentionHealth, FailureCategory } from './attention-health.js';
 import { stableJson } from './brain-observation.js';
-import { classifyError, providerRetryAt, retryDelay } from './failure-policy.js';
+import { classifyError, contentRefusal, providerRetryAt, retryDelay } from './failure-policy.js';
 import { dayStartMs } from './record-format.js';
 import type { Brain } from './brain.js';
 import { Store, digest, isolationThreshold, type FailureStreak, type PendingTiming } from './store.js';
@@ -251,22 +251,46 @@ export class LifeRuntime {
         const identity = this.modelIdentity();
         const entered = new Set([observation.batchId]);
         let preempted = false;
+        let summarizing = false;
         // Steering can be queued or still downloading when a call fails. Only count batches that entered.
         const unsubscribe = this.store.subscribe(notice => {
           if (notice.kind !== 'trace') return;
           if (notice.name === 'thought_preempted') preempted = true;
+          if (notice.name === 'model_request_started') {
+            const { owner, purpose } = notice.data as { owner: string; purpose: string };
+            if (owner === 'main') summarizing = purpose === 'compaction';
+          }
           if (notice.name !== 'observation_entered') return;
           const { batchId } = notice.data as { batchId: string };
           entered.add(batchId);
         });
         const { runTimeoutMs } = this.config.limits;
         const timeout = runTimeoutMs === null ? undefined : setTimeout(() => this.brain.cancelThought({ timeoutMs: runTimeoutMs }), runTimeoutMs);
-        this.work = this.brain.run(observation).then(() => {
+        let fresh = false;
+        this.work = this.brain.run(observation).catch(error => {
+          // Only the isolated, still-unperceived event about to cross the
+          // threshold can test a clean context. Keep its claim and deadline.
+          if (!observation.isolated || summarizing || preempted || thoughtState.cancelled || this.stopped
+            || classifyError(error) !== 'rejected' || this.store.settings().generation !== settings.generation
+            || this.budgetSpent(Date.now()) || this.brain.subscriptionRefusal?.('thinking')) throw error;
+          const streak = this.store.failureStreak();
+          const id = observation.events[0]!.id;
+          if (!streak || streak.contextTrial || streak.ids.length !== isolationThreshold - 1
+            || streak.ids.includes(id) || this.store.event(id)?.status !== 'processing') throw error;
+          this.store.setSetting('failureStreak', { ...streak, contextTrial: 'tried' });
+          fresh = true;
+          return this.brain.run(observation, { freshContext: true });
+        }).then(() => {
           // A preempted call can resolve normally without a response from the provider.
           if (preempted || thoughtState.cancelled || this.stopped || this.store.settings().generation !== settings.generation) return;
           this.failures = 0;
           this.streakIdentity = undefined;
           const streak = this.store.failureStreak();
+          if (fresh && streak) {
+            // The trial itself is already perceived. Only earlier quarantines need requeueing.
+            streak.restore = streak.ids;
+            this.store.log('working_context_reset', { category: 'rejected', events: streak.ids.length + 1 });
+          }
           if (streak) this.store.completeFailureStreak(streak);
         }, error => {
           // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
@@ -305,7 +329,7 @@ export class LifeRuntime {
             return;
           }
           if (category === 'rejected' || category === 'unknown' || category === 'timeout') {
-            this.recordInputFailure(entered, category, failedAt, identity);
+            this.recordInputFailure(entered, category, failedAt, identity, fresh, category === 'rejected' && contentRefusal(error));
             return;
           }
           this.failures++;
@@ -332,7 +356,7 @@ export class LifeRuntime {
     catch { /* An unreadable file cannot supply evidence of a repair. */ }
     return { modelSettings: digest(stableJson(model)), credentialEdit };
   }
-  private recordInputFailure(entered: Set<string>, category: 'rejected' | 'unknown' | 'timeout', now: number, identity: string) {
+  private recordInputFailure(entered: Set<string>, category: 'rejected' | 'unknown' | 'timeout', now: number, identity: string, fresh: boolean, filtered: boolean) {
     // Commit the isolated outcome, its membership and the next wait together.
     this.store.transaction(() => {
       const id = this.store.failObservations(entered, category, now);
@@ -345,7 +369,11 @@ export class LifeRuntime {
       }
       const general = streak && streak.ids.length >= isolationThreshold ? streak : undefined;
       if (general) this.streakIdentity = identity;
-      if (general || category !== 'rejected') {
+      if (general && fresh && filtered) general.contextTrial = 'filtered';
+      if (general?.contextTrial === 'filtered' && filtered) {
+        delete general.retry;
+        this.failures = 0;
+      } else if (general || category !== 'rejected') {
         this.wait = { category, until: now + retryDelay(++this.failures, this.random) };
         if (general) general.retry = { ...this.wait, failures: this.failures };
       }
