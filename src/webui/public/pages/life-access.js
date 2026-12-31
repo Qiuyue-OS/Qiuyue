@@ -1,8 +1,10 @@
+import { useUnsavedChanges } from '../navigation.js';
 import { api, Card, failed, fullDate, html, Loading, PageHeader, t, toast, useAsync, useEffect, useOperation, useState } from '../lib.js';
 
-export function LifeAccessPage() {
+export function LifeAccessPage({ sections }) {
   const state = useAsync(signal => api('/api/life-access', { signal }));
   const [label, setLabel] = useState('');
+  useUnsavedChanges(Boolean(label));
   const [invitation, setInvitation] = useState(null);
   const [busy, run] = useOperation();
   const data = state.data;
@@ -47,6 +49,7 @@ export function LifeAccessPage() {
       '在另一个可信浏览器延续你的私聊，保留工作台的管理权限。')}>
       <a class="button ghost" href="/life">${t('Open Life', '打开生活界面')} ↗</a>
     <//>
+    ${sections}
     ${!data ? html`<${Loading} state=${state} />` : html`
       <${Card} title=${t('Connect your browser', '连接自己的浏览器')}>
         <p>${t(

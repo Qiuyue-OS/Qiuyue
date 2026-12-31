@@ -101,14 +101,18 @@ function localTarget(overview, room) {
 // Never let a reused key transfer a draft to a different instance or room.
 const draftKey = room => JSON.stringify([room.key, room.instanceId, room.conversationRef]);
 
-function ConversationList({ filters, update, platforms, rows, selected, select, data, drafts, identity, locked,
+function ConversationsHeading() {
+  return html`<h1 tabindex="-1">${t('Conversations', '对话')}</h1>`;
+}
+
+function ConversationList({ showHeading, filters, update, platforms, rows, selected, select, data, drafts, identity, locked,
   listRef, onOpenLocalChat, localReady }) {
   const { q, type, platform } = filters;
   const filtered = q || type !== 'all' || platform !== 'all';
   return html`<aside class="conversation-list" aria-label=${t('Conversations', '对话')}>
     <div class="conversation-filters">
       <div class="row between">
-        <h1>${t('Conversations', '对话')}</h1>
+        ${showHeading && html`<${ConversationsHeading} />`}
         <select value=${platform} aria-label=${t('Platform', '筛选平台')} disabled=${locked}
           onChange=${e => update({ ...filters, platform: e.currentTarget.value })}>
           <option value="all">${t('All platforms', '全部平台')}</option>
@@ -259,7 +263,7 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
 
 const defaults = { q: '', platform: 'all', type: 'all' };
 
-function Thread({ row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
+function Thread({ mobileThread, focusHeader, row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
   onDirty, locks, invalidate, loaded }) {
   const { title, meta, room, platform } = row;
   const group = useId();
@@ -305,7 +309,11 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
   useLayoutEffect(() => {
     if (!inspectingLive) setMemoryId('');
   }, [inspectingLive]);
-  useLayoutEffect(() => { header.current?.focus?.({ preventScroll: true }); }, []);
+  useLayoutEffect(() => {
+    if (!focusHeader) return;
+    const target = mobileThread ? header.current?.querySelector('h1') : header.current;
+    target?.focus?.({ preventScroll: true });
+  }, []);
   const local = room.platform === 'local';
   const owners = items.filter(item => item.speakerRole === 'owner');
   const compactNames = local && !row.group && !items.some(item => item.speakerRole === 'peer')
@@ -335,7 +343,7 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
       <div class="conversation-lines" ref=${header} tabindex="-1"
         title=${t('Conversation details, timestamps and receipts', '对话信息、消息时间与回执')}>
         <${TechnicalDetails} group=${info} onExpand=${setInspecting}
-          summary=${html`<h2 dir="auto">${title}</h2><small>${meta}</small>`}
+          summary=${html`${mobileThread ? html`<h1 tabindex="-1" dir="auto">${title}</h1>` : html`<h2 dir="auto">${title}</h2>`}<small>${meta}</small>`}
           fields=${[[t('Instance', '实例标识'), room.instanceId], [t('Account', '账号标识'), room.accountId],
             [t('Conversation', '会话标识'), room.conversationRef]]} />
       </div>
@@ -414,7 +422,7 @@ function DraftScope({ stale, ...props }) {
     ? t('Delivery is unconfirmed. Leave and discard drafts? Check the conversation before resending.',
       '发送结果待核实。确定离开并放弃草稿？请先核对记录再决定是否重发。')
     : t('Discard unsent drafts and leave conversations?', '离开对话并放弃未发送的草稿？'));
-  if (stale) return html`<p class="read-notice" role="status">${t('Waiting for a fresh status.', '正在等待最新状态。')}</p>`;
+  if (stale) return html`<${ConversationsHeading} /><p class="read-notice" role="status">${t('Waiting for a fresh status.', '正在等待最新状态。')}</p>`;
   const checkDrafts = page => {
     if (revision.current !== page.revision) drafts.clear();
     revision.current = page.revision;
@@ -498,11 +506,15 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
   };
   const localReady = primary && runtimeState(overview, live).ready;
   const detail = Boolean(open);
+  // Check before the list is hidden. On a phone the thread heading replaces
+  // the focused list heading when a deep link finishes loading.
+  const focusHeader = document.activeElement?.matches?.('.conversation-row')
+    || (mobileThread && document.activeElement?.matches?.('.conversation-filters h1'));
   return html`<div class=${`conversation-layout${detail ? ' has-detail' : ''}`}>
-    <${ConversationList} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
+    <${ConversationList} showHeading=${!mobileThread || !detail} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
       selected=${selected?.room.key} select=${select} data=${data} drafts=${drafts} identity=${identity} locked=${locked}
       listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady} />
-    ${detail ? html`<${Thread} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
+    ${detail ? html`<${Thread} mobileThread=${mobileThread} focusHeader=${focusHeader} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
       selected.room.readOnly, selected.room.capabilities?.canSend, selected.room.capabilities?.canUpload])}
       row=${selected} revision=${data.page.revision} overview=${overview} live=${live} refresh=${refresh}
       reloadList=${data.reload} identity=${identity} back=${back} drafts=${drafts} positions=${positions}
@@ -513,7 +525,7 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
 
 export function ConversationsPage({ overview, live: snapshot, accessLost, ...props }) {
   const { live, revision } = useCurrentLive(overview, snapshot);
-  if (accessLost || !overview.config.valid) return html`<${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />`;
+  if (accessLost || !overview.config.valid) return html`<${ConversationsHeading} /><${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />`;
   const scope = JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, revision]);
   return html`<${ConversationSession} key=${scope} ...${props} overview=${overview} live=${live} />`;
 }
@@ -533,7 +545,7 @@ function ConversationSession(props) {
       setError({ status });
     }
   };
-  if (error) return html`<${ReadNotice} error=${error} retry=${reload} />`;
+  if (error) return html`<${ConversationsHeading} /><${ReadNotice} error=${error} retry=${reload} />`;
   return html`<${DraftScope} key=${generation} preferences=${preferences.current}
     ...${props} invalidate=${invalidate} loaded=${() => { retried.current = false; }} />`;
 }

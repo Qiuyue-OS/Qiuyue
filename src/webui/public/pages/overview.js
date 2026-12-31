@@ -88,7 +88,7 @@ function StoredRecentEvents() {
             preview: { sender: ev.actorName ?? ev.kind, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
           })}><${Icon} name="bookmark" />${t('Save as replay case', '存为回放用例')}</button>
         </div>
-        <p class="small muted clamp" style="margin:5px 0 0">${ev.text}</p>
+        <p class="small muted clamp recorded-event-text">${ev.text}</p>
       </div>`)}
     </div>` : html`<${EmptyState} compact icon=${html`<${Icon} name="moon" />`}
       title=${t('No events yet', '暂无动态')}
@@ -457,7 +457,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
 
   return html`
     <header class="overview-head">
-      <h1>${t('Overview', '运行总览')}</h1>
+      <h1 tabindex="-1">${t('Overview', '运行总览')}</h1>
       <${Tabs} value=${tab} onChange=${setTab} tabs=${[
         ['now', t('Now', '此刻')],
         ['timeline', t('All activity', '全部动态')],

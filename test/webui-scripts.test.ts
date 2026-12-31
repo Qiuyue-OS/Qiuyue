@@ -30,9 +30,11 @@ test('Apps page replaces legacy plugins.js and removes raw adapters editor from 
   assert.equal(existsSync(join(publicDir, 'pages/apps.js')), true, 'pages/apps.js must exist');
 
   const mainSrc = readFileSync(join(publicDir, 'main.js'), 'utf8');
-  assert.match(mainSrc, /import\s+\{[^}]*\bAppsPage\b[^}]*\}\s+from\s+'\.\/pages\/apps\.js'/);
-  assert.doesNotMatch(mainSrc, /pages\/plugins\.js/);
-  assert.match(mainSrc, /head === 'plugins'/, 'legacy #plugins bookmarks must redirect to #apps');
+  const routesSrc = readFileSync(join(publicDir, 'routes.js'), 'utf8');
+  assert.match(mainSrc, /from '\.\/routes\.js'/);
+  assert.match(routesSrc, /import\s+\{[^}]*\bAppsPage\b[^}]*\}\s+from\s+'\.\/pages\/apps\.js'/);
+  assert.doesNotMatch(mainSrc + routesSrc, /pages\/plugins\.js/);
+  assert.match(routesSrc, /alias: 'plugins'/, 'legacy #plugins bookmarks must redirect to #apps');
 
   const appsSrc = [join(publicDir, 'pages/apps.js'), ...scripts(join(publicDir, 'pages/apps'))]
     .map(file => readFileSync(file, 'utf8')).join('\n');

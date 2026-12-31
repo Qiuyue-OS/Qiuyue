@@ -60,3 +60,6 @@
 .price-source { margin-top: var(--space-tight); gap: var(--space-tight) var(--space-control); }
 .pricing-add { margin-top: var(--space-group); padding-top: var(--space-group); border-top: 1px solid var(--line); }
 .pricing-add input { flex: 1 1 220px; }
+
+.pricing-note { margin-bottom: var(--space-group); }
+.usage-table { margin-top: 0; }

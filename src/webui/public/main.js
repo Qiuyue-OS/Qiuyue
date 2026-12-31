@@ -1,6 +1,6 @@
-import { Fragment, render } from 'preact';
+import { render } from 'preact';
 import { useErrorBoundary, useLayoutEffect } from 'preact/hooks';
-import { canLeavePage } from './navigation.js';
+import { canLeavePage, PageSections } from './navigation.js';
 import { api, Badge, failed, getLang, html, Modal, setLang, t, toast, Toasts, useCallback, useEffect, useRef, useState } from './lib.js';
 import { runtimeState } from './runtime-state.js';
 import { changedFilesLabel, pendingRestartTitle, ServiceActionModal, useServiceAction } from './service-actions.js';
@@ -10,61 +10,46 @@ import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
 import { awaitingLifeStartup, openLifeAtLaunch, rememberSetupLanguage, setupLanguage, shouldOpenSetup, verifyLocalChatView } from './setup-flow.js';
 import { OnboardingWizard } from './onboarding-wizard.js';
-import { ConversationsPage } from './pages/conversations.js';
-import { Overview } from './pages/overview.js';
-import { ChroniclePage } from './pages/chronicle.js';
-import { MemoriesPage } from './pages/memories.js';
-import { GalleryPage } from './pages/gallery.js';
-import { PersonaPage } from './pages/persona.js';
-import { AnalyticsPage } from './pages/analytics.js';
-import { WorkbenchPage } from './pages/workbench.js';
-import { ModelsPage } from './pages/models.js';
-import { AppsPage, AppViewModal, buildLocalChatInstance } from './pages/apps.js';
+import { AppViewModal, buildLocalChatInstance } from './pages/apps.js';
 import { ConfigPage } from './pages/config.js';
-import { LifeAccessPage } from './pages/life-access.js';
-import { ParticipationPage } from './pages/participation.js';
+import { groups, parseRoute } from './routes.js';
 
-const navGroups = () => [
-  {
-    label: t('Daily life', '日常'),
-    items: [
-      ['overview', t('Overview', '运行总览'), Overview],
-      ['conversations', t('Conversations', '对话'), ConversationsPage],
-      ['chronicle', t('Life chronicle', '生活记录'), ChroniclePage],
-      ['memories', t('Memories & people', '记忆与人物'), MemoriesPage],
-      ['gallery', t('Gallery', '作品画廊'), GalleryPage],
-    ],
-  },
-  {
-    label: t('Manage', '管理'),
-    items: [
-      ['apps', t('Apps & accounts', '应用与账号'), AppsPage],
-      ['participation', t('Group participation', '群聊参与'), ParticipationPage],
-      ['access', t('Life access', '生活访问'), LifeAccessPage],
-      ['models', t('Models & keys', '模型与凭据'), ModelsPage],
-      ['persona', t('Persona & prompt', '人格与提示词'), PersonaPage],
-      ['config', t('Configuration', '运行配置'), ConfigPage],
-    ],
-  },
-  {
-    label: t('Maintenance', '维护'),
-    items: [
-      ['analytics', t('Usage & cost', '用量与费用'), AnalyticsPage],
-      ['workbench', t('Health & evaluation', '诊断与评测'), WorkbenchPage],
-    ],
-  },
-];
+function readRoute() {
+  const route = parseRoute(location.hash);
+  if (route.replace) {
+    try { history.replaceState(null, '', route.replace); } catch { /* The alias still works. */ }
+  }
+  return route;
+}
 
-function Navigation({ groups, current, desktop, onSelect }) {
+function readCollapsed() {
+  try {
+    const saved = JSON.parse(localStorage.getItem('qiuyue.nav.collapsed'));
+    return Array.isArray(saved) ? saved : [];
+  } catch { return []; }
+}
+
+function Navigation({ route, desktop, collapsed, toggle, onSelect }) {
   return html`<nav aria-label=${t('Main navigation', '主导航')}>
     <a class="life-link" href="/life"><${Icon} name="moon" />${t('Open Life', '进入生活')}<${Icon} name="arrow" /></a>
-    ${groups.map(group => html`<${Fragment} key=${group.label}>
-      <div class="nav-label">${group.label}</div>
-      ${group.items.map(([id, label]) => html`
-        <a key=${id} href=${`#/${id}`} onClick=${onSelect} class=${id === current.id ? 'active' : ''} aria-current=${id === current.id ? 'page' : undefined}>
-          <${Icon} name=${id === 'conversations' ? 'chat' : id} /><span>${label}</span>
-        </a>`)}
-    <//>`)}
+    ${groups.map(group => {
+      const id = (onSelect ? 'mobile-' : 'side-') + group.id;
+      const here = route.page.group === group.id;
+      const expanded = !group.collapsible || here || !collapsed.includes(group.id);
+      return html`<div key=${group.id} class="nav-group">
+        ${group.collapsible ? html`<button class="nav-label" type="button" aria-controls=${id}
+          aria-expanded=${expanded} aria-disabled=${here} onClick=${() => { if (!here) toggle(group.id); }}>
+          ${group.label()}<${Icon} name="next" />
+        </button>` : html`<div class="nav-label">${group.label()}</div>`}
+        <div id=${id} hidden=${!expanded}>
+          ${group.items.map(page => html`
+            <a key=${page.id} href=${'#/' + page.id} onClick=${onSelect}
+              class=${page.id === route.entryId ? 'active' : ''} aria-current=${page.id === route.entryId ? 'page' : undefined}>
+              <${Icon} name=${page.icon} /><span>${page.label()}</span>
+            </a>`)}
+        </div>
+      </div>`;
+    })}
   </nav>
   <div class="side-foot">
     ${desktop?.desktop ? html`
@@ -73,19 +58,6 @@ function Navigation({ groups, current, desktop, onSelect }) {
     ` : html`<a href="#/overview/logs" onClick=${onSelect}><${Icon} name="pulse" />${t('Runtime log', '运行日志')}</a>`}
     ${desktop?.version ? html`<span class="side-muted">Qiuyue OS v${desktop.version}${desktop.portable ? t(' · Portable', ' · 便携') : ''}</span>` : null}
   </div>`;
-}
-
-function parseRoute() {
-  const parts = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  const head = parts[0] || 'overview';
-  // Backwards-compatible aliases for old bookmarks pointing at #/prompt or #/plugins.
-  if (head === 'prompt') return { id: 'persona', subtab: 'prompt', detail: '' };
-  if (head === 'plugins') {
-    const rest = parts.slice(1).join('/');
-    try { history.replaceState(null, '', rest ? `#/apps/${rest}` : '#/apps'); } catch { /* ignore */ }
-    return { id: 'apps', subtab: parts[1] || '' };
-  }
-  return { id: head, subtab: parts[1] || '', detail: parts[2] || '' };
 }
 
 function disconnected(message = '', state = 'disconnected') {
@@ -172,7 +144,7 @@ function PageBoundary({ children }) {
   const [error, retry] = useErrorBoundary();
   if (!error) return children;
   return html`<section class="card error-card" role="alert">
-    <h2>${t('This page could not be displayed', '此页暂时无法显示')}</h2>
+    <h1 tabindex="-1">${t('This page could not be displayed', '此页暂时无法显示')}</h1>
     <p>${error.message}</p>
     <button onClick=${retry}>${t('Retry', '重试')}</button>
     <a class="button ghost" href="#/overview">${t('Overview', '返回总览')}</a>
@@ -180,7 +152,14 @@ function PageBoundary({ children }) {
 }
 
 export function App({ initial }) {
-  const [route, setRoute] = useState(parseRoute);
+  const [route, setRoute] = useState(readRoute);
+  const current = route.page;
+  const [collapsed, setCollapsed] = useState(readCollapsed);
+  const toggle = id => {
+    const next = collapsed.includes(id) ? collapsed.filter(item => item !== id) : [...collapsed, id];
+    setCollapsed(next);
+    try { localStorage.setItem('qiuyue.nav.collapsed', JSON.stringify(next)); } catch { /* Optional preference. */ }
+  };
   const { overview, error, refresh } = useOverview(initial);
   const [wizardActive, setWizardActive] = useState(() => shouldOpenSetup(initial, location.hash));
   const [autoOpenLocalChat, setAutoOpenLocalChat] = useState(false);
@@ -191,20 +170,30 @@ export function App({ initial }) {
   const [restartOpen, setRestartOpen] = useState(false);
   const [localChatOpen, setLocalChatOpen] = useState(false);
 
+  const focusHeading = useRef(false);
+  useLayoutEffect(() => {
+    if (!focusHeading.current) return;
+    focusHeading.current = false;
+    if (!document.querySelector('[role="dialog"][aria-modal="true"]')) {
+      document.querySelector('#panel-content h1')?.focus({ preventScroll: true });
+    }
+  }, [current]);
+
   // The first click can arrive before passive effects run. Subscribe as
   // part of mounting the controls, including on a restored history entry.
   useLayoutEffect(() => {
     let previous = location.hash;
     const change = async () => {
-      const next = parseRoute();
+      const next = readRoute();
       const target = location.hash;
-      const switchingView = route.id === 'apps' && route.subtab !== next.subtab
+      const switchingView = current.id === 'apps' && route.subtab !== next.subtab
         && [route.subtab, next.subtab].some(tab => tab?.startsWith('view:'));
-      const switchingGroup = route.id === 'participation' && (next.subtab !== route.subtab || next.detail !== route.detail);
-      if (route.id !== next.id || switchingView || switchingGroup) {
+      const switchingGroup = current.id === 'participation' && (next.subtab !== route.subtab || next.detail !== route.detail);
+      if (current !== next.page || switchingView || switchingGroup) {
         const leave = await canLeavePage();
         if (location.hash !== target) return;
         if (!leave) {
+          setMenuOpen(false);
           history.replaceState(null, '', previous || '#/overview');
           return;
         }
@@ -212,13 +201,14 @@ export function App({ initial }) {
         setLocalChatOpen(false);
         window.scrollTo?.(0, 0);
       }
+      focusHeading.current = current !== next.page;
       previous = location.hash;
       setMenuOpen(false);
       setRoute(next);
     };
     addEventListener('hashchange', change);
     return () => removeEventListener('hashchange', change);
-  }, [route.id, route.subtab, route.detail]);
+  }, [current.id, route.subtab, route.detail]);
 
   // A fresh backup browser has no profile language for polling to apply.
   const uninitialized = overview.onboarding?.configExists === false;
@@ -227,9 +217,10 @@ export function App({ initial }) {
     if (overview.config.valid) rememberSetupLanguage(null);
   }, [overview.config.valid]);
   useEffect(() => {
-    document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
+    const title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
+    document.title = wizardActive ? title : current.label() + ' · ' + title;
     setIdentityName(overview.identityName);
-  }, [overview.lang, overview.identityName, wizardActive]);
+  }, [overview.lang, overview.identityName, wizardActive, current]);
   // Check GitHub Releases gently once in desktop mode.
   useEffect(() => {
     if (!overview.desktop?.desktop) return;
@@ -268,9 +259,6 @@ export function App({ initial }) {
     `;
   }
 
-  const groups = navGroups();
-  const flat = groups.flatMap(g => g.items.map(item => ({ group: g.label, id: item[0], label: item[1], Page: item[2] })));
-  const current = flat.find(item => item.id === route.id) ?? flat[0];
   const Page = current.Page;
   const state = runtimeState(overview, live, Boolean(error));
   const accessLost = error?.status === 401 || error?.status === 403;
@@ -304,13 +292,18 @@ export function App({ initial }) {
     if (current.id !== 'overview') location.hash = '#/overview';
   };
 
+  const navigation = { route, desktop, collapsed, toggle };
+  // Choosing the existing address has no hashchange to dismiss the menu.
+  const selectMobile = event => {
+    if (event.currentTarget.hash === location.hash) setMenuOpen(false);
+  };
   return html`<div class="shell">
     <aside class="side">
       <a class="brand" href="#/overview">
         <span class="brand-moon" aria-hidden="true"></span>
         <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
       </a>
-      <${Navigation} groups=${groups} current=${current} desktop=${desktop} />
+      <${Navigation} ...${navigation} />
     </aside>
 
     <div class=${current.id === 'conversations' ? 'workspace conversation-workspace' : 'workspace'}>
@@ -343,7 +336,7 @@ export function App({ initial }) {
         ${updateInfo?.updateAvailable && !updateDismissed ? html`
           <div class="update-banner">
             <strong>${t(`v${updateInfo.latestVersion} is available`, `有新版本 v${updateInfo.latestVersion}`)}</strong>
-            <div class="row wrap" style="gap:8px">
+            <div class="row wrap update-actions">
               <button type="button" class="primary tiny" onClick=${() => openExternalUrl(updateInfo.releaseUrl)}>${t('Download update ↗', '前往下载新版 ↗')}</button>
               <button type="button" class="ghost tiny" onClick=${() => setUpdateDismissed(true)}>${t('Dismiss', '稍后')}</button>
             </div>
@@ -355,6 +348,7 @@ export function App({ initial }) {
           stale=${Boolean(error)}
           accessLost=${accessLost}
           onSetup=${overview.onboarding ? () => setWizardActive(true) : undefined}
+          sections=${html`<${PageSections} route=${route} />`}
           detail=${route.detail}
           overview=${overview}
           live=${live}
@@ -367,8 +361,8 @@ export function App({ initial }) {
         <//>
       </main>
     </div>
-    ${menuOpen ? html`<${Modal} class="nav-dialog" title=${t('Qiuyue OS', '秋月 OS')} onClose=${() => setMenuOpen(false)}>
-      <div class="mobile-navigation"><${Navigation} groups=${groups} current=${current} desktop=${desktop} onSelect=${() => setMenuOpen(false)} /></div>
+    ${menuOpen ? html`<${Modal} class="nav-dialog" restoreFocus=${() => !focusHeading.current} title=${t('Qiuyue OS', '秋月 OS')} onClose=${() => setMenuOpen(false)}>
+      <div class="mobile-navigation"><${Navigation} ...${navigation} onSelect=${selectMobile} /></div>
     <//>` : null}
     ${localChatOpen && localChatInstance && !accessLost ? html`<${AppViewModal}
       key=${JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, localChatInstance.accountId])}

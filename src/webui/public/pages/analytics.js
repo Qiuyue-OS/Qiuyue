@@ -362,9 +362,9 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
         </select>
         <button class="primary" disabled=${!!busy || !dirty} onClick=${save}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save rates', '保存单价')}</button>`}>
 
-      ${!usd ? html`<div class="note warn" style="margin-bottom:16px">${t('Automatic lookup requires USD. Other currencies use manual rates.', '自动获取仅支持 USD，其他币种请手动填写。')}</div>` : null}
+      ${!usd ? html`<div class="note warn pricing-note">${t('Automatic lookup requires USD. Other currencies use manual rates.', '自动获取仅支持 USD，其他币种请手动填写。')}</div>` : null}
 
-      ${missingObserved.length ? html`<div class="note" style="margin-bottom:16px">
+      ${missingObserved.length ? html`<div class="note pricing-note">
         <div class="row between wrap">
           <div class="row wrap">
             <span class="small">${t('Models seen in usage without rates:', '用量中出现但尚未设置单价的模型：')}</span>
@@ -375,11 +375,11 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
       </div>` : null}
 
       ${busy === 'lookup' ? html`<p class="muted small" role="status">${t('Looking up rates…', '正在获取单价…')}</p>` : null}
-      ${failures.length ? html`<div class="note warn" role="status" style="margin-bottom:16px">
+      ${failures.length ? html`<div class="note warn pricing-note" role="status">
         ${failures.map(item => html`<div key=${item.key}><strong class="mono">${item.key}</strong> · ${lookupError(item.error)}</div>`)}
       </div>` : null}
 
-      ${keys.length ? html`<div class="table-wrap" role="region" tabindex="0" aria-label=${t('Model pricing rates', '模型计费单价')} style="margin-top:0"><table class="table small pricing-rates">
+      ${keys.length ? html`<div class="table-wrap usage-table" role="region" tabindex="0" aria-label=${t('Model pricing rates', '模型计费单价')}><table class="table small pricing-rates">
         <thead><tr>
           <th>${t('Provider / model', '供应商 / 模型')}</th>
           ${fields.map(([field, label]) => html`<th key=${field}>${label}</th>`)}
@@ -534,7 +534,7 @@ export function AnalyticsPage({ subtab, overview } = {}) {
 
       <${Card} title=${t('Breakdown by model & purpose', '按模型与用途汇总')}
         actions=${html`<button class="ghost tiny" onClick=${() => setTab('pricing')}>${t('Edit pricing rates', '编辑单价')}</button>`}>
-        ${modelGroups.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} role="region" tabindex="0" aria-label=${t('Breakdown by model & purpose', '按模型与用途汇总')} style="margin-top:0"><table class="table small">
+        ${modelGroups.length ? html`<div class=${withPlan ? 'table-wrap usage-table plan-usage' : 'table-wrap usage-table'} role="region" tabindex="0" aria-label=${t('Breakdown by model & purpose', '按模型与用途汇总')}><table class="table small">
           <thead><tr>${modelColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${modelGroups.map(row => html`<tr>
             <td data-label=${modelColumns[0]}><strong>${purposeName(purposeOf(row))}</strong><div class="mono muted model-name">${row.provider}/${row.model}</div><${Billing} row=${row} /></td>
@@ -549,7 +549,7 @@ export function AnalyticsPage({ subtab, overview } = {}) {
       <//>
 
       <${Card} title=${t('Heaviest thoughts & requests', '高开销调用排行')} subtitle=${t('Top 15 requests in this window ranked by estimated cost or total tokens.', '按估算费用或总 token 数排列的前 15 次请求。')}>
-        ${data.topRequests.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} role="region" tabindex="0" aria-label=${t('Heaviest thoughts & requests', '高开销调用排行')} style="margin-top:0"><table class="table small">
+        ${data.topRequests.length ? html`<div class=${withPlan ? 'table-wrap usage-table plan-usage' : 'table-wrap usage-table'} role="region" tabindex="0" aria-label=${t('Heaviest thoughts & requests', '高开销调用排行')}><table class="table small">
           <thead><tr>${requestColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${data.topRequests.map(req => html`<tr key=${req.callId}>
             <td data-label=${requestColumns[0]} class="mono nowrap">${fullDate(req.at)}</td>

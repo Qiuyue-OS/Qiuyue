@@ -67,7 +67,7 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
         <label class="check small"><input type="checkbox" checked=${includeHistorical} onChange=${event => { setOffset(0); setIncludeHistorical(event.currentTarget.checked); }} />${t('Include historical', '含历史版本')}</label>
         <button type="submit">${t('Search', '搜索')}</button>
         <button type="button" class="ghost" disabled=${state.loading} onClick=${state.reload}>${t('Refresh', '刷新')}</button>
-        ${data?.stats ? html`<span class="muted small" style="margin-left:auto">${t(`${number(data.stats.active)} entries`, `共 ${number(data.stats.active)} 篇`)}${data.stats.latestAt ? ` · ${t('updated', '最近更新')} ${ago(data.stats.latestAt)}` : ''}</span>` : null}
+        ${data?.stats ? html`<span class="muted small diary-total">${t(`${number(data.stats.active)} entries`, `共 ${number(data.stats.active)} 篇`)}${data.stats.latestAt ? ` · ${t('updated', '最近更新')} ${ago(data.stats.latestAt)}` : ''}</span>` : null}
       </div>
     </form>
 
@@ -185,7 +185,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
           <${Icon} name="search" />
           <input type="search" value=${query} placeholder=${t('Filter people or impressions…', '搜索人物昵称、ID 或印象…')} onInput=${event => setQuery(event.currentTarget.value)} />
         </div>
-        <div class="row between muted small" style="margin-top:8px">
+        <div class="row between muted small">
           <span>${t(plural(people.length, 'person', 'people'), `${people.length} 位人物`)}</span>
           <button class="ghost tiny" onClick=${directory.reload}>${t('Refresh', '刷新')}</button>
         </div>
@@ -246,12 +246,12 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
             const personRatio = profile.personCharsUsed / (profile.personCharsLimit || 1);
             const scopeRatio = profile.scopeCharsUsed / (profile.scopeCharsLimit || 1);
             const nearCap = personRatio >= 0.8 || scopeRatio >= 0.8;
-            return html`<details style="margin-top:12px" open=${nearCap}>
-              <summary class="small muted" style="cursor:pointer">
+            return html`<details class="person-capacity" open=${nearCap}>
+              <summary class="small muted">
                 ${t('Memory capacity', '记忆容量')}
                 ${nearCap ? html` <${Badge} kind=${scopeRatio >= 0.9 ? 'bad' : 'warn'}>${Math.round(Math.max(personRatio, scopeRatio) * 100)}%<//>` : null}
               </summary>
-              <div class="person-budgets" style="margin-top:10px">
+              <div class="person-budgets">
                 <div>
                   <div class="row between small">
                     <span class="muted" title="development.personChars">${t('In-view budget', '单轮上下文预算')}</span>
@@ -274,7 +274,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
         <${Card} title=${t('Cross-platform identity links', '跨平台身份关联')}
           subtitle=${t('Link accounts of the same person to share impressions across platforms.', '关联同一人的不同账号，在各平台共享对这个人的印象。')}>
           <${TechnicalField} key=${profile.personRef} label=${t('This account', '当前账号')} value=${profile.personRef} />
-          ${profile.linkedAccounts?.length ? html`<div class="compact-list" style="margin-bottom:12px">
+          ${profile.linkedAccounts?.length ? html`<div class="compact-list person-accounts">
             ${profile.linkedAccounts.map(peer => html`<div key=${peer.personRef} class="compact-list-item row between wrap">
               <span class="row wrap">
                 <${Badge} kind="info">${peer.platform}<//>
@@ -284,9 +284,9 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
               <${TechnicalField} label=${t('Linked account', '关联账号')} value=${peer.personRef} />
               ${peer.direct ? html`<button type="button" class="ghost tiny danger" disabled=${!daemonRunning || linkBusy} onClick=${() => unlinkPerson(peer.personRef)}>${t('Unlink', '解除关联')}</button>` : null}
             </div>`)}
-          </div>` : html`<p class="muted small" style="margin-bottom:12px">${t('No linked accounts on other platforms yet.', '暂未关联其他平台的账号。')}</p>`}
+          </div>` : html`<p class="muted small person-accounts">${t('No linked accounts on other platforms yet.', '暂未关联其他平台的账号。')}</p>`}
           <form class="row wrap" onSubmit=${linkPerson}>
-            <input class="mono" style="flex:1;min-width:220px" list="people-link-candidates" value=${linkTarget}
+            <input class="mono person-link-target" list="people-link-candidates" value=${linkTarget}
               disabled=${!daemonRunning || linkBusy}
               placeholder=${daemonRunning ? t('Pick or enter an account ID (e.g. telegram:user:12345)', '选择或输入平台账号（如 telegram:user:12345）') : t('Start the daemon to manage identity links', '请先启动常驻进程以管理身份关联')}
               onInput=${event => setLinkTarget(event.currentTarget.value)} spellcheck="false" />
@@ -321,8 +321,8 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
 
           ${profile.impressionIndex.length ? html`
             <div class="folded-index-box">
-              <div class="row between wrap" style="margin-bottom:10px">
-                <h3 style="margin:0">${t(`More impressions (${profile.impressionIndex.length})`, `更多印象（${profile.impressionIndex.length}）`)}</h3>
+              <div class="row between wrap">
+                <h3>${t(`More impressions (${profile.impressionIndex.length})`, `更多印象（${profile.impressionIndex.length}）`)}</h3>
               </div>
               <div class="folded-index-list">
                 ${profile.impressions.filter(i => !i.inView).map(entry => html`
@@ -353,13 +353,13 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
                     </span>
                     <span class="muted small mono">${time(mem.createdAt, false)}</span>
                   </div>
-                  <p class="small muted clamp" style="margin:6px 0 0">${mem.content}</p>
+                  <p class="small muted clamp person-memory">${mem.content}</p>
                 </div>`)}
             </div>` : html`<p class="muted small">${t('No related experiences or notes yet.', '还没有关联的经历或随笔。')}</p>`}
           <//>
 
           <${Card} title=${t('Recent activity', '近期互动')} subtitle=${t('Conversations and recent messages observed from this person.', '参与过的会话与最近观察到的消息。')}>
-            ${profile.interactions.conversations.length ? html`<div class="chips" style="margin:0 0 14px">
+            ${profile.interactions.conversations.length ? html`<div class="chips person-conversations">
               ${profile.interactions.conversations.map(conv => html`<span key=${conv.ref} class="chip small">${chat(conv.ref, conv.name)} <strong>${conv.count}</strong></span>`)}
             </div>` : null}
             ${profile.interactions.recentEvents.length ? html`<div class="compact-list">
@@ -372,7 +372,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
                       preview: { sender: profile.name, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
                     })}>${t('+ Replay case', '+ 存为回放')}</button>
                   </div>
-                  <p class="small pre clamp" style="margin:5px 0 0">${ev.text}</p>
+                  <p class="small pre clamp person-message">${ev.text}</p>
                 </div>`)}
             </div>` : html`<p class="muted small">${t('No recent chat events stored.', '近期没有互动记录。')}</p>`}
           <//>
@@ -386,7 +386,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
                   <button class="link" onClick=${() => onInspect(mem.id)}>${mem.title}</button>
                   <span class="muted small mono">${fullDate(mem.createdAt)}</span>
                 </div>
-                <p class="small muted clamp" style="margin:4px 0 0">${mem.content}</p>
+                <p class="small muted clamp person-history">${mem.content}</p>
               </div>`)}
           </div>
         <//>` : null}

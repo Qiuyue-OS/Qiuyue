@@ -115,7 +115,7 @@ function DayOverview({ state, clock }) {
     <div class="chron-cover">
       <div>
         <div class="eyebrow">${day === report.today ? t('Today at a glance', '今日速览') : t('Day at a glance', '当日速览')} · ${timeZone}</div>
-        <h1>${t(`A day with ${identityName}`, `${identityName}的一天`)}</h1>
+        <h2>${t(`A day with ${identityName}`, `${identityName}的一天`)}</h2>
         <p>${dayLabel(day)}</p>
         ${partial ? state.error ? html`<div role="alert" class="row wrap small">
           ${t('Could not load the rest of the day.', '当天记录未能补全。')}
@@ -354,13 +354,15 @@ export function useCurrentLive(overview, snapshot) {
   return { revision, live };
 }
 
-export function ChroniclePage({ subtab, live, overview }) {
+export function ChroniclePage({ sections, subtab, live, overview }) {
   const revision = useForgetRevision(overview, live);
   const [includeFiction, setIncludeFiction] = useState(true);
   const [filter, setFilter] = useState('all');
   const [newest, setNewest] = useState(false);
   // Discard both reads and the inspectors immediately, retaining only view preferences.
-  return html`<${ChronicleView} instanceMeta=${overview?.instanceMeta} key=${revision} ...${{ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
+  return html`<h1 tabindex="-1">${t('Life chronicle', '生活记录')}</h1>
+    ${sections}
+    <${ChronicleView} instanceMeta=${overview?.instanceMeta} key=${revision} ...${{ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
 }
 
 // The first callback runs before paint. Give the committed view a frame before
