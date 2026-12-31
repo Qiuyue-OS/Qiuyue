@@ -13,14 +13,13 @@
   --side-width: 218px;
   display: grid;
   grid-template-columns: var(--side-width) minmax(0, 1fr);
-  min-height: 100vh;
+  min-height: calc(100dvh - var(--nav-height));
   background: var(--bg);
 }
 .side {
   position: sticky;
-  top: 0;
-  height: 100vh;
-  height: 100dvh;
+  top: var(--nav-height);
+  height: calc(100dvh - var(--nav-height));
   display: flex;
   flex-direction: column;
   padding: var(--space-card) var(--space-row) var(--space-group);
@@ -78,13 +77,6 @@ button.nav-label:focus-visible { outline-color: var(--side-text); }
   font-weight: 600;
 }
 :is(.side,.mobile-navigation) nav a:focus-visible { outline-color: var(--side-text); }
-:is(.side,.mobile-navigation) nav a.life-link {
-  color: var(--side-strong);
-  background: var(--side-hover);
-  border: 1px solid var(--side-line);
-}
-.life-link .ui-icon:last-child { margin-inline-start: auto; transform: rotate(-45deg); }
-
 .side-foot { margin-top: auto; padding-top: var(--space-row); }
 .side-foot::before { content: ""; display: block; border-top: 1px solid var(--side-line); margin: 0 var(--space-item) var(--space-item); }
 .side-foot a, .side-foot button.ghost { font-size: var(--type-label); width: 100%; }
@@ -151,18 +143,48 @@ button.nav-trigger { display: none; }
 .dot.warn { background: var(--warn); }
 .dot.bad { background: var(--bad); }
 
-.workspace { min-width: 0; display: flex; flex-direction: column; }
+.workspace { --nav-height: 76px; min-width: 0; min-height: 100dvh; display: flex; flex-direction: column; }
+.daily-shell { min-height: 0; flex: 1; display: flex; flex-direction: column; }
+.daily-nav { display: flex; align-self: stretch; gap: clamp(18px, 3vw, 44px); }
+.daily-nav .nav-short { display: none; }
+.daily-nav a, .area-link {
+  display: flex; align-items: center; position: relative; gap: var(--space-compact);
+  color: var(--text); font-size: var(--type-body); font-weight: 500; text-decoration: none; white-space: nowrap;
+}
+.daily-nav a:is([aria-current], :hover), .area-link:is([aria-current], :hover) { color: var(--accent); opacity: 1; }
+.daily-nav a[aria-current] { font-weight: 650; }
+.daily-nav a[aria-current]::after {
+  content: ""; position: absolute; inset: auto 0 -1px; height: 3px;
+  border-radius: var(--radius-mark); background: currentColor;
+}
+.area-link { font-size: var(--type-body); color: var(--muted); min-height: 36px; padding-inline: var(--space-control); }
+.topbar .resident-link { flex: none; line-height: 1; }
+.resident-icon {
+  display: grid; place-items: center; width: 42px; height: 42px; border-radius: var(--radius-round);
+  background: var(--accent-soft); color: var(--accent); object-fit: cover;
+}
+.resident-icon .ui-icon { width: 22px; height: 22px; }
+.resident-state { display: grid; min-width: 0; justify-items: start; gap: var(--space-hairline); }
+.resident-state .identity-name { max-width: 100%; font-size: var(--type-heading); line-height: 1.4; }
+.resident-state .connection-state { max-width: 100%; }
+.resident-state .connection-state > span:last-child {
+  min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
+}
+.topbar .appearance-label, .topbar .top-chat-label { display: none; }
+.topbar .theme-trigger, .topbar .topbar-right .top-chat { width: 36px; height: 36px; justify-content: center; padding: 0; }
+.topbar .theme-chip { height: 16px; width: 16px; }
+
 
 .topbar {
   --topbar-pad-x: 32px;
   position: sticky;
   top: 0;
   z-index: 12;
-  min-height: 56px;
-  padding: 9px calc(var(--topbar-pad-x) + var(--modal-scrollbar-width, 0px)) 9px var(--topbar-pad-x);
+  min-height: var(--nav-height);
+  padding: 0 calc(var(--topbar-pad-x) + var(--modal-scrollbar-width, 0px)) 0 var(--topbar-pad-x);
   margin-right: calc(-1 * var(--modal-scrollbar-width, 0px));
-  display: flex;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr);
   align-items: center;
   gap: var(--space-field);
   border-bottom: 1px solid var(--line);
@@ -193,7 +215,7 @@ button.nav-trigger { display: none; }
 }
 .live-notice .ui-icon { width: 12px; height: 12px; }
 .live-notice-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.topbar-right { flex-shrink: 0; gap: var(--space-compact); }
+.topbar-right { justify-self: end; flex-shrink: 0; gap: var(--space-compact); }
 .topbar-right a { text-decoration: none; }
 .topbar-right .top-chat {
   min-height: 34px;

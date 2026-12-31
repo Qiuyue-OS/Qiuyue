@@ -15,7 +15,7 @@
 }
 .diary-day-rail {
   position: sticky;
-  top: 76px;
+  top: calc(var(--nav-height) + var(--space-card));
   display: flex;
   flex-direction: column;
   gap: var(--space-tight);
@@ -99,9 +99,9 @@
 }
 .people-list-panel {
   position: sticky;
-  top: 72px;
+  top: calc(var(--nav-height) + var(--space-group));
   padding: var(--space-row);
-  max-height: calc(100dvh - 96px);
+  max-height: calc(100dvh - var(--nav-height) - var(--space-layout));
   display: flex;
   flex-direction: column;
 }

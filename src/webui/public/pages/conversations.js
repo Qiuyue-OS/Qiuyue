@@ -1,9 +1,9 @@
 import { useId } from 'preact/hooks';
-import { api, html, Modal, t, time, useLayoutEffect, useRef, useState } from '../lib.js';
+import { api, html, Modal, t, time, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { TechnicalDetails } from '../technical-details.js';
 import { useUnsavedChanges } from '../navigation.js';
-import { useCurrentLive } from './chronicle.js';
+import { useCurrentLive, useForgetRevision } from './chronicle.js';
 import { runtimeState } from '../runtime-state.js';
 import { AppViewModal, buildLocalChatInstance } from './apps.js';
 import { LocalChatComposer, ReplySummary, ThoughtXray, useChatScroll } from '../local-chat.js';
@@ -93,6 +93,12 @@ function localTarget(overview, room) {
 
 // Never let a reused key transfer a draft to a different instance or room.
 const draftKey = room => JSON.stringify([room.key, room.instanceId, room.conversationRef]);
+
+// The mobile page heading receives focus when the room opens. Only the
+// enclosing summary itself should respond to keyboard disclosure commands.
+function keepHeadingClosed(event) {
+  if (event.key === 'Enter' || event.key === ' ') event.preventDefault();
+}
 
 function ConversationsHeading() {
   return html`<h1 tabindex="-1">${t('Conversations', '对话')}</h1>`;
@@ -230,7 +236,7 @@ function sameSpeaker(a, b) {
   return a.speakerRole !== 'peer' && a.speakerName === b.speakerName;
 }
 
-function Message({ item, previous, identity, group, room, compactNames, inspecting }) {
+function Message({ onPerson, item, previous, identity, group, room, compactNames, inspecting }) {
   const local = room.platform === 'local';
   const resident = item.speakerRole === 'resident';
   const right = local ? item.speakerRole === 'owner' : resident;
@@ -243,7 +249,11 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
   return html`${stamp && html`<time class="thread-stamp" dateTime=${date.toISOString()}>${time(item.at, false)}</time>`}
     <article class=${`conversation-message${right ? ' mine' : ''}${joined ? ' joined' : ''}`}
       data-message=${item.id} aria-label=${label} title=${label}>
-      ${!right && !joined && html`<${Face} name=${name} resident=${resident} room=${room} item=${item} />`}
+      ${!right && !joined && (onPerson && item.speakerRole === 'peer' && nonempty(item.speakerRef)
+        ? html`<button class="ghost speaker-profile" type="button" onClick=${() => onPerson(item.speakerRef)}
+          aria-label=${t(`View impressions of ${name}`, `查看对${name}的印象`)}>
+          <${Face} name=${name} room=${room} item=${item} /></button>`
+        : html`<${Face} name=${name} resident=${resident} room=${room} item=${item} />`)}
       <div class="message-content">
         ${!compactNames && !joined && html`<strong class="message-author" dir="auto">${name}</strong>`}
         <${Quote} reply=${item.replyTo} />
@@ -257,7 +267,7 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
 
 const defaults = { q: '', platform: 'all', type: 'all' };
 
-function Thread({ mobileThread, focusHeader, row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
+function Thread({ preview, discussion, onPerson, mobileThread, focusHeader, row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
   onDirty, locks, invalidate, loaded }) {
   const { title, meta, room, platform } = row;
   const group = useId();
@@ -275,7 +285,7 @@ function Thread({ mobileThread, focusHeader, row, revision, back, overview, live
   // A fresh thread can mount before a previous editor receives its receipt.
   const pendingAtEntry = useRef(sending);
   if (!sending) pendingAtEntry.current = false;
-  const path = `/api/conversations/${encodeURIComponent(room.key)}/messages?` + new URLSearchParams({ limit: '40', revision });
+  const path = `/api/conversations/${encodeURIComponent(room.key)}/messages?` + new URLSearchParams({ limit: preview ? '4' : '40', revision });
   // Uploading and dispatching use the existing local endpoint. Recheck the
   // selected binding just before each step, including after a slow upload.
   const verifyTarget = async () => {
@@ -316,6 +326,16 @@ function Thread({ mobileThread, focusHeader, row, revision, back, overview, live
   const status = page ? computeRoomReplyStatus({
     overview, live, instance, roomId: room.roomId, roomType: room.chatType, conversationRef: room.conversationRef, lastSent: sent,
   }) : null;
+  // Only offer a conversation starter for a drawing actually delivered to
+  // this private thread. Operator gallery access alone is not a share.
+  const shared = preview && canChat && compactNames
+    ? items.flatMap(item => (Array.isArray(item.media) ? item.media : []).filter(media => media?.kind === 'drawing')
+      .map(media => mediaUrl(media, room, item))).filter(Boolean).join(' ') : '';
+  const setShared = discussion?.setShared;
+  useLayoutEffect(() => {
+    setShared?.(shared);
+    return () => setShared?.('');
+  }, [setShared, shared]);
   const needsCheck = last?.delivery?.needsVerification || waiting(last?.delivery?.status);
   const showStatus = status && !error && !needsCheck && !['idle', 'replied'].includes(status.kind)
     && (instance || status.href || status.kind === 'silent');
@@ -327,17 +347,17 @@ function Thread({ mobileThread, focusHeader, row, revision, back, overview, live
   };
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState('');
-  const shown = query ? items.filter(item => [item.text, item.replyTo?.text].some(text =>
+  const shown = preview ? items.slice(-1) : query ? items.filter(item => [item.text, item.replyTo?.text].some(text =>
     text?.toLowerCase().includes(query.trim().toLowerCase()))) : items;
   return html`<section class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>
-    <header class="thread-head">
+    ${!preview && html`<header class="thread-head">
       <button class="icon ghost conversation-back" aria-label=${t('Back to conversations', '返回对话列表')}
         disabled=${locked} onClick=${back}><${Icon} name="previous" /></button>
       <${Face} name=${title} resident=${row.resident} group=${row.group} room=${room} />
       <div class="conversation-lines" ref=${header} tabindex="-1"
         title=${t('Conversation details, timestamps and receipts', '对话信息、消息时间与回执')}>
         <${TechnicalDetails} group=${info} onExpand=${setInspecting}
-          summary=${html`${mobileThread ? html`<h1 tabindex="-1" dir="auto">${title}</h1>` : html`<h2 dir="auto">${title}</h2>`}<small>${meta}</small>`}
+          summary=${html`${mobileThread ? html`<h1 tabindex="-1" dir="auto" onKeyDown=${keepHeadingClosed}>${title}</h1>` : html`<h2 dir="auto">${title}</h2>`}<small>${meta}</small>`}
           fields=${[[t('Instance', '实例标识'), room.instanceId], [t('Account', '账号标识'), room.accountId],
             [t('Conversation', '会话标识'), room.conversationRef]]} />
       </div>
@@ -353,7 +373,7 @@ function Thread({ mobileThread, focusHeader, row, revision, back, overview, live
       ${canChat && html`<button class="icon ghost" type="button" disabled=${locked}
         title=${t('Local rooms and group simulation', '本地房间与模拟群聊')} aria-label=${t('Local rooms and group simulation', '本地房间与模拟群聊')}
         onClick=${() => setManage(true)}><${Icon} name="people" /></button>`}
-    </header>
+    </header>`}
     <div class="thread-body">
       ${search && html`<input type="search" class="thread-search" autoFocus value=${query}
         aria-label=${t('Search loaded messages', '搜索已加载的消息')} placeholder=${t('Search loaded messages', '搜索已加载的消息')}
@@ -366,10 +386,11 @@ function Thread({ mobileThread, focusHeader, row, revision, back, overview, live
           <div class="thread-stream" role="log" tabindex="0" aria-label=${t('Messages', '聊天记录')}
             ref=${scroll.ref} onScroll=${scroll.remember}>
             <div class="thread-timeline">
-              ${page.hasMore && html`<button type="button" class="ghost tiny thread-more" disabled=${history.loading}
+              ${!preview && page.hasMore && html`<button type="button" class="ghost tiny thread-more" disabled=${history.loading}
                 onClick=${history.more}>${t('Earlier messages', '更早的消息')}</button>`}
-              ${shown.length ? shown.map((item, index) => html`<${Message} key=${item.id} item=${item} previous=${shown[index - 1]}
+              ${shown.length ? shown.map((item, index) => html`<${Message} onPerson=${onPerson} key=${item.id} item=${item} previous=${shown[index - 1]}
                 identity=${identity} group=${group} room=${room} compactNames=${compactNames} inspecting=${inspecting} />`)
+                : preview ? html`<p class="muted">${t(`Say hello to ${identity}.`, `和${identity}打个招呼吧。`)}</p>`
                 : html`<div class="read-notice">${query ? t('No matches in loaded messages', '已加载的消息中没有匹配内容') : t('No messages yet', '暂无消息')}</div>`}
             </div>
           </div>
@@ -377,7 +398,7 @@ function Thread({ mobileThread, focusHeader, row, revision, back, overview, live
         </div>`}
       ${pendingAtEntry.current ? html`<p class="read-notice" role="status">${t('Waiting for the send result…', '正在等待发送结果…')}</p>`
         : canChat ? html`<div class="thread-dock">
-        <${LocalChatComposer} compact editSender=${editSender} showSender=${!compactNames} roomId=${room.roomId} group=${row.group} instance=${instance}
+        <${LocalChatComposer} compact starter=${discussion?.starter} editSender=${editSender} showSender=${!compactNames} roomId=${room.roomId} group=${row.group} instance=${instance}
           draftKey=${draftKey(room)} drafts=${drafts} onDirty=${onDirty} ...${locks}
           canUpload=${room.capabilities.canUpload === true} conversationRef=${room.conversationRef} verifyTarget=${verifyTarget}
           blocked=${manage} onInvalid=${invalidate} onSent=${sentMessage} error=${error} setError=${setError} />
@@ -403,23 +424,47 @@ function useNarrow() {
   return narrow;
 }
 
+// One in-memory draft map for Now and Conversations. No private text,
+// attachments or actor identifiers are persisted in browser storage.
+export function useConversationDrafts(overview, live, denied) {
+  const revision = useForgetRevision(overview, live);
+  const valid = !denied && overview.config.valid;
+  const [dirty, setDirty] = useState(null);
+  const session = useMemo(() => {
+    const id = Symbol();
+    const drafts = new Map();
+    const update = value => setDirty(current => value ? id : current === id ? null : current);
+    return { id, drafts, revision: null, setDirty: update, clear() { drafts.clear(); update(false); } };
+  }, [valid, overview.config.hash, overview.forgetRevision?.dbId, revision]);
+  useUnsavedChanges(dirty === session.id, '', true);
+  return session;
+}
+
 // Keep only unsent edits and their navigation guard through a failed poll.
 // Unmounting Directory aborts its reads, closes private views and retires
 // the composer. Recovery must read both the directory and the target again.
-function DraftScope({ stale, ...props }) {
+function DraftScope({ stale, draftSession, ...props }) {
   const [dirty, setDirty] = useState(false);
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
-  const drafts = useRef(new Map()).current;
-  const revision = useRef();
-  useUnsavedChanges(dirty || sending || reading, sending
+  const local = useRef({ drafts: new Map(), revision: null, setDirty });
+  const session = draftSession ?? local.current;
+  const { drafts } = session;
+  // A confirmed departure during an upload or send explicitly discards
+  // drafts. Never put the in-flight message back in a fresh composer.
+  const pending = useRef(false);
+  pending.current = sending || reading;
+  useLayoutEffect(() => () => {
+    if (pending.current) draftSession?.clear();
+  }, [draftSession]);
+  useUnsavedChanges((!draftSession && dirty) || sending || reading, sending
     ? t('Delivery is unconfirmed. Leave and discard drafts? Check the conversation before resending.',
       '发送结果待核实。确定离开并放弃草稿？请先核对记录再决定是否重发。')
     : t('Discard unsent drafts and leave conversations?', '离开对话并放弃未发送的草稿？'));
-  if (stale) return html`<${ConversationsHeading} /><p class="read-notice" role="status">${t('Waiting for a fresh status.', '正在等待最新状态。')}</p>`;
+  if (stale) return html`${!props.preview && html`<${ConversationsHeading} />`}<p class="read-notice" role="status">${t('Waiting for a fresh status.', '正在等待最新状态。')}</p>`;
   const checkDrafts = page => {
-    if (revision.current !== page.revision) drafts.clear();
-    revision.current = page.revision;
+    if (session.revision !== page.revision) drafts.clear();
+    session.revision = page.revision;
     for (const room of page.items) {
       const key = draftKey(room);
       const draft = drafts.get(key);
@@ -427,13 +472,13 @@ function DraftScope({ stale, ...props }) {
         drafts.delete(key);
       }
     }
-    setDirty(drafts.size > 0);
+    session.setDirty(drafts.size > 0);
   };
-  return html`<${Directory} ...${props} drafts=${drafts} onDirty=${setDirty} checkDrafts=${checkDrafts}
+  return html`<${Directory} ...${props} drafts=${drafts} onDirty=${session.setDirty} checkDrafts=${checkDrafts}
     locks=${{ sending, setSending, reading, setReading }} />`;
 }
 
-function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidate, loaded, preferences,
+function Directory({ preview, discussion, onPerson, overview, live, refresh, subtab, onOpenLocalChat, invalidate, loaded, preferences,
   drafts, onDirty, checkDrafts, locks }) {
   const [filters, update] = useState(preferences.filters);
   const [choice, choose] = useState(preferences.choice);
@@ -443,12 +488,13 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
   const listRef = useRef(null);
   const platforms = useRef([]);
   const narrow = useNarrow();
-  const direct = subtab === 'local';
+  const direct = preview || subtab === 'local';
   const mobileThread = narrow && (subtab === 'thread' || direct);
   const identity = overview.identityName || t('Digital Life', '数字生命');
   const primary = buildLocalChatInstance(overview.onboarding);
   const { q, platform, type } = filters;
-  const params = new URLSearchParams({ platform, type, limit: '40' });
+  const params = new URLSearchParams(preview
+    ? { platform: 'local', type: 'private', limit: String(overview.onboarding.localChatInstances.length) } : { platform, type, limit: '40' });
   if (q.trim()) params.set('q', q.trim());
   const data = useProjection({
     path: '/api/conversations?' + params, overview, delay: q ? 180 : 0,
@@ -504,11 +550,14 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
   // the focused list heading when a deep link finishes loading.
   const focusHeader = document.activeElement?.matches?.('.conversation-row')
     || (mobileThread && document.activeElement?.matches?.('.conversation-filters h1'));
-  return html`<div class=${`conversation-layout${detail ? ' has-detail' : ''}`}>
-    <${ConversationList} showHeading=${!mobileThread || !detail} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
+  if (preview && !detail) return data.page
+    ? html`<a href="#/apps">${t('Check Local Chat settings', '检查本地对话设置')}</a>`
+    : html`<${ReadNotice} error=${data.error} retry=${data.reload} />`;
+  return html`<div class=${preview ? 'now-preview' : `conversation-layout${detail ? ' has-detail' : ''}`}>
+    ${!preview && html`<${ConversationList} showHeading=${!mobileThread || !detail} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
       selected=${selected?.room.key} select=${select} data=${data} drafts=${drafts} identity=${identity} locked=${locked}
-      listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady} />
-    ${detail ? html`<${Thread} mobileThread=${mobileThread} focusHeader=${focusHeader} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
+      listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady} />`}
+    ${detail ? html`<${Thread} preview=${preview} discussion=${discussion} onPerson=${onPerson} mobileThread=${mobileThread} focusHeader=${focusHeader} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
       selected.room.readOnly, selected.room.capabilities?.canSend, selected.room.capabilities?.canUpload])}
       row=${selected} revision=${data.page.revision} overview=${overview} live=${live} refresh=${refresh}
       reloadList=${data.reload} identity=${identity} back=${back} drafts=${drafts} positions=${positions}
@@ -531,6 +580,7 @@ function ConversationSession(props) {
   const retried = useRef(false);
   const reload = () => { setError(null); reset(n => n + 1); };
   const invalidate = status => {
+    props.draftSession?.clear();
     if (status === 409 && !retried.current) {
       retried.current = true;
       reload();
@@ -539,7 +589,7 @@ function ConversationSession(props) {
       setError({ status });
     }
   };
-  if (error) return html`<${ConversationsHeading} /><${ReadNotice} error=${error} retry=${reload} />`;
+  if (error) return html`${!props.preview && html`<${ConversationsHeading} />`}<${ReadNotice} error=${error} retry=${reload} />`;
   return html`<${DraftScope} key=${generation} preferences=${preferences.current}
     ...${props} invalidate=${invalidate} loaded=${() => { retried.current = false; }} />`;
 }

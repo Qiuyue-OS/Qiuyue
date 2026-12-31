@@ -459,7 +459,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     <header class="overview-head">
       <h1 tabindex="-1">${t('Overview', '运行总览')}</h1>
       <${Tabs} value=${tab} onChange=${setTab} tabs=${[
-        ['now', t('Now', '此刻')],
+        ['now', t('Status', '运行状态')],
         ['timeline', t('All activity', '全部动态')],
         ['logs', t('Logs & trace', '日志与追踪')],
       ]} />

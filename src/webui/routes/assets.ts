@@ -21,7 +21,7 @@ const workbenchStyles = [
   'shell', 'pages/life-access', 'components', 'pages/overview', 'pages/memories', 'pages/analytics',
   'pages/workbench', 'pages/models', 'pages/config', 'editors', 'pages/persona', 'pages/prompt',
   'overlays', 'pages/gallery', 'activity-feed', 'pages/apps', 'chat-composer', 'responsive',
-  'wizard', 'local-chat', 'pages/chronicle', 'onboarding', 'participation', 'life/share', 'conversations',
+  'wizard', 'local-chat', 'pages/chronicle', 'onboarding', 'participation', 'life/share', 'conversations', 'pages/now',
 ];
 export function workbenchCss() {
   return Buffer.concat(workbenchStyles.map(name => readFileSync(resolve(publicDir, name + '.css'))));

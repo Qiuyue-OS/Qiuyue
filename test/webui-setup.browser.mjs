@@ -138,7 +138,8 @@ async function run(lang, width, theme, local) {
     assert.equal(config().model.baseUrl, local + '/v1');
     assert.equal(before, readFileSync(secrets, 'utf8'));
     await button('Wake up & start chatting', '启动并开始聊天').click();
-    await page.waitForURL(base + '/life', { timeout: 45_000 });
+    await page.waitForURL(base + '/#/now', { timeout: 45_000 });
+    await page.locator('.now-page .local-chat-composer').waitFor();
     await page.goto(base + '/#/overview');
     await page.locator('.today-costs').waitFor();
     const overview = await (await context.request.get(base + '/api/overview')).json();

@@ -32,6 +32,40 @@ export function AppViewModal(props) {
   return html`<${AppView} key=${props.instance.instanceId} ...${props} live=${live} revision=${revision} />`;
 }
 
+// Daily navigation opens content. Package management, credentials and
+// configuration remain in Apps & accounts, at its original address.
+export function AppLibrary({ overview, live, stale, accessLost, refresh }) {
+  const apps = useAsync(signal => api('/api/apps', { signal }), [overview.config.hash, overview.daemon.running]);
+  const [selected, select] = useState('');
+  const available = (apps.data?.instances ?? []).filter(app => apps.data.daemonRunning
+    && app.state === 'running' && !app.removedFromConfig && app.views?.length);
+  const primary = overview.onboarding?.localChatInstances?.find(instance => instance.enabled);
+  const current = available.find(app => app.instanceId === selected);
+  const counts = new Map();
+  for (const app of available) counts.set(app.appId, (counts.get(app.appId) ?? 0) + 1);
+  const tile = (icon, name, caption) => html`<${Icon} name=${icon} /><span><strong>${name}</strong>
+    <small>${caption}</small></span><${Icon} name="next" />`;
+  return html`<${PageHeader} title=${t('Apps', '应用')}>
+    <a class="button ghost" href="#/apps"><${Icon} name="config" />${t('Apps & accounts', '应用与账号')}</a>
+  <//>
+  <div class="app-library">
+    <a href="/life">${tile('moon', t('Companion view', '陪伴视图'), t('Room, shared stories and alerts', '房间、共同作品与提醒'))}</a>
+    ${!accessLost && available.map(app => {
+      const name = localizeApp(app.appId, app.name, app.description).name;
+      const caption = app.account?.alias || (counts.get(app.appId) > 1
+        ? app.instanceId : app.views.map(view => t(view.title, view.titleZh || view.title)).filter(Boolean).join(' · '));
+      if (app.appId === 'local-chat' && app.instanceId === primary?.instanceId) {
+        return html`<a key=${app.instanceId} href="#/conversations/local">${tile('chat', name, caption)}</a>`;
+      }
+      return html`<button key=${app.instanceId} type="button" onClick=${() => select(app.instanceId)}>
+        ${tile('apps', name, caption)}</button>`;
+    })}
+  </div>
+  ${!apps.data && html`<${Loading} state=${apps} />`}
+  ${current && !accessLost && html`<${AppViewModal} instance=${current} overview=${overview}
+    refresh=${refresh} live=${live} stale=${stale} onClose=${() => select('')} />`}`;
+}
+
 export function AppsPage({ sections, overview, live, refresh, subtab, stale, accessLost } = {}) {
   const info = useAsync(signal => api('/api/apps', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }));

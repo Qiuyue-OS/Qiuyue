@@ -90,7 +90,7 @@ export function DesktopSettings({ desktop, active, refresh }) {
       <${Toggle} value=${draft.autoStartDaemon} disabled=${locked} onChange=${autoStartDaemon => change({ autoStartDaemon })}
         label=${t('Start the runtime service when Qiuyue OS opens', '打开秋月 OS 时自动启动常驻服务')} />
       <${Toggle} value=${draft.openLife} disabled=${locked} onChange=${openLife => change({ openLife })}
-        label=${t('Open Life at launch when local chat is ready', '启动时若本地对话已就绪，直接进入生活界面')} />
+        label=${t('Open Now at launch when local chat is ready', '启动时若本地对话已就绪，打开「此刻」')} />
     </div>` : null}
     <div class="fields">
       <div class="field">

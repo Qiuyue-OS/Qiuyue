@@ -16,7 +16,7 @@ function readChatImage(file) {
 }
 
 export function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError, drafts, onDirty, reading, setReading, draftKey = roomId,
-  blocked = false, compact = false, editSender = false, showSender = false, canUpload = true, conversationRef, onInvalid, verifyTarget }) {
+  starter, blocked = false, compact = false, editSender = false, showSender = false, canUpload = true, conversationRef, onInvalid, verifyTarget }) {
   const saved = drafts.get(draftKey);
   const [senderName, setSenderName] = useState(saved?.senderName ?? instance.settings?.defaultSenderName ?? '');
   const [speaker, setSpeaker] = useState(saved?.speaker ?? 0);
@@ -45,6 +45,14 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
   const picker = useRef(null);
   const busy = useRef(false);
   const disabled = blocked || reading || sending;
+  useLayoutEffect(() => {
+    if (!starter || disabled) return;
+    starter.current = title => {
+      setText(current => current || t(`About “${title}”… `, `说到《${title}》，`));
+      textareaRef.current?.focus();
+    };
+    return () => { starter.current = null; };
+  }, [starter, disabled]);
   const composing = useRef(false);
   const active = useRef(true);
   useLayoutEffect(() => () => { active.current = false; }, []);

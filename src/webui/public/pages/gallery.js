@@ -12,7 +12,7 @@ const size = value => value < 1024 * 1024 ? `${Math.round(value / 1024)} KB` : `
 const name = item => item.title || t('Untitled image', '未命名作品');
 const outcomes = () => ({ success: t('Confirmed', '已成功'), failed: t('Failed', '失败'), unknown: t('Unconfirmed', '结果不确定'), pending: t('In progress', '进行中') });
 
-function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, canEdit }) {
+export function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, canEdit, preview = false }) {
   const [item, setItem] = useState();
   const [draft, setDraft] = useState();
   const [error, setError] = useState();
@@ -71,7 +71,7 @@ function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, canEdit
   };
   const chat = distinctNames([...(item?.sources ?? []).map(src => [src.conversation]), ...(item?.uses ?? []).map(use => [use.target])]);
   const person = distinctNames((item?.sources ?? []).map(src => [src.person, src.name]));
-  return html`<${Modal} wide class="gallery-modal" busy=${busy} title=${item ? name(item) : t('Work details', '作品详情')} onClose=${() => leave(onClose)} footer=${item && !item.deletedAt ? html`
+  return html`<${Modal} wide class="gallery-modal" busy=${busy} title=${item ? name(item) : t('Work details', '作品详情')} onClose=${() => leave(onClose)} footer=${!preview && item && !item.deletedAt ? html`
     <button class="danger" disabled=${busy || !canEdit} onClick=${remove}>${t('Delete', '删除作品')}</button>
     <span class="spacer"></span>
     <button disabled=${busy || !canEdit} type="submit" form="gallery-edit">${busy ? t('Working…', '处理中…') : t('Save changes', '保存修改')}</button>` : null}>
@@ -84,14 +84,15 @@ function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, canEdit
           ${item.timeSource === 'file' ? html`<p class="muted small">${t('Date recovered from the file; creation details are unknown.', '日期来自历史文件，原始创作信息未知。')}</p>` : null}
         </div>
         <form id="gallery-edit" onSubmit=${save} class="gallery-form">
-          <fieldset disabled=${busy || !canEdit || Boolean(item.deletedAt)} onFocusIn=${event => { lastField.current = event.target; }}>
+          ${preview ? html`<p class="gallery-prose" dir="auto">${item.description}</p>`
+            : html`<fieldset disabled=${busy || !canEdit || Boolean(item.deletedAt)} onFocusIn=${event => { lastField.current = event.target; }}>
             <label>${t('Title', '作品名称')}<input value=${draft.title} maxLength="160" placeholder=${t('Untitled image', '未命名作品')} onInput=${event => field('title', event.currentTarget.value)} /></label>
             <label>${t('What the image shows', '实际画面描述')}<textarea rows="4" maxLength="2000" value=${draft.description} placeholder=${t('Describe the actual image, separately from the generation prompt.', '根据实际图片填写，与创作提示词分开。')} onInput=${event => field('description', event.currentTarget.value)} /></label>
             <label>${t('Tags', '标签')}<input value=${draft.tags} placeholder=${t('Separate tags with commas', '用逗号分隔，例如：雨夜，街景，水彩')} onInput=${event => field('tags', event.currentTarget.value)} /></label>
             <label>${t('Personal note', '作品备注')}<textarea rows="2" maxLength="2000" value=${draft.note} onInput=${event => field('note', event.currentTarget.value)} /></label>
             <div class="row wrap"><label class="check"><input type="checkbox" checked=${draft.favorite} onChange=${event => field('favorite', event.currentTarget.checked)} />${t('Favorite', '收藏')}</label><label class="check"><input type="checkbox" checked=${draft.archived} onChange=${event => field('archived', event.currentTarget.checked)} />${t('Archived', '归档')}</label></div>
-          </fieldset>
-          ${!canEdit ? html`<p class="muted small">${t('Start the service to organize works.', '启动服务后可整理作品。')}</p>` : null}
+          </fieldset>`}
+          ${!preview && !canEdit ? html`<p class="muted small">${t('Start the service to organize works.', '启动服务后可整理作品。')}</p>` : null}
           <details open><summary>${t('Creation prompt', '创作提示词')}</summary><p class="gallery-prose">${item.prompt || t('Unknown', '未知')}</p><p class="muted small">${t('Image model', '绘画模型')}：${item.model || t('Unknown', '未知')}${item.transparentBackground ? html` · <${Badge}>${t('Transparent background', '透明背景')}<//>` : null}</p>
             ${item.references?.length ? html`<div class="gallery-refs"><div class="muted small">${t('Reference images', '参考图片')}</div><ul>${item.references.map((ref, idx) => html`<li key=${idx} class="small"><span>${t(`Image ${idx + 1}`, `图 ${idx + 1}`)}：</span>${ref.drawingId ? html`<button type="button" class="link" onClick=${() => leave(() => onSelect?.(ref.drawingId))}>${t('View referenced work', '查看参考作品')}</button>` : ref.url ? t('Image from a link', '链接图片') : t(`Event image #${ref.index ?? 0}`, `事件图片 #${ref.index ?? 0}`)}</li>`)}</ul></div>` : null}
           </details>
@@ -154,7 +155,7 @@ function GalleryView({ overview, sections }) {
   const search = event => { event.preventDefault(); setOffset(0); setFilter({ ...form }); };
   const stats = state.data?.stats;
   return html`
-    <${PageHeader} title=${t('Gallery', '作品画廊')}><button class="ghost" disabled=${state.loading} onClick=${refresh}>${t('Refresh', '刷新')}</button><//>
+    <${PageHeader} title=${t('Gallery', '作品')}><button class="ghost" disabled=${state.loading} onClick=${refresh}>${t('Refresh', '刷新')}</button><//>
     ${sections}
     ${stats && (stats.missing > 0 || stats.needsDescription > 0) ? html`<div class="note warn small row wrap gallery-warning">
       ${stats.missing > 0 ? html`<span>${t(`${stats.missing} missing original file(s)`, `${stats.missing} 件作品缺失原图`)}</span>` : null}

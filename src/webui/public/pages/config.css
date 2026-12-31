@@ -1,7 +1,7 @@
 .config-search { width: min(310px, 100%); }
 .config-results .field-help.error { color: var(--bad); }
 .config-layout { display: grid; grid-template-columns: 176px minmax(0, 1fr); gap: var(--space-block); align-items: start; }
-.toc { display: flex; flex-direction: column; gap: var(--space-tight); position: sticky; top: 74px; }
+.toc { display: flex; flex-direction: column; gap: var(--space-tight); position: sticky; top: calc(var(--nav-height, 56px) + var(--space-panel)); }
 .toc-group-label {
   font-size: var(--type-micro);
   font-weight: 700;

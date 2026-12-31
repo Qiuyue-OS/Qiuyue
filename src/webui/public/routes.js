@@ -1,10 +1,11 @@
 import { t } from './lib.js';
+import { NowPage } from './pages/now.js';
 import { Overview } from './pages/overview.js';
 import { ConversationsPage } from './pages/conversations.js';
 import { ChroniclePage } from './pages/chronicle.js';
 import { GalleryPage } from './pages/gallery.js';
 import { MemoriesPage } from './pages/memories.js';
-import { AppsPage } from './pages/apps.js';
+import { AppsPage, AppLibrary } from './pages/apps.js';
 import { ParticipationPage } from './pages/participation.js';
 import { ModelsPage } from './pages/models.js';
 import { PersonaPage } from './pages/persona.js';
@@ -14,11 +15,13 @@ import { AnalyticsPage } from './pages/analytics.js';
 import { WorkbenchPage } from './pages/workbench.js';
 
 const pages = [
-  { id: 'overview', group: 'daily', label: () => t('Overview', '运行总览'), icon: 'overview', Page: Overview },
-  { id: 'conversations', group: 'daily', label: () => t('Conversations', '对话'), icon: 'chat', Page: ConversationsPage },
-  { id: 'chronicle', group: 'daily', label: () => t('Life chronicle', '生活记录'), icon: 'chronicle', Page: ChroniclePage },
-  { id: 'gallery', group: 'daily', parent: 'chronicle', label: () => t('Gallery', '作品画廊'), icon: 'gallery', Page: GalleryPage },
-  { id: 'memories', group: 'daily', label: () => t('Memories & people', '记忆与人物'), icon: 'memories', Page: MemoriesPage },
+  { id: 'now', group: 'daily', label: () => t('Now', '此刻'), icon: 'moon', Page: NowPage },
+  { id: 'conversations', group: 'daily', label: () => t('Conversations', '对话'), compact: () => t('Chats', '对话'), icon: 'chat', Page: ConversationsPage },
+  { id: 'chronicle', group: 'daily', label: () => t('Life chronicle', '生活记录'), compact: () => t('Chronicle', '生活记录'), icon: 'chronicle', Page: ChroniclePage },
+  { id: 'gallery', group: 'daily', label: () => t('Gallery', '作品'), icon: 'gallery', Page: GalleryPage },
+  { id: 'memories', group: 'daily', label: () => t('Memories', '记忆'), icon: 'memories', Page: MemoriesPage },
+  { id: 'library', group: 'daily', utility: true, label: () => t('Apps', '应用'), icon: 'apps', Page: AppLibrary },
+  { id: 'overview', group: 'system', label: () => t('Overview', '运行总览'), icon: 'overview', Page: Overview },
   { id: 'apps', group: 'manage', label: () => t('Apps & accounts', '应用与账号'), icon: 'apps', Page: AppsPage, alias: 'plugins' },
   { id: 'participation', group: 'manage', parent: 'apps', label: () => t('Group participation', '群聊参与'), icon: 'participation', Page: ParticipationPage },
   { id: 'models', group: 'manage', label: () => t('Models & keys', '模型与凭据'), icon: 'models', Page: ModelsPage },
@@ -32,13 +35,14 @@ const pages = [
 // Resolve labels at render time so a language change also updates the open menu.
 export const groups = [
   { id: 'daily', label: () => t('Daily life', '日常') },
+  { id: 'system', label: () => t('System', '系统') },
   { id: 'manage', label: () => t('Manage', '管理'), collapsible: true },
   { id: 'maintenance', label: () => t('Maintenance', '维护'), collapsible: true },
 ].map(group => ({ ...group, items: pages.filter(page => page.group === group.id && !page.parent) }));
 
 export function parseRoute(hash) {
   const [head = 'overview', ...rest] = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  const page = pages.find(item => item.id === head || item.alias === head) ?? pages[0];
+  const page = pages.find(item => item.id === head || item.alias === head) ?? pages.find(item => item.id === 'overview');
   const entryId = page.parent ?? page.id;
   const sections = pages.filter(item => item.id === entryId || item.parent === entryId);
   // Keep #/prompt as written, and preserve the suffix when canonicalizing #/plugins.

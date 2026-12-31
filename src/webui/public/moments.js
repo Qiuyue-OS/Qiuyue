@@ -4,7 +4,7 @@ import { Icon } from './icons.js';
 import { TechnicalDetails } from './technical-details.js';
 import { nonempty, ReadNotice, useProjection, validTime } from './projection.js';
 
-const categories = () => ({
+export const momentCategories = () => ({
   all: [t('All', '全部'), 'pulse'],
   read: [t('Reading', '阅读'), 'memory'],
   create: [t('Creation', '创作'), 'gallery'],
@@ -14,7 +14,7 @@ const categories = () => ({
 
 function MomentRows({ group, items, compact }) {
   let lastDay;
-  const labels = categories();
+  const labels = momentCategories();
   return html`<ol class="moment-feed">${items.map(item => {
     const [label, icon] = labels[item.category];
     const day = new Date(item.at).toLocaleDateString(t('en-US', 'zh-CN'), { month: 'long', day: 'numeric', year: 'numeric' });
@@ -43,21 +43,25 @@ function MomentRows({ group, items, compact }) {
   })}</ol>`;
 }
 
-function MomentList({ overview, category, compact }) {
-  const group = useId();
+export function useMoments(overview, category, compact) {
   const [generation, reset] = useState(0);
   const retried = useRef(false);
-  const { page, error, loading, reload, more } = useProjection({
+  return useProjection({
     path: `/api/life-feed?category=${category}&limit=${compact ? 4 : 30}`,
     overview, generation,
     validate: data => data.items.every(item => item?.provenance?.verified === true && nonempty(item.id)
-      && validTime(item.at) && item.category !== 'all' && Object.hasOwn(categories(), item.category)
+      && validTime(item.at) && item.category !== 'all' && Object.hasOwn(momentCategories(), item.category)
       && (category === 'all' || item.category === category)),
     onInvalid: status => {
       if (status === 409 && !retried.current) { retried.current = true; reset(n => n + 1); }
     },
     onChange: () => { retried.current = false; },
   });
+}
+
+function MomentList({ overview, category, compact }) {
+  const group = useId();
+  const { page, error, loading, reload, more } = useMoments(overview, category, compact);
   if (!page) return html`<${ReadNotice} error=${error} retry=${reload} />`;
   if (!page.items.length) return html`<p class="read-notice muted">${t('No autonomous activity here yet.', '暂无自主生活动态。')}</p>`;
   return html`<${MomentRows} key=${page.revision} group=${group} compact=${compact} items=${page.items} />
@@ -72,7 +76,7 @@ export function Moments({ overview, stale, compact = false, onExpand }) {
     title=${html`<span class="feed-heading"><${Icon} name="pulse" />${heading}<small>${t('Autonomous life', '自主生活')}</small></span>`}
     actions=${onExpand && html`<button class="feed-all" type="button" onClick=${onExpand}>${t('All activity', '全部动态')} <${Icon} name="next" /></button>`}>
     ${!compact && html`<div class="feed-filters" role="group" aria-label=${t('Filter activity', '筛选动态')}>
-      ${Object.entries(categories()).map(([id, [label]]) => html`<button key=${id} class=${category === id ? 'active' : ''}
+      ${Object.entries(momentCategories()).map(([id, [label]]) => html`<button key=${id} class=${category === id ? 'active' : ''}
         type="button" aria-pressed=${category === id} onClick=${() => setCategory(id)}>${label}</button>`)}
     </div>`}
     ${stale || !overview.config.valid ? html`<${ReadNotice} error=${{}} />`

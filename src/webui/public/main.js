@@ -12,6 +12,7 @@ import { awaitingLifeStartup, openLifeAtLaunch, rememberSetupLanguage, setupLang
 import { OnboardingWizard } from './onboarding-wizard.js';
 import { AppViewModal, buildLocalChatInstance } from './pages/apps.js';
 import { ConfigPage } from './pages/config.js';
+import { useConversationDrafts } from './pages/conversations.js';
 import { groups, parseRoute } from './routes.js';
 
 function readRoute() {
@@ -29,10 +30,31 @@ function readCollapsed() {
   } catch { return []; }
 }
 
+const [daily, ...management] = groups;
+
+function ResidentIcon({ name }) {
+  const [portrait, setPortrait] = useState(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const channel = window.BroadcastChannel && new window.BroadcastChannel('qiuyue.persona');
+    const load = async () => {
+      try {
+        const data = await api('/api/life/welcome', { signal: controller.signal, reloadOnSignOut: false });
+        if (!controller.signal.aborted) setPortrait(data.avatarUrl === '/api/persona/avatar' ? data.avatarUrl + '?v=' + data.now : null);
+      } catch { /* Keep the default mark when opening an offline or incomplete profile. */ }
+    };
+    if (channel) channel.onmessage = load;
+    load();
+    return () => { controller.abort(); channel?.close(); };
+  }, []);
+  const src = portrait || (/^(qiuyue|秋月)$/i.test(name) && '/app/life/portrait.webp');
+  return src ? html`<img class="resident-icon" src=${src} alt="" onError=${() => setPortrait(null)} />`
+    : html`<span class="resident-icon" aria-hidden="true"><${Icon} name="moon" /></span>`;
+}
+
 function Navigation({ route, desktop, collapsed, toggle, onSelect }) {
   return html`<nav aria-label=${t('Main navigation', '主导航')}>
-    <a class="life-link" href="/life"><${Icon} name="moon" />${t('Open Life', '进入生活')}<${Icon} name="arrow" /></a>
-    ${groups.map(group => {
+    ${management.map(group => {
       const id = (onSelect ? 'mobile-' : 'side-') + group.id;
       const here = route.page.group === group.id;
       const expanded = !group.collapsible || here || !collapsed.includes(group.id);
@@ -161,11 +183,18 @@ export function App({ initial }) {
     try { localStorage.setItem('qiuyue.nav.collapsed', JSON.stringify(next)); } catch { /* Optional preference. */ }
   };
   const { overview, error, refresh } = useOverview(initial);
+  const accessLost = error?.status === 401 || error?.status === 403;
   const [wizardActive, setWizardActive] = useState(() => shouldOpenSetup(initial, location.hash));
   const [autoOpenLocalChat, setAutoOpenLocalChat] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const live = useLive();
+  const draftSession = useConversationDrafts(overview, live, accessLost);
+  const person = useRef(null);
+  const showPerson = ref => {
+    person.current = { ref, session: draftSession.id };
+    location.hash = '#/memories/people';
+  };
   const [menuOpen, setMenuOpen] = useState(false);
   const [restartOpen, setRestartOpen] = useState(false);
   const [localChatOpen, setLocalChatOpen] = useState(false);
@@ -194,6 +223,7 @@ export function App({ initial }) {
         if (location.hash !== target) return;
         if (!leave) {
           setMenuOpen(false);
+          person.current = null;
           history.replaceState(null, '', previous || '#/overview');
           return;
         }
@@ -201,6 +231,7 @@ export function App({ initial }) {
         setLocalChatOpen(false);
         window.scrollTo?.(0, 0);
       }
+      if (next.page.id !== 'memories' || next.subtab !== 'people') person.current = null;
       focusHeading.current = current !== next.page;
       previous = location.hash;
       setMenuOpen(false);
@@ -248,7 +279,7 @@ export function App({ initial }) {
           window.scrollTo?.(0, 0);
         }}
         onComplete=${opts => {
-          if (opts?.openLife) { location.replace('/life'); return; }
+          if (opts?.openLife) { setWizardActive(false); location.hash = '#/now'; return; }
           setWizardActive(false);
           window.scrollTo?.(0, 0);
           if (opts?.openLocalChat) setAutoOpenLocalChat(true);
@@ -261,7 +292,6 @@ export function App({ initial }) {
 
   const Page = current.Page;
   const state = runtimeState(overview, live, Boolean(error));
-  const accessLost = error?.status === 401 || error?.status === 403;
   const { locked: restartLocked, act: actService } = useServiceAction({
     overview,
     refresh,
@@ -293,45 +323,61 @@ export function App({ initial }) {
   };
 
   const navigation = { route, desktop, collapsed, toggle };
+  const admin = current.group !== 'daily';
   // Choosing the existing address has no hashchange to dismiss the menu.
   const selectMobile = event => {
     if (event.currentTarget.hash === location.hash) setMenuOpen(false);
   };
-  return html`<div class="shell">
-    <aside class="side">
-      <a class="brand" href="#/overview">
-        <span class="brand-moon" aria-hidden="true"></span>
-        <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
-      </a>
-      <${Navigation} ...${navigation} />
-    </aside>
-
-    <div class=${current.id === 'conversations' ? 'workspace conversation-workspace' : 'workspace'}>
+  return html`<div class=${current.id === 'conversations' ? 'workspace conversation-workspace' : 'workspace'}>
       <header class="topbar">
         <div class="row panel-identity">
-          <button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
-            aria-label=${t('Open navigation', '打开导航')} onClick=${() => setMenuOpen(true)}><${Icon} name="menu" /></button>
-          <a href="#/overview" class="identity-name" title=${panelLabel}>${panelLabel}</a>
-          <a class="connection-state" href=${state.href} title=${state.attention?.detail ?? state.detail} data-runtime-tone=${state.tone || 'neutral'}>
-            <span class=${`dot ${state.tone}`.trim()} aria-hidden="true"></span>
-            <span>${state.label}</span>
-          </a>
+          ${admin && html`<button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
+            aria-label=${t('Open navigation', '打开导航')} onClick=${() => setMenuOpen(true)}><${Icon} name="menu" /></button>`}
+          ${!accessLost && overview.config.valid && html`<span class="resident-link">
+            <${ResidentIcon} key=${JSON.stringify([panelLabel, overview.forgetRevision?.dbId])} name=${panelLabel} />
+          </span>`}
+          <div class="resident-state">
+            <a href="#/now" class="identity-name" title=${panelLabel}>${panelLabel}</a>
+            <a class="connection-state" href=${state.href} title=${state.attention?.detail ?? state.detail} data-runtime-tone=${state.tone || 'neutral'}>
+              <span class=${`dot ${state.tone}`.trim()} aria-hidden="true"></span>
+              <span>${admin ? state.label : state.phaseLabel || state.label}</span>
+            </a>
+          </div>
           ${state.liveNotice ? html`<span class="live-notice" role="status" title=${state.liveNotice.title} aria-label=${state.liveNotice.label}>
             <${Icon} name="alert" />
             <span class="live-notice-text">${state.liveNotice.label}</span>
           </span>` : null}
         </div>
+        <nav class="daily-nav" aria-label=${daily.label()}>
+          ${daily.items.filter(page => !page.utility).map(page => html`<a key=${page.id} href=${'#/' + page.id}
+            aria-current=${current.id === page.id ? 'page' : undefined}>${page.compact
+              ? html`<span class="nav-full">${page.label()}</span><span class="nav-short">${page.compact()}</span>`
+              : page.label()}</a>`)}
+        </nav>
         <div class="row topbar-right">
+          ${daily.items.filter(page => page.utility).map(page => html`<a key=${page.id} href=${'#/' + page.id}
+            class="area-link" aria-current=${current.id === page.id ? 'page' : undefined} aria-label=${page.label()}>
+            <${Icon} name=${page.icon} /><span>${page.label()}</span></a>`)}
+          <a href="#/overview" class="area-link" aria-current=${admin ? 'page' : undefined} aria-label=${t('Manage', '管理')}>
+            <${Icon} name="config" /><span>${t('Manage', '管理')}</span></a>
           ${!overview.config.valid && overview.onboarding?.configExists
             ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
             : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
                 onClick=${handlePendingRestart}><${Icon} name="refresh" /><span>${t('Restart needed', '待重启')}</span></button>` : null}
-          ${localChatInstance && state.ready && current.id !== 'conversations'
+          ${admin && localChatInstance && state.ready
             ? html`<button type="button" class="ghost top-chat" aria-label=${t('Local chat', '本地对话')}
                 title=${t('Local chat', '本地对话')} onClick=${openLocalChat}><${Icon} name="chat" /><span class="top-chat-label">${t('Local chat', '本地对话')}</span></button>` : null}
           <${Appearance} />
         </div>
       </header>
+    <div class=${admin ? 'shell' : 'daily-shell'}>
+      ${admin && html`<aside class="side">
+        <a class="brand" href="#/overview">
+          <span class="brand-moon" aria-hidden="true"></span>
+          <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
+        </a>
+        <${Navigation} ...${navigation} />
+      </aside>`}
       <main class="content" id="panel-content">
         ${updateInfo?.updateAvailable && !updateDismissed ? html`
           <div class="update-banner">
@@ -345,9 +391,13 @@ export function App({ initial }) {
         ${connection}
         <${PageBoundary} key=${current.id}>
         <${Page}
+          key=${current.id === 'library' ? overview.config.hash : current.id}
           stale=${Boolean(error)}
           accessLost=${accessLost}
           onSetup=${overview.onboarding ? () => setWizardActive(true) : undefined}
+          draftSession=${draftSession}
+          onPerson=${showPerson}
+          initialPerson=${person.current?.session === draftSession.id ? person.current.ref : undefined}
           sections=${html`<${PageSections} route=${route} />`}
           detail=${route.detail}
           overview=${overview}
@@ -423,6 +473,8 @@ async function start(autoOpen = false) {
   try {
     let initial = await readOverview();
     try { sessionStorage.removeItem('qiuyue_auto_login_tried'); } catch { /* optional storage */ }
+    let showNow = !initial.desktop?.desktop && initial.config.valid && initial.daemon.running
+      && !shouldOpenSetup(initial, location.hash);
     if (launch) {
       const { signal } = launch;
       const deadline = setTimeout(cancel, 6_000);
@@ -435,16 +487,16 @@ async function start(autoOpen = false) {
         }
         if (!signal.aborted && openLifeAtLaunch(initial, location.hash)) {
           await verifyLocalChatView(initial.onboarding, { signal, timeout: 3_000, reloadOnSignOut: false });
-          if (!signal.aborted && !location.hash) {
-            location.replace('/life');
-            return;
-          }
+          showNow = true;
         }
       } catch {
         // A failed optional read must not block the workbench or trigger a restart.
       } finally {
         clearTimeout(deadline);
       }
+    }
+    if (showNow && launch && !launch.signal.aborted && !location.hash) {
+      history.replaceState(null, '', '#/now');
     }
     setLang(initial.onboarding?.configExists === false ? setupLanguage(initial) : initial.lang);
     setIdentityName(initial.identityName);

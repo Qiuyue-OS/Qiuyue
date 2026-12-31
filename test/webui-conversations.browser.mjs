@@ -39,7 +39,10 @@ async function run(width, lang, colorScheme) {
   const now = new Date().setHours(18, 5, 0, 0);
   const overview = {
     lang, identityName: name, config: { valid: true, hash: 'config' }, daemon: { running: true, changed: [], startedAt: now - 500_000 },
-    status: { paused: false, lifeEnabled: true, ready: true, actions: [], memories: 12, pendingEvents: 0, modelCallsToday: 2 },
+    status: { pursuits: [
+      { id: 'p1', title: txt('Street sounds', '街边声音集'), progress: txt('Listen for the last drops after the rain.', '想再找一段雨停时的声音。') },
+      { id: 'p2', title: txt('A cover for each season', '给四季各画一张封面'), progress: txt('The winter cover is ready.', '冬天这张完成了，下一张想试试春天的屋顶。') },
+    ], paused: false, lifeEnabled: true, ready: true, actions: [], memories: 12, pendingEvents: 0, modelCallsToday: 2 },
     activity: {}, counts: {}, live: { connected: true }, forgetRevision: { dbId: 'fixture', forgetSeq: 0, lastForgetTraceId: 0 },
     onboarding: { configValid: true, ready: true, modelReady: true, configExists: true, personaExists: true, hasEvents: true,
       hasEnabledChat: true, localChatInstalled: true, localChatInstances: [
@@ -81,6 +84,18 @@ async function run(width, lang, colorScheme) {
       txt('A page in the diary', '写下一页日记'), txt('A quiet break', '休息片刻')][index],
     provenance: { verified: true, triggerKinds: ['life_wake'] }, detail: { recordId: 'private-record-' + index },
   }));
+  const drawing = 'drawing:00000000-0000-0000-0000-000000000001';
+  const thumbnail = '/api/gallery/' + encodeURIComponent(drawing) + '/image?thumbnail=true';
+  const highlights = [
+    { ...moments[0], id: drawing, category: 'create', title: txt('One light', '留一盏灯'), detail: {
+      text: txt('Painted a record cover from your photo of the evening sky.', '把你拍的晚霞画成了唱片封面。') },
+      media: { available: true, thumbnailUrl: thumbnail } },
+    { ...moments[1], category: 'diary', title: txt('Last bus', '末班车'),
+      detail: { text: txt('My favorite part is the silence after the bus leaves.', '录了十分钟的雨，最喜欢的却是车开走以后那两秒。') } },
+    { ...moments[2], category: 'read', title: txt('Recording in the rain', '怎么在雨里录音') },
+    moments[3],
+  ];
+  let home = true, quiet = false;
   let revision = 'r1', conflict = false, denied = false, offline = false, historyDenied = false;
   let slow, release, stalled, failNextOverview = false;
   page.on('pageerror', error => failures.push(error.message));
@@ -103,6 +118,21 @@ async function run(width, lang, colorScheme) {
       return reply({}, 503);
     }
     if (path === '/api/overview') return reply(overview);
+    if (path === '/api/life-feed' && home) return reply({ revision, items: quiet ? [] : highlights });
+    if (path === '/api/apps') return reply({ daemonRunning: true, instances: [
+      { instanceId: 'local_private', name: 'Local Chat', appId: 'local-chat', state: 'running', views: [{ id: 'messages', title: 'Messages' }] },
+      { instanceId: 'old', name: 'Removed', appId: 'old', state: 'running', removedFromConfig: true, views: [{ id: 'old' }] },
+    ] });
+    if (path + url.search === thumbnail) return route.fulfill({ path: 'website/assets/evening-cover.webp', contentType: 'image/webp' });
+    if (path === '/api/people') return reply({ people: ['other', 'lin'].map(id => ({
+      personRef: 'telegram:user:' + id, name: txt('Xiaoman', '小满'), linkedRefs: [], topImpressions: [],
+    })) });
+    if (path.startsWith('/api/people/')) {
+      const personRef = decodeURIComponent(path.split('/').at(-1));
+      return reply({ personRef, name: personRef === 'telegram:user:lin' ? 'Lin' : 'Other', platform: 'telegram',
+        impressions: [], historicalImpressions: [], impressionIndex: [], relatedMemories: [], linkedAccounts: [],
+        interactions: { total: 1, conversations: [], recentEvents: [] } });
+    }
     if (path === '/api/life-feed') return reply({ revision, items: moments.filter(row => ['all', row.category].includes(query.get('category'))) });
     if (path === '/api/conversations') {
       if (offline || denied) return reply({ error: 'raw-request' }, denied ? 403 : 503);
@@ -119,10 +149,15 @@ async function run(width, lang, colorScheme) {
       return reply({ code: 'revision_mismatch' }, 409);
     }
     if (room.key === slow) { stalled(); await release.promise; }
+    if (home && room.key === 'home') return reply({ revision, conversation: room, items: [
+      { id: 'm1', speakerRole: 'resident', at: now, delivery: { status: 'success' },
+        media: [{ kind: 'drawing', available: true, url: thumbnail }] },
+      { id: 'm2', speakerRole: 'resident', at: now + 1000, text: txt('Should I put the song title on the cover?', '我只留了右下角那盏灯。要不要把歌名也写上去？') },
+    ] });
     const items = room.key === 'home' ? localMessages.map(([speakerRole, text], i) => ({
       id: 'm' + i, at: now + i * 10000 + (i >= 3 ? 600000 : 0), speakerRole, text, media: [],
     })) : [
-      { id: 'e:1', at: now - 20000, speakerRole: 'peer', speakerName: txt('Xiaoman', '小满'), text: room.snippet.text,
+      { id: 'e:1', at: now - 20000, speakerRef: 'telegram:user:lin', speakerRole: 'peer', speakerName: txt('Xiaoman', '小满'), text: room.snippet.text,
         media: [{ available: false, url: 'https://example.invalid/secret_account_' }] },
       { id: 'a:2', at: now, speakerRole: 'resident', text: room.accountAlias || name, delivery: { status: 'unknown', needsVerification: true } },
     ];
@@ -145,6 +180,46 @@ async function run(width, lang, colorScheme) {
   const input = page.locator('.thread-dock textarea');
   try {
     assert.ok((await context.request.post(base + '/login', { form: { token: operator } })).ok());
+    await page.addInitScript(at => localStorage.setItem('qiuyue.now.seen.fixture', String(at)), now - 9000000);
+    await page.goto(base + '/');
+    await page.waitForURL(base + '/#/now');
+    await page.locator('.now-marker').waitFor();
+    await input.waitFor();
+    assert.equal(await page.locator('.now-entry').count(), 4);
+    assert.equal(await page.locator('.now-project').count(), 2);
+    assert.equal(await page.locator('.daily-nav a').count(), 5);
+    assert.equal(await page.locator('.daily-nav a[href*="people"], .side, .top-chat').count(), 0);
+    const discuss = page.locator('.now-entry button.link').last();
+    await discuss.waitFor();
+    await page.waitForFunction(() => document.querySelector('.now-art img')?.naturalWidth > 0);
+    assert.ok(await page.locator('.daily-nav').evaluate(nav => nav.scrollWidth <= nav.clientWidth + 1));
+    await capture('now');
+    await discuss.click();
+    assert.ok((await input.inputValue()).includes(highlights[0].title));
+    await input.fill('same room only');
+    await page.locator('.area-link[href="#/library"]').click();
+    await page.locator('.app-library a[href="#/conversations/local"]').waitFor();
+    assert.equal(await page.locator('.app-library > *').count(), 2);
+    assert.equal(await page.locator('.side').count(), 0);
+    quiet = true;
+    await page.locator('.daily-nav a[href="#/now"]').click();
+    await page.locator('.now-quiet').waitFor();
+    assert.equal(await input.inputValue(), 'same room only');
+    assert.equal(await page.locator('.now-entry').count(), 0);
+    home = false;
+    await page.locator('.daily-nav a[href="#/conversations"]').click();
+    if (mobile) await row(0).click();
+    await page.locator('.thread-head').waitFor();
+    assert.equal(await input.inputValue(), 'same room only');
+    await input.fill('');
+    if (mobile) await back();
+    await row(1).click();
+    await page.locator('.speaker-profile').first().click();
+    await page.waitForURL(base + '/#/memories/people');
+    await page.locator('.person-row').nth(1).and(page.locator('[aria-selected=true]')).waitFor();
+    await page.locator('.person-hero h2').filter({ hasText: 'Lin' }).waitFor();
+    assert.equal(await page.locator('.daily-nav [aria-current=page]').getAttribute('href'), '#/memories');
+    assert.deepEqual(writes, []);
     await page.goto(base + '/#/overview');
     await page.locator('.moment').first().waitFor();
     assert.equal(await page.locator('.moment').count(), 4);
@@ -240,10 +315,19 @@ async function run(width, lang, colorScheme) {
     if (mobile) await back();
     await row(1).click();
     await page.locator('.thread-readonly').waitFor();
+    if (mobile) await page.locator('.thread-head h1').focus();
     await page.keyboard.press('Enter');
+    assert.equal(await page.locator('.thread-head details[open]').count(), 0);
     assert.equal(await page.locator('.thread-dock, .local-chat-composer').count(), 0);
     assert.equal(writes.length, 0);
     await capture('external');
+    if (mobile) {
+      const toggle = page.locator('.thread-head summary');
+      await toggle.press('Enter');
+      await page.locator('.thread-head .tech-fields').waitFor();
+      await toggle.press('Space');
+      await page.locator('.thread-head .tech-fields').waitFor({ state: 'hidden' });
+    }
     const residentName = page.locator('.conversation-message.mine .message-author');
     assert.equal(await residentName.innerText(), name);
     assert.equal(await page.locator('.conversation-message:not(.mine) .message-author').innerText(), txt('Xiaoman', '小满'));
@@ -346,6 +430,7 @@ try {
   await run(1440, 'zh', 'light');
   await run(375, 'en', 'dark');
   await run(320, 'zh', 'dark');
+  await run(320, 'en', 'light');
 } finally {
   await browser.close();
   app.close();

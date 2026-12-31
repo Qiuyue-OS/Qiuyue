@@ -252,7 +252,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     close() {}
   }
   const globals = {
-    document, window, location: { hash: '' }, EventSource: TestStream,
+    document, window, location: { hash: '#/overview' }, EventSource: TestStream,
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     addEventListener() {}, removeEventListener() {},
   };

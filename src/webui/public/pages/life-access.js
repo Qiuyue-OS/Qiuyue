@@ -47,7 +47,7 @@ export function LifeAccessPage({ sections }) {
     <${PageHeader} title=${t('Life access', '生活访问')} description=${t(
       'Use your private chat on another trusted browser without giving it access to the workbench.',
       '在另一个可信浏览器延续你的私聊，保留工作台的管理权限。')}>
-      <a class="button ghost" href="/life">${t('Open Life', '打开生活界面')} ↗</a>
+      <a class="button ghost" href="/life">${t('Companion view', '陪伴视图')} ↗</a>
     <//>
     ${sections}
     ${!data ? html`<${Loading} state=${state} />` : html`

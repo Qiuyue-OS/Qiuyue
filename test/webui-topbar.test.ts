@@ -653,7 +653,7 @@ test('SSE disconnect while running keeps Running primary state, and error/loadin
   assert.ok(root.querySelector('.topbar .top-chat'));
 });
 
-test('Local chat button stays visible across Overview, Apps, and other pages when ready and opens modal in place', async t => {
+test('Local chat remains available over management editors while daily pages use Conversations', async t => {
   const initial = makeOverview({
     lang: 'zh',
     daemon: { running: true, changed: [] },
@@ -665,7 +665,10 @@ test('Local chat button stays visible across Overview, Apps, and other pages whe
   });
   await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: false, lifeEnabled: true }, items: [] });
 
-  for (const hash of ['#/overview', '#/chronicle', '#/apps']) {
+  await navigate('#/chronicle');
+  assert.equal(root.querySelector('.top-chat'), null);
+  assert.ok(root.querySelector('.daily-nav [href="#/conversations"]'));
+  for (const hash of ['#/overview', '#/apps']) {
     await navigate(hash);
     const chatBtn = root.querySelector<HTMLButtonElement>('.topbar .top-chat');
     assert.ok(chatBtn, `${hash}: topbar Local chat button must stay visible when ready`);

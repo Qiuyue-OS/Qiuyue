@@ -148,6 +148,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     return {
       lang: config?.uiLanguage ?? (raw.uiLanguage === 'zh' ? 'zh' : 'en'),
       identityName: identityName(config, raw),
+      timeZone: config?.timeZone,
       configPath: ctx.files.configPath,
       config: {
         valid: Boolean(config),

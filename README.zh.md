@@ -75,7 +75,7 @@
 
 在[官网](https://qiuyue-os.github.io/?lang=zh#playground)翻看一张黄昏照片如何变成专辑封面。示例故事无需登录或上传照片。
 
-完成[桌面端三步设置](docs/desktop.zh.md)后，打开**此刻**看近况，在**聊天**里发送照片，再去**我们**翻看 TA 分享过的作品和来历。无需外部聊天账号。右上角齿轮可返回管理工作台。
+完成[桌面端三步设置](docs/desktop.zh.md)后，在**此刻**看最近动态、接着聊，去**作品**看画，在**记忆 → 人物与印象**里了解 TA 认识的人。无需外部聊天账号。右上角的**管理**可打开运行总览。
 
 [![秋月的生活界面，使用示例对话](docs/assets/life-zh.webp)](docs/usage.zh.md#生活界面)
 
@@ -101,7 +101,7 @@
 
 前往 **[GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases/latest)** 下载 Windows、macOS 或 Linux 安装包或便携版。两者均内置 Node.js 24，关闭窗口后会常驻系统托盘，并预置 11 个可离线安装的官方应用包。
 
-在[三步向导](docs/desktop.zh.md)中选择初始角色、导入角色卡或自己写人设，连接支持图片输入的模型，再点**启动并进入生活**。可以使用在线服务商、本地 Ollama 或自定义 OpenAI 兼容接口。
+在[三步向导](docs/desktop.zh.md)中选择初始角色、导入角色卡或自己写人设，连接支持图片输入的模型，再点**启动并打开「此刻」**。可以使用在线服务商、本地 Ollama 或自定义 OpenAI 兼容接口。
 
 ### 2. Docker（服务器、VPS 或 NAS）
 
@@ -145,7 +145,7 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
    npm start -- run --config config.json
    ```
 
-   另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，点击**进入生活**。如需终端界面，运行 `npm start -- tui --config config.json`。
+   另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，打开**此刻**。如需终端界面，运行 `npm start -- tui --config config.json`。
 
 > 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#升级既有安装)和[停机迁移](docs/apps.zh.md#停机迁移)。
 

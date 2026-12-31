@@ -68,14 +68,14 @@ async function open(width, height, colorScheme, lang = 'en') {
   return page;
 }
 
-const parents = { gallery: 'chronicle', participation: 'apps', access: 'config' };
+const parents = { participation: 'apps', access: 'config' };
 const headings = {
-  overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories & people',
+  now: 'Recent activity', library: 'Apps', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
   gallery: 'Gallery', apps: 'Apps & accounts', participation: 'Group participation', models: 'Models & credentials',
   persona: 'Persona & prompt', config: 'Configuration', access: 'Life access', analytics: 'Usage & cost', workbench: 'Health & evaluation',
 };
 const tabs = {
-  overview: { now: 'Now', timeline: 'All activity', logs: 'Logs & trace' },
+  overview: { now: 'Status', timeline: 'All activity', logs: 'Logs & trace' },
   memories: { diary: 'Diary timeline', people: 'People & impressions', all: 'All memories' },
   apps: { active: 'My apps', catalog: 'Add Apps' },
   models: { main: 'Primary', credentials: 'Credentials', providers: 'Providers', review: 'Review', compaction: 'Compaction', embedding: 'Embeddings', drawing: 'Drawing' },
@@ -123,12 +123,13 @@ async function visitAll() {
     if (tab === 'view:desk') await page.getByRole('dialog').waitFor();
     assert.equal(new URL(page.url()).hash, '#/' + route.replace(/^plugins/, 'apps'), route);
     if (!contentOnly) {
-      const active = page.locator('.side nav a.active[aria-current=page]');
+      const daily = ['now', 'conversations', 'chronicle', 'gallery', 'memories'].includes(id);
+      const active = page.locator(id === 'library' ? '.area-link[aria-current=page]' : daily ? '.daily-nav [aria-current=page]' : '.side nav a.active[aria-current=page]');
       assert.equal(await active.getAttribute('href'), '#/' + (parents[id] ?? id), route);
       const local = page.locator('.page-sections a[aria-current=page]');
       if (parents[id] || Object.values(parents).includes(id)) assert.equal(await local.getAttribute('href'), '#/' + id, route);
       else assert.equal(await local.count(), 0, route);
-      await page.waitForFunction(title => document.title.startsWith(title + ' · '), id === 'models' ? 'Models & keys' : expected);
+      await page.waitForFunction(title => document.title.startsWith(title + ' · '), id === 'models' ? 'Models & keys' : id === 'now' ? 'Now' : expected);
     }
     console.log(route, expected, selectedTab ?? '');
   }
@@ -184,7 +185,8 @@ async function keyboard(lang, mobile) {
     }));
     console.log(lang, page.viewportSize(), size);
     assert.equal(size.height, size.content);
-    assert.equal(size.links, 10);
+    assert.equal(size.links, 7);
+    assert.equal(await page.locator('.daily-nav a').count(), 5);
     assert.ok(size.version <= page.viewportSize().height);
   };
   await verifySize();
@@ -211,7 +213,6 @@ async function keyboard(lang, mobile) {
   }
   const pairs = [
     ['apps', text('Apps & accounts', '应用与账号'), 'participation', text('Group participation', '群聊参与'), text('Group participation', '在群里，怎么参与？')],
-    ['chronicle', text('Life chronicle', '生活记录'), 'gallery', text('Gallery', '作品画廊')],
     ['config', text('Configuration', '运行配置'), 'access', text('Life access', '生活访问')],
   ];
   for (const [parent, label, child, childLabel, heading = childLabel] of pairs) {
@@ -250,10 +251,14 @@ async function preferencesAndFocus() {
   await page.locator('.life-access').waitFor();
   assert.equal(await manage.getAttribute('aria-expanded'), 'true');
   assert.equal(await manage.getAttribute('aria-disabled'), 'true');
-  await page.locator('.side a[href="#/memories"]').click();
+  await page.locator('.daily-nav a[href="#/memories"]').click();
   await page.locator('main h1:focus').waitFor();
   assert.equal(await page.locator('main h1').evaluate(node => getComputedStyle(node).outlineStyle), 'none');
-  assert.equal(await manage.getAttribute('aria-expanded'), 'false');
+  assert.equal(await manage.count(), 0);
+  await page.locator('.daily-nav a[href="#/gallery"]').focus();
+  await page.keyboard.press('Enter');
+  await page.locator('main h1:focus').waitFor();
+  assert.equal(await page.locator('.daily-nav [aria-current]').getAttribute('href'), '#/gallery');
   await page.locator('.theme-trigger').click();
   await page.goto(base + '/#/config');
   await page.locator('.config-layout').waitFor();

@@ -7,13 +7,17 @@ import { act } from 'preact/test-utils';
 import { api } from '../src/webui/public/lib.js';
 import { groups, parseRoute } from '../src/webui/public/routes.js';
 
-test('workbench pages share ten menu entries and preserve dependent addresses and legacy links', () => {
+test('Now and Memory are daily pages, people stay within Memory, legacy links still resolve', () => {
   assert.deepEqual(groups.map(group => group.items.map(item => item.id)), [
-    ['overview', 'conversations', 'chronicle', 'memories'],
+    ['now', 'conversations', 'chronicle', 'gallery', 'memories', 'library'],
+    ['overview'],
     ['apps', 'models', 'persona', 'config'],
     ['analytics', 'workbench'],
   ]);
-  for (const [parent, child] of [['apps', 'participation'], ['chronicle', 'gallery'], ['config', 'access']]) {
+  const people = parseRoute('#/memories/people');
+  assert.equal(people.entryId, 'memories');
+  assert.equal(people.subtab, 'people');
+  for (const [parent, child] of [['apps', 'participation'], ['config', 'access']]) {
     for (const id of [parent, child]) {
       const route = parseRoute('#/' + id);
       assert.ok(route.page);
@@ -47,7 +51,7 @@ function mountShell(t: TestContext, hash = '') {
     replace(path: string) { redirects.push(path); },
   });
   const globals = {
-    window, document, location, navigator: { language: 'en' },
+    window, document, location, history: { replaceState(_state: unknown, _title: string, hash: string) { location.hash = hash; } }, navigator: { language: 'en' },
     EventSource: class { close() {} },
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     addEventListener: window.addEventListener.bind(window),
@@ -162,13 +166,17 @@ async function launchDesktop(t: TestContext, view: (signal: AbortSignal) => Resp
   return { ...shell, calls };
 }
 
-test('desktop startup waits for a ready status then checks only the primary room before entering Life', async t => {
-  const { calls, redirects } = await launchDesktop(t, () => Response.json(conversation), true);
+test('desktop startup waits for a ready status then checks only the primary room before showing Now in place', async t => {
+  const { calls, redirects, location, root } = await launchDesktop(t, () => Response.json(conversation), true);
   assert.deepEqual(calls, ['GET /api/overview']);
   assert.deepEqual(redirects, []);
   await act(async () => { t.mock.timers.tick(500); await setImmediate(); });
-  assert.deepEqual(calls, ['GET /api/overview', 'GET /api/overview', 'GET ' + chatPath]);
-  assert.deepEqual(redirects, ['/life']);
+  assert.deepEqual(calls.slice(0, 3), ['GET /api/overview', 'GET /api/overview', 'GET ' + chatPath]);
+  assert.deepEqual(redirects, []);
+  assert.equal(location.hash, '#/now');
+  assert.ok(root.querySelector('.now-page'), root.textContent!);
+  assert.equal(root.querySelector('.side'), null);
+  assert.equal(root.querySelector('.daily-nav [aria-current]')?.textContent, 'Now');
 });
 
 for (const [reason, view] of [

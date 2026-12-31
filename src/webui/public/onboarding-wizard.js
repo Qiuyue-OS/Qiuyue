@@ -1532,8 +1532,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <button type="button" class="primary" disabled=${locked || step2WaitingForSnapshots} onClick=${handleWakeAndChat}>
             <${Icon} name=${error ? 'refresh' : 'spark'} />
             ${busy === 'wake' ? t('Checking…', '正在连接…') : error ? t('Retry', '重试启动')
-              : running ? t('Enter Life', '进入生活') : overview.desktop?.desktop
-                ? t('Start & enter Life', '启动并进入生活') : t('Wake up & start chatting', '启动并开始聊天')}
+              : running ? t('Open Now', '打开「此刻」') : overview.desktop?.desktop
+                ? t('Start & open Now', '启动并打开「此刻」') : t('Wake up & start chatting', '启动并开始聊天')}
           </button>`}
       </footer>`;
   };
@@ -1564,7 +1564,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           ? t('Continue with your saved persona or choose a new one.', '沿用已保存的人设，也可以选择新角色。')
           : t('Give them a name and a world of their own.', '取一个名字，写下属于这个角色的世界。'))
           : step === 2 ? t('Start with a few words, a photo, or a sticker.', '从一句问候、一张照片或一个表情包开始。')
-          : t('Open Life to say hello and see how the day unfolds.', '进入生活，打个招呼，看看今天会发生什么。')}</p>
+          : t('Open Now to say hello and catch up.', '在「此刻」打个招呼，看看最近的动态。')}</p>
       </div>
     </aside>
     <main class="wizard-content" aria-labelledby="wizard-title" aria-busy=${Boolean(busy)}>

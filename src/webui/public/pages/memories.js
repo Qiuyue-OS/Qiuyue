@@ -129,21 +129,26 @@ function DiaryTimeline({ onInspect, onAction, version, identityName }) {
   </div>`;
 }
 
-function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daemonRunning, version, identityName }) {
+function PeopleDirectory({ initialPerson, onInspect, onAction, onCaptureReplay, onChanged, daemonRunning, version, identityName }) {
   const residentName = identityName || t('Digital Life', '数字生命');
   const [query, setQuery] = useState('');
   const [selectedRef, setSelectedRef] = useState(null);
+  const [requested, setRequested] = useState(initialPerson);
   const [linkTarget, setLinkTarget] = useState('');
   const [linkBusy, setLinkBusy] = useState(false);
   const directory = useAsync(() => api(`/api/people${query.trim() ? `?query=${encodeURIComponent(query.trim())}` : ''}`), [query, version]);
   const people = directory.data?.people ?? [];
 
   useEffect(() => {
+    if (requested) {
+      setSelectedRef(people.find(p => p.personRef === requested)?.personRef ?? null);
+      return;
+    }
     if (!people.length) { setSelectedRef(null); return; }
     if (!selectedRef || !people.some(p => p.personRef === selectedRef)) {
       setSelectedRef(people[0].personRef);
     }
-  }, [people, selectedRef]);
+  }, [people, selectedRef, requested]);
 
   const detail = useAsync(
     signal => selectedRef ? api(`/api/people/${encodeURIComponent(selectedRef)}`, { signal }) : Promise.resolve(null),
@@ -183,7 +188,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
       <div class="people-list-head">
         <div class="search-field">
           <${Icon} name="search" />
-          <input type="search" value=${query} placeholder=${t('Filter people or impressions…', '搜索人物昵称、ID 或印象…')} onInput=${event => setQuery(event.currentTarget.value)} />
+          <input type="search" value=${query} placeholder=${t('Filter people or impressions…', '搜索人物昵称、ID 或印象…')} onInput=${event => { setRequested(null); setQuery(event.currentTarget.value); }} />
         </div>
         <div class="row between muted small">
           <span>${t(plural(people.length, 'person', 'people'), `${people.length} 位人物`)}</span>
@@ -191,6 +196,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
         </div>
       </div>
 
+      ${requested && directory.data && !people.some(p => p.personRef === requested) && html`<p class="muted small">${t('This person is no longer listed.', '人物列表里已找不到这个人。')}</p>`}
       ${!directory.data ? html`<${Loading} state=${directory} />` : !people.length ? html`
         <${EmptyState} compact icon=${html`<${Icon} name="people" />`}
           title=${t('No people found', '没有找到人物')}
@@ -200,7 +206,7 @@ function PeopleDirectory({ onInspect, onAction, onCaptureReplay, onChanged, daem
             const capRatio = person.scopeCharsLimit ? Math.min(1, person.scopeCharsUsed / person.scopeCharsLimit) : 0;
             const active = person.personRef === selectedRef;
             return html`<button key=${person.personRef} type="button" role="option" aria-selected=${active}
-              class=${`person-row ${active ? 'active' : ''}`} onClick=${() => setSelectedRef(person.personRef)}>
+              class=${`person-row ${active ? 'active' : ''}`} onClick=${() => { setRequested(null); setSelectedRef(person.personRef); }}>
               <span class="person-avatar" aria-hidden="true">${[...person.name][0] ?? '?'}</span>
               <span class="person-row-main">
                 <span class="row between">
@@ -506,7 +512,7 @@ export function MemoriesPage(props) {
   return html`<${MemoriesView} key=${forget.listKey} onForget=${forget.open} ...${props} />${forget.modal}`;
 }
 
-function MemoriesView({ overview, subtab, onForget }) {
+function MemoriesView({ overview, subtab, onForget, initialPerson }) {
   const [tab, setTab] = useSection('memories', subtab, ['diary', 'people', 'all']);
   const [version, setVersion] = useState(0);
   const [inspectId, setInspectId] = useState(null);
@@ -527,14 +533,14 @@ function MemoriesView({ overview, subtab, onForget }) {
   const identityName = overview?.identityName || t('Digital Life', '数字生命');
 
   return html`
-    <${PageHeader} title=${t('Memories & people', '记忆与人物')} />
+    <${PageHeader} title=${t('Memories', '记忆')} />
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['diary', t('Diary timeline', '日记时间轴')],
       ['people', t('People & impressions', '人物与印象')],
       ['all', t('All memories', '全部记忆')],
     ]} />
     ${tab === 'diary' ? html`<${DiaryTimeline} onInspect=${setInspectId} onAction=${openAction} version=${version} identityName=${identityName} />` : null}
-    ${tab === 'people' ? html`<${PeopleDirectory} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
+    ${tab === 'people' ? html`<${PeopleDirectory} initialPerson=${initialPerson} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
     ${tab === 'all' ? html`<${AllMemoriesExplorer} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
 
     ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}

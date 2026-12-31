@@ -444,3 +444,19 @@
 .app-view-actions { flex: none; }
 .app-view-search { flex: 1; min-width: 180px; }
 .app-view-error { margin: 0; }
+
+.app-library {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 295px), 1fr));
+  gap: var(--space-panel);
+}
+.app-library > :is(a, button) {
+  display: flex; justify-content: start; align-items: center; padding: var(--space-card);
+  text-align: start; text-decoration: none; color: var(--text); white-space: normal;
+  gap: var(--space-group); border-radius: var(--radius-card); background: var(--panel);
+  border: 1px solid var(--line); box-shadow: var(--shadow-card);
+}
+.app-library > :is(a, button):hover { opacity: 1; border-color: var(--accent); }
+.app-library .ui-icon:first-child { color: var(--accent); width: 24px; height: 24px; }
+.app-library .ui-icon:last-child { color: var(--muted); margin-inline-start: auto; }
+.app-library span { overflow-wrap: anywhere; min-width: 0; }
+.app-library small { display: block; margin-top: var(--space-tight); font-size: var(--type-label); color: var(--muted); }

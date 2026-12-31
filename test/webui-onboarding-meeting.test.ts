@@ -265,7 +265,7 @@ test('local guidance follows the actual destination and the desktop launch enter
   await click('Save & continue');
   assert.deepEqual([...session.values()], ['3']);
   assert.deepEqual(finished, []);
-  await click('Start & enter Life');
+  await click('Start & open Now');
   for (const path of ['/api/test/model', '/api/onboarding/model']) {
     const body = requests.find(r => r.path === path)!.body;
     assert.ok(!('apiKey' in body));

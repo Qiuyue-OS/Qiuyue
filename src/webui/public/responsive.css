@@ -2,6 +2,9 @@
    Responsive Breakpoints
    ========================================================================== */
 @media (max-width: 1180px) {
+  .daily-nav { gap: var(--space-panel); }
+  .area-link { padding-inline: var(--space-tight); }
+  .topbar .live-notice-text { display: none; }
   .shell { --side-width: 196px; }
   .side { padding-inline: var(--space-item); }
   .content { padding: var(--space-section) var(--space-section) var(--space-region); }
@@ -14,6 +17,15 @@
 }
 
 @media (max-width: 980px) {
+  .workspace { --nav-height: 104px; }
+  .topbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: 58px 45px;
+    row-gap: 0;
+  }
+  .resident-icon { width: 36px; height: 36px; }
+  .daily-nav { grid-row: 2; grid-column: 1 / -1; justify-content: space-between; }
+  .resident-state .identity-name { font-size: var(--type-lead); }
   .shell { display: block; }
   .side { display: none; }
   button.nav-trigger { display: inline-flex; }
@@ -53,8 +65,13 @@
   .app-card-foot button.danger { margin-left: auto; }
   .pricing-add input { flex-basis: 100%; }
   .pricing-add button { flex: 1; }
-  .topbar { --topbar-pad-x: 12px; padding-block: var(--space-inline); min-height: 50px; gap: var(--space-compact); }
+  .topbar { --topbar-pad-x: 12px; column-gap: var(--space-compact); }
   .topbar-right { gap: var(--space-tight); }
+  .daily-nav { gap: var(--space-control); overflow-x: auto; }
+  .daily-nav a { font-size: var(--type-body); }
+  .daily-nav a[aria-current]::after { bottom: 0; }
+  .area-link { min-width: 32px; justify-content: center; }
+  .topbar:has(.nav-trigger, .restart-badge) .area-link span, .area-link:lang(en) span { display: none; }
   .panel-identity { gap: var(--space-inline); }
   .live-notice { padding: var(--space-hairline) var(--space-inline); gap: var(--space-tight); font-size: var(--type-micro); }
   .topbar-right .restart-badge { padding: var(--space-accent) var(--space-control); font-size: var(--type-micro); }
@@ -138,4 +155,17 @@
 }
 @media (max-width: 360px) {
   .nav-dialog .modal > .card-head h2 { font-size: var(--type-lead); }
+}
+
+@media (max-width: 540px) {
+  .topbar:has(.nav-trigger, .restart-badge) .resident-link { display: none; }
+  .topbar .restart-badge { padding-inline: var(--space-compact); }
+  .daily-nav a:lang(en) { font-size: var(--type-label); }
+  .daily-nav .nav-full { display: none; }
+  .daily-nav .nav-short { display: inline; }
+}
+@media (max-width: 360px) {
+  .area-link span, .topbar .restart-badge > span { display: none; }
+  .topbar .panel-identity { gap: var(--space-tight); }
+  .topbar .nav-trigger, .topbar .area-link, .topbar .topbar-right .top-chat { min-width: 28px; width: 28px; padding: 0; }
 }
