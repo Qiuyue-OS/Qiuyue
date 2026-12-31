@@ -1,3 +1,4 @@
+import { vaultKeyFile } from './vault-key-file.js';
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -94,9 +95,16 @@ function outside(file: string, directory: string) {
   return path === '..' || path.startsWith('..' + sep) || isAbsolute(path);
 }
 
-export function checkKeyFileLocation(directory: string) {
-  const path = process.env.QIUYUE_VAULT_KEY_FILE;
-  if (!path || !isAbsolute(path)) throw new Error('Set QIUYUE_VAULT_KEY_FILE to an absolute path to a private key file.');
+export function checkKeyDirectory(dir: string, ...protectedDirs: string[]) {
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
+    || !protectedDirs.every(parent => outside(realpathSync(dir), parent))) {
+    throw new Error('Use a private key directory outside the profile and credential directories.');
+  }
+}
+
+export function checkKeyFileLocation(directory: string, id?: string, path = vaultKeyFile(id)) {
+  if (!path || !isAbsolute(path)) throw new Error('Set QIUYUE_VAULT_KEY_FILE to an absolute path or supply qiuyue-vault.key via LoadCredential. Restore a missing key from backup.');
   const real = realpathSync(path);
   const stat = statSync(real);
   if (!stat.isFile() || stat.nlink !== 1 || !outside(real, directory)) {
@@ -105,9 +113,9 @@ export function checkKeyFileLocation(directory: string) {
   return real;
 }
 
-function wrappingKey(h: Identity, file: string, password?: string) {
+function wrappingKey(h: Identity, file: string, password?: string, keyFile?: string) {
   if (h.provider === 'password') return passwordKey(password, h.salt);
-  const path = checkKeyFileLocation(dirname(resolve(file)));
+  const path = checkKeyFileLocation(dirname(resolve(file)), h.id, keyFile);
   const value = readFileSync(path, 'utf8');
   if (!/^[a-fA-F0-9]{64}(?:\r?\n)?$/.test(value)) {
     throw new Error('The vault key file must contain 32 random bytes encoded as 64 hex digits.');
@@ -125,9 +133,9 @@ export function headerWithState(session: VaultSession, plan?: string) {
   return h;
 }
 
-export function createSession(file: string, provider: VaultProvider, password?: string): VaultSession {
+export function createSession(file: string, provider: VaultProvider, password?: string, id: string = randomUUID()): VaultSession {
   const header: VaultHeader = {
-    version: 1, id: randomUUID(), primary: basename(file), provider,
+    version: 1, id, primary: basename(file), provider,
     salt: provider === 'password' ? randomBytes(16).toString('base64') : '', wrapped: '', pending: false, state: '',
   };
   const key = randomBytes(32);
@@ -159,15 +167,15 @@ export function rememberSession(file: string, session: VaultSession) {
   sessions.set(vaultPath(file), session);
 }
 
-export function openSession(file: string, header: VaultHeader, password?: string): VaultSession {
+export function openSession(file: string, header: VaultHeader, password?: string, keyFile?: string): VaultSession {
   if (header.primary !== basename(file)) throw new Error('This vault belongs to another credentialsFile. Use a separate directory for each profile.');
   const cached = unlocked(file, header);
-  if (cached && password === undefined) return cached;
+  if (cached && password === undefined && keyFile === undefined) return cached;
   let key: Buffer;
   if (header.provider === 'system') key = loadSystemKey(header.id, header.wrapped);
   else {
     if (header.provider === 'password' && password === undefined) throw new Error('The credential vault is locked. Unlock it with its password.');
-    const kek = wrappingKey(header, file, password);
+    const kek = wrappingKey(header, file, password, keyFile);
     try { key = open(kek, purpose(header, 'key'), header.wrapped); }
     finally { kek.fill(0); }
   }
@@ -177,10 +185,21 @@ export function openSession(file: string, header: VaultHeader, password?: string
   return session;
 }
 
+// Verify the current file itself, even in an already unlocked process.
+export function verifyVaultKeyFile(file: string, header: VaultHeader, keyFile?: string): void {
+  if (header.provider !== 'file' || header.primary !== basename(file) || header.pending) throw damaged();
+  const kek = wrappingKey(header, file, undefined, keyFile);
+  try {
+    const key = open(kek, purpose(header, 'key'), header.wrapped);
+    try { authenticate({ header, key }); }
+    finally { key.fill(0); }
+  } finally { kek.fill(0); }
+}
+
 function forDocument(file: string, part: VaultPart, writing: boolean) {
   const header = readHeader(file);
   if (!header) {
-    if (writing && (encryptedWritesOnly || process.env.QIUYUE_VAULT_KEY_FILE !== undefined)) throw missing();
+    if (writing && (encryptedWritesOnly || vaultKeyFile() !== undefined || process.env.QIUYUE_SERVICE_UNIT)) throw missing();
     return;
   }
   if (header.pending) throw incomplete();

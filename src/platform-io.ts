@@ -250,16 +250,18 @@ export function writePrivate(path: string, text: string | ((writeId: string) => 
     } finally { closeSync(fd); }
     setPrivateMode(temp, 0o600);
     replaceFileAtomic(temp, path);
-    // Before migrating the next document, persist the recovery journal's
-    // directory entry on filesystems supporting directory fsync.
-    if (options.durable && process.platform !== 'win32') {
-      const dir = openSync(dirname(path), 'r');
-      try { fsyncSync(dir); }
-      catch (error) {
-        if (!['EINVAL', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-      } finally { closeSync(dir); }
-    }
+    if (options.durable) syncDirectory(dirname(path));
   } finally {
     rmSync(temp, { force: true });
   }
+}
+
+/** Persist a new credential or key directory entry where the filesystem supports it. */
+export function syncDirectory(path: string) {
+  if (process.platform === 'win32') return;
+  const dir = openSync(path, 'r');
+  try { fsyncSync(dir); }
+  catch (error) {
+    if (!['EINVAL', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+  } finally { closeSync(dir); }
 }

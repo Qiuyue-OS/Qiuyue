@@ -105,7 +105,7 @@
 
 ### 2. Docker（服务器、VPS 或 NAS）
 
-在装有 Docker 和 curl 的主机上运行以下命令。[安装脚本](website/install.sh)会从 GHCR 拉取[官方镜像](https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue) `ghcr.io/qiuyue-os/qiuyue:latest`，初始化 `qiuyue-data` 数据卷并启动管理页。
+在装有 Docker 和 curl 的主机上运行以下命令。[安装脚本](website/install.sh)会从 GHCR 拉取[官方镜像](https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue) `ghcr.io/qiuyue-os/qiuyue:latest`，初始化 `qiuyue-data` 数据卷和 `qiuyue-vault` 密钥卷并启动管理页。
 
 ```sh
 curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
@@ -113,7 +113,7 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
 
 远程部署请先在自己的电脑上按提示建立 SSH 隧道。用终端显示的令牌登录 [WebUI](http://127.0.0.1:8848)，按向导设置视觉模型和密钥并启动。
 
-也可以[用 Docker Compose 手动部署](https://qiuyue-os.github.io/guides/ai-companion/)。已有 [Compose](docker-compose.yml) 部署请继续使用原来的 `./docker-data`。
+也可以[用 Docker Compose 手动部署](https://qiuyue-os.github.io/guides/ai-companion/)。已有 [Compose](docker-compose.yml) 部署请保留原来的 `./docker-data` 和已有的[凭据库密钥卷](docs/usage.zh.md#docker-密钥存储)。
 
 ### 3. 源码部署（命令行与开发）
 
@@ -146,6 +146,8 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
    ```
 
    另开终端运行 `npm start -- webui --config config.json`。首次启动时，用终端输出的令牌登录 `http://127.0.0.1:8848`，打开**此刻**。如需终端界面，运行 `npm start -- tui --config config.json`。
+
+Linux 用户若希望无人登录时也能启动，请在配置和构建完成后按[无人值守启动指南](docs/usage.zh.md#linux-无人值守启动)安装用户服务。
 
 > 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#升级既有安装)和[停机迁移](docs/apps.zh.md#停机迁移)。
 

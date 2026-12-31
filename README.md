@@ -105,7 +105,7 @@ In the [three-step wizard](docs/desktop.md), choose a starter persona, import a 
 
 ### 2. Docker (server, VPS, or NAS)
 
-Run this on a host with Docker and curl. The [installer](website/install.sh) pulls the [official GHCR image](https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue) `ghcr.io/qiuyue-os/qiuyue:latest`, initializes the `qiuyue-data` volume and starts the WebUI.
+Run this on a host with Docker and curl. The [installer](website/install.sh) pulls the [official GHCR image](https://github.com/Qiuyue-OS/Qiuyue/pkgs/container/qiuyue) `ghcr.io/qiuyue-os/qiuyue:latest`, initializes the `qiuyue-data` and `qiuyue-vault` volumes and starts the WebUI.
 
 ```sh
 curl -fsSL https://qiuyue-os.github.io/install.sh | sh
@@ -113,7 +113,7 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh
 
 For remote access, run the printed SSH command on your computer first. Sign in to the [WebUI](http://127.0.0.1:8848) with the token from the terminal. Choose a vision model in the wizard, enter a key if required and start chatting.
 
-You can also [deploy manually with Docker Compose](https://qiuyue-os.github.io/en/guides/ai-companion/). Existing [Compose](docker-compose.yml) deployments should keep using their original `./docker-data` directory.
+You can also [deploy manually with Docker Compose](https://qiuyue-os.github.io/en/guides/ai-companion/). Existing [Compose](docker-compose.yml) deployments must keep the original `./docker-data` directory and any [vault volume](docs/usage.md#docker-key-storage).
 
 ### 3. From source (CLI and development)
 
@@ -146,6 +146,8 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
    ```
 
    In another terminal, run `npm start -- webui --config config.json`. On first launch, use the printed token to sign in at `http://127.0.0.1:8848` and open **Now**. For the terminal interface, run `npm start -- tui --config config.json`.
+
+To run before login on Linux, follow the [unattended startup guide](docs/usage.md#unattended-linux-startup) after configuration and build.
 
 > Already running Qiuyue OS? See [Upgrading an installation](docs/apps.md#upgrading-an-installation) and [Offline migration](docs/apps.md#offline-migration).
 

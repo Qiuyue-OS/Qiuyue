@@ -42,6 +42,8 @@ The desktop client starts the local management service and signs in automaticall
 
 On first launch the installed edition protects credentials with the system account. The portable edition asks for a vault password. Confirm migration for existing plaintext credentials. Lost passwords cannot be recovered. [Export credentials separately](usage.md#credential-vault) before moving to another computer. Life Snapshots exclude credentials.
 
+Desktop launch items run after login. A password vault waits for input and the tray shows its locked state. A Linux login keyring may also require unlocking. For Linux installations that need to run before login, use [user services](usage.md#unattended-linux-startup).
+
 1. Choose a language, persona and name. Write your own persona, preview an imported card or text file, or choose **Open backups** to migrate an existing life. **Continue** prepares starter files and Local Chat, preserving existing credentials and persona files.
 2. In **Model**, select a provider and a model with image input. Use **More providers** for additional catalog entries. For a custom endpoint, specify the URL and API format before entering your key. **Fetch models** reads the endpoint’s list. Switching endpoints clears an unsaved key. Ollama requires a successful image probe via **Test connection**. Select **Save & continue**.
 3. In **Start**, check the name, model and service status. **Start & open Now** checks both service readiness and Local Chat availability. Retry if needed, or use **Overview → Logs & trace** for diagnostics. **Open panel** goes directly to the panel.

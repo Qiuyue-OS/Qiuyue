@@ -29,7 +29,11 @@ export function resolveServiceBackend(raw: Record<string, any>, managedDaemon?: 
       command: (action: 'start' | 'stop' | 'restart') => managedDaemon.command(action),
     };
   }
-  const unit = webuiSettings(raw).service;
+  // Only the locally installed unit chooses its paired daemon. A restored
+  // configuration may carry a service name from another machine.
+  const unit = process.env.QIUYUE_SERVICE_UNIT
+    ? webuiSettings({ webui: { service: process.env.QIUYUE_SERVICE_UNIT } }).service
+    : webuiSettings(raw).service;
   if (unit) {
     return {
       mode: 'systemd' as const,

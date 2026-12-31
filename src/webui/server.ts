@@ -146,6 +146,7 @@ export interface WebUiOptions {
   readonly onShutdown?: () => void;
   readonly onTrayRefresh?: () => void;
   readonly onVaultOpen?: () => void;
+  readonly autoStart?: boolean;
   readonly managedDaemon?: ManagedDaemon;
   readonly updateChecker?: ReleaseUpdateChecker;
 }
@@ -238,7 +239,8 @@ export class WebUi {
       this.vault = new DesktopVault(this.files, !!options.portable, () => this.requireStopped(), () => {
         rememberCredentials();
         options.onVaultOpen!();
-      });
+        this.onTrayRefresh?.();
+      }, () => !!options.autoStart || this.desktopSettings.read().autoStartDaemon);
       this.routes.on('POST', vaultEndpoint, ({ body }) => this.vault!.submit(body), { local: true });
     } else rememberCredentials();
     if (options.managedDaemon) {
@@ -495,7 +497,7 @@ export class WebUi {
     registerAssets(routes);
     const desktopInfoPayload = registerDesktop(routes, {
       jobs,
-      desktopMeta: this.desktopMeta, desktopSettings: this.desktopSettings, managedDaemon: this.managedDaemon,
+      desktopMeta: this.desktopMeta, desktopSettings: this.desktopSettings, managedDaemon: this.managedDaemon, vault: this.vault,
       proxyFor: this.proxyFor.bind(this), applyProxy: this.applyProxy, updateChecker: this.updateChecker,
       onShutdown: this.onShutdown, clearOnboarding: () => this.profile.qq.clear(),
     });
@@ -942,7 +944,7 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
     }
   };
   app = new WebUi(configPath, token, WebUi.paths(configPath), {
-    ...(options.desktop ? { applyProxy: desktopProxyController(), onVaultOpen: autoStart } : {}),
+    ...(options.desktop ? { applyProxy: desktopProxyController(), onVaultOpen: autoStart, autoStart: options.autoStart } : {}),
     managed: options.managed === true || options.desktop === true,
     desktop: options.desktop === true,
     portable: options.portable === true,

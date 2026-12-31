@@ -1,0 +1,63 @@
+import { lstatSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { isMainModule, runCli } from './cli.js';
+import { errorText } from './domain.js';
+import { vaultKeyName } from './vault-key-file.js';
+import { enableVault, unlockVault, vaultState } from './vault-management.js';
+
+/** Only the unprivileged Compose init service has a writable key volume.
+ * An existing profile is never evidence that it is safe to generate a key. */
+export async function prepareDockerVault(config: string, directory: string, migrate: boolean) {
+  const hasConfig = !!lstatSync(config, { throwIfNoEntry: false });
+  const state = vaultState(config, !migrate);
+  // A failed initial attempt may only have published the two empty lock guards.
+  const fresh = !hasConfig && readdirSync(dirname(config)).every(name => /^credentials\.oauth\.json(?:\.deepseek)?\.lock\.guard$/.test(name));
+  const external = process.env.QIUYUE_VAULT_KEY_FILE !== undefined;
+  const key = join(directory, vaultKeyName);
+  const existing = external ? undefined : lstatSync(key, { throwIfNoEntry: false });
+  if (!state.provider && !fresh && !migrate) {
+    if (!hasConfig) throw new Error('Restore config.json before starting this non-empty Docker profile.');
+    // Old unencrypted installations still start. Migration must be requested
+    // explicitly, even when the operator has supplied a Compose secret.
+    if (!state.repairing && (external || existing)) throw new Error('Stop the services and run qiuyue-init migrate before enabling a key.');
+    console.log('Legacy Docker profile unchanged. To encrypt it, stop the services and run docker compose run --rm --no-deps qiuyue-init migrate.');
+    return;
+  }
+  if (state.provider && state.provider !== 'file') {
+    throw new Error('Docker needs unattended access. Switch this vault to a file key before starting the services.');
+  }
+  if (state.pending && !migrate) throw new Error('Stop the services and run qiuyue-init migrate with the original key to resume.');
+  if (!external) {
+    if (existing && (!existing.isFile() || existing.nlink !== 1
+      || (process.platform !== 'win32' && ((existing.mode & 0o077) !== 0 || existing.uid !== process.getuid?.())))) {
+      throw new Error('The qiuyue-vault volume needs a private regular key file owned by the node user.');
+    }
+    if (!existing && (state.provider || readdirSync(directory).length)) {
+      throw new Error('Restore the original qiuyue-vault volume or supply the original Compose secret. No key was created.');
+    }
+    process.env.QIUYUE_VAULT_KEY_FILE = key;
+  }
+  try {
+    if (state.provider && !state.pending) unlockVault(config, undefined, true);
+    else await enableVault(config, 'file', undefined, external || existing ? undefined : key);
+  } finally {
+    if (!external) delete process.env.QIUYUE_VAULT_KEY_FILE;
+  }
+}
+
+async function start() {
+  const [lang, action, ...extra] = process.argv.slice(2);
+  if ((lang !== 'en' && lang !== 'zh') || (action !== undefined && action !== 'migrate') || extra.length) {
+    throw new Error('Use QIUYUE_LANG=en or zh and the optional qiuyue-init command migrate.');
+  }
+  const config = '/data/config.json';
+  // Publish encrypted credentials before starter files. A repeat after an
+  // interrupted first boot reuses the same key and finishes initialization.
+  await prepareDockerVault(config, '/run/qiuyue-vault', action === 'migrate');
+  if (!lstatSync(config, { throwIfNoEntry: false })) await runCli(['init', '--lang', lang, '--config', config]);
+}
+
+if (isMainModule(import.meta.url)) {
+  process.umask(0o077);
+  start().catch(error => { console.error(errorText(error)); process.exitCode = 1; });
+}

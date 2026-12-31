@@ -5,8 +5,8 @@ function reason(vault) {
     'Stop the daemon for this profile before migrating credentials, then retry.',
     '请先停止使用此配置的常驻进程，再重试迁移。');
   if (vault.failure === 'file') return t(
-    'Check the original key file and QIUYUE_VAULT_KEY_FILE, then retry.',
-    '请检查原密钥文件及 QIUYUE_VAULT_KEY_FILE 设置，再重试。');
+    'Check that Qiuyue OS can read the original key file at startup, then retry.',
+    '请确认秋月 OS 启动时可读取原密钥文件，再重试。');
   if (vault.failure === 'system') return t(
     'Unlock the keychain for your system account and retry. Check that the data folder is writable.',
     '请解锁当前系统账号的钥匙串，并确认数据目录可写后重试。');
@@ -71,6 +71,9 @@ export function VaultPanel({ vault, refresh }) {
         ${(legacy || pending) && html`<p class="login-intro">${t(
           'Existing API keys and sign-ins will be encrypted in place. Earlier versions cannot open the encrypted files.',
           '现有密钥和登录凭据将原地加密。旧版秋月 OS 无法读取加密后的文件。')}</p>`}
+        ${vault.waitingToStart && html`<p class="login-intro">${t(
+          'Automatic service startup waits for the vault to unlock.',
+          '常驻服务将在凭据库解锁后尝试自动启动。')}</p>`}
         <form class="login-form" method="post" onSubmit=${submit}>
           ${password ? html`
             ${creating && html`<p class="login-hint" id="vault-help">${t(

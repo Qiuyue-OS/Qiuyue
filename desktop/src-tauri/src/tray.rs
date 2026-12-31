@@ -28,6 +28,7 @@ impl Status {
             Self::Connected(snap) => {
                 let name = snap.identity_name.as_deref().unwrap_or(tr(zh, "秋月 OS", "Qiuyue OS"));
                 let state = match snap.presence {
+                    Presence::VaultLocked => tr(zh, "请打开窗口解锁凭据库", "Open window to unlock vault"),
                     Presence::Starting => tr(zh, "启动中…", "Starting…"),
                     Presence::Stopping => tr(zh, "正在停止…", "Stopping…"),
                     Presence::Stopped => tr(zh, "未启动", "Stopped"),
@@ -50,7 +51,7 @@ impl Status {
     fn paused(&self) -> Option<bool> {
         match self {
             Self::Connected(snap) => match snap.presence {
-                Presence::Starting | Presence::Stopping | Presence::Stopped => None,
+                Presence::VaultLocked | Presence::Starting | Presence::Stopping | Presence::Stopped => None,
                 presence => Some(presence == Presence::Paused),
             },
             _ => None,
@@ -116,7 +117,11 @@ impl Model {
 
     fn can_toggle_mini(&self) -> bool {
         // The Life page can still be available while a daemon probe times out.
-        !self.toggling_mini && matches!(self.status, Status::Connected(_) | Status::Disconnected)
+        !self.toggling_mini && match &self.status {
+            Status::Connected(snap) => snap.presence != Presence::VaultLocked,
+            Status::Disconnected => true,
+            _ => false,
+        }
     }
 
     fn begin(&mut self, id: &str) -> Option<Action> {
@@ -215,14 +220,14 @@ impl Model {
                 if !acknowledged && observed == Some(!target) {
                     return Some(tr(
                         zh,
-                        "未能更改开机启动设置。请检查系统登录项权限。",
+                        "未能更改登录时启动设置。请检查系统登录项权限。",
                         "Could not change launch at login. Check login item permissions.",
                     ));
                 }
                 (observed != Some(target)).then(|| {
                     tr(
                         zh,
-                        "未确认开机启动设置。请检查系统登录项。",
+                        "未确认登录时启动设置。请检查系统登录项。",
                         "Could not confirm launch at login. Check your system login items.",
                     )
                 })
@@ -283,9 +288,9 @@ impl Tray {
         });
         let _ = self.login.set_enabled(active && !model.changing_login && model.login.is_some());
         let _ = self.login.set_text(if model.login.is_some() {
-            tr(self.zh, "开机启动", "Launch at Login")
+            tr(self.zh, "登录时启动", "Launch at Login")
         } else {
-            tr(self.zh, "开机启动状态未知", "Login setting unavailable")
+            tr(self.zh, "登录时启动状态未知", "Login setting unavailable")
         });
         let _ = self.login.set_checked(model.login.unwrap_or(false));
         result
@@ -401,7 +406,7 @@ pub(super) fn install(app: &App, state: Arc<AppState>, zh: bool, wake: Receiver<
     let login = CheckMenuItem::with_id(
         app,
         "autostart",
-        tr(zh, "开机启动", "Launch at Login"),
+        tr(zh, "登录时启动", "Launch at Login"),
         enabled.is_some(),
         enabled.unwrap_or(false),
         None::<&str>,
@@ -521,6 +526,18 @@ mod tests {
             assert_eq!(schedule.after(&live(false), true), Duration::from_secs(5));
             assert_eq!(schedule.after(&live(false), false), Duration::from_secs(12));
         }
+    }
+
+    #[test]
+    fn locked_vault_names_the_required_action_and_disables_life_controls() {
+        let mut model = Model::default();
+        let status = Status::Connected(DaemonOverviewSnapshot { presence: Presence::VaultLocked, identity_name: None });
+        model.observe(0, status, Some(false));
+        assert!(model.status.label(true).contains("解锁凭据库"));
+        assert!(model.status.label(false).contains("unlock vault"));
+        assert_eq!(model.begin("toggle_pause"), None);
+        assert_eq!(model.begin("mini"), None);
+        assert_eq!(model.begin("autostart"), Some(Action::Login(true)));
     }
 
     #[test]

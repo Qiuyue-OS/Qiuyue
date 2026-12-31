@@ -49,7 +49,7 @@ export async function openExternalUrl(url, { privateUrl = false } = {}) {
 
 export async function getDesktopAutostart() {
   const result = await invokeDesktop('get_autostart');
-  if (typeof result !== 'boolean') throw new Error(t('Cannot read login startup settings.', '未能读取开机启动设置。'));
+  if (typeof result !== 'boolean') throw new Error(t('Cannot read login startup settings.', '未能读取登录时启动设置。'));
   return result;
 }
 

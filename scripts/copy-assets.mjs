@@ -1,6 +1,8 @@
-import { cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+if (process.platform !== 'win32') chmodSync(new URL('../dist/cli.js', import.meta.url), 0o755);
 
 for (const dir of ['prompts', 'webui/public', 'starter-personas']) {
   if (dir === 'starter-personas' && !existsSync(new URL('../src/starter-personas/', import.meta.url))) continue;

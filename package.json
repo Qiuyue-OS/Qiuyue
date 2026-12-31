@@ -26,6 +26,9 @@
   "engines": {
     "node": "^24.22.1 || >=26.12.1"
   },
+  "bin": {
+    "qiuyue": "dist/cli.js"
+  },
   "scripts": {
     "build:sdk": "tsc -p sdk/app-sdk/tsconfig.json",
     "postinstall": "npm run build:sdk",

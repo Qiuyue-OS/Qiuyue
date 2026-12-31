@@ -91,14 +91,14 @@
 <pre><code class="language-sh">curl -fsSL https://qiuyue-os.github.io/install.sh | sh
 </code></pre>
 <p>By default the WebUI listens only on the host’s <code>127.0.0.1:8848</code>. For remote access, run <code>ssh -N -L 8848:127.0.0.1:8848 user@server</code> on your computer with your username and server address. Keep the tunnel open.</p>
-<p>Open <code>http://127.0.0.1:8848</code> and sign in with the printed token. Choose a vision model, enter a key if required and select <strong>Wake up &amp; start chatting</strong>. The <code>qiuyue-data</code> Docker volume stores configuration and memories. After a container restart, use <code>docker logs qiuyue</code> to see the latest sign-in instructions.</p>
+<p>Open <code>http://127.0.0.1:8848</code> and sign in with the printed token. Choose a vision model, enter a key if required and select <strong>Wake up &amp; start chatting</strong>. Keep both Docker volumes. <code>qiuyue-data</code> stores configuration and memories, and <code>qiuyue-vault</code> stores the unlock key for new installations. After a container restart, use <code>docker logs qiuyue</code> to see the latest sign-in instructions.</p>
 <p>If port 8848 is busy on first install, replace the final <code>| sh</code> with <code>| QIUYUE_PORT=18848 sh</code> and use the address and port printed in the terminal. Running the installer again reuses the existing container and port.</p>
 <p><strong>Deploy manually with Docker Compose.</strong> To store data in a host directory, use this method instead. Save the <a href="../../../docker-compose.yml">official Compose file</a> in an empty directory and run these commands there.</p>
 <pre><code class="language-sh">docker pull ghcr.io/qiuyue-os/qiuyue:latest
 docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 </code></pre>
-<p>Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run <code>docker compose up -d</code> in the same directory. Keep <code>./docker-data</code> when upgrading.</p>
+<p>Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run <code>docker compose up -d</code> in the same directory. Keep <code>./docker-data</code>, the Compose project name and its <code>qiuyue-vault</code> volume when upgrading.</p>
 <p>Developers can <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#quick-start">run from source</a> with the repository’s Node.js version. Install dependencies, initialize and validate the configuration, then start the daemon and WebUI separately.</p>
 <p><strong>Does running locally keep every message on my computer?</strong> Memories live on disk. When you use a cloud model, the context sent to that model leaves your computer. External apps also communicate with their platforms.</p>
 <p>See the <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md#three-step-first-run">desktop walkthrough</a> and <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md#models">model settings</a>, or <a href="../../../en/guides/one-mind/">connect QQ and Discord</a>.</p>

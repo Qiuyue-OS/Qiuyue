@@ -35,11 +35,44 @@ node dist/cli.js vault enable --config config.json --provider system
 - `password` 启动时提示输入密码。非交互运行时加 `--password-stdin`，从管道逐行读取所需密码。导入或导出时，如需解锁，先输入凭据库密码，再输入凭据包密码。避免将密码写入命令行参数、环境变量或命令历史。
 - `file` 从 `QIUYUE_VAULT_KEY_FILE` 指定的绝对路径读取密钥。常驻进程、管理页和 CLI 都要能读取同一把密钥。请把密钥文件放在配置目录及凭据目录之外的私有目录中，**只生成一次**，另行妥善备份。文件内容为 32 个随机字节的 64 位十六进制表示。可在独立私有目录执行 `(umask 077 && set -C && openssl rand -hex 32 > qiuyue-vault.key)`，再将 `QIUYUE_VAULT_KEY_FILE` 设为生成文件的绝对路径。空配置可自动启用，已有凭据需明确执行 `vault enable --provider file`。
 
-Linux 容器可配合主 Compose 文件使用[凭据库扩展配置](../docker-compose.vault.yml)。在宿主机将 `QIUYUE_VAULT_SECRET_PATH` 设为密钥文件的绝对路径，确保容器的 node 用户（UID 1000）可读。使用已支持凭据库的镜像。新装运行 `docker compose -f docker-compose.yml -f docker-compose.vault.yml up -d qiuyue-webui`，后续 Compose 命令也要指定这两个文件。已有实例先停止两个服务，再运行 `docker compose -f docker-compose.yml -f docker-compose.vault.yml run --rm --no-deps qiuyue-webui vault enable --provider file --config /data/config.json`，完成后重新启动。
-
 **恢复和换机。** 请将 `credentials.vault.json`、主凭据文件（默认 `credentials.json`，含 DeepSeek 授权）及存在时的 `credentials.oauth.json` 放在一起。复制到 Linux 或 macOS 后将文件权限设为仅本人可读写（`chmod 600`）。不要手改密文。若迁移或导入中断，使用原方式再次执行 `vault enable` 即可续接。若文件在中途被修改，先恢复匹配的原件。用 `vault status` 查看是否有待完成的迁移，其中 `unlocked` 只表示本次 CLI 进程的解锁状态。
 
-生命快照不包含凭据库和 `.qvault` 凭据包。换机或更换解锁方式时，先导出到新文件，在目标位置启用空凭据库，再执行 `node dist/cli.js vault import transfer.qvault --config config.json`。导出包含已保存的登录授权，排除仅由环境变量提供的凭据。刷新令牌可能轮换，使用迁移后的登录前请停用原实例，必要时重新登录。丢失原密钥或密码后，只能用独立凭据包恢复或重新配置。迁移不会擦除旧备份中的明文。旧版程序无法读取加密文件，下面的回退步骤仅适用于明文模式。
+生命快照不包含凭据库和 `.qvault` 凭据包。换机时，先导出到新文件，在目标位置启用空凭据库，再执行 `node dist/cli.js vault import transfer.qvault --config config.json`。导出包含已保存的登录授权，排除仅由环境变量提供的凭据。刷新令牌可能轮换，使用迁移后的登录前请停用原实例，必要时重新登录。丢失原密钥或密码后，只能用独立凭据包恢复或重新配置。迁移不会擦除旧备份中的明文。旧版程序无法读取加密文件，下面的回退步骤仅适用于明文模式。
+
+### Linux 无人值守启动
+
+使用已构建的项目、已配好模型的实例和可用的 systemd 用户管理器（247 或更高版本）。运行时、配置和密钥都需要在登录前可读。若主目录要在登录后才能解密，请选用桌面登录启动。将同一实例交给 systemd 前，请关闭桌面登录启动项并退出桌面端，停止已有常驻进程和管理页。若原先手写过用户服务，请先停用并移走相关单元，将 `webui.service` 设为 `null`。安装器会保留并避开手动配置的服务。
+
+```sh
+node dist/cli.js service install --autostart --config config.json
+node dist/cli.js service status --config config.json
+```
+
+若已将构建好的命令行工具加入 PATH（例如在构建后执行 `npm link`），第一条命令可简写为 `qiuyue service install --autostart`。安装命令加上 `--dry-run` 可预览服务名和密钥处理方式，不写文件、不启用服务，也不会唤起系统钥匙串。
+
+安装时会按需迁移已有凭据。密码凭据库需要输入原密码，非交互时可使用管道和 `--password-stdin`。系统凭据库请在能解锁原钥匙串的会话中安装。启用开机启动前，先将模型凭据保存在实例中。安装程序不会复制当前终端的环境变量密钥。系统会自动在 `$XDG_CONFIG_HOME/qiuyue-os/vault-keys/<凭据库 ID>/qiuyue-vault.key`（默认位于 `~/.config`）创建私有密钥，或沿用已指定的永久密钥文件。密钥请与实例目录分开保存，凭据另行导出备份。
+
+`--autostart` 将两个用户服务设为开机启动，必要时为当前 Linux 账号开启用户驻留（linger），让用户管理器开机时启动、注销后继续运行。不加此参数会保留原启用状态。若要立即启动，请执行安装结果中 `start` 给出的命令。使用 `journalctl --user -u <管理页服务名>` 查看本次登录提示。`service status` 会检查两个单元是否均已启用、账号是否已开启驻留、服务密钥能否解锁凭据库。更换 Node 路径或移动运行时后，应停止两个服务并重新安装。若启用驻留失败，检查 loginctl 权限后可重新执行安装。卸载前使用 `systemctl --user stop <常驻服务名> <管理页服务名>` 停止两者，再执行 `node dist/cli.js service uninstall --config config.json`。卸载会保留实例数据、密钥和账号级驻留设置。
+
+自定义单元可为两个服务分别设置 `LoadCredential=qiuyue-vault.key:/密钥文件的绝对路径`。秋月会在 `$CREDENTIALS_DIRECTORY` 中读取同名文件。显式指定的 `QIUYUE_VAULT_KEY_FILE` 优先。自动安装的服务会清除该路径覆盖，并独立指定管理页对应的常驻服务，无须修改可迁移的配置文件。
+
+### 切换凭据库解锁方式
+
+停止所有写入进程后，执行 `node dist/cli.js vault switch --provider file --config config.json`，也可选择 `system` 或 `password`。从自动安装的服务切回交互解锁前请先卸载这对服务。切换需要能解锁原凭据库。切换到文件模式时，未指定外部密钥可自动生成独立密钥。旧密钥仍可用于恢复旧副本。若切换已开始写入后中断，使用目标方式执行 `vault enable` 继续。原密钥丢失时需要从备份恢复。
+
+### Docker 密钥存储
+
+新装时，数据与解锁密钥分开持久化。一键安装使用 `qiuyue-data` 和 `qiuyue-vault` 两个卷。Compose 使用 `./docker-data` 和当前项目的 `qiuyue-vault` 卷。两个位置都要保留，保持 Compose 项目名不变，避免执行 `docker compose down -v`。只有离线初始化容器能写密钥卷。请使用包含 `dist/docker-init.js` 的配套镜像，也可从同一版本源码构建。若需自管密钥，请使用[可选 Compose 扩展配置](../docker-compose.vault.yml)，每条 Compose 命令都加上 `-f docker-compose.yml -f docker-compose.vault.yml`，并把 `QIUYUE_VAULT_SECRET_PATH` 设为容器内 UID 1000 可读的宿主机密钥文件绝对路径。
+
+已有明文 Compose 实例请先备份实例和凭据。更新到配套的 Compose 文件和镜像后，在原项目中执行以下命令。
+
+```sh
+docker compose stop qiuyue-webui qiuyue-daemon
+docker compose run --rm --no-deps qiuyue-init migrate
+docker compose up -d
+```
+
+一键安装用户请先确认现有容器由该脚本创建，数据已保存到原有命名卷。仅停止并移除旧容器（`docker stop qiuyue && docker rm qiuyue`），保留数据卷，待配套镜像发布后在项目目录执行 `sh website/install.sh zh migrate`。若原来指定了 `QIUYUE_PORT`，请保留原设置。加密实例的密钥卷丢失时需从备份恢复，重复初始化无法找回密钥。
 
 ### 凭据文件回退
 

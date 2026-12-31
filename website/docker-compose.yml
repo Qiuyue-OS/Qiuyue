@@ -4,39 +4,57 @@
 # Open http://127.0.0.1:8848 (remote: ssh -N -L 8848:127.0.0.1:8848 user@server).
 # Save a vision model and its key in Models & keys, then run:
 #   docker compose up -d
-# Keep ./docker-data beside this file when upgrading. From a source checkout,
+# Keep ./docker-data AND the qiuyue-vault volume. The latter holds your key.
+# Keep the same Compose project name and avoid "down -v". Export a separate
+# password-protected .qvault archive before moving hosts. From a source checkout,
 # you can also build locally with docker compose up -d --build.
 
 x-qiuyue: &qiuyue
   image: ${QIUYUE_IMAGE:-ghcr.io/qiuyue-os/qiuyue:latest}
   build: .
-  volumes: ["./docker-data:/data"]
+  environment:
+    CREDENTIALS_DIRECTORY: /run/qiuyue-vault
+  volumes: ["./docker-data:/data", "qiuyue-vault:/run/qiuyue-vault:ro"]
+
+volumes:
+  qiuyue-vault:
 
 services:
   qiuyue-init:
     <<: *qiuyue
     # Docker creates a missing bind mount as root. Only prepare an empty
     # directory, never change existing files or run the app as root.
+    volumes: ["./docker-data:/data", "qiuyue-vault:/run/qiuyue-vault"]
     user: "0:0"
     network_mode: none
     restart: "no"
     environment:
       QIUYUE_LANG: ${QIUYUE_LANG:-en}
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
+    entrypoint:
+      - /bin/sh
+      - -ec
       - |
-        if [ -f /data/config.json ]; then exit 0; fi
-        contents=$$(ls -A /data)
-        if [ -z "$$contents" ]; then
-          chmod 0700 /data
-          chown node:node /data
+        if [ ! -f dist/docker-init.js ]; then
+          if [ "$$#" -eq 0 ] && [ -f /data/config.json ] && [ ! -e /data/credentials.vault.json ] &&
+             [ ! -e /run/qiuyue-vault/qiuyue-vault.key ] && [ -z "$$QIUYUE_VAULT_KEY_FILE" ]; then exit 0; fi
+          echo "Update or build a Qiuyue image with Docker vault support before initialization or migration." >&2
+          exit 1
         fi
-        set -- node dist/cli.js init --lang "$$QIUYUE_LANG" --config /data/config.json
+        for dir in /data /run/qiuyue-vault; do
+          contents=$$(ls -A "$$dir")
+          if [ -z "$$contents" ]; then
+            chmod 0700 "$$dir"
+            chown node:node "$$dir"
+          fi
+        done
+        set -- node dist/docker-init.js "$$QIUYUE_LANG" "$$@"
         # The optional vault overlay passes only a mount path across --reset-env.
         if [ -n "$$QIUYUE_VAULT_KEY_FILE" ]; then
           set -- env "QIUYUE_VAULT_KEY_FILE=$$QIUYUE_VAULT_KEY_FILE" "$$@"
         fi
         exec setpriv --reuid=node --regid=node --clear-groups --reset-env "$$@"
+      - qiuyue-init
+    command: []
 
   qiuyue-daemon:
     <<: *qiuyue

@@ -1,5 +1,9 @@
 import { existsSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { webuiSettings } from '../config.js';
+import { credentialPaths } from '../credentials.js';
+import { checkKeyFileLocation, readHeader, verifyVaultKeyFile } from '../vault.js';
+import { vaultKeyFile } from '../vault-key-file.js';
 import { oauthFile, readOAuth } from '../oauth-store.js';
 import { enableVault, unlockVault, vaultState } from '../vault-management.js';
 import type { OperatorFiles } from './files.js';
@@ -20,9 +24,29 @@ export class DesktopVault {
     private portable: boolean,
     private requireStopped: () => Promise<void>,
     private onOpen: () => void,
+    private autoStartDaemon: () => boolean,
   ) {}
 
   get locked() { return !this.opened; }
+
+  /** Report the next launch requirement without prompting the OS keyring.
+   * A cached session can still work after a file key is moved or replaced.
+   * Recheck it on explicit settings requests, never on each overview poll. */
+  startup(verifyFile = false) {
+    try {
+      const path = this.files.configPath;
+      const { file } = credentialPaths(path, existsSync(path) ? this.files.raw().credentialsFile : undefined);
+      const header = readHeader(file);
+      if (!header || header.pending) return 'unavailable';
+      if (verifyFile && header.provider === 'file') {
+        try {
+          const keyFile = checkKeyFileLocation(dirname(path), header.id);
+          verifyVaultKeyFile(file, header, keyFile);
+        } catch { return 'file-unavailable'; }
+      }
+      return header.provider;
+    } catch { return 'unavailable'; }
+  }
 
   private inspect() {
     const path = this.files.configPath;
@@ -37,9 +61,10 @@ export class DesktopVault {
       // The desktop can repair an invalid listener configuration before
       // provisioning a new store, without selecting a fallback profile.
       if (!provider && !legacy) webuiSettings(raw);
-      const preferred = provider ?? (process.env.QIUYUE_VAULT_KEY_FILE !== undefined ? 'file' : this.portable ? 'password' : 'system');
+      const preferred = provider ?? (vaultKeyFile() !== undefined ? 'file' : this.portable ? 'password' : 'system');
       return {
         provider: preferred, creating: !provider, pending, legacy, repairing, failure: this.failure,
+        waitingToStart: (!repairing && existsSync(path) && this.autoStartDaemon()) || undefined,
         lang: raw.uiLanguage === 'zh' || raw.uiLanguage === 'en' ? raw.uiLanguage : undefined,
       };
     } catch { return; } // Offer only the existing raw configuration repair editor.

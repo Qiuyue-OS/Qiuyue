@@ -165,7 +165,7 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
   const showDesktop = hasDesktop && (needle ? matches(
     t('Desktop settings', '桌面设置'), t('Network proxy', '网络代理'), t('Check for updates', '检查更新'),
     'proxyMode', 'manualProxyUrl', 'ffmpeg', t('Data folder', '数据目录'),
-    overview.desktop.desktop ? t('Launch at login · Start the service · autoStartDaemon', '开机启动 · 自动启动服务 · autoStartDaemon') : '',
+    overview.desktop.desktop ? t('Launch at login · Start the service · autoStartDaemon · vault', '登录时启动 · 开机启动 · 自动启动服务 · autoStartDaemon · 凭据库') : '',
   ) : section === 'desktop');
   const matchCount = groups.reduce((count, [, , fields]) => count + fields.length, Number(showDesktop));
   const selected = needle ? '' : section;

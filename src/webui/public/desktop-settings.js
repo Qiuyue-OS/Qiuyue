@@ -17,7 +17,39 @@ function LaunchAtLogin() {
     }
   });
   return html`<${Toggle} value=${state.data} disabled=${Boolean(busy)} onChange=${toggle}
-    label=${t('Open Qiuyue OS at login', '开机时打开秋月 OS')} />`;
+    label=${t('Open Qiuyue OS at login', '登录系统时打开秋月 OS')} />`;
+}
+
+function KeyFileCheck() {
+  const state = useAsync(signal => api('/api/desktop/info', { signal }));
+  if (state.loading || state.data?.vaultStartup === 'file') return null;
+  return html`<div class="small" role="status">
+    ${state.data?.vaultStartup === 'file-unavailable'
+      ? t('Restore the original key file before restarting. Automatic startup cannot unlock this vault.',
+          '请在重启前恢复原密钥文件，否则自动启动时无法解锁凭据库。')
+      : t('Could not verify the vault for the next launch.', '未能确认下次启动时能否解锁凭据库。')}
+    <button type="button" class="link" onClick=${state.reload}>${t('Check again', '重新检查')}</button>
+  </div>`;
+}
+
+function StartupHelp({ desktop, automatic }) {
+  const linux = desktop.platform === 'linux';
+  const provider = desktop.vaultStartup;
+  return html`
+    ${automatic && provider === 'password' && html`<div role="status" class="small muted">${t(
+      'The service waits for you to enter the vault password at each launch.',
+      '每次打开秋月 OS 后，需先输入凭据库密码，常驻服务才会启动。')}</div>`}
+    ${automatic && provider === 'system' && linux && html`<div role="status" class="small muted">${t(
+      'The service needs an unlocked login keyring. If it stays locked after login, unlock it and retry in Qiuyue OS.',
+      '常驻服务需要已解锁的登录钥匙串。若登录系统后钥匙串仍锁定，请先解锁，再回到秋月 OS 重试。')}</div>`}
+    ${automatic && provider === 'file' && html`<${KeyFileCheck} />`}
+    ${linux && html`<details class="small muted">
+      <summary>${t('Start before desktop login', '无需登录桌面，开机即运行')}</summary>
+      <p>${t('Turn off launch at login and quit the desktop app. From a built Qiuyue OS checkout, install the Linux service using your configuration path.',
+        '关闭登录时启动并退出桌面端。在已构建的秋月 OS 项目目录中安装 Linux 服务，将示例路径换成你的配置文件路径。')}</p>
+      <code class="mono">node dist/cli.js service install --autostart --config /path/to/config.json</code>
+    </details>`}
+  `;
 }
 
 function values(desktop) {
@@ -89,6 +121,7 @@ export function DesktopSettings({ desktop, active, refresh }) {
       ${inShell && active ? html`<${LaunchAtLogin} />` : null}
       <${Toggle} value=${draft.autoStartDaemon} disabled=${locked} onChange=${autoStartDaemon => change({ autoStartDaemon })}
         label=${t('Start the runtime service when Qiuyue OS opens', '打开秋月 OS 时自动启动常驻服务')} />
+      ${active && html`<${StartupHelp} desktop=${desktop} automatic=${draft.autoStartDaemon} />`}
       <${Toggle} value=${draft.openLife} disabled=${locked} onChange=${openLife => change({ openLife })}
         label=${t('Open Now at launch when local chat is ready', '启动时若本地对话已就绪，打开「此刻」')} />
     </div>` : null}

@@ -35,11 +35,44 @@ Choose one provider on creation.
 - `password` prompts on startup. For unattended CLI input, `--password-stdin` reads a line from a pipe for each required password. Export and import read the vault password first when needed, then the archive password. Keep passwords out of arguments, environment variables and shell history.
 - `file` uses the absolute path in `QIUYUE_VAULT_KEY_FILE`. Supply the same key to the daemon, WebUI and CLI. Keep the private file outside the profile and credentials directories. Generate it **once** and protect a separate recovery copy. The file holds 32 random bytes as 64 hex digits. For example, in a separate private directory run `(umask 077 && set -C && openssl rand -hex 32 > qiuyue-vault.key)`. Set `QIUYUE_VAULT_KEY_FILE` to the resulting absolute path. An empty installation can initialize automatically. Existing secrets require `vault enable --provider file`.
 
-For Linux containers, use [the optional Compose overlay](../docker-compose.vault.yml) alongside the main Compose file. Set the host variable `QIUYUE_VAULT_SECRET_PATH` to the absolute key path readable by the container's node user (UID 1000). Use a build with vault support. For a new installation, run `docker compose -f docker-compose.yml -f docker-compose.vault.yml up -d qiuyue-webui`. Keep both files in subsequent Compose commands. For an existing installation, stop both services first and run `docker compose -f docker-compose.yml -f docker-compose.vault.yml run --rm --no-deps qiuyue-webui vault enable --provider file --config /data/config.json` before restarting.
-
 **Recovery and transfer.** Keep `credentials.vault.json`, the configured primary file (normally `credentials.json`, including DeepSeek) and `credentials.oauth.json` when present together. On Linux and macOS restore owner-only permissions (`chmod 600`) after copying. Never edit encrypted JSON by hand. If interrupted during publication, repeat `vault enable` with the original provider. If a file changed in the meantime, recover the matching originals first. Use `vault status` to check for a pending operation. Its `unlocked` field describes only the current CLI process.
 
-Life Snapshots omit the vault and `.qvault` exports. To change computers or providers, export to a new archive, enable an empty vault at the destination and run `node dist/cli.js vault import transfer.qvault --config config.json` there. The archive includes stored sign-ins and excludes environment-only credentials. Stop using the old installation before using transferred sign-ins because refresh tokens can rotate. A fresh sign-in may be required. Losing the original key or password requires a separate archive or new credentials. Migration does not erase plaintext copies in older backups. Versions without vault support cannot read encrypted profiles. The rollback procedure below applies only to plaintext files.
+Life Snapshots omit the vault and `.qvault` exports. To change computers, export to a new archive, enable an empty vault at the destination and run `node dist/cli.js vault import transfer.qvault --config config.json` there. The archive includes stored sign-ins and excludes environment-only credentials. Stop using the old installation before using transferred sign-ins because refresh tokens can rotate. A fresh sign-in may be required. Losing the original key or password requires a separate archive or new credentials. Migration does not erase plaintext copies in older backups. Versions without vault support cannot read encrypted profiles. The rollback procedure below applies only to plaintext files.
+
+### Unattended Linux startup
+
+Use a built checkout with a configured model, a reachable systemd user manager (247 or later) and files available before login. If your home directory requires a login to unlock, use desktop login startup instead. Turn off the desktop login item and quit the desktop client before handing the same profile to systemd. Stop any previous daemon and management page. Retire old manual units for this profile and clear their `webui.service` setting. The installer leaves custom units untouched.
+
+```sh
+node dist/cli.js service install --autostart --config config.json
+node dist/cli.js service status --config config.json
+```
+
+With the built CLI on your PATH (for example, after `npm link` in the built checkout), the first command is also available as `qiuyue service install --autostart`. Use `--dry-run` to preview the unit names and proposed key handling without changing files, enabling units or opening the login keyring.
+
+Installation may migrate existing credentials. For a password vault enter the current password, or use `--password-stdin` with a pipe. For a system vault, install from a session that can unlock the original keyring. Before enabling unattended startup, save model credentials in the profile. The installer does not copy shell secrets. It generates a private key under `$XDG_CONFIG_HOME/qiuyue-os/vault-keys/<vault-id>/qiuyue-vault.key` (normally under `~/.config`), or reuses your configured permanent key file. Keep the key separate from the profile and back up credentials independently.
+
+`--autostart` enables both units and, if needed, user lingering for this Linux account. Lingering keeps the user manager available after logout and starts it at boot. Without the flag, installation preserves existing enablement. To run immediately use the `start` command printed by the installer. Use `journalctl --user -u <webui-unit>` for the startup login instructions. `service status` shows whether both units are enabled, the account has lingering enabled and the installed key can unlock the vault. After changing Node or moving the runtime, stop both units and repeat installation. If lingering could not be enabled, check loginctl permissions and repeat the command. To remove the units, stop both with `systemctl --user stop <daemon-unit> <webui-unit>` and run `node dist/cli.js service uninstall --config config.json`. Your profile, key file and account-wide lingering setting are retained.
+
+For custom units set `LoadCredential=qiuyue-vault.key:/absolute/path/to/key` on both services. Qiuyue reads the named file under `$CREDENTIALS_DIRECTORY`. An explicit `QIUYUE_VAULT_KEY_FILE` takes priority. The installed pair clears that override and uses its own unit binding, independent of the portable configuration.
+
+### Change the vault unlock method
+
+With all writers stopped, use `node dist/cli.js vault switch --provider file --config config.json` or choose `system` or `password`. Uninstall the generated service pair first when switching back to interactive unlock. The source must still be unlockable. File mode can create its own persistent key when switching without an explicit key file. Keep the old key for any earlier copies. If interrupted after publication begins, run `vault enable` for the new provider to finish. A missing key always requires recovery.
+
+### Docker key storage
+
+New installs keep the data and the unlock key in separate volumes. The one-command installer uses `qiuyue-data` and `qiuyue-vault`. Compose uses `./docker-data` and a project-scoped `qiuyue-vault` volume. Keep both and preserve the Compose project name. Avoid `docker compose down -v`. Only the offline initializer has a writable key mount. Use a compatible image containing `dist/docker-init.js`, or build from the same checkout. For an externally managed key use [the optional Compose overlay](../docker-compose.vault.yml) in every command with `-f docker-compose.yml -f docker-compose.vault.yml` and set `QIUYUE_VAULT_SECRET_PATH` to the absolute host file readable by UID 1000.
+
+For an existing plaintext Compose profile, back up the profile and credentials first. With the matching new Compose file and image, run the following in the original project.
+
+```sh
+docker compose stop qiuyue-webui qiuyue-daemon
+docker compose run --rm --no-deps qiuyue-init migrate
+docker compose up -d
+```
+
+For the standalone Docker installer, check the container belongs to that installer and uses the original named volumes. Stop and remove only its old container (`docker stop qiuyue && docker rm qiuyue`), keep the volumes, then run `sh website/install.sh en migrate` from a checkout with the matching released image. Supply your previous `QIUYUE_PORT` if customized. A missing key volume for an encrypted profile must be restored. Re-running setup cannot recover the key.
 
 ### Credential file rollback
 

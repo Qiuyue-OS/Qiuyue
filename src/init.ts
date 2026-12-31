@@ -1,3 +1,4 @@
+import { vaultKeyFile } from './vault-key-file.js';
 import { readHeader } from './vault.js';
 import { credentialPaths } from './credentials.js';
 import { randomUUID } from 'node:crypto';
@@ -401,7 +402,7 @@ export async function initializeInstallation(options: InitOptions): Promise<Init
       `在 ${configPath} 中填写 model.provider 与 model.id（或打开 WebUI「模型与凭据」设置；可运行 "npm run dev -- models <provider>" 查看模型列表）。`,
     ));
   }
-  nextSteps.push(encrypted || process.env.QIUYUE_VAULT_KEY_FILE !== undefined ? msg(
+  nextSteps.push(encrypted || vaultKeyFile() !== undefined ? msg(
     `Save ${apiKeyEnv} through Models & keys in WebUI.`,
     `在 WebUI「模型与凭据」中保存 ${apiKeyEnv}。`,
   ) : msg(

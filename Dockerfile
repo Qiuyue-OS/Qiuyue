@@ -23,7 +23,7 @@ RUN if [ "$INSTALL_FFMPEG" = "1" ]; then \
       apt-get update && apt-get install -y --no-install-recommends ffmpeg \
       && rm -rf /var/lib/apt/lists/*; \
     fi
-RUN install -d -m 0700 -o node -g node /data
+RUN install -d -m 0700 -o node -g node /data /run/qiuyue-vault
 
 COPY --from=builder /app/node_modules/ ./node_modules/
 COPY --from=builder /app/sdk/app-sdk/package.json /app/sdk/app-sdk/LICENSE /app/sdk/app-sdk/README.md ./sdk/app-sdk/

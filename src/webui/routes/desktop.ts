@@ -1,4 +1,6 @@
 import type { ManagedDaemon } from '../daemon.js';
+import type { DesktopVault } from '../vault.js';
+import { ui } from '../../ui-language.js';
 import {
   type DesktopSettingsStore,
   type ReleaseUpdateChecker,
@@ -16,6 +18,7 @@ type DesktopContext = Pick<Services, 'jobs'> & {
   desktopMeta: DesktopRuntimeMeta;
   desktopSettings: DesktopSettingsStore;
   managedDaemon?: ManagedDaemon;
+  vault?: Pick<DesktopVault, 'startup'>;
   proxyFor(settings: DesktopSettings): string | null;
   applyProxy?: (url: string | null) => void;
   updateChecker: ReleaseUpdateChecker;
@@ -24,7 +27,7 @@ type DesktopContext = Pick<Services, 'jobs'> & {
 };
 
 export function registerDesktop(routes: Routes, ctx: DesktopContext) {
-  function desktopInfoPayload() {
+  function desktopInfoPayload(verifyFile = false) {
     const { systemProxyUrl: _hiddenSystemProxy, ...publicMeta } = ctx.desktopMeta;
     const settings = ctx.desktopSettings.read();
     const sanitizedSettings = sanitizeDesktopSettings(settings);
@@ -54,16 +57,28 @@ export function registerDesktop(routes: Routes, ctx: DesktopContext) {
     }
     return {
       ...publicMeta,
+      vaultStartup: ctx.vault?.startup(verifyFile),
       ffmpegAvailable: detectFfmpegCached(),
       settings: sanitizedSettings,
       proxy,
     };
   }
 
-  routes.on('GET', '/api/desktop/info', () => desktopInfoPayload());
+  routes.on('GET', '/api/desktop/info', () => desktopInfoPayload(true));
   routes.on('PUT', '/api/desktop/settings', ({ body }) => {
     if (!isPlainObject(body)) throw new HttpError(400, 'Desktop settings payload must be a JSON object.');
     const before = ctx.desktopSettings.read();
+    if (body.autoStartDaemon === true && !before.autoStartDaemon) {
+      const startup = ctx.vault?.startup(true);
+      if (startup === 'file-unavailable') throw new HttpError(409, ui(
+        'Restore the original key file before enabling automatic startup.',
+        '请先恢复原密钥文件，再开启自动启动服务。',
+      ));
+      if (startup === 'unavailable') throw new HttpError(409, ui(
+        'Check the vault and configuration before enabling automatic startup.',
+        '请先检查凭据库和运行配置，再开启自动启动服务。',
+      ));
+    }
     const beforeProxy = ctx.proxyFor(before);
     const next = ctx.desktopSettings.update({
       ...(body.proxyMode !== undefined ? { proxyMode: body.proxyMode as 'system' | 'manual' | 'direct' } : {}),

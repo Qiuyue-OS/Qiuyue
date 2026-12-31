@@ -49,6 +49,7 @@ fn follow_webui(reader: impl BufRead, ready: mpsc::Sender<Option<ReadyPayload>>,
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Presence {
+    VaultLocked,
     Starting,
     Stopping,
     Stopped,
@@ -311,13 +312,13 @@ fn decode_chunked_bytes(input: &[u8]) -> Vec<u8> {
 
 /// Minimal loopback-only HTTP/1.1 JSON client to talk to the local WebUI (never routed through system proxies).
 /// Parses headers and chunked bodies strictly at the byte level before decoding UTF-8.
-pub fn loopback_json_request(
+fn loopback_request(
     port: u16,
     method: &str,
     path: &str,
     token: &str,
     body: Option<&str>,
-) -> Result<serde_json::Value, String> {
+) -> Result<(u16, String), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(3))
         .map_err(|e| format!("Failed connecting to local WebUI: {e}"))?;
@@ -366,6 +367,17 @@ pub fn loopback_json_request(
         .nth(1)
         .and_then(|s| s.parse::<u16>().ok())
         .unwrap_or(500);
+    Ok((status_code, decoded_body))
+}
+
+pub fn loopback_json_request(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: &str,
+    body: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let (status_code, decoded_body) = loopback_request(port, method, path, token, body)?;
     if status_code >= 400 {
         return Err(format!("Local WebUI HTTP {status_code}: {decoded_body}"));
     }
@@ -377,7 +389,14 @@ pub fn loopback_json_request(
 }
 
 pub fn fetch_daemon_overview(info: &RunningWebUi) -> Option<DaemonOverviewSnapshot> {
-    let val = loopback_json_request(info.port, "GET", "/api/overview", &info.token, None).ok()?;
+    let (status, body) = loopback_request(info.port, "GET", "/api/overview", &info.token, None).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&body).ok()?;
+    if status == 423 && val["desktopVault"].is_object() {
+        return Some(DaemonOverviewSnapshot { presence: Presence::VaultLocked, identity_name: None });
+    }
+    if status != 200 {
+        return None;
+    }
     let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
     overview_snapshot(&val, now)
 }
@@ -453,6 +472,10 @@ mod tests {
     }
 
     fn overview_response(body: &'static str) -> Option<DaemonOverviewSnapshot> {
+        overview_with_status("200 OK", body)
+    }
+
+    fn overview_with_status(status: &'static str, body: &'static str) -> Option<DaemonOverviewSnapshot> {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = server.local_addr().unwrap().port();
         let task = std::thread::spawn(move || {
@@ -464,13 +487,23 @@ mod tests {
             }
             assert!(header.starts_with("GET /api/overview "));
             assert!(header.contains("Authorization: Bearer test\r\n"));
-            write!(socket, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{body}").unwrap();
+            write!(socket, "HTTP/1.1 {status}\r\nConnection: close\r\n\r\n{body}").unwrap();
         });
         let result = fetch_daemon_overview(&RunningWebUi {
             login_url: String::new(), port, token: "test".to_owned(),
         });
         task.join().unwrap();
         result
+    }
+
+    #[test]
+    fn tray_recognizes_a_locked_vault_only_from_the_authenticated_challenge() {
+        let challenge = r#"{"desktopVault":{"provider":"password"}}"#;
+        let locked = overview_with_status("423 Locked", challenge).unwrap();
+        assert_eq!(locked.presence, Presence::VaultLocked);
+        assert!(locked.identity_name.is_none());
+        assert!(overview_with_status("423 Locked", "{}").is_none());
+        assert!(overview_with_status("401 Unauthorized", challenge).is_none());
     }
 
     #[test]

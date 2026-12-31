@@ -459,15 +459,33 @@ test('Compose prepares the shared mount before either service and allows WebUI s
   const init = services['qiuyue-init'];
   assert.equal(init.environment.QIUYUE_LANG, 'zh');
   assert.equal(init.network_mode, 'none');
-  assert.equal(init.volumes[0].target, '/data');
+  const initData = init.volumes.find((v: { target: string }) => v.target === '/data');
+  assert.ok(initData);
+  const key = init.volumes.find((v: { target: string }) => v.target === '/run/qiuyue-vault');
+  assert.equal(key.type, 'volume');
+  assert.equal(key.source, 'qiuyue-vault');
+  assert.ok(!key.read_only);
+  assert.match(init.entrypoint.join(' '), /setpriv --reuid=node --regid=node/);
+  assert.match(init.entrypoint.join(' '), /dist\/docker-init\.js/);
   for (const name of ['qiuyue-webui', 'qiuyue-daemon']) {
     const service = services[name];
     assert.equal(service.depends_on['qiuyue-init'].condition, 'service_completed_successfully');
     assert.equal(service.image, init.image);
-    assert.deepEqual(service.volumes, init.volumes);
+    assert.deepEqual(service.volumes.find((v: { target: string }) => v.target === '/data'), initData);
+    assert.deepEqual(service.volumes.find((v: { target: string }) => v.target === key.target), { ...key, read_only: true });
+    assert.equal(service.environment.CREDENTIALS_DIRECTORY, key.target);
     assert.equal(service.user, undefined); // Keep the image's unprivileged USER node.
   }
   assert.equal(services['qiuyue-webui'].depends_on['qiuyue-daemon'], undefined);
+  writeFileSync(join(cwd, 'docker-compose.vault.yml'), readFileSync(new URL('../docker-compose.vault.yml', import.meta.url)));
+  const overlay = await run('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.vault.yml', 'config', '--format', 'json'], {
+    cwd, env: { ...process.env, QIUYUE_VAULT_SECRET_PATH: join(cwd, 'external.key') },
+  });
+  const external = JSON.parse(overlay.stdout).services;
+  for (const name of ['qiuyue-init', 'qiuyue-webui', 'qiuyue-daemon']) {
+    assert.equal(external[name].environment.QIUYUE_VAULT_KEY_FILE, '/run/secrets/qiuyue-vault.key');
+    assert.equal(external[name].secrets[0].source, 'qiuyue-vault.key');
+  }
 });
 
 test('the CLI documents --online and accepts it only for status', async t => {

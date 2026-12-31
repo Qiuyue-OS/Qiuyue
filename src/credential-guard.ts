@@ -1,3 +1,4 @@
+import { vaultKeyFile } from './vault-key-file.js';
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, posix, resolve, win32 } from 'node:path';
 import { stripWindowsVerbatimPrefix } from './platform-io.js';
@@ -71,7 +72,8 @@ export function createCredentialGuard(
     const oauth = paths.join(paths.dirname(file), 'credentials.oauth.json');
     return [file, file + '.lock', oauth, oauth + '.lock', paths.join(paths.dirname(file), 'credentials.vault.json')];
   });
-  if (onHostPlatform && process.env.QIUYUE_VAULT_KEY_FILE) files.push(process.env.QIUYUE_VAULT_KEY_FILE);
+  const key = onHostPlatform && vaultKeyFile();
+  if (key) files.push(key);
   for (const credFile of new Set(files)) {
     const resolvedCred = resolvePath(credFile);
     protectedPaths.add(pathKey(resolvedCred));

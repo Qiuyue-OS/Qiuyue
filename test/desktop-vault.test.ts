@@ -23,6 +23,8 @@ function profile(t: TestContext) {
 async function launch(t: TestContext, dir: string, external?: string) {
   const env: NodeJS.ProcessEnv = { ...process.env, QIUYUE_DESKTOP_SESSION_TOKEN: token };
   delete env.QIUYUE_VAULT_KEY_FILE;
+  delete env.CREDENTIALS_DIRECTORY;
+  delete env.QIUYUE_SERVICE_UNIT;
   if (external) env.QIUYUE_VAULT_KEY_FILE = external;
   const child = spawn(process.execPath, [
     '--import', 'tsx', fileURLToPath(new URL('../src/cli.ts', import.meta.url)), 'webui', '--desktop', '--managed',
@@ -75,6 +77,11 @@ test('portable startup protects onboarding and only the local authenticated oper
   assert.equal((await first.call('/api/onboarding/init', { lang: 'zh', installLocalChat: false })).status, 200);
   const { revision, vaultProvider } = await (await first.call('/api/secrets')).json();
   assert.equal(vaultProvider, 'password');
+  assert.equal((await (await first.call('/api/desktop/info')).json()).vaultStartup, 'password');
+  const setAutomatic = (autoStartDaemon: boolean) =>
+    first.call('/api/desktop/settings', { autoStartDaemon }, {}, 'PUT');
+  assert.equal((await setAutomatic(false)).status, 200);
+  assert.equal((await setAutomatic(true)).status, 200, 'a password is a prerequisite, not a prohibition');
   const saved = await first.call('/api/secrets', { revision, name: 'SYNTHETIC_VAULT_KEY', value: secret }, {}, 'PUT');
   assert.equal(saved.status, 200);
   assert.equal((await saved.text()).includes(secret), false);
@@ -85,7 +92,7 @@ test('portable startup protects onboarding and only the local authenticated oper
 
   const next = await launch(t, dir);
   const unlock = await next.state();
-  assert.deepEqual(unlock, { provider: 'password', creating: false, legacy: false, pending: false, lang: 'zh' });
+  assert.deepEqual(unlock, { provider: 'password', creating: false, legacy: false, pending: false, lang: 'zh', waitingToStart: true });
   const denied = await next.call(endpoint, { ...unlock, password: 'invalid-' + password });
   assert.equal(denied.status, 423);
   assert.equal((await denied.text()).includes(password), false);
@@ -152,6 +159,24 @@ test('desktop with an external key auto-opens a fresh vault and stays locked if 
   const ready = await launch(t, dir, key);
   assert.equal((await ready.call('/api/secrets')).status, 200);
   assert.equal(JSON.parse(readFileSync(join(dir, 'credentials.vault.json'), 'utf8')).provider, 'file');
+  const settings = (autoStartDaemon: boolean) =>
+    ready.call('/api/desktop/settings', { autoStartDaemon }, {}, 'PUT');
+  assert.equal((await settings(false)).status, 200);
+  assert.equal((await (await ready.call('/api/desktop/info')).json()).vaultStartup, 'file');
+  // A live unlocked session must not conceal an invalid key at the next launch.
+  for (const replace of [() => rmSync(key), () => writeFileSync(key, '92'.repeat(32), { mode: 0o600 })]) {
+    replace();
+    const rejected = await settings(true);
+    assert.equal(rejected.status, 409);
+    const info = await (await ready.call('/api/desktop/info')).json();
+    assert.equal(info.vaultStartup, 'file-unavailable');
+    assert.equal(info.settings.autoStartDaemon, false);
+    assert.equal((await ready.call('/api/secrets')).status, 200);
+    const diagnostics = JSON.stringify(info) + await rejected.text();
+    assert.ok(!diagnostics.includes(key) && !diagnostics.includes('92'.repeat(32)));
+  }
+  writeFileSync(key, '91'.repeat(32));
+  assert.equal((await settings(true)).status, 200);
   await ready.shutdown();
   writeFileSync(key, '92'.repeat(32));
   const locked = await launch(t, dir, key);

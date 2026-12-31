@@ -91,14 +91,14 @@
 <pre><code class="language-sh">curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
 </code></pre>
 <p>管理页默认只在主机的 <code>127.0.0.1:8848</code> 开放。远程部署时，在自己的电脑上运行 <code>ssh -N -L 8848:127.0.0.1:8848 user@server</code>，将 <code>user@server</code> 换成自己的用户名和服务器地址，保持连接。</p>
-<p>打开 <code>http://127.0.0.1:8848</code>，用终端里的令牌登录。按向导选好能看图的模型，按需填入密钥，点「启动并开始聊天」。配置和记忆保存在 Docker 数据卷 <code>qiuyue-data</code> 中。容器重启后，可用 <code>docker logs qiuyue</code> 查看最新的登录提示。</p>
+<p>打开 <code>http://127.0.0.1:8848</code>，用终端里的令牌登录。按向导选好能看图的模型，按需填入密钥，点「启动并开始聊天」。配置和记忆保存在 <code>qiuyue-data</code> 卷，新装时，凭据库密钥保存在 <code>qiuyue-vault</code> 卷。请保留两个卷。容器重启后，可用 <code>docker logs qiuyue</code> 查看最新的登录提示。</p>
 <p>首次安装时，如果端口 8848 已在使用，把命令末尾的 <code>| sh -s -- zh</code> 换成 <code>| QIUYUE_PORT=18848 sh -s -- zh</code>，按终端提示的地址和端口访问。再次运行安装命令会使用原来的容器和端口。</p>
 <p><strong>手动用 Docker Compose 部署。</strong> 如果希望将数据保存在主机目录中，可以改用这种方式。把<a href="../../docker-compose.yml">官方 Compose 文件</a>放进空目录，在该目录中运行以下命令。</p>
 <pre><code class="language-sh">docker pull ghcr.io/qiuyue-os/qiuyue:latest
 QIUYUE_LANG=zh docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 </code></pre>
-<p>复制本次启动的登录令牌，按 Ctrl+C 退出日志。按上面的方式登录管理页，保存模型和密钥后，回到同一目录运行 <code>docker compose up -d</code>。升级时保留 <code>./docker-data</code>。</p>
+<p>复制本次启动的登录令牌，按 Ctrl+C 退出日志。按上面的方式登录管理页，保存模型和密钥后，回到同一目录运行 <code>docker compose up -d</code>。升级时保留 <code>./docker-data</code>、原 Compose 项目名称和对应的 <code>qiuyue-vault</code> 密钥卷。</p>
 <p>开发者可以按<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md#%E5%BF%AB%E9%80%9F%E5%BC%80%E5%A7%8B">源码部署步骤</a>选用仓库指定的 Node.js 版本，安装依赖、初始化并验证配置，再分别启动常驻进程和管理页。</p>
 <p><strong>本地运行，聊天内容还会发出去吗？</strong> 记忆保存在本机。使用云端模型时，发给模型的上下文会离开电脑。接入的外部应用也会与各自的平台通信。</p>
 <p>查阅<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.zh.md#%E4%B8%89%E6%AD%A5%E5%BF%AB%E9%80%9F%E4%B8%8A%E6%89%8B">桌面版向导</a>和<a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#%E6%A8%A1%E5%9E%8B">模型设置</a>，或继续<a href="../../guides/one-mind/">接入 QQ 和 Discord</a>。</p>

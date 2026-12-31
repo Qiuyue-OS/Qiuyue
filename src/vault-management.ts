@@ -1,13 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { basename, dirname, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, resolve } from 'node:path';
 import { credentialPaths, parseCredentials } from './credentials.js';
 import { oauthFile, validateOAuthText, withCredentialLock, withFileLock } from './oauth-store.js';
-import { publishNewFile, writePrivate } from './platform-io.js';
+import { publishNewFile, syncDirectory, writePrivate } from './platform-io.js';
+import { createVaultKeyFile, managedKeyPath, vaultKeyFile } from './vault-key-file.js';
 import { checkDatabaseDaemonLease } from './store.js';
 import {
-  authenticate, checkKeyFileLocation, createSession, decodeSecret, decryptPart, encryptPart,
+  authenticate, checkKeyDirectory, checkKeyFileLocation, createSession, decodeSecret, decryptPart, encryptPart,
   headerWithState, openArchive, openSession, readHeader, rememberSession, sealArchive, unlocked,
   vaultPath, type VaultProvider, type VaultSession,
 } from './vault.js';
@@ -87,12 +88,13 @@ export function vaultState(configPath: string, repair = false) {
   return { provider: h?.provider ?? null, pending: h?.pending ?? false, unlocked: !!h && !!unlocked(file, h), legacy, ...(repairing && { repairing }) };
 }
 
-export function unlockVault(configPath: string, password?: string, repair = false) {
+export function unlockVault(configPath: string, password?: string, repair = false, keyFile?: string) {
   const { file, base } = profile(configPath, repair);
   const h = readHeader(file);
   if (!h || h.pending) throw new Error('Complete vault enable before unlocking this profile.');
-  if (h.provider === 'file') checkKeyFileLocation(base);
-  openSession(file, h, password);
+  if (keyFile !== undefined && h.provider !== 'file') throw new Error('Expected a file vault.');
+  if (h.provider === 'file') checkKeyFileLocation(base, h.id, keyFile);
+  openSession(file, h, password, keyFile);
   contents(file);
 }
 
@@ -166,20 +168,91 @@ function install(file: string, session: VaultSession, data: Contents, previous: 
   finish(file, session);
 }
 
-export async function enableVault(configPath: string, provider: VaultProvider, password?: string) {
+export function planFileKey(configPath: string, installedKey?: string) {
+  const { file } = profile(configPath);
+  const source = readHeader(file);
+  if (source?.pending) throw new Error('Resume migration with vault enable before changing the unlock method.');
+  const existing = source?.provider === 'file';
+  const id = existing ? source.id : randomUUID();
+  const supplied = vaultKeyFile(existing ? id : undefined) ?? (existing ? installedKey : undefined);
+  if (!existing && supplied === undefined && process.env.CREDENTIALS_DIRECTORY) {
+    throw new Error('Provide a persistent qiuyue-vault.key or use the Docker migration command outside the runtime container.');
+  }
+  if (existing && !supplied) throw new Error('Restore the original vault key or set QIUYUE_VAULT_KEY_FILE. No replacement was created.');
+  if (supplied !== undefined && !isAbsolute(supplied)) throw new Error('QIUYUE_VAULT_KEY_FILE must be an absolute path.');
+  return { file, sourceId: source?.id, id, keyFile: supplied ?? managedKeyPath(id), generate: supplied === undefined };
+}
+
+type KeyPlan = ReturnType<typeof planFileKey>;
+
+function provisionKey(plan: KeyPlan, base: string) {
+  if (plan.generate) {
+    // Create only in the fixed per-user location, after validating the source.
+    if (plan.keyFile !== managedKeyPath(plan.id) || vaultKeyFile() !== undefined) throw new Error('Vault key selection changed.');
+    const dir = dirname(plan.keyFile);
+    const created = mkdirSync(dir, { recursive: true, mode: 0o700 });
+    checkKeyDirectory(dir, base, dirname(plan.file));
+    // The generated key directory must survive alongside the durable journal.
+    if (created) {
+      for (let path = dir; ; path = dirname(path)) {
+        syncDirectory(dirname(path));
+        if (path === created || path === dirname(path)) break;
+      }
+    }
+    createVaultKeyFile(plan.keyFile);
+  }
+  if (vaultKeyFile(plan.id) !== plan.keyFile) throw new Error('Vault key selection changed.');
+  checkKeyFileLocation(base, plan.id);
+}
+
+export async function enableVault(configPath: string, provider: VaultProvider, password?: string, createAt?: string) {
+  await changeProtection(configPath, provider, password, createAt === undefined ? undefined : { createAt });
+}
+
+/** Changing the provider is explicit. A password source must be unlocked first.
+ * The retiring key never needs to be copied into the recovery journal. */
+export async function switchVault(configPath: string, provider: VaultProvider, password?: string, plan?: KeyPlan) {
+  const source = readHeader(profile(configPath).file);
+  if (!source && !plan) throw new Error('Enable a vault before switching the unlock method.');
+  if (source?.pending) throw new Error('Resume migration with vault enable first.');
+  if (source?.provider === provider && !plan) throw new Error('That unlock method is already active.');
+  const fileKey = provider === 'file' ? plan ?? planFileKey(configPath) : undefined;
+  await changeProtection(configPath, provider, password, { sourceId: source?.id, fileKey });
+}
+
+async function changeProtection(configPath: string, provider: VaultProvider, password?: string,
+  change?: { sourceId?: string; fileKey?: KeyPlan; createAt?: string }) {
   if (!['system', 'file', 'password'].includes(provider)) throw new Error('Unknown credential vault provider.');
   await withProfile(configPath, ({ file, base, database }) => {
     const h = readHeader(file);
-    if (h && h.provider !== provider) throw new Error('Vault already configured. Use its original provider.');
-    if (provider === 'file') checkKeyFileLocation(base);
-    if (h && !h.pending) return unlockVault(configPath, password);
+    const plan = change?.fileKey;
+    if ((change && (change.sourceId !== h?.id || h?.pending)) || (plan && (plan.file !== file || plan.sourceId !== h?.id))) {
+      throw new Error('Vault changed. Review the current unlock method and retry.');
+    }
+    if (!change && h && h.provider !== provider) throw new Error('Vault already configured. Use its original provider.');
+    if (h && !h.pending && h.provider === provider) {
+      return unlockVault(configPath, password, false, plan?.keyFile);
+    }
+    if (h?.provider === 'file') checkKeyFileLocation(base, h.id);
     stopped(database);
-    if (h) return finish(file, openSession(file, h, password));
+    if (h?.pending) return finish(file, openSession(file, h, password));
     const primary = readPart(file);
     const oauth = readPart(oauthFile(file), true);
-    const data = { credentials: primary ?? empty, oauth };
+    const data = h ? contents(file) : { credentials: primary ?? empty, oauth };
     validate(data, file);
-    const session = createSession(file, provider, password);
+    // Compose may provision its empty key volume only after checking both
+    // writers, the daemon lease and all source documents under the locks.
+    if (change?.createAt !== undefined) {
+      const path = change.createAt;
+      if (h || provider !== 'file' || !isAbsolute(path) || process.env.QIUYUE_VAULT_KEY_FILE !== path) {
+        throw new Error('Vault key selection changed.');
+      }
+      checkKeyDirectory(dirname(path), base, dirname(file));
+      createVaultKeyFile(path);
+    }
+    if (plan) provisionKey(plan, base);
+    else if (provider === 'file') checkKeyFileLocation(base);
+    const session = createSession(file, provider, password, plan?.id);
     install(file, session, data, { credentials: digest(primary), oauth: digest(oauth) });
   });
 }

@@ -29,7 +29,7 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh
 
 By default the WebUI listens only on the host’s `127.0.0.1:8848`. For remote access, run `ssh -N -L 8848:127.0.0.1:8848 user@server` on your computer with your username and server address. Keep the tunnel open.
 
-Open `http://127.0.0.1:8848` and sign in with the printed token. Choose a vision model, enter a key if required and select **Wake up & start chatting**. The `qiuyue-data` Docker volume stores configuration and memories. After a container restart, use `docker logs qiuyue` to see the latest sign-in instructions.
+Open `http://127.0.0.1:8848` and sign in with the printed token. Choose a vision model, enter a key if required and select **Wake up & start chatting**. Keep both Docker volumes. `qiuyue-data` stores configuration and memories, and `qiuyue-vault` stores the unlock key for new installations. After a container restart, use `docker logs qiuyue` to see the latest sign-in instructions.
 
 If port 8848 is busy on first install, replace the final `| sh` with `| QIUYUE_PORT=18848 sh` and use the address and port printed in the terminal. Running the installer again reuses the existing container and port.
 
@@ -41,7 +41,7 @@ docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 ```
 
-Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run `docker compose up -d` in the same directory. Keep `./docker-data` when upgrading.
+Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run `docker compose up -d` in the same directory. Keep `./docker-data`, the Compose project name and its `qiuyue-vault` volume when upgrading.
 
 Developers can [run from source](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#quick-start) with the repository’s Node.js version. Install dependencies, initialize and validate the configuration, then start the daemon and WebUI separately.
 

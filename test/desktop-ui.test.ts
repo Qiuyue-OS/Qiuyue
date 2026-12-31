@@ -6,7 +6,7 @@ import { runInNewContext } from 'node:vm';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { DesktopSettings } from '../src/webui/public/desktop-settings.js';
-import { html } from '../src/webui/public/lib.js';
+import { getLang, html, setLang } from '../src/webui/public/lib.js';
 import { parseHTML } from 'linkedom';
 import { loginPage } from '../src/webui/login.js';
 
@@ -277,4 +277,57 @@ test('the desktop quit action waits for an explicit decision even when the platf
   await quit();
   await click('.confirm-choice .modal-foot .danger');
   assert.deepEqual(ipc, ['get_autostart', 'quit_app']);
+});
+
+test('desktop startup guidance distinguishes login, vault unlock and Linux boot without executing commands', async t => {
+  const { document, window } = parseHTML('<html><body><main></main></body></html>');
+  const root = document.querySelector('main')!;
+  const ipc: string[] = [];
+  const reads: string[] = [];
+  let keyAvailable = false;
+  const globals = {
+    document, window,
+    addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
+    __TAURI_INTERNALS__: { async invoke(command: string) { ipc.push(command); return true; } },
+    fetch: async (path: string, init?: RequestInit) => {
+      reads.push((init?.method ?? 'GET') + ' ' + path);
+      return Response.json({ vaultStartup: keyAvailable ? 'file' : 'file-unavailable' });
+    },
+  };
+  const previous = Object.getOwnPropertyDescriptors(globalThis);
+  const lang = getLang();
+  Object.assign(globalThis, globals);
+  t.after(() => {
+    render(null, root);
+    setLang(lang);
+    for (const key of Object.keys(globals)) {
+      if (previous[key]) Object.defineProperty(globalThis, key, previous[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  });
+  const show = async (platform: string, vaultStartup: string, autoStartDaemon = true) => {
+    const desktop = { desktop: true, platform, vaultStartup, settings: { autoStartDaemon } };
+    await act(() => render(html`<${DesktopSettings} desktop=${desktop} active />`, root));
+    await act(() => setImmediate());
+    return root.textContent!;
+  };
+  setLang('zh');
+  const password = await show('linux', 'password');
+  assert.match(password, /登录系统时打开秋月 OS/);
+  assert.match(password, /输入凭据库密码/);
+  assert.match(password, /service install --autostart/);
+  assert.doesNotMatch(await show('linux', 'password', false), /输入凭据库密码/);
+  setLang('en');
+  assert.match(await show('linux', 'system'), /unlocked login keyring/);
+  assert.doesNotMatch(await show('darwin', 'system'), /login keyring|service install/);
+  assert.deepEqual(reads, []);
+  assert.match(await show('linux', 'file'), /Restore the original key file/);
+  keyAvailable = true;
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('.desktop-switches button.link')!.click();
+    await setImmediate();
+  });
+  assert.doesNotMatch(root.textContent!, /Restore the original key file/);
+  assert.deepEqual(reads, ['GET /api/desktop/info', 'GET /api/desktop/info']);
+  assert.deepEqual(ipc, ['get_autostart']);
 });
