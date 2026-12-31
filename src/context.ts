@@ -18,7 +18,12 @@ export interface NativeCheckpoint {
   historyTokens: number;
   tokens: number;
 }
-export type NativeSummary = UserMessage & { native: NativeCheckpoint; summarySources?: string[] };
+export type ContinuitySummary = UserMessage & {
+  summarySources?: string[];
+  /** Local exclusions for automatic event previews, never evidence of a model read. */
+  omittedPreviewIds?: string[];
+};
+export type NativeSummary = ContinuitySummary & { native: NativeCheckpoint };
 export function isNativeSummary(message: AgentMessage): message is NativeSummary {
   return message.role === 'user' && 'native' in message && !!message.native;
 }
@@ -71,7 +76,9 @@ export function mergeConsecutiveUserMessages(messages: Message[]): Message[] {
 }
 export function toModelMessages(messages: AgentMessage[], options?: { mergeUsers?: boolean }): Message[] {
   // Native items travel separately through the bound subscription transport.
-  const converted = messages.filter(message => !isNativeSummary(message)).map(message => message.role === 'observation' || (message.role === 'user' && ('seedEventIds' in message || 'summarySources' in message)) ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
+  const converted = messages.filter(message => !isNativeSummary(message)).map(message =>
+    message.role === 'observation' || (message.role === 'user' && ('seedEventIds' in message || 'summarySources' in message || 'omittedPreviewIds' in message))
+      ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
   return options?.mergeUsers ? mergeConsecutiveUserMessages(converted) : converted;
 }
 function contentTokens(content: unknown): number {

@@ -1189,7 +1189,7 @@ function compactedOutput(serial: number) {
   return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } });
 }
 
-async function nativeFixture(t: TestContext) {
+async function nativeFixture(t: TestContext, refuse?: (body: string) => boolean) {
   const auth = await setup(t);
   const cfg = config();
   cfg.model = { ...selected, id: 'gpt-6.3-astra', thinkingLevel: 'low' };
@@ -1211,6 +1211,7 @@ async function nativeFixture(t: TestContext) {
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body));
     bodies.push(body);
+    if (refuse?.(String(init.body))) return contentRefused();
     if (cfg.model.api === 'openai-completions') {
       assert.equal(String(url), 'https://other.example/v1/chat/completions');
       const override = replies.shift();
@@ -1421,9 +1422,8 @@ test('a new provider that refuses the native history does not block later though
   const input = await f.think('new destination');
   assert.equal(f.store.event(input.id)?.status, 'processed');
   assert.equal(f.bodies.length, 7);
-  // Current state may still preview a recent event. The refused text itself must be gone.
   assert.match(JSON.stringify(f.bodies[5]), /refused-history-0( details){100}/);
-  assert.doesNotMatch(JSON.stringify(f.bodies[6]), /refused-history-0( details){100}|opaque-checkpoint/);
+  assert.doesNotMatch(JSON.stringify(f.bodies[6]), /refused-history-0|opaque-checkpoint/);
   assert.match(JSON.stringify(f.bodies[6]), /the provider refused it/);
   assert.match(JSON.stringify(f.bodies[6]), /refused-history-3/);
   assert.match(JSON.stringify(f.bodies[6]), /new destination/);
@@ -1431,6 +1431,113 @@ test('a new provider that refuses the native history does not block later though
   await f.think('one more');
   assert.equal(f.bodies.length, 8);
 });
+
+for (const mode of ['HTTP', 'response.failed', 'response.incomplete'] as const) {
+  test(`subscription history refusal via ${mode} is recognized without exposing provider text`, async t => {
+    const f = await nativeFixture(t);
+    await f.cycle('filtered-history');
+    f.cfg.model = selected;
+    f.restart();
+    f.replies.push(() => mode === 'HTTP'
+      ? Response.json({ error: { code: 'content_filter', message: 'synthetic-private-echo' } }, { status: 400 })
+      : response(mode === 'response.failed' ? 'failed' : 'incomplete', 'content_filter'));
+    await f.think('new destination');
+    assert.equal(f.bodies.length, 7);
+    assert.match(JSON.stringify(f.bodies[6]), /the provider refused it/);
+    assert.equal(f.saved().native, undefined);
+    assert.equal(f.brain.subscriptionRefusal('compaction'), undefined);
+    const logs = f.store.logs(200);
+    assert.equal(logs.filter(row => row.kind === 'context_summary_refused').length, 1);
+    assert.doesNotMatch(JSON.stringify(logs), /synthetic-private-echo/);
+  });
+}
+
+test('subscription idle history refusal preserves the native item and suppresses repeated rebuilds', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('old');
+  f.store.db.prepare("UPDATE working_context SET data=json_set(data,'$.native.oldestAt',?)").run(Date.now() - 100 * 86_400_000);
+  f.cfg.compaction.idleRatio = 1;
+  f.restart();
+  const saved = f.saved();
+  f.replies.push(contentRefused);
+  await f.brain.consolidate();
+  await f.brain.consolidate();
+  assert.deepEqual(f.saved(), saved);
+  assert.equal(f.bodies.length, 6);
+  await f.think('still compatible');
+  assert.equal(f.bodies[6].input[0].encrypted_content, saved.native.item.encrypted_content);
+});
+
+test('subscription summaries preserve history on service errors and quoted filter names', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('unaffected');
+  f.cfg.model = selected;
+  f.restart();
+  const saved = f.saved();
+  const input = event(f.store, 'ordinary question');
+  for (const [status, code, message] of [
+    [503, 'content_filter', 'content_filter'],
+    [400, 'invalid_value', 'Unknown parameter: content_filter'],
+    [400, 'invalid_request_error', 'Invalid input containing "content_filter: synthetic-private-echo"'],
+  ] as const) {
+    f.replies.push(() => Response.json({ error: { code, message } }, { status }));
+    await assert.rejects(f.brain.run(f.store.claim(1)!), /continuity summary was not generated/);
+    f.store.releaseClaims();
+    assert.deepEqual(f.saved(), saved);
+    assert.equal(f.store.event(input.id)?.status, 'pending');
+  }
+  assert.equal(f.store.logs(100).some(row => row.kind === 'context_summary_refused'), false);
+  assert.doesNotMatch(JSON.stringify(f.store.logs(100)), /synthetic-private-echo/);
+});
+
+for (const destination of ['subscription', 'chat completions'] as const) {
+  test(`refused previews after ${destination} handoff never quarantine an unrelated message`, async t => {
+    let switched = false;
+    const marker = 'short-refused-event';
+    const f = await nativeFixture(t, body => switched && body.includes(marker));
+    const old = await f.think(marker);
+    for (let i = 0; i < 4; i++) await f.think('earlier-' + i + ' details'.repeat(900));
+    // Already processed elsewhere, so this event is only in the replacement snapshot.
+    const safe = event(f.store, 'unrelated preview');
+    f.store.acknowledge(f.store.claim(1)!.batchId);
+    await f.brain.consolidate();
+    const original = f.saved();
+    const snapshot = original.messageIds.map((id: string) => f.store.contextRecord(id)?.message);
+    assert.ok(JSON.stringify(snapshot).includes(marker));
+    assert.ok(JSON.stringify(snapshot).includes(safe.text));
+    f.cfg.model = destination === 'subscription' ? selected : otherEndpoint;
+    f.cfg.compaction.idleRatio = 1;
+    Object.assign(f.cfg.limits, { tickMs: 100_000, debounceMs: 0, groupDebounceMs: 0 });
+    f.restart();
+    switched = true;
+    const offset = f.bodies.length;
+    const waiting = event(f.store, 'ordinary question');
+    const rt = new LifeRuntime(f.cfg, f.store, f.brain);
+    try {
+      rt.start();
+      await rt.idle();
+      assert.equal(f.store.event(waiting.id)?.status, 'processed');
+      assert.equal(f.store.attentionHealth().quarantined, 0);
+      assert.equal(f.bodies.length, offset + 2);
+      const decision = JSON.stringify(f.bodies.at(-1));
+      assert.ok(decision.includes('the provider refused it') && decision.includes(waiting.text));
+      assert.ok(decision.includes(safe.text) && !decision.includes(marker));
+      assert.ok(f.saved().sources.includes(safe.id));
+      assert.ok(!f.saved().sources.includes(old.id));
+      assert.equal(f.store.event(old.id)?.text, marker);
+      assert.ok(original.native.recordIds.some((id: string) => JSON.stringify(f.store.contextRecord(id)).includes(marker)));
+      assert.equal(f.store.logs(100).some(row => ['thought_error', 'working_context_reset'].includes(row.kind)), false);
+    } finally { await rt.stop(); }
+    f.restart();
+    await f.think('second question');
+    f.cfg.compaction.idleRatio = .001;
+    await f.brain.consolidate();
+    f.restart();
+    await f.think('third question');
+    assert.ok(!JSON.stringify(f.bodies.slice(offset + 1)).includes(marker));
+    assert.ok(JSON.stringify(f.bodies.at(-1)).includes(safe.text));
+  });
+}
 
 test('idle maintenance keeps the native checkpoint when its history is refused and does not send it again', async t => {
   const f = await nativeFixture(t);
@@ -1449,6 +1556,7 @@ test('idle maintenance keeps the native checkpoint when its history is refused a
   await f.think('new destination');
   assert.equal(f.bodies.length, 7);
   assert.match(JSON.stringify(f.bodies[6]), /the provider refused it/);
+  assert.ok(!JSON.stringify(f.bodies[6]).includes('refused-history-0'));
 });
 
 test('a failed native summary call is reported as a summary failure and leaves the context alone', async t => {

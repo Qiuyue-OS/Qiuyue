@@ -20,7 +20,7 @@ import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet 
 import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isNativeSummary, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
-import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
+import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, withoutEventPreviews, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type MemoryView, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
@@ -226,6 +226,12 @@ export class PiBrain implements Brain {
       getCompactions: () => this.requireRun().compactions,
       canSummarize: () => this.requireRun().requests.remaining > 1,
       setRuntimeSnapshot: (snapshot, message) => { this.runtimeSnapshot = snapshot; this.pendingInputs.add(message); },
+      omitEventPreviews: ids => {
+        // Preserve the view's identity. Only a new snapshot changes which
+        // memories prepareRequest counts as selected for the current thought.
+        const view = this.runtimeSnapshot;
+        if (view) view.recentEvents = withoutEventPreviews(view, ids).recentEvents;
+      },
       pendingInputs: this.pendingInputs,
       startRequest: (target, purpose, attempt) => this.requireRun().requests.start(target, purpose, attempt),
       finishRequest: (response, aborted) => this.requireRun().requests.finish(response, aborted),

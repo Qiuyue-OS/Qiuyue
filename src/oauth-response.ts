@@ -1,4 +1,7 @@
+import { contentRefusal } from './failure-policy.js';
+
 /** Never forward provider prose, arbitrary fields, headers or parser errors to the SDK. */
+export const CONTENT_FILTERED = 'content_filter: ChatGPT refused this content.';
 export const USAGE_URL = 'https://chatgpt.com/settings/usage';
 const limits = new Set(['subscription_sharing_usage_limit_exceeded', 'subscription_sharing_workplace_individual_usage_limit_exceeded']);
 const codes = new Set([...limits, 'rate_limit_exceeded', 'subscription_sharing_usage_unavailable',
@@ -40,6 +43,12 @@ async function safeError(raw: any, retry: number | undefined, record: RecordDela
       || /\bcompaction(?:_trigger)?\b/i.test(raw?.message ?? '') && /invalid|expired|unsupported|not supported|not allowed|not valid|unrecognized|cannot be verified/i.test(raw.message));
   if (quota) await record(retry ? { quotaUntil: retry } : { backoffUntil: observedAt + 900_000 });
   else if (code === 'rate_limit_exceeded' || status === 429) await record({ rateLimitUntil: retry ?? observedAt + 30_000 });
+  // Pi preserves only the message on errors. Keep a fixed, recognizable
+  // diagnostic for explicit input filters, without echoing any provider text.
+  if (!compact && code === 'chatgpt_request_failed' && (status === undefined || status === 400 || status === 422)
+    && contentRefusal(raw)) {
+    return { code: 'content_filter', param, status, message: CONTENT_FILTERED };
+  }
   return {
     code, param, status,
     ...(compact ? { compactionRejected: true } : {}),

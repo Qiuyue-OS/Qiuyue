@@ -21,6 +21,7 @@ import {
   inlineBinaryBytes,
   isNativeSummary,
   messageTokens,
+  type ContinuitySummary,
   type NativeCheckpoint,
   type NativeSummary,
   portableMessages,
@@ -35,13 +36,13 @@ import {
   type TokenMeasurement,
 } from './context.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES } from './image.js';
-import { isRuntimeMessage, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
+import { isRuntimeMessage, parseRuntimeMessage, runtimeUpdate, withoutEventPreviews, type RuntimeSnapshot } from './runtime-context.js';
 import { recallPreview } from './recall-presentation.js';
 import { recordTime } from './record.js';
 import { extendHistory, historyDue, nativeBinding, nativeRoute, rebuildHistory, summaryText } from './native-compaction.js';
 import { waitFor } from './async.js';
 import { initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, type ModelOwner } from './model-config.js';
-import { runtimeMessage, snapshotForTail } from './brain-observation.js';
+import { observedEventIds, omittedPreviewIds, runtimeMessage, snapshotForTail } from './brain-observation.js';
 
 export interface ModelRequest {
   billingMode?: 'subscription';
@@ -131,6 +132,7 @@ export interface CompactionHost {
   getCompactions(): Record<string, unknown>[];
   canSummarize(): boolean;
   setRuntimeSnapshot(snapshot: RuntimeSnapshot, message: AgentMessage): void;
+  omitEventPreviews(ids: ReadonlySet<string>): void;
   readonly pendingInputs: Set<AgentMessage>;
   startRequest(model: Model<any>, purpose: 'compaction', attempt: number): ModelRequest;
   finishRequest(response?: AssistantMessage, aborted?: boolean): void;
@@ -158,6 +160,23 @@ class SummaryRequestFailure extends Error {
   }
 }
 const refusedContent = (error: unknown) => contentRefusal(error) && classifyError(error) === 'rejected';
+
+/** Only a refusal of history alone excludes previews. Include older snapshots
+ * and the observations behind an opaque item, never the retained tail. */
+function refusedEvents(messages: AgentMessage[], store: Store) {
+  const history = messages.flatMap(message => isNativeSummary(message)
+    ? message.native.recordIds.map(id => {
+      const record = store.contextRecord(id);
+      if (!record) throw new Error('An original needed to identify refused event previews is unavailable.');
+      return record.message;
+    }) : [message]);
+  const ids = observedEventIds(history);
+  for (const message of history) {
+    const recent = parseRuntimeMessage(message)?.recentEvents;
+    if (Array.isArray(recent)) for (const event of recent) ids.add(event.id);
+  }
+  return ids;
+}
 
 export function isPayloadTooLarge(message: AssistantMessage): boolean {
   return message.stopReason === 'error' && PAYLOAD_TOO_LARGE.test(message.errorMessage ?? '');
@@ -232,6 +251,8 @@ export class ContextCompactor {
       if (job) return marker;
       const { framing, references } = summaryEnvelope(native.recordIds);
       content = framing + REFUSED_SUMMARY + references;
+      const omitted = refusedEvents([marker], this.host.store);
+      base.omittedPreviewIds = [...new Set([...(base.omittedPreviewIds ?? []), ...omitted])];
     }
     const summary = { ...base, content, timestamp: Date.now() };
     const record = { runId: job?.runId ?? this.host.getRunId(), owner: this.host.owner, strategy: 'summary',
@@ -308,7 +329,7 @@ export class ContextCompactor {
     const bodyTail = cleanedTail.filter(message => !isRuntimeMessage(message));
     const limit = budget ?? this.host.config.limits.contextTokens;
     const body = [system, job.summary, ...bodyTail];
-    const snapshotRuntime = snapshotForTail(runtime, bodyTail, limit, limit - estimatedContextTokens(body));
+    const snapshotRuntime = snapshotForTail(runtime, body, limit, limit - estimatedContextTokens(body));
     const next = [...body, runtimeMessage(runtimeUpdate(snapshotRuntime)!)];
     const beforeTokens = estimatedContextTokens(messages); const afterTokens = estimatedContextTokens(next);
     if (afterTokens >= beforeTokens || afterTokens > limit) return messages;
@@ -395,7 +416,19 @@ export class ContextCompactor {
     if (marker && (marker.native.binding !== this.binding(model, this.host.getSubscription()) || this.rejectedItems.has(marker.native.item))) {
       this.cancelBackground();
       const summary = await this.rebuildMarker(marker, model, signal);
-      messages = messages.map(message => message === marker ? summary : message);
+      const omitted = new Set(summary.omittedPreviewIds);
+      if (omitted.size) this.host.omitEventPreviews(omitted);
+      messages = messages.map(message => {
+        if (message === marker) return summary;
+        const frame = omitted.size ? parseRuntimeMessage(message) : undefined;
+        if (!frame) return message;
+        const filtered = withoutEventPreviews(frame, omitted);
+        if (filtered === frame) return message;
+        // Preserve the snapshot's position and whether it still awaits its first decision.
+        const next = { ...runtimeMessage(filtered), timestamp: message.timestamp };
+        if (this.host.pendingInputs.has(message)) this.host.pendingInputs.add(next);
+        return next;
+      });
     }
     let measured = this.host.meter.measure(messages, route);
     const before = measured.tokens;
@@ -574,6 +607,14 @@ export class ContextCompactor {
         }
       }
     }
+    // Carry exclusions across later successful cuts while the events can still
+    // appear in the recent window. Apply them before any warm summary request.
+    const omitted = omittedPreviewIds(workingMessages);
+    if (omitted.size) {
+      const recent = new Set(((runtime.recentEvents ?? []) as { id: string }[]).map(event => event.id));
+      for (const id of omitted) if (!recent.has(id)) omitted.delete(id);
+      runtime = withoutEventPreviews(runtime, omitted);
+    }
     let snapshotRuntime: RuntimeSnapshot;
     const { system, pinned, removed, kept } = compactionSplit(
       workingMessages, Math.min(keepRecentTokens ?? config.compaction.keepRecentTokens, budget), budget, summaryLimit + 100,
@@ -643,11 +684,12 @@ export class ContextCompactor {
       ? { system, unloaded: [] as string[] }
       : pruneSystemTools(system, kept, deferredNames, blockedNames);
     const replacement = (text: string, native?: NativeCheckpoint, framed = false) => {
-      const summary: Message & { summarySources?: string[] } = {
+      const summary: ContinuitySummary & { native?: NativeCheckpoint } = {
         role: 'user',
         content: framed ? text : framing + text + references,
         timestamp: Date.now(),
         ...(native && { native }),
+        ...(omitted.size && { omittedPreviewIds: [...omitted] }),
         ...(carriedList.length ? { summarySources: carriedList } : {}),
       };
       const compacted = [nextSystem, ...pinned, summary, ...kept];
@@ -745,6 +787,9 @@ export class ContextCompactor {
     if (refusal === 'history') {
       // Idle maintenance cannot spend history to make room ahead of time.
       if (background) return messages;
+      for (const id of refusedEvents(removed, store)) omitted.add(id);
+      snapshotRuntime = withoutEventPreviews(snapshotRuntime!, omitted);
+      kept[kept.length - 1] = runtimeMessage(runtimeUpdate(snapshotRuntime)!);
       result = replacement(REFUSED_SUMMARY);
       if (!result) throw new SummaryRequestFailure('The refusal note does not fit the context budget.');
       failure = '';

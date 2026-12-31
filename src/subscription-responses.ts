@@ -3,7 +3,7 @@ import {
 } from '@earendil-works/pi-ai';
 import type { CredentialReader } from './credentials.js';
 import type { SubscriptionSession } from './oauth-openai.js';
-import { subscriptionDiagnostic, subscriptionHttpError, type FailedUsage } from './oauth-response.js';
+import { CONTENT_FILTERED, subscriptionDiagnostic, subscriptionHttpError, type FailedUsage } from './oauth-response.js';
 import { bindSubscription, type CompactionExchange } from './subscription.js';
 
 // Validate the serialized request, after Pi's compat, sampling and onPayload transforms.
@@ -121,7 +121,10 @@ export function streamSubscription(
             }
           }
         }
-        if (event.type === 'response.incomplete') failure = 'ChatGPT returned an incomplete response.';
+        if (event.type === 'response.incomplete') {
+          failure = record(result?.incomplete_details) && result.incomplete_details.reason === 'content_filter'
+            ? CONTENT_FILTERED : 'ChatGPT returned an incomplete response.';
+        }
         if (event.type === 'response.failed' || event.type === 'error') {
           failedCounts = failedUsage(target, result?.usage as FailedUsage);
           const error = record(result?.error) ? result.error : event;

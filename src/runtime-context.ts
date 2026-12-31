@@ -101,6 +101,14 @@ export function* runtimeEvidence(data: RuntimeSnapshot, scope: 'selection' | 'pr
 
 /** Recent events come with the observations that bring them; only a snapshot, which stands in for compacted exchanges, lists them. */
 const snapshotOnly = new Set(['recentEvents']);
+
+/** A refused prefix can also be present as short quotes in a retained snapshot. */
+export function withoutEventPreviews(data: RuntimeSnapshot, omitted: ReadonlySet<string>): RuntimeSnapshot {
+  const recent = data.recentEvents;
+  if (!omitted.size || !Array.isArray(recent)) return data;
+  const keep = recent.filter(event => !omitted.has(event.id));
+  return keep.length === recent.length ? data : { ...data, recentEvents: keep };
+}
 function stableValue(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(stableValue).join(',')}]`;
   if (value && typeof value === 'object') return `{${Object.keys(value as Record<string, unknown>).sort().map(key => `${JSON.stringify(key)}:${stableValue((value as Record<string, unknown>)[key])}`).join(',')}}`;

@@ -904,6 +904,7 @@ test('a refused foreground summary leaves one note, answers both waiting events 
   assert.equal(f.decisions.length, 1);
   assert.match(JSON.stringify(f.decisions[0]), summaryRefusal);
   assert.ok(!JSON.stringify(f.decisions[0]).includes(oldMarker));
+  assert.ok(!JSON.stringify(snapshots(f.decisions[0]!)).includes(earlier.text), 'refused history reappeared in recentEvents');
   const logs = f.store.logs(200);
   const refused = logs.filter(log => log.kind === 'context_summary_refused');
   assert.equal(refused.length, 1);

@@ -244,12 +244,23 @@ export function observedEventIds(messages: readonly AgentMessage[]): Set<string>
   return ids;
 }
 
+export function omittedPreviewIds(messages: readonly AgentMessage[]): Set<string> {
+  const ids = new Set<string>();
+  for (const message of messages) {
+    if (message.role === 'user' && 'omittedPreviewIds' in message && Array.isArray(message.omittedPreviewIds)) {
+      for (const id of message.omittedPreviewIds) ids.add(id);
+    }
+  }
+  return ids;
+}
+
 /**
  * Prepare a complete post-compaction snapshot for a retained tail:
  * deduplicates recentEvents against observations already in `tail`, then enforces the snapshot serialized token budget.
  */
 export function snapshotForTail(runtime: RuntimeSnapshot, tail: readonly AgentMessage[], budget: number, available = budget): RuntimeSnapshot {
   const seen = observedEventIds(tail);
+  for (const id of omittedPreviewIds(tail)) seen.add(id);
   const snapshotBudget = Math.min(available, Math.floor(budget * 0.2));
   const recentEvents = ((runtime.recentEvents ?? []) as { id: string }[]).filter(event => {
     if (seen.has(event.id)) return false;
