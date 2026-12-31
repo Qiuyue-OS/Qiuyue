@@ -196,7 +196,7 @@ export function InlineSecretControl({
       const revision = secretRevision;
       if (!revision) {
         const latest = await api('/api/secrets');
-        if (latest?.revision && Array.isArray(latest.entries)) onSecretSaved?.(latest);
+        onSecretSaved?.(latest);
         throw new Error(t('Review the latest credential status before saving.', '请核对最新凭据状态再保存。'));
       }
       const saved = await api('/api/secrets', {
@@ -205,9 +205,6 @@ export function InlineSecretControl({
         timeout: 30_000,
         body: { name: trimmedName, value: trimmedVal, revision },
       });
-      if (!saved?.revision || !Array.isArray(saved.entries)) {
-        throw new Error(t('Check the saved credential before trying again.', '请核对凭据状态后再决定是否重试。'));
-      }
       onSecretSaved?.(saved, { name: trimmedName, value: trimmedVal });
       setValue('');
       setReveal(false);

@@ -1,4 +1,3 @@
-import { dirname, resolve } from 'node:path';
 import { appActionRevision, appInstanceBinding } from '../../app-manager.js';
 import { createConfigAppRegistry, type Config } from '../../config.js';
 import { errorText } from '../../domain.js';
@@ -6,11 +5,7 @@ import { MANAGE_COMMAND_PATTERN, VIEW_ID_PATTERN, VIEW_MANAGE_COMMAND_PATTERN } 
 import {
   type BinaryMedia,
   INSTANCE_PATH_ID_RE,
-  LOCAL_VOICE_REF_RE,
-  findAudioMediaView,
-  isLegacyVoiceCompatApp,
   isValidAppMediaId,
-  readLegacyVoiceCompatClip,
   readVerifiedAppAudio,
 } from '../app-media.js';
 import type { Routes } from './registry.js';
@@ -19,7 +14,7 @@ import { type Services, isDaemonOfflineError } from './context.js';
 
 const MAX_APP_READ_LIMIT = 65_536;
 
-type AppViewsContext = Pick<Services, 'files' | 'current' | 'paths' | 'callDaemon'>;
+type AppViewsContext = Pick<Services, 'files' | 'current' | 'callDaemon'>;
 
 export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
   const resolveStaticInstance = (rawInstanceId: string | undefined) => {
@@ -27,7 +22,7 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
       throw new HttpError(400, 'Invalid app instance ID.');
     }
     const { raw, config } = ctx.current();
-    const appsDir = config?.appsDirectory ?? resolve(dirname(ctx.files.configPath), typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
+    const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw);
     // Strictly static discovery (`app.json` only — ADR-0020: never executes external app code).
     const registry = createConfigAppRegistry(appsDir);
     const rawAppsObj: Record<string, unknown> = isPlainObject(raw.apps) ? raw.apps : {};
@@ -202,11 +197,6 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
     }
   };
 
-  const appsDataDirectoryFor = (config: Config | undefined, raw: Record<string, any>) => config?.appsDataDirectory ?? resolve(
-    dirname(ctx.files.configPath),
-    typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory.trim() : 'data/apps',
-  );
-
   const readDescriptorViaDaemon = async (
     instanceId: string,
     appId: string,
@@ -254,35 +244,8 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
     if (!MANAGE_COMMAND_PATTERN.test(view.mediaCommand) || !VIEW_MANAGE_COMMAND_PATTERN.test(view.mediaCommand)) {
       throw new HttpError(400, `Manifest mediaCommand "${view.mediaCommand}" for view "${viewId}" is not an allowed read-only command.`);
     }
-    return readDescriptorViaDaemon(instanceId, entry.id, view.mediaCommand, mediaId, appsDataDirectoryFor(config, raw));
-  };
-
-  // Legacy `/api/apps/:instanceId/voice/:voiceId` route: delegates to the generic read-only
-  // media contract whenever declared & online, and isolates pre-mediaCommand / offline compatibility.
-  const readLegacyVoiceRoute = async ({ params }: { params: string[] }) => {
-    const { instanceId, entry, config, raw } = resolveStaticInstance(decoded(params[0]!));
-    const audioView = findAudioMediaView(entry);
-    const isLegacyVoice = isLegacyVoiceCompatApp(entry);
-    if (!audioView && !isLegacyVoice) {
-      throw new HttpError(400, `App instance "${instanceId}" (${entry.id}) does not expose voice audio.`);
-    }
-    const voiceId = decoded(params[1]!);
-    if (!voiceId || !LOCAL_VOICE_REF_RE.test(voiceId)) {
-      throw new HttpError(400, 'Invalid voice clip ID (expected voice:<uuid>).');
-    }
-    const appsDataDir = appsDataDirectoryFor(config, raw);
-    if (audioView?.mediaCommand && MANAGE_COMMAND_PATTERN.test(audioView.mediaCommand) && VIEW_MANAGE_COMMAND_PATTERN.test(audioView.mediaCommand)) {
-      try {
-        return await readDescriptorViaDaemon(instanceId, entry.id, audioView.mediaCommand, voiceId, appsDataDir);
-      } catch (error) {
-        if (!(error instanceof HttpError && error.status === 503 && isLegacyVoice)) throw error;
-      }
-    }
-    const legacy = isLegacyVoice
-      ? readLegacyVoiceCompatClip({ databasePath: ctx.paths().database, appsDataDir, instanceId, voiceId })
-      : undefined;
-    if (!legacy) throw new HttpError(404, 'Voice clip not found.');
-    return legacy;
+    const appsDataDir = config?.appsDataDirectory ?? ctx.files.appsDataDirectory(raw, true);
+    return readDescriptorViaDaemon(instanceId, entry.id, view.mediaCommand, mediaId, appsDataDir);
   };
 
   routes.on('POST', '/api/apps/:instanceId/actions/:actionId', async ({ params, body, url }) => {
@@ -316,7 +279,6 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
   routes.on('GET', '/api/apps/:instanceId/view/:viewId/media/:mediaId', readAppViewMedia);
   routes.on('GET', '/api/apps/:instanceId/view/:viewId', viewAppInstance);
   routes.on('GET', '/api/apps/:instanceId/read', readAppInstanceItem);
-  routes.on('GET', '/api/apps/:instanceId/voice/:voiceId', readLegacyVoiceRoute);
 
   return { resolveStaticInstance, readDescriptorViaDaemon, rethrowManageConflict };
 }

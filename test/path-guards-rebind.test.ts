@@ -211,7 +211,6 @@ test('fs-guards validates snapshot directories and enforces TOCTOU/symlink/hardl
   );
   assert.equal(readVerifiedRegularFile(goodFile, { minBytes: 100, maxBytes: 1024 }), undefined);
   assert.equal(readVerifiedRegularFile(goodFile, { maxBytes: 4 }), undefined);
-  assert.equal(readVerifiedRegularFile(goodFile, { maxBytes: 1024, validateSize: () => false }), undefined);
   // File accessed via symlinked parent directory must be rejected.
   assert.equal(readVerifiedRegularFile(join(linkedMediaRoot, 'thumb.webp'), { maxBytes: 1024 }), undefined);
 

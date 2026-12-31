@@ -152,11 +152,8 @@ export function safeAudioUrl(value) {
   if (!trimmed) return '';
   if (trimmed.startsWith('/api/apps/')) {
     if (/[\\\s?#]/.test(trimmed) || /(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(trimmed)) return '';
-    // Generic declarative view media route (preferred) and isolated legacy voice-tts audio route.
+    // Same-origin audio comes only from the declarative view media route.
     if (/^\/api\/apps\/[A-Za-z0-9_-]{1,64}\/view\/[a-z][a-z0-9_-]{0,63}\/media\/[A-Za-z0-9._:%-]{1,128}$/.test(trimmed)) {
-      return trimmed;
-    }
-    if (/^\/api\/apps\/[A-Za-z0-9_-]{1,64}\/voice\/[A-Za-z0-9:%_-]{1,128}$/.test(trimmed)) {
       return trimmed;
     }
     return '';

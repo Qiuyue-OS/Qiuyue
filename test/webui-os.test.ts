@@ -1225,97 +1225,7 @@ test('GET /api/apps/:instanceId/read exposes safe read-only workspace file reads
   return base;
 }));
 
-test('GET /api/apps/:instanceId/voice/:voiceId streams verified same-origin audio with Range support and blocks symlinks/hardlinks/bad magic', () => withOsWebUi(async ({ dir, port, paths }) => {
-  const voiceDir = join(dir, 'data/apps/voice_main');
-  mkdirSync(voiceDir, { recursive: true });
-
-  const mp3Uuid = randomUUID();
-  const oggUuid = randomUUID();
-  const wavUuid = randomUUID();
-  const symUuid = randomUUID();
-  const hardUuid = randomUUID();
-  const fakeUuid = randomUUID();
-
-  const mp3Bytes = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(64, 0xaa)]);
-  const oggBytes = Buffer.concat([Buffer.from('OggS\x00\x02'), Buffer.alloc(48, 0x55)]);
-  const wavBytes = Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt '), Buffer.alloc(32, 0x11)]);
-  const outsideFile = join(dir, 'outside-secret.mp3');
-  writeFileSync(outsideFile, mp3Bytes);
-  writeFileSync(join(voiceDir, `${mp3Uuid}.mp3`), mp3Bytes);
-  writeFileSync(join(voiceDir, `${oggUuid}.ogg`), oggBytes);
-  writeFileSync(join(voiceDir, `${wavUuid}.wav`), wavBytes);
-  writeFileSync(join(voiceDir, `${fakeUuid}.mp3`), Buffer.from('<html>not audio</html>'));
-  if (process.platform !== 'win32') {
-    symlinkSync(outsideFile, join(voiceDir, `${symUuid}.mp3`));
-  }
-  linkSync(outsideFile, join(voiceDir, `${hardUuid}.mp3`));
-
-  // Seed SQLite library metadata (ADR-0020: WebUI reads SQLite read-only without importing voice-tts/index.mjs)
-  const store = new Store(paths.database);
-  store.setSetting('app:voice_main:library', [
-    { id: `voice:${mp3Uuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
-    { id: `voice:${oggUuid}`, ext: 'ogg', mimeType: 'audio/ogg' },
-    { id: `voice:${wavUuid}`, ext: 'wav', mimeType: 'audio/wav' },
-    { id: `voice:${symUuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
-    { id: `voice:${hardUuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
-    { id: `voice:${fakeUuid}`, ext: 'mp3', mimeType: 'audio/mpeg' },
-  ]);
-  store.close();
-
-  const fetchRaw = (path: string, headers: Record<string, string> = {}) =>
-    fetch(`http://127.0.0.1:${port}${path}`, {
-      headers: { Authorization: `Bearer ${token}`, ...headers },
-      redirect: 'manual',
-    });
-
-  // 1. Auth & parameter checks
-  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`, { Authorization: '' })).status, 401);
-  assert.equal((await fetchRaw(`/api/apps/workspace/voice/voice%3A${mp3Uuid}`)).status, 400);
-  assert.equal((await fetchRaw('/api/apps/voice_main/voice/not-a-voice-id')).status, 400);
-  assert.equal((await fetchRaw('/api/apps/voice_main/voice/..%2Foutside-secret.mp3')).status, 400);
-  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${randomUUID()}`)).status, 404);
-
-  // 2. Valid MP3, Ogg, WAV streaming with exact Content-Type & security headers
-  const mp3Res = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`);
-  assert.equal(mp3Res.status, 200);
-  assert.equal(mp3Res.headers.get('content-type'), 'audio/mpeg');
-  assert.equal(mp3Res.headers.get('accept-ranges'), 'bytes');
-  assert.equal(mp3Res.headers.get('content-security-policy'), "default-src 'none'");
-  assert.deepEqual(Buffer.from(await mp3Res.arrayBuffer()), mp3Bytes);
-
-  const oggRes = await fetchRaw(`/api/apps/voice_main/voice/voice:${oggUuid}`);
-  assert.equal(oggRes.status, 200);
-  assert.equal(oggRes.headers.get('content-type'), 'audio/ogg');
-  assert.deepEqual(Buffer.from(await oggRes.arrayBuffer()), oggBytes);
-
-  const wavRes = await fetchRaw(`/api/apps/voice_main/voice/voice:${wavUuid}`);
-  assert.equal(wavRes.status, 200);
-  assert.equal(wavRes.headers.get('content-type'), 'audio/wav');
-  assert.deepEqual(Buffer.from(await wavRes.arrayBuffer()), wavBytes);
-
-  // 3. HTTP Range 206 Partial Content & 416 handling (required by WKWebView / Safari <audio>)
-  const rangeRes = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`, { Range: 'bytes=0-9' });
-  assert.equal(rangeRes.status, 206);
-  assert.equal(rangeRes.headers.get('content-range'), `bytes 0-9/${mp3Bytes.byteLength}`);
-  assert.equal(rangeRes.headers.get('content-length'), '10');
-  assert.deepEqual(Buffer.from(await rangeRes.arrayBuffer()), mp3Bytes.subarray(0, 10));
-
-  const badRange = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${mp3Uuid}`, { Range: 'bytes=9999-10000' });
-  assert.equal(badRange.status, 416);
-
-  // 4. Symlink, hardlink (nlink > 1), and bad magic bytes MUST all be rejected (404)
-  if (process.platform !== 'win32') {
-    assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${symUuid}`)).status, 404);
-  }
-  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${hardUuid}`)).status, 404);
-  assert.equal((await fetchRaw(`/api/apps/voice_main/voice/voice%3A${fakeUuid}`)).status, 404);
-}, (dir, base) => {
-  installStaticPkg(dir, 'voice-tts', true);
-  base.apps.voice_main = { app: 'voice-tts', enabled: true };
-  return base;
-}));
-
-test('generic read-only view media contract streams verified audio for any app, blocks traversal/URLs/symlinks/hardlinks/non-readonly commands, and preserves legacy voice routes', () => withOsWebUi(async ({ dir, port, configPath, paths }) => {
+test('generic read-only view media contract streams verified audio for any app, blocks traversal/URLs/symlinks/hardlinks/non-readonly commands', () => withOsWebUi(async ({ dir, port, configPath, paths }) => {
   const fetchRaw = (path: string, headers: Record<string, string> = {}) =>
     fetch(`http://127.0.0.1:${port}${path}`, {
       headers: { Authorization: `Bearer ${token}`, ...headers },
@@ -1340,7 +1250,9 @@ test('generic read-only view media contract streams verified audio for any app, 
   const oggBytes = Buffer.concat([Buffer.from('OggS\x00\x02'), Buffer.alloc(48, 0x55)]);
   const outsideFile = join(dir, 'outside-secret.mp3');
   writeFileSync(outsideFile, mp3Bytes);
+  const wavBytes = Buffer.concat([Buffer.from('RIFF\x24\x00\x00\x00WAVEfmt '), Buffer.alloc(32, 0x11)]);
   writeFileSync(join(soundDir, 'clips', 'intro.mp3'), mp3Bytes);
+  writeFileSync(join(soundDir, 'clips', 'intro.wav'), wavBytes);
   writeFileSync(join(soundDir, 'clips', 'bad.mp3'), Buffer.from('<html>spoofed</html>'));
   if (process.platform !== 'win32') {
     symlinkSync(outsideFile, join(soundDir, 'clips', 'sym.mp3'));
@@ -1395,43 +1307,27 @@ test('generic read-only view media contract streams verified audio for any app, 
     assert.deepEqual(Buffer.from(await rangeRes.arrayBuffer()), mp3Bytes.subarray(0, 12));
     assert.equal((await fetchRaw('/api/apps/sound_main/view/clips/media/intro', { Range: 'bytes=9999-10000' })).status, 416);
 
+    const wavRes = await fetchRaw('/api/apps/sound_main/view/clips/media/wave');
+    assert.equal(wavRes.status, 200);
+    assert.equal(wavRes.headers.get('content-type'), 'audio/wav');
+    assert.deepEqual(Buffer.from(await wavRes.arrayBuffer()), wavBytes);
+
     // Malicious/buggy descriptors returned by an app MUST NEVER read arbitrary files or URLs
     for (const badId of ['traversal', 'absolute', 'http-url', 'file-url', 'symlink', 'hardlink', 'bad-magic', 'wrong-ext']) {
       if (badId === 'symlink' && process.platform === 'win32') continue;
       assert.equal((await fetchRaw(`/api/apps/sound_main/view/clips/media/${badId}`)).status, 404, `must block ${badId}`);
     }
 
-    // Live voice-tts streams via BOTH generic /view/library/media/:id AND legacy /voice/:voiceId (via read_media!)
+    // Live voice-tts streams via the generic /view/library/media/:id contract (via read_media!)
     const genericVoice = await fetchRaw(`/api/apps/voice_main/view/library/media/voice%3A${voiceUuid}`);
     assert.equal(genericVoice.status, 200);
     assert.equal(genericVoice.headers.get('content-type'), 'audio/ogg');
     assert.deepEqual(Buffer.from(await genericVoice.arrayBuffer()), oggBytes);
-
-    const legacyVoiceOnline = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${voiceUuid}`);
-    assert.equal(legacyVoiceOnline.status, 200);
-    assert.equal(legacyVoiceOnline.headers.get('content-type'), 'audio/ogg');
-    assert.deepEqual(Buffer.from(await legacyVoiceOnline.arrayBuffer()), oggBytes);
-
-    // Instance ownership mismatch (--expect-app): sound_main is not voice-tts, and legacy /voice/:id rejects non-audio apps
-    assert.equal((await fetchRaw(`/api/apps/workspace/voice/voice%3A${voiceUuid}`)).status, 400);
   } finally {
     controlServer.close();
     await manager.stop();
     store.close();
   }
-
-  // 4. Legacy pre-mediaCommand voice-tts@1.0.1 manifest still serves /voice/:voiceId via isolated legacy boundary
-  const voiceManifestPath = join(dir, 'apps/voice-tts/app.json');
-  const voiceManifest = JSON.parse(readFileSync(voiceManifestPath, 'utf8'));
-  voiceManifest.version = '1.0.1';
-  voiceManifest.views = voiceManifest.contributes.views;
-  delete voiceManifest.contributes;
-  delete voiceManifest.views[0].mediaCommand;
-  writeFileSync(voiceManifestPath, JSON.stringify(voiceManifest, null, 2));
-  const legacyOldPkg = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${voiceUuid}`);
-  assert.equal(legacyOldPkg.status, 200);
-  assert.equal(legacyOldPkg.headers.get('content-type'), 'audio/ogg');
-  assert.deepEqual(Buffer.from(await legacyOldPkg.arrayBuffer()), oggBytes);
 }, (dir, base) => {
   // Install real built voice-tts package (with read_media) and a custom non-voice-tts sound-board package
   const soundPkgDir = join(dir, 'apps', 'sound-board');
@@ -1456,6 +1352,7 @@ test('generic read-only view media contract streams verified audio for any app, 
       ctx.manage('view', () => ({ items: [{ id: 'intro', title: 'Intro', mediaId: 'intro' }], total: 1 }), { readOnly: true });
       ctx.manage('read_media', ({ id }) => {
         if (id === 'intro') return { path: 'clips/intro.mp3', kind: 'audio', ext: 'mp3', mimeType: 'audio/mpeg' };
+        if (id === 'wave') return { path: 'clips/intro.wav', kind: 'audio', ext: 'wav', mimeType: 'audio/wav' };
         if (id === 'traversal') return { path: '../outside-secret.mp3', kind: 'audio', ext: 'mp3' };
         if (id === 'absolute') return { path: '/etc/passwd', kind: 'audio', ext: 'mp3' };
         if (id === 'http-url') return { path: 'https://evil.example/a.mp3', kind: 'audio', ext: 'mp3' };

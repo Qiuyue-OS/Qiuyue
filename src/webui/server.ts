@@ -550,7 +550,7 @@ export class WebUi {
       instanceTools: this.inspection.instanceTools,
     });
     registerAppInstances(routes, { files, current, continuity, invalidate });
-    const views = registerAppViews(routes, { files, current, paths, callDaemon });
+    const views = registerAppViews(routes, { files, current, callDaemon });
     const chat = registerLocalChat(routes, { files, paths, callDaemon, views });
     registerLife(routes, {
       reader, current, mirror, assertBoundProfile,
@@ -859,15 +859,8 @@ export class WebUi {
     const server = createServer((request, response) => { void this.handle(request, response, host).catch(error => { if (!response.headersSent) send(response, 500, JSON.stringify({ error: errorText(error) })); else response.destroy(); }); });
     return new Promise((done, fail) => { server.once('error', fail); server.listen(port, host, () => done(server)); });
   }
-  close() {
-    this.profile.scans.clear();
-    this.deepSeek.clear();
-    this.profile.chronicle.close();
-    this.snapshots.close();
-    this.mirror.close();
-    this.jobs.close();
-    void this.managedDaemon?.close();
-  }
+  close() { void this.closeAsync(); }
+  /** Releases everything before the first await; only the managed daemon's exit is awaited. */
   async closeAsync() {
     this.profile.scans.clear();
     this.deepSeek.clear();

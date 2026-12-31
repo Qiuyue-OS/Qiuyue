@@ -1,6 +1,5 @@
 import { BUILTIN_APP_IDS } from '../../apps/index.js';
 import { appCredentialReferences, declaredFallbackCredentialNames } from '../../credentials.js';
-import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
 import { errorText } from '../../domain.js';
 import { appActionRevision, type AppManagerStatus, type AppReloadResult } from '../../app-manager.js';
@@ -35,9 +34,8 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
     catch (err) { runtimeError = errorText(err); }
 
     const daemonRunning = Boolean(running) || (await ctx.probeDaemon()).running;
-    const baseDir = dirname(ctx.files.configPath);
-    const appsDirectory = config?.appsDirectory ?? resolve(baseDir, typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
-    const appsDataDirectory = config?.appsDataDirectory ?? resolve(baseDir, typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory : 'data/apps');
+    const appsDirectory = config?.appsDirectory ?? ctx.files.appsDirectory(raw);
+    const appsDataDirectory = config?.appsDataDirectory ?? ctx.files.appsDataDirectory(raw);
     const appReloadTimeoutMs = config?.appReloadTimeoutMs ?? (typeof raw.appReloadTimeoutMs === 'number' ? raw.appReloadTimeoutMs : 120_000);
 
     // Strictly static discovery (app.json + catalog.json): never executes external index.mjs (ADR-0020).

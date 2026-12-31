@@ -2,6 +2,7 @@ import { managedVault } from '../vault-management.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, type WriteStream } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { type ControlProfile, ControlProfileError } from '../control-connection.js';
@@ -12,6 +13,7 @@ import { errorText } from '../domain.js';
 import { isFamilyTimeoutOption } from '../network-defaults.js';
 import { sameConfigPath } from '../platform-io.js';
 import { alive } from './process.js';
+import { isPlainObject } from './routes/http.js';
 import type { LifeReader } from './reader.js';
 export { alive, changedSince, processStartedAt } from './process.js';
 
@@ -172,14 +174,6 @@ function forwardableExecArgv(raw: readonly string[]): string[] {
     }
   }
   return result;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 /**

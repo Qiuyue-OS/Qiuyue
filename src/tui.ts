@@ -83,21 +83,14 @@ export class DisplayModel {
   get health() {
     return readHealth(this.connected ? this.status?.health : undefined);
   }
-  private adoptIdentity(status: DisplayStatus | undefined) {
-    const candidate = (status as { identityName?: unknown } | undefined)?.identityName;
-    if (typeof candidate === 'string' && candidate.trim()) {
-      this.identityName = candidate.trim();
-    }
-  }
   apply(packet: DisplayPacket, following = true) {
     if (packet.type === 'ready') return;
     if (following) this.unseen = 0;
     if (packet.type === 'snapshot') {
       this.items = new Map(packet.items.map(item => [item.id, item])); this.status = packet.status;
-      this.adoptIdentity(packet.status);
       this.expanded.clear(); this.selected = undefined; this.unseen = 0;
       if (packet.reason) this.note = packet.reason;
-    } else if (packet.change.type === 'status') { this.status = packet.change.status; this.adoptIdentity(packet.change.status); }
+    } else if (packet.change.type === 'status') this.status = packet.change.status;
     else {
       if (!following && !this.items.has(packet.change.item.id)) this.unseen++;
       this.items.set(packet.change.item.id, packet.change.item);

@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { errorText } from '../../domain.js';
 import type { AppManagerStatus } from '../../app-manager.js';
 import { validAppId } from '../../app-manifest.js';
@@ -61,11 +61,7 @@ type PackagesContext = Pick<Services,
 export function registerPackages(routes: Routes, ctx: PackagesContext) {
   routes.on('GET', '/api/apps/packages', () => {
     const { raw, config } = ctx.current();
-    const baseDir = dirname(ctx.files.configPath);
-    const appsDir = config?.appsDirectory ?? resolve(
-      baseDir,
-      typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
-    );
+    const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw, true);
     const packages = listInstalledPackages(appsDir);
     const { available, info } = officialPackageUpdates(ctx.bundledAppsDir, appsDir, packages);
     const installed = packages.map(item => ({
@@ -83,11 +79,7 @@ export function registerPackages(routes: Routes, ctx: PackagesContext) {
       throw new HttpError(400, 'Package source (ID, local path, or .tgz archive) is required.');
     }
     const { raw, config } = ctx.current();
-    const baseDir = dirname(ctx.files.configPath);
-    const appsDir = config?.appsDirectory ?? resolve(
-      baseDir,
-      typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
-    );
+    const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw, true);
     return { appsDir, installed: await ctx.installPackage(body.source.trim(), appsDir, raw) };
   });
   routes.on('POST', '/api/apps/packages/upgrade', async ({ body }) => {
@@ -97,8 +89,7 @@ export function registerPackages(routes: Routes, ctx: PackagesContext) {
     }
     const targets = new Set<string>();
     const { raw, config } = ctx.current();
-    const appsDir = config?.appsDirectory ?? resolve(dirname(ctx.files.configPath),
-      typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps');
+    const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw, true);
     const bundledAppsDir = ctx.bundledAppsDir;
     if (!bundledAppsDir) throw new HttpError(409, 'Official packages are not available offline.');
     const installed = listInstalledPackages(appsDir);
@@ -147,11 +138,7 @@ export function registerPackages(routes: Routes, ctx: PackagesContext) {
       throw new HttpError(400, `Cannot uninstall built-in system app "${appId}". / 无法卸载内置系统应用「${appId}」。`);
     }
     const { raw, config } = ctx.current();
-    const baseDir = dirname(ctx.files.configPath);
-    const appsDir = config?.appsDirectory ?? resolve(
-      baseDir,
-      typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
-    );
+    const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw, true);
     const rawAppsObj: Record<string, unknown> = isPlainObject(raw.apps) ? raw.apps : {};
     const enabledInstances: string[] = [];
     const disabledInstances: string[] = [];

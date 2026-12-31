@@ -20,11 +20,7 @@ export function useFileReview(path, file, onClose, onReload) {
   });
   const reload = () => run('reload', async () => {
     try {
-      const next = await api(path);
-      if (!next?.hash || typeof (next.text ?? next.builtin) !== 'string') {
-        throw new Error(t('No file version received.', '没有读到完整的文件版本。'));
-      }
-      file.set(next);
+      file.set(await api(path));
       onReload();
       close();
       toast(t('Latest version loaded. Review the differences before saving.', '已加载最新版本，请核对差异后再保存。'));

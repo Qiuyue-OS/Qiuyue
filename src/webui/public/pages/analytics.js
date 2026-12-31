@@ -432,7 +432,7 @@ export function AnalyticsPage({ subtab, detail, overview } = {}) {
   const pricing = useAsync(() => api('/api/pricing'));
 
   const data = usage.data;
-  const modelGroups = data?.modelGroups?.length ? data.modelGroups : data?.groups ?? [];
+  const modelGroups = data?.modelGroups ?? [];
   const billingRows = modelGroups.length ? modelGroups : data?.topRequests ?? [];
   const coverage = planCoverage(billingRows, true);
   const withPlan = Boolean(coverage);

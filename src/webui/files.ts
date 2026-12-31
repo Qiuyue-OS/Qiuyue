@@ -126,6 +126,14 @@ export class OperatorFiles {
     return this.promptPath(raw) ?? (typeof raw.systemPolicyFile === 'string' && raw.systemPolicyFile
       ? resolve(this.base, raw.systemPolicyFile) : undefined);
   }
+  // Where the daemon would look, for pages that must work while the configuration does not load.
+  // The overview, package and view media routes pass `trim`: they ignore surrounding whitespace.
+  appsDirectory(raw: Record<string, any>, trim = false) { return this.directory(raw.appsDirectory, 'apps', trim); }
+  appsDataDirectory(raw: Record<string, any>, trim = false) { return this.directory(raw.appsDataDirectory, 'data/apps', trim); }
+  private directory(value: unknown, fallback: string, trim: boolean) {
+    const path = typeof value === 'string' && value.trim() ? value : fallback;
+    return resolve(this.base, trim ? path.trim() : path);
+  }
   private promptSource(raw: Record<string, any>) {
     const path = this.promptPath(raw);
     const policy = policyPath(this.configPath, raw);

@@ -38,7 +38,6 @@ export function useServiceAction({ overview, refresh, state, stale, onStarted, n
     try {
       const result = await api('/api/service', { method: 'POST', body: { action, whenIdle }, timeout: 35_000 });
       if (action === 'start') {
-        if (!result?.started) throw new Error(t('Start not confirmed. Check service status.', '尚未确认启动，请查看服务状态。'));
         notify(t('Service started.', '服务已启动。'), 'ok');
       } else if (result?.state === 'waiting') {
         notify(

@@ -171,13 +171,7 @@ function useLive() {
   return live;
 }
 
-async function readOverview(signal) {
-  const next = await api('/api/overview', { signal, timeout: 15_000 });
-  if (!next?.daemon || !next.config || !Array.isArray(next.daemon.changed)) {
-    throw new Error(t('No valid status was received.', '没有收到完整的运行状态。'));
-  }
-  return next;
-}
+const readOverview = signal => api('/api/overview', { signal, timeout: 15_000 });
 
 // A user action or visibility change supersedes an earlier poll. Slow connections
 // still get the whole request budget instead of being cancelled every five seconds.

@@ -761,7 +761,7 @@ npm start -- validate --config config.json
 
 独立于主进程的管理界面（`npm start -- webui --config config.json`）在顶栏的**应用**中提供「快捷打开」「应用与账号」和「应用市场」。
 
-- **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`GET /api/apps/:instanceId/view/:viewId/media/:mediaId`（经 `view.mediaCommand` 宿主校验并支持 Range 的只读音频流式接口，同时在单一兼容边界内保留旧版 `/api/apps/:instanceId/voice/:voiceId` 音频链接）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
+- **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`GET /api/apps/:instanceId/view/:viewId/media/:mediaId`（经 `view.mediaCommand` 宿主校验并支持 Range 的只读音频流式接口）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
 - **快捷打开**列出可直接打开的运行中应用。选择默认的本地对话即可进入**对话**。
 - 在**模型与凭据 → 模型配置**中设置**画图模型**或**语音合成模型**。原有配置可以直接使用。使用语音合成时，请将已安装的 `voice-tts` 应用包升级到 1.1.0 或更高版本，并选择已配置的实例。每日请求上限可在配置页的**应用设置**中调整。保存后重载对应应用或重启守护进程即可生效。
 - 获取外部应用的模型列表前，请显式保存接口地址和凭据名（`tokenEnv` 或已配置的别名）。仅凭应用包默认值无法授权 WebUI 使用凭据。也可以直接输入模型 ID。

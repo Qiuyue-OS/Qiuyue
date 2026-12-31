@@ -105,9 +105,7 @@ export function DesktopSettings({ desktop, active, refresh }) {
   const check = () => run('check', async () => {
     setUpdate(null);
     try {
-      const next = await api('/api/desktop/updates?force=1');
-      if (typeof next?.updateAvailable !== 'boolean') throw new Error(t('Cannot verify this version.', '未能确认当前版本。'));
-      setUpdate(next);
+      setUpdate(await api('/api/desktop/updates?force=1'));
     } catch (err) { setUpdate({ error: err.message }); }
   });
   const quit = () => run('quit', async () => {

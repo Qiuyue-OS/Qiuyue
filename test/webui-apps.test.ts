@@ -1596,15 +1596,7 @@ async function waitUntil(predicate: () => boolean, label: string, root?: Element
 
 test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto-IDs, required creds, and external-service hints', t => {
   mountView(t);
-  // 1. safeAudioUrl allows strict same-origin /api/apps/<id>/voice/<voiceId> and http(s) URLs, rejects traversal & unsafe schemes
-  assert.equal(
-    safeAudioUrl('/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc'),
-    '/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc',
-  );
-  assert.equal(
-    safeAudioUrl('/api/apps/voice-tts/voice/voice:12345678-1234-1234-1234-123456789abc'),
-    '/api/apps/voice-tts/voice/voice:12345678-1234-1234-1234-123456789abc',
-  );
+  // 1. safeAudioUrl allows strict same-origin view media routes and http(s) URLs, rejects traversal & unsafe schemes
   assert.equal(
     safeAudioUrl('/api/apps/sound_main/view/clips/media/clip%3A123'),
     '/api/apps/sound_main/view/clips/media/clip%3A123',
@@ -1619,11 +1611,11 @@ test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto
   assert.equal(safeAudioUrl('https://audio.example.com/preview.m4a'), 'https://audio.example.com/preview.m4a');
   for (const bad of [
     '/api/apps/../secrets',
-    '/api/apps/voice_main/voice/..%2fsecrets',
-    '/api/apps/voice_main/voice/%2e%2e/secrets',
+    '/api/apps/voice_main/view/clips/media/..%2fsecrets',
+    '/api/apps/voice_main/view/clips/media/%2e%2e/secrets',
     '/api/apps/voice_main/other/clip',
-    '/api/apps/voice_main/voice/clip?foo=bar',
-    '/api/apps/voice_main/voice/clip#hash',
+    '/api/apps/voice_main/view/clips/media/clip?foo=bar',
+    '/api/apps/voice_main/view/clips/media/clip#hash',
     '//evil.example/a.mp3',
     'javascript:alert(1)',
     'data:audio/mp3;base64,AAA',
@@ -1632,7 +1624,7 @@ test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto
   ]) {
     assert.equal(safeAudioUrl(bad), '', `must reject unsafe audio URL: ${bad}`);
   }
-  assert.equal(safeExternalUrl('/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc'), '');
+  assert.equal(safeExternalUrl('/api/apps/voice_main/view/library/media/voice%3A12345678-1234-1234-1234-123456789abc'), '');
 
   // 2. accountIdGuidance returns human-readable examples & guidance without raw regex patterns
   for (const lang of ['en', 'zh'] as const) {
@@ -1931,10 +1923,10 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
   await t.waitFor(() => assert.match(root.querySelector('.workspace-reader-modal')?.textContent ?? '', /daemon is offline/i));
 });
 
-test('Voice TTS AppView renders <audio> for same-origin /api/apps/:id/voice/:voiceId and drops unsafe URLs', async t => {
+test('Voice TTS AppView renders <audio> for a same-origin item.url and drops unsafe URLs', async t => {
   const { mount, root } = mountView(t);
   setLang('en');
-  const safeSrc = '/api/apps/voice_main/voice/voice%3A12345678-1234-1234-1234-123456789abc';
+  const safeSrc = '/api/apps/voice_main/view/library/media/voice%3A12345678-1234-1234-1234-123456789abc';
   t.mock.method(globalThis, 'fetch', async () => Response.json({
     data: {
       items: [

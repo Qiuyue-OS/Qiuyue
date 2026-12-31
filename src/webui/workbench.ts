@@ -165,7 +165,7 @@ export class EvalHistoryStore {
   list(): EvalHistoryEntry[] {
     return readStore(this.path, listIn<EvalHistoryEntry>('entries')) ?? [];
   }
-  record(role: 'main' | 'review', report: EvalReport, requestedCaseIds?: string[]): EvalHistoryEntry {
+  record(role: 'main' | 'review', report: EvalReport): EvalHistoryEntry {
     const at = Date.now();
     const entry: EvalHistoryEntry = {
       ...(report.billingMode === 'subscription' ? { billingMode: 'subscription' } : {}),
@@ -182,7 +182,7 @@ export class EvalHistoryStore {
       total: Number(report.total) || 0,
       score: Number(report.score) || 0,
       ms: Number(report.ms) || 0,
-      caseIds: requestedCaseIds?.length ? requestedCaseIds.map(String) : report.results.map(item => item.id),
+      caseIds: report.results.map(item => item.id),
       results: report.results.map(sanitizeCaseResult),
     };
     const next = [entry, ...this.list()].slice(0, this.maxEntries);

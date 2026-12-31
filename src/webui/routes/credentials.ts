@@ -2,7 +2,6 @@ import { setupEnvironmentKeys } from '../providers.js';
 import { CHATGPT } from '../../oauth-store.js';
 import { readHeader } from '../../vault.js';
 import { CredentialConflictError, appCredentialReferences, declaredFallbackCredentialNames, coreCredentialFields, explicitAppCredentialNames } from '../../credentials.js';
-import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
 import { modelUse } from '../../model.js';
 import { LOCAL_NO_AUTH } from '../../model-config.js';
@@ -45,7 +44,7 @@ export function registerCredentials(routes: Routes, ctx: CredentialsContext) {
       use(raw.review?.model?.apiKeyEnv, 'review.model');
       use(raw.compaction?.model?.apiKeyEnv, 'compaction.model');
     }
-    const appsDirectory = config?.appsDirectory ?? resolve(dirname(ctx.files.configPath), typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
+    const appsDirectory = config?.appsDirectory ?? ctx.files.appsDirectory(raw);
     const appsMap = config?.apps ?? (raw.apps && typeof raw.apps === 'object' && !Array.isArray(raw.apps) ? raw.apps : {});
     const registry = createConfigAppRegistry(appsDirectory);
     const refsByName = new Map<string, { appId: string; instanceId?: string; origin: 'builtin' | 'external' | 'unknown'; source: string; field?: string }[]>();

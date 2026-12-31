@@ -174,14 +174,6 @@ export function InstanceEditorModal({
 
   const save = () => perform('save', async () => {
     if (validation.invalid) return;
-    if (accountError) { setError(accountError); return; }
-    if (enabled && missingRequiredCred) {
-      setError(t(
-        `Set ${effectiveTokenEnv} first to enable this instance, or turn off "Enabled" to save as a disabled draft.`,
-        `需先填入密钥 ${effectiveTokenEnv} 才能启用，或关闭「启用实例」先保存为停用草稿。`,
-      ));
-      return;
-    }
     setError('');
     try {
       const payload = {
@@ -373,13 +365,6 @@ export function AddInstanceModal({
 
   const submit = () => perform('save', async () => {
     if (validation.invalid || !template || idError || accountError) return;
-    if (enabled && missingRequiredCred) {
-      setError(t(
-        `Set ${effectiveTokenEnv} first to enable this instance, or turn off "Enable immediately" to save as a disabled draft.`,
-        `需先填入密钥 ${effectiveTokenEnv} 才能启用，或关闭「立即启用」先保存为停用草稿。`,
-      ));
-      return;
-    }
     setError('');
     try {
       const payload = {

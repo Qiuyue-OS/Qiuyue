@@ -56,9 +56,8 @@ function Activity({ overview, shared, starter, clock, today }) {
       ${items.map((item, index) => {
         const newer = items[index - 1];
         const [label, icon] = categories[item.category];
-        const plan = item.provenance.triggerKinds?.includes('rest_plan');
-        const title = plan ? t('Planned rest', '休息安排') : item.title?.startsWith('app:') ? label : item.title || label;
-        const copy = plan ? '' : item.detail?.text || item.summary;
+        const title = item.title?.startsWith('app:') ? label : item.title || label;
+        const copy = item.detail?.text || item.summary;
         const image = item.category === 'create' && item.media?.available === true
           && /^drawing:[a-f0-9-]+$/i.test(item.id) && item.media.thumbnailUrl === '/api/gallery/' + encodeURIComponent(item.id) + '/image?thumbnail=true';
         const canDiscuss = image && shared.split(' ').includes(item.media.thumbnailUrl);

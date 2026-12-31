@@ -760,7 +760,6 @@ function Secrets({ secrets, refresh, active, editing, setOpen, review }) {
     if (name?.trim() === DEEPSEEK_OAUTH) { setError(new Error(t('Use DeepSeek sign-in instead.', '请使用 DeepSeek 登录。'))); return; }
     try {
       const saved = await api('/api/secrets', { method: 'PUT', timeout: 30_000, sensitive: name === DEEPSEEK_KEY, body: { name, value: next, revision: frozen.current ?? secrets.data.revision } });
-      if (!saved?.revision || !Array.isArray(saved.entries)) throw new Error(t('Check the saved credential before trying again.', '请核对凭据状态后再决定是否重试。'));
       secrets.set(saved);
       setEditing(null);
       refresh?.();
@@ -773,7 +772,6 @@ function Secrets({ secrets, refresh, active, editing, setOpen, review }) {
     setError(null);
     try {
       const saved = await api('/api/secrets', { method: 'DELETE', timeout: 30_000, body: { name, revision: secrets.data.revision } });
-      if (!saved?.revision || !Array.isArray(saved.entries)) throw new Error(t('Check the saved credential before trying again.', '请核对凭据状态后再决定是否重试。'));
       secrets.set(saved);
       if (editing?.name === name) setEditing(null);
       refresh?.();

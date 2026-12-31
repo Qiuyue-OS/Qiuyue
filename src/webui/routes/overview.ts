@@ -2,7 +2,6 @@ import { bundled } from '../bundled-management.mjs';
 import { appContributions } from '../app-contributions.js';
 import { credentialReady } from '../../oauth-store.js';
 import { existsSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry, type Config } from '../../config.js';
 import { modelUse } from '../../model.js';
 import { LOCAL_NO_AUTH } from '../../model-config.js';
@@ -61,13 +60,9 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     const modelProblems = info.context?.models?.problems ?? [];
     const modelReady = Boolean(config && modelConfigured && modelKeySet && modelProblems.length === 0);
 
-    const baseDir = dirname(ctx.files.configPath);
-    const appsDir = config?.appsDirectory ?? resolve(
-      baseDir,
-      typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
-    );
+    const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw, true);
     const registry = createConfigAppRegistry(appsDir);
-    const appModelLinks = appContributions(raw, baseDir, registry).appModels
+    const appModelLinks = appContributions(raw, ctx.files.base, registry).appModels
       .map(({ role, model }) => ({ role, capability: model.capability }));
     // Only labels and static view references go in the overview, never settings or credentials.
     const bindings = new Map(Object.entries(config?.apps ?? {}).map(([instanceId, app]) => [instanceId, app.app]));

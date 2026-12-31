@@ -45,11 +45,7 @@ export function PromptWorkspace({ live, overview, active = true, detail, refresh
       method: reset ? 'DELETE' : 'PUT', timeout: 30_000,
       body: reset ? { hash: data.hash } : { policy: value, hash: data.hash },
     });
-    const next = result?.prompt;
-    if (!next?.hash || next.legacy || typeof next.text !== 'string' || (!reset && next.text !== value.replace(/\r\n?/g, '\n'))) {
-      throw new Error(t('Could not confirm the saved preferences. Check before retrying.', '保存结果未确认，请先核对行为偏好。'));
-    }
-    prompt.set(next);
+    prompt.set(result.prompt);
     setResult(result);
     setText(current => current === text ? null : current);
     refresh?.();

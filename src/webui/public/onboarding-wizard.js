@@ -901,7 +901,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         };
         if ((configSnap.raw.uiLanguage ?? 'en') !== lang || renamed) {
           const saved = await api('/api/config', { method: 'PUT', timeout: 30_000, body: { raw: nextRaw, hash: configSnap.hash, secretRevision: secretsSnap?.revision } });
-          if (!saved?.hash) throw new Error(t('Check your saved settings in the panel.', '请在面板中核对已保存的设置。'));
           setConfigSnap({ ...configSnap, raw: nextRaw, hash: saved.hash, identityName: saved.identityName });
         }
       }
@@ -1026,9 +1025,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         },
       });
       if (!review.active()) return;
-      if (!saved?.config?.hash || !saved.config.raw || !saved.secrets?.revision) {
-        throw new Error(t('Save not confirmed. Check the saved settings before retrying.', '尚未确认保存结果，请先核对面板中的配置。'));
-      }
       setConfigSnap(saved.config);
       setSecretsSnap(saved.secrets);
       setTestResult(prev => (

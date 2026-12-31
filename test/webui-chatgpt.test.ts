@@ -600,14 +600,13 @@ test('mixed billing keeps both rows, one authoritative purpose total and both da
   assert.equal(mount.querySelectorAll('.stat-sub')[1]!.textContent, '1 priced call');
   assert.doesNotMatch(mount.textContent!, /1 (priced )?calls|Combined estimates/);
 
-  // Older projections have groups without rates and no per-model estimates.
+  // Model rows may lack rates and per-model estimates.
   // Aggregate amounts must still come from the server.
-  const { modelGroups: _, ...legacy } = mixed;
-  data = { ...legacy, topRequests: [] };
+  data = { ...mixed, modelGroups: mixed.modelGroups.map(({ estimatedCost, cacheHitRate, ...row }) => row) as typeof mixed.modelGroups, topRequests: [] };
   await click('Refresh');
   assert.equal(mount.querySelectorAll('td .plan-estimate').length, 1);
   assert.match(purpose().textContent!, /2 calls.*\$0\.012/);
-  data = { ...data, groups: mixed.groups.map(({ billingMode, ...row }) => row) };
+  data = { ...data, modelGroups: data.modelGroups!.map(({ billingMode, ...row }) => row) };
   await click('Refresh');
   assert.doesNotMatch(mount.textContent!, /API-equivalent/);
 });

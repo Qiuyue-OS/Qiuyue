@@ -1,6 +1,6 @@
-import { existsSync, lstatSync, mkdirSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { extname, join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync } from 'node:sqlite';
 import type { AppDeclarativeView, AppMediaDescriptor } from '@qiuyue-os/app-sdk';
 import type { AppRegistryEntry } from '../app-registry.js';
 import type { Config } from '../config.js';
@@ -116,44 +116,12 @@ export function findAudioMediaView(entry: AppRegistryEntry): AppDeclarativeView 
 }
 
 // ============================================================================
-// Isolated legacy compatibility boundary for pre-mediaCommand `voice-tts`
-// packages and offline `/api/apps/:instanceId/voice/:voiceId` links.
-// No other WebUI server module may reference `voice-tts` IDs or `app:*:library`.
+// Local Chat voice clips, including the isolated offline compatibility lookup
+// for `voice-tts` libraries. No other WebUI server module may reference
+// `voice-tts` IDs or `app:*:library`.
 // ============================================================================
 
 const LEGACY_VOICE_APP_ID = 'voice-tts';
-
-export function isLegacyVoiceCompatApp(entry: Pick<AppRegistryEntry, 'id'>): boolean {
-  return entry.id === LEGACY_VOICE_APP_ID;
-}
-
-export function readLegacyVoiceCompatClip(options: {
-  databasePath: string;
-  appsDataDir: string;
-  instanceId: string;
-  voiceId: string;
-}): BinaryMedia | undefined {
-  const { databasePath, appsDataDir, instanceId, voiceId } = options;
-  const uuid = LOCAL_VOICE_REF_RE.exec(voiceId)?.[1];
-  if (!uuid || !INSTANCE_PATH_ID_RE.test(instanceId) || !existsSync(databasePath)) return undefined;
-
-  let db: DatabaseSync | undefined;
-  try {
-    db = new DatabaseSync(databasePath, { readOnly: true });
-    const library = readSetting<{ id: string; ext: string }[]>(db, `app:${instanceId}:library`, []);
-    const clip = library.find(item => item.id === voiceId);
-    if (!clip || !APP_MEDIA_AUDIO_EXTS.has(clip.ext)) return undefined;
-    return readVerifiedAppAudio(appsDataDir, instanceId, {
-      path: `${uuid}.${clip.ext}`,
-      kind: 'audio',
-      ext: clip.ext,
-    });
-  } catch {
-    return undefined;
-  } finally {
-    db?.close();
-  }
-}
 
 /** Verify that a Local Chat instance actually sent `ref`, then resolve audio via generic media contract or isolated legacy fallback. */
 export function hasAuthorizedLocalChatVoiceRef(db: DatabaseSync, config: Config, instanceId: string, ref: string): boolean {

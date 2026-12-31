@@ -106,7 +106,6 @@ POST /api/apps/:instanceId/actions/:actionId operator 401 403 403
 GET /api/apps/:instanceId/view/:viewId/media/:mediaId operator 401 403 404
 GET /api/apps/:instanceId/view/:viewId operator 401 403 404
 GET /api/apps/:instanceId/read operator 401 403 404
-GET /api/apps/:instanceId/voice/:voiceId operator 401 403 404
 POST /api/apps/:instanceId/local-chat operator 401 403 403
 POST /api/apps/:instanceId/local-chat/groups operator 401 403 403
 GET /api/adapters/:driver/catalog operator 401 403 404

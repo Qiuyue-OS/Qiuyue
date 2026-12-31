@@ -1,4 +1,3 @@
-import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
 import { assertValidInstanceId, manifestCredentialFields, mergeSettingsDefaults, normalizeToolPermissions } from '../../app-manifest.js';
 import type { AppRegistryEntry } from '../../app-registry.js';
@@ -156,7 +155,7 @@ export function registerAppInstances(routes: Routes, ctx: AppInstancesContext) {
   const loadCatalog = (appId: string | undefined) => {
     if (!appId) throw new HttpError(404, 'Unknown app.');
     const { raw, config } = ctx.current();
-    const appsDir = config?.appsDirectory ?? resolve(dirname(ctx.files.configPath), typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
+    const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw);
     const registry = createConfigAppRegistry(appsDir);
     if (!registry.has(appId)) throw new HttpError(404, `Unknown app "${appId}".`);
     const catalog = registry.catalog(appId);
@@ -166,7 +165,7 @@ export function registerAppInstances(routes: Routes, ctx: AppInstancesContext) {
 
   const createAppInstanceConfig = ({ body }: { body: any }) => {
     const raw = ctx.files.raw();
-    const appsDir = resolve(dirname(ctx.files.configPath), typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
+    const appsDir = ctx.files.appsDirectory(raw);
     const registry = createConfigAppRegistry(appsDir);
     const appId = typeof body.app === 'string' ? body.app.trim() : '';
     const instanceId = typeof body.instanceId === 'string' ? body.instanceId.trim() : '';
@@ -202,7 +201,7 @@ export function registerAppInstances(routes: Routes, ctx: AppInstancesContext) {
     const instanceId = decoded(params[0]!);
     if (!instanceId) throw new HttpError(400, 'Invalid instance ID.');
     const raw = ctx.files.raw();
-    const appsDir = resolve(dirname(ctx.files.configPath), typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
+    const appsDir = ctx.files.appsDirectory(raw);
     const registry = createConfigAppRegistry(appsDir);
     const currentApps: Record<string, unknown> = isPlainObject(raw.apps) ? { ...raw.apps } : {};
     const existsInConfig = Object.hasOwn(currentApps, instanceId);
@@ -258,7 +257,7 @@ export function registerAppInstances(routes: Routes, ctx: AppInstancesContext) {
     const appId = isPlainObject(existing) && typeof existing.app === 'string' && existing.app.trim()
       ? existing.app.trim()
       : instanceId;
-    const appsDir = resolve(dirname(ctx.files.configPath), typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps');
+    const appsDir = ctx.files.appsDirectory(raw);
     const registry = createConfigAppRegistry(appsDir);
     const entry = registry.get(appId);
     if (entry && !entry.traits.multiInstance) {

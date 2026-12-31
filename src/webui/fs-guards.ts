@@ -64,7 +64,6 @@ export interface VerifiedFileReadOptions {
   maxBytes: number;
   minBytes?: number;
   nonBlock?: boolean;
-  validateSize?: (size: number) => boolean;
 }
 
 /**
@@ -101,10 +100,8 @@ export function readVerifiedRegularFile(
     ) {
       return undefined;
     }
-    const size = Number(opened.size);
-    if (options.validateSize && !options.validateSize(size)) return undefined;
     // A file that grows after fstat must never enlarge the allocation or the read.
-    const data = Buffer.alloc(size);
+    const data = Buffer.alloc(Number(opened.size));
     for (let offset = 0; offset < data.length;) {
       const count = readSync(fd, data, offset, data.length - offset, offset);
       if (!count) return undefined;

@@ -43,7 +43,6 @@ export function createDeepSeekSession({ notify, onSecrets, current = () => ({}),
     try {
       const secrets = await request('/api/secrets', options);
       if (disposed || id !== seq) return;
-      if (!secrets?.revision || !Array.isArray(secrets.entries)) throw new Error();
       if (expected && secrets.revision !== expected && current().review?.reject({ status: 409 })) return;
       expectedRevision = undefined;
       onSecrets(secrets);

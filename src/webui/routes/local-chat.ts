@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstatSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setPrivateMode } from '../../platform-io.js';
-import { dirname, extname, join, resolve } from 'node:path';
+import { extname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { appInstanceBinding } from '../../app-manager.js';
 import { createConfigAppRegistry } from '../../config.js';
@@ -90,8 +90,7 @@ export function registerLocalChat(routes: Routes, ctx: LocalChatContext) {
     if (!enabled) {
       throw new HttpError(409, `Local Chat instance "${instanceId}" is disabled.`);
     }
-    const root = config?.appsDataDirectory ?? resolve(dirname(ctx.files.configPath),
-      typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory : 'data/apps');
+    const root = config?.appsDataDirectory ?? ctx.files.appsDataDirectory(raw);
     return { instanceId, entry, root, config, raw };
   };
 
