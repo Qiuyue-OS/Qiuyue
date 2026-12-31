@@ -51,22 +51,25 @@ function Face({ name, resident, group }) {
   </span>`;
 }
 
-// Number otherwise indistinguishable accounts and rooms for this page only.
+// Number otherwise indistinguishable rooms for this page only.
 // Display labels never participate in selection, authorization, or dispatch.
-function describe(room, platform, identity, numbers, duplicated, singleLocal) {
-  const ordinal = (map, value) => {
-    if (!map.has(value)) map.set(value, map.size + 1);
-    return map.get(value);
-  };
+function describe(room, platform, identity, roomNumbers, duplicated) {
   const alias = nameOf(room.accountAlias, room.instanceId, room.accountId);
-  const n = ordinal(numbers.accounts, room.instanceId);
-  const numbered = t(`Account ${n}`, `账号 ${n}`);
-  const account = alias ? duplicated ? `${alias} · ${numbered}` : alias : numbered;
+  const n = room.accountNumber;
+  const numbered = n ? t(`Account ${n}`, `账号 ${n}`) : '';
+  const account = alias && duplicated && numbered ? `${alias} · ${numbered}` : alias || numbered;
   const resident = room.platform === 'local' && room.chatType === 'private';
   const group = room.chatType !== 'private';
-  const title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef)
-    || (resident && room.pinned ? identity : `${chatType(room.chatType)} ${ordinal(numbers.rooms, room.key)}`);
-  const meta = [platform, room.platform === 'local' && singleLocal ? '' : account, chatType(room.chatType)].filter(Boolean).join(' · ');
+  let title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef);
+  if (!title && resident && room.pinned) title = identity;
+  if (!title && !group && room.platform === 'qq' && /^\d{5,}$/.test(room.roomId)) {
+    title = `QQ ••••${room.roomId.slice(-4)}`;
+  }
+  if (!title) {
+    if (!roomNumbers.has(room.key)) roomNumbers.set(room.key, roomNumbers.size + 1);
+    title = `${chatType(room.chatType)} ${roomNumbers.get(room.key)}`;
+  }
+  const meta = [platform, account, chatType(room.chatType)].filter(Boolean).join(' · ');
   return { room, title, resident, group, platform, meta };
 }
 
@@ -414,7 +417,7 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
   const [choice, choose] = useState(preferences.choice);
   const locked = locks.sending || locks.reading;
   const positions = useRef(new Map()).current;
-  const numbers = useRef({ accounts: new Map(), rooms: new Map() }).current;
+  const roomNumbers = useRef(new Map()).current;
   const listRef = useRef(null);
   const platforms = useRef([]);
   const narrow = useNarrow();
@@ -444,10 +447,9 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
     if (!aliases.has(alias)) aliases.set(alias, room.instanceId);
     else if (aliases.get(alias) !== room.instanceId) aliases.set(alias, null);
   }
-  const singleLocal = overview.onboarding?.localChatInstances?.filter(instance => instance.enabled).length === 1;
   const rows = items.map(room => describe(room,
     platformName(platforms.current.find(item => item.platform === room.platform) || room),
-    identity, numbers, aliases.get(room.accountAlias) === null, singleLocal));
+    identity, roomNumbers, aliases.get(room.accountAlias) === null));
   const pinned = rows.find(({ room }) => room.pinned && room.platform === 'local' && room.chatType === 'private'
     && room.instanceId === primary?.instanceId && room.accountId === primary.accountId && room.roomId === primary.settings.defaultRoom);
   if (pinned && pinned !== rows[0]) rows.unshift(...rows.splice(rows.indexOf(pinned), 1));

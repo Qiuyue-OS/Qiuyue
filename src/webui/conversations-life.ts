@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import { conversationRef, parseConversationRef, type ConversationType } from '../identity.js';
+import { conversationRef, parseConversationRef, personRef, type ConversationType } from '../identity.js';
 import { OPENING_LIFE_WAKES } from '../domain.js';
 import { createConfigAppRegistry, type Config } from '../config.js';
 import { DEFAULT_LOCAL_CHAT_APP_ID } from '../init.js';
@@ -52,6 +52,7 @@ export interface ConversationListItem {
   instanceId: string;
   accountId: string;
   accountAlias: string;
+  accountNumber?: number;
   chatType: ConversationType;
   roomId: string;
   displayName: string | null;
@@ -601,8 +602,9 @@ function readScopedExternalDmPeerName(
     SELECT source, payload FROM events
     WHERE conversation_ref=? AND kind='message'
       AND coalesce(json_extract(source,'$.own'), 0)=0
-      AND (json_extract(source,'$.actorName') IS NOT NULL
-        OR json_extract(payload,'$.sender') IS NOT NULL)
+      AND (trim(json_extract(source,'$.actorName')) <> ''
+        OR trim(json_extract(payload,'$.sender.nickname')) <> ''
+        OR trim(json_extract(payload,'$.sender.card')) <> '')
     ORDER BY at DESC, rowid DESC LIMIT 16
   `).all(chatRef) as Record<string, any>[];
   for (const row of rows) {
@@ -626,19 +628,39 @@ function readScopedExternalDmPeerName(
   return undefined;
 }
 
-function resolveConversationDisplayName(
+// QQ private room IDs are user IDs. Group messages can carry the platform
+// nickname even when private messages omit it. Never reuse a group card.
+function readQqPeerNickname(db: DatabaseSync, inst: ConfiguredChatInstance, peerRef: string): string | undefined {
+  const prefix = `qq:${encodeURIComponent(inst.accountId)}:group:`;
+  const row = db.prepare(`
+    SELECT json_extract(payload,'$.sender.nickname') AS nickname FROM events
+    WHERE actor_ref=? AND kind='message' AND conversation_ref>=? AND conversation_ref<?
+      AND json_extract(source,'$.instance')=?
+      AND coalesce(json_extract(source,'$.own'), 0)=0
+      AND json_type(payload,'$.sender.nickname')='text' AND trim(nickname)<>''
+    ORDER BY at DESC, rowid DESC LIMIT 1
+  `).get(peerRef, prefix, prefixUpperBound(prefix), inst.instanceId);
+  return typeof row?.nickname === 'string' ? row.nickname.trim() : undefined;
+}
+
+function resolveConversationNames(
   db: DatabaseSync,
   chatRef: string,
-  platform: string,
-  instanceId: string,
+  inst: ConfiguredChatInstance,
   chatType: ConversationType,
+  roomId: string,
   secrets: readonly string[],
-): string | null {
-  const explicit = readConversationName(db, chatRef);
-  const rawName = explicit ?? (platform !== 'local' && chatType === 'private'
-    ? readScopedExternalDmPeerName(db, chatRef, instanceId)
-    : undefined);
-  return rawName ? scrubText(rawName, secrets, 160) : null;
+): { displayName: string | null; peerRef?: string } {
+  let rawName = readConversationName(db, chatRef)?.trim();
+  let peerRef: string | undefined;
+  if (inst.platform !== 'local' && chatType === 'private') {
+    if (!rawName || rawName === roomId) rawName = readScopedExternalDmPeerName(db, chatRef, inst.instanceId);
+    if (inst.platform === 'qq' && /^\d+$/.test(roomId) && roomId !== inst.accountId) {
+      peerRef = personRef(inst.platform, roomId);
+      if (!rawName || rawName === roomId) rawName = readQqPeerNickname(db, inst, peerRef);
+    }
+  }
+  return { displayName: rawName ? scrubText(rawName, secrets, 160) : null, peerRef };
 }
 
 function convListItemFingerprint(item: ConversationListItem): string {
@@ -672,6 +694,12 @@ export function listConversationsReadOnly(
     }
   }
   const platforms = [...platformsMap.entries()].map(([platform, label]) => ({ platform, label }));
+  // Instances are sorted by ID. Number only siblings, before filtering or paging.
+  const accountNumbers = new Map<string, number>();
+  for (const { platform } of platforms) {
+    const accounts = instances.filter(inst => inst.platform === platform);
+    if (accounts.length > 1) accounts.forEach((inst, index) => accountNumbers.set(inst.instanceId, index + 1));
+  }
 
   if (!existsSync(dbPath)) {
     const items: ConversationListItem[] = [];
@@ -689,6 +717,7 @@ export function listConversationsReadOnly(
           instanceId: inst.instanceId,
           accountId: inst.accountId,
           accountAlias: inst.accountId,
+          accountNumber: accountNumbers.get(inst.instanceId),
           chatType: 'private',
           roomId: inst.defaultRoom,
           displayName: null,
@@ -796,7 +825,7 @@ export function listConversationsReadOnly(
 
         if (!latestEv && !latestAct && !isPinned) continue;
 
-        const displayName = resolveConversationDisplayName(db, ref, inst.platform, inst.instanceId, parsed.type, secrets);
+        const { displayName, peerRef } = resolveConversationNames(db, ref, inst, parsed.type, parsed.id, secrets);
 
         let lastAt: number | null = null;
         let snippet: ConversationSnippet | null = null;
@@ -832,6 +861,7 @@ export function listConversationsReadOnly(
           const speakerRole: SpeakerRole = isOwn ? 'resident' : isOwner ? 'owner' : 'peer';
           const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
             ? evSource.actorName.trim()
+            : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
           const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
             || externalAttachmentDescriptors(inst.platform, evPayload).length > 0;
@@ -865,6 +895,7 @@ export function listConversationsReadOnly(
           instanceId: inst.instanceId,
           accountId: inst.accountId,
           accountAlias: inst.accountId,
+          accountNumber: accountNumbers.get(inst.instanceId),
           chatType: parsed.type,
           roomId: parsed.id,
           displayName,
@@ -1025,9 +1056,11 @@ export function readConversationMessagesReadOnly(
       }
     }
 
+    const { displayName, peerRef } = resolveConversationNames(db, chatRef, inst, chatType, roomId, secrets);
     // Per-request, strictly scoped actor-name cache (including negative cache).
     // Created and discarded within this single read snapshot; NEVER shared across requests/sessions/forgets.
     const actorNameCache = new Map<string, string | null>();
+    if (peerRef) actorNameCache.set(peerRef, displayName);
     const resolveActorName = (actorRef: string): string | undefined => {
       if (actorNameCache.has(actorRef)) return actorNameCache.get(actorRef) ?? undefined;
       const found = readLatestActorName(db, actorRef);
@@ -1506,7 +1539,6 @@ export function readConversationMessagesReadOnly(
 
     // Return oldest-to-newest within the page for direct chronological timeline rendering.
     const items: ConversationMessageItem[] = pageItemsWithMeta.reverse().map(entry => entry.item);
-    const displayName = resolveConversationDisplayName(db, chatRef, platform, instanceId, chatType, secrets);
 
     return {
       revision,

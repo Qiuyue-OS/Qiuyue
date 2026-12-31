@@ -799,6 +799,66 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
   }
 });
 
+test('QQ private chats recover the platform nickname from the same account, never a group card', async () => {
+  const env = await createEnv();
+  try {
+    const { installStaticMockQqApp } = await import('./mock-qq-app.js');
+    installStaticMockQqApp(join(env.dir, 'apps'));
+    env.writeConfig(cfg => {
+      cfg.apps.qq_main = { app: 'snowluma', enabled: true, accountId: '12345', settings: {} };
+    });
+    const db = new DatabaseSync(env.dbPath);
+    const account = { platform: 'qq', accountId: '12345' };
+    const dm = conversationRef(account, 'private', '56789');
+    const actor = personRef('qq', '56789');
+    const source = { ...account, instance: 'qq_main', actor, own: false };
+    const groupMessage = (at: number, nickname: string, overrides = {}) => {
+      const sender = { ...source, ...overrides };
+      const conversation = conversationRef(sender, 'group', '23456');
+      insertEvent(db, {
+        id: 'e:group-' + at, at, conversation, actor, text: 'Hi',
+        source: { ...sender, conversation, actorName: 'Group card' },
+        payload: { sender: { user_id: 56789, nickname, card: 'Group card' } },
+      });
+    };
+    groupMessage(100, '小满');
+    groupMessage(110, 'Other account', { accountId: '98765' });
+    groupMessage(120, 'Other instance', { instance: 'qq_old' });
+    groupMessage(130, 'Myself', { own: true });
+    groupMessage(140, '');
+    insertEvent(db, {
+      id: 'e:unnamed', at: 200, conversation: dm, actor, text: 'Hello',
+      source: { ...source, conversation: dm }, payload: { sender: { user_id: 56789, nickname: '' } },
+    });
+    insertAction(db, {
+      id: 'a:reply', kind: 'qq_main__send_private_msg', at: 300, conversation: dm, status: 'success',
+      args: { message: [{ type: 'text', data: { text: 'Hi' } }] },
+    });
+    db.close();
+
+    const list = await env.req('/api/conversations?platform=qq&type=private');
+    assert.equal(list.status, 200);
+    const [item] = list.json.items;
+    assert.equal(item.displayName, '小满');
+    assert.equal(item.accountNumber, undefined);
+    const search = await env.req('/api/conversations?type=private&q=' + encodeURIComponent('小满'));
+    assert.deepEqual(search.json.items.map((row: any) => row.key), [item.key]);
+    const detail = await env.req('/api/conversations/' + item.key + '/messages');
+    assert.equal(detail.json.conversation.displayName, '小满');
+    assert.equal(detail.json.items[0].speakerName, '小满');
+
+    const changed = new DatabaseSync(env.dbPath);
+    changed.prepare("DELETE FROM events WHERE id='e:group-100'").run();
+    changed.close();
+    const after = await env.req('/api/conversations?platform=qq&type=private');
+    assert.equal(after.json.items[0].displayName, null);
+    const unnamed = await env.req('/api/conversations/' + item.key + '/messages');
+    assert.equal(unnamed.json.items[0].speakerName, null);
+  } finally {
+    await env.close();
+  }
+});
+
 test('untitled external DM peer name resolution & pre-pagination q search across accounts', async () => {
   const env = await createEnv();
   try {
@@ -821,6 +881,13 @@ test('untitled external DM peer name resolution & pre-pagination q search across
       source: { instance: 'tg_west', platform: 'telegram', accountId: '30001', conversation: westDm, actorName: '小满', own: false, messageId: '1' },
       payload: { message: { message_id: 1, chat: { id: 108, type: 'private' }, from: { id: 88, first_name: '小满' }, text: '西岸的私聊' } },
     });
+    // Recent messages with empty sender metadata must not bury the known name.
+    for (let i = 0; i < 17; i++) {
+      insertEvent(db, {
+        id: 'e:blank-' + i, at: 1010 + i, text: 'Hi', conversation: westDm, actor: personRef('telegram', '88'),
+        source: { instance: 'tg_west', platform: 'telegram', accountId: '30001', conversation: westDm, actorName: '', own: false },
+      });
+    }
     // Qiuyue replies LAST on westDm (own event + outgoing action) — displayName MUST remain "小满"!
     insertEvent(db, {
       id: 'e:tg-west-dm-own', at: 1200, text: '好呀，周六见。',
@@ -877,10 +944,14 @@ test('untitled external DM peer name resolution & pre-pagination q search across
     assert.deepEqual(accounts, ['30001', '30002']);
     for (const item of found.json.items) {
       assert.equal(item.displayName, '小满');
+      assert.equal(item.accountNumber, item.instanceId === 'tg_east' ? 1 : 2);
       const detail = await env.req(`/api/conversations/${item.key}/messages?limit=20`);
       assert.equal(detail.status, 200);
       assert.equal(detail.json.conversation.displayName, '小满');
     }
+
+    const filtered = await env.req('/api/conversations?type=private&q=tg_west&limit=1');
+    assert.equal(filtered.json.items[0].accountNumber, 2);
 
     // Unnamed DM stays displayName: null, and secret peer name is scrubbed
     const allPrivate = await env.req('/api/conversations?type=private&limit=40');

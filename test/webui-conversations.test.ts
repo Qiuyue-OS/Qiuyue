@@ -67,6 +67,27 @@ function mount(t: TestContext, fetch: (path: string, init: RequestInit) => Respo
   return { root, show, chat, click, window, type };
 }
 
+test('private chat labels show the peer and only distinguish accounts on a multi-account platform', async t => {
+  const qq = {
+    ...other, key: 'qq', platform: 'qq', instanceId: 'qq_main', accountId: '12345', accountAlias: '12345',
+    conversationRef: 'qq:12345:private:123456789', roomId: '123456789', displayName: '小满',
+  };
+  const unnamed = { ...qq, key: 'unknown', roomId: '123459876', conversationRef: 'qq:12345:private:123459876', displayName: null };
+  const platforms = [...list.platforms, { platform: 'qq', label: 'QQ' }];
+  const items = [room, qq, unnamed, { ...other, accountNumber: 2 }];
+  const { chat, root, click } = mount(t, path => Response.json(path.startsWith('/api/conversations?')
+    ? { ...list, platforms, items } : { ...history, conversation: path.includes('/qq/') ? qq : room }));
+  await chat();
+  const rows = root.querySelectorAll('.conversation-row');
+  assert.equal(rows[1]!.querySelector('strong')?.textContent, '小满');
+  assert.equal(rows[1]!.querySelector('small')?.textContent, 'QQ · Private');
+  assert.equal(rows[2]!.querySelector('strong')?.textContent, 'QQ ••••9876');
+  assert.equal(rows[3]!.querySelector('small')?.textContent, 'Other app · Account 2 · Private');
+  await click('.conversation-row:nth-child(2)');
+  assert.equal(root.querySelector('.thread-head h2')?.textContent, '小满');
+  assert.equal(root.querySelector('.thread-head small')?.textContent, 'QQ · Private');
+});
+
 test('a transient poll failure retires the previous reads and composer until both new reads confirm the draft target', async t => {
   const stale = deferred<Response>(), directory = deferred<Response>(), thread = deferred<Response>();
   let loading = false;
