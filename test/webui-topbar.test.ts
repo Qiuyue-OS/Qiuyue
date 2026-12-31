@@ -672,6 +672,7 @@ test('Local chat button stays visible across Overview, Apps, and other pages whe
     assert.match(chatBtn.textContent ?? '', /本地对话/);
 
     await clickElement(chatBtn, `${hash} .top-chat`);
+    await t.waitFor(() => assert.ok(document.querySelector('.local-chat-composer')));
     assert.equal(location.hash, hash, `${hash}: opening Local chat from topbar must not jump routes`);
     const modal = document.querySelector('[role="dialog"]');
     assert.ok(modal, `${hash}: clicking topbar Local chat must open the modal`);
@@ -723,6 +724,7 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
   const input = () => document.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea');
   const cancel = () => clickElement(document.querySelector('.confirm-choice .modal-foot .ghost'), 'cancel');
   await open();
+  await t.waitFor(() => assert.ok(input()));
   await flush(() => {
     const el = input()!;
     el.value = 'unsent';

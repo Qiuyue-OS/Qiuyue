@@ -34,7 +34,8 @@ test('Apps page replaces legacy plugins.js and removes raw adapters editor from 
   assert.doesNotMatch(mainSrc, /pages\/plugins\.js/);
   assert.match(mainSrc, /head === 'plugins'/, 'legacy #plugins bookmarks must redirect to #apps');
 
-  const appsSrc = readFileSync(join(publicDir, 'pages/apps.js'), 'utf8');
+  const appsSrc = [join(publicDir, 'pages/apps.js'), ...scripts(join(publicDir, 'pages/apps'))]
+    .map(file => readFileSync(file, 'utf8')).join('\n');
   assert.doesNotMatch(appsSrc, /driver\s*===\s*['"]snowluma['"]/, 'tool permissions must never hardcode driver === snowluma');
   assert.match(appsSrc, /\/api\/apps\/\$\{encodeURIComponent\(instance\.appId\)\}\/catalog/);
   assert.match(appsSrc, /\/api\/apps\/instances/);
@@ -47,6 +48,21 @@ test('Apps page replaces legacy plugins.js and removes raw adapters editor from 
   assert.match(configSrc, /appsDataDirectory/);
   assert.match(configSrc, /appReloadTimeoutMs/);
   assert.doesNotMatch(configSrc, /toc-links/, 'ConfigPage secondary sidebar must not duplicate primary navigation links');
+});
+
+test('importing the Apps entry leaves dialog code out of the initial module graph', () => {
+  const entry = new URL('../src/webui/public/pages/apps.js', import.meta.url);
+  const loaded = execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import { registerHooks } from 'node:module';
+    registerHooks({ load(url, context, next) {
+      console.log(url);
+      return next(url, context);
+    } });
+    await import(${JSON.stringify(entry.href)});
+  `], { encoding: 'utf8' });
+  assert.match(loaded, /pages\/apps\.js/);
+  assert.doesNotMatch(loaded, /pages\/apps\/(?:instance-form|schema|account-fields|delete|permissions|view|workspace-file)\.js/);
+  assert.doesNotMatch(loaded, /\/(?:bot-checks|qq-qr|uqr)\.js/);
 });
 
 test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from hardcoded character copy', () => {

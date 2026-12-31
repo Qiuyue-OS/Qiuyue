@@ -4244,3 +4244,28 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: 6px 0
   .deepseek-account button { min-height: 40px; }
   .meeting:has(.deepseek-panel) .wizard-foot, .content:has(.deepseek-panel) .savebar { position: relative; bottom: auto; }
 }
+
+/* Apps page and dialogs */
+.row.app-row-tight { gap: 6px; }
+.row.app-row-compact { gap: 8px; }
+.app-tile-badges { gap: 4px; }
+.app-picker-label { margin-bottom: 8px; }
+.app-picker-heading { width: 100%; }
+.app-picker-tile .app-picker-description { margin: 2px 0 0; }
+.app-template-description { margin: 6px 0 10px; }
+.app-template-error { margin: 0 0 8px; }
+.app-template-actions, .app-package-actions { margin-top: auto; }
+.app-package-install { margin-top: 12px; }
+.app-package-install > input { flex: 1; min-width: min(240px, 100%); }
+.app-package-paths { margin-top: 10px; }
+.app-instance-identity > .note { margin-bottom: 12px; }
+.app-credential-actions, .app-array-actions { margin-top: 8px; }
+.app-schema-group .app-schema-description { margin: 0 0 10px; }
+.app-permission-search { flex: 1; min-width: 200px; }
+.perm-table td.app-permissions-empty { text-align: center; padding: 24px; }
+.app-view-heading { align-items: flex-start; }
+.app-view-title { min-width: 0; flex: 1; }
+.app-view-actions { flex: none; }
+.app-view-search { flex: 1; min-width: 180px; }
+.app-view-error { margin: 0; }
+/* End Apps page and dialogs */

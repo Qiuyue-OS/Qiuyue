@@ -25,6 +25,7 @@ import {
   safeAudioUrl,
   safeExternalUrl,
 } from '../src/webui/public/pages/apps.js';
+import { dialogModule } from '../src/webui/public/pages/apps/dialog.js';
 import { inspectConfig } from '../src/webui/inspect.js';
 import { WebUi } from '../src/webui/server.js';
 import { LifeReader } from '../src/webui/reader.js';
@@ -213,6 +214,8 @@ test('GET /api/apps lists built-in + external templates and instances without ex
   // Frontend asset integrity: apps.js served, legacy plugins.js returns 404
   assert.equal((await call('/app/pages/apps.js')).status, 200);
   assert.equal((await call('/app/pages/apps.js', { headers: { Authorization: '' } })).status, 401);
+  assert.equal((await call('/app/pages/apps/permissions.js?retry=1')).status, 200);
+  assert.equal((await call('/app/pages/apps/permissions.js', { headers: { Authorization: '' } })).status, 401);
   assert.equal((await call('/app/pages/plugins.js')).status, 404);
 }, base => {
   const next = structuredClone(base);
@@ -639,6 +642,48 @@ function mountView(t: TestContext) {
   return { window, mount, root };
 }
 
+test('app dialogs load on demand, retry a failed import and keep open drafts mounted', async t => {
+  const { mount, root } = mountView(t);
+  setLang('en');
+  const attempts: string[] = [];
+  const first = deferred();
+  const dialogs = dialogModule(async (suffix: string) => {
+    attempts.push(suffix);
+    if (attempts.length === 1) {
+      await first.promise;
+      throw new Error('Private loader details');
+    }
+    return { Editor: () => html`<input id="child" />` };
+  });
+  const Editor = dialogs.dialog('Editor');
+  const show = (open: boolean) => act(() => {
+    render(html`<div><input id="parent" />${open && html`<${Editor} />`}</div>`, mount);
+  });
+  await show(false);
+  assert.equal(attempts.length, 0);
+  const parent = root.querySelector<HTMLInputElement>('#parent')!;
+  parent.value = 'unsaved settings';
+  await show(true);
+  assert.match(root.querySelector('[role="status"]')!.textContent!, /Loading/);
+  await act(async () => { first.resolve(); await setImmediate(); });
+  assert.match(root.querySelector('[role="alert"]')!.textContent!, /Could not open/);
+  assert.doesNotMatch(root.textContent!, /Private loader details/);
+  const retry = root.querySelector<HTMLButtonElement>('.modal-body button')!;
+  assert.equal(retry.textContent, 'Retry');
+  await act(() => { retry.click(); });
+  await act(() => setImmediate());
+  assert.deepEqual(attempts, ['', '?retry=1']);
+  const child = root.querySelector<HTMLInputElement>('#child')!;
+  child.value = 'unsaved edits';
+  await show(true);
+  assert.equal(root.querySelector<HTMLInputElement>('#child')!.value, 'unsaved edits');
+  await show(false);
+  assert.equal(root.querySelector<HTMLInputElement>('#parent')!.value, 'unsaved settings');
+  await show(true);
+  assert.ok(root.querySelector('#child'));
+  assert.equal(attempts.length, 2, 'a reopened dialog reuses its loaded code');
+});
+
 test('switching from wildcard to allowlist keeps default-denied operations off until explicitly selected', t => withAppsPage(async ({ call, dir, port, configPath }) => {
   const path = join(dir, 'apps/snowluma/catalog.json');
   const catalog = JSON.parse(readFileSync(path, 'utf8'));
@@ -724,6 +769,8 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
       : [{ type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [memory] }) }];
     const live = { connected: true, status, items };
     await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, mount); });
+    // Keep the first module load inside act so it flushes the view's effects.
+    if (root.querySelector('.app-dialog-loader')) await act(async () => { await import('../src/webui/public/pages/apps/view.js'); await setImmediate(); });
     await act(() => setImmediate());
   };
   const click = async (selector: string) => act(async () => { root.querySelector<HTMLElement>(selector)!.click(); await setImmediate(); });
@@ -794,6 +841,8 @@ test('a mounted RSS view drops cards and ignores stale reads across live and off
     const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
     const overview = { forgetRevision: { dbId: 'rss', forgetSeq, lastForgetTraceId } };
     await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, mount); });
+    // Keep the first module load inside act so it flushes the view's effects.
+    if (root.querySelector('.app-dialog-loader')) await act(async () => { await import('../src/webui/public/pages/apps/view.js'); await setImmediate(); });
     await act(() => setImmediate());
   };
   await show(0, 0);
@@ -1768,7 +1817,9 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
 
   // Click file to open WorkspaceFileModal (mounted in document.body Portal)
   const fileBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Study Plan'))!;
-  await act(async () => { fileBtn.click(); await setImmediate(); });
+  await act(() => { fileBtn.click(); });
+  await act(async () => { await import('../src/webui/public/pages/apps/workspace-file.js'); await setImmediate(); });
+  await act(() => setImmediate());
   await t.waitFor(() => assert.ok(root.querySelector('.workspace-reader-modal h1')));
 
   const readerModal = root.querySelector('.workspace-reader-modal')!;
@@ -2275,6 +2326,7 @@ test('Thought X-Ray shows friendly embedding hint with #/models/embedding link w
     render(html`<${AppViewModal} instance=${instance} live=${{ connected: true, items: traceItems }} overview=${{ daemon: { running: true }, config: { embedding: { enabled: false } } }} />`, mount);
     await setImmediate();
   });
+  await t.waitFor(() => assert.ok(root.querySelector('.local-chat-xray-toggle')));
   await act(async () => {
     root.querySelector<HTMLButtonElement>('.local-chat-xray-toggle')!.click();
     await setImmediate();
@@ -2335,6 +2387,7 @@ test('web-search inline key follows the unsaved provider, respects overrides and
   await waitUntil(() => Boolean(root.querySelector('[id="apps-secret-names"] option[value="DEEPSEEK_API_KEY"]')), 'shared model key listed');
   const card = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('web-search'))!;
   await act(async () => { card.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
+  await t.waitFor(() => assert.ok(root.querySelector('#edit-enabled')));
   const env = () => root.querySelector('[data-secret-env]')?.getAttribute('data-secret-env');
   assert.equal(env(), 'DEEPSEEK_API_KEY');
   await click('.inline-secret-trigger');
@@ -2465,6 +2518,7 @@ test('a drawing draft uses exactly one current key and never writes the cleared 
   await waitUntil(() => !!root.querySelector('#apps-secret-names option[value="MODEL_API_KEY"]') && !!root.querySelector('.app-card'), 'draft ready');
   const card = [...root.querySelectorAll('.app-card')].find(el => el.textContent?.includes('drawing'))!;
   await act(async () => { card.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
+  await t.waitFor(() => assert.ok(root.querySelector('#edit-enabled')));
   target('MODEL_API_KEY');
   await click('.inline-secret-trigger');
   await enter('.inline-secret-input', 'discard-before-switch');
@@ -2609,7 +2663,7 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
     const card = [...root.querySelectorAll('.app-card')].find(c => c.textContent?.includes(instanceId))!;
     assert.ok(card, `card ${instanceId}`);
     await clickBtn(card.querySelector<HTMLButtonElement>('.app-card-foot button'), `Configure ${instanceId}`);
-    await waitUntil(() => Boolean(root.querySelector('.modal')), `modal for ${instanceId}`);
+    await waitUntil(() => Boolean(root.querySelector('.modal #edit-enabled')), `modal for ${instanceId}`);
   };
 
   await openCard('rss_main');
@@ -2819,6 +2873,7 @@ test('formal traits.credential declarations validate strictly and unify backend/
   const card = [...root.querySelectorAll('.app-card')].find(c => c.textContent?.includes('cloud_main'))!;
   await act(async () => { card.querySelector<HTMLButtonElement>('.app-card-foot button')!.click(); await setImmediate(); });
 
+  await t.waitFor(() => assert.ok(root.querySelector('#edit-enabled')));
   assert.deepEqual([...root.querySelectorAll('[data-secret-env]')].map(n => n.getAttribute('data-secret-env')), ['SET_KEY']);
   await act(async () => { root.querySelector<HTMLButtonElement>('.inline-secret-trigger')!.click(); await setImmediate(); });
   await act(async () => {
