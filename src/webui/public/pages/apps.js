@@ -3,7 +3,7 @@ import { useSection } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { useCurrentLive } from './chronicle.js';
 import {
-  api, ContextNote, failed, html, Loading, PageHeader, Tabs, t, time, toast, useAsync, useEffect, useRef, useState,
+  api, failed, html, Loading, PageHeader, Tabs, t, toast, useAsync, useEffect, useRef, useState,
 } from '../lib.js';
 import {
   CATEGORIES, categoryCounts, categoryLabel, localizeApp, localizeManifest, notifyAppReload,
@@ -305,12 +305,6 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
       ${credWarnings.length ? html`<details>
         <summary>${t(`${credWarnings.length} optional features need credentials`, `${credWarnings.length} 项可选功能需补充凭据`)}</summary>
         ${credWarnings.map(text => html`<p key=${text}>${text}</p>`)}
-      </details>` : null}
-      ${data.inspected || activeReload ? html`<details><summary>${t('Reload details', '重载详情')}</summary>
-        ${activeReload ? html`<p>${activeReload.target} · ${activeReload.status} · ${time(activeReload.finishedAt)}
-          ${activeReload.changed?.length ? html`<br />${activeReload.changed.join(', ')}` : null}
-          ${activeReload.skippedRestartRequired?.length ? html`<br />${t('Restart required', '需要重启')} · ${activeReload.skippedRestartRequired.join(', ')}` : null}</p>` : null}
-        <${ContextNote} context=${data.inspected} />
       </details>` : null}
     </div>
 
