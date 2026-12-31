@@ -172,13 +172,25 @@ export function GalleryPage({ overview, live, sections, subtab, accessLost }) {
   return html`<${GalleryView} key=${revision} overview=${overview} sections=${sections} />`;
 }
 
+const pageSizes = [12, 24, 48, 96];
+const pageSizeKey = 'qiuyue.gallery.pageSize';
+
+function readPageSize() {
+  try {
+    const saved = Number(localStorage.getItem(pageSizeKey));
+    if (pageSizes.includes(saved)) return saved;
+  } catch { /* Storage may be unavailable in private browsing. */ }
+  return 24;
+}
+
 function GalleryView({ overview, sections }) {
   const [form, setForm] = useState({ query: '', tag: '', person: '', conversation: '', from: '', to: '', view: 'active' });
   const [filter, setFilter] = useState(form);
+  const [pageSize, setPageSize] = useState(readPageSize);
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState();
   const state = useAsync(signal => {
-    const params = new URLSearchParams({ limit: '24', offset: String(offset) });
+    const params = new URLSearchParams({ limit: String(pageSize), offset: String(offset) });
     for (const key of ['query', 'tag', 'person', 'conversation']) if (filter[key].trim()) params.set(key, filter[key].trim());
     if (filter.from) params.set('from', new Date(`${filter.from}T00:00:00`).toISOString());
     if (filter.to) params.set('to', new Date(`${filter.to}T23:59:59.999`).toISOString());
@@ -187,10 +199,16 @@ function GalleryView({ overview, sections }) {
     if (filter.view === 'favorite') params.set('favorite', 'true');
     if (filter.view === 'undescribed') params.set('needsDescription', 'true');
     return api(`/api/gallery?${params}`, { signal });
-  }, [filter, offset]);
+  }, [filter, pageSize, offset]);
   const refresh = state.reload;
   const set = (key, value) => setForm(previous => ({ ...previous, [key]: value }));
   const search = event => { event.preventDefault(); setOffset(0); setFilter({ ...form }); };
+  const changePageSize = event => {
+    const next = Number(event.currentTarget.value);
+    setPageSize(next);
+    setOffset(0);
+    try { localStorage.setItem(pageSizeKey, String(next)); } catch { /* Keep the current selection in memory. */ }
+  };
   const stats = state.data?.stats;
   return html`
     <${PageHeader} title=${t('Gallery', '作品')}>
@@ -215,14 +233,23 @@ function GalleryView({ overview, sections }) {
       </div></details>
     </form>
     ${!state.data ? html`<${Loading} state=${state} />` : html`
-      ${state.data.total > 0 ? html`<div class="row between gallery-result-count"><span class="muted small">${state.data.total} ${t('results', '件作品')}${state.loading ? t(' · Loading…', ' · 载入中…') : ''}</span></div>` : null}
+      ${state.data.total > 0 ? html`<div class="row between wrap gallery-result-count">
+        <span class="muted small">${state.data.total} ${t('results', '件作品')}${state.loading ? t(' · Loading…', ' · 载入中…') : ''}</span>
+        <${Choice} mode="list" aria-label=${t('Works per page', '每页作品数')} value=${pageSize} onChange=${changePageSize}>
+          ${pageSizes.map(n => html`<option key=${n} value=${n}>${t(`${n} per page`, `每页 ${n} 件`)}</option>`)}
+        <//>
+      </div>` : null}
       ${state.data.items.length ? html`<div class="gallery-grid">${state.data.items.map(item => html`<button key=${item.id} class="gallery-card" onClick=${() => setSelected(item.id)}>
         <div class="gallery-card-image">${item.available ? html`<img loading="lazy" src=${imageUrl(item.id, '?thumbnail=true')} alt=${item.description || name(item)} />` : html`<span>${t('Original missing', '原图缺失')}</span>`}${item.favorite ? html`<span class="gallery-star" aria-label=${t('Favorite', '已收藏')}>★</span>` : null}</div>
         <div class="gallery-card-copy"><div class="row between"><strong>${name(item)}</strong>${item.archived ? html`<${Badge}>${t('Archived', '归档')}<//>` : null}</div><p>${item.description || item.prompt || t('Creation details unknown', '创作信息未知')}</p><div class="gallery-tags">${item.tags.slice(0, 4).map(tag => html`<span>${tag}</span>`)}</div><div class="muted small">${date(item.createdAt)}</div></div>
       </button>`)}</div>` : html`<div class="card"><${EmptyState} icon=${html`<${Icon} name="gallery" />`} title=${stats?.total ? t('No matching works', '没有找到匹配的作品') : t('No works yet', '还没有作品')} description=${stats?.total ? t('Try another subject or widen the filters.', '换个关键词，或扩大筛选范围。') : t('Images created with the drawing app will appear here.', '使用画图应用生成的作品会自动保存在这里。')}
         action=${stats?.total ? html`<button onClick=${() => { const clean = { query: '', tag: '', person: '', conversation: '', from: '', to: '', view: 'all' }; setForm(clean); setFilter(clean); setOffset(0); }}>${t('Clear filters', '清除筛选')}</button>`
           : html`<a class="button" href="#/models/drawing">${t('Drawing settings', '设置画图模型')}</a>`} /></div>`}
-      ${offset || state.data.total > 24 ? html`<div class="row between gallery-pagination"><button class="ghost" disabled=${offset === 0 || state.loading} onClick=${() => setOffset(value => Math.max(0, value - 24))}>${t('Previous', '上一页')}</button><span class="muted small">${Math.floor(offset / 24) + 1} / ${Math.max(1, Math.ceil(state.data.total / 24))}</span><button class="ghost" disabled=${state.data.nextOffset === null || state.loading} onClick=${() => setOffset(state.data.nextOffset)}>${t('Next', '下一页')}</button></div>` : null}
+      ${offset || state.data.total > pageSize ? html`<div class="row between gallery-pagination">
+        <button class="ghost" disabled=${offset === 0 || state.loading} onClick=${() => setOffset(value => Math.max(0, value - pageSize))}>${t('Previous', '上一页')}</button>
+        <span class="muted small">${Math.floor(offset / pageSize) + 1} / ${Math.max(1, Math.ceil(state.data.total / pageSize))}</span>
+        <button class="ghost" disabled=${state.data.nextOffset === null || state.loading} onClick=${() => setOffset(state.data.nextOffset)}>${t('Next', '下一页')}</button>
+      </div>` : null}
     `}
     ${selected ? html`<${DrawingDetails} instanceMeta=${overview.instanceMeta} key=${selected} id=${selected} onClose=${() => setSelected(undefined)} onChange=${refresh} onSelect=${setSelected} canEdit=${overview.daemon.running} />` : null}
   `;
