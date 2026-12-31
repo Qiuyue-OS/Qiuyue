@@ -4,7 +4,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { build as esbuild } from 'esbuild';
@@ -57,7 +57,19 @@ async function buildMcpBridgeBundle(): Promise<Record<string, string>> {
       target: 'node24',
       external: ['node:*'],
       write: false,
+      metafile: true,
     });
+    // Follow imports from every bundled App module, including helpers split out of index.ts.
+    const sdk = resolve(PACKAGE_DIR, '../../src/app-sdk.ts');
+    for (const [file, input] of Object.entries(built.metafile.inputs)) {
+      if (!resolve(file).startsWith(PACKAGE_DIR)) continue;
+      for (const dep of input.imports) {
+        if (dep.path.startsWith('node:')) continue;
+        const target = resolve(dep.path);
+        const local = target.startsWith(PACKAGE_DIR) && !target.includes(`${sep}node_modules${sep}`);
+        assert.ok(local || target === sdk, `Unexpected dependency from ${file} to ${dep.path}`);
+      }
+    }
     return {
       'app.json': manifestText,
       'catalog.json': catalogText,
@@ -115,7 +127,6 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
   assert.equal(manifest.id, 'mcp-bridge');
   assert.equal(manifest.apiVersion, 3);
   assert.equal(manifest.name, 'MCP Bridge');
-  assert.equal(manifest.version, '1.0.3');
   assert.equal(manifest.category, 'bridge');
   assert.equal(manifest.defaultEnabled, false);
   assert.equal(manifest.catalogFile, 'catalog.json');
@@ -232,15 +243,6 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
     ).valid,
     false,
   );
-
-  // Enforce strict zero-dependency SDK-only import boundary on packages/mcp-bridge/index.ts
-  const source = readFileSync(join(PACKAGE_DIR, 'index.ts'), 'utf8');
-  const importSpecifiers = [...source.matchAll(/from\s+['"]([^'"]+)['"]/g)].map(match => match[1]!);
-  assert.ok(importSpecifiers.length > 0);
-  for (const spec of importSpecifiers) {
-    const allowed = spec.startsWith('node:') || spec === '../../src/app-sdk.js' || spec === './app.json' || spec === './catalog.json';
-    assert.equal(allowed, true, `Unexpected import "${spec}" in packages/mcp-bridge/index.ts`);
-  }
 
   // Verify credential env fallback order
   assert.equal(resolveMcpCredentialEnv({ tokenEnv: 'FALLBACK_TOKEN' }, 'EXPLICIT_KEY'), 'EXPLICIT_KEY');

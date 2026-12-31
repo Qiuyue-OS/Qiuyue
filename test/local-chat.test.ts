@@ -134,7 +134,6 @@ test('local-chat static manifest, catalog, accountIdPattern, settings schema, an
   assert.equal(manifest.id, 'local-chat');
   assert.equal(manifest.apiVersion, 3);
   assert.equal(manifest.name, 'Local Chat');
-  assert.equal(manifest.version, '1.0.2');
   assert.equal(manifest.category, 'chat');
   assert.equal(manifest.apiVersionLabel, LOCAL_CHAT_API_VERSION);
   assert.equal(manifest.catalogFile, 'catalog.json');

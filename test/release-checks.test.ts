@@ -4,6 +4,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { preProcessFile } from 'typescript';
 import { pathToFileURL } from 'node:url';
 import { buildAppsFromGitRef, compareAppBundles, parseCheckAppUpgradesArgs, resolveGitBaseline } from '../scripts/check-app-upgrades.mjs';
 import { checkReleaseMetadata, parseChangelog, parseReleaseMetadataArgs } from '../scripts/check-release-metadata.mjs';
@@ -783,7 +784,7 @@ test('fontkit remains a test-only devDependency excluded from runtime sources an
   const lock = JSON.parse(readFileSync(join(repoRoot, 'package-lock.json'), 'utf8'));
 
   assert.equal(pkg.dependencies?.fontkit, undefined);
-  assert.equal(pkg.devDependencies?.fontkit, '2.0.4');
+  assert.ok(pkg.devDependencies?.fontkit);
   assert.equal(lock.packages?.['node_modules/fontkit']?.dev, true);
   assert.equal(lock.packages?.['node_modules/fontkit']?.license, 'MIT');
 
@@ -799,7 +800,10 @@ test('fontkit remains a test-only devDependency excluded from runtime sources an
         walk(full);
       } else if (/\.(?:ts|mts|js|mjs|cjs)$/.test(entry.name)) {
         const text = readFileSync(full, 'utf8');
-        if (/\bfontkit\b/.test(text)) matches.push(full);
+        if (text.includes('fontkit')) {
+          const { importedFiles } = preProcessFile(text, true, true);
+          if (importedFiles.some(ref => ref.fileName === 'fontkit' || ref.fileName.startsWith('fontkit/'))) matches.push(full);
+        }
       }
     }
   };

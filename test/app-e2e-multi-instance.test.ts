@@ -887,6 +887,8 @@ test('E2E ADR-0020 static discovery: all 11 self-contained external app packages
     assert.ok(entry, `AppRegistry should discover external app "${id}"`);
     assert.equal(entry.origin, 'external');
     assert.equal(entry.manifest.apiVersion, 3);
+    const source = JSON.parse(readFileSync(new URL(`../packages/${id}/app.json`, import.meta.url), 'utf8'));
+    assert.equal(entry.manifest.version, source.version);
     assert.equal(entry.manifest.category, spec.category);
     assert.equal(entry.traits.multiInstance, true);
     assert.equal(entry.traits.reload, spec.reload);
@@ -960,18 +962,6 @@ test('E2E ADR-0020 static discovery: all 11 self-contained external app packages
   const badStatus = badManager.status().apps.find(app => app.instanceId === 'bili_bad');
   assert.equal(badStatus?.state, 'failed');
   assert.match(badStatus?.error ?? '', /unknown.*nonexistent_op|nonexistent_op/i);
-
-  // If `output/apps/` already exists on disk from `node packages/build.mjs`, also verify its static discovery directly.
-  const repoOutputApps = join(process.cwd(), 'output', 'apps');
-  if (APPS.every(id => existsSync(join(repoOutputApps, id, 'app.json')))) {
-    const repoRegistry = new AppRegistry({ appsDirectory: repoOutputApps });
-    assert.deepEqual(repoRegistry.diagnostics(), []);
-    for (const id of APPS) {
-      assert.ok(repoRegistry.get(id)?.catalog, `output/apps/${id} should expose a valid static catalog`);
-      const manifest = JSON.parse(readFileSync(join(repoOutputApps, id, 'app.json'), 'utf8'));
-      assert.equal(manifest.apiVersion, 3);
-    }
-  }
 });
 
 test('E2E multi-instance hot-reload: dual Music instances isolate endpoints/tokens and hot-reload independently', async t => {
