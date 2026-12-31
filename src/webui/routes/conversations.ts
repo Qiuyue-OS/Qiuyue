@@ -5,11 +5,18 @@ import {
   readAutonomousLifeFeed,
   readConversationMessagesReadOnly,
 } from '../conversations-life.js';
+import { BinaryMedia } from '../app-media.js';
+import { checkConversationImageUrl, conversationImageTarget, imageScope } from '../conversation-images.js';
+import { hash } from '../files.js';
+import type { publicFetch } from '../../web.js';
 import type { Routes } from './registry.js';
 import { decoded, HttpError } from './http.js';
 import { type Services, drawingDirectory } from './context.js';
+import { LOCAL_IMAGE_LIMIT, localImageType } from './local-chat.js';
 
-type ConversationsContext = Pick<Services, 'current' | 'files' | 'paths' | 'allKnownSecrets'>;
+type ConversationsContext = Pick<Services, 'current' | 'files' | 'paths' | 'reader' | 'allKnownSecrets'> & {
+  fetchConversationImage: typeof publicFetch;
+};
 
 export function registerConversations(routes: Routes, ctx: ConversationsContext) {
   routes.on('GET', '/api/conversations', ({ url }) => {
@@ -52,6 +59,24 @@ export function registerConversations(routes: Routes, ctx: ConversationsContext)
         throw new HttpError(404, error.message);
       }
       throw error;
+    }
+  });
+  routes.on('GET', '/api/conversations/:key/images/:token', async ({ params }) => {
+    const missing = new HttpError(404, 'Image unavailable.');
+    const resolveImage = () => conversationImageTarget(ctx.paths().database,
+      imageScope(hash(ctx.files.configText()), ctx.reader().forgetRevision()), params[0]!, params[1]!);
+    try {
+      const target = resolveImage();
+      if (!target) throw missing;
+      const { data } = await ctx.fetchConversationImage(target, {
+        checkUrl: checkConversationImageUrl, timeoutMs: 10_000, maxBytes: LOCAL_IMAGE_LIMIT,
+      });
+      const mime = localImageType(data);
+      if (!mime || resolveImage() !== target) throw missing;
+      return new BinaryMedia(data, mime);
+    } catch {
+      // Upstream errors can contain the signed URL.
+      throw missing;
     }
   });
   routes.on('GET', '/api/life-feed', ({ url }) => {

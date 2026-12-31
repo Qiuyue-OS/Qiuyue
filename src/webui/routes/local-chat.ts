@@ -23,9 +23,9 @@ import type { AppViews } from './app-views.js';
 // The management process handles bytes only. It never loads the Local Chat package
 // or sends image data through the control socket (ADR-0020).
 const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
-const LOCAL_IMAGE_LIMIT = 5 * 1024 * 1024;
+export const LOCAL_IMAGE_LIMIT = 5 * 1024 * 1024;
 
-function localImageType(data: Buffer) {
+export function localImageType(data: Buffer) {
   if (data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return 'image/png';
   if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
   if (/^GIF8[79]a/.test(data.toString('latin1', 0, 6))) return 'image/gif';

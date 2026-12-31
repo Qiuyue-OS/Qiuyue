@@ -10,9 +10,10 @@ import { initStoreSchema } from '../src/store/schema.js';
 import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { conversationRef, personRef } from '../src/identity.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
-import { WebUi } from '../src/webui/server.js';
+import { WebUi, type WebUiOptions } from '../src/webui/server.js';
 import { encodeConversationKey } from '../src/webui/conversations-life.js';
 import { installStaticPackageApp } from './packaged-apps.js';
+import { installStaticMockQqApp } from './mock-qq-app.js';
 
 const TOKEN = 'test-webui-token-synthetic-only';
 
@@ -87,7 +88,7 @@ function makeBaseConfig(dir: string, dbPath: string, drawingsDir: string, credsP
   };
 }
 
-async function createEnv(): Promise<TestEnv> {
+async function createEnv(options: WebUiOptions = {}): Promise<TestEnv> {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-conv-life-'));
   const dbPath = join(dir, 'life.sqlite');
   const drawingsDir = join(dir, 'drawings');
@@ -110,7 +111,7 @@ async function createEnv(): Promise<TestEnv> {
   initStoreSchema(db, true);
   db.close();
 
-  const webui = new WebUi(configPath, TOKEN, WebUi.paths(configPath));
+  const webui = new WebUi(configPath, TOKEN, WebUi.paths(configPath), options);
   const server = await webui.listen('127.0.0.1', 0);
   const addr = server.address() as { port: number };
   const url = `http://127.0.0.1:${addr.port}`;
@@ -148,6 +149,13 @@ async function createEnv(): Promise<TestEnv> {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+function enableQq(env: TestEnv) {
+  installStaticMockQqApp(join(env.dir, 'apps'));
+  env.writeConfig(cfg => {
+    cfg.apps.qq_main = { app: 'snowluma', enabled: true, accountId: '12345', settings: {} };
+  });
 }
 
 function insertEvent(db: DatabaseSync, opts: {
@@ -255,15 +263,19 @@ test('Life exposes only the coarse unavailable phase for model_unavailable, even
 test('empty Local Chat default DM is pinned, unconfigured/disabled excluded, non-GET 405, auth 401/403', async () => {
   const env = await createEnv();
   try {
+    const paths = [
+      '/api/conversations', '/api/life-feed', '/api/conversations/room/images/token',
+      `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`,
+    ];
     // Anonymous -> 401
-    for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
+    for (const path of paths) {
       const r = await env.req(path, { auth: 'none' });
       assert.equal(r.status, 401, path);
     }
 
     // Limited Life session -> 403
     const lifeCookie = await pairLife(env);
-    for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
+    for (const path of paths) {
       const r = await env.req(path, { auth: lifeCookie });
       assert.equal(r.status, 403, `Limited Life must be blocked from ${path}`);
     }
@@ -277,7 +289,7 @@ test('empty Local Chat default DM is pinned, unconfigured/disabled excluded, non
     }
 
     // Non-GET -> 405
-    for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
+    for (const path of paths) {
       const r = await env.req(path, { method: 'POST' });
       assert.equal(r.status, 405, `POST ${path} must return 405`);
     }
@@ -378,6 +390,7 @@ test('Case 1 & 2: cross-account same-name/same-ID collision, secret scrubbing, Q
     // Check unknown delivery state NEVER reports success
     const dayGroupItem = list.json.items.find((x: any) => x.key === dayGroupKey);
     assert.equal(dayGroupItem.readOnly, true);
+    assert.equal(dayGroupItem.avatarUrl, undefined, 'a QQ Bot OpenID is never a QQ number');
     assert.equal(dayGroupItem.snippet.deliveryState, 'unknown');
     assert.equal(dayGroupItem.snippet.text, null);
 
@@ -843,6 +856,65 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
   }
 });
 
+test('QQ private chats recover the platform nickname from the same account, never a group card', async () => {
+  const env = await createEnv();
+  try {
+    enableQq(env);
+    const db = new DatabaseSync(env.dbPath);
+    const account = { platform: 'qq', accountId: '12345' };
+    const dm = conversationRef(account, 'private', '56789');
+    const actor = personRef('qq', '56789');
+    const source = { ...account, instance: 'qq_main', actor, own: false };
+    const groupMessage = (at: number, nickname: string, overrides = {}) => {
+      const sender = { ...source, ...overrides };
+      const conversation = conversationRef(sender, 'group', '23456');
+      insertEvent(db, {
+        id: 'e:group-' + at, at, conversation, actor, text: 'Hi',
+        source: { ...sender, conversation, actorName: 'Group card' },
+        payload: { sender: { user_id: 56789, nickname, card: 'Group card' } },
+      });
+    };
+    groupMessage(100, '小满');
+    groupMessage(110, 'Other account', { accountId: '98765' });
+    groupMessage(120, 'Other instance', { instance: 'qq_old' });
+    groupMessage(130, 'Myself', { own: true });
+    groupMessage(140, '');
+    insertEvent(db, {
+      id: 'e:unnamed', at: 200, conversation: dm, actor, text: 'Hello',
+      source: { ...source, conversation: dm }, payload: { sender: { user_id: 56789, nickname: '' } },
+    });
+    insertAction(db, {
+      id: 'a:reply', kind: 'qq_main__send_private_msg', at: 300, conversation: dm, status: 'success',
+      args: { message: [{ type: 'text', data: { text: 'Hi' } }] },
+    });
+    db.close();
+
+    const list = await env.req('/api/conversations?platform=qq&type=private');
+    assert.equal(list.status, 200);
+    const [item] = list.json.items;
+    assert.equal(item.displayName, '小满');
+    assert.equal(item.accountNumber, undefined);
+    const search = await env.req('/api/conversations?type=private&q=' + encodeURIComponent('小满'));
+    assert.deepEqual(search.json.items.map((row: any) => row.key), [item.key]);
+    const detail = await env.req('/api/conversations/' + item.key + '/messages');
+    assert.equal(detail.json.conversation.displayName, '小满');
+    assert.equal(detail.json.items[0].speakerName, '小满');
+    assert.match(item.avatarUrl, /\/images\/user-56789-/);
+    assert.equal(detail.json.items[0].avatarUrl, item.avatarUrl);
+    assert.equal(detail.json.items[1].avatarUrl, undefined);
+
+    const changed = new DatabaseSync(env.dbPath);
+    changed.prepare("DELETE FROM events WHERE id='e:group-100'").run();
+    changed.close();
+    const after = await env.req('/api/conversations?platform=qq&type=private');
+    assert.equal(after.json.items[0].displayName, null);
+    const unnamed = await env.req('/api/conversations/' + item.key + '/messages');
+    assert.equal(unnamed.json.items[0].speakerName, null);
+  } finally {
+    await env.close();
+  }
+});
+
 test('untitled external DM peer name resolution & pre-pagination q search across accounts', async () => {
   const env = await createEnv();
   try {
@@ -865,6 +937,13 @@ test('untitled external DM peer name resolution & pre-pagination q search across
       source: { instance: 'tg_west', platform: 'telegram', accountId: '30001', conversation: westDm, actorName: '小满', own: false, messageId: '1' },
       payload: { message: { message_id: 1, chat: { id: 108, type: 'private' }, from: { id: 88, first_name: '小满' }, text: '西岸的私聊' } },
     });
+    // Recent messages with empty sender metadata must not bury the known name.
+    for (let i = 0; i < 17; i++) {
+      insertEvent(db, {
+        id: 'e:blank-' + i, at: 1010 + i, text: 'Hi', conversation: westDm, actor: personRef('telegram', '88'),
+        source: { instance: 'tg_west', platform: 'telegram', accountId: '30001', conversation: westDm, actorName: '', own: false },
+      });
+    }
     // Qiuyue replies LAST on westDm (own event + outgoing action) — displayName MUST remain "小满"!
     insertEvent(db, {
       id: 'e:tg-west-dm-own', at: 1200, text: '好呀，周六见。',
@@ -921,10 +1000,14 @@ test('untitled external DM peer name resolution & pre-pagination q search across
     assert.deepEqual(accounts, ['30001', '30002']);
     for (const item of found.json.items) {
       assert.equal(item.displayName, '小满');
+      assert.equal(item.accountNumber, item.instanceId === 'tg_east' ? 1 : 2);
       const detail = await env.req(`/api/conversations/${item.key}/messages?limit=20`);
       assert.equal(detail.status, 200);
       assert.equal(detail.json.conversation.displayName, '小满');
     }
+
+    const filtered = await env.req('/api/conversations?type=private&q=tg_west&limit=1');
+    assert.equal(filtered.json.items[0].accountNumber, 2);
 
     // Unnamed DM stays displayName: null, and secret peer name is scrubbed
     const allPrivate = await env.req('/api/conversations?type=private&limit=40');
@@ -1760,4 +1843,110 @@ test('operator lists, retries and dismisses quarantine through the daemon, with 
       assert.equal(store.claim(1), undefined);
     } finally { server.closeClients(); await server[Symbol.asyncDispose](); }
   } finally { store.close(); await env.close(); }
+});
+
+test('QQ group pictures and avatars are available as same-origin conversation images', async () => {
+  const requests: string[] = [];
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRnkAAAAASUVORK5CYII=', 'base64');
+  let onFetch = () => {};
+  const env = await createEnv({
+    async fetchConversationImage(url, { checkUrl }) {
+      checkUrl!(new URL(url));
+      assert.throws(() => checkUrl!(new URL('https://example.invalid/redirect')));
+      requests.push(url);
+      onFetch();
+      return { url, data: png, type: 'image/png' };
+    },
+  });
+  try {
+    enableQq(env);
+    const db = new DatabaseSync(env.dbPath);
+    const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
+    const actor = personRef('qq', '34567');
+    const photo = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=photo&rkey=SYNTHETIC';
+    insertEvent(db, {
+      id: 'e:photo', at: 1000, conversation, actor, text: '[image][image][mface]',
+      source: { instance: 'qq_main', platform: 'qq', accountId: '12345', conversation, actor, actorName: 'Lin', own: false },
+      payload: { message: [
+        { type: 'image', data: { url: photo } },
+        { type: 'image', data: { url: 'https://example.invalid/unavailable' } },
+        { type: 'mface', data: { file: 'http://gchat.qpic.cn/gchatpic_new/third' } },
+      ] },
+    });
+    // The most recent DM was sent by the resident, not the contact.
+    const dm = conversationRef({ platform: 'qq', accountId: '12345' }, 'private', '34567');
+    insertAction(db, { id: 'a:dm', at: 2000, conversation: dm, kind: 'qq_main__send_private_msg',
+      status: 'success', args: { message: 'Hello' }, result: { message_id: 3 } });
+    db.close();
+    const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
+    const list = await env.req('/api/conversations');
+    const thread = await env.req('/api/conversations/' + key + '/messages');
+    assert.equal(thread.status, 200);
+    const group = list.json.items.find((v: any) => v.key === key);
+    const privateChat = list.json.items.find((v: any) => v.conversationRef === dm);
+    const peer = thread.json.items[0];
+    assert.equal(peer.speakerRef, actor);
+    assert.equal(group.snippet.hasMedia, true);
+    assert.equal(thread.json.conversation.avatarUrl, group.avatarUrl);
+    assert.doesNotMatch(JSON.stringify([list.json, thread.json]), /qpic|qlogo|nt\.qq|SYNTHETIC|example.invalid/);
+    assert.deepEqual(peer.media.map((item: any) => item.available), [true, false, true]);
+    assert.equal((await env.req(peer.media[0].url, { auth: 'none' })).status, 401);
+    assert.equal((await env.req(peer.avatarUrl.replace(key, privateChat.key))).status, 404);
+    assert.equal((await env.req(peer.media[0].url, { method: 'POST' })).status, 405);
+    assert.deepEqual(requests, []);
+    for (const url of [group.avatarUrl, peer.avatarUrl, privateChat.avatarUrl, peer.media[0].url, peer.media[2].url]) {
+      assert.match(url, /^\/api\/conversations\//);
+      const response = await env.req(url);
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('content-type'), 'image/png');
+      assert.equal(response.headers.get('cache-control'), 'no-store');
+    }
+    const portrait = 'https://q1.qlogo.cn/g?b=qq&nk=34567&s=100';
+    assert.deepEqual(requests, ['https://p.qlogo.cn/gh/23456/23456/100', portrait, portrait, photo, 'https://gchat.qpic.cn/gchatpic_new/third']);
+    onFetch = () => { throw new Error(photo); };
+    const expired = await env.req(peer.media[0].url);
+    assert.equal(expired.status, 404);
+    assert.doesNotMatch(JSON.stringify(expired.json), /SYNTHETIC/);
+    onFetch = () => {
+      const writer = new DatabaseSync(env.dbPath);
+      writer.exec("DELETE FROM events WHERE id='e:photo'; INSERT OR REPLACE INTO settings(key,value) VALUES ('forgetSeq','1')");
+      writer.close();
+    };
+    assert.equal((await env.req(peer.media[0].url)).status, 404);
+    assert.equal((await env.req(peer.avatarUrl)).status, 404);
+    assert.equal(requests.length, 7);
+  } finally {
+    await env.close();
+  }
+});
+
+test('QQ pictures sent from the gallery require a successful, retained send', async () => {
+  const env = await createEnv();
+  try {
+    enableQq(env);
+    const db = new DatabaseSync(env.dbPath);
+    const gallery = new DrawingLibrary(db, env.drawingsDir);
+    gallery.initialize();
+    const ref = 'drawing:aaaaaaaa-1111-4111-8111-111111111111';
+    db.prepare('INSERT INTO gallery_drawings(id, data) VALUES (?, ?)').run(ref, JSON.stringify({ id: ref, extension: 'png' }));
+    writeFileSync(join(env.drawingsDir, ref.slice(8) + '.png'), 'fixture');
+    const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
+    const args = { message: [{ type: 'image', data: { file: ref } }, { type: 'text', data: { text: 'A caption' } }] };
+    for (const [i, status] of (['unknown', 'success', 'success'] as const).entries()) {
+      insertAction(db, {
+        id: 'a:pic' + i, at: 1000 + i, kind: 'qq_main__send_group_msg', conversation, status, args,
+        result: i === 1 ? { redacted: true } : { message_id: i },
+      });
+    }
+    db.close();
+    const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
+    const thread = await env.req('/api/conversations/' + key + '/messages');
+    const [unknown, redacted, sent] = thread.json.items;
+    assert.deepEqual(unknown.media, []);
+    assert.deepEqual(redacted.media, []);
+    assert.equal(sent.text, 'A caption');
+    assert.deepEqual(sent.media, [{ kind: 'drawing', available: true, url: '/api/gallery/' + encodeURIComponent(ref) + '/image?thumbnail=true' }]);
+  } finally {
+    await env.close();
+  }
 });

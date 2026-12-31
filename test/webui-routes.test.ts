@@ -40,6 +40,7 @@ GET /api/logs operator 401 403 200
 GET /api/events/recent operator 401 403 200
 GET /api/conversations operator 401 403 200
 GET /api/conversations/:key/messages operator 401 403 404
+GET /api/conversations/:key/images/:token operator 401 403 404
 GET /api/life-feed operator 401 403 200
 GET /api/model-usage operator 401 403 200
 GET /api/pricing operator 401 403 200

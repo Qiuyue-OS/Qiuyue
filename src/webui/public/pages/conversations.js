@@ -27,13 +27,16 @@ function speaker(message, identity, local) {
   return name || t('Participant', '会话成员');
 }
 
+const imageMarkers = text => /^\s*(?:\[(?:image|mface|图片)\]\s*)+$/i.test(text);
+
 function snippet(room, identity) {
   const last = room.snippet;
   if (!last) return t('No messages yet', '还没有消息');
   if (last.deliveryState === 'pending') return t('Sending…', '发送中…');
   if (waiting(last.deliveryState)) return verifyLabel();
   if (last.deliveryState === 'failed') return t('Failed to send', '发送失败');
-  const summary = last.text || (last.hasMedia ? t('[Attachment]', '[附件]') : '');
+  const summary = room.platform === 'qq' && last.hasMedia && (!last.text || imageMarkers(last.text))
+    ? t('[Image]', '[图片]') : last.text || (last.hasMedia ? t('[Attachment]', '[附件]') : '');
   if (!summary) return t('Message recorded', '有消息记录');
   const local = room.platform === 'local';
   if (room.chatType === 'private') {
@@ -43,30 +46,46 @@ function snippet(room, identity) {
   return speaker(last, identity, local) + t(': ', '：') + summary;
 }
 
-function Face({ name, resident, group }) {
+function qqImage(room, url, avatar) {
+  if (room.platform !== 'qq' || typeof url !== 'string') return;
+  const match = /^\/api\/conversations\/([\w-]+)\/images\/((?:group|user)-[1-9]\d{4,15}|event-\d+-\d)-[a-f0-9]{32}$/.exec(url);
+  if (!match || match[1] !== room.key) return;
+  if (avatar === undefined ? match[2].startsWith('event-') : match[2] === avatar) return url;
+}
+
+function Face({ name, resident, group, room, item }) {
+  const [failed, setFailed] = useState(null);
+  const id = item ? /^qq:user:(\d+)$/.exec(item.speakerRef)?.[1] : room.roomId;
+  const avatar = (group ? 'group-' : 'user-') + id;
+  const url = !resident && qqImage(room, item ? item.avatarUrl : room.avatarUrl, avatar);
   return html`<span aria-hidden="true" class="conversation-face">
-    ${resident && /^(秋月|qiuyue)$/i.test(name)
+    ${url && url !== failed
+      ? html`<img key=${url} src=${url} loading="lazy" alt="" onError=${() => setFailed(url)} />`
+      : resident && /^(秋月|qiuyue)$/i.test(name)
       ? html`<img src="/app/life/portrait.webp" alt="" />`
       : group ? html`<${Icon} name="people" />` : [...name][0]}
   </span>`;
 }
 
-// Number otherwise indistinguishable accounts and rooms for this page only.
+// Number otherwise indistinguishable rooms for this page only.
 // Display labels never participate in selection, authorization, or dispatch.
-function describe(room, platform, identity, numbers, duplicated, singleLocal) {
-  const ordinal = (map, value) => {
-    if (!map.has(value)) map.set(value, map.size + 1);
-    return map.get(value);
-  };
+function describe(room, platform, identity, roomNumbers, duplicated) {
   const alias = nameOf(room.accountAlias, room.instanceId, room.accountId);
-  const n = ordinal(numbers.accounts, room.instanceId);
-  const numbered = t(`Account ${n}`, `账号 ${n}`);
-  const account = alias ? duplicated ? `${alias} · ${numbered}` : alias : numbered;
+  const n = room.accountNumber;
+  const numbered = n ? t(`Account ${n}`, `账号 ${n}`) : '';
+  const account = alias && duplicated && numbered ? `${alias} · ${numbered}` : alias || numbered;
   const resident = room.platform === 'local' && room.chatType === 'private';
   const group = room.chatType !== 'private';
-  const title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef)
-    || (resident && room.pinned ? identity : `${chatType(room.chatType)} ${ordinal(numbers.rooms, room.key)}`);
-  const meta = [platform, room.platform === 'local' && singleLocal ? '' : account, chatType(room.chatType)].filter(Boolean).join(' · ');
+  let title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef);
+  if (!title && resident && room.pinned) title = identity;
+  if (!title && !group && room.platform === 'qq' && /^\d{5,}$/.test(room.roomId)) {
+    title = `QQ ••••${room.roomId.slice(-4)}`;
+  }
+  if (!title) {
+    if (!roomNumbers.has(room.key)) roomNumbers.set(room.key, roomNumbers.size + 1);
+    title = `${chatType(room.chatType)} ${roomNumbers.get(room.key)}`;
+  }
+  const meta = [platform, account, chatType(room.chatType)].filter(Boolean).join(' · ');
   return { room, title, resident, group, platform, meta };
 }
 
@@ -111,7 +130,7 @@ function ConversationList({ filters, update, platforms, rows, selected, select, 
         const { room, title, meta } = row;
         return html`<button key=${room.key} type="button" class="conversation-row" aria-pressed=${selected === room.key}
           disabled=${locked} onClick=${() => select(room.key)}>
-          <${Face} name=${title} resident=${row.resident} group=${row.group} />
+          <${Face} name=${title} resident=${row.resident} group=${row.group} room=${room} />
           <span class="conversation-lines">
             <span class="conversation-title"><strong dir="auto">${title}</strong>
               ${room.pinned && row.resident && html`<span class="pinned">${t('Pinned', '置顶')}</span>`}
@@ -136,8 +155,10 @@ function ConversationList({ filters, update, platforms, rows, selected, select, 
 // Only accept URLs supplied with this message. Never follow a platform
 // attachment, an arbitrary same-origin route or another instance's media.
 function mediaUrl(media, room, item) {
-  if (room.platform !== 'local' || media?.available !== true || typeof media.url !== 'string') return;
+  if (media?.available !== true || typeof media.url !== 'string') return;
   const { url, kind } = media;
+  if (kind === 'image' && room.platform === 'qq') return qqImage(room, url);
+  if (room.platform !== 'local' && (room.platform !== 'qq' || kind !== 'drawing')) return;
   if (kind === 'drawing' || kind === 'voice') {
     if (item.speakerRole !== 'resident' || item.delivery?.status !== 'success' || item.delivery.needsVerification) return;
   }
@@ -215,6 +236,7 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
   const local = room.platform === 'local';
   const resident = item.speakerRole === 'resident';
   const right = local ? item.speakerRole === 'owner' : resident;
+  const placeholder = room.platform === 'qq' && item.media?.length && imageMarkers(item.text);
   const name = speaker(item, identity, local);
   const date = new Date(item.at);
   const stamp = !previous || item.at - previous.at >= 600_000 || date.toDateString() !== new Date(previous.at).toDateString();
@@ -223,11 +245,11 @@ function Message({ item, previous, identity, group, room, compactNames, inspecti
   return html`${stamp && html`<time class="thread-stamp" dateTime=${date.toISOString()}>${time(item.at, false)}</time>`}
     <article class=${`conversation-message${right ? ' mine' : ''}${joined ? ' joined' : ''}`}
       data-message=${item.id} aria-label=${label} title=${label}>
-      ${!right && !joined && html`<${Face} name=${name} resident=${resident} />`}
+      ${!right && !joined && html`<${Face} name=${name} resident=${resident} room=${room} item=${item} />`}
       <div class="message-content">
         ${!compactNames && !joined && html`<strong class="message-author" dir="auto">${name}</strong>`}
         <${Quote} reply=${item.replyTo} />
-        ${item.text && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
+        ${item.text && !placeholder && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
         <${MessageMedia} item=${item} room=${room} />
         ${!item.text && !item.media?.length && !item.replyTo && (!item.delivery || item.delivery.status === 'success') && html`<span class="small muted">${t('Message unavailable', '消息内容不可用')}</span>`}
         <${Receipt} item=${item} group=${group} inspecting=${inspecting} />
@@ -309,7 +331,7 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
     <header class="thread-head">
       <button class="icon ghost conversation-back" aria-label=${t('Back to conversations', '返回对话列表')}
         disabled=${locked} onClick=${back}><${Icon} name="previous" /></button>
-      <${Face} name=${title} resident=${row.resident} group=${row.group} />
+      <${Face} name=${title} resident=${row.resident} group=${row.group} room=${room} />
       <div class="conversation-lines" ref=${header} tabindex="-1"
         title=${t('Conversation details, timestamps and receipts', '对话信息、消息时间与回执')}>
         <${TechnicalDetails} group=${info} onExpand=${setInspecting}
@@ -415,7 +437,7 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
   const [choice, choose] = useState(preferences.choice);
   const locked = locks.sending || locks.reading;
   const positions = useRef(new Map()).current;
-  const numbers = useRef({ accounts: new Map(), rooms: new Map() }).current;
+  const roomNumbers = useRef(new Map()).current;
   const listRef = useRef(null);
   const platforms = useRef([]);
   const narrow = useNarrow();
@@ -445,10 +467,9 @@ function Directory({ overview, live, refresh, subtab, onOpenLocalChat, invalidat
     if (!aliases.has(alias)) aliases.set(alias, room.instanceId);
     else if (aliases.get(alias) !== room.instanceId) aliases.set(alias, null);
   }
-  const singleLocal = overview.onboarding?.localChatInstances?.filter(instance => instance.enabled).length === 1;
   const rows = items.map(room => describe(room,
     platformName(platforms.current.find(item => item.platform === room.platform) || room),
-    identity, numbers, aliases.get(room.accountAlias) === null, singleLocal));
+    identity, roomNumbers, aliases.get(room.accountAlias) === null));
   const pinned = rows.find(({ room }) => room.pinned && room.platform === 'local' && room.chatType === 'private'
     && room.instanceId === primary?.instanceId && room.accountId === primary.accountId && room.roomId === primary.settings.defaultRoom);
   if (pinned && pinned !== rows[0]) rows.unshift(...rows.splice(rows.indexOf(pinned), 1));

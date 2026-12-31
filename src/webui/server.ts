@@ -17,6 +17,7 @@ import { assertIdleEndpoint, ControlProfileError } from '../control-connection.j
 import { callControl, daemonStatus, type ControlRequest } from '../control.js';
 import { checkDatabaseDaemonLease, daemonLeaseHeld } from '../store.js';
 import { databaseGuard, RESTORE_LOCK_SUFFIX, RestoreUnavailable } from '../store/database-lock.js';
+import { publicFetch } from '../web.js';
 import { errorText } from '../domain.js';
 import { appInstanceBinding } from '../app-manager.js';
 import { CREDENTIAL_ENV_PATTERN } from '../app-manifest.js';
@@ -132,6 +133,7 @@ function readBody(request: IncomingMessage, limit = 2_000_000): Promise<any> {
 }
 
 export interface WebUiOptions {
+  readonly fetchConversationImage?: typeof publicFetch;
   readonly applyProxy?: (url: string | null) => void;
   readonly managed?: boolean;
   readonly desktop?: boolean;
@@ -183,6 +185,7 @@ export class WebUi {
   private readonly onTrayRefresh?: () => void;
   private overviewFailed = false;
   private readonly applyProxy?: (url: string | null) => void;
+  private readonly fetchConversationImage: typeof publicFetch;
   private readonly routes = new Routes();
   private readonly inspection = createInspection(() => this.reader);
   private readonly logins = new OpenAILogins();
@@ -213,6 +216,7 @@ export class WebUi {
     });
     this.desktopSettings = new DesktopSettingsStore(this.desktopMeta.dataDir);
     this.applyProxy = options.applyProxy;
+    this.fetchConversationImage = options.fetchConversationImage ?? publicFetch;
     this.applyProxy?.(this.proxyFor(this.desktopSettings.read()));
     this.updateChecker = options.updateChecker ?? new ReleaseUpdateChecker(this.desktopMeta.version);
     this.startupTokenEnv = options.tokenEnv;
@@ -494,7 +498,7 @@ export class WebUi {
       current, paths, reader, mirror, allKnownSecrets, callDaemon, control,
       streams: this.streams,
     });
-    registerConversations(routes, { current, files, paths, allKnownSecrets });
+    registerConversations(routes, { current, files, paths, reader, allKnownSecrets, fetchConversationImage: this.fetchConversationImage });
     registerMemory(routes, {
       current, reader, control,
       redactions: () => [...allKnownSecrets(), this.token],
@@ -745,6 +749,7 @@ export class WebUi {
         method !== 'GET'
         && (url.pathname === '/api/conversations'
           || /^\/api\/conversations\/[^/]+\/messages$/.test(url.pathname)
+          || /^\/api\/conversations\/[^/]+\/images\/[^/]+$/.test(url.pathname)
           || url.pathname === '/api/life-feed')
       ) {
         return send(response, 405, JSON.stringify({ error: 'Method not allowed.' }), 'application/json; charset=utf-8', { Allow: 'GET' });
