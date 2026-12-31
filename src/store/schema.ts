@@ -37,7 +37,7 @@ export const rerankCandidateSql = "active=1 AND kind NOT IN ('habit','practice')
 /** Memories spontaneous recall may bring up: current ones, apart from development, which is supplied by scope (ADR-0012). */
 export const recallableSql = `active=1 AND kind NOT IN (${developmentKinds.map(kind => `'${kind}'`).join(',')})`;
 /** Internal scheduling events cannot supply external evidence. */
-export const programEvents = new Set(['wake', 'memory_maintenance', 'memory_revision', 'perception_gap', 'rest_backlog']);
+export const programEvents = new Set(['wake', 'memory_maintenance', 'memory_revision', 'perception_gap', 'rest_backlog', 'recovery_backlog']);
 
 /** The items of content written as one numbered or bulleted list under at most one heading line; undefined when it is anything else. */
 export function listItems(content: string): string[] | undefined {

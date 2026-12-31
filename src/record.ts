@@ -215,8 +215,10 @@ export class ChatRecord {
   }
 
   /** Everything from one time through another, as it happened. Beyond budget tokens, the earliest lines are left out and counted. */
-  span(from: number, until: number, budget: number, evidence?: RecordEvidence): { text: string; omitted: number } {
-    const { events, actions } = this.store.conversationRecord(this.conversation, from, Number.MAX_SAFE_INTEGER, until);
+  span(from: number, until: number, budget: number, evidence?: RecordEvidence, recoveredIds?: string[]): { text: string; omitted: number } {
+    const { events, actions } = recoveredIds
+      ? { events: this.store.recoveredMessages(this.conversation, recoveredIds), actions: [] }
+      : this.store.conversationRecord(this.conversation, from, Number.MAX_SAFE_INTEGER, until);
     const page = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
     const lines = this.mode === 'rest' ? restMessageIds(page.lines, events) : page.lines;
     const header = `${this.session.title()}, from ${recordTime(from, this.timeZone)} through ${recordTime(until, this.timeZone)}:`;

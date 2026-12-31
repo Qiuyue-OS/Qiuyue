@@ -627,6 +627,8 @@ export interface AppHistory {
   event(idOrRef: string): AppEvent | undefined;
   messageById(conversation: { type: ConversationType; id: string } | string, messageId: string | number): AppEvent | undefined;
   hasSentMessage(messageId: string | number): boolean;
+  /** Local receipt time (ms) of the last retained platform event for this account, before connecting. */
+  lastReceivedAt?(): number | undefined;
   latestConversationMessage(conversation: { type: ConversationType; id: string } | string): number | undefined;
   lastSuccessfulAction(operation: string): Action | undefined;
   actions(filter?: AppActionQuery): Action[];
@@ -711,6 +713,8 @@ export interface AppContext {
 
   // 2. Perception, media, and display hooks
   publish(event: AppPublishEvent): void;
+  /** Atomically admit missed group/channel/thread messages using their live event keys. */
+  publishBacklog?(messages: readonly AppPublishEvent[]): void;
   observe(provider: (events: readonly AppEvent[]) => string[]): void;
   images(provider: (event: AppEvent) => AppEventImage[]): void;
   media(provider: (event: AppEvent) => EventMedia[]): void;

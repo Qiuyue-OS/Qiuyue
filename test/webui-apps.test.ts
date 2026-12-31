@@ -2601,6 +2601,7 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
     configSchema: {
       type: 'object',
       properties: {
+        retired: { type: 'array', items: { type: 'integer' }, deprecated: true, readOnly: true },
         extra: { type: 'object', title: 'Extra JSON' },
         nested: {
           type: 'object',
@@ -2628,6 +2629,7 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
     app: 'schema-probe',
     enabled: false,
     settings: {
+      retired: [1],
       extra: { mode: 'custom' },
       nested: { alpha: { a: 10 } },
     },
@@ -2748,6 +2750,7 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
 
   // --- Part 2: Plain + nested generic JSON fields (including initially-unset nested.beta) preserve sibling drafts ---
   await openCard('probe_main');
+  assert.equal(root.querySelector('#edit-probe_main-retired'), null);
   await enterText('#edit-probe_main-extra', '{bad-extra');
   await enterText('#edit-probe_main-nested-alpha', '{bad-alpha');
   await enterText('#edit-probe_main-nested-beta', '{bad-beta');

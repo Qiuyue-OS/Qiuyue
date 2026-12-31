@@ -554,14 +554,41 @@ export class Store {
     if (suppressed.length) this.setAside(suppressed);
     return suppressed.length;
   }
+  /** After policy filtering, bundle only newly admitted, unaddressed history. During rest
+   * the ordinary hold/watch rules take precedence. Store references, never copies of text. */
+  private bundleRecovered(now: number) {
+    const rows = this.db.prepare(`SELECT id,at,conversation_ref FROM events
+      WHERE status='pending' AND kind='message' AND addressed=0 AND failure_attempts=0
+        AND json_extract(source,'$.recovered')=1 ORDER BY at,rowid`).all();
+    if (!rows.length) return;
+    const chats = new Map<string, { conversation: string; from: number; messages: number; notices: number; eventIds: string[] }>();
+    for (const row of rows) {
+      const conversation = String(row.conversation_ref);
+      const chat = chats.get(conversation) ?? { conversation, from: Number(row.at), messages: 0, notices: 0, eventIds: [] };
+      chat.eventIds.push(String(row.id));
+      chat.messages++;
+      chats.set(conversation, chat);
+    }
+    this.setAside(rows.map(row => String(row.id)));
+    this.receive({ key: `recovered:${rows[0]!.id}`, kind: 'recovery_backlog', at: now,
+      text: RUNTIME_FRAMES.recoveryBacklog(rows.length, chats.size),
+      payload: { since: rows[0]!.at, until: now, chats: [...chats.values()] } });
+  }
+  recoveredMessages(conversation: string, ids: string[]): EnvironmentEvent[] {
+    // Start with the selected IDs. A conversation-first plan scans the entire chat for each catch-up.
+    return this.db.prepare(`SELECT e.* FROM json_each(?) ids CROSS JOIN events e ON e.id=ids.value
+      WHERE e.conversation_ref=? AND e.status='processed' AND e.kind='message' AND json_extract(e.source,'$.recovered')=1
+      ORDER BY e.at,e.rowid`).all(json(ids), conversation).map(readEventRow);
+  }
   claim(limit: number, allowLife = true, resting = false, now = Date.now(), steering = false): { batchId: string; events: EnvironmentEvent[]; isolated?: boolean } | undefined {
     return this.transaction(() => {
+      if (!resting) this.bundleRecovered(now);
       const matched = resting ? [...this.watchMatchedIds(now)] : [];
       const where = matched.length
         ? `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}) OR id IN (${matched.map(() => '?').join(',')}))`
         : claimableSql;
-      const claimed = this.db.prepare(`SELECT * FROM events WHERE ${where} AND kind!='rest_backlog' ORDER BY at,rowid LIMIT ?`).all(allowLife ? 1 : 0, resting ? 1 : 0, ...matched, limit);
-      const backlogs = this.db.prepare("SELECT * FROM events WHERE status='pending' AND kind='rest_backlog' ORDER BY at,rowid").all();
+      const claimed = this.db.prepare(`SELECT * FROM events WHERE ${where} AND kind NOT IN ('rest_backlog','recovery_backlog') ORDER BY at,rowid LIMIT ?`).all(allowLife ? 1 : 0, resting ? 1 : 0, ...matched, limit);
+      const backlogs = this.db.prepare("SELECT * FROM events WHERE status='pending' AND kind IN ('rest_backlog','recovery_backlog') ORDER BY at,rowid").all();
       if (!claimed.length && !backlogs.length) return;
       const life = (row: Record<string, any>) => row.kind === 'wake' && parse<Record<string, unknown>>(row.payload).wakeKind === 'life';
       const cut = claimed.findIndex(row => life(row) !== life(claimed[0]!));
@@ -849,6 +876,15 @@ export class Store {
   listPersonLinks() { return this.personLinks.list(); }
 
   // Conversation, action ledger, and budget delegates
+  lastReceivedAt(account: PlatformIdentity, instance: string): number | undefined {
+    // Use the covering source_key index even on a first connection with no previous rows.
+    const key = `adapter:${account.platform}:${account.accountId}`;
+    const row = this.db.prepare(`SELECT received_at FROM events WHERE rowid=(
+      SELECT max(+rowid) FROM events WHERE source_key>=? AND source_key<?
+    ) AND json_extract(source,'$.instance')=? AND json_extract(source,'$.accountId')=?`)
+      .get(key + ':', key + ';', instance, account.accountId);
+    return row?.received_at == null ? undefined : Number(row.received_at);
+  }
   latestGroupMessage(conversation: string) { return this.conversations.latestGroupMessage(conversation); }
   reviewBacklog(now = Date.now(), ignoredActors?: readonly string[]) { return this.conversations.reviewBacklog(now, REVIEW_LOOKBACK_MS, REVIEW_BACKLOG_CAP, ignoredActors); }
   impressionsIn(chats: { conversation: string; since: number; until?: number }[], limit: number) { return this.conversations.impressionsIn(chats, limit); }

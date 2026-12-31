@@ -11,6 +11,8 @@ export const RUNTIME_FRAMES = {
     `Free time: your chats have been quiet for ${minutes !== undefined ? `${minutes} minutes` : 'a while'}. Do something of your own or rest, as you like.`,
   dueActivityWake: (title: string) =>
     `Activity due (decide whether it is still appropriate now): ${title}`,
+  recoveryBacklog: (messages: number, chats: number) =>
+    `Recovered ${messages} messages across ${chats} chats after reconnecting. Some events may be missing. The records follow.`,
   restBacklogWake: (since: string, until: string, summary: string) =>
     `While you rested from ${since} to ${until}, group chat not addressed to you waited: ${summary}. Its record follows.`,
   restOverflowNote: (omitted: number, fromTime: string) =>

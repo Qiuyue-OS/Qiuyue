@@ -324,7 +324,7 @@ export function buildRuntimeSnapshot(params: {
   return runtime;
 }
 
-/** The group chat a rest held, read as a chat record from where it began. Each group's share of a quarter of the context bounds its record (ADR-0016). */
+/** Group chat held during rest or recovered after reconnecting, read as a chat record. Each group's share of a quarter of the context bounds its record (ADR-0016). */
 export function buildRestRecord(params: {
   store: Store;
   tools: ToolSet;
@@ -335,12 +335,12 @@ export function buildRestRecord(params: {
   timeZone?: string;
 }): string {
   const { store, tools, contextTokens, payload, faces, timeZone = DEFAULT_TIME_ZONE } = params;
-  const { until, chats } = payload as { until: number; chats: { conversation: string; from: number; messages: number; notices: number }[] };
+  const { until, chats } = payload as { until: number; chats: { conversation: string; from: number; messages: number; notices: number; eventIds?: string[] }[] };
   const items = chats.reduce((sum, chat) => sum + chat.messages + chat.notices, 0) || 1;
   const budget = Math.floor(contextTokens / 4) - Math.max(0, chats.length - 1); // Include the blank lines between chats.
   return chats.map(chat => {
     const share = Math.floor(budget * (chat.messages + chat.notices) / items);
-    return new ChatRecord(store, chat.conversation, faces, 'rest', action => tools.plugins.actionCaption(action), tools.plugins.recordFormatters(), timeZone).span(chat.from, until, share, params.evidence).text;
+    return new ChatRecord(store, chat.conversation, faces, 'rest', action => tools.plugins.actionCaption(action), tools.plugins.recordFormatters(), timeZone).span(chat.from, until, share, params.evidence, chat.eventIds).text;
   }).filter(Boolean).join('\n\n');
 }
 
@@ -427,7 +427,8 @@ export async function buildObservationMessage(params: {
   // Built from what the store holds now, not as claimed: a forget in between rewrites or removes events (ADR-0003).
   const observation = { ...params.observation, events: params.observation.events.flatMap(event => store.current(event) ?? []) };
   const preview = Math.max(80, Math.min(2000, Math.floor(contextTokens / (observation.events.length * 8))));
-  const rests = observation.events.filter(event => event.kind === 'rest_backlog');
+  const backlogs = observation.events.filter(event => event.kind === 'rest_backlog'
+    || (event.kind === 'recovery_backlog' && !event.source));
   const faces = await tools.plugins.emojiNames(observation.events, signal);
   // Lines in the form of the chat record, less than half the size of event objects (ADR-0019).
   const offset = recordOffset(Date.now(), config.timeZone);
@@ -436,7 +437,9 @@ export async function buildObservationMessage(params: {
     content.push({ type: 'text', text: buildLifeContext({ config, store, tools }) });
   }
   const evidence: RecordEvidence = { events: new Set(), actionSources: new Set() };
-  for (const rest of rests) content.push({ type: 'text', text: buildRestRecord({ store, tools, contextTokens, evidence, payload: rest.payload, faces, timeZone: config.timeZone }) });
+  for (const backlog of backlogs) content.push({ type: 'text', text: buildRestRecord({
+    store, tools, contextTokens: Math.floor(contextTokens / backlogs.length), evidence, payload: backlog.payload, faces, timeZone: config.timeZone,
+  }) });
   for (const text of tools.plugins.observation(observation.events, thought)) content.push({ type: 'text', text });
   /** What the observation holds so far besides its images, which are counted as they are admitted. */
   const held = () => estimateTokens(content.filter(item => item.type === 'text')) + content.reduce((sum, item) => sum + (isMedia(item) ? mediaTokens(item) : 0), 0);

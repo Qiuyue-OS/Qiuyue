@@ -17,6 +17,8 @@ export interface EventSource extends PlatformIdentity {
   messageId?: string;
   own: boolean;
   addressed: boolean;
+  /** Recovered after a connection gap. The host batches these messages as chat records. */
+  recovered?: boolean;
   attention: 'normal' | 'ambient' | 'transport';
   /** Transient presence signals (such as typing indicators) excluded from chat records. */
   ephemeral?: boolean;
@@ -94,6 +96,9 @@ export function validateSource(source: EventSource) {
   }
   if (source.messageId !== undefined && typeof source.messageId !== 'string') {
     throw new Error('Message ID must be a string.');
+  }
+  if (source.recovered !== undefined && typeof source.recovered !== 'boolean') {
+    throw new Error('Recovered flag must be boolean.');
   }
   if (source.ephemeral !== undefined && typeof source.ephemeral !== 'boolean') {
     throw new Error('Ephemeral flag must be boolean.');

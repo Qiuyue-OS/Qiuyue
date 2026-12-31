@@ -385,6 +385,9 @@ export class Monitor {
     const payload = event.payload as Record<string, any>;
     const projected = projectEventDisplay(event, this.allProjectors(), this.previewUrl);
     const eventData = Object.fromEntries(['since', 'until', 'chats', 'revisions', 'withdrawn', 'cites', 'wakeKind', 'freeTime', 'dueAt', 'backlog'].filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
+    if (event.kind === 'recovery_backlog' && Array.isArray(eventData.chats)) {
+      eventData.chats = eventData.chats.map(({ conversation, messages }) => ({ conversation, messages }));
+    }
     this.put({ id: event.id, at: event.at, type: 'environment', source, sender: projected.sender,
       title: `${event.status === 'processed' ? ui('Recorded', '已记录') : ui('Received', '收到')} · ${source}${projected.sender ? ` · ${projected.sender}` : ''}`,
       text: event.text, state: event.status === 'processing' && previous?.state === 'accepted' ? 'accepted' : event.status,

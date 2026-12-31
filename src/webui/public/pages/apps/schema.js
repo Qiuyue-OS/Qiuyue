@@ -416,7 +416,8 @@ export function SchemaFields({ validation, primaryCredential, appId = '', schema
   const [draftTexts, setDraftTexts] = useState({});
   const [resetTicks, setResetTicks] = useState({});
   if (!schema || typeof schema !== 'object' || !schema.properties) return null;
-  const entries = Object.entries(schema.properties);
+  // Accept retired settings in saved profiles without offering an ineffective control.
+  const entries = Object.entries(schema.properties).filter(([, prop]) => !(prop?.deprecated === true && prop.readOnly === true));
   const requiredSet = new Set(Array.isArray(schema.required) ? schema.required : []);
   const currentObj = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const defaultObj = defaults && typeof defaults === 'object' && !Array.isArray(defaults) ? defaults : {};

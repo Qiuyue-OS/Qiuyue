@@ -130,6 +130,9 @@ test('chat leads the feed, what she does annotates it, bookkeeping folds to a ma
 });
 
 test('life event summaries describe structured facts and model prose is never presented as a sent message', () => {
+  const recovered = presentItem(item({ eventKind: 'recovery_backlog', eventData: { chats: [{ conversation: 'chat:10:group:100', messages: 11 }] } }));
+  assert.match(recovered.title, /reconnecting/);
+  assert.deepEqual(recovered.facts, [{ label: 'Group · 100', value: '11 messages' }]);
   const rest = presentItem(item({ eventKind: 'rest_backlog', text: 'While you rested: internal refs', eventData: { chats: [{ conversation: 'qq:900:group:100', messages: 11, notices: 2 }] } }));
   assert.equal(rest.message, undefined); assert.match(rest.text, /1 conversations/);
   assert.deepEqual(rest.facts, [{ label: 'Group · 100', value: '11 messages · 2 notices' }]);

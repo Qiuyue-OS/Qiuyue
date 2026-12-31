@@ -507,6 +507,8 @@ Then enable `"clock": true` (or `{ "app": "clock", "enabled": true, "settings": 
 | `ctx.activity(activity)` | Contributes a life-wake activity and optional stable `instructions` (bare tool names are auto-qualified for multi-instance apps) |
 | `ctx.promptNote(note)` | Appends a concise platform/protocol note to system instructions while the instance is enabled |
 | `ctx.publish(event)` | Publishes an environment event: pass `origin: 'self' \| 'external'` for app-scoped observations (`app:<instanceId>:<kind>`), or omit `origin` on an account-bound instance for canonical platform events (`message`, `notice:*`, `request:*`, etc.) |
+| `ctx.history.lastReceivedAt?.()` | Before accepting live pushes, an App can initialize a recovery checkpoint from the local receipt time (ms) of the latest retained platform event for this instance and account. Returns `undefined` without a previous event. |
+| `ctx.publishBacklog?.(messages)` | Atomically publishes offline group, channel or thread messages with their original live keys, times and message IDs. The host deduplicates them, applies conversation policies and batches ordinary messages into a chat record. Directly addressed messages retain their usual priority. |
 | `ctx.observe(events => string[])` | Contributes observation hints alongside incoming events |
 | `ctx.images(event => AppEventImage[])` | Supplies lazy-loaded images for observations and `view_event_image` |
 | `ctx.media(event => EventMedia[])` | Lists `voice`, `audio`, `video`, or `document` media for native multimodal perception ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)) |

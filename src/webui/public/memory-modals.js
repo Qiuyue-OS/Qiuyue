@@ -26,6 +26,7 @@ export function sourceKindLabel(kind = '') {
     memory_revision: t('Memory revision', '记忆修订'), memory_maintenance: t('Memory review', '记忆整理'),
     missing: t('Source deleted or unavailable', '原来源已删除或不可用'), wake: t('Wake-up', '唤醒'),
     perception_gap: t('Perception gap', '感知缺口'), rest_backlog: t('After rest', '休息后补读'),
+    recovery_backlog: t('After reconnecting', '重连后补读'),
     action: t('Action', '行动'), drawing: t('Artwork', '作品'),
   };
   if (Object.hasOwn(labels, kind)) return labels[kind];

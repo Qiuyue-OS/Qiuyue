@@ -115,7 +115,12 @@ export function presentItem(item, options) {
       text: message.parts.map(part => part.text).join('') };
   }
   if (item.type === 'environment') {
-    if (kind === 'rest_backlog') {
+    if (kind === 'recovery_backlog') {
+      const chats = Array.isArray(event.chats) ? event.chats : [];
+      view.icon = 'connection'; view.title = t('Catching up after reconnecting', '重新连接后补读');
+      view.text = t('Messages from the offline period are ready to read together.', '离线期间错过的消息已整理好，可以一起补读。');
+      view.facts = chats.map(chat => ({ label: conversationLabel(chat.conversation), value: t(`${chat.messages} messages`, `${chat.messages} 条消息`) }));
+    } else if (kind === 'rest_backlog') {
       const chats = Array.isArray(event.chats) ? event.chats : [];
       view.icon = 'moon'; view.title = t('Catching up after a rest', '休息过后，接上大家的话题');
       view.text = chats.length ? t(`${chats.length} conversations continued during rest. Their records are ready to read.`, `休息期间，${chats.length} 个会话有了新动态，现在一起补读。`) : t('Messages that arrived during rest are ready to read together.', '休息期间积攒的聊天消息，现在一起补读。');

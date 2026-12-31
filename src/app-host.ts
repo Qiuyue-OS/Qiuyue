@@ -684,6 +684,66 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     return undefined;
   };
 
+  const publish = (event: AppPublishEvent, recovered = false) => {
+    assertActive();
+    if (controller.signal.aborted) throw new Error(`App instance "${instanceId}" is stopped.`);
+    if (!event || typeof event.key !== 'string' || !event.key || typeof event.kind !== 'string' || !event.kind || typeof event.text !== 'string') {
+      throw new Error('Published events require non-empty key, kind, and text.');
+    }
+    if (event.origin !== undefined) {
+      if (event.origin !== 'self' && event.origin !== 'external') {
+        throw new Error('Published observation origin must be "self" or "external".');
+      }
+      store.receive({
+        key: storageKey(`event:${event.key}`),
+        kind: `app:${instanceId}:${event.kind}`,
+        at: event.at ?? Date.now(),
+        text: event.text,
+        payload: { origin: event.origin, app: definition.id, instance: instanceId, data: event.data },
+      });
+      return;
+    }
+    if (!account) {
+      throw new Error(`App instance "${instanceId}" has no bound account; published observations must set origin: "self" | "external".`);
+    }
+    const {
+      conversation,
+      conversationName,
+      actor,
+      actorName,
+      messageId,
+      own = false,
+      addressed = false,
+      attention = 'normal',
+      ephemeral,
+    } = event;
+    store.receive({
+      key: `adapter:${account.platform}:${account.accountId}:${event.key}`,
+      kind: event.kind,
+      at: event.at ?? Date.now(),
+      text: event.text,
+      payload: event.payload ?? {},
+      source: {
+        ...account,
+        instance: instanceId,
+        own,
+        addressed,
+        attention,
+        ...(recovered && { recovered: true }),
+        ...(actor === undefined ? {} : { actor: personRef(account.platform, actor), ...(actorName === undefined ? {} : { actorName }) }),
+        ...(messageId === undefined ? {} : { messageId }),
+        ...(ephemeral ? { ephemeral: true } : {}),
+        ...(conversation
+          ? {
+              conversation: conversationRef(account, conversation.type, conversation.id),
+              conversationType: conversation.type,
+              ...(conversationName ? { conversationName } : {}),
+            }
+          : {}),
+      },
+    });
+  };
+
   const context: AppContext = {
     appId: definition.id,
     instanceId,
@@ -746,6 +806,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         return account ? store.sentMessage(messageId, account) : false;
+      },
+      lastReceivedAt: () => {
+        assertHistoryAllowed();
+        if (!account || state === 'stopped') return undefined;
+        return store.lastReceivedAt(account, instanceId);
       },
       latestConversationMessage: conversation => {
         assertHistoryAllowed();
@@ -1122,62 +1187,18 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       }
       notes.push(note.trim());
     },
-    publish: (event: AppPublishEvent) => {
+    publish: event => publish(event),
+    publishBacklog: messages => {
       assertActive();
-      if (controller.signal.aborted) throw new Error(`App instance "${instanceId}" is stopped.`);
-      if (!event || typeof event.key !== 'string' || !event.key || typeof event.kind !== 'string' || !event.kind || typeof event.text !== 'string') {
-        throw new Error('Published events require non-empty key, kind, and text.');
-      }
-      if (event.origin !== undefined) {
-        if (event.origin !== 'self' && event.origin !== 'external') {
-          throw new Error('Published observation origin must be "self" or "external".');
+      store.transaction(() => {
+        for (const event of messages) {
+          if (event.origin !== undefined || event.kind !== 'message' || !event.conversation
+            || event.conversation.type === 'private' || !event.messageId || !Number.isFinite(event.at)
+            || event.ephemeral || (event.attention && event.attention !== 'normal')) {
+            throw new Error('Expected a dated group, channel or thread message with a message ID.');
+          }
+          publish(event, true);
         }
-        store.receive({
-          key: storageKey(`event:${event.key}`),
-          kind: `app:${instanceId}:${event.kind}`,
-          at: event.at ?? Date.now(),
-          text: event.text,
-          payload: { origin: event.origin, app: definition.id, instance: instanceId, data: event.data },
-        });
-        return;
-      }
-      if (!account) {
-        throw new Error(`App instance "${instanceId}" has no bound account; published observations must set origin: "self" | "external".`);
-      }
-      const {
-        conversation,
-        conversationName,
-        actor,
-        actorName,
-        messageId,
-        own = false,
-        addressed = false,
-        attention = 'normal',
-        ephemeral,
-      } = event;
-      store.receive({
-        key: `adapter:${account.platform}:${account.accountId}:${event.key}`,
-        kind: event.kind,
-        at: event.at ?? Date.now(),
-        text: event.text,
-        payload: event.payload ?? {},
-        source: {
-          ...account,
-          instance: instanceId,
-          own,
-          addressed,
-          attention,
-          ...(actor === undefined ? {} : { actor: personRef(account.platform, actor), ...(actorName === undefined ? {} : { actorName }) }),
-          ...(messageId === undefined ? {} : { messageId }),
-          ...(ephemeral ? { ephemeral: true } : {}),
-          ...(conversation
-            ? {
-                conversation: conversationRef(account, conversation.type, conversation.id),
-                conversationType: conversation.type,
-                ...(conversationName ? { conversationName } : {}),
-              }
-            : {}),
-        },
       });
     },
     observe: provider => {

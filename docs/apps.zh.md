@@ -507,6 +507,8 @@ export default defineApp({
 | `ctx.activity(activity)` | 注册生活唤醒活动与可选稳定指令 `instructions`（多实例应用中的 bare 工具名会自动补齐实例前缀） |
 | `ctx.promptNote(note)` | 实例启用期间向系统提示词追加简短平台/协议说明 |
 | `ctx.publish(event)` | 发布环境事件：传入 `origin: 'self' \| 'external'` 生成应用作用域观察（`app:<instanceId>:<kind>`），或在绑定账号的实例上省略 `origin` 发布规范平台事件（`message`、`notice:*`、`request:*` 等） |
+| `ctx.history.lastReceivedAt?.()` | 首次建立恢复进度时，可在接收新推送前查询本实例所绑定账号最近一条已保留平台事件的本地接收时间（毫秒）。没有记录时返回 `undefined`。 |
+| `ctx.publishBacklog?.(messages)` | 将离线期间的群、频道或话题消息一次性写入，沿用实时事件的键、时间和消息 ID。宿主去重并执行会话策略，普通消息合并为一份聊天记录，提及或回复仍按正常规则处理。 |
 | `ctx.observe(events => string[])` | 随新观察事件注入提示行 |
 | `ctx.images(event => AppEventImage[])` | 为观察与 `view_event_image` 提供按需加载图片 |
 | `ctx.media(event => EventMedia[])` | 为原生多模态感知列出 `voice`、`audio`、`video` 或 `document` 媒体（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)） |
