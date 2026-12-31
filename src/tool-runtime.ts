@@ -558,20 +558,6 @@ export class ToolRuntime {
     this.check(signal);
     return result;
   }
-  /** External actions use the same ledger and budget; a dispatched failure cannot be assumed safe to repeat. */
-  async externalAction(name: string, args: Record<string, unknown>, dispatch: () => Promise<unknown>, signal?: AbortSignal) {
-    this.check(signal);
-    const message = this.extensions.messageAction?.(this.name(name), args);
-    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, this.extensions.chatTarget?.(this.name(name), args), this.extensions.chatAction?.(this.name(name)), message, this.extensions.mediaFields?.(this.name(name)));
-    if (attempt.fresh) {
-      let dispatched = false;
-      const finish = trackToolAction(this.store, attempt.action.id, () => dispatched);
-      try { this.check(signal); dispatched = true; finish('success', await dispatch(), undefined, message); }
-      // A callback that gave up before sending anything says so; whatever else it throws may follow a request that went out (ADR-0008).
-      catch (error) { finish(dispatched && (error as { dispatched?: unknown } | null)?.dispatched !== false ? 'unknown' : 'failed', errorResult(error)); }
-    }
-    return { outcome: receipt(this.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
-  }
   /** Preparation may read through query; only dispatch can perform the recorded external action. */
   async action(name: string, args: Record<string, unknown>, perform: (dispatch: (name: string, args: Record<string, unknown>) => Promise<unknown>) => Promise<unknown>, signal?: AbortSignal, failure = errorResult, conversation?: string) {
     this.check(signal);

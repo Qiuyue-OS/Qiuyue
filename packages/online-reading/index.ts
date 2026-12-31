@@ -394,49 +394,6 @@ export function chatShareChat(apps: AppInspector, args: ChatShareArgs | undefine
   try { return args ? chatShareTarget(apps, args).chat : undefined; } catch { return undefined; }
 }
 
-/** Where a share goes in QQ: one group or one friend, and the account to send it from when several could. */
-export interface QqShareArgs { group_id?: number; user_id?: number; instance?: string }
-export const qqShareParameters = {
-  group_id: { type: 'integer', minimum: 1, description: 'Target QQ group ID; specify exactly one of group_id or user_id' },
-  user_id: { type: 'integer', minimum: 1, description: 'Target QQ friend user ID; specify exactly one of group_id or user_id' },
-  instance: { type: 'string', minLength: 1, maxLength: 64, description: 'QQ app instance ID (optional when only one QQ app instance can send the share)' },
-};
-/** QQ app instances the operator lets send into a chat and call whatever else a share needs, such as signing a card. */
-function qqSenders(apps: AppInspector, needs: readonly string[], operation?: SendOperation) {
-  return apps.list({ platform: 'qq' }).filter(item =>
-    needs.every(need => apps.allowed(item.instanceId, need))
-    && (operation
-      ? apps.allowed(item.instanceId, operation)
-      : apps.allowed(item.instanceId, 'send_group_msg') || apps.allowed(item.instanceId, 'send_private_msg')),
-  );
-}
-export const canShareInQq = (apps: AppInspector, needs: readonly string[] = []) => qqSenders(apps, needs).length > 0;
-/** The chat a share goes to, and the one QQ app instance that sends it there. */
-export function qqShareTarget(apps: AppInspector, args: QqShareArgs, needs: readonly string[] = []) {
-  if ((args.group_id === undefined) === (args.user_id === undefined)) throw new Error('Specify exactly one of group_id or user_id.');
-  const operation: SendOperation = args.group_id !== undefined ? 'send_group_msg' : 'send_private_msg';
-  let instance: string;
-  if (args.instance !== undefined) {
-    const account = apps.list({ platform: 'qq' }).find(item => item.instanceId === args.instance);
-    if (!account) throw new Error(`QQ app instance ${args.instance} is not available.`);
-    const missing = [...needs, operation].find(need => !apps.allowed(account.instanceId, need));
-    if (missing) throw new Error(`The operator has not enabled ${missing} on ${account.instanceId}.`);
-    instance = account.instanceId;
-  } else {
-    const eligible = qqSenders(apps, needs, operation);
-    if (eligible.length > 1) throw new Error(`Multiple QQ app instances can send this share (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
-    if (!eligible[0]) throw new Error(`No QQ app instance has ${[...needs, operation].join(' and ')} enabled.`);
-    instance = eligible[0].instanceId;
-  }
-  const target = args.group_id !== undefined ? { group_id: args.group_id } : { user_id: args.user_id! };
-  const chat: UserChatTarget = { instance, type: args.group_id !== undefined ? 'group' : 'private', id: String(args.group_id ?? args.user_id) };
-  return { instance, operation, target, chat };
-}
-/** The chat a share call is aimed at, so steering and its action record bind to it; none while the call cannot go anywhere. */
-export function qqShareChat(apps: AppInspector, args: QqShareArgs | undefined, needs: readonly string[] = []) {
-  try { return args ? qqShareTarget(apps, args, needs).chat : undefined; } catch { return undefined; }
-}
-
 /** Bounded platform requests. Limits survive reloads; credentials never follow redirects or enter error text. */
 export class PlatformNetwork {
   private queue: Promise<unknown> = Promise.resolve();

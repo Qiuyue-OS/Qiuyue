@@ -176,40 +176,6 @@ export function readModelRequestTraces(db: DatabaseSync, since: number) {
     .sort((a, b) => Number(a.id) - Number(b.id));
 }
 
-/** Each calls row is one charged attempt; turn/summary traces are deliberately not counted again. */
-export function readModelUsage(db: DatabaseSync, now: number) {
-  const since = now - 86_400_000;
-  const requests = new Map<string, Row>();
-  for (const row of readModelRequestTraces(db, since)) {
-    const item = parse<Row>(row.data);
-    if (typeof item.callId === 'string') requests.set(item.callId, item);
-  }
-  const groups = new Map<string, UsageGroup>();
-  let total = 0; let unclassified = 0;
-  for (const row of db.prepare('SELECT id FROM calls WHERE at>=? AND at<=?').all(since, now)) {
-    total++;
-    const item = requests.get(String(row.id));
-    if (!item) { unclassified++; continue; }
-    const key = JSON.stringify([item.owner, item.purpose, item.provider, item.model, item.api, item.billingMode]);
-    let group = groups.get(key);
-    if (!group) {
-      group = { ...(item.billingMode === 'subscription' ? { billingMode: 'subscription' } : {}), owner: item.owner, purpose: item.purpose, provider: item.provider, model: item.model, api: item.api, calls: 0, success: 0, errors: 0, aborted: 0, unfinished: 0, unknownUsage: 0, measuredCalls: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: null };
-      groups.set(key, group);
-    }
-    group.calls++;
-    if (item.status === 'success') group.success++;
-    else if (item.status === 'error') group.errors++;
-    else if (item.status === 'aborted') group.aborted++;
-    else group.unfinished++;
-    const usage = item.usage;
-    if (!usage || !['input', 'output', 'cacheRead', 'cacheWrite'].every(field => Number.isFinite(usage[field]) && usage[field] >= 0)) { group.unknownUsage++; continue; }
-    group.measuredCalls++;
-    group.input += usage.input; group.output += usage.output; group.cacheRead += usage.cacheRead; group.cacheWrite += usage.cacheWrite;
-    if (Number.isFinite(usage.reasoning) && usage.reasoning >= 0) group.reasoning = (group.reasoning ?? 0) + usage.reasoning;
-  }
-  return { since, until: now, total, unclassified, cost: null, groups: [...groups.values()] };
-}
-
 export function readTraceRows(db: DatabaseSync, limit: number) {
   return db.prepare('SELECT id, at, kind, data FROM trace ORDER BY id DESC LIMIT ?').all(limit).map(row => ({
     id: Number(row.id), at: Number(row.at), kind: String(row.kind), data: String(row.data).slice(0, 2000),

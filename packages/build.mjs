@@ -1,21 +1,10 @@
 import { build } from 'esbuild';
+import { validAppId, validateAppManifest, validateAppCatalog } from '@qiuyue-os/app-sdk';
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = dirname(fileURLToPath(import.meta.url));
-const APP_ID_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
-const VALID_CATEGORIES = new Set([
-  'chat',
-  'social',
-  'creative',
-  'utility',
-  'embodiment',
-  'sense',
-  'workspace',
-  'bridge',
-]);
-const VALID_RELOAD_MODES = new Set(['hot', 'restart']);
 
 export const CHAT_APPS = Object.freeze(['discord', 'telegram', 'qq-bot', 'local-chat']);
 export const APPS = Object.freeze([
@@ -68,75 +57,12 @@ export function listPackageApps({ includeIsolated = true } = {}) {
     });
 }
 
-function validateManifestJson(rawText, expectedId) {
-  let parsed;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (error) {
-    throw new Error(`Invalid JSON in packages/${expectedId}/app.json: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!isPlainObject(parsed)) throw new Error(`packages/${expectedId}/app.json must be a JSON object.`);
-  if (parsed.id !== expectedId) {
-    throw new Error(`packages/${expectedId}/app.json id "${String(parsed.id)}" must match directory "${expectedId}".`);
-  }
-  if (parsed.apiVersion !== 3) {
-    throw new Error(`packages/${expectedId}/app.json must declare apiVersion: 3 (got ${String(parsed.apiVersion)}).`);
-  }
-  if (parsed.category !== undefined && !VALID_CATEGORIES.has(parsed.category)) {
-    throw new Error(`packages/${expectedId}/app.json has invalid category "${String(parsed.category)}".`);
-  }
-  if (parsed.traits !== undefined) {
-    if (!isPlainObject(parsed.traits)) throw new Error(`packages/${expectedId}/app.json traits must be an object.`);
-    if (parsed.traits.reload !== undefined && !VALID_RELOAD_MODES.has(parsed.traits.reload)) {
-      throw new Error(`packages/${expectedId}/app.json traits.reload must be "hot" or "restart".`);
-    }
-  }
-  if (parsed.catalogFile !== undefined) {
-    if (typeof parsed.catalogFile !== 'string' || !parsed.catalogFile.trim() || parsed.catalogFile.includes('..') || parsed.catalogFile.includes('\\') || parsed.catalogFile.startsWith('/')) {
-      throw new Error(`packages/${expectedId}/app.json catalogFile must be a safe relative path.`);
-    }
-  }
-  return parsed;
-}
-
-function validateCatalogJson(rawText, label) {
-  let parsed;
-  try {
-    parsed = JSON.parse(rawText);
-  } catch (error) {
-    throw new Error(`Invalid JSON in ${label}: ${error instanceof Error ? error.message : String(error)}`);
-  }
-  if (!isPlainObject(parsed)) throw new Error(`${label} must be a JSON object.`);
-  if (!Array.isArray(parsed.actions)) throw new Error(`${label}.actions must be an array.`);
-  const names = new Set();
-  for (let i = 0; i < parsed.actions.length; i++) {
-    const action = parsed.actions[i];
-    if (!isPlainObject(action) || typeof action.name !== 'string' || !action.name.trim()) {
-      throw new Error(`${label}.actions[${i}].name must be a non-empty string.`);
-    }
-    if (names.has(action.name)) throw new Error(`${label} contains duplicate action "${action.name}".`);
-    names.add(action.name);
-    if (typeof action.readOnly !== 'boolean') {
-      throw new Error(`${label}.actions["${action.name}"].readOnly must be a boolean.`);
-    }
-    if (!isPlainObject(action.inputSchema) || action.inputSchema.type !== 'object') {
-      throw new Error(`${label}.actions["${action.name}"].inputSchema must be an object schema.`);
-    }
-  }
-  if (parsed.frequent !== undefined) {
-    if (!Array.isArray(parsed.frequent) || parsed.frequent.some(item => typeof item !== 'string' || !names.has(item))) {
-      throw new Error(`${label}.frequent must only reference declared action names.`);
-    }
-  }
-  return parsed;
-}
-
 /**
  * Bundle an external SDK v3 App package (`index.mjs`, validated `app.json`, optional `catalog.json` and `LICENSE`).
  * Packages that provide their own `packages/<id>/build.mjs` (for isolated external runtime dependencies) are delegated to directly.
  */
 export async function packageApp(id, targetDir, options = {}) {
-  if (typeof id !== 'string' || id === 'all' || !APP_ID_PATTERN.test(id)) {
+  if (typeof id !== 'string' || !validAppId(id)) {
     throw new Error(`Invalid app ID "${String(id)}".`);
   }
   const sourceDir = join(root, id);
@@ -158,14 +84,14 @@ export async function packageApp(id, targetDir, options = {}) {
 
   const manifestPath = join(sourceDir, 'app.json');
   const manifestText = readFileSync(manifestPath, 'utf8');
-  const manifest = validateManifestJson(manifestText, id);
+  const manifest = validateAppManifest(JSON.parse(manifestText), id);
 
   const catalogName = manifest.catalogFile ?? 'catalog.json';
   const catalogPath = join(sourceDir, catalogName);
   let catalogText;
   if (existsSync(catalogPath)) {
     catalogText = readFileSync(catalogPath, 'utf8');
-    validateCatalogJson(catalogText, `packages/${id}/${catalogName}`);
+    validateAppCatalog(JSON.parse(catalogText), `packages/${id}/${catalogName}`);
   } else if (manifest.catalogFile) {
     throw new Error(`packages/${id}/app.json declares catalogFile "${manifest.catalogFile}", which does not exist.`);
   }

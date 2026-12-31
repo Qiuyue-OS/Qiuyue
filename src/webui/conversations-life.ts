@@ -1462,12 +1462,6 @@ function isChatOrSocialEventRow(row: Record<string, any>): boolean {
   return false;
 }
 
-function isLifeWakeEventRow(row: Record<string, any>): boolean {
-  if (String(row.kind ?? '') !== 'wake') return false;
-  const payload = safeParse<Record<string, any>>(row.payload, {});
-  return payload.wakeKind === 'life';
-}
-
 function isDrawingEventRow(row: Record<string, any>): boolean {
   const kind = String(row.kind ?? '');
   return kind === 'drawing' || kind.endsWith(':drawing');
@@ -1496,21 +1490,6 @@ function extractEventDrawingIds(row: Record<string, any>): string[] {
   const payload = safeParse<Record<string, any>>(row.payload, {});
   const ids = new Set<string>();
   collectDrawingIdsFromValue(payload, ids);
-  return [...ids];
-}
-
-function extractEventInlineSources(row: Record<string, any>): string[] {
-  const payload = safeParse<Record<string, any>>(row.payload, {});
-  const ids = new Set<string>();
-  for (const list of [payload.sources, payload.data?.sources, payload.triggerSources]) {
-    if (!Array.isArray(list)) continue;
-    for (const item of list) {
-      if (typeof item === 'string' && item) ids.add(item);
-      else if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string' && (item as { id: string }).id) {
-        ids.add((item as { id: string }).id);
-      }
-    }
-  }
   return [...ids];
 }
 
