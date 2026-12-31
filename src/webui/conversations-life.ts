@@ -9,6 +9,7 @@ import { DrawingLibrary, drawingIdPattern, type GalleryDrawing } from '../apps/g
 import { redactActionText } from '../store/conversations.js';
 import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
 import { parse } from '../store/schema.js';
+import { conversationReceipts, eventMessageId, extractActionMessageId, isChatSendAction } from './conversation-receipts.js';
 import { LOCAL_VOICE_REF_RE } from './app-media.js';
 import { chatAttachments, chatImageOnly, chatSegmentContent, chatSendContent, type AppChatPresentation } from '../app-sdk.js';
 import { cardPreview, chatMedia, imageScope, peerAvatar, roomAvatar, effectivePresentation } from './conversation-images.js';
@@ -47,6 +48,8 @@ export interface ConversationListItem {
 }
 
 interface QuotePreview {
+  id: string;
+  needsVerification?: boolean;
   speakerName: string | null;
   text: string;
   imageOnly?: boolean;
@@ -70,7 +73,7 @@ export interface ConversationMessageItem {
   imageOnly?: boolean;
   speakerName: string | null;
   text: string;
-  replyTo: ({ id: string } & QuotePreview) | null;
+  replyTo: QuotePreview | null;
   cards?: ConversationCard[];
   media: SafeMediaDescriptor[];
   delivery: {
@@ -355,52 +358,6 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
     });
   }
   return result.sort((a, b) => a.instanceId.localeCompare(b.instanceId));
-}
-
-function actionOperation(kind: string): string {
-  const doubleUnder = kind.lastIndexOf('__');
-  if (doubleUnder >= 0) return kind.slice(doubleUnder + 2);
-  const dot = kind.lastIndexOf('.');
-  if (dot >= 0) return kind.slice(dot + 1);
-  const colon = kind.lastIndexOf(':');
-  return colon >= 0 ? kind.slice(colon + 1) : kind;
-}
-
-const SEND_OP_RE = /^(?:reply|createMessage|share|send(?:.+)?(?:msg|message|media(?:group)?|text|link|photo|image|video(?:note)?|voice|audio|file|document|sticker|animation|location|venue|contact|poll|dice)?|forwardMessage|copyMessage|sendGroupMessage|sendC2CMessage|sendChannelMessage|sendDirectMessage)$/i;
-
-function isChatSendAction(kind: string, chatAction: unknown): boolean {
-  if (chatAction === 1) return true;
-  if (chatAction === 0) return false;
-  return SEND_OP_RE.test(actionOperation(kind));
-}
-
-function safeIntMessageId(msgId: string): number | null {
-  if (!/^-?(?:0|[1-9]\d*)$/.test(msgId)) return null;
-  const n = Number(msgId);
-  return Number.isSafeInteger(n) && String(n) === msgId ? n : null;
-}
-
-function extractActionMessageId(result: unknown): string | undefined {
-  if (!result || typeof result !== 'object') return undefined;
-  const r = result as Record<string, unknown>;
-  if (r.redacted === true) return undefined;
-  if (typeof r.message_id === 'string' && r.message_id) return r.message_id;
-  if (typeof r.message_id === 'number' && Number.isSafeInteger(r.message_id)) return String(r.message_id);
-  if (typeof r.id === 'string' && r.id) return r.id;
-  if (typeof r.id === 'number' && Number.isSafeInteger(r.id)) return String(r.id);
-  if (Array.isArray(r) && r[0]?.message_id != null) {
-    const first = r[0].message_id;
-    if (typeof first === 'string' && first) return first;
-    if (typeof first === 'number' && Number.isSafeInteger(first)) return String(first);
-  }
-  if (r.originalResult && typeof r.originalResult === 'object') {
-    const orig = r.originalResult as Record<string, unknown>;
-    if (typeof orig.message_id === 'string' && orig.message_id) return orig.message_id;
-    if (typeof orig.message_id === 'number' && Number.isSafeInteger(orig.message_id)) return String(orig.message_id);
-    if (typeof orig.id === 'string' && orig.id) return orig.id;
-    if (typeof orig.id === 'number' && Number.isSafeInteger(orig.id)) return String(orig.id);
-  }
-  return undefined;
 }
 
 function extractActionText(args: Record<string, unknown>, presentation?: AppChatPresentation): string {
@@ -1215,26 +1172,7 @@ export function readConversationMessagesReadOnly(
       WHERE conversation=? AND created_at<=?
       ORDER BY created_at DESC, rowid DESC LIMIT ?
     `);
-    // Cross-page echo check matches all adapter receipt ID fields losslessly (string + safe integer).
-    const hasSentActionStmt = db.prepare(`
-      SELECT kind, chat_action, result FROM actions
-      WHERE status='success' AND conversation=?
-        AND (
-          json_extract(result,'$.message_id')=?
-          OR json_extract(result,'$.id')=?
-          OR json_extract(result,'$.originalResult.message_id')=?
-          OR json_extract(result,'$.originalResult.id')=?
-          OR json_extract(result,'$[0].message_id')=?
-          OR (? IS NOT NULL AND (
-            json_extract(result,'$.message_id')=?
-            OR json_extract(result,'$.id')=?
-            OR json_extract(result,'$.originalResult.message_id')=?
-            OR json_extract(result,'$.originalResult.id')=?
-            OR json_extract(result,'$[0].message_id')=?
-          ))
-        )
-      LIMIT 16
-    `);
+    const receipts = conversationReceipts(db, chatRef, instanceId);
 
     type RawEntry =
       | { stream: 'event'; at: number; id: string; rowid: number; row: Record<string, any> }
@@ -1294,24 +1232,6 @@ export function readConversationMessagesReadOnly(
       return row ? { stream: 'action', at: Number(row.created_at), id: String(row.id), rowid: Number(row.rowid), row } : null;
     };
 
-    const seenSentMessageIds = new Set<string>();
-    const isEchoOfSentAction = (msgId: string): boolean => {
-      if (seenSentMessageIds.has(msgId)) return true;
-      const numId = safeIntMessageId(msgId);
-      const rows = hasSentActionStmt.all(
-        chatRef,
-        msgId, msgId, msgId, msgId, msgId,
-        numId, numId, numId, numId, numId, numId,
-      ) as Record<string, any>[];
-      const found = rows.some(row => {
-        if (!isChatSendAction(String(row.kind), row.chat_action)) return false;
-        const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-        return extractActionMessageId(result) === msgId;
-      });
-      if (found) seenSentMessageIds.add(msgId);
-      return found;
-    };
-
     // Total order descending matching SQLite index order: (at DESC, streamRank DESC [event=1, action=0], rowid DESC).
     const isEventNewer = (e: RawEntry, a: RawEntry): boolean => {
       if (e.at !== a.at) return e.at > a.at;
@@ -1336,20 +1256,14 @@ export function readConversationMessagesReadOnly(
 
       if (pick.stream === 'action') {
         if (!isChatSendAction(String(pick.row.kind), pick.row.chat_action)) continue;
-        if (String(pick.row.status) === 'success') {
-          const result = pick.row.result ? safeParse<Record<string, any>>(pick.row.result, {}) : {};
-          const msgId = extractActionMessageId(result);
-          if (msgId) seenSentMessageIds.add(msgId);
-        }
+        if (pick.row.status === 'success') receipts.noteConfirmedSend(safeParse(pick.row.result, null));
         selectedEntries.push(pick);
       } else {
         if (!belongsToInstance(pick.row.source == null ? null : String(pick.row.source), inst.instanceId)) continue;
         const evSource = pick.row.source ? safeParse<Record<string, any>>(pick.row.source, {}) : {};
         const evPayload = pick.row.payload ? safeParse<Record<string, any>>(pick.row.payload, {}) : {};
-        const msgId = typeof evSource.messageId === 'string' && evSource.messageId
-          ? evSource.messageId
-          : evPayload.message_id != null ? String(evPayload.message_id) : undefined;
-        if (evSource.own === true && msgId && isEchoOfSentAction(msgId)) continue;
+        const msgId = eventMessageId(evSource, evPayload);
+        if (evSource.own === true && msgId && receipts.isEcho(msgId)) continue;
         selectedEntries.push(pick);
       }
     }
@@ -1359,7 +1273,12 @@ export function readConversationMessagesReadOnly(
 
     // Project ONLY the <= limit returned items (name cache, media, quotes).
     const presentation = inst.presentation;
-    function projectEvent(row: Record<string, any>, payload: Record<string, any>) {
+    function projectEvent(row: Record<string, any>, source: Record<string, any>, payload: Record<string, any>) {
+      const actorRef = row.actor_ref ? String(row.actor_ref) : null;
+      const name = typeof source.actorName === 'string' && source.actorName.trim()
+        ? source.actorName.trim()
+        : actorRef ? resolveActorName(actorRef) : undefined;
+      const speakerName = name ? scrubText(name, secrets, 80) : null;
       const content = projectContent(presentation, payload, String(row.text ?? ''), secrets,
         presentation && ((i, target) => cardPreview(images, rawKey, presentation, Number(row.rowid), String(row.id), i, target)));
       const attachments = presentation ? chatAttachments(presentation, payload) : [];
@@ -1367,23 +1286,41 @@ export function readConversationMessagesReadOnly(
       const media = presentation && attachments.length
         ? chatMedia(images, rawKey, presentation, Number(row.rowid), String(row.id), attachments)
         : externalAttachmentDescriptors(platform, payload);
-      const quote = imageOnly
-        ? { text: '', imageOnly: true, imageUrl: media[0]?.url }
-        : { text: content.summary.slice(0, 120), imageUrl: content.cards[0]?.imageUrl };
-      return { ...content, imageOnly, media, quote };
+      return { ...content, actorRef, speakerName, imageOnly, media };
     }
 
-    const pageByMessageId = new Map<string, QuotePreview & { at: number }>();
-    const recordPageMessage = (msgId: string | undefined, at: number, preview: QuotePreview) => {
-      if (!msgId) return;
-      const existing = pageByMessageId.get(msgId);
-      // Keep the latest version when the same message ID was edited.
-      if (!existing || at >= existing.at) {
-        pageByMessageId.set(msgId, { at, ...preview });
+    // Resolve references from the read snapshot, independently of which
+    // originals happen to be on this page. Never reuse a different chat's ID.
+    const quoteCache = new Map<string, QuotePreview>();
+    function resolveQuote(reply: ReturnType<typeof extractReplyInfo>): QuotePreview | null {
+      if (!reply) return null;
+      const { id, sameChat } = reply;
+      const quote: QuotePreview = { id, speakerName: null, text: '' };
+      if (!sameChat) return quote;
+      const cached = quoteCache.get(id);
+      if (cached) return cached;
+      const source = receipts.quotedMessage(id);
+      if (source?.event) {
+        const row = source.event;
+        const content = projectEvent(row, row.source ? safeParse(row.source, {}) : {}, safeParse(row.payload, {}));
+        quote.speakerName = content.speakerName;
+        if (content.imageOnly) {
+          quote.imageOnly = true;
+          quote.imageUrl = content.media[0]?.url;
+        } else {
+          quote.text = content.summary.slice(0, 120);
+          quote.imageUrl = content.cards[0]?.imageUrl;
+        }
+      } else if (source) {
+        const args = safeParse<Record<string, any>>(source.args, {});
+        quote.text = projectSend(presentation, args, secrets).summary.slice(0, 120);
+        if (source.needsVerification && quote.text) quote.needsVerification = true;
       }
-    };
+      quoteCache.set(id, quote);
+      return quote;
+    }
 
-    const pageItemsWithMeta: { item: ConversationMessageItem; fp: string; replySameChat: boolean; stream: 'event' | 'action'; rowid: number }[] = [];
+    const pageItemsWithMeta: { item: ConversationMessageItem; fp: string; stream: 'event' | 'action'; rowid: number }[] = [];
     for (const entry of pageEntries) {
       if (entry.stream === 'action') {
         const row = entry.row;
@@ -1401,7 +1338,6 @@ export function readConversationMessagesReadOnly(
           : [];
         const replyInfo = result?.redacted ? undefined : (extractReplyInfo(platform, {}, args, roomId)
           ?? (replyId ? { id: replyId, sameChat: true } : undefined));
-        recordPageMessage(msgId, entry.at, { speakerName: null, text: content.summary.slice(0, 120) });
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1410,7 +1346,7 @@ export function readConversationMessagesReadOnly(
           speakerName: null,
           text,
           ...(cards.length ? { cards } : {}),
-          replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
+          replyTo: resolveQuote(replyInfo),
           media,
           delivery: {
             status: deliveryStatus,
@@ -1421,7 +1357,6 @@ export function readConversationMessagesReadOnly(
         pageItemsWithMeta.push({
           item,
           fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.summary, deliveryStatus }),
-          replySameChat: replyInfo?.sameChat ?? false,
           stream: entry.stream,
           rowid: entry.rowid,
         });
@@ -1429,23 +1364,15 @@ export function readConversationMessagesReadOnly(
         const row = entry.row;
         const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
         const evPayload = row.payload ? safeParse<Record<string, any>>(row.payload, {}) : {};
-        const msgId = typeof evSource.messageId === 'string' && evSource.messageId
-          ? evSource.messageId
-          : evPayload.message_id != null ? String(evPayload.message_id) : undefined;
-        const actorRef = row.actor_ref ? String(row.actor_ref) : null;
+        const msgId = eventMessageId(evSource, evPayload);
+        const content = projectEvent(row, evSource, evPayload);
+        const { actorRef, speakerName, text, cards, replyId, imageOnly } = content;
         const speakerRole = rawEventRole(evSource, actorRef);
-        const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
-          ? evSource.actorName.trim()
-          : actorRef ? resolveActorName(actorRef) : undefined;
-        const speakerName = rawActorName ? scrubText(rawActorName, secrets, 80) : null;
-        const content = projectEvent(row, evPayload);
-        const { text, cards, replyId, imageOnly } = content;
         const media = inst.platform === 'local'
           ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
           : content.media;
         const replyInfo = extractReplyInfo(inst.platform, evPayload, undefined, roomId)
           ?? (replyId ? { id: replyId, sameChat: true } : undefined);
-        recordPageMessage(msgId, entry.at, { speakerName, ...content.quote });
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1457,105 +1384,16 @@ export function readConversationMessagesReadOnly(
           speakerName,
           text,
           ...(cards.length ? { cards } : {}),
-          replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
+          replyTo: resolveQuote(replyInfo),
           media,
           delivery: null,
         };
         pageItemsWithMeta.push({
           item,
           fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.summary, deliveryStatus: null }),
-          replySameChat: replyInfo?.sameChat ?? false,
           stream: entry.stream,
           rowid: entry.rowid,
         });
-      }
-    }
-
-    // On-demand scoped quote resolution ONLY for messages on the returned page.
-    // Skips explicit cross-chat references (`replySameChat === false`) and keeps latest edited version.
-    const lookupQuoteEventStmt = db.prepare(`
-      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
-      WHERE conversation_ref=? AND kind='message'
-        AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=?
-        AND (
-          json_extract(source,'$.messageId')=?
-          OR json_extract(payload,'$.message_id')=?
-          OR (? IS NOT NULL AND json_extract(payload,'$.message_id')=?)
-        )
-      ORDER BY at DESC, rowid DESC LIMIT 1
-    `);
-    const lookupQuoteActionStmt = db.prepare(`
-      SELECT created_at, kind, args, result, chat_action FROM actions
-      WHERE status='success' AND conversation=?
-        AND (
-          json_extract(result,'$.message_id')=?
-          OR json_extract(result,'$.id')=?
-          OR json_extract(result,'$.originalResult.message_id')=?
-          OR json_extract(result,'$.originalResult.id')=?
-          OR json_extract(result,'$[0].message_id')=?
-          OR (? IS NOT NULL AND (
-            json_extract(result,'$.message_id')=?
-            OR json_extract(result,'$.id')=?
-            OR json_extract(result,'$.originalResult.message_id')=?
-            OR json_extract(result,'$.originalResult.id')=?
-            OR json_extract(result,'$[0].message_id')=?
-          ))
-        )
-      ORDER BY created_at DESC, rowid DESC LIMIT 8
-    `);
-    const quoteCache = new Map<string, QuotePreview | null>();
-    const resolveQuote = (msgId: string): QuotePreview | null => {
-      if (quoteCache.has(msgId)) return quoteCache.get(msgId)!;
-      let best: (QuotePreview & { at: number }) | null = pageByMessageId.get(msgId) ?? null;
-      const numId = safeIntMessageId(msgId);
-
-      for (const row of lookupQuoteEventStmt.all(chatRef, instanceId, instanceId, msgId, msgId, numId, numId) as Record<string, any>[]) {
-        if (!belongsToInstance(row.source == null ? null : String(row.source), inst.instanceId)) continue;
-        const at = Number(row.at);
-        if (best && at <= best.at) break;
-        const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
-        const actorRef = row.actor_ref ? String(row.actor_ref) : null;
-        const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
-          ? evSource.actorName.trim()
-          : actorRef ? resolveActorName(actorRef) : undefined;
-        best = {
-          at,
-          speakerName: rawActorName ? scrubText(rawActorName, secrets, 80) : null,
-          ...projectEvent(row, safeParse(row.payload, {})).quote,
-        };
-        break;
-      }
-
-      for (const row of lookupQuoteActionStmt.all(
-        chatRef,
-        msgId, msgId, msgId, msgId, msgId,
-        numId, numId, numId, numId, numId, numId,
-      ) as Record<string, any>[]) {
-        if (!isChatSendAction(String(row.kind), row.chat_action)) continue;
-        const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-        if (extractActionMessageId(result) !== msgId) continue;
-        const at = Number(row.created_at);
-        if (best && at <= best.at) break;
-        if (result?.redacted) break;
-        const args = safeParse<Record<string, any>>(row.args, {});
-        best = {
-          at,
-          speakerName: null,
-          text: projectSend(presentation, args, secrets).summary.slice(0, 120),
-        };
-        break;
-      }
-
-      const resolved = best ? { speakerName: best.speakerName, text: best.text,
-        imageOnly: best.imageOnly, imageUrl: best.imageUrl } : null;
-      quoteCache.set(msgId, resolved);
-      return resolved;
-    };
-
-    for (const entry of pageItemsWithMeta) {
-      if (entry.item.replyTo && entry.replySameChat) {
-        const target = resolveQuote(entry.item.replyTo.id);
-        if (target) Object.assign(entry.item.replyTo, target);
       }
     }
 

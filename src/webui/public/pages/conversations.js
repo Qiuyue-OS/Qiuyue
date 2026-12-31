@@ -231,8 +231,11 @@ function Quote({ reply, room }) {
   const name = nameOf(reply.speakerName, reply.id);
   return html`<blockquote class="message-quote">
     <${Thumbnail} room=${room} path=${reply.imageUrl} />
-    <span>${name && html`<strong dir="auto">${name}</strong>`}<span dir="auto">${reply.imageOnly
-      ? t('[Image]', '[图片]') : reply.text || t('Quoted message unavailable', '引用内容不可用')}</span></span>
+    <span>
+      ${name && html`<strong dir="auto">${name}</strong>`}
+      ${reply.needsVerification && html`<strong class="warn-text">${t('Delivery unconfirmed', '发送结果待核实')}</strong>`}
+      <span dir="auto">${reply.imageOnly ? t('[Image]', '[图片]') : reply.text || t('Quoted message unavailable', '引用内容不可用')}</span>
+    </span>
   </blockquote>`;
 }
 

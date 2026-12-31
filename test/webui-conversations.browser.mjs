@@ -196,6 +196,9 @@ async function run(width, lang, colorScheme) {
         id: 'history-' + i, at: now - 200000 + i * 1000, speakerRole: 'peer', speakerName: 'Sam', text: 'Line ' + i,
       })));
     }
+    if (room.key === 'a-private') {
+      items[0].replyTo = { id: '88', text: txt('Dinner tonight?', '今晚吃火锅吧？'), needsVerification: true };
+    }
     return reply({ revision, conversation: room, items, hasMore: !query.has('before'), nextBefore: 'older' });
   });
   const capture = async file => {
@@ -415,6 +418,9 @@ async function run(width, lang, colorScheme) {
     await row(3).click();
     await page.locator('.thread-readonly').waitFor();
     assert.equal(await residentName.innerText(), name);
+    const quote = page.locator('.message-quote');
+    await quote.getByText(txt('Delivery unconfirmed', '发送结果待核实'), { exact: true }).waitFor();
+    await quote.getByText(txt('Dinner tonight?', '今晚吃火锅吧？'), { exact: true }).waitFor();
     await capture('private');
     assert.equal(await page.locator('.thread-dock').count(), 0);
     if (mobile) await back();

@@ -422,6 +422,21 @@ test('a peer with the resident name cannot change sides or inherit the resident 
   assert.equal(root.querySelector('.local-chat-composer'), null);
 });
 
+test('an unverified quoted send labels the local excerpt without marking the reply itself', async t => {
+  const items = [
+    { ...message, id: 'reply', speakerRole: 'peer', replyTo: { id: '88', text: 'Dinner tonight?', needsVerification: true } },
+    { ...message, id: 'confirmed', replyTo: { id: '90', text: 'Seven works.' } },
+  ];
+  const { root, chat } = mount(t, path => Response.json(path.startsWith('/api/conversations?') ? list : { ...history, items }));
+  await chat();
+  const quotes = root.querySelectorAll('.message-quote');
+  assert.equal(quotes.length, 2);
+  assert.match(quotes[0]!.textContent!, /Dinner tonight\?/);
+  assert.match(quotes[0]!.textContent!, /Delivery unconfirmed/);
+  assert.doesNotMatch(quotes[1]!.textContent!, /Delivery unconfirmed/);
+  assert.equal(root.querySelector('.message-record .verify'), null);
+});
+
 test('quotes, uploads, drawings and voice stay with the selected projection and close across a forget', async t => {
   const uuid = '12345678-1234-1234-1234-123456789abc';
   const incoming = '/api/apps/home/local-chat/media/' + uuid + '.png';

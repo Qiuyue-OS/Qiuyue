@@ -1475,6 +1475,97 @@ test('P1 QQ perf: 3,000 nameless QQ C2C messages stay fast, bounded, complete (0
   }
 });
 
+test('a quote of an unknown send shows its local excerpt and warning regardless of page size', async () => {
+  const env = await createEnv();
+  const store = new Store(env.dbPath);
+  const db = store.db;
+  try {
+    const conversation = conversationRef({ platform: 'telegram', accountId: '30001' }, 'group', '-700');
+    const key = encodeConversationKey(['telegram', 'tg_main', '30001', 'group', '-700']);
+    const source = { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation };
+    insertAction(db, {
+      id: 'a:original', kind: 'tg_main__sendMessage', conversation, at: 1000, status: 'unknown',
+      args: { text: 'Dinner tonight?' }, result: { message_id: 88 },
+    });
+    insertEvent(db, {
+      id: 'e:reply', conversation, at: 2000, text: 'Yes', source: { ...source, messageId: '89' },
+      payload: { message: { reply_to_message: { chat: { id: -700 }, message_id: 88 } } },
+    });
+    const read = async (limit: number) => {
+      const res = await env.req(`/api/conversations/${key}/messages?limit=${limit}`);
+      assert.equal(res.status, 200);
+      return res.json.items as any[];
+    };
+    const quote = async (limit: number) => (await read(limit)).find(item => item.id === 'e:reply').replyTo;
+    const confirmed = { id: '88', speakerName: null, text: 'Dinner tonight?' };
+    for (const size of [1, 2]) {
+      assert.deepEqual(await quote(size), { ...confirmed, needsVerification: true });
+    }
+    assert.equal((await read(2))[0].delivery.status, 'unknown');
+
+    // Only a verified send may hide an echo. Independent message evidence wins
+    // over the local draft even when its platform timestamp predates the send.
+    insertEvent(db, {
+      id: 'e:echo', conversation, at: 950, text: 'Dinner at seven?',
+      source: { ...source, own: true, messageId: '88' },
+    });
+    for (const size of [1, 3]) assert.deepEqual(await quote(size), { ...confirmed, text: 'Dinner at seven?' });
+    const all = await read(3);
+    assert.deepEqual(all.map(item => item.id), ['e:echo', 'a:original', 'e:reply']);
+    assert.equal(all[1].delivery.needsVerification, true);
+
+    store.resolveUnknownAction({
+      actionId: 'a:original', status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'Received as message 88',
+    });
+    assert.deepEqual(await quote(1), confirmed);
+    assert.deepEqual((await read(3)).map(item => item.id), ['a:original', 'e:reply']);
+  } finally {
+    store.close();
+    await env.close();
+  }
+});
+
+test('quoted local text stays scoped, redacted and limited to eligible send receipts', async () => {
+  const env = await createEnv();
+  const db = new DatabaseSync(env.dbPath);
+  try {
+    const account = { platform: 'discord', accountId: '200011234567890123' };
+    const conversation = conversationRef(account, 'channel', '900');
+    const key = encodeConversationKey(['discord', 'discord_main', account.accountId, 'channel', '900']);
+    const id = '500111122223333445';
+    const send = { kind: 'discord_main__createMessage', conversation, status: 'unknown' as const,
+      at: 1000, args: { content: 'Ineligible' }, result: { id } };
+    insertAction(db, { ...send, id: 'a:elsewhere', conversation: conversationRef(account, 'channel', '901') });
+    insertAction(db, { ...send, id: 'a:other-account', conversation: conversationRef({ ...account, accountId: 'other' }, 'channel', '900') });
+    insertAction(db, { ...send, id: 'a:pending', status: 'pending' });
+    insertAction(db, { ...send, id: 'a:failed', status: 'failed' });
+    insertAction(db, { ...send, id: 'a:redacted', result: { id, redacted: true } });
+    insertAction(db, { ...send, id: 'a:non-chat', chatAction: 0 });
+    insertAction(db, { ...send, id: 'a:adjacent', result: { id: '500111122223333446' } });
+    insertEvent(db, {
+      id: 'e:reply', conversation, at: 2000, text: 'Reply', source: { ...account, instance: 'discord_main', conversation },
+      payload: { d: { message_reference: { channel_id: '900', message_id: id } } },
+    });
+    const quote = async (limit: number) => {
+      const res = await env.req(`/api/conversations/${key}/messages?limit=${limit}`);
+      assert.equal(res.status, 200);
+      return res.json.items.at(-1).replyTo;
+    };
+    for (const size of [1, 20]) assert.deepEqual(await quote(size), { id, speakerName: null, text: '' });
+
+    insertAction(db, { ...send, id: 'a:eligible', args: { content: 'Local sk-synthetic-secret-value-999 ' + 'x'.repeat(160) } });
+    const excerpt = await quote(1);
+    assert.equal(excerpt.needsVerification, true);
+    assert.match(excerpt.text, /^Local /);
+    assert.doesNotMatch(excerpt.text, /sk-synthetic/);
+    assert.equal(excerpt.text.length, 120);
+    assert.deepEqual(await quote(20), excerpt);
+  } finally {
+    db.close();
+    await env.close();
+  }
+});
+
 test('cross-page echo dedup, on-demand cross-page quotes, edited latest version & cross-chat non-binding', async () => {
   const env = await createEnv();
   try {
