@@ -4,6 +4,7 @@ import { fauxAssistantMessage as answer, fauxToolCall as call, type FauxResponse
 import { ThoughtTimeoutError } from '../src/attention-health.js';
 import { contextIdentity } from '../src/brain.js';
 import { toModelMessages } from '../src/context.js';
+import { ActionNotDispatchedError } from '../src/platform.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { thoughtXrayRuns } from '../src/webui/public/reply-status.js';
 import { event, fixture, qqEvent, textMsg } from './helpers.js';
@@ -54,30 +55,103 @@ for (const reply of [true, false]) {
     assert.ok(saved.messages.some(m => m.role === 'toolResult' && m.toolName === (reply ? 'qq_main__send_private_msg' : 'recall')));
     if (reply) assert.match(JSON.stringify(saved.messages), /Found it.*success/);
     assert.deepEqual(logs.filter(log => log.kind === 'thought_turn_limit').map(log => log.data),
-      [{ runId: settled.runId, owner: 'main', calls: 16, actedChat: reply }]);
+      reply ? [] : [{ runId: settled.runId, owner: 'main', calls: 16, actedChat: false }]);
   });
 }
 
-test('a capped thought keeps its receipt and reports a successful chat action across observations', async t => {
+test('a blocked repeat on the last call ends silently and folds the earlier lookup', async t => {
   const f = fixture(); t.after(() => f.store.close());
   f.cfg.limits.maxTurnsPerRun = 2;
   privateMessage(f);
-  f.faux.setResponses([
-    async () => {
-      event(f.store, 'Another conversation', 200);
-      assert.ok(await f.brain.steer(f.store.claim(1)!));
-      return answer(send());
-    },
-    () => answer(call('recall', { query: 'elsewhere' })),
-  ]);
+  const lookup = () => answer(call('recall', { query: 'same search' }));
+  f.faux.setResponses([lookup(), lookup()]);
   await f.brain.run(f.store.claim(1)!);
+  assert.equal(f.faux.state.callCount, 2);
   const logs = f.store.logs(100);
-  const settled = logs.find(log => log.kind === 'thought_xray')!.data as { runId: string; outcome: string };
-  assert.equal(settled.outcome, 'acted');
-  assert.deepEqual(logs.filter(log => log.kind === 'thought_turn_limit').map(log => log.data),
-    [{ runId: settled.runId, owner: 'main', calls: 2, actedChat: true }]);
-  assert.match(JSON.stringify(f.brain.agent.state.messages), /Found it.*success/);
+  assert.equal((logs.find(log => log.kind === 'thought_xray')!.data as { outcome: string }).outcome, 'silent');
+  assert.ok(!logs.some(log => log.kind === 'thought_turn_limit'));
+  assert.doesNotMatch(JSON.stringify(f.store.loadContext(contextIdentity(f.cfg, f.tools))!.messages), /same search/);
 });
+
+for (const mixed of [true, false]) {
+  test(`a final ${mixed ? 'lookup beside a send' : 'failed send'} still needs another call`, async t => {
+    const f = fixture(mixed ? undefined : { execute: async () => { throw new ActionNotDispatchedError('Offline'); } });
+    t.after(() => f.store.close());
+    f.cfg.limits.maxTurnsPerRun = 1;
+    privateMessage(f);
+    f.faux.setResponses([answer(mixed ? [call('recall', { query: 'search' }), send()] : send())]);
+    await f.brain.run(f.store.claim(1)!);
+    assert.deepEqual(f.store.actions().map(a => a.status), [mixed ? 'success' : 'failed']);
+    const logs = f.store.logs(100);
+    const settled = logs.find(log => log.kind === 'thought_xray')!.data as { runId: string; outcome: string };
+    assert.equal(settled.outcome, mixed ? 'acted' : 'error');
+    assert.deepEqual(logs.filter(log => log.kind === 'thought_turn_limit').map(log => log.data),
+      [{ runId: settled.runId, owner: 'main', calls: 1, actedChat: mixed }]);
+  });
+}
+
+for (const calls of [1, 2]) {
+  test(`a capped thought keeps its send when ${calls === 1 ? 'steering is queued' : 'a later lookup needs another call'}`, async t => {
+    const f = fixture(); t.after(() => f.store.close());
+    f.cfg.limits.maxTurnsPerRun = calls;
+    privateMessage(f);
+    f.faux.setResponses([
+      async () => {
+        event(f.store, 'Another conversation', 200);
+        assert.ok(await f.brain.steer(f.store.claim(1)!));
+        return answer(send());
+      },
+      () => answer(call('recall', { query: 'elsewhere' })),
+    ]);
+    await f.brain.run(f.store.claim(1)!);
+    const logs = f.store.logs(100);
+    const settled = logs.find(log => log.kind === 'thought_xray')!.data as { runId: string; outcome: string };
+    assert.equal(settled.outcome, 'acted');
+    assert.deepEqual(logs.filter(log => log.kind === 'thought_turn_limit').map(log => log.data),
+      [{ runId: settled.runId, owner: 'main', calls, actedChat: true }]);
+    assert.match(JSON.stringify(f.brain.agent.state.messages), /Found it.*success/);
+  });
+}
+
+for (const [spare, history] of [[0, false], [5, false], [20, false], [0, true]] as const) {
+  test(`with ${spare} tokens spare${history ? ' and earlier history' : ''} the last request is byte-identical to the uncapped request`, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const f = fixture(); t.after(() => f.store.close());
+    if (history) {
+      event(f.store, 'Earlier observation');
+      f.faux.setResponses([answer('Earlier note')]);
+      await f.brain.run(f.store.claim(1)!);
+    }
+    const source = privateMessage(f);
+    f.cfg.limits.maxTurnsPerRun = null;
+    let uncapped = '';
+    const capture: FauxResponseFactory = ({ messages }) => {
+      uncapped = JSON.stringify(messages);
+      f.brain.cancelThought();
+      return answer('');
+    };
+    // Measure this fixture, then replay the same observation under the tighter budget.
+    const measure = async () => {
+      f.faux.setResponses([capture]);
+      await assert.rejects(f.brain.run(f.store.claim(1)!));
+      f.store.releaseClaims();
+      return f.store.logs(100).find(log => log.kind === 'context_budget')!.data as { inputBudget: number; tokens: number };
+    };
+    const initial = await measure();
+    f.cfg.limits.contextSafetyTokens += initial.inputBudget - initial.tokens - spare;
+    const tight = await measure();
+    assert.equal(tight.inputBudget - tight.tokens, spare);
+    if (history) assert.match(uncapped, /Earlier observation.*Earlier note/);
+    f.cfg.limits.maxTurnsPerRun = 1;
+    f.faux.setResponses([({ messages }) => {
+      assert.equal(JSON.stringify(messages), uncapped);
+      return answer('Done');
+    }]);
+    await f.brain.run(f.store.claim(1)!);
+    assert.equal(f.faux.state.callCount, history ? 4 : 3);
+    assert.equal(f.store.event(source.id)?.status, 'processed');
+  });
+}
 
 test('one call and unlimited calls share a byte-identical prefix and a voluntary stop stays silent', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });

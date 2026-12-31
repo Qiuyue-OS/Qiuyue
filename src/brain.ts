@@ -294,6 +294,7 @@ export class PiBrain implements Brain {
   private seen = new Set<string>();
   /** The tools the reply being carried out calls. */
   private batch: string[] = [];
+  private batchNeedsFollowUp = false;
   /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
   private repeatedCalls = new Set<string>();
   /** Last observed advancing cursor for sequential read-only stateful readers, keyed by call signature. */
@@ -555,16 +556,9 @@ export class PiBrain implements Brain {
         // Main thoughts use the full budget while idle compaction runs separately.
         // Reviews have no idle period, so still make room on their first request.
         const limit = owner === 'review' && first ? Math.floor(budget * config.compaction.idleRatio) : budget;
-        let shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
-        // A foreground summary can itself spend the penultimate call. Only the outgoing request gets this delta.
-        const hint = !this.thought.reviewing && this.remainingCalls() === 1
-          ? runtimeMessage({ format: 'delta', lastStep: RUNTIME_FRAMES.lastThoughtStep }) : undefined;
-        const available = budget - (hint ? messageTokens(hint) : 0);
-        if (hint && shrunk.measured.tokens > available) {
-          shrunk = await this.compactor.shrink(shrunk.messages, available, available, currentModel, runtime, signal);
-        }
+        const shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
         messages = shrunk.messages;
-        if (shrunk.measured.tokens > available) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
+        if (shrunk.measured.tokens > budget) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
         const selection = this.runtimeSnapshot !== view ? this.runtimeSnapshot : visible;
         // Re-selected memories already present in the prefix are still relevant to this thought.
         this.requestSources.clear();
@@ -590,8 +584,11 @@ export class PiBrain implements Brain {
           if (recalled.has(memory.id) && !this.broughtToMind.has(memory.id)) this.pendingRecalls.set(memory.id, similarity);
         }
         this.xray?.prepare(selection, this.observations, this.pendingRecalls);
-        const request = hint ? [...messages, hint] : messages;
-        const measured = hint ? this.meter.measure(request, route) : shrunk.measured;
+        // A summary can spend the penultimate call. Use only space left in the prepared request for the reminder.
+        const hint = !this.thought.reviewing && this.remainingCalls() === 1
+          ? runtimeMessage({ format: 'delta', lastStep: RUNTIME_FRAMES.lastThoughtStep }) : undefined;
+        const request = hint && shrunk.measured.tokens + messageTokens(hint) <= budget ? [...messages, hint] : messages;
+        const measured = request === messages ? shrunk.measured : this.meter.measure(request, route);
         store.log('context_budget', { runId: this.runId, owner, ...measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
         if (this.subscriptionSession) await this.subscriptionSession.wait(signal);
         ensureCurrent(store, this.thought, signal);
@@ -681,9 +678,14 @@ export class PiBrain implements Brain {
         }
         this.phase = 'acting';
         this.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []);
+        this.batchNeedsFollowUp = false;
         if (this.batch.includes('recall')) this.thought.recallBudget = this.recallOutputBudget(event.message);
       }
-      if (event.type === 'tool_execution_end') this.xray?.endTool(event.toolCallId, event.result?.details);
+      if (event.type === 'tool_execution_end') {
+        // Pi ends a batch only if every result terminates it. The transcript omits this flag.
+        if (this.batch.length && event.result?.terminate !== true) this.batchNeedsFollowUp = true;
+        this.xray?.endTool(event.toolCallId, event.result?.details);
+      }
       if (event.type === 'tool_execution_start') {
         if (isValidToolName(event.toolName)) {
           this.xray?.startTool(event.toolCallId, event.toolName);
@@ -781,10 +783,8 @@ export class PiBrain implements Brain {
     return Math.max(0, (this.config.limits.maxTurnsPerRun ?? Infinity) - this.turns);
   }
   private recordTurnLimit(actedChat = false): boolean {
-    const last = this.lastAssistant;
-    if (this.remainingCalls() > 0 || !last || this.preempted) return false;
-    // A normal no-tool reply is the model's own decision to stop, even on the last call.
-    if (last.stopReason !== 'length' && !last.content.some(block => block.type === 'toolCall' && isValidToolName(block.name))) return false;
+    if (this.remainingCalls() > 0 || !this.lastAssistant || this.preempted) return false;
+    if (!this.batchNeedsFollowUp && !this.agent.hasQueuedMessages()) return false;
     this.store.log('thought_turn_limit', { runId: this.runId, owner: this.owner, calls: this.turns, actedChat });
     return true;
   }
