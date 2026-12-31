@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useErrorBoundary, useLayoutEffect } from 'preact/hooks';
 import { canLeavePage, PageSections } from './navigation.js';
-import { api, Badge, failed, getLang, html, Modal, setLang, t, toast, Toasts, useCallback, useEffect, useRef, useState } from './lib.js';
+import { api, Badge, failed, getLang, html, setLang, t, toast, Toasts, useCallback, useEffect, useRef, useState } from './lib.js';
 import { runtimeState } from './runtime-state.js';
 import { changedFilesLabel, pendingRestartTitle, ServiceActionModal, useServiceAction } from './service-actions.js';
 import { Appearance } from './appearance.js';
@@ -25,14 +25,9 @@ function readRoute() {
   return route;
 }
 
-function readCollapsed() {
-  try {
-    const saved = JSON.parse(localStorage.getItem('qiuyue.nav.collapsed'));
-    return Array.isArray(saved) ? saved : [];
-  } catch { return []; }
-}
-
 const [daily, ...management] = groups;
+const dailyPages = daily.items.filter(page => !page.utility);
+const managementPages = management.flatMap(group => group.items);
 
 function ResidentIcon({ name }) {
   const [portrait, setPortrait] = useState(null);
@@ -72,34 +67,73 @@ function ResidentIdentity({ name, showIcon, dbId, state, admin }) {
   </div>`;
 }
 
-function Navigation({ route, desktop, collapsed, toggle, onSelect }) {
-  return html`<nav aria-label=${t('Main navigation', '主导航')}>
-    ${management.map(group => {
-      const id = (onSelect ? 'mobile-' : 'side-') + group.id;
-      const here = route.page.group === group.id;
-      const expanded = !group.collapsible || here || !collapsed.includes(group.id);
-      return html`<div key=${group.id} class="nav-group">
-        ${group.collapsible ? html`<button class="nav-label fold-toggle" type="button" aria-controls=${id}
-          aria-expanded=${expanded} aria-disabled=${here} onClick=${() => { if (!here) toggle(group.id); }}>
-          ${group.label()}
-        </button>` : html`<div class="nav-label">${group.label()}</div>`}
-        <div id=${id} hidden=${!expanded}>
-          ${group.items.map(page => html`
-            <a key=${page.id} href=${'#/' + page.id} onClick=${onSelect}
-              class=${page.id === route.entryId ? 'active' : ''} aria-current=${page.id === route.entryId ? 'page' : undefined}>
-              <${Icon} name=${page.icon} /><span>${page.label()}</span>
-            </a>`)}
-        </div>
-      </div>`;
-    })}
-  </nav>
-  <div class="side-foot">
+function Navigation({ route, admin }) {
+  const [open, setOpen] = useState(false);
+  const root = useRef(null);
+  const trigger = useRef(null);
+  const current = admin ? managementPages.find(page => page.id === route.entryId) : route.page;
+  const label = current.compact?.() ?? current.label();
+
+  useLayoutEffect(() => { setOpen(false); }, [route]);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const outside = event => { if (!root.current?.contains(event.target)) setOpen(false); };
+    const escape = event => {
+      if (event.key === 'Escape') {
+        setOpen(false);
+        trigger.current?.focus();
+      }
+    };
+    const resized = () => setOpen(false);
+    const compact = matchMedia('(max-width: 980px)');
+    compact.addEventListener('change', resized);
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', outside);
+    document.addEventListener('keydown', escape);
+    return () => {
+      compact.removeEventListener('change', resized);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', outside);
+      document.removeEventListener('keydown', escape);
+    };
+  }, [open]);
+
+  const select = event => {
+    if (!open) return;
+    setOpen(false);
+    // In-page changes and the current link don't move focus to a new heading.
+    if (event.currentTarget.hash === '#/' + route.page.id) trigger.current?.focus();
+  };
+  // Keep the two rows in the same grid cell for the transition. Only the active
+  // one participates in keyboard navigation and the accessibility tree.
+  const links = (pages, name, active) => html`<div class=${'nav-links ' + name}
+    inert=${!active} aria-hidden=${active ? undefined : 'true'}>
+    ${pages.map(page => html`<a key=${page.id} href=${'#/' + page.id} onClick=${select}
+      aria-current=${page.id === route.entryId ? 'page' : undefined} aria-label=${page.label()} title=${page.label()}>
+      <${Icon} name=${page.icon} /><span class="nav-full">${page.label()}</span>
+      ${page.compact && page.group !== 'daily' && getLang() === 'en' && html`<span class="nav-short">${page.compact()}</span>`}
+    </a>`)}
+  </div>`;
+  return html`<div class="nav-slot" ref=${root}>
+    <button class="ghost nav-trigger" ref=${trigger} type="button" aria-expanded=${open} aria-controls="primary-nav"
+      aria-label=${t(`${current.label()}, navigation`, `${current.label()}，切换页面`)} onClick=${() => setOpen(!open)}>
+      <span key=${admin ? 'admin' : 'daily'}>${label}</span><${Icon} name="next" />
+    </button>
+    <nav id="primary-nav" class="primary-nav" aria-label=${admin ? t('Management', '管理') : daily.label()}>
+      ${links(dailyPages, 'daily-nav', !admin)}
+      ${links(managementPages, 'management-nav', admin)}
+    </nav>
+  </div>`;
+}
+
+function ManagementFooter({ desktop }) {
+  return html`<footer class="management-footer">
     ${desktop?.desktop ? html`
       ${isDesktopShell() ? html`<button type="button" class="ghost" onClick=${() => openDataDir().catch(failed)}><${Icon} name="folder" />${t('Data folder', '打开数据目录')}</button>` : null}
-      <a href="#/config/desktop" onClick=${onSelect}><${Icon} name="sliders" />${t('Desktop settings', '桌面设置')}</a>
-    ` : html`<a href="#/overview/logs" onClick=${onSelect}><${Icon} name="pulse" />${t('Runtime log', '运行日志')}</a>`}
-    ${desktop?.version ? html`<span class="side-muted">Qiuyue OS v${desktop.version}${desktop.portable ? t(' · Portable', ' · 便携') : ''}</span>` : null}
-  </div>`;
+      <a href="#/config/desktop"><${Icon} name="sliders" />${t('Desktop settings', '桌面设置')}</a>
+    ` : html`<a href="#/overview/logs"><${Icon} name="pulse" />${t('Runtime log', '运行日志')}</a>`}
+    ${desktop?.version ? html`<span>Qiuyue OS v${desktop.version}${desktop.portable ? t(' · Portable', ' · 便携') : ''}</span>` : null}
+  </footer>`;
 }
 
 function disconnected(message = '', state = 'disconnected') {
@@ -196,12 +230,7 @@ function PageBoundary({ children }) {
 export function App({ initial }) {
   const [route, setRoute] = useState(readRoute);
   const current = route.page;
-  const [collapsed, setCollapsed] = useState(readCollapsed);
-  const toggle = id => {
-    const next = collapsed.includes(id) ? collapsed.filter(item => item !== id) : [...collapsed, id];
-    setCollapsed(next);
-    try { localStorage.setItem('qiuyue.nav.collapsed', JSON.stringify(next)); } catch { /* Optional preference. */ }
-  };
+  const lastDaily = useRef('#/now');
   const { overview, error, refresh } = useOverview(initial);
   const accessLost = error?.status === 401 || error?.status === 403;
   const [wizardActive, setWizardActive] = useState(() => shouldOpenSetup(initial, location.hash));
@@ -214,7 +243,6 @@ export function App({ initial }) {
     person.current = { ref, session: draftSession.id };
     location.hash = '#/memories/people';
   };
-  const [menuOpen, setMenuOpen] = useState(false);
   const [restartOpen, setRestartOpen] = useState(false);
   const [localChatOpen, setLocalChatOpen] = useState(false);
 
@@ -241,7 +269,6 @@ export function App({ initial }) {
         const leave = await canLeavePage();
         if (location.hash !== target) return;
         if (!leave) {
-          setMenuOpen(false);
           person.current = null;
           history.replaceState(null, '', previous || '#/overview');
           return;
@@ -252,8 +279,8 @@ export function App({ initial }) {
       }
       if (next.page.id !== 'memories' || next.subtab !== 'people') person.current = null;
       focusHeading.current = current !== next.page;
+      if (current.group === 'daily' && next.page.group !== 'daily') lastDaily.current = previous;
       previous = location.hash;
-      setMenuOpen(false);
       setRoute(next);
     };
     addEventListener('hashchange', change);
@@ -341,17 +368,12 @@ export function App({ initial }) {
     if (current.id !== 'overview') location.hash = '#/overview';
   };
 
-  const navigation = { route, desktop, collapsed, toggle };
   const admin = current.group !== 'daily';
-  // Choosing the existing address has no hashchange to dismiss the menu.
-  const selectMobile = event => {
-    if (event.currentTarget.hash === location.hash) setMenuOpen(false);
-  };
+  const switchLabel = admin ? t('Back to daily life', '返回日常') : t('Manage', '管理');
+  const repairLabel = t('Check config', '修复配置');
   return html`<div class=${current.id === 'conversations' ? 'workspace conversation-workspace' : 'workspace'}>
       <header class="topbar">
         <div class="row panel-identity">
-          ${admin && html`<button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
-            aria-label=${t('Open navigation', '打开导航')} onClick=${() => setMenuOpen(true)}><${Icon} name="menu" /></button>`}
           <${ResidentIdentity} name=${panelLabel} showIcon=${!accessLost && overview.config.valid}
             dbId=${overview.forgetRevision?.dbId} state=${state} admin=${admin} />
           ${state.liveNotice ? html`<span class="live-notice" role="status" title=${state.liveNotice.title} aria-label=${state.liveNotice.label}>
@@ -359,20 +381,18 @@ export function App({ initial }) {
             <span class="live-notice-text">${state.liveNotice.label}</span>
           </span>` : null}
         </div>
-        <nav class="daily-nav" aria-label=${daily.label()}>
-          ${daily.items.filter(page => !page.utility).map(page => html`<a key=${page.id} href=${'#/' + page.id}
-            aria-current=${current.id === page.id ? 'page' : undefined}>${page.compact
-              ? html`<span class="nav-full">${page.label()}</span><span class="nav-short">${page.compact()}</span>`
-              : page.label()}</a>`)}
-        </nav>
+        <${Navigation} route=${route} admin=${admin} />
         <div class="row topbar-right">
           ${daily.items.filter(page => page.utility).map(page => html`<a key=${page.id} href=${'#/' + page.id}
             class="area-link" aria-current=${current.id === page.id ? 'page' : undefined} aria-label=${page.label()}>
             <${Icon} name=${page.icon} /><span>${page.label()}</span></a>`)}
-          <a href="#/overview" class="area-link" aria-current=${admin ? 'page' : undefined} aria-label=${t('Manage', '管理')}>
-            <${Icon} name="config" /><span>${t('Manage', '管理')}</span></a>
+          <a href=${admin ? lastDaily.current : '#/overview'} class="area-link mode-switch"
+            data-mode=${admin ? 'daily' : 'manage'} aria-label=${switchLabel} title=${switchLabel}>
+            <${Icon} name=${admin ? 'previous' : 'config'} /><span>${admin ? t('Daily life', '返回日常') : switchLabel}</span>
+            <span class="mode-short">${admin ? t('Daily', '日常') : switchLabel}</span></a>
           ${!overview.config.valid && overview.onboarding?.configExists
-            ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
+            ? html`<a class="repair-link" href="#/config/raw" title=${repairLabel} aria-label=${repairLabel}>
+                <${Icon} name="alert" /><${Badge} kind="bad">${repairLabel}<//></a>`
             : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
                 onClick=${handlePendingRestart}><${Icon} name="refresh" /><span>${t('Restart needed', '待重启')}</span></button>` : null}
           ${!accessLost && html`<${LifeCompanion} workbench data=${{
@@ -386,9 +406,6 @@ export function App({ initial }) {
         </div>
       </header>
     <div class=${admin ? 'shell' : 'daily-shell'}>
-      ${admin && html`<aside class="side">
-        <${Navigation} ...${navigation} />
-      </aside>`}
       <main class="content" id="panel-content">
         ${updateInfo?.updateAvailable && !updateDismissed ? html`
           <div class="update-banner">
@@ -419,10 +436,8 @@ export function App({ initial }) {
         />
         <//>
       </main>
+      ${admin && html`<${ManagementFooter} desktop=${desktop} />`}
     </div>
-    ${menuOpen ? html`<${Modal} class="nav-dialog" restoreFocus=${() => !focusHeading.current} title=${t('Qiuyue OS', '秋月 OS')} onClose=${() => setMenuOpen(false)}>
-      <div class="mobile-navigation"><${Navigation} ...${navigation} onSelect=${selectMobile} /></div>
-    <//>` : null}
     ${localChatOpen && localChatInstance && !accessLost ? html`<${AppViewModal}
       key=${JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, localChatInstance.accountId])}
       stale=${Boolean(error)}

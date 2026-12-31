@@ -394,7 +394,7 @@ test('topbar removes the redundant sync-button while keeping nav-trigger and res
 
   assert.doesNotMatch(mainSrc, /sync-button/);
   assert.doesNotMatch(css, /\.sync-button\b/);
-  assert.match(css, /\.panel-identity\s+\.nav-trigger\b/);
+  assert.match(css, /button\.nav-trigger\b/);
   assert.match(css, /\.topbar-right\s+\.restart-badge\b/);
   assert.match(css, /\.topbar-right\s+\.restart-badge:hover:not\(:disabled\)/);
   assert.match(css, /\.topbar-right\s+\.restart-badge:focus-visible\b/);
@@ -540,13 +540,31 @@ test('topbar hides pending-restart badge when no files changed since daemon star
   assert.equal(root.querySelector('.topbar .restart-badge'), null);
 });
 
-test('the management sidebar starts with navigation and has one Overview link', async t => {
-  const { root } = await mountShell(t);
-  const side = root.querySelector('.side');
-  assert.ok(side);
-  assert.ok(side.firstElementChild?.matches('nav'));
-  assert.equal(side.querySelectorAll('a[href="#/overview"]').length, 1);
-  assert.equal(side.querySelector('nav a')?.textContent?.trim(), '运行总览');
+test('the same topbar switches modes, preserves the last daily location and highlights parent entries', async t => {
+  const { root, navigate, refresh } = await mountShell(t);
+  const mode = () => root.querySelector('.mode-switch')!.getAttribute('href');
+  const active = () => root.querySelector('.primary-nav [aria-current]')?.getAttribute('href');
+  const nav = root.querySelector('.primary-nav');
+  assert.ok(nav);
+  assert.equal(root.querySelector('.side'), null);
+  assert.equal(mode(), '#/now');
+  assert.equal(active(), '#/overview');
+  assert.equal(nav.querySelectorAll('.management-nav a').length, 7);
+  assert.equal(nav.querySelectorAll('.daily-nav[aria-hidden=true] a').length, 5);
+  assert.ok(root.querySelector('.management-footer [href="#/overview/logs"]'));
+  await navigate('#/chronicle/2026-05-10');
+  assert.equal(active(), '#/chronicle');
+  assert.equal(mode(), '#/overview');
+  assert.ok(nav.querySelector('.management-nav[aria-hidden=true]'));
+  assert.equal(root.querySelector('.management-footer'), null);
+  await navigate('#/overview');
+  await navigate('#/devices');
+  assert.equal(active(), '#/apps');
+  await navigate('#/participation');
+  assert.equal(active(), '#/config');
+  await refresh();
+  assert.equal(mode(), '#/chronicle/2026-05-10');
+  assert.equal(root.querySelector('.primary-nav'), nav);
 });
 
 test('topbar always shows identity name and true runtime state across overview subtabs and other pages', async t => {
@@ -702,7 +720,7 @@ test('SSE disconnect while running keeps Running primary state, and error/loadin
   assert.equal(root.querySelector('.topbar .live-notice'), null);
 });
 
-test('management and daily pages use the Conversations link without a separate Local Chat shortcut', async t => {
+test('daily and management menus share a disclosure without a separate Local Chat shortcut', async t => {
   const { root, document, navigate, emitLive, clickElement } = await mountShell(t);
   await emitLive({ type: 'snapshot', connected: true, status: { ready: true }, items: [] });
   const check = (nav: Element) => {
@@ -711,12 +729,14 @@ test('management and daily pages use the Conversations link without a separate L
   };
   for (const hash of ['#/chronicle', '#/overview', '#/apps']) {
     await navigate(hash);
-    assert.ok(root.querySelector('.daily-nav [href="#/conversations"]'), hash);
+    const trigger = root.querySelector('.nav-trigger')!;
+    const menu = document.getElementById(trigger.getAttribute('aria-controls')!)!;
+    assert.equal(trigger.getAttribute('aria-expanded'), 'false');
+    await clickElement(trigger, 'open mobile navigation');
+    assert.equal(trigger.getAttribute('aria-expanded'), 'true');
+    assert.equal(!!menu.querySelector('.nav-links:not([aria-hidden]) [href="#/conversations"]'), hash === '#/chronicle');
     check(root.querySelector('.topbar')!);
-    if (hash !== '#/chronicle') check(root.querySelector('.side')!);
   }
-  await clickElement(root.querySelector('.nav-trigger'), 'open mobile navigation');
-  check(document.querySelector('.mobile-navigation')!);
 });
 
 test('the Conversations fallback requires a ready Local Chat instance', async t => {

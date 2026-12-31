@@ -215,6 +215,14 @@ async function run(width, lang, colorScheme) {
   const visible = text => page.getByText(text, { exact: true }).first().waitFor();
   const row = i => page.locator('.conversation-row').nth(i);
   const back = () => page.locator('.conversation-back').click();
+  const dailyPage = async id => {
+    if (new URL(page.url()).hash === '#/overview') await page.locator('.mode-switch[data-mode=daily]').click();
+    await page.locator('.daily-nav:not([aria-hidden])').waitFor({ state: 'attached' });
+    if (await page.locator('.nav-trigger').isVisible()) await page.locator('.nav-trigger').click();
+    const link = `.daily-nav a[href="#/${id}"]`;
+    await page.locator(link).click();
+    await page.locator(link + '[aria-current=page]').waitFor({ state: 'attached' });
+  };
   const input = page.locator('.thread-dock textarea');
   try {
     assert.ok((await context.request.post(base + '/login', { form: { token: operator } })).ok());
@@ -262,12 +270,12 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('a[href="/life"]').count(), 0);
     assert.equal(await page.locator('.side').count(), 0);
     quiet = true;
-    await page.locator('.daily-nav a[href="#/now"]').click();
+    await dailyPage('now');
     await page.locator('.now-quiet').waitFor();
     assert.equal(await input.inputValue(), 'same room only');
     assert.equal(await page.locator('.now-entry').count(), 0);
     home = false;
-    await page.locator('.daily-nav a[href="#/conversations"]').click();
+    await dailyPage('conversations');
     if (mobile) await row(0).click();
     await page.locator('.thread-head').waitFor();
     assert.equal(await input.inputValue(), 'same room only');
@@ -307,7 +315,7 @@ async function run(width, lang, colorScheme) {
     await page.locator('.autonomous-feed .feed-filters button').nth(2).click();
     await page.waitForFunction(() => document.querySelectorAll('.moment').length === 1);
     await page.goto(base + '/#/overview');
-    await page.locator('.daily-nav a[href="#/conversations"]').click();
+    await dailyPage('conversations');
     if (mobile) await row(0).click();
     await input.waitFor();
     assert.equal(await page.locator('.conversation-message.mine').count(), 2);

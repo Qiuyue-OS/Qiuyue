@@ -156,7 +156,7 @@ async function visitAll() {
           assert.deepEqual([body.x, body.width], [x, width], 'Chronicle content aligns with its heading');
         }
       }
-      const active = page.locator(id === 'library' ? '.area-link[aria-current=page]' : daily ? '.daily-nav [aria-current=page]' : '.side nav a.active[aria-current=page]');
+      const active = page.locator(id === 'library' ? '.area-link[aria-current=page]' : daily ? '.daily-nav [aria-current=page]' : '.management-nav a[aria-current=page]');
       assert.equal(await active.getAttribute('href'), '#/' + (parents[id] ?? id), route);
       await checkSections(page, id);
       await page.waitForFunction(title => document.title.startsWith(title + ' · '), id === 'models' ? 'Models & keys' : id === 'now' ? 'Now' : expected);
@@ -170,12 +170,8 @@ async function visitAll() {
 async function keyboard(lang, mobile) {
   const page = await open(mobile ? 390 : 1440, mobile ? 844 : 900, 'light', lang);
   const text = (en, zh) => lang === 'zh' ? zh : en;
-  const side = page.locator(mobile ? '.mobile-navigation' : '.side');
-  const nav = side.getByRole('navigation', { name: text('Main navigation', '主导航') });
-  const button = name => nav.getByRole('button', { name, exact: true });
-  const manage = button(text('Manage', '管理'));
-  const maintenance = button(text('Maintenance', '维护'));
-  const trigger = page.getByRole('button', { name: text('Open navigation', '打开导航') });
+  const nav = page.locator('.primary-nav');
+  const trigger = page.locator('.nav-trigger');
   const keys = page.keyboard;
   const tabTo = async (locator, backwards = false) => {
     await locator.waitFor();
@@ -193,53 +189,57 @@ async function keyboard(lang, mobile) {
     await page.locator('main h1[tabindex="-1"]:focus').waitFor();
     assert.equal(await page.locator('main h1').innerText(), name);
     assert.equal(await page.evaluate(() => scrollY), 0);
-    assert.equal(await page.locator('.side nav [aria-current=page]').getAttribute('href'), '#/' + (parents[id] ?? id));
+    assert.equal(await page.locator('.management-nav [aria-current=page]').getAttribute('href'), '#/' + (parents[id] ?? id));
     await checkSections(page, id);
   };
   assert.equal(await page.locator('h1:focus').count(), 0, 'first load');
   if (mobile) {
+    assert.equal(await nav.isVisible(), false);
     await tabTo(trigger);
     await keys.press('Enter');
-    await page.getByRole('dialog').waitFor();
+    await nav.waitFor();
+    await keys.press('Tab');
+    assert.equal(await nav.locator('a:focus').getAttribute('href'), '#/overview');
+    await keys.press('Escape');
+    assert.ok(await trigger.evaluate(node => document.activeElement === node));
+    await keys.press('Space');
+    await nav.waitFor();
     await page.evaluate(() => {
       window.returnedToMenu = false;
       document.querySelector('.nav-trigger').addEventListener('focus', () => { window.returnedToMenu = true; });
     });
   }
   const verifySize = async () => {
-    const container = mobile ? page.locator('.nav-dialog .modal') : side;
-    const size = await container.evaluate(node => ({
+    assert.equal(await nav.getByRole('link').count(), 7);
+    assert.equal(await page.locator('.side').count(), 0);
+    const header = await page.locator('.topbar').evaluate(node => {
+      const rect = selector => node.querySelector(selector).getBoundingClientRect();
+      const slot = rect('.nav-slot');
+      return {
+        height: node.offsetHeight,
+        fits: rect('.identity-name').width > 0 && rect('.resident-state').right <= slot.left
+          && slot.right <= rect('.topbar-right').left && rect('.topbar-right').right <= node.getBoundingClientRect().right,
+      };
+    });
+    assert.deepEqual(header, { height: mobile ? 58 : 64, fits: true }, lang + ' ' + page.viewportSize().width);
+    const size = await nav.evaluate(node => ({
       height: node.clientHeight, content: node.scrollHeight,
       last: node.querySelector('a[href="#/workbench"]').getBoundingClientRect().bottom,
-      version: node.querySelector('.side-muted').getBoundingClientRect().bottom,
-      links: [...node.querySelectorAll('nav a[href^="#"]')].filter(link => link.getClientRects().length).length,
     }));
-    console.log(lang, page.viewportSize(), size);
     assert.equal(size.height, size.content);
-    assert.equal(size.links, 7);
-    assert.equal(await page.locator('.daily-nav a').count(), 5);
-    assert.ok(size.version <= page.viewportSize().height);
+    assert.ok(size.last <= page.viewportSize().height);
+    assert.ok(await page.locator('.management-footer a[href="#/config/desktop"]').isVisible());
   };
   await verifySize();
-  if (!mobile) {
-    await page.setViewportSize({ width: 1366, height: 768 });
+  for (const width of mobile ? [320, 390] : [981, 1181, 1366]) {
+    await page.setViewportSize({ width, height: 768 });
     await verifySize();
   }
-  await tabTo(manage);
-  assert.equal(await manage.getAttribute('aria-expanded'), 'true');
-  await keys.press('Space');
-  await nav.locator('button[aria-expanded=false]').waitFor();
-  assert.ok(await manage.evaluate(el => document.getElementById(el.getAttribute('aria-controls')).hidden));
-  await keys.press('Tab');
-  assert.ok(await maintenance.evaluate(el => el === document.activeElement));
-  await keys.press('Shift+Tab');
-  await keys.press('Enter');
-  assert.equal(await manage.getAttribute('aria-expanded'), 'true');
   await go(nav.getByRole('link', { name: text('Apps & accounts', '应用与账号') }), 'apps', text('Apps & accounts', '应用与账号'));
   await page.locator('.apps-filters').waitFor();
   assert.equal(await page.locator('main h1:focus').count(), 1, 'async loading preserves focus');
   if (mobile) {
-    assert.equal(await page.getByRole('dialog').count(), 0);
+    assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
     assert.equal(await page.evaluate(() => window.returnedToMenu), false);
   }
   const participation = text('Group participation', '群聊参与');
@@ -268,39 +268,64 @@ async function keyboard(lang, mobile) {
   await page.context().close();
 }
 
-async function preferencesAndFocus() {
+async function modesAndFocus() {
   const page = await open(1440, 900, 'dark');
-  const manage = page.locator('.side').getByRole('button', { name: 'Manage', exact: true });
-  const maintenance = page.locator('.side').getByRole('button', { name: 'Maintenance' });
-  await manage.click();
-  await maintenance.click();
-  await page.reload();
-  assert.equal(await manage.getAttribute('aria-expanded'), 'false');
-  assert.equal(await maintenance.getAttribute('aria-expanded'), 'false');
-  await page.goto(base + '/#/devices');
-  await page.locator('.chat-devices').waitFor();
-  assert.equal(await manage.getAttribute('aria-expanded'), 'true');
-  assert.equal(await manage.getAttribute('aria-disabled'), 'true');
-  await page.locator('.daily-nav a[href="#/memories"]').click();
+  const toggle = page.locator('.mode-switch');
+  const topbar = page.locator('.topbar');
+  const daily = page.locator('.daily-nav');
+  const management = page.locator('.management-nav');
+  await page.evaluate(() => {
+    window.navTransitions = [];
+    document.addEventListener('transitionrun', event => {
+      if (event.target.matches('.nav-links') && event.propertyName === 'opacity') window.navTransitions.push(event.target.className);
+    });
+  });
+  await toggle.click();
+  await page.waitForURL(base + '/#/now');
+  await page.waitForFunction(() => window.navTransitions.length === 2);
+  assert.ok(await management.evaluate(nav => nav.inert));
+  assert.equal(await topbar.getByRole('navigation').getByRole('link').count(), 5);
+  await daily.locator('a[href="#/memories"]').click();
   await page.locator('main h1:focus').waitFor();
   assert.equal(await page.locator('main h1').evaluate(node => getComputedStyle(node).outlineStyle), 'none');
-  assert.equal(await manage.count(), 0);
-  await page.locator('.daily-nav a[href="#/gallery"]').focus();
+  await daily.locator('a[href="#/gallery"]').focus();
   await page.keyboard.press('Enter');
   await page.locator('main h1:focus').waitFor();
-  assert.equal(await page.locator('.daily-nav [aria-current]').getAttribute('href'), '#/gallery');
+  assert.equal(await daily.locator('[aria-current]').getAttribute('href'), '#/gallery');
+  await page.goto(base + '/#/memories/people');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await toggle.click();
+  await page.waitForURL(base + '/#/overview');
+  await page.locator('.overview-head').waitFor();
+  assert.ok(await daily.evaluate(nav => nav.inert));
+  assert.equal(await management.evaluate(nav => nav.getAnimations().length), 0);
+  await management.locator('[href="#/apps"]').click();
+  await page.locator('.apps-filters').waitFor();
+  await toggle.click();
+  await page.waitForURL(base + '/#/memories/people');
   await page.locator('.theme-trigger').click();
   await page.goto(base + '/#/config');
   await page.locator('.config-layout').waitFor();
   assert.ok(await page.getByRole('dialog').evaluate(node => node.contains(document.activeElement)));
   await page.keyboard.press('Escape');
-  await page.evaluate(() => localStorage.setItem('qiuyue.nav.collapsed', '{'));
-  await page.reload();
-  assert.equal(await maintenance.getAttribute('aria-expanded'), 'true');
-  await page.addInitScript(() => Object.defineProperty(window, 'localStorage', { get() { throw new Error('Storage disabled'); } }));
-  await page.reload();
-  await maintenance.click();
-  assert.equal(await maintenance.getAttribute('aria-expanded'), 'false');
+  await page.setViewportSize({ width: 390, height: 844 });
+  const trigger = page.locator('.nav-trigger');
+  await trigger.click();
+  await page.mouse.click(8, 100); // Outside the centered dropdown.
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  await toggle.click();
+  await page.waitForURL(base + '/#/memories/people');
+  await trigger.click();
+  assert.equal(await page.locator('.primary-nav').getByRole('link').count(), 5);
+  await daily.locator('[href="#/memories"]').click();
+  await page.waitForURL(base + '/#/memories');
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  await trigger.click();
+  await daily.locator('[href="#/memories"]').click();
+  assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+  await trigger.click();
+  await page.setViewportSize({ width: 1181, height: 844 });
+  await page.locator('.nav-trigger[aria-expanded=false]').waitFor({ state: 'attached' });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(base + '/#/conversations/local');
   await page.locator('.thread-head h1:focus').waitFor();
@@ -345,7 +370,7 @@ async function drafts() {
   const testDraft = async (path, field, link) => {
     const url = base + '/#/' + path;
     assert.equal(page.url(), url);
-    const active = page.locator('.side nav [aria-current=page]');
+    const active = page.locator('.management-nav [aria-current=page]');
     const highlight = await active.getAttribute('href');
     const draft = 'unsaved-value';
     await field.fill(draft);
@@ -391,9 +416,9 @@ async function drafts() {
     return select.getBoundingClientRect().bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
   });
   assert.ok((await manual.boundingBox()).y > outlineBottom, 'Manual input must clear the conversation picker’s focus outline');
-  await testDraft('participation/local/desk', manual, page.locator('.side nav a[href="#/apps"]'));
+  await testDraft('participation/local/desk', manual, page.locator('.management-nav a[href="#/apps"]'));
   await page.goto(base + '/#/config');
-  await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator('.side nav a[href="#/apps"]'));
+  await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator('.management-nav a[href="#/apps"]'));
   await page.locator('.app-card a[href="#/devices"]').click();
   await page.waitForURL(base + '/#/devices');
   await testDraft('devices', page.getByLabel('Device name', { exact: true }), page.locator('.chat-devices a[href="#/apps"]'));
@@ -522,7 +547,7 @@ try {
     for (const lang of ['en', 'zh']) for (const mobile of [false, true]) await keyboard(lang, mobile);
     await switchTargets();
     await drafts();
-    await preferencesAndFocus();
+    await modesAndFocus();
   }
   assert.deepEqual(errors, []);
 } finally {
