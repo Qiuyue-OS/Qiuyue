@@ -121,8 +121,11 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .message-record .record-row > summary { display: flex; align-items: center; gap: var(--space-inline); flex-wrap: wrap; padding: 1px 0; }
 .message-record .record-row .tech-fields { padding: var(--space-small) var(--space-field); border-radius: var(--radius-control); background: var(--panel); }
 .message-record .verify { color: var(--warn); }
-.thread-readonly { border-top: 1px solid var(--line); padding: var(--space-group) var(--space-field); font-size: var(--type-label); text-align: center; color: var(--muted); background: var(--panel); }
-.thread-readonly .ui-icon { margin-right: var(--space-compact); }
+.thread-readonly {
+  display: flex; align-items: center; justify-content: center; gap: var(--space-compact);
+  border-top: 1px solid var(--line); padding: var(--space-group) var(--space-field);
+  font-size: var(--type-label); text-align: center; color: var(--muted); background: var(--panel);
+}
 .thread-dock { flex: none; max-height: 52%; overflow: auto; padding: var(--space-control) var(--space-block) var(--space-panel); }
 .thread-dock .local-chat-composer { max-width: 856px; margin-inline: auto; }
 .thread-dock .local-chat-speakers .speaker-id { display: none; }

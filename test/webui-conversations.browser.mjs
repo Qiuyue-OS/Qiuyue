@@ -356,6 +356,15 @@ async function run(width, lang, colorScheme) {
     if (mobile) await back();
     await row(1).click();
     await page.locator('.thread-readonly').waitFor();
+    const offset = await page.locator('.thread-readonly').evaluate(footer => {
+      const icon = footer.querySelector('.ui-icon');
+      const label = document.createRange();
+      label.selectNodeContents(footer);
+      label.setStartAfter(icon);
+      const centerY = rect => rect.top + rect.height / 2;
+      return centerY(icon.getBoundingClientRect()) - centerY(label.getBoundingClientRect());
+    });
+    assert.ok(Math.abs(offset) <= 1, `Read-only icon offset from label: ${offset}px`);
     if (mobile) await page.locator('.thread-head h1').focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('.thread-head details[open]').count(), 0);
