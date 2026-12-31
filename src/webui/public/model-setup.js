@@ -141,12 +141,15 @@ export function LocalServers({ discovery, baseUrl, onSelect, keyed, onKeyed, lis
   </div>`;
 }
 
-export function ModelChoices({ deepseek, plan, onDeepSeek, onPlan, disabled, available }) {
-  return html`<div class="plan-method model-choices" role="group" aria-label=${t('Quick setup', '快速设置')}>
-    <button type="button" disabled=${disabled || !available} aria-pressed=${deepseek && !plan} onClick=${onDeepSeek}>
-      ${t('DeepSeek official API', 'DeepSeek 官方 API')}</button>
+export function ModelChoices({ deepseek, plan, onDeepSeek, onPlan, onCustom, disabled, available }) {
+  const custom = !deepseek && !plan;
+  return html`<div class="plan-method model-choices" role="group" aria-label=${t('How to connect', '连接方式')}>
+    <button type="button" disabled=${disabled || !available} aria-pressed=${deepseek} onClick=${() => !deepseek && onDeepSeek()}>
+      ${t('Sign in with DeepSeek', 'DeepSeek 登录')}</button>
     <button type="button" disabled=${disabled} aria-pressed=${plan} onClick=${() => !plan && onPlan()}>
-      <img alt="" src="/app/chatgpt-logo-white.svg" />${t('Sign in with ChatGPT', '使用 ChatGPT 订阅登录')}</button>
+      ${t('Sign in with ChatGPT', 'ChatGPT 登录')}</button>
+    <button type="button" disabled=${disabled} aria-pressed=${custom} aria-expanded=${custom} aria-controls="wizard-routes"
+      onClick=${() => !custom && onCustom()}>${t('Custom endpoint', '自定义接口')}</button>
   </div>`;
 }
 

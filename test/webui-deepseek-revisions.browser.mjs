@@ -181,10 +181,9 @@ async function run(lang, width) {
     await wizard.evaluate(() => { sessionStorage.setItem('qiuyue_wizard_step', '2'); });
     await wizard.goto(root + '/');
     await wizard.reload();
-    await btn(wizard, 'DeepSeek official API', 'DeepSeek 官方 API').click();
-    await btn(wizard, 'Sign in with DeepSeek', '使用 DeepSeek 登录').click();
+    await btn(wizard, 'Sign in with DeepSeek', 'DeepSeek 登录').click();
     await amount(wizard, '811.22');
-    await btn(wizard, 'API Key', 'API Key').click();
+    await keyButton(wizard).click();
     await btn(wizard, 'Test connection', '测试连接').click();
     await wizard.locator('#wizard-api-key-error').waitFor();
     await shot(wizard, 'wizard-unbound');
@@ -250,7 +249,8 @@ async function run(lang, width) {
     await setup.reload();
     await setup.locator('#wizard-key-hint').filter({ hasText: conflict }).waitFor();
     assert.ok(await btn(setup, 'Fetch models', '获取模型列表').isDisabled());
-    await btn(setup, 'DeepSeek official API', 'DeepSeek 官方 API').click();
+    await btn(setup, 'Sign in with DeepSeek', 'DeepSeek 登录').click();
+    await keyButton(setup).click();
     const next = btn(setup, 'Save & continue', '保存并继续');
     assert.ok(await next.isDisabled() && await btn(setup, 'Test connection', '测试连接').isDisabled());
     await shot(setup, 'wizard-shared-key');

@@ -67,9 +67,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const [presetId, setPresetId] = useState(initialBootstrap.id);
   const [capabilities, setCapabilities] = useState(null);
   const catalogModels = (capabilities ?? []).filter(item => item.input?.includes('image'));
-  const [plan, selectPlan] = useState(false);
+  const [signIn, setSignIn] = useState(!overview?.onboarding?.configExists);
   const [planPick, pickPlan] = useState(null);
-  const [deepSeekLogin, selectDeepSeekLogin] = useState(false);
   const [remoteModelList, setRemoteModelList] = useState([]);
   const [fetchingRemoteModels, setFetchingRemoteModels] = useState(false);
   const [modelId, setModelId] = useState(initialBootstrap.defaultModel);
@@ -93,7 +92,6 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   // Expandable Advanced section (Base URL / Provider label / Network proxy)
   const desktopProxy = overview?.desktop?.proxy;
   const [localKeyed, setLocalKeyed] = useState(false);
-  const [showProviders, setShowProviders] = useState(false);
   const [catalogLoaded, setCatalogLoaded] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [proxyMode, setProxyMode] = useState(desktopProxy?.mode || 'system');
@@ -169,7 +167,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     // Open-platform presets have no fallback entry in the built-in provider menu.
     const selected = OPEN_PLATFORM_PRESETS.find(item => item.id === presetId);
     if (selected && !seen.has(selected.id)) featured.push(selected);
-    const extra = builtinCatalogProviders.filter(item => item.id !== 'deepseek' && !seen.has(item.id));
+    const extra = builtinCatalogProviders.filter(item => !seen.has(item.id));
     return { featuredPresets: featured, extraBuiltinPresets: extra };
   }, [builtinCatalogProviders, lang, presetId]);
 
@@ -208,7 +206,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const openAI = preset.id === 'openai';
   const deepSeek = preset.id === 'deepseek';
-  const oauth = deepSeek && deepSeekLogin;
+  const oauth = deepSeek && signIn;
   const [profiles, setProfiles] = useState(null);
   const clearChecks = () => { bumpDraft(); setRemoteModelList([]); };
   const review = useRevisionReview(snapshot => {
@@ -224,7 +222,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     onSecrets: secrets => { clearChecks(); setSecretsSnap(secrets); },
   });
   const oauthReady = account.ready() && catalogModels.some(item => item.id === modelId);
-  const subscription = openAI && plan;
+  const subscription = openAI && signIn;
   const session = useChatGPT({ enabled: step === 2 && subscription && modelSnapshotsLoaded && !conflict && !review.blocked, review,
     configHash: configSnap?.hash, secretRevision: secretsSnap?.revision, overview });
   const planVersion = session?.view.version;
@@ -260,9 +258,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     && canUseEnvironment(discovery, builtinCatalogProviders, keyTarget, binding);
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
   const local = !oauth && isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
-  const online = !localMode && preset.id !== 'custom';
-  const officialDeepSeek = preset.id === 'deepseek' && !builtinBaseUrl && effectiveApiKeyEnv === preset.apiKeyEnv;
-  const providersOpen = online && (showProviders || (!subscription && !officialDeepSeek));
+  const customRoute = !oauth && !subscription;
+  const providersOpen = customRoute && !localMode && preset.id !== 'custom';
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
   const modelLocked = keyConflict || review.blocked || step2Locked || fetchingRemoteModels || (subscription && !planReady) || (oauth && !oauthReady)
@@ -317,8 +314,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const openPlatformFeatured = Boolean(
       openPlatform && (raw.uiLanguage === 'zh' ? FEATURED_ORDER_ZH : FEATURED_ORDER_EN).includes(openPlatform.id),
     );
-    selectPlan(isPlan(m));
-    selectDeepSeekLogin(isDeepSeekOAuth(m));
+    setSignIn(starter || isPlan(m) || isDeepSeekOAuth(m));
     pickPlan(null);
     if (isPlan(m)) {
       const matched = builtinList.find(item => item.provider === 'openai') ?? toBuiltinPreset(initialBootstrap);
@@ -586,23 +582,24 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     setErrorField('');
   };
 
-  const handleSelectPreset = (nextId, usePlan = false, official = false) => {
+  const handleSelectPreset = (nextId, login = false) => {
     if (fetchingRemoteModels || step2Locked) return;
-    setShowProviders(false);
-    if (nextId === preset.id && !(official && (builtinBaseUrl || activeApiKeyEnv !== preset.apiKeyEnv))) {
-      if (usePlan !== plan) {
-        selectPlan(usePlan);
+    // A DeepSeek account always uses the official endpoint. Never keep a
+    // gateway's unsaved key when switching to that endpoint.
+    const resetTarget = login && nextId === 'deepseek' && (builtinBaseUrl || activeApiKeyEnv !== preset.apiKeyEnv);
+    if (nextId === preset.id && !resetTarget) {
+      if (login !== signIn) {
+        setSignIn(login);
         pickPlan(null);
         setRevealKey(false);
-        bumpDraft();
+        clearChecks();
       }
       return;
     }
     const next = allPresets.find(item => item.id === nextId);
     if (!next) return;
     setRevealKey(false);
-    selectPlan(usePlan);
-    selectDeepSeekLogin(false);
+    setSignIn(login);
     pickPlan(null);
     setPresetId(next.id);
     setLocalKeyed(next.id === 'local' && sameCredentialTarget(savedModel, next) && savedKeyMap.get(next.apiKeyEnv));
@@ -708,7 +705,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       return;
     }
     if (effectiveApiKeyEnv === DEEPSEEK_OAUTH) throw new Error(t('Use DeepSeek sign-in instead.', '请使用 DeepSeek 登录。'));
-    if (effectiveApiKeyEnv === CHATGPT) throw new Error(t('Choose ChatGPT under OpenAI to use a subscription.', '请在 OpenAI 下选择 ChatGPT 订阅。'));
+    if (effectiveApiKeyEnv === CHATGPT) throw new Error(t('Choose Sign in with ChatGPT to use a subscription.', '请选择「ChatGPT 登录」使用订阅。'));
     if (preset.custom && (!validEndpoint(customBaseUrl.trim()) || (localMode && !localBase(customBaseUrl)))) {
       setErrorField('wizard-base-url');
       throw new Error(t('Enter an HTTP or HTTPS endpoint without login details.', '请填写以 http:// 或 https:// 开头、且不含登录信息的接口地址。'));
@@ -1370,22 +1367,30 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <p class="muted">${t('Your model needs to understand words and pictures.',
         '选择一个既懂文字又能看图的模型，之后也可以更换。')}</p>
       ${snapshotNote}
-      <${ModelChoices} plan=${subscription} deepseek=${officialDeepSeek}
+      <${ModelChoices} plan=${subscription} deepseek=${oauth}
         available=${allPresets.some(item => item.id === 'deepseek')} disabled=${step2Locked || fetchingRemoteModels}
-        onDeepSeek=${() => handleSelectPreset('deepseek', false, true)} onPlan=${() => handleSelectPreset('openai', true)} />
-      <div class="meeting-routes" role="group" aria-label=${t('How to connect', '连接方式')}>
-        <button class="meeting-way" type="button" disabled=${step2Locked || fetchingRemoteModels}
-          aria-expanded=${providersOpen} aria-pressed=${providersOpen} onClick=${() => {
-            if (!online) handleSelectPreset(featuredPresets.find(item => item.id !== 'deepseek')?.id ?? 'openai');
-            else setShowProviders(!providersOpen);
-          }}>
-          <${Icon} name="social" />${t('Online services', '其他在线服务')}
-        </button>
-        <div class="wizard-field meeting-providers" hidden=${!providersOpen}>
+        onDeepSeek=${() => handleSelectPreset('deepseek', true)} onPlan=${() => handleSelectPreset('openai', true)}
+        onCustom=${() => handleSelectPreset('custom')} />
+      <div id="wizard-routes" class="meeting-routes" hidden=${!customRoute}>
+        <div class="meeting-methods" role="group" aria-label=${t('Endpoint type', '接口类型')}>
+          <button class="meeting-way" type="button" disabled=${step2Locked || fetchingRemoteModels}
+            aria-expanded=${providersOpen} aria-controls="wizard-providers" aria-pressed=${providersOpen}
+            onClick=${() => !providersOpen && handleSelectPreset(featuredPresets.find(item => item.id !== 'deepseek')?.id ?? 'openai')}>
+            <${Icon} name="social" />${t('Online services', '其他在线服务')}
+          </button>
+          ${SPECIAL_CUSTOM_PRESETS.map(item => html`
+            <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
+              class=${`meeting-way preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
+              onClick=${() => handleSelectPreset(item.id)}>
+              <${Icon} name=${item.id === 'local' ? 'database' : 'sliders'} />
+              <strong>${t(item.labelEn, item.labelZh)}</strong>
+            </button>`)}
+        </div>
+        <div id="wizard-providers" class="wizard-field meeting-providers" hidden=${!providersOpen}>
           <div class=${`preset-grid ${lang === 'zh' ? 'cols-4' : ''}`} role="group" aria-label=${t('Model provider', '模型服务商')}>
-            ${featuredPresets.filter(item => item.id !== 'deepseek').map(item => html`
+            ${featuredPresets.map(item => html`
               <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
-                class=${`preset-tile ${!subscription && presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${!subscription && presetId === item.id}
+                class=${`preset-tile ${providersOpen && presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${providersOpen && presetId === item.id}
                 title=${item.tagEn ? t(item.tagEn, item.tagZh) : undefined} onClick=${() => handleSelectPreset(item.id)}>
                 <strong>${t(item.labelEn, item.labelZh)}</strong>
               </button>`)}
@@ -1401,23 +1406,17 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             </select>
           </div>` : null}
         </div>
-        ${SPECIAL_CUSTOM_PRESETS.map(item => html`
-          <button key=${item.id} type="button" disabled=${step2Locked || fetchingRemoteModels}
-            class=${`meeting-way preset-tile ${presetId === item.id ? 'is-selected' : ''}`} aria-pressed=${presetId === item.id}
-            onClick=${() => handleSelectPreset(item.id)}>
-            <${Icon} name=${item.id === 'local' ? 'database' : 'sliders'} />
-            <strong>${t(item.labelEn, item.labelZh)}</strong>
-          </button>`)}
       </div>
       ${localMode ? html`<${LocalServers} discovery=${discovery} baseUrl=${customBaseUrl} onSelect=${chooseLocal}
         keyed=${localKeyed} onKeyed=${changeLocalKey} list=${localList} disabled=${step2Locked} onFix=${fix} />` : null}
       ${preset.custom ? customEndpoint() : null}
-      <${DeepSeekPanel} session=${account} oauth=${oauth} disabled=${step2Locked || conflict}
+      <${DeepSeekPanel} session=${account} oauth=${oauth} standalone=${oauth} disabled=${step2Locked || conflict}
         binding=${deepSeek && !oauth && !apiKey && profiles && walletTarget(keyTarget, targets, secretsSnap?.entries)}
-        onChange=${deepSeek ? next => { selectDeepSeekLogin(next); setRevealKey(false); clearChecks(); } : null} />
-      ${subscription ? html`<button class="link small" type="button" disabled=${step2Locked} onClick=${() => handleSelectPreset('openai')}>API Key</button>` : null}
+        onChange=${oauth ? () => handleSelectPreset('deepseek') : null} />
       ${subscription ? html`
         <${ChatGPTPanel} session=${session} disabled=${step2Locked} onRepair=${event => { event.preventDefault(); void handleSkip(false, true); }} />
+        <div><button class="link small" type="button" disabled=${step2Locked} onClick=${() => handleSelectPreset('openai')}>
+          ${t('Use OpenAI API key', '改用 OpenAI API Key')}</button></div>
         <${PlanModels} session=${session} id="wizard-model-id" catalog=${capabilities} value=${planId}
           disabled=${step2Locked || !capabilities} onChange=${id => { pickPlan({ id, version: planVersion }); bumpDraft(); }} />
         <p class="small muted">${t('Tests and conversations use your ChatGPT plan. OpenAI may receive messages, memories and images.',

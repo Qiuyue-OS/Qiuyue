@@ -91,7 +91,8 @@ async function withWizard(existing: boolean | ModelConfig, run: (ui: {
   Object.assign(globalThis, globals);
   const externalOllamaKey = process.env.OLLAMA_API_KEY;
   const click = async (label: string) => {
-    const button = [...root.querySelectorAll('button')].find(btn => btn.textContent?.includes(label));
+    const visible = [...root.querySelectorAll('button')].filter(btn => !btn.closest('[hidden]'));
+    const button = visible.find(btn => btn.textContent?.trim() === label) ?? visible.find(btn => btn.textContent?.includes(label));
     assert.ok(button && !button.disabled, 'Expected active button ' + label);
     button.click();
     await delay(0);
@@ -157,12 +158,20 @@ test('overview refresh keeps the selected wizard language through first initiali
     await until(() => !!root.querySelector('.preset-tile'));
     assert.equal(readFileSync(personaPath, 'utf8'), '我的人设\n');
     assert.deepEqual([...root.querySelectorAll('.model-choices button')].map(el => el.textContent!.trim()),
-      ['DeepSeek 官方 API', '使用 ChatGPT 订阅登录']);
+      ['DeepSeek 登录', 'ChatGPT 登录', '自定义接口']);
+    const routes = root.querySelector('#wizard-routes')!;
+    assert.ok(routes.hasAttribute('hidden'));
+    await click('自定义接口');
+    assert.ok(!routes.hasAttribute('hidden'));
+    assert.deepEqual([...routes.querySelectorAll('.meeting-way')].map(el => el.textContent!.trim()),
+      ['其他在线服务', '本地模型', '自定义接口']);
+    assert.ok(root.querySelector('#wizard-base-url'));
     await click('本地模型');
     assert.equal(root.querySelector('#wizard-api-key'), null);
+    await click('其他在线服务');
     // Chinese locale puts standard domestic open platforms first and labels plan-only endpoints honestly.
-    const zhTiles = [...root.querySelectorAll('.preset-tile strong')].map(el => el.textContent);
-    assert.deepEqual(zhTiles.slice(0, 4), ['Kimi', '阿里云百炼', '智谱开放平台', '硅基流动']);
+    const zhTiles = [...root.querySelectorAll('.preset-grid strong')].map(el => el.textContent);
+    assert.deepEqual(zhTiles.slice(0, 5), ['DeepSeek', 'Kimi', '阿里云百炼', '智谱开放平台', '硅基流动']);
     assert.ok(!zhTiles.includes('智谱 Z.AI'));
     assert.ok(!zhTiles.includes('通义千问'));
     const moreTexts = [...root.querySelectorAll('#wizard-more-provider option')].map(opt => opt.textContent ?? '');
@@ -219,6 +228,7 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
       ['OpenAI', { provider: 'openai', id: 'gpt-6.1-terra', apiKeyEnv: 'OPENAI_API_KEY' }],
       ['Google Gemini', { provider: 'google', id: 'gemini-helium', apiKeyEnv: 'GEMINI_API_KEY' }],
     ] as const) {
+      await click('Online services');
       await click(label);
       await fill('#wizard-api-key', 'unsaved-cloud-key');
       await click('Local models');
@@ -227,6 +237,7 @@ test('switching between Ollama, catalog providers and custom endpoints clears ke
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, ollama.provider);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-base-url')!.value, ollama.baseUrl);
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, '');
+      await click('Online services');
       await click(label);
       assert.equal(key().value, '');
       assert.ok(root.textContent!.includes(model.apiKeyEnv));
@@ -342,8 +353,10 @@ test('DeepSeek quick setup uses the current catalog and a matching environment k
       }
       return forward(url, init);
     };
+    await click('Custom endpoint');
     await click('Local models');
-    await click('DeepSeek official API');
+    await click('Sign in with DeepSeek');
+    await click('Use DeepSeek API key');
     await until(() => !!root.querySelector('#wizard-model-id option[value="deepseek-flash"]')
       && root.textContent!.includes('Using environment key'));
     assert.ok(calls.includes('GET /api/catalog?provider=deepseek 200'));
@@ -375,6 +388,7 @@ test('automatic local lists omit keys, normalize the address and ignore a previo
       }
       return forward(url, init);
     };
+    await click('Use OpenAI API key');
     await fill('#wizard-api-key', 'cloud-draft');
     await click('Local models');
     await click('vLLM');
@@ -400,7 +414,7 @@ test('the wizard reveals inline key errors and connection results above the stic
       configurable: true, value(this: Element) { revealed.push(this); },
     });
     try {
-      await click('OpenAI');
+      await click('Use OpenAI API key');
       await click('Test connection');
       const input = root.querySelector('#wizard-api-key')!;
       const note = root.querySelector('#wizard-api-key-error')!;
@@ -422,9 +436,11 @@ test('the wizard reveals inline key errors and connection results above the stic
 
 test('wizard loads dynamic pi-ai vision providers, supports extra catalog providers, custom quick-fill, and /models fetch with R02 isolation', async () => {
   await withWizard(true, async ({ root, click }) => {
+    await click('Custom endpoint');
+    await click('Online services');
     await until(() => !!root.querySelector('#wizard-more-provider'));
     // English locale puts international providers first in the featured preset grid.
-    const enTiles = [...root.querySelectorAll('.preset-tile strong')].map(el => el.textContent);
+    const enTiles = [...root.querySelectorAll('.preset-grid strong')].map(el => el.textContent);
     assert.equal(enTiles[0], 'OpenAI');
     assert.ok(enTiles.includes('Anthropic Claude'));
     assert.ok(enTiles.includes('Google Gemini'));
@@ -435,7 +451,7 @@ test('wizard loads dynamic pi-ai vision providers, supports extra catalog provid
     // Selecting an extra built-in provider from the catalog clears the previous key and binds its own env var.
     const more = root.querySelector<HTMLSelectElement>('#wizard-more-provider')!;
     const optionValues = [...more.querySelectorAll('option')].map(opt => opt.value);
-    assert.ok(!optionValues.includes('deepseek'), 'the featured DeepSeek route is not duplicated');
+    assert.ok(optionValues.includes('deepseek'), 'the API key route is available independently of sign-in');
     assert.ok(optionValues.includes('zai-coding-cn'));
     assert.ok(optionValues.includes('opencode'));
     assert.ok(optionValues.includes('minimax-cn'));
@@ -501,6 +517,8 @@ test('wizard language changes refresh endpoint labels without rebuilding a manua
     await click('English');
     await click('简体中文');
     await click('下一步');
+    await until(() => !!root.querySelector('.model-choices'));
+    await click('改用 DeepSeek API Key');
     await until(() => !!root.querySelector('#wizard-endpoint-hint'));
     assert.match(hint(), /请求地址/);
     await click('硅基流动');
@@ -520,8 +538,9 @@ test('wizard language changes refresh endpoint labels without rebuilding a manua
   }, { lang: 'zh' }));
 
 test('an unused starter model does not override the language preset when setup resumes', async () => {
-  await withWizard(true, async ({ root }) => {
-    assert.equal(root.querySelector('.model-choices [aria-pressed=true]')?.textContent?.trim(), 'DeepSeek 官方 API');
+  await withWizard(true, async ({ root, click }) => {
+    assert.equal(root.querySelector('.model-choices [aria-pressed=true]')?.textContent?.trim(), 'DeepSeek 登录');
+    await click('改用 DeepSeek API Key');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'DEEPSEEK_API_KEY');
     assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'https://api.deepseek.com');
   }, { lang: 'zh' });
@@ -529,7 +548,9 @@ test('an unused starter model does not override the language preset when setup r
     assert.equal(root.querySelector('.preset-tile.is-selected strong')?.textContent, 'OpenAI');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'MODEL_API_KEY');
   }, { lang: 'zh', starterKey: true });
-  await withWizard(true, async ({ root }) => {
+  await withWizard(true, async ({ root, click }) => {
+    assert.equal(root.querySelector('.model-choices [aria-pressed=true]')?.textContent?.trim(), 'Sign in with ChatGPT');
+    await click('Use OpenAI API key');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'OPENAI_API_KEY');
     assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'https://api.openai.com/v1');
   });
@@ -544,14 +565,15 @@ test('an unused starter model does not override the language preset when setup r
 
 test('a stale final step never bypasses a missing model, and selecting the same preset preserves input', () =>
   withWizard(true, async ({ root, click }) => {
-    assert.ok(root.querySelector('#wizard-api-key'), 'must resume model setup');
-    await click('Custom');
+    assert.ok(root.querySelector('.meeting[data-step="2"]'), 'must resume model setup');
+    await click('Custom endpoint');
     await fill('#wizard-base-url', 'http://127.0.0.1:4000/v1');
     await fill('#wizard-model-id', 'example-vision');
     await fill('#wizard-api-key', 'unsaved-dummy');
     await click('Custom');
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-model-id')!.value, 'example-vision');
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, 'unsaved-dummy');
+    await click('Online services');
     await click('OpenAI');
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
   }, { step: 3 }));
@@ -590,7 +612,7 @@ test('an acknowledged start needs a fresh ready status and the configured local 
       if (input === '/api/onboarding/local-chat') return Response.json({ daemonRunning: false });
       return forward(input, init);
     };
-    await click('OpenAI');
+    await click('Use OpenAI API key');
     await fill('#wizard-api-key', 'dummy-input');
     await click('Save & continue');
     await until(() => !!root.querySelector('.wizard-summary'));
@@ -817,6 +839,8 @@ test('vision probe PNGs in providers.ts and probe.ts are valid >=32x32 PNG files
 
 test('Chinese open-platform tiles expose editable Base URL, display active endpoints, and preserve R02 key isolation', async () => {
   await withWizard(true, async ({ root, click, configPath }) => {
+    await click('自定义接口');
+    await click('其他在线服务');
     await until(() => !!root.querySelector('#wizard-more-provider'));
     // Selecting standard Chinese open-platform first-class tiles populates Base URL, provider, key env, and host hint.
     for (const [label, expectedUrl, expectedHost, expectedProvider, expectedEnv] of [
@@ -955,6 +979,8 @@ test('standalone/Docker wizard hides desktop proxy controls and handles external
       onComplete: (opts: unknown) => { completed = opts; },
       onSkip() {},
     }), root);
+    await until(() => !!root.querySelector('.chatgpt-panel'));
+    [...root.querySelectorAll('button')].find(btn => btn.textContent?.trim() === 'Use OpenAI API key')!.click();
     await until(() => !!root.querySelector('#wizard-api-key') && !root.querySelector('button.preset-tile:disabled'));
     // Desktop-only proxy section is not shown in standalone/Docker mode.
     assert.equal(root.querySelector('#wizard-proxy'), null);
@@ -984,7 +1010,7 @@ test('standalone/Docker wizard hides desktop proxy controls and handles external
 
 test('custom endpoint wizard derives credential names from provider label, hostname, quick-fill templates, or manual override with R02 key clearing', () =>
   withWizard(true, async ({ root, click, configPath }) => {
-    await click('Custom');
+    await click('Custom endpoint');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'CUSTOM_API_KEY');
 
     // Deriving from Base URL hostname when provider label stays generic "custom".
@@ -1046,7 +1072,7 @@ test('custom endpoint wizard derives credential names from provider label, hostn
 test('resumed setup lets the operator go back and undo only automatic starter name changes', async () => {
   await withWizard(true, async ({ root, click, configPath, personaPath }) => {
     const original = readFileSync(personaPath, 'utf8');
-    assert.ok(root.querySelector('#wizard-api-key'));
+    assert.ok(root.querySelector('.chatgpt-panel'));
     await click('Back');
     await until(() => root.querySelectorAll('.wizard-starter-tile').length === 5);
     const current = () => root.querySelector<HTMLInputElement>('#wizard-name')!.value;
@@ -1064,7 +1090,7 @@ test('resumed setup lets the operator go back and undo only automatic starter na
     await click('Keep existing persona');
     assert.equal(current(), 'Handwritten');
     await click('Continue');
-    await until(() => !!root.querySelector('#wizard-api-key'));
+    await until(() => !!root.querySelector('.chatgpt-panel'));
     assert.equal(JSON.parse(readFileSync(configPath, 'utf8')).identity.name, 'Handwritten');
     assert.equal(readFileSync(personaPath, 'utf8'), original);
   });

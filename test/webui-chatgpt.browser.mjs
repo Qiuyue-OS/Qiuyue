@@ -158,7 +158,7 @@ async function run(lang, width, theme, partial = false) {
       return;
     }
     await page.goto(base + '/');
-    const method = btn('Sign in with ChatGPT', '使用 ChatGPT 订阅登录');
+    const method = btn('Sign in with ChatGPT', 'ChatGPT 登录');
     await page.locator('.plan-method button:enabled').first().waitFor();
     await method.press('Enter');
     const start = btn('Continue with ChatGPT', '使用 ChatGPT 继续');

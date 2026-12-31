@@ -107,7 +107,8 @@ async function mount(t: TestContext, existing = false, shellLanguage?: string) {
     throw new Error('Unexpected request ' + path);
   });
   const click = async (label: string) => {
-    const button = [...document.querySelectorAll('button')].find(item => item.textContent?.includes(label));
+    const visible = [...document.querySelectorAll('button')].filter(item => !item.closest('[hidden]'));
+    const button = visible.find(item => item.textContent?.trim() === label) ?? visible.find(item => item.textContent?.includes(label));
     assert.ok(button && !button.disabled, 'Expected active button ' + label);
     await act(async () => { button.click(); await setImmediate(); });
   };
@@ -251,6 +252,8 @@ test('opening backups leaves setup, clears the resume hint and only navigates to
 test('local guidance follows the actual destination and the desktop launch enters Life only after verifying chat', async t => {
   const { root, click, input, requests, finished, session } = await mount(t);
   await click('Continue');
+  await click('Custom endpoint');
+  await click('Online services');
   assert.match(root.textContent!, /provider can receive messages, memories and images/);
   await input('wizard-api-key', 'unsaved-remote-key');
   await click('Local models');

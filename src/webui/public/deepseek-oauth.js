@@ -77,7 +77,7 @@ export function DeepSeekPanel({ session, oauth, onChange, disabled, binding, sta
   const previous = oauth && ['failed', 'cancelled', 'expired'].includes(outcome);
   // A different provider can be selected while the browser is still open.
   // Keep cancellation and recovery accessible without changing that draft.
-  if (!onChange && !pending && fault !== 'secrets') return null;
+  if (!onChange && !binding && !pending && fault !== 'secrets') return null;
   return html`<div class="deepseek-panel">
     ${onChange && !standalone ? html`<div class="plan-method" role="group" aria-label=${t('DeepSeek connection', 'DeepSeek 连接方式')}>
       <button type="button" aria-pressed=${!oauth} disabled=${disabled} onClick=${() => oauth && onChange(false)}>API Key</button>

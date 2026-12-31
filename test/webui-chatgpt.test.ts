@@ -400,7 +400,7 @@ test('wizard isolates unsaved API keys, uses display labels in order and saves t
   await click('Sign in with ChatGPT');
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
   assert.deepEqual([...mount.querySelectorAll('.plan-models option')].slice(1).map(option => option.textContent), ['First choice', 'Second choice']);
-  await click('API Key');
+  await click('Use OpenAI API key');
   assert.ok(mount.querySelector<HTMLInputElement>('#wizard-api-key')!.value === 'fixture-key');
   await click('Sign in with ChatGPT');
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);

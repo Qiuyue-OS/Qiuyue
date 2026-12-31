@@ -195,6 +195,7 @@ async function run(browser, lang, width, theme) {
   const panel = page.locator('.deepseek-panel:visible');
   const wait = (en, zh) => panel.getByText(pick(en, zh), { exact: true }).waitFor();
   const method = button('Sign in with DeepSeek', '使用 DeepSeek 登录');
+  const wizardLogin = button('Sign in with DeepSeek', 'DeepSeek 登录');
   const key = button('API Key', 'API Key');
   const test = button('Test connection', '测试连接');
   const refresh = button('Refresh', '刷新');
@@ -225,7 +226,7 @@ async function run(browser, lang, width, theme) {
     const input = page.locator('#wizard-api-key');
     await input.fill('fixture-key');
     assert.equal(await panel.locator('.deepseek-balance').count(), 0);
-    await method.click();
+    await wizardLogin.click();
     await button('Continue in browser ↗', '在浏览器中登录 ↗').click();
     await cancel.waitFor();
     await capture('waiting');
@@ -282,7 +283,7 @@ async function run(browser, lang, width, theme) {
     const slow = page.waitForRequest(req => req.url().includes('source=oauth'));
     await refresh.click();
     await slow;
-    await key.click();
+    await button('Use DeepSeek API key', '改用 DeepSeek API Key').click();
     assert.ok(await input.inputValue() === 'fixture-key');
     await test.click();
     await page.locator('.wizard-progress.ok').waitFor();
@@ -292,7 +293,7 @@ async function run(browser, lang, width, theme) {
     await delay(760);
     assert.ok(!(await panel.innerText()).includes('777.77'));
     state.balanceMode = 'normal';
-    await method.click();
+    await wizardLogin.click();
     await wait('8.20', '8.20');
     assert.equal(state.saves.length, 0);
     await button('Save & continue', '保存并继续').click();
