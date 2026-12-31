@@ -240,7 +240,7 @@ function makeDiscordHarness(
   });
   const registry = new AppRegistry({
     builtins: [
-      createDiscordRegistration({ store, ...options.deps }),
+      createDiscordRegistration(options.deps),
       ...(options.extraBuiltins ?? []),
     ],
   });
@@ -359,6 +359,8 @@ test('built-in Discord gateway lifecycle: HELLO, IDENTIFY, HEARTBEAT, RECONNECT/
 test('built-in Discord events map canonical conversations, addressing, ambient/ephemeral flags, guild allowlist, display, and media', async t => {
   const mock = await createMockDiscordServer(t);
   const store = new Store(':memory:');
+  // A thread known to the old adapter may be absent from the initial gateway snapshot.
+  store.setSetting(`adapter:discord:${BOT_ID}:channel:3002`, { type: 'thread', name: 'older-thread', guildId: '1001' });
   const harness = makeDiscordHarness(store, mock, {
     token: BOT_TOKEN,
     settings: { allowGuildIds: ['1001'] },
@@ -401,6 +403,10 @@ test('built-in Discord events map canonical conversations, addressing, ambient/e
       author: { id: '4002', username: 'bob' },
       message_reference: { message_id: botMsgId, channel_id: '2001' },
       referenced_message: { id: botMsgId, content: 'Hi everyone', author: { id: BOT_ID } },
+    });
+    mock.dispatch('MESSAGE_CREATE', {
+      id: 'older', channel_id: '3002', guild_id: '1001', content: 'another reply',
+      author: { id: '4002', username: 'bob' },
     });
     // 4. Direct message (no guild_id) -> conversation type private, addressed: true.
     mock.dispatch('MESSAGE_CREATE', {
@@ -455,6 +461,7 @@ test('built-in Discord events map canonical conversations, addressing, ambient/e
     assert.equal(m3.source?.conversation, `discord:${BOT_ID}:thread:3001`);
     assert.equal(m3.source?.conversationName, 'sketch-thread');
     assert.equal(m3.source?.addressed, true);
+    assert.equal(byMsg('older')!.source?.conversation, `discord:${BOT_ID}:thread:3002`);
     const m4 = byMsg('m4')!;
     assert.equal(m4.source?.conversation, `discord:${BOT_ID}:private:9001`);
     assert.equal(m4.source?.addressed, true);

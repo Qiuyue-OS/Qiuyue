@@ -515,7 +515,6 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
 
   const tgUploads: { url: string; fields: Record<string, unknown>; file?: { name: string; type: string; bytes: Buffer } }[] = [];
   const telegramReg = createTelegramRegistration({
-    store,
     fetcher: (async (url: string | URL | Request, init?: RequestInit) => {
       const href = String(url);
       if (href.endsWith('/getMe')) return new Response(JSON.stringify({ ok: true, result: { id: Number(TG_ACCOUNT_ID) } }), { headers: { 'content-type': 'application/json' } });

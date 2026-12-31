@@ -334,8 +334,8 @@ export function createPlugins(
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
       ...extraDeps,
     }),
-    createDiscordRegistration({ store }),
-    createTelegramRegistration({ store }),
+    createDiscordRegistration(),
+    createTelegramRegistration(),
     createMockQqRegistration(social ? { social } : {}),
   ];
   const registry = new AppRegistry({ builtins: registrations });

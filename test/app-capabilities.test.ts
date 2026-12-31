@@ -544,7 +544,6 @@ test('Discord and Telegram register messaging capabilities supporting both canon
 
   const tgCalls: { method: string; body: any }[] = [];
   const tgReg = createTelegramRegistration({
-    store,
     fetcher: (async (url: string | URL | Request, init?: RequestInit) => {
       const href = String(url);
       const method = href.split('/').pop()!;

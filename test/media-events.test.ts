@@ -98,7 +98,6 @@ test('Telegram voice, audio, and video come in the formats Telegram holds them, 
   const host = new AppHost();
   const tgInstance = makeTestAppInstance(
     createTelegramApp({
-      store,
       fetcher: (async url => {
         const value = String(url);
         if (value.includes('/file/bot')) { downloads.push(value.split('/file/bot900:test/')[1]!); return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'application/octet-stream' } }); }

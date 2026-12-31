@@ -31,7 +31,7 @@ Installed chat Apps supply display projectors and chat record formatters through
 
 `discord` and `telegram` move from `src/apps/` to `packages/discord/` and `packages/telegram/`, alongside `packages/snowluma/` and the online-life/media packages (`bilibili`, `xiaohongshu`, `music`, `voice-tts`).
 
-- `packages/discord/*.ts` and `packages/telegram/*.ts` import **only** `../../src/app-sdk.js`, `node:*`, and relative `./*.js` modules (enforced by tests). `src/app-sdk.ts` adds `displayTextParts` to its public stateless re-exports, and both packages fall back to `ctx.history.legacySetting(...)` when reading legacy `adapter:<platform>:<accountId>:*` state outside in-memory test injection.
+- `packages/discord/*.ts` and `packages/telegram/*.ts` import **only** `../../src/app-sdk.js`, `node:*`, and relative `./*.js` modules (enforced by tests). `src/app-sdk.ts` adds `displayTextParts` to its public stateless re-exports, and both packages use `ctx.history.legacySetting(...)` for legacy `adapter:<platform>:<accountId>:*` state in production and tests.
 - `packages/discord/app.json` and `packages/telegram/app.json` serve as the authoritative static manifests, matching `packages/snowluma/app.json`.
 - `packages/snowluma/` remains dependency-isolated with its own `package.json` (`@snowluma/sdk` 2.4.0) and local catalog sync (`.qiuyue-cache/snowluma/` or `QIUYUE_SNOWLUMA_CATALOG`), keeping the root `package.json` and `package-lock.json` free of chat platform SDK dependencies ([ADR-0032](0032-extract-snowluma-as-optional-external-app.md)).
 

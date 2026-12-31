@@ -56,8 +56,6 @@ export interface DiscordAppDeps {
   readonly WebSocketImpl?: typeof WebSocket;
   readonly connectTimeoutMs?: number;
   readonly reconnectBaseDelayMs?: number;
-  /** Optional legacy Store override for `adapter:discord:<accountId>:*` fallback in isolated tests (runtime uses `ctx.history.legacySetting`). */
-  readonly store?: { setting<T>(key: string, fallback?: T): T | undefined };
   /** Optional default token env override (used when AppContext.tokenEnv is absent in standalone tests). */
   readonly tokenEnv?: string;
   /** Optional per-instance token env resolver (used when AppContext.tokenEnv is absent in standalone tests). */
@@ -251,10 +249,6 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
           } catch {
             /* fall through */
           }
-        }
-        if (deps?.store) {
-          const legacy = deps.store.setting<T | undefined>(`${legacyPrefix}${key}`, undefined);
-          if (legacy !== undefined) return structuredClone(legacy);
         }
         try {
           const legacy = ctx.history.legacySetting<T>(`${legacyPrefix}${key}`);

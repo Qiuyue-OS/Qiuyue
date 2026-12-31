@@ -675,7 +675,7 @@ test('Telegram App runs via AppManager/AppHost with strict namespacing, legacy o
   const registry = new AppRegistry({
     builtins: [
       { manifest: drawingResolverApp, definition: drawingResolverApp },
-      createTelegramRegistration({ fetcher, store, pollIdleDelayMs: 20, pollErrorDelayMs: 50, webhookWaitDelayMs: 50 }),
+      createTelegramRegistration({ fetcher, pollIdleDelayMs: 20, pollErrorDelayMs: 50, webhookWaitDelayMs: 50 }),
     ],
   });
   const host = new AppHost();

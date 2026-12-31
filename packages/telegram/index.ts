@@ -34,8 +34,6 @@ export interface TelegramSettings {
 
 export interface TelegramAppDeps {
   readonly fetcher?: typeof fetch;
-  /** Optional legacy Store override for `adapter:telegram:<accountId>:*` fallback in isolated tests (runtime uses `ctx.history.legacySetting`). */
-  readonly store?: { setting<T>(key: string, fallback?: T): T | undefined };
   /** Optional default token env override (used when AppContext.tokenEnv is absent in standalone tests). */
   readonly tokenEnv?: string;
   /** Optional per-instance token env resolver (used when AppContext.tokenEnv is absent in standalone tests). */
@@ -196,10 +194,6 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
           } catch {
             /* fall through to legacy or fallback */
           }
-        }
-        if (deps?.store) {
-          const legacy = deps.store.setting<T | undefined>(`${legacyPrefix}${key}`, undefined);
-          if (legacy !== undefined) return structuredClone(legacy);
         }
         try {
           const legacy = ctx.history.legacySetting<T>(`${legacyPrefix}${key}`);
