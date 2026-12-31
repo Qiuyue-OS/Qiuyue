@@ -855,7 +855,7 @@ test('QQ private chats recover the platform nickname from the same account, neve
     const detail = await env.req('/api/conversations/' + item.key + '/messages');
     assert.equal(detail.json.conversation.displayName, '小满');
     assert.equal(detail.json.items[0].speakerName, '小满');
-    assert.match(item.avatarUrl, /\/images\/user-56789-/);
+    assert.match(item.avatarUrl, /\/images\/avatar-user-id-56789-/);
     assert.equal(detail.json.items[0].avatarUrl, item.avatarUrl);
     assert.equal(detail.json.items[1].avatarUrl, undefined);
 
@@ -866,6 +866,7 @@ test('QQ private chats recover the platform nickname from the same account, neve
     assert.equal(after.json.items[0].displayName, null);
     const unnamed = await env.req('/api/conversations/' + item.key + '/messages');
     assert.equal(unnamed.json.items[0].speakerName, null);
+    assert.equal(after.json.items[0].fallbackName, 'QQ ••••6789');
   } finally {
     await env.close();
   }
@@ -1797,6 +1798,8 @@ test('QQ group pictures and avatars are available as same-origin conversation im
     const peer = thread.json.items[0];
     assert.equal(peer.speakerRef, actor);
     assert.equal(group.snippet.hasMedia, true);
+    assert.equal(peer.imageOnly, true);
+    assert.equal(group.snippet.imageOnly, true);
     assert.equal(thread.json.conversation.avatarUrl, group.avatarUrl);
     assert.doesNotMatch(JSON.stringify([list.json, thread.json]), /qpic|qlogo|nt\.qq|SYNTHETIC|example.invalid/);
     assert.deepEqual(peer.media.map((item: any) => item.available), [true, false, true]);
@@ -1859,4 +1862,87 @@ test('QQ pictures sent from the gallery require a successful, retained send', as
   } finally {
     await env.close();
   }
+});
+
+test('official QQ Bot uses account-scoped OpenIDs, explicit group portraits and MIME attachments', async () => {
+  const fetched: string[] = [];
+  const env = await createEnv({ async fetchConversationImage(url, options) {
+    options.checkUrl!(new URL(url));
+    fetched.push(url);
+    return { url, data: Buffer.from('GIF89a'), type: 'image/gif' };
+  } });
+  try {
+    const db = new DatabaseSync(env.dbPath);
+    const account = { platform: 'qqbot', accountId: '10001' };
+    const group = conversationRef(account, 'group', 'G9');
+    const actor = personRef('qqbot', 'OPEN_ID');
+    const source = { ...account, instance: 'qq_day', actor, own: false };
+    const photo = 'multimedia.nt.qq.com.cn/download?fileid=example&rkey=OFFICIAL';
+    const portrait = 'https://p.qlogo.cn/supplied/group.png';
+    insertEvent(db, {
+      id: 'e:bot-photo', at: 100, conversation: group, actor, source: { ...source, conversation: group }, text: '[image: a.png]',
+      payload: { t: 'GROUP_AT_MESSAGE_CREATE', d: { group_avatar: portrait, author: { member_openid: 'OPEN_ID' },
+        attachments: [{ content_type: 'image/png', filename: 'a.png', url: photo }] } },
+    });
+    const dm = conversationRef(account, 'private', 'OPEN_ID');
+    insertEvent(db, { id: 'e:bot-dm', at: 101, conversation: dm, actor, source: { ...source, conversation: dm }, text: 'DM',
+      payload: { t: 'C2C_MESSAGE_CREATE', d: { author: { user_openid: 'OPEN_ID' } } } });
+    db.close();
+    const list = await env.req('/api/conversations?platform=qqbot');
+    const [peer, room] = list.json.items;
+    const thread = await env.req('/api/conversations/' + room.key + '/messages');
+    const [message] = thread.json.items;
+    assert.equal(message.imageOnly, true);
+    assert.equal(thread.json.conversation.avatarUrl, room.avatarUrl);
+    assert.doesNotMatch(JSON.stringify([list.json, thread.json]), /OFFICIAL|qlogo|nt\.qq/);
+    for (const url of [room.avatarUrl, peer.avatarUrl, message.avatarUrl, message.media[0].url]) {
+      assert.equal((await env.req(url)).status, 200);
+    }
+    const user = 'https://q.qlogo.cn/qqapp/10001/OPEN_ID/100';
+    assert.deepEqual(fetched, [portrait, user, user, 'https://' + photo]);
+  } finally { await env.close(); }
+});
+
+test('an independent chat App can project images offline and revoke them through its manifest', async () => {
+  let fetched = 0;
+  const env = await createEnv({ async fetchConversationImage(url, options) {
+    fetched++;
+    options.checkUrl!(new URL(url));
+    assert.throws(() => options.checkUrl!(new URL('https://blocked.example.org/file')));
+    return { url, data: Buffer.from('GIF89a'), type: 'image/gif' };
+  } });
+  try {
+    const dir = join(env.dir, 'apps', 'example');
+    mkdirSync(dir);
+    const app = { id: 'example', apiVersion: 3, category: 'chat',
+      traits: { multiInstance: true, account: { platform: 'example', required: true, tokenOptional: true } },
+      permissions: { network: ['images.example.org'] },
+      chatPresentation: {
+        label: 'Example', imageHosts: ['images.example.org', 'blocked.example.org'],
+        avatars: { user: 'https://images.example.org/user/{id}', group: 'https://images.example.org/room/{id}' },
+        segments: { path: 'post.blocks', kindField: 'format', imageKinds: ['photo'], imageFields: ['preview.src'] },
+      },
+    };
+    const save = () => writeFileSync(join(dir, 'app.json'), JSON.stringify(app));
+    save();
+    writeFileSync(join(dir, 'index.mjs'), 'throw new Error("must never be executed");');
+    env.writeConfig(cfg => { cfg.apps.example_main = { app: 'example', enabled: true, accountId: 'desk' }; });
+    const db = new DatabaseSync(env.dbPath);
+    const account = { platform: 'example', accountId: 'desk' };
+    const conversation = conversationRef(account, 'group', 'club');
+    const actor = personRef('example', 'artist');
+    insertEvent(db, { id: 'e:sample', at: 10, text: 'hello', actor, conversation,
+      source: { ...account, conversation, actor, instance: 'example_main', own: false },
+      payload: { post: { blocks: ['images', 'blocked'].map(host => ({ format: 'photo', preview: { src: 'https://' + host + '.example.org/sample' } })) } },
+    });
+    db.close();
+    const [room] = (await env.req('/api/conversations?platform=example')).json.items;
+    const [msg] = (await env.req('/api/conversations/' + room.key + '/messages')).json.items;
+    assert.equal(msg.media[1].available, false);
+    for (const url of [room.avatarUrl, msg.avatarUrl, msg.media[0].url]) assert.equal((await env.req(url)).status, 200);
+    app.permissions.network = [];
+    save();
+    for (const url of [room.avatarUrl, msg.avatarUrl, msg.media[0].url]) assert.equal((await env.req(url)).status, 404);
+    assert.equal(fetched, 3);
+  } finally { await env.close(); }
 });

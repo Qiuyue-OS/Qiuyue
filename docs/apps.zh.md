@@ -203,6 +203,35 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 - `configSchema.properties` 中标注 `"credential": true` 的顶层字符串属性声明凭据**环境变量/键名**（绝不填密钥明文），供凭据自动发现与脱敏使用。
 - 加载时以静态 `app.json` 为准：若可执行模块同时声明了清单字段或 `traits`，必须与 `app.json` 一致。
 
+### 聊天记录展示
+
+声明账号特征的聊天应用可在 `app.json` 中配置 [`chatPresentation`](../sdk/app-sdk/src/chat-presentation.ts)。即使守护进程离线，WebUI 也能按声明展示已保留的消息和确认发送的内容。升级应用后，结构相同的旧记录也会生效。其他应用可以省略此字段。
+
+```json
+{
+  "chatPresentation": {
+    "label": "Example",
+    "imageHosts": ["cdn.example.org"],
+    "avatars": {
+      "user": "https://cdn.example.org/{accountId}/people/{id}",
+      "group": "https://cdn.example.org/rooms/{id}"
+    },
+    "privatePeer": { "nameFields": ["author.name"] },
+    "attachments": {
+      "path": "files",
+      "mimeField": "type",
+      "filenameField": "name",
+      "urlField": "src"
+    }
+  }
+}
+```
+
+- 当私聊会话 ID 就是对方的用户 ID 时，声明 `privatePeer`。可用 `groupNicknameField` 指定平台昵称字段，从同账号、同实例下此人在群里的消息补全昵称。该字段应独立于群名片。
+- `avatars.userField` 和 `avatars.groupField` 从事件载荷读取明确提供的头像地址。模板按应用自己的 ID 体系构造地址。平台没有可靠映射时，省略相应模板。
+- `attachments` 读取含 MIME 类型的附件。若消息由多个带类型的片段组成，可用 `segments` 指定图片、文字和画作字段。字段路径由点号分隔。`sentDrawingFields` 选择发送参数中的画廊引用。只有发送成功且有消息 ID 时才能预览已发画作。
+- `imageHosts` 逐项列出允许的公网 HTTPS 主机。若同时声明 `permissions.network`，实际可用范围取两者交集。WebUI 校验重定向和图片字节，每张图片最多下载 5 MiB，向管理者提供带签名的同源预览路径。原始链接过期时显示占位。
+
 ### 声明式特征（`traits`）
 
 | 特征 | 类型 | 默认值 | 运行时语义 |

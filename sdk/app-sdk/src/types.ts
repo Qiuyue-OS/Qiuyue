@@ -5,6 +5,7 @@ import type {
   DisplayMessagePart,
   EventDisplayProjection,
 } from './display.js';
+import type { AppChatPresentation } from './chat-presentation.js';
 import type { ConversationType, EventSource } from './identity.js';
 import type { ChatRecordFormatter } from './record.js';
 
@@ -167,6 +168,8 @@ export interface AppPermissions {
 
 /** Static `app.json` contract readable offline without executing app code (ADR-0020). */
 export interface AppManifest {
+  /** Optional offline conversation display rules for a chat App. */
+  chatPresentation?: AppChatPresentation;
   id: string;
   apiVersion: 3;
   name?: string;

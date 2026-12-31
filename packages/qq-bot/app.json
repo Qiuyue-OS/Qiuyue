@@ -2,7 +2,7 @@
   "id": "qq-bot",
   "apiVersion": 3,
   "name": "QQ Bot",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Connect a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.",
   "category": "chat",
   "apiVersionLabel": "qq-bot-openapi-v2",
@@ -21,6 +21,25 @@
       "defaultTokenEnv": "QQ_BOT_SECRET",
       "tokenFormat": "non-empty"
     }
+  },
+  "chatPresentation": {
+    "label": "QQ",
+    "imageHosts": ["q.qlogo.cn", "p.qlogo.cn", "thirdqq.qlogo.cn", "multimedia.nt.qq.com.cn", "gchat.qpic.cn", "c2cpicdw.qpic.cn"],
+    "avatars": {
+      "user": "https://q.qlogo.cn/qqapp/{accountId}/{id}/100",
+      "userField": "d.author.avatar",
+      "groupField": "d.group_avatar"
+    },
+    "privatePeer": { "nameFields": ["d.author.username"] },
+    "attachments": {
+      "path": "d.attachments",
+      "mimeField": "content_type",
+      "filenameField": "filename",
+      "urlField": "url",
+      "allowBareHost": true,
+      "imageMarker": "[image: {filename}]"
+    },
+    "sentDrawingFields": ["media_ref", "file_image", "image"]
   },
   "provides": [
     "messaging.sendText",

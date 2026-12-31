@@ -41,6 +41,7 @@ import {
   VIEW_MANAGE_COMMAND_PATTERN,
   assertValidInstanceId,
   formatAppToolName,
+  loadAppManifestFromDir,
   manifestCredentialFields,
   normalizeToolPermissions,
   permitsCatalogOperation,
@@ -109,12 +110,13 @@ import { lookupPricing } from './pricing-lookup.js';
 import { LifeReader, type AnalyticsWindow, type ChronicleConfig } from './reader.js';
 import {
   ConversationNotFoundError,
+  decodeConversationKey,
   RevisionMismatchError,
   listConversationsReadOnly,
   readAutonomousLifeFeed,
   readConversationMessagesReadOnly,
 } from './conversations-life.js';
-import { checkConversationImageUrl, conversationImageTarget, imageScope } from './conversation-images.js';
+import { checkConversationImageUrl, conversationImageTarget, effectivePresentation, imageScope } from './conversation-images.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
 import { lifeActivity, lifePhase, primaryChat } from './life/preview.js';
@@ -1731,16 +1733,29 @@ export class WebUi {
     });
     this.on('GET', '/api/conversations/:key/images/:token', async ({ params }) => {
       const missing = new HttpError(404, 'Image unavailable.');
-      const resolveImage = () => conversationImageTarget(this.paths.database,
-        imageScope(hash(this.files.configText()), this.reader.forgetRevision()), params[0]!, params[1]!);
       try {
-        const target = resolveImage();
-        if (!target) throw missing;
+        const [key = '', token] = params;
+        const tuple = decodeConversationKey(key);
+        if (!tuple || !token) throw missing;
+        const [platform, instanceId, accountId] = tuple;
+        const { config } = this.current();
+        const instance = config?.apps[instanceId];
+        if (!config || !instance?.enabled || instance.accountId !== accountId) throw missing;
+        const resolveImage = () => {
+          const manifest = loadAppManifestFromDir(join(config.appsDirectory, instance.app), instance.app);
+          const presentation = effectivePresentation(manifest);
+          if (!presentation || manifest.traits?.account?.platform !== platform) throw missing;
+          const scope = imageScope(hash(this.files.configText()), this.reader.forgetRevision());
+          const target = conversationImageTarget(this.paths.database, scope, key, tuple, token, presentation);
+          if (!target) throw missing;
+          return { target, presentation };
+        };
+        const { target, presentation } = resolveImage();
         const { data } = await this.fetchConversationImage(target, {
-          checkUrl: checkConversationImageUrl, timeoutMs: 10_000, maxBytes: LOCAL_IMAGE_LIMIT,
+          checkUrl: url => checkConversationImageUrl(presentation, url), timeoutMs: 10_000, maxBytes: LOCAL_IMAGE_LIMIT,
         });
         const mime = localImageType(data);
-        if (!mime || resolveImage() !== target) throw missing;
+        if (!mime || resolveImage().target !== target) throw missing;
         return new BinaryMedia(data, mime);
       } catch {
         // Upstream errors can contain the signed URL.

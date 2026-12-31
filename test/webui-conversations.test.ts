@@ -72,7 +72,7 @@ test('private chat labels show the peer and only distinguish accounts on a multi
     ...other, key: 'qq', platform: 'qq', instanceId: 'qq_main', accountId: '12345', accountAlias: '12345',
     conversationRef: 'qq:12345:private:123456789', roomId: '123456789', displayName: '小满',
   };
-  const unnamed = { ...qq, key: 'unknown', roomId: '123459876', conversationRef: 'qq:12345:private:123459876', displayName: null };
+  const unnamed = { ...qq, key: 'unknown', roomId: '123459876', fallbackName: 'QQ ••••9876', conversationRef: 'qq:12345:private:123459876', displayName: null };
   const platforms = [...list.platforms, { platform: 'qq', label: 'QQ' }];
   const items = [room, qq, unnamed, { ...other, accountNumber: 2 }];
   const { chat, root, click } = mount(t, path => Response.json(path.startsWith('/api/conversations?')
@@ -437,18 +437,18 @@ test('QQ group and private portraits, previews and fallbacks stay with the selec
   const qqRoom = (key: string, chatType: string, roomId: string) => ({
     ...other, key, platform: 'qq', accountId: '12345', instanceId: 'qq_main', chatType, roomId,
     conversationRef: 'qq:12345:' + chatType + ':' + roomId,
-    avatarUrl: '/api/conversations/' + key + '/images/' + (chatType === 'group' ? 'group-' : 'user-') + roomId + '-' + 'a'.repeat(32),
+    avatarUrl: '/api/conversations/' + key + '/images/' + (chatType === 'group' ? 'avatar-group-id-' : 'avatar-user-id-') + roomId + '-' + 'a'.repeat(32),
   });
   const group = qqRoom('groupkey', 'group', '23456');
   const dm = qqRoom('privatekey', 'private', '34567');
-  const peer = '/api/conversations/groupkey/images/user-34567-' + 'a'.repeat(32);
+  const peer = '/api/conversations/groupkey/images/avatar-user-id-34567-' + 'a'.repeat(32);
   const photo = '/api/conversations/groupkey/images/event-7-0-' + 'b'.repeat(32);
   const { chat, root, click, window } = mount(t, path => {
     if (path.startsWith('/api/conversations?')) return Response.json({ ...list, items: [group, dm] });
     const conversation = path.includes('groupkey') ? group : dm;
     return Response.json({ ...history, conversation, items: [{
       ...message, speakerRole: 'peer', speakerName: 'Lin', speakerRef: 'qq:user:34567',
-      avatarUrl: conversation === group ? peer : dm.avatarUrl, text: '[image]',
+      avatarUrl: conversation === group ? peer : dm.avatarUrl, text: '[image]', imageOnly: true,
       media: [photo, photo.replace('groupkey', 'otherkey'), 'https://example.invalid/image', photo + '?token=private']
         .map(url => ({ kind: 'image', url, available: true })),
     }] });

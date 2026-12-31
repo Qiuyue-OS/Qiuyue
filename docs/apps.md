@@ -203,6 +203,35 @@ Rules enforced on `app.json`:
 - Top-level string properties in `configSchema.properties` annotated with `"credential": true` declare credential **environment variable names** (never secret values), enabling automatic credential discovery and redaction.
 - Static `app.json` fields are authoritative at load time: if the exported module also specifies manifest fields or `traits`, they must agree with `app.json`.
 
+### Chat history presentation
+
+A chat App with an account trait can declare [`chatPresentation`](../sdk/app-sdk/src/chat-presentation.ts) in `app.json`. WebUI applies these rules to retained events and confirmed sends even while the daemon is offline. Installing an updated manifest also covers earlier records with the same fields. Other Apps can omit this field.
+
+```json
+{
+  "chatPresentation": {
+    "label": "Example",
+    "imageHosts": ["cdn.example.org"],
+    "avatars": {
+      "user": "https://cdn.example.org/{accountId}/people/{id}",
+      "group": "https://cdn.example.org/rooms/{id}"
+    },
+    "privatePeer": { "nameFields": ["author.name"] },
+    "attachments": {
+      "path": "files",
+      "mimeField": "type",
+      "filenameField": "name",
+      "urlField": "src"
+    }
+  }
+}
+```
+
+- Declare `privatePeer` when a private room ID identifies the other person. `groupNicknameField` can supply a platform nickname from that person's group messages within the same account and instance. Choose a field independent of group aliases.
+- `avatars.userField` and `avatars.groupField` select explicit URLs from event payloads. Templates use the App's own ID namespace. Omit a template when the platform supplies no reliable mapping.
+- `attachments` reads MIME-typed files. For typed message arrays, `segments` selects picture, caption and drawing fields. Paths are dot-separated property names. `sentDrawingFields` selects gallery references in send arguments. A gallery preview requires a successful send with a message ID.
+- Use exact public HTTPS hosts in `imageHosts`. If present, `permissions.network` narrows this list. WebUI checks redirects and image bytes, limits downloads to 5 MiB per image and exposes only signed same-origin preview paths to the operator. Expired URLs fall back to a placeholder.
+
 ### Declarative traits
 
 | Trait | Type | Default | Runtime semantics |

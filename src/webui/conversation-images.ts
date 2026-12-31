@@ -1,10 +1,19 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { parsePersonRef } from '../identity.js';
-import type { SafeMediaDescriptor } from './conversations-life.js';
+import { chatAttachments, chatAvatarTarget, type AppChatPresentation, type AppManifest, type ChatAttachment, type ConversationType } from '../app-sdk.js';
+import { matchesNetworkPermission } from '../app-manifest.js';
+import { conversationRef, parsePersonRef } from '../identity.js';
+import type { ConfiguredChatInstance, ConversationKeyTuple, SafeMediaDescriptor } from './conversations-life.js';
 
-// A preview belongs to one projected room and one retained history. Keep QQ
-// download keys out of the browser and avoid retaining URLs or bytes after forget.
+export function effectivePresentation(manifest: AppManifest) {
+  const p = manifest.chatPresentation;
+  const allowed = manifest.permissions?.network;
+  if (!p || !allowed) return p;
+  return { ...p, imageHosts: p.imageHosts?.filter(host => matchesNetworkPermission(host, allowed)) };
+}
+
+// A preview belongs to one projected room and one retained history. Never copy
+// signed download URLs into the browser or retain them in a preview cache.
 const signingKey = randomBytes(32);
 type ForgetRevision = { dbId: string; forgetSeq: number; lastForgetTraceId: number };
 
@@ -12,82 +21,77 @@ export function imageScope(configHash: string | undefined, history: ForgetRevisi
   return JSON.stringify([configHash, history.dbId, history.forgetSeq, history.lastForgetTraceId]);
 }
 
-function imagePath(scope: string, key: string, ref: string, url: string, eventId?: string) {
-  const tag = createHmac('sha256', signingKey).update(JSON.stringify([scope, key, ref, url, eventId])).digest('hex').slice(0, 32);
+function imagePath(scope: string, key: string, rules: AppChatPresentation, ref: string, url: string, eventId?: string) {
+  const tag = createHmac('sha256', signingKey).update(JSON.stringify([scope, key, rules, ref, url, eventId])).digest('hex').slice(0, 32);
   return `/api/conversations/${key}/images/${ref}-${tag}`;
 }
 
-function avatarTarget(ref: string) {
-  const match = /^(group|user)-([1-9]\d{4,15})$/.exec(ref);
-  if (!match) return;
-  const id = match[2];
-  return match[1] === 'group' ? `https://p.qlogo.cn/gh/${id}/${id}/100` : `https://q1.qlogo.cn/g?b=qq&nk=${id}&s=100`;
-}
+type Source = { id: string; rowid: number; payload: unknown };
 
-export function roomAvatar(scope: string, key: string, platform: string, type: string, id: string) {
-  // QQ Bot OpenIDs and personal QQ numbers are separate namespaces.
-  if (platform !== 'qq' || (type !== 'group' && type !== 'private')) return;
-  const ref = (type === 'group' ? 'group-' : 'user-') + id;
-  const url = avatarTarget(ref);
-  return url && imagePath(scope, key, ref, url);
-}
-
-export function peerAvatar(scope: string, key: string, actorRef: string | null) {
-  const actor = actorRef && parsePersonRef(actorRef);
-  if (actor && actor.platform === 'qq') return roomAvatar(scope, key, actor.platform, 'private', actor.id);
-}
-
-type QqImage = { data?: { url?: unknown; file?: unknown } };
-const pictureHosts = new Set(['multimedia.nt.qq.com.cn', 'gchat.qpic.cn', 'c2cpicdw.qpic.cn', 'gxh.vip.qq.com']);
-
-function pictureTarget(part: QqImage | undefined) {
-  for (const value of [part?.data?.url, part?.data?.file]) {
-    const url = typeof value === 'string' && URL.parse(value);
-    if (!url || !pictureHosts.has(url.hostname) || url.port || url.username || url.password || !/^https?:$/.test(url.protocol)) continue;
-    url.protocol = 'https:';
-    return url.href;
+function avatar(scope: string, key: string, inst: ConfiguredChatInstance, type: ConversationType,
+  role: 'user' | 'group', id: string, event?: Source) {
+  const p = inst.presentation;
+  if (!p?.avatars) return;
+  const target = chatAvatarTarget(p, role, inst.accountId, id, type, event?.payload);
+  if (!target) return;
+  if (event && target !== chatAvatarTarget(p, role, inst.accountId, id, type)) {
+    return imagePath(scope, key, p, `avatar-${role}-event-${event.rowid}`, target, event.id);
   }
+  return imagePath(scope, key, p, `avatar-${role}-id-${id}`, target);
 }
 
-export function qqImages(payload: Record<string, unknown>): QqImage[] {
-  if (!Array.isArray(payload.message)) return [];
-  return payload.message.filter(part => part?.type === 'image' || part?.type === 'mface').slice(0, 10);
+export function roomAvatar(scope: string, key: string, inst: ConfiguredChatInstance, type: ConversationType, id: string, event?: Source) {
+  if (type === 'group') return avatar(scope, key, inst, type, 'group', id, event);
+  if (type === 'private' && inst.presentation?.privatePeer) return avatar(scope, key, inst, type, 'user', id, event);
 }
 
-export function qqMedia(scope: string, key: string, rowid: number, eventId: string, payload: Record<string, unknown>): SafeMediaDescriptor[] {
-  return qqImages(payload).map((part, index) => {
-    const target = pictureTarget(part);
-    return target
-      ? { kind: 'image', available: true, url: imagePath(scope, key, `event-${rowid}-${index}`, target, eventId) }
-      : { kind: 'image', available: false, reason: 'external_media_unavailable' };
-  });
+export function peerAvatar(scope: string, key: string, inst: ConfiguredChatInstance, type: ConversationType, actorRef: string | null, event: Source) {
+  const actor = actorRef && parsePersonRef(actorRef);
+  if (actor && actor.platform === inst.platform) return avatar(scope, key, inst, type, 'user', actor.id, event);
 }
 
-// Resolve again after the network read. A replaced row, a different image in
-// the same message, a changed profile or a forget invalidates the old path.
-export function conversationImageTarget(dbPath: string, scope: string, key: string, token: string) {
-  const match = /^((?:group|user)-[1-9]\d{4,15}|event-([1-9]\d{0,15})-(\d))-[a-f0-9]{32}$/.exec(token);
+export function chatMedia(scope: string, key: string, p: AppChatPresentation, rowid: number, eventId: string, attachments: ChatAttachment[]): SafeMediaDescriptor[] {
+  return attachments.map(({ kind, target, filename, mimeType }, index) => target
+    ? { kind, available: true, url: imagePath(scope, key, p, `event-${rowid}-${index}`, target, eventId) }
+    : { kind, filename, mimeType, available: false, reason: 'external_media_unavailable' });
+}
+
+// Recompute from the installed manifest and retained source before and after
+// downloading. An App update may revoke a host even without a config edit.
+export function conversationImageTarget(dbPath: string, scope: string, key: string, tuple: ConversationKeyTuple,
+  token: string, presentation: AppChatPresentation) {
+  const [platform, instance, accountId, type, roomId] = tuple;
+  const match = /^((?:avatar-(user|group)-(id|event)-([\w-]{1,256}))|event-([1-9]\d{0,15})-(\d))-[a-f0-9]{32}$/.exec(token);
   if (!match) return;
-  const ref = match[1]!;
-  let target = avatarTarget(ref);
+  const [, ref, role, source, id, rowid, index] = match;
+  let target: string | undefined;
   let eventId: string | undefined;
-  if (match[2]) {
+  if (source === 'id') {
+    target = chatAvatarTarget(presentation, role === 'group' ? 'group' : 'user', accountId, id!, type);
+  } else {
     const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
-      const row = db.prepare("SELECT id, payload FROM events WHERE rowid=? AND kind='message'").get(Number(match[2]));
+      const chat = conversationRef({ platform, accountId }, type, roomId);
+      const row = db.prepare(`SELECT id, payload, actor_ref FROM events WHERE rowid=? AND kind='message' AND conversation_ref=?
+        AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=?`).get(Number(rowid ?? id), chat, instance, instance);
       if (!row) return;
       eventId = String(row.id);
-      target = pictureTarget(qqImages(JSON.parse(String(row.payload)))[Number(match[3])]);
+      const payload = JSON.parse(String(row.payload));
+      if (role === 'group' || role === 'user') {
+        const actor = parsePersonRef(String(row.actor_ref));
+        target = chatAvatarTarget(presentation, role, accountId, role === 'group' ? roomId : actor?.id ?? '', type, payload);
+      } else {
+        target = chatAttachments(presentation, payload)[Number(index)]?.target;
+      }
     } finally {
       db.close();
     }
   }
-  if (target && imagePath(scope, key, ref, target, eventId) === `/api/conversations/${key}/images/${token}`) return target;
+  if (target && imagePath(scope, key, presentation, ref!, target, eventId) === `/api/conversations/${key}/images/${token}`) return target;
 }
 
-export function checkConversationImageUrl(url: URL) {
-  if (url.protocol !== 'https:' || url.port || url.username || url.password
-    || !(pictureHosts.has(url.hostname) || url.hostname === 'q1.qlogo.cn' || url.hostname === 'p.qlogo.cn')) {
+export function checkConversationImageUrl(presentation: AppChatPresentation, url: URL) {
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || !presentation.imageHosts?.includes(url.hostname)) {
     throw new Error('Unsupported image source.');
   }
 }
