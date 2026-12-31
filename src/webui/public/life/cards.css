@@ -1,4 +1,4 @@
-.life-portrait { width: clamp(34px, 3.25vw, 56px); aspect-ratio: 1; border-radius: 50%; object-fit: cover; }
+.life-portrait { width: clamp(34px, 3.25vw, 56px); aspect-ratio: 1; border-radius: var(--radius-round); object-fit: cover; }
 .life-welcome {
   --avatar-size: clamp(68px, 10vh, 94px);
   display: flex;
@@ -7,97 +7,97 @@
   width: min(100%, 570px);
   margin: 4vh auto 1em;
   padding: clamp(22px, 4vh, 46px) clamp(15px, 4vw, 48px);
-  background: radial-gradient(ellipse at top, #ffe6b966, transparent 55%), #fff7ee;
-  color: #442c22;
-  border-radius: 26px;
+  background: radial-gradient(ellipse at top, var(--life-welcome-glow), transparent 55%), var(--portrait-fill);
+  color: var(--life-welcome-ink);
+  border-radius: var(--radius-sheet);
   text-align: center;
-  box-shadow: 0 15px 70px #08102b44;
+  box-shadow: var(--shadow-life-welcome);
 }
-.life-welcome .life-chat-avatar { background: #b44d19; color: #fff; font-size: 1.8em; box-shadow: 0 0 0 4px #fff, 0 5px 22px #af673d30; }
-.life-welcome small { color: #9b4c1d; margin: 18px 0 3px; font-size: 14px; letter-spacing: .05em; }
-.life-welcome h3 { font: 600 clamp(28px, 3vw, 40px)/1.3 var(--life-serif); margin: 0; }
-.life-welcome p { margin: 12px 0 0; font: 400 clamp(17px, 1.4vw, 21px)/1.7 var(--life-serif); text-wrap: pretty; }
-.life-welcome > div { display: flex; flex-wrap: wrap; gap: 10px; justify-content: center; margin-top: 26px; }
+.life-welcome .life-chat-avatar { background: var(--brand-accent); color: var(--on-image); font-size: var(--type-initial); box-shadow: var(--shadow-life-avatar); }
+.life-welcome small { color: var(--life-greeting); margin: var(--space-panel) 0 var(--space-accent); font-size: var(--type-body); letter-spacing: .05em; }
+.life-welcome h3 { font: 600 var(--type-editorial-heading)/1.3 var(--life-serif); margin: 0; }
+.life-welcome p { margin: var(--space-field) 0 0; font: 400 var(--type-life-greeting)/1.7 var(--life-serif); text-wrap: pretty; }
+.life-welcome > div { display: flex; flex-wrap: wrap; gap: var(--space-item); justify-content: center; margin-top: var(--space-section); }
 .life-chat .life-welcome button {
-  background: #ffeddb;
-  color: #92380e;
-  border: 1px solid #e9b890;
-  border-radius: 22px;
-  font-size: 15px;
+  background: var(--life-suggest);
+  color: var(--life-suggest-ink);
+  border: 1px solid var(--life-suggest-line);
+  border-radius: var(--radius-panel);
+  font-size: var(--type-reading);
   min-height: 42px;
-  padding: 9px 16px;
+  padding: var(--space-button) var(--space-group);
   overflow-wrap: anywhere;
 }
-.life-chat .life-welcome button:hover:not(:disabled) { background: #a44314; color: #fff; }
+.life-chat .life-welcome button:hover:not(:disabled) { background: var(--life-suggest-hover); color: var(--on-image); }
 .life-moment { justify-content: space-between; gap: 4vw; }
 .life-away {
-  color: #442c22;
-  background: #fff7eef7;
-  border-radius: 19px;
-  font: 400 15px/1.5 var(--life-sans);
+  color: var(--life-welcome-ink);
+  background: var(--life-away);
+  border-radius: var(--radius-panel);
+  font: 400 var(--type-reading)/1.5 var(--life-sans);
   min-width: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
 }
 .life-moment .life-away { width: min(40%, 415px); margin: auto 0; flex: none; }
-.life-chat .life-away { flex: none; max-height: min(34%, 300px); margin-inline: 4px; }
-.life-away header { display: flex; align-items: center; gap: 2px; padding-inline: 15px 6px; }
-.life-away header button { min-height: 46px; color: #983c10; }
-.life-away header button:first-child { display: flex; align-items: center; gap: 12px; flex: 1; text-align: start; font-weight: 600; }
-.life-away header button:last-child { width: 40px; font-size: 24px; }
+.life-chat .life-away { flex: none; max-height: min(34%, 300px); margin-inline: var(--space-tight); }
+.life-away header { display: flex; align-items: center; gap: var(--space-hairline); padding-inline: var(--space-group) var(--space-compact); }
+.life-away header button { min-height: 46px; color: var(--life-dismiss); }
+.life-away header button:first-child { display: flex; align-items: center; gap: var(--space-field); flex: 1; text-align: start; font-weight: 600; }
+.life-away header button:last-child { width: 40px; font-size: var(--type-headline); }
 .life-away i { flex: none; width: 8px; height: 8px; transform: rotate(-45deg); border: solid currentColor; border-width: 0 2px 2px 0; }
 .life-away [aria-expanded=true] i { transform: translateY(-2px) rotate(45deg); }
-.life-highlights { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 14px 9px; }
-.life-downtime { font-size: 13px; margin: 0 0 10px; color: #866148; }
+.life-highlights { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 var(--space-row) var(--space-button); }
+.life-downtime { font-size: var(--type-label); margin: 0 0 var(--space-item); color: var(--life-downtime); }
 .life-away .life-highlights button {
   display: flex;
   align-items: center;
   text-align: start;
-  gap: 10px;
-  padding: 8px 3px;
+  gap: var(--space-item);
+  padding: var(--space-control) var(--space-accent);
   min-height: 46px;
   width: 100%;
-  border-top: 1px solid #76573222;
+  border-top: 1px solid var(--life-highlight-line);
 }
-.life-away .life-highlights button:hover { background: #ffe8ce; filter: none; }
-.life-highlights small { flex: none; color: #9f481a; font-size: 13px; }
+.life-away .life-highlights button:hover { background: var(--life-highlight-hover); filter: none; }
+.life-highlights small { flex: none; color: var(--life-highlight-label); font-size: var(--type-label); }
 .life-highlights span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.life-highlights img { width: 42px; height: 42px; object-fit: cover; flex: none; margin-left: auto; border-radius: 8px; }
-.life-highlight { padding: 0 22px 28px; white-space: pre-wrap; }
-.life-highlight h3 { margin: 10px 0; font: 600 24px/1.35 var(--life-serif); }
-.life-highlight img { display: block; margin-inline: auto; max-width: 100%; border-radius: 12px; }
-.life-highlight button, .life-highlight small, .life-chat .paper-dialog [role=status] { color: #9b461c; }
-.life-page-week { color-scheme: light; background: #fbf8f3; color: #42291d; --life-gold: #f7b23f; }
+.life-highlights img { width: 42px; height: 42px; object-fit: cover; flex: none; margin-left: auto; border-radius: var(--radius-control); }
+.life-highlight { padding: 0 var(--space-block) var(--space-stack); white-space: pre-wrap; }
+.life-highlight h3 { margin: var(--space-item) 0; font: 600 var(--type-headline)/1.35 var(--life-serif); }
+.life-highlight img { display: block; margin-inline: auto; max-width: 100%; border-radius: var(--radius-card); }
+.life-highlight button, .life-highlight small, .life-chat .paper-dialog [role=status] { color: var(--life-highlight); }
+.life-page-week { color-scheme: light; background: var(--life-week); color: var(--life-week-ink); --life-gold: var(--brand-moon); }
 .life-week { height: 100%; overflow-y: auto; padding: 3vh 5vw 10vh; }
 .life-week article { max-width: 780px; margin: auto; overflow-wrap: anywhere; }
-.life-week header { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
-.life-week h1 { font: 600 clamp(24px, 4vw, 48px)/1.45 var(--life-serif); margin: 0; }
-.life-week time, .life-week a { color: #9c4317; font-size: 15px; }
-.life-week h2 { font: 500 clamp(20px, 2vw, 26px)/1.5 var(--life-serif); margin: 28px 0 10px; }
-.life-week section { border-top: 1px solid #e8ceae; padding-block: 20px; }
-.life-week h3 { font: 600 23px/1.5 var(--life-serif); margin: 5px 0; }
+.life-week header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-group); flex-wrap: wrap; }
+.life-week h1 { font: 600 var(--type-life-week)/1.45 var(--life-serif); margin: 0; }
+.life-week time, .life-week a { color: var(--life-week-link); font-size: var(--type-reading); }
+.life-week h2 { font: 500 var(--type-life-section)/1.5 var(--life-serif); margin: var(--space-stack) 0 var(--space-item); }
+.life-week section { border-top: 1px solid var(--life-week-line); padding-block: var(--space-card); }
+.life-week h3 { font: 600 var(--type-title)/1.5 var(--life-serif); margin: var(--space-small) 0; }
 .life-week p { margin: 0; line-height: 1.8; }
-.week-themes, .week-art { display: flex; gap: 12px; margin-bottom: 22px; }
-.week-themes { flex-wrap: wrap; color: #b44d19; }
-.week-art img { flex: 1; min-width: 0; max-height: 330px; width: calc((100% - 24px) / 3); aspect-ratio: 1; object-fit: cover; border-radius: 10px; }
-.life .share-card { color: #fff; background: #b44d19; border-radius: 24px; padding: 10px 17px; font-size: 15px; }
-@media (max-width: 940px) {
-  .life-header:has([href="#/week"]) { grid-template-columns: minmax(0, 1fr) auto; row-gap: 3px; }
+.week-themes, .week-art { display: flex; gap: var(--space-field); margin-bottom: var(--space-block); }
+.week-themes { flex-wrap: wrap; color: var(--brand-accent); }
+.week-art img { flex: 1; min-width: 0; max-height: 330px; width: calc((100% - 24px) / 3); aspect-ratio: 1; object-fit: cover; border-radius: var(--radius-field); }
+.life .share-card { color: var(--on-image); background: var(--brand-accent); border-radius: var(--radius-sheet); padding: var(--space-item) var(--space-panel); font-size: var(--type-reading); }
+@media (max-width: 980px) {
+  .life-header:has([href="#/week"]) { grid-template-columns: minmax(0, 1fr) auto; row-gap: var(--space-accent); }
   .life-header:has([href="#/week"]) nav { grid-area: 2 / 1 / 3 / 3; justify-content: center; gap: 6vw; }
-  .life-header:has([href="#/week"]) nav a { padding-block: 5px; }
+  .life-header:has([href="#/week"]) nav a { padding-block: var(--space-small); }
   .life-portrait { width: 31px; }
 }
 @media (max-aspect-ratio: 1/1), (max-width: 760px) {
-  .life-week header { gap: 8px; }
-  .life-week time { font-size: 14px; }
+  .life-week header { gap: var(--space-control); }
+  .life-week time { font-size: var(--type-body); }
   .life-moment { flex-direction: column; justify-content: flex-start; }
   .life-moment .life-away { width: min(100%, 460px); margin: 0; }
   .life-intro { flex: none; }
   .life-welcome { margin-top: 1.5vh; }
-  .life-welcome > div { margin-top: 16px; }
+  .life-welcome > div { margin-top: var(--space-group); }
 }
-@media (max-height: 540px) {
+@media (max-height: 600px) {
   .life-chat .life-away { max-height: 26%; }
   .life-away header button { min-height: 34px; }
 }

@@ -6,28 +6,28 @@
   padding: 0;
   overflow: hidden;
   border: 0;
-  border-radius: 20px;
+  border-radius: var(--radius-panel);
   color-scheme: light;
-  color: #402a22;
-  background: #fbf8f3;
-  box-shadow: 0 16px 64px #28150740;
+  color: var(--life-share-ink);
+  background: var(--life-week);
+  box-shadow: var(--shadow-life-share);
   text-align: start;
   text-shadow: none;
-  font: 400 16px/1.65 system-ui, sans-serif;
+  font: 400 var(--type-lead)/1.65 system-ui, sans-serif;
   white-space: normal;
   overflow-wrap: anywhere;
 }
 .paper-dialog[open] { display: flex; flex-direction: column; }
-.paper-dialog::backdrop { background: #140e0cc4; }
+.paper-dialog::backdrop { background: var(--life-share-backdrop); }
 .paper-dialog > header, .paper-dialog > footer {
   flex: none;
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 7px 12px 7px 20px;
-  gap: 10px;
+  padding: var(--space-inline) var(--space-field) var(--space-inline) var(--space-card);
+  gap: var(--space-item);
 }
-.paper-dialog > footer { justify-content: center; padding: 14px; }
+.paper-dialog > footer { justify-content: center; padding: var(--space-row); }
 .paper-dialog > header > button {
   display: grid;
   place-items: center;
@@ -36,19 +36,19 @@
   height: 42px;
   border: none;
   padding: 0;
-  color: #783312;
+  color: var(--life-share-close);
   background: none;
-  font: 400 26px/1 system-ui, sans-serif;
+  font: 400 var(--type-title)/1 system-ui, sans-serif;
 }
-.paper-dialog > header > button:hover { background: #f7e7d8; border-radius: 50%; }
+.paper-dialog > header > button:hover { background: var(--life-share-hover); border-radius: var(--radius-round); }
 .paper-dialog .paper-scroll { min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.paper-scroll > p { margin: 16px 22px 28px; }
+.paper-scroll > p { margin: var(--space-group) var(--space-block) var(--space-stack); }
 .paper-scroll canvas { width: 100%; height: auto; vertical-align: middle; }
 .paper-dialog > footer .paper-action {
-  padding: 10px 26px;
-  background: #b44d19;
+  padding: var(--space-item) var(--space-section);
+  background: var(--brand-accent);
   border: 0;
-  color: #fff;
-  border-radius: 24px;
-  font: 500 16px/1.5 system-ui, sans-serif;
+  color: var(--on-image);
+  border-radius: var(--radius-sheet);
+  font: 500 var(--type-lead)/1.5 system-ui, sans-serif;
 }

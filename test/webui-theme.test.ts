@@ -5,15 +5,52 @@ import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
+import { workbenchCss } from '../src/webui/routes/assets.js';
 import { html, Modal, setLang } from '../src/webui/public/lib.js';
 import { Overview } from '../src/webui/public/pages/overview.js';
-import { APPEARANCE_KEY, DEFAULT_APPEARANCE, PALETTES, normalizeColor, normalizeAppearance, themeTokens, contrastRatio, readAppearance, saveAppearance } from '../src/webui/public/theme.js';
+import { APPEARANCE_KEY, DEFAULT_APPEARANCE, PALETTES, applyAppearance, normalizeColor, normalizeAppearance, themeTokens, contrastRatio, readAppearance, saveAppearance } from '../src/webui/public/theme.js';
 
 function readStyleSheet() {
-  const css = readFileSync(new URL('../src/webui/public/style.css', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/webui/public/style.css', import.meta.url), 'utf8') + workbenchCss();
   const { document } = parseHTML(`<style>${css}</style>`);
   return { css, rules: Array.from(document.querySelector('style')!.sheet!.cssRules) };
 }
+
+test('switching from a custom accent to a named palette returns every surface to CSS', () => {
+  const { document } = parseHTML('<html><body></body></html>');
+  const root = document.documentElement;
+  applyAppearance({ accent: '#123456', mode: 'light' }, root, false);
+  assert.equal(root.style.getPropertyValue('--accent-fill'), '#123456');
+  for (const palette of Object.keys(PALETTES)) {
+    applyAppearance({ palette, mode: 'dark' }, root, false);
+    assert.equal(root.dataset.theme, 'dark');
+    assert.equal(root.dataset.palette, palette);
+    for (const name of Object.keys(themeTokens('#123456'))) assert.ok(!root.style.getPropertyValue('--' + name), name);
+    applyAppearance({ accent: '#123456', mode: 'light' }, root, false);
+    assert.equal(root.dataset.palette, undefined);
+    assert.equal(root.style.getPropertyValue('--accent-fill'), '#123456');
+  }
+});
+
+test('workbench styles share the eight type roles and keep page overrides after shared components', () => {
+  const { css } = readStyleSheet();
+  // The illustrated first meeting has its own responsive display typography.
+  const onboarding = readFileSync(new URL('../src/webui/public/onboarding.css', import.meta.url), 'utf8');
+  assert.ok(css.includes(onboarding));
+  const styles = css.replace(onboarding, '');
+  const sizes = new Set<string>();
+  for (const [, value] of styles.matchAll(/\bfont(?:-size)?:\s*([^;}]+)/g)) {
+    if (value!.trim() === 'inherit') continue;
+    const size = /var\(--type-([\w-]+)\)/.exec(value!);
+    assert.ok(size, value);
+    sizes.add(size[1]!);
+  }
+  assert.deepEqual(sizes, new Set(['micro', 'caption', 'label', 'body', 'lead', 'heading', 'title', 'display']));
+  const shared = styles.indexOf('.card {');
+  assert.ok(shared >= 0 && styles.indexOf('.app-card {') > shared);
+  assert.ok(styles.indexOf('.app-view-heading {') > shared);
+  assert.ok(styles.lastIndexOf('.local-chat-composer-fields textarea {') > styles.indexOf('.local-chat-composer-fields textarea {'));
+});
 
 test('development filters keep wide tab lists scrollable within their own row', () => {
   const { css } = readStyleSheet();
@@ -176,8 +213,10 @@ test('shared WebUI alignment invariants prevent badge stacking, asymmetric zero 
   const tocGroupRule = bySelector('.toc-group-label')[0];
   const tocBtnRule = bySelector('.toc button')[0];
   assert.ok(tocGroupRule && tocBtnRule);
-  assert.match(tocGroupRule.style.getPropertyValue('padding'), /12px/);
-  assert.match(tocBtnRule.style.getPropertyValue('padding'), /12px/);
+  const tokens = readFileSync(new URL('../src/webui/public/tokens.css', import.meta.url), 'utf8');
+  assert.match(tokens, /--space-field:\s*12px;/);
+  assert.match(tocGroupRule.style.getPropertyValue('padding'), /var\(--space-field\)/);
+  assert.match(tocBtnRule.style.getPropertyValue('padding'), /var\(--space-field\)/);
 
   // 5. Segmented controls inside modals do not leave an empty trailing track gap.
   const modalSeg = bySelector('.modal-body > .segmented')[0];

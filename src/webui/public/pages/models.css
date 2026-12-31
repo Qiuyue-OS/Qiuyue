@@ -1,0 +1,169 @@
+.model-editor .card-head { align-items: center; padding-bottom: var(--space-row); border-bottom: 1px solid var(--line); }
+.model-editor .card-head h2 { font-size: var(--type-lead); }
+
+/* The same plan controls also live inside the narrower setup wizard. */
+.plan-method {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-accent);
+  padding: var(--space-accent);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--panel-2);
+  width: fit-content;
+  max-width: 100%;
+}
+.plan-method button { border-color: transparent; background: transparent; box-shadow: none; padding: var(--space-inline) var(--space-field); color: var(--muted); }
+.plan-method button[aria-pressed="true"] { background: var(--panel); border-color: var(--line); color: var(--text); box-shadow: var(--shadow-sm); }
+.chatgpt-panel, .plan-wait, .plan-models, .plan-status { display: grid; min-width: 0; gap: var(--space-item); }
+.chatgpt-panel, .plan-summary {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  padding: var(--space-row) var(--space-group);
+  background: var(--panel-2);
+  font-size: var(--type-body);
+  overflow-wrap: anywhere;
+}
+.chatgpt-panel .note { margin: 0; }
+.chatgpt-panel :is(button, select), .plan-method button { min-height: 36px; max-width: 100%; white-space: normal; }
+.plan-actions select, .plan-paste input { flex: 1 1 195px; min-width: 0; }
+.chatgpt-panel .plan-actions select { max-width: min(100%, 340px); white-space: nowrap; text-overflow: ellipsis; }
+.plan-status { gap: var(--space-accent); flex: 1 1 200px; }
+.plan-status span { font-size: var(--type-label); color: var(--muted); }
+.plan-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--radius-tag); }
+.plan-models select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.model-editor :is(.plan-method, .chatgpt-panel, .plan-models) { margin-block: var(--space-field); }
+.plan-estimate { display: block; margin-top: var(--space-tight); font: 500 var(--type-label)/1.45 var(--sans); color: var(--text); }
+button.chatgpt-continue, button.chatgpt-continue:hover:not(:disabled) {
+  border-radius: var(--radius-pill);
+  background: var(--auth-action);
+  color: var(--on-image);
+  border-color: var(--auth-action);
+  font-weight: 550;
+  gap: var(--space-button);
+  padding: var(--space-item) var(--space-panel);
+}
+:root[data-theme="dark"] .content button.chatgpt-continue { background: var(--on-image); color: var(--auth-action); border-color: var(--on-image); }
+:root[data-theme="dark"] .content .chatgpt-continue img { filter: invert(1); }
+button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
+@media (max-width: 760px) {
+  .plan-usage.table-wrap { max-height: none; overflow: visible; border: 0; }
+  .plan-usage .table, .plan-usage tbody { display: block; }
+  .plan-usage thead { display: none; }
+  .plan-usage tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-item);
+    padding: var(--space-field) 0;
+    border-top: 1px solid var(--line);
+  }
+  .plan-usage .table td { white-space: normal; overflow-wrap: anywhere; padding: 0; border: none; }
+  .plan-usage td:first-child, .plan-usage td:has(.plan-estimate) { grid-column: 1 / -1; }
+  .plan-usage td::before { content: attr(data-label); display: block; font: var(--type-caption)/1.6 system-ui, sans-serif; color: var(--muted); }
+}
+@media (max-width: 540px) {
+  .chatgpt-panel, .plan-summary { padding: var(--space-field); gap: var(--space-button); }
+  .plan-actions select, .plan-actions .chatgpt-continue { flex-basis: 100%; }
+  .meeting:has(.chatgpt-panel) .wizard-foot, .content:has(.chatgpt-panel) .savebar { position: relative; bottom: auto; }
+  .plan-method button { flex: auto; padding: var(--space-control); }
+  .plan-method { display: flex; width: 100%; }
+  .chatgpt-panel button { min-height: 40px; }
+}
+.model-editor .field > .row > button, .credential-field > span { flex: none; }
+.model-editor .field > .row > button { min-height: 38px; }
+.model-editor .field-label, .config-results .field-label { min-height: 26px; font-size: var(--type-label); }
+.model-editor .credential-field input[readonly] { background: var(--panel-2); font-size: var(--type-label); min-height: 38px; }
+.model-editor .advanced-model { margin-top: var(--space-card); padding-top: var(--space-group); border-top: 1px solid var(--line); }
+.model-editor .advanced-model summary { font-weight: 550; font-size: var(--type-label); }
+.advanced-model summary span { font-size: var(--type-caption); margin-left: var(--space-item); color: var(--muted); font-weight: 400; }
+.model-choice { gap: var(--space-compact) var(--space-panel); }
+.model-choice .check { min-height: 38px; font-size: var(--type-label); }
+.model-choice .check:has(:checked) { color: var(--accent); }
+.model-choice .check input { margin-inline: 0; }
+.model-choice select { min-height: 0; font-size: var(--type-label); padding-block: var(--space-inline); }
+.model-choices.plan-method {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: transparent;
+  border: none;
+  padding: 0;
+  gap: var(--space-item);
+}
+.model-choices.plan-method button {
+  /* Switching light and dark foregrounds together would pass through gray on gray. */
+  transition-property: border-color, box-shadow;
+  min-height: 52px;
+  text-wrap: balance;
+  padding: var(--space-button) var(--space-field);
+  font-weight: 600;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line-strong);
+  white-space: normal;
+  line-height: 1.35;
+}
+.model-choices button:hover, .server-options button:hover { border-color: var(--accent); }
+.model-choices.plan-method button[aria-pressed="true"] {
+  color: var(--on-accent);
+  background: var(--accent-fill);
+  border-color: var(--accent-fill);
+}
+.model-choices img { height: 18px; width: 18px; }
+.model-choices button:not([aria-pressed="true"]) img { filter: brightness(0.5); }
+.model-guide { margin-block: var(--space-control); }
+.model-guide summary { cursor: pointer; color: var(--accent); }
+.model-guide dl { display: grid; grid-template-columns: auto 1fr; gap: var(--space-compact) var(--space-row); margin: var(--space-button) 0 0; }
+.model-guide dt { font-weight: 600; }
+.model-guide dd { margin: 0; color: var(--muted); }
+.local-config { grid-column: 1 / -1; }
+.local-servers { display: grid; gap: var(--space-control); }
+.server-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-compact); }
+.server-options button { display: grid; gap: var(--space-accent); white-space: normal; min-width: 0; padding: var(--space-button) var(--space-small); line-height: 1.4; }
+.server-options button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
+.server-options small { font-weight: 400; }
+@media (max-width: 540px) {
+  .model-choices.plan-method { gap: var(--space-compact); }
+  .model-choices.plan-method button { padding: var(--space-control) var(--space-compact); font-size: var(--type-label); }
+  .model-choices img { display: none; }
+  .server-options { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .server-options button:last-child { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-tight) var(--space-item); }
+  .overview-tools button { min-height: 36px; }
+  .today-costs a[href="#/analytics"] { width: 100%; }
+}
+.model-editor .note { margin-bottom: var(--space-row); }
+
+/* DeepSeek account and balance, shared by the wizard and model roles. */
+.deepseek-panel, .deepseek-account, .deepseek-balance {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-control);
+  overflow-wrap: anywhere;
+}
+.model-editor .deepseek-panel { margin-block: var(--space-field); }
+.model-editor .deepseek-panel .plan-method { margin: 0; }
+.deepseek-account {
+  padding: var(--space-item) var(--space-row);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--panel-2);
+  font-size: var(--type-body);
+}
+.deepseek-account .note { margin: 0; }
+.deepseek-account button { min-height: 36px; max-width: 100%; white-space: normal; }
+.deepseek-currency {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-tight) var(--space-row);
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-control);
+  font-variant-numeric: tabular-nums;
+}
+.deepseek-currency span { color: var(--muted); }
+.deepseek-currency b { color: var(--text); font-weight: 600; }
+@media (max-width: 680px) {
+  .deepseek-currency strong { width: 100%; }
+  .deepseek-account button { min-height: 40px; }
+  .meeting:has(.deepseek-panel) .wizard-foot, .content:has(.deepseek-panel) .savebar { position: relative; bottom: auto; }
+}
