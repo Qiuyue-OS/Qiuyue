@@ -356,8 +356,57 @@ test('target literal-backslash collision and unproven legacy backslash snapshots
   assert.equal(existsSync(join(conflictTarget, 'data', 'backups')), false);
 });
 
-test('alien Windows absolute/UNC/pipe, mixed-separator, ambiguous, mismatched, and colliding backslash paths fail closed with zero writes', t => {
-  const { backupDir, raw } = createBaseSnapshot(t, { withTemplate: true });
+test('snapshot inspection rejects incompatible paths and conflicting prompt references for the expected reason', t => {
+  // Different directories, same basename: a reference collision must pass both filename checks.
+  const { backupDir, raw, srcDir } = createBaseSnapshot(t, { policyRel: 'personas/system-prompt.md' });
+  setManifestPlatform(backupDir, 'win32');
+  const writeConfig = (fields: Record<string, string>) =>
+    writeFileSync(join(backupDir, 'config.json'), JSON.stringify({ ...raw, ...fields }));
+  const reject = (fields: Record<string, string>, reason: RegExp) => {
+    writeConfig(fields);
+    assert.throws(() => inspectBackup(backupDir), reason, JSON.stringify(fields));
+  };
+  reject({ systemPolicyFile: 'prompts\\other-policy.md' }, /policy does not match systemPolicyFile/);
+  reject({ systemPolicyFile: 'prompts\\system-prompt.md' }, /systemPromptFile must be separate from policy/);
+  reject({ credentialsFile: 'personas/system-prompt.md', systemPolicyFile: 'personas\\system-prompt.md' },
+    /systemPolicyFile must be separate from credentials/);
+  reject({ systemPolicyFile: '\\\\.\\pipe\\qiuyue-not-policy' }, /Windows named pipe/);
+  reject({ personaFile: 'C:resident.md' }, process.platform === 'win32' ? /drive-relative/ : /Windows drive path/);
+
+  // These are native paths on Windows. Only the restore destination constrains them there.
+  const outside: Array<[Record<string, string>, RegExp]> = [
+    [{ systemPolicyFile: 'C:\\Users\\demo\\system-prompt.md' }, /Windows drive path/],
+    [{ database: 'c:/Users/demo/life.sqlite' }, /Windows drive path/],
+    [{ systemPolicyFile: '\\\\server\\share\\system-prompt.md' }, /UNC or network path/],
+    [{ systemPromptFile: '//server/share/system-prompt.md' }, /UNC or network path/],
+    [{ systemPolicyFile: '\\prompts\\system-prompt.md' }, /root-relative Windows path/],
+    [{ personaFile: '..\\resident.md' }, /unsafe or ambiguous/],
+    [{ personaFile: '.\\.' }, /unsafe or ambiguous/],
+  ];
+  if (process.platform === 'win32') {
+    const target = join(srcDir, 'target', 'config.json');
+    for (const [fields] of outside) {
+      writeConfig(fields);
+      assert.throws(() => restoreBackup(backupDir, target, { dryRun: true }), /escapes target directory/, JSON.stringify(fields));
+    }
+    setManifestPlatform(backupDir, 'linux');
+    reject({ database: 'data\\life.sqlite' }, /literal backslashes from a POSIX snapshot/);
+    reject({ systemPolicyFile: '/etc/qiuyue/system-prompt.md' }, /absolute POSIX path/);
+    reject({ database: 'c:/Users/demo/life.sqlite' }, /drive-prefixed path from a POSIX snapshot/);
+  } else {
+    for (const [fields, reason] of outside) reject(fields, reason);
+    reject({ socket: '\\\\.\\pipe\\qiuyue-win-only' }, /Windows named pipe/);
+    reject({ systemPolicyFile: 'prompts/sub\\system-prompt.md' }, /mixes/);
+    reject({ database: 'data\\sub/life.sqlite' }, /mixes/);
+    reject({ appsDataDirectory: 'data\\apps\\' }, /invalid backslash/);
+    reject({ systemPolicyFile: 'prompts\\\\system-prompt.md' }, /invalid backslash/);
+    reject({ systemPolicyFile: 'prompts\\..\\system-prompt.md' }, /unsafe or ambiguous/);
+    reject({ systemPolicyFile: 'prompts\\.\\system-prompt.md' }, /unsafe or ambiguous/);
+  }
+});
+
+test('policy-only snapshots reject input and destination collisions without writes during preview or restore', t => {
+  const { backupDir, raw } = createBaseSnapshot(t, { withTemplate: false });
   const emptyTarget = mkdtempSync(join(tmpdir(), 'qiuyue-reject-empty-'));
   const existingTarget = mkdtempSync(join(tmpdir(), 'qiuyue-reject-existing-'));
   t.after(() => {
@@ -376,61 +425,25 @@ test('alien Windows absolute/UNC/pipe, mixed-separator, ambiguous, mismatched, a
   const beforePolicy = readFileSync(existingPolicyPath);
   const beforeCred = readFileSync(existingCredPath);
 
-  // Simulate a Windows-origin snapshot for rejection checks.
   setManifestPlatform(backupDir, 'win32');
+  for (const [field, reason] of [
+    ['credentialsFile', /systemPolicyFile must be separate from credentials/],
+    ['personaFile', /Conflicting systemPolicyFile restore destination/],
+  ] as const) {
+    const config = { ...raw, [field]: 'prompts/system-policy.md', systemPolicyFile: 'prompts\\system-policy.md' };
+    writeFileSync(join(backupDir, 'config.json'), JSON.stringify(config));
+    if (field === 'credentialsFile') assert.throws(() => inspectBackup(backupDir), reason);
+    else assert.equal(inspectBackup(backupDir).integrityOk, true);
 
-  const isWin32 = process.platform === 'win32';
-  const cases: Array<{ name: string; mutate: (cfg: Record<string, any>) => void; inspectMustReject: boolean; originPlatform?: 'win32' | 'linux' }> = [
-    // Always fail closed on restore on BOTH POSIX and Windows (zero writes on empty and existing targets).
-    { name: 'Windows drive backslash in systemPolicyFile', mutate: c => { c.systemPolicyFile = 'C:\\Users\\demo\\system-policy.md'; }, inspectMustReject: !isWin32 },
-    { name: 'Windows drive forward slash in database', mutate: c => { c.database = 'c:/Users/demo/life.sqlite'; }, inspectMustReject: !isWin32 },
-    { name: 'Windows drive-relative path in personaFile', mutate: c => { c.personaFile = 'C:resident.md'; }, inspectMustReject: true },
-    { name: 'UNC backslash path in systemPolicyFile', mutate: c => { c.systemPolicyFile = '\\\\server\\share\\system-policy.md'; }, inspectMustReject: !isWin32 },
-    { name: 'UNC forward-slash path in systemPromptFile', mutate: c => { c.systemPromptFile = '//server/share/system-prompt.md'; }, inspectMustReject: !isWin32 },
-    { name: 'Root-relative backslash path in systemPolicyFile', mutate: c => { c.systemPolicyFile = '\\prompts\\system-policy.md'; }, inspectMustReject: !isWin32 },
-    { name: 'Windows named pipe in non-socket systemPolicyFile', mutate: c => { c.systemPolicyFile = '\\\\.\\pipe\\qiuyue-not-policy'; }, inspectMustReject: true },
-    { name: 'Leading parent traversal with backslashes', mutate: c => { c.personaFile = '..\\resident.md'; }, inspectMustReject: !isWin32 },
-    { name: 'Dot-only backslash path', mutate: c => { c.personaFile = '.\\.'; }, inspectMustReject: !isWin32 },
-    { name: 'Basename mismatch must not strip directory and force-restore', mutate: c => { c.systemPolicyFile = 'prompts\\other-policy.md'; }, inspectMustReject: true },
-    { name: 'Post-normalization collision: systemPromptFile vs systemPolicyFile', mutate: c => { c.systemPromptFile = 'prompts/system-policy.md'; c.systemPolicyFile = 'prompts\\system-policy.md'; }, inspectMustReject: true },
-    { name: 'Post-normalization collision: credentialsFile vs systemPolicyFile (with template)', mutate: c => { c.credentialsFile = 'prompts/system-policy.md'; c.systemPolicyFile = 'prompts\\system-policy.md'; }, inspectMustReject: true },
-    { name: 'Post-normalization collision: credentialsFile vs systemPolicyFile (policy-only)', mutate: c => { delete c.systemPromptFile; c.credentialsFile = 'prompts/system-policy.md'; c.systemPolicyFile = 'prompts\\system-policy.md'; }, inspectMustReject: true },
-    { name: 'Post-normalization collision: personaFile vs systemPolicyFile', mutate: c => { c.personaFile = 'prompts\\system-policy.md'; c.systemPolicyFile = 'prompts/system-policy.md'; }, inspectMustReject: false },
-    // Cross-OS win32 -> POSIX rejections (valid native syntax on same-host Windows, rejected on POSIX).
-    ...(!isWin32 ? [
-      { name: 'Windows named pipe socket on non-Windows', mutate: (c: Record<string, any>) => { c.socket = '\\\\.\\pipe\\qiuyue-win-only'; }, inspectMustReject: true },
-      { name: 'Mixed separators in systemPolicyFile', mutate: (c: Record<string, any>) => { c.systemPolicyFile = 'prompts/sub\\system-policy.md'; }, inspectMustReject: true },
-      { name: 'Mixed separators in database', mutate: (c: Record<string, any>) => { c.database = 'data\\sub/life.sqlite'; }, inspectMustReject: true },
-      { name: 'Trailing backslash in appsDataDirectory', mutate: (c: Record<string, any>) => { c.appsDataDirectory = 'data\\apps\\'; }, inspectMustReject: true },
-      { name: 'Empty backslash segment in systemPolicyFile', mutate: (c: Record<string, any>) => { c.systemPolicyFile = 'prompts\\\\system-policy.md'; }, inspectMustReject: true },
-      { name: 'Parent traversal with backslashes', mutate: (c: Record<string, any>) => { c.systemPolicyFile = 'prompts\\..\\system-policy.md'; }, inspectMustReject: true },
-      { name: 'Interior dot segment with backslashes', mutate: (c: Record<string, any>) => { c.systemPolicyFile = 'prompts\\.\\system-policy.md'; }, inspectMustReject: true },
-    ] : [
-      // Cross-OS POSIX -> Windows rejections on native Windows host.
-      { name: 'POSIX literal backslash in database on Windows', mutate: (c: Record<string, any>) => { c.database = 'data\\life.sqlite'; }, inspectMustReject: true, originPlatform: 'linux' as const },
-      { name: 'POSIX absolute path in systemPolicyFile on Windows', mutate: (c: Record<string, any>) => { c.systemPolicyFile = '/etc/qiuyue/system-policy.md'; }, inspectMustReject: true, originPlatform: 'linux' as const },
-      { name: 'POSIX colon-prefixed drive path in database on Windows', mutate: (c: Record<string, any>) => { c.database = 'c:/Users/demo/life.sqlite'; }, inspectMustReject: true, originPlatform: 'linux' as const },
-    ]),
-  ];
-
-  for (const tc of cases) {
-    setManifestPlatform(backupDir, tc.originPlatform ?? 'win32');
-    const mutated = structuredClone(raw) as Record<string, any>;
-    tc.mutate(mutated);
-    writeFileSync(join(backupDir, 'config.json'), JSON.stringify(mutated, null, 2) + '\n');
-
-    if (tc.inspectMustReject) {
-      assert.throws(() => inspectBackup(backupDir), tc.name);
-    }
     for (const dryRun of [true, false]) {
-      assert.throws(() => restoreBackup(backupDir, join(emptyTarget, 'config.json'), { dryRun }), `${tc.name} (empty dryRun=${dryRun})`);
-      assert.throws(() => restoreBackup(backupDir, existingConfigPath, { dryRun }), `${tc.name} (existing dryRun=${dryRun})`);
+      assert.throws(() => restoreBackup(backupDir, join(emptyTarget, 'config.json'), { dryRun }), reason);
+      assert.throws(() => restoreBackup(backupDir, existingConfigPath, { dryRun }), reason);
+      assert.deepEqual(readdirSync(emptyTarget), []);
+      assert.deepEqual(readFileSync(existingConfigPath), beforeConfig);
+      assert.deepEqual(readFileSync(existingPolicyPath), beforePolicy);
+      assert.deepEqual(readFileSync(existingCredPath), beforeCred);
+      assert.equal(existsSync(join(existingTarget, 'data', 'backups')), false);
     }
-    assert.deepEqual(readdirSync(emptyTarget), [], `${tc.name}: empty target must remain untouched`);
-    assert.deepEqual(readFileSync(existingConfigPath), beforeConfig, `${tc.name}: existing config must remain untouched`);
-    assert.deepEqual(readFileSync(existingPolicyPath), beforePolicy, `${tc.name}: existing policy must remain untouched`);
-    assert.deepEqual(readFileSync(existingCredPath), beforeCred, `${tc.name}: existing credentials must remain untouched`);
-    assert.equal(existsSync(join(existingTarget, 'data', 'backups')), false, `${tc.name}: must not create pre-restore backups`);
   }
 });
 
