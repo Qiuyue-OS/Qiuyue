@@ -322,10 +322,8 @@ export interface DrawingsRuntimeHooks {
  * and comes back as a drawing event with the picture. Its file is kept, and its ID, `drawing:<uuid>`, stands for it wherever an image file goes.
  */
 export class Drawings {
-  private unsubscribe: () => void;
-  private running = new Map<string, AbortController>();
-  private work = new Set<Promise<void>>();
-  private stopping = false;
+  private readonly shutdown = new AbortController();
+  private readonly work = new Set<Promise<void>>();
   readonly library: DrawingLibrary;
   private storage: GalleryResources;
 
@@ -337,9 +335,6 @@ export class Drawings {
   ) {
     this.storage = asGalleryResources(source);
     this.library = this.storage.open(dir);
-    this.unsubscribe = this.storage.subscribeForgotten(() => {
-      for (const [id, controller] of this.running) if (this.storage.forgotten(id)) controller.abort();
-    });
   }
 
   private getUnderWay(): UnderWay {
@@ -362,7 +357,9 @@ export class Drawings {
     sources: string[],
     options?: { references?: PreparedReference[]; transparentBackground?: boolean; size?: string; aspectRatio?: AspectRatio },
   ) {
-    if (this.stopping || this.hooks?.lifetimeSignal?.aborted) {
+    const lifetime = this.hooks?.lifetimeSignal;
+    const signal = AbortSignal.any(lifetime ? [this.shutdown.signal, lifetime] : [this.shutdown.signal]);
+    if (signal.aborted) {
       throw new Error('The program is shutting down; image generation is unavailable.');
     }
     const prepared = options?.references ?? [];
@@ -395,75 +392,37 @@ export class Drawings {
       },
     });
 
-    const controller = new AbortController();
-    this.running.set(id, controller);
-
     const runPaint = (instanceSignal?: AbortSignal) => {
-      const combined = instanceSignal ? AbortSignal.any([instanceSignal, controller.signal]) : controller.signal;
+      const combined = instanceSignal ? AbortSignal.any([instanceSignal, signal]) : signal;
       return this.paint(id, prompt, startedAt, uniqueSources, context, prepared, transparentBackground, size, aspectRatio, combined);
     };
 
-    let task: Promise<void>;
     if (this.hooks?.background) {
-      let entered = false;
-      let settled = false;
       let resolveDone!: () => void;
-      task = new Promise<void>(resolvePromise => { resolveDone = resolvePromise; });
-      let unlinkLifetimeAbort: (() => void) | undefined;
-      let unlinkControllerAbort: (() => void) | undefined;
+      const task = new Promise<void>(resolve => { resolveDone = resolve; });
+      this.work.add(task);
       const finish = () => {
-        if (settled) return;
-        settled = true;
-        unlinkLifetimeAbort?.();
-        unlinkLifetimeAbort = undefined;
-        unlinkControllerAbort?.();
-        unlinkControllerAbort = undefined;
-        this.running.delete(id);
         this.work.delete(task);
         resolveDone();
       };
-      this.work.add(task);
-      const onPreEntryAbort = () => {
-        queueMicrotask(() => {
-          if (!entered) finish();
-        });
-      };
-      const lifetimeSignal = this.hooks.lifetimeSignal;
-      if (lifetimeSignal) {
-        if (lifetimeSignal.aborted) {
-          onPreEntryAbort();
-        } else {
-          lifetimeSignal.addEventListener('abort', onPreEntryAbort, { once: true });
-          unlinkLifetimeAbort = () => lifetimeSignal.removeEventListener('abort', onPreEntryAbort);
-        }
-      }
-      controller.signal.addEventListener('abort', onPreEntryAbort, { once: true });
-      unlinkControllerAbort = () => controller.signal.removeEventListener('abort', onPreEntryAbort);
-
+      // App shutdown can skip a queued callback. After entry, wait for the painter to drain.
+      if (signal.aborted) finish();
+      else signal.addEventListener('abort', finish, { once: true });
       try {
         this.hooks.background(async instanceSignal => {
-          entered = true;
-          unlinkLifetimeAbort?.();
-          unlinkLifetimeAbort = undefined;
-          unlinkControllerAbort?.();
-          unlinkControllerAbort = undefined;
-          try {
-            await runPaint(instanceSignal);
-          } finally {
-            finish();
-          }
+          signal.removeEventListener('abort', finish);
+          try { await runPaint(instanceSignal); }
+          finally { finish(); }
         });
       } catch (error) {
+        signal.removeEventListener('abort', finish);
+        finish();
         const { [id]: _rolledBack, ...rest } = this.getUnderWay();
         this.setUnderWay(rest);
-        finish();
         throw error;
       }
     } else {
-      task = runPaint().finally(() => {
-        this.running.delete(id);
-        this.work.delete(task);
-      });
+      const task = runPaint().finally(() => { this.work.delete(task); });
       this.work.add(task);
     }
 
@@ -501,7 +460,7 @@ export class Drawings {
           signal.throwIfAborted();
           images.push(await prepareReferenceImage(loaded.data, index));
         } catch (error) {
-          if (this.stopping || signal.aborted) return;
+          if (signal.aborted) return;
           throw new Error(`Could not load reference image ${index + 1}: ${errorText(error)}`);
         }
       }
@@ -516,7 +475,7 @@ export class Drawings {
       signal.throwIfAborted();
       if (!currentJob()) return;
       const data = await this.painter.paint(prompt, signal, paintOptions);
-      if (this.stopping || signal.aborted || !currentJob()) return;
+      if (signal.aborted || !currentJob()) return;
       const type = imageType(data);
       if (!type) throw new Error('The image endpoint returned data that is not a PNG, JPEG, or WebP image.');
       await this.library.save(id, data, extensions[type]!, {
@@ -532,10 +491,10 @@ export class Drawings {
       });
     } catch (error) {
       // Cut short by shutdown or reload, it stays under way and is reported at the next start.
-      if (this.stopping || signal.aborted) return;
+      if (signal.aborted) return;
       failure = errorText(error);
     }
-    if (this.stopping || signal.aborted) return;
+    if (signal.aborted) return;
     this.storage.transaction(() => {
       const current = this.getUnderWay();
       if (this.storage.forgotten(id) || current[id]?.startedAt !== startedAt) return;
@@ -557,7 +516,6 @@ export class Drawings {
     aspectRatio?: AspectRatio,
     parentDrawingIds?: string[],
   ) {
-    if (this.storage.forgotten(id)) return;
     const refLine = references?.length ? `\nReferenced images: ${references.map(formatReference).join('; ')}` : '';
     const text =
       failure === undefined
@@ -617,8 +575,6 @@ export class Drawings {
       // Recovery yielded to preview generation. Preserve newer jobs and never republish removed ones.
       const scoped = this.getUnderWay();
       const legacy = this.hooks?.storage ? this.storage.legacyJobs<UnderWayEntry>() : {};
-      const remnants = this.storage.remnants();
-      let changed = false;
       for (const id of Object.keys(underWay)) {
         const current = scoped[id] ?? legacy[id];
         if (!current || current.startedAt !== underWay[id]!.startedAt) continue;
@@ -626,15 +582,6 @@ export class Drawings {
         delete legacy[id];
         if (this.storage.forgotten(id)) continue;
         const { prompt, startedAt, sources, references, transparentBackground, size, aspectRatio } = current;
-        if (!recovered.has(id) && !this.library.get(id) && drawingIdPattern.test(id)) {
-          // Preserve only the interrupted task's evidence. The receipt may expire and
-          // even a legacy job without ownership must remain reviewable, never adopted.
-          remnants[id] = [...new Set([
-            ...sources, ...current.parentDrawingIds ?? [], ...(current.context ?? []).map(source => source.id),
-            ...(references ?? []).flatMap(ref => ref.eventId && ref.drawingId ? [] : ref.eventId ?? ref.drawingId ?? []),
-          ])];
-          changed = true;
-        }
         this.finish(
           id,
           prompt,
@@ -648,7 +595,6 @@ export class Drawings {
           current.parentDrawingIds,
         );
       }
-      if (changed) this.storage.replaceRemnants(remnants);
       this.setUnderWay(scoped);
       if (this.hooks?.storage && Object.keys(legacyUnderWay).length) {
         this.storage.replaceLegacyJobs(legacy);
@@ -669,10 +615,8 @@ export class Drawings {
   }
 
   async stop() {
-    this.stopping = true;
-    this.unsubscribe();
-    for (const controller of this.running.values()) controller.abort();
-    await Promise.allSettled(this.work);
+    this.shutdown.abort();
+    await this.idle();
   }
 
   async idle() {

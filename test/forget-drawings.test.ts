@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { Store } from '../src/store.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
-import { GalleryRecall } from '../src/apps/gallery/index.js';
 import { Drawings } from '../src/apps/drawing/index.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { loadConfig, resolveDrawingsDirectory } from '../src/config.js';
@@ -76,8 +75,10 @@ test('memory controls leave receipts, unfinished work, drawings and their origin
   const art = await save([memory.id]);
   const original = hash(file(art));
   const delivered = receipt('drawing', { origin: 'self', drawingId: art }, art);
-  const unfinished = { [drawing()]: { sources: [memory.id], prompt: marker } };
-  store.setSetting('drawingsUnderWay', unfinished);
+  const job = deferred<Buffer>();
+  const painter = new Drawings(store, { model: 'delayed', paint: () => job.promise }, gallery.dir);
+  const { drawingId } = painter.start(marker, [memory.id]);
+  const unfinished = store.setting('drawingsUnderWay');
   for (const command of ['weaken', 'retire', 'restore', 'correct']) {
     handleControl(store, { args: ['memory', command, memory.id, ...(command === 'correct' ? ['Revised'] : [])] });
     assert.ok(store.event(source.id) && store.event(delivered.id) && store.memory(memory.id));
@@ -87,6 +88,11 @@ test('memory controls leave receipts, unfinished work, drawings and their origin
     assert.equal(drawingCleanupPending(store.db), false);
     assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM tombstones').get()!.n, 0);
   }
+  job.resolve(png);
+  await painter.idle();
+  await painter.stop();
+  assert.ok(gallery.get(drawingId)?.sourceIds?.includes(memory.id));
+  assert.deepEqual(readFileSync(file(drawingId)), png);
 });
 
 test('mixed sources remove the work and its edits, never the parent, sibling, bystander or same-chat control', async t => {
@@ -269,41 +275,39 @@ test('an untrusted symlink is never followed, including on retry', async t => {
   assert.equal(drawingCleanupPending(store.db), false);
 });
 
-test('late generation, preview, recovery and embedding cannot resurrect forgotten work', async t => {
-  const { store, gallery, file, thumb, save } = setup(t);
-  const job = deferred<Buffer>(), embedding = deferred<Float32Array[]>();
-  let signal: AbortSignal | undefined;
-  const drawings = new Drawings(store, { model: 'delayed', paint: async (_, s) => { signal = s; return job.promise; } }, gallery.dir);
-  const a = event(store, marker);
-  const task = drawings.start(marker, [a.id]).drawingId;
-  assert.deepEqual(legacyV04(store).forgetPreview(a.id).pendingDrawingTasks, [task]);
-  const old = store.setting<any>('drawingsUnderWay');
-  const art = await save([a.id]);
-  const recall = new GalleryRecall(gallery, { model: 'delayed', embed: async () => embedding.promise, queries: () => [] }, store, 0.5);
-  recall.index();
-  const inPreview = drawing();
-  const preview = gallery.save(inPreview, png, 'png', { createdAt: Date.now(), model: 'fake', prompt: marker, sources: [{ id: a.id }] });
-  assert.ok(existsSync(file(inPreview)));
-  legacyV04(store).forget(a.id, { deleteDrawings: true });
-  assert.ok(signal?.aborted);
-  job.resolve(png);
-  embedding.resolve([new Float32Array([1, 0])]);
-  await Promise.all([drawings.idle(), recall.idle(), preview]);
-  store.setSetting('drawingsUnderWay', old);
-  await drawings.recover();
-  await drawings.recover();
-  assert.deepEqual(store.setting('drawingsUnderWay'), {});
-  for (const id of [task, art, inPreview]) {
-    assert.equal(gallery.get(id), undefined);
+test('a Gallery deletion while the preview is generated leaves the work deleted', async t => {
+  const { gallery, file, thumb } = setup(t);
+  const id = drawing();
+  const preview = gallery.save(id, png, 'png', { createdAt: Date.now(), model: 'fake', prompt: marker, sources: [] });
+  assert.ok(existsSync(file(id)));
+  gallery.delete(id, 1);
+  await preview;
+  assert.ok(gallery.get(id)?.deletedAt);
+  assert.equal(existsSync(file(id)) || existsSync(thumb(id)), false);
+});
+
+test('recovery ignores a stale unfinished job covered by a legacy tombstone after restart', async t => {
+  const { store, config, gallery, save, file, thumb } = setup(t);
+  const source = event(store, marker);
+  const id = await save([source.id]);
+  legacyV04(store).forget(source.id, { deleteDrawings: true });
+  store.setSetting('drawingsUnderWay', {
+    [id]: { startedAt: 1, model: 'old', prompt: marker, sources: [source.id], context: [] },
+  });
+  store.close();
+
+  const restarted = new Store(config.database);
+  const drawings = new Drawings(restarted, { model: 'test', paint: async () => assert.fail('unexpected dispatch') }, gallery.dir);
+  try {
+    await drawings.recover();
+    assert.deepEqual(restarted.setting('drawingsUnderWay'), {});
+    assert.equal(drawings.library.get(id), undefined);
     assert.equal(existsSync(file(id)) || existsSync(thumb(id)), false);
-    assert.equal(store.db.prepare('SELECT 1 FROM events WHERE source_key=?').get(id), undefined);
-    assert.equal(store.db.prepare('SELECT 1 FROM gallery_vectors WHERE drawing_id=?').get(id), undefined);
+    assert.equal(restarted.db.prepare('SELECT 1 FROM events WHERE source_key=?').get(id), undefined);
     for (const key of [id, 'app:drawing:event:' + id, 'app:gallery:event:' + id]) {
-      assert.equal(store.receive({ key, kind: 'drawing', text: marker, payload: { drawingId: id }, at: Date.now() }), undefined);
+      assert.equal(restarted.receive({ key, kind: 'drawing', text: marker, payload: { drawingId: id }, at: Date.now() }), undefined);
     }
-  }
-  await recall.stop();
-  await drawings.stop();
+  } finally { await drawings.stop(); restarted.close(); }
 });
 
 for (const online of [false, true]) test(`CLI ${online ? 'online' : 'offline'} rejects obsolete forget commands without modifying messages or drawings`, async t => {
@@ -349,9 +353,10 @@ test('legacy receipts combine valid siblings and all trigger IDs without guessin
   const recovery = interrupted.recover();
   const after = drawing();
   store.setSetting('drawingsUnderWay', { ...store.setting<object>('drawingsUnderWay'), [after]: { startedAt: 2, sources: [b.id], prompt: 'keep' } });
-  const affected = legacyV04(store).forget(a.id, { deleteDrawings: true });
   await recovery;
   await interrupted.stop();
+  assert.ok(gallery.get(id));
+  const affected = legacyV04(store).forget(a.id, { deleteDrawings: true });
   assert.ok(affected.includes(dependent.id) && affected.includes(old) && affected.includes(id));
   assert.ok(gallery.get(keep) && store.event(b.id) && store.event(unrelated.id) && store.event(conflict.id));
   assert.deepEqual(Object.keys(store.setting<object>('drawingsUnderWay')), [after]);
@@ -600,11 +605,11 @@ for (const recover of [false, true]) for (const mode of [0o300, 0o500, 0o700] as
     const restarted = new Store(config.database);
     const painter = new Drawings(restarted, { model: 'fixture', paint: async () => assert.fail('unexpected dispatch') }, gallery.dir);
     try {
-      const before = legacyV04(restarted).forgetPreview(root.id);
-      assert.ok(before.pendingDrawingTasks.includes(task));
+      assert.ok(restarted.setting<Record<string, unknown>>('drawingsUnderWay')[task]);
       await painter.recover();
       assert.equal(painter.library.get(task), undefined);
       assert.deepEqual(restarted.setting('drawingsUnderWay'), {});
+      assert.equal(restarted.setting('drawingRecoveryRemnants', null), null);
       assert.deepEqual(readFileSync(temp), png);
     } finally { await painter.stop(); restarted.close(); }
   }
@@ -717,6 +722,8 @@ for (const variant of ['post', 'post-replaced', 'post-replaced-denied', 'post-em
     replacement[replacement.length - 1] = replacement[replacement.length - 1]! ^ 1;
     if (switched) fs.mkdirSync(directory);
     if (variant === 'legacy-B') {
+      // An older release recorded the interrupted task but had no file identity proof.
+      store.setSetting('drawingRecoveryRemnants', { [id]: [root.id] });
       store.db.exec('DROP TABLE drawing_owners');
       writeFileSync(candidate, replacement);
     } else if (variant.startsWith('post-replaced') || variant === 'same-bytes') {
@@ -786,15 +793,9 @@ test('owner-only remnants and interrupted task evidence outlive different recove
   receipt('drawing', { drawingId: untracked, sources: [root.id] }, untracked);
   writeFileSync(file(untracked), png);
   const interrupted = drawing();
-  store.setSetting('drawingsUnderWay', {
-    [interrupted]: { startedAt: 1, model: 'original', prompt: marker, sources: [root.id], context: gallery.sources([root.id]) },
-  });
   stageDrawingOriginal(store, gallery.dir, interrupted, png);
-  const otherDir = join(gallery.dir, 'empty');
-  fs.mkdirSync(otherDir);
-  const painter = new Drawings(store, { model: 'test', paint: async () => png }, otherDir);
-  try { await painter.recover(); } finally { await painter.stop(); }
-  store.db.prepare('DELETE FROM events WHERE source_key=?').run(interrupted);
+  // Old interrupted jobs could retain the source after the failure receipt expired.
+  store.setSetting('drawingRecoveryRemnants', { [interrupted]: [root.id] });
   assert.deepEqual(new Set(legacyV04(store).forgetPreview(root.id).drawings.deleted), new Set([byOwner, interrupted]));
   legacyV04(store).forget(root.id, { deleteDrawings: true });
   assert.equal(existsSync(file(byOwner)), false);

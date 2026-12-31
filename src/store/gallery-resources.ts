@@ -15,16 +15,9 @@ export function galleryResources(store: Store) {
       ownDrawing(store.db, id, dir);
       return parents;
     },
-    subscribeForgotten(listener: () => void) {
-      return store.subscribe(notice => {
-        if (notice.kind === 'trace' && notice.name === 'memory_forgotten') listener();
-      });
-    },
     transaction: (work: () => void) => store.transaction(work),
     legacyJobs: <T>() => store.setting<Record<string, T>>('drawingsUnderWay', {}),
     replaceLegacyJobs: (value: object) => store.setSetting('drawingsUnderWay', value),
-    remnants: () => store.setting<Record<string, string[]>>('drawingRecoveryRemnants', {}),
-    replaceRemnants: (value: Record<string, string[]>) => store.setSetting('drawingRecoveryRemnants', value),
     legacyReceipt: (key: string, text: string, data: object) =>
       store.receive({ key, kind: 'drawing', at: Date.now(), text, payload: { origin: 'self', ...data } }),
     log: (kind: string, data: unknown) => store.log(kind, data),
