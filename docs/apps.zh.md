@@ -241,6 +241,11 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
     "kindField": "type",
     "textKind": "text",
     "textField": "body",
+    "inline": [
+      { "kind": "tag", "as": "mention", "idField": "user.id", "nameField": "user.name", "everyoneId": "all", "marker": "<user:{id}>" },
+      { "kind": "emote", "as": "face", "idField": "code", "symbols": { "wave": "👋" }, "marker": "<emoji:{id}>" },
+      { "kind": "clip", "as": "video", "marker": "<video>" }
+    ],
     "reply": { "kind": "reference", "idField": "key", "marker": "<reply:{id}>" },
     "card": {
       "kind": "embed",
@@ -257,6 +262,8 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 }
 ```
 
+- `inline` 将平台消息段映射为提及（`mention`）、表情（`face`）、语音（`record`）、视频（`video`）、文件（`file`）或合并转发（`forward`）。收到的消息只有在对应位置与 `marker` 匹配时才会替换占位符，手打的相同文字会保留。发送的消息直接按消息段顺序展示。
+- 提及和表情须提供 `idField`，可用 `nameField` 指定名称字段。用 `everyoneId` 表示全体成员，`symbols` 提供离线可用的表情符号。缺少被提及者的昵称时，WebUI 可用同一会话、同一应用实例中的发言人名称补全。
 - `reply.idField` 指向同一会话内的字符串或整数消息 ID。WebUI 从保留的原消息中提取摘要或图片。只有应用在存储文本中生成占位符时才需要设置 `marker`，引用占位符可以包含 `{id}`。
 - `card.dataField` 指向对象或长度不超过 65,536 个字符的 JSON 对象字符串。省略时直接读取消息段。每组路径按顺序选择首个有效字段。卡片需要标题。每条消息最多解析四个卡片段，解析失败时保留原文。
 - 若图片地址会失效，可在 `segments.refreshCommand` 声明只读命令（例如 `read_image_url`）。原地址返回 HTTP 400、401、403、404 或 410 时，WebUI 通过守护进程向同一应用实例传入 `{ eventId, index }`。应用按历史事件核对会话及第 `index` 张图片（从 0 开始），确认后返回 `{ url }`，否则返回 `null`。WebUI 仍校验图片来源和保留状态，只重试一次，不保存新地址。

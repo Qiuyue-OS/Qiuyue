@@ -1,5 +1,28 @@
 import type { ConversationType } from './identity.js';
 
+type InlineKind = 'mention' | 'face' | 'record' | 'video' | 'file' | 'forward';
+
+interface InlineRule {
+  kind: string;
+  as: InlineKind;
+  marker: string;
+  idField?: string;
+  nameField?: string;
+  everyoneId?: string;
+  /** Offline text equivalents for app-specific emoji IDs. */
+  symbols?: Record<string, string>;
+}
+
+interface InlinePart {
+  /** Insertion point in the projected caption, in UTF-16 code units. */
+  offset: number;
+  kind: InlineKind;
+  id?: string;
+  name?: string;
+  everyone?: boolean;
+  symbol?: string;
+}
+
 /** Static, read-only rules for displaying retained chat history. Paths select
  * own properties of the event payload or send arguments, never app settings. */
 export interface AppChatPresentation {
@@ -30,6 +53,7 @@ export interface AppChatPresentation {
     imageFields?: string[];
     textKind?: string;
     textField?: string;
+    inline?: InlineRule[];
     drawingField?: string;
     imageMarkers?: string[];
     /** Optional read-only command for expired received image URLs. */
@@ -132,7 +156,7 @@ export function validateChatPresentation(value: unknown): AppChatPresentation {
   }
   if (data.segments !== undefined) {
     const s = object(data.segments, 'segments', ['path', 'kindField', 'imageKinds', 'imageFields', 'textKind', 'textField',
-      'drawingField', 'imageMarkers', 'refreshCommand', 'reply', 'card']);
+      'drawingField', 'imageMarkers', 'refreshCommand', 'reply', 'card', 'inline']);
     for (const key of ['path', 'kindField']) string(s[key], key, field);
     if (s.imageKinds !== undefined || s.imageFields !== undefined || s.drawingField !== undefined
       || s.imageMarkers !== undefined || s.refreshCommand !== undefined) {
@@ -141,6 +165,35 @@ export function validateChatPresentation(value: unknown): AppChatPresentation {
     }
     if (s.refreshCommand !== undefined) {
       string(s.refreshCommand, 'refreshCommand', name => /^read[._-][a-z0-9][a-z0-9._-]{0,57}$/.test(name));
+    }
+    if (s.inline !== undefined) {
+      if (!Array.isArray(s.inline) || !s.inline.length || s.inline.length > 16) return fail('inline');
+      const kinds = new Set<unknown>();
+      for (const raw of s.inline) {
+        const rule = object(raw, 'inline', ['kind', 'as', 'marker', 'idField', 'nameField', 'everyoneId', 'symbols']);
+        string(rule.kind, 'inline.kind');
+        if (kinds.has(rule.kind) || rule.kind === s.textKind) fail('inline.kind');
+        kinds.add(rule.kind);
+        string(rule.as, 'inline.as', v => ['mention', 'face', 'record', 'video', 'file', 'forward'].includes(v));
+        string(rule.marker, 'inline.marker');
+        if (rule.as === 'mention' || rule.as === 'face') {
+          string(rule.idField, 'inline.idField', field);
+          if (rule.nameField !== undefined) string(rule.nameField, 'inline.nameField', field);
+        } else if (rule.idField !== undefined || rule.nameField !== undefined) fail('inline.idField');
+        if (rule.everyoneId !== undefined) {
+          if (rule.as !== 'mention') fail('inline.everyoneId');
+          string(rule.everyoneId, 'inline.everyoneId');
+        }
+        if (rule.symbols !== undefined) {
+          const map = rule.symbols;
+          if (rule.as !== 'face' || !map || typeof map !== 'object' || Array.isArray(map)
+            || Object.keys(map).length > 1024) return fail('inline.symbols');
+          for (const [key, value] of Object.entries(map)) {
+            if (!field(key)) fail('inline.symbols');
+            string(value, 'inline.symbols', v => v.length <= 32 && !!v.trim());
+          }
+        }
+      }
     }
     if (s.reply !== undefined) {
       const r = object(s.reply, 'reply', ['kind', 'idField', 'marker']);
@@ -304,24 +357,41 @@ function readCard(p: AppChatPresentation, part: unknown): ChatCard | undefined {
   return { title, source: first(rule.sourceFields), description: first(rule.descriptionFields), target: image, url };
 }
 
-/** Match generated markers at their segment position. A literal marker in
- * authored text, an unknown part or a malformed card must not eat a caption. */
 const isMessageId = (value: unknown) => Number.isSafeInteger(value)
   || (typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\x00-\x1f]/.test(value));
 
-export function chatSegmentContent(p: AppChatPresentation | undefined, payload: unknown, body: string) {
+function readInline(rule: InlineRule, part: unknown, offset: number): InlinePart | undefined {
+  const raw = rule.idField ? get(part, rule.idField) : undefined;
+  if (rule.idField && !isMessageId(raw)) return;
+  const id = rule.idField ? String(raw) : undefined;
+  if (id && /[\uD800-\uDFFF]/u.test(id)) return; // IDs must be encodable as person references.
+  return {
+    offset, kind: rule.as, id,
+    name: rule.nameField && text(part, rule.nameField)?.trim(),
+    everyone: !!id && id === rule.everyoneId,
+    symbol: id && rule.symbols && Object.hasOwn(rule.symbols, id) ? rule.symbols[id] : undefined,
+  };
+}
+
+/** Match generated markers at their segment position. A literal marker in
+ * authored text, an unknown part or a malformed card must not eat a caption.
+ * Omit body for sends, where the segments themselves are the original. */
+export function chatSegmentContent(p: AppChatPresentation | undefined, payload: unknown, body?: string) {
   const s = p?.segments;
   const cards: ChatCard[] = [];
+  const inline: InlinePart[] = [];
   let replyId: string | undefined;
   const parts = s && get(payload, s.path);
-  if (!p || !s || (!s.reply && !s.card) || !Array.isArray(parts)) return { text: body, replyId, cards };
+  if (!p || !s || !Array.isArray(parts)) return { text: body ?? '', replyId, cards, inline };
   let offset = 0;
   let kept = '';
   let aligned = true;
   let cardAttempts = 0;
+  let images = 0;
   for (const part of parts) {
     const kind = text(part, s.kindField);
     let marker: string | undefined;
+    let insert: InlinePart | undefined;
     if (s.reply && kind === s.reply.kind && !replyId) {
       const id = get(part, s.reply.idField);
       if (isMessageId(id)) {
@@ -334,17 +404,27 @@ export function chatSegmentContent(p: AppChatPresentation | undefined, payload: 
         cards.push(card);
         marker = s.card.marker;
       }
+    } else if (body !== undefined && kind && s.imageKinds?.includes(kind) && images++ < 10) {
+      marker = s.imageMarkers?.find(value => body.startsWith(value, offset));
+    } else if (aligned && inline.length < 80 && kept.length < 4000) {
+      const rule = s.inline?.find(r => r.kind === kind);
+      if (rule) {
+        insert = readInline(rule, part, kept.length);
+        if (insert) marker = rule.marker.replaceAll('{id}', () => insert?.id ?? '');
+      }
     }
     if (!aligned) continue;
-    const value = marker ?? (s.textField && kind === s.textKind ? text(part, s.textField) : undefined);
-    if (value === undefined || !body.startsWith(value, offset)) {
+    const caption = s.textField && kind === s.textKind ? text(part, s.textField) : undefined;
+    const value = marker ?? caption;
+    if (body !== undefined && (value === undefined || !body.startsWith(value, offset))) {
       aligned = false;
       continue;
     }
-    if (!marker) kept += value;
-    offset += value.length;
+    if (insert) inline.push(insert);
+    if (!marker) kept += caption ?? '';
+    offset += value?.length ?? 0;
   }
-  return { text: kept + body.slice(offset), replyId, cards };
+  return { text: kept + (body?.slice(offset) ?? ''), replyId, cards, inline };
 }
 
 /** Freeze segment ownership at ingestion, before the manifest can change.

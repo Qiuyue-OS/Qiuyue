@@ -240,6 +240,29 @@ test('chat presentation validates static selectors, avatar templates and image o
   assert.throws(() => sdk.validateAppManifest({ ...manifest, category: 'utility', chatPresentation: rules }), /chatPresentation/);
 });
 
+test('inline rules only replace aligned generated markers and validate selectors', () => {
+  const rule = { kind: 'emote', as: 'face', marker: '<icon:{id}>', idField: 'value.key', symbols: { '0': '😮' } };
+  const validate = (inline: unknown) => sdk.validateAppManifest({
+    id: 'example', apiVersion: 3, category: 'chat', traits: { account: { platform: 'example' } },
+    chatPresentation: { segments: { path: 'parts', kindField: 'type', textKind: 'words', textField: 'text', inline } },
+  }).chatPresentation!;
+  const p = validate([rule]);
+  const literal = { type: 'words', text: '📓<icon:0>' };
+  const data = { parts: [literal, { type: 'emote', value: { key: 0 } }] };
+  const result = sdk.chatSegmentContent(p, data, literal.text + '<icon:0>');
+  assert.equal(result.text, literal.text);
+  assert.equal(result.inline[0]?.offset, literal.text.length);
+  assert.equal(result.inline[0]?.symbol, '😮');
+  assert.deepEqual(sdk.chatSegmentContent(p, data), result);
+  const mismatch = sdk.chatSegmentContent(p, data, literal.text + '<icon:7>');
+  assert.equal(mismatch.text, literal.text + '<icon:7>');
+  assert.deepEqual(mismatch.inline, []);
+  for (const invalid of [[], [rule, rule], [{ ...rule, as: 'html' }], [{ ...rule, nameField: 'prototype.name' }],
+    [{ ...rule, symbols: { '0': 5 } }], [{ ...rule, idField: undefined }]]) {
+    assert.throws(() => validate(invalid), /chatPresentation/);
+  }
+});
+
 test('static rich segments distinguish reply and card markers from literal user text', () => {
   const app = { id: 'inbox', apiVersion: 3, category: 'chat', traits: { account: { platform: 'inbox' } } };
   const card = { kind: 'embed', marker: '<post>', dataField: 'value', titleFields: ['name', 'post.title'],

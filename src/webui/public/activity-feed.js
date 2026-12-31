@@ -2,10 +2,11 @@ import { TechnicalDetails, numberedFields } from './technical-details.js';
 import { Badge, Card, duration, html, Modal, t, time, useState } from './lib.js';
 import { openExternalUrl } from './desktop-bridge.js';
 import { Icon } from './icons.js';
+import { MessagePart } from './message-part.js';
 import { feedItems, imageUrl, isSettled, outcomeLabel } from './feed-model.js';
 import { ReplayCaptureModal } from './replay-capture.js';
 
-const partLabel = kind => ({ image: t('Image', '图片'), record: t('Voice message', '语音消息'), video: t('Video', '视频'), file: t('File', '文件'), forward: t('Forwarded conversation', '合并转发'), card: t('Shared card', '分享卡片'), face: t('Emoji', '表情'), attachment: t('Attachment', '附件') })[kind] ?? t('Attachment', '附件');
+const partLabel = kind => ({ image: t('Image', '图片'), record: t('Voice message', '语音消息'), video: t('Video', '视频'), file: t('File', '文件'), forward: t('Forwarded conversation', '合并转发'), card: t('Shared card', '分享卡片'), attachment: t('Attachment', '附件') })[kind] ?? t('Attachment', '附件');
 
 function replaySeedFor(view) {
   const { item } = view;
@@ -45,9 +46,9 @@ function MessageContent({ parts, onPreview }) {
   return html`<div class="feed-message-content">${parts.map((part, index) => {
     if (part.kind === 'text') return html`<span key=${index}>${part.text}</span>`;
     if (part.kind === 'image') return html`<${Picture} key=${`${index}:${part.url}`} part=${part} onPreview=${onPreview} />`;
-    if (part.kind === 'mention') return html`<span class="feed-mention">@${part.text === 'all' ? t('everyone', '全体成员') : part.text} </span>`;
+    if (part.kind === 'mention' || part.kind === 'face') return html`<${MessagePart} key=${index} part=${part} />`;
     if (part.kind === 'reply') return html`<span class="feed-quote"><${Icon} name="reply" />${t('Reply to', '回复消息')} ${part.text}</span>`;
-    return html`<span class="feed-attachment"><${Icon} name=${part.kind === 'face' ? 'smile' : 'attachment'} />${partLabel(part.kind)}${part.text ? ` · ${part.text}` : ''}</span>`;
+    return html`<span class="feed-attachment"><${Icon} name="attachment" />${partLabel(part.kind)}${part.text ? ` · ${part.text}` : ''}</span>`;
   })}</div>`;
 }
 

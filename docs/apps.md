@@ -241,6 +241,11 @@ Declare replies and shared cards under `chatPresentation` when the App uses type
     "kindField": "type",
     "textKind": "text",
     "textField": "body",
+    "inline": [
+      { "kind": "tag", "as": "mention", "idField": "user.id", "nameField": "user.name", "everyoneId": "all", "marker": "<user:{id}>" },
+      { "kind": "emote", "as": "face", "idField": "code", "symbols": { "wave": "👋" }, "marker": "<emoji:{id}>" },
+      { "kind": "clip", "as": "video", "marker": "<video>" }
+    ],
     "reply": { "kind": "reference", "idField": "key", "marker": "<reply:{id}>" },
     "card": {
       "kind": "embed",
@@ -257,6 +262,8 @@ Declare replies and shared cards under `chatPresentation` when the App uses type
 }
 ```
 
+- `inline` maps a native segment kind to `mention`, `face`, `record`, `video`, `file` or `forward`. Incoming markers must match the segment at its position in the saved text. A typed caption containing the same characters stays intact. Sends use the segment order directly.
+- Mentions and emoji require `idField` and can supply `nameField`. Use `everyoneId` for a group mention and `symbols` for offline emoji equivalents. When a mention lacks a name, WebUI can use the speaker name from that conversation and App instance.
 - `reply.idField` selects a string or integer message ID within the same conversation. WebUI looks up the retained original and shows an excerpt or image. Use `marker` only for placeholders the App adds to the stored text. A reply marker can include `{id}`.
 - `card.dataField` selects an object or a JSON-encoded object of up to 65,536 characters. Omit it to read the segment itself. Each list of paths gives alternatives in priority order. A card needs a title. WebUI examines up to four card segments per message and keeps the original text when parsing fails.
 - For expiring image URLs, set `segments.refreshCommand` to a read-only command such as `read_image_url`. After HTTP 400, 401, 403, 404 or 410, WebUI asks the daemon to pass `{ eventId, index }` to the bound App Instance. Check the retained event, conversation and zero-based image index before returning `{ url }`. Return `null` if the image cannot be verified. WebUI rechecks the source and event, retries once and does not persist the new URL.

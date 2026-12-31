@@ -16,7 +16,7 @@ import { conversationReceipts, eventMessageId } from './conversation-receipts.js
 import { LOCAL_VOICE_REF_RE } from './app-media.js';
 import { readingTitle } from './app-activity.js';
 import { cardText } from './life/share-text.js';
-import { chatAttachments, chatImageOnly, chatSegmentContent, chatSendContent, type AppChatPresentation } from '../app-sdk.js';
+import { chatAttachments, chatImageOnly, chatSegmentContent, chatSendContent } from '../app-sdk.js';
 import { cardPreview, chatMedia, imageScope, peerAvatar, roomAvatar, effectivePresentation } from './conversation-images.js';
 import type { ConfiguredChatInstance, ConversationCapabilities, ConversationKeyTuple, SafeMediaDescriptor } from './conversation-types.js';
 
@@ -78,6 +78,7 @@ export interface ConversationMessageItem {
   imageOnly?: boolean;
   speakerName: string | null;
   text: string;
+  parts?: ConversationPart[];
   replyTo: QuotePreview | null;
   cards?: ConversationCard[];
   media: SafeMediaDescriptor[];
@@ -359,12 +360,11 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
   return result.sort((a, b) => a.instanceId.localeCompare(b.instanceId));
 }
 
-function extractActionText(args: Record<string, unknown>, presentation?: AppChatPresentation): string {
+function extractActionText(args: Record<string, unknown>, caption: string): string {
   for (const field of ['text', 'content', 'caption', 'message']) {
     const v = args[field];
     if (typeof v === 'string' && v.trim()) return v;
   }
-  const caption = presentation && chatSendContent(presentation, args).caption;
   if (caption) return caption;
   if (typeof args.url === 'string' && args.url.trim()) {
     return typeof args.title === 'string' && args.title.trim() ? `${args.title.trim()}\n${args.url.trim()}` : args.url.trim();
@@ -372,27 +372,104 @@ function extractActionText(args: Record<string, unknown>, presentation?: AppChat
   return '';
 }
 
-// Only project display fields. Never send a serialized card or its signed
-// source image to the client, including in snippets and quoted excerpts.
-function projectContent(p: AppChatPresentation | undefined, data: unknown, body: string, secrets: readonly string[],
-  preview?: (i: number, target: string) => string) {
-  const parts = chatSegmentContent(p, data, body);
-  const text = scrubText(parts.text, secrets);
-  const cards = parts.cards.map((card, index): ConversationCard => ({
-    title: scrubText(card.title, secrets, 200),
-    source: scrubText(card.source, secrets, 80) || undefined,
-    description: scrubText(card.description, secrets, 400) || undefined,
-    url: card.url && scrubText(card.url, secrets) === card.url ? card.url : undefined,
-    imageUrl: card.target && preview?.(index, card.target),
-  }));
-  return { text, replyId: parts.replyId, cards, summary: text || cards[0]?.title || '' };
+type InlineToken = ReturnType<typeof chatSegmentContent>['inline'][number];
+interface ConversationPart {
+  kind: 'text' | InlineToken['kind'];
+  text: string;
+  id?: string;
+  symbol?: string;
+  name?: string;
 }
 
-function projectSend(p: AppChatPresentation | undefined, args: Record<string, unknown>, secrets: readonly string[]) {
-  // A send's caption already omits non-text segments, including reply markers.
-  const projected = projectContent(p, args, '', secrets);
-  const text = scrubText(extractActionText(args, p), secrets);
-  return { ...projected, text, summary: text || projected.summary };
+// Only resolve mentions against this room and instance, within the current read snapshot.
+function conversationProjector(db: DatabaseSync, chatRef: string, inst: ConfiguredChatInstance, config: Config | undefined,
+  secrets: readonly string[]) {
+  const zh = config?.uiLanguage === 'zh';
+  const names = new Map<string, string | undefined>();
+  const presentation = inst.presentation;
+  function lookup(id: string) {
+    if (id === inst.accountId && config?.identity?.name) return config.identity.name;
+    if (names.has(id)) return names.get(id);
+    if (names.size >= 100) return;
+    const row = db.prepare(`
+      SELECT json_extract(source,'$.actorName') AS name FROM events
+      WHERE actor_ref=? AND conversation_ref=? AND kind='message' AND json_extract(source,'$.instance')=?
+        AND typeof(name)='text' AND trim(name)<>''
+      ORDER BY at DESC, rowid DESC LIMIT 1
+    `).get(personRef(inst.platform, id), chatRef, inst.instanceId);
+    const name = typeof row?.name === 'string' ? row.name : undefined;
+    names.set(id, name);
+    return name;
+  }
+
+  function describe(token: InlineToken): ConversationPart {
+    const { kind } = token;
+    const id = token.id && scrubText(token.id, secrets) === token.id ? token.id : undefined;
+    if (kind === 'mention') {
+      if (token.everyone) return { kind, text: zh ? '@全体成员' : '@everyone' };
+      const clean = (value?: string) => {
+        const name = scrubText(value, secrets, 80).trim().replace(/^@+/, '').trim();
+        return name && name !== id && !/^\d{6,}$/.test(name) ? name : '';
+      };
+      const name = clean(token.name) || (id && clean(lookup(id)));
+      const fallback = id ? (id.length > 5 ? '…' + id.slice(-4) : id) : (zh ? '成员' : 'member');
+      return { kind, id, text: '@' + (name || fallback) };
+    }
+    if (kind === 'face') {
+      const symbol = scrubText(token.symbol, secrets, 32);
+      const label = scrubText(token.name, secrets, 40).trim();
+      const name = label && label !== id ? label : undefined;
+      return { kind, id, name, symbol: symbol || undefined, text: symbol || name || (zh ? '表情' : 'Emoji') };
+    }
+    return { kind, text: {
+      record: zh ? '语音' : 'Voice message', video: zh ? '视频' : 'Video',
+      file: zh ? '文件' : 'File', forward: zh ? '合并转发' : 'Forwarded conversation',
+    }[kind] };
+  }
+
+  function caption(text: string, inline: InlineToken[]): { text: string; parts?: ConversationPart[] } {
+    const safe = scrubText(text, secrets);
+    // Never reintroduce raw fragments when redaction or truncation changes offsets.
+    if (!inline.length || safe !== text) return { text: safe };
+    const parts: ConversationPart[] = [];
+    let at = 0;
+    for (const token of inline) {
+      if (token.offset > at) parts.push({ kind: 'text', text: text.slice(at, token.offset) });
+      parts.push(describe(token));
+      at = token.offset;
+    }
+    if (at < text.length) parts.push({ kind: 'text', text: text.slice(at) });
+    const joined = parts.map((part, i) => {
+      const next = parts[i + 1];
+      return part.kind === 'mention' && next && /^\S/.test(next.text) ? part.text + ' ' : part.text;
+    }).join('');
+    const result = scrubText(joined, secrets);
+    return { text: result, parts: result === joined ? parts : undefined };
+  }
+
+  // Only project display fields. Never send a serialized card or its signed
+  // source image to the client, including in snippets and quoted excerpts.
+  return (data: Record<string, unknown>, body?: string, preview?: (i: number, target: string) => string) => {
+    const content = chatSegmentContent(presentation, data, body);
+    const text = body === undefined ? extractActionText(data, content.text) : content.text;
+    const projected = caption(text, text === content.text ? content.inline : []);
+    const cards = content.cards.map((card, index): ConversationCard => ({
+      title: scrubText(card.title, secrets, 200),
+      source: scrubText(card.source, secrets, 80) || undefined,
+      description: scrubText(card.description, secrets, 400) || undefined,
+      url: card.url && scrubText(card.url, secrets) === card.url ? card.url : undefined,
+      imageUrl: card.target && preview?.(index, card.target),
+    }));
+    const attachments = presentation && body !== undefined ? chatAttachments(presentation, data) : [];
+    // Segment markers have already been removed at their exact positions.
+    // Anything left beside those images (even a literal marker) is a caption.
+    const imageOnly = presentation && !(projected.text.trim() && attachments.some(a => a.segment))
+      && chatImageOnly(presentation, projected.text, attachments);
+    const summary = projected.text || cards[0]?.title || '';
+    // A later message can give an old mention a name without changing the anchor.
+    const anchor = content.inline.length ? JSON.stringify([text, content.inline]) : summary;
+    return { ...projected, replyId: content.replyId, cards, attachments, imageOnly, summary, anchor };
+  };
 }
 
 function localIncomingMedia(
@@ -721,6 +798,7 @@ export function listConversationsReadOnly(
 
         const { displayName, peerRef } = resolveConversationNames(db, ref, inst, parsed.type, parsed.id, secrets);
 
+        const project = conversationProjector(db, ref, inst, config, secrets);
         let lastAt: number | null = null;
         let snippet: ConversationSnippet | null = null;
         const evAt = latestEv ? Number(latestEv.at) : -1;
@@ -737,7 +815,7 @@ export function listConversationsReadOnly(
             : rawStatus === 'pending' ? 'pending' : 'unknown';
           const text = deliveryState === 'unknown'
             ? null
-            : result?.redacted ? null : projectSend(inst.presentation, args, secrets).summary.slice(0, 160) || null;
+            : result?.redacted ? null : project(args).summary.slice(0, 160) || null;
           const sentImage = inst.presentation && deliveryState === 'success' && !!ledger.ids(latestAct).length
             && chatSendContent(inst.presentation, args).drawings.length > 0;
           snippet = {
@@ -761,13 +839,12 @@ export function listConversationsReadOnly(
             ? evSource.actorName.trim()
             : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
-          const content = projectContent(inst.presentation, evPayload, String(latestEv.text ?? ''), secrets);
-          const attachments = inst.presentation ? chatAttachments(inst.presentation, evPayload) : [];
+          const content = project(evPayload, String(latestEv.text ?? ''));
           const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
-            || attachments.length > 0
+            || content.attachments.length > 0
             || (evSource.message ? !!evSource.message.attachments?.length : legacyAttachments(inst.platform, evPayload).length > 0);
           snippet = {
-            imageOnly: inst.presentation && chatImageOnly(inst.presentation, content.text, attachments),
+            imageOnly: content.imageOnly,
             text: content.summary.slice(0, 160) || null,
             speakerRole,
             speakerName: rawActorName ? scrubText(rawActorName, secrets, 80) : null,
@@ -962,6 +1039,7 @@ export function readConversationMessagesReadOnly(
     }
 
     const { displayName, peerRef } = resolveConversationNames(db, chatRef, inst, chatType, roomId, secrets);
+    const project = conversationProjector(db, chatRef, inst, config, secrets);
     // Per-request, strictly scoped actor-name cache (including negative cache).
     // Created and discarded within this single read snapshot; NEVER shared across requests/sessions/forgets.
     const actorNameCache = new Map<string, string | null>();
@@ -1029,7 +1107,7 @@ export function readConversationMessagesReadOnly(
         if (row && receipts.isSend(row, instanceId)) {
           const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-          const text = result?.redacted ? '' : projectSend(inst.presentation, args, secrets).summary;
+          const text = result?.redacted ? '' : project(args).anchor;
           anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
@@ -1049,7 +1127,7 @@ export function readConversationMessagesReadOnly(
             id: String(row.id),
             at: Number(row.at),
             speakerRole: rawEventRole(evSource, actorRef),
-            text: projectContent(inst.presentation, safeParse(row.payload, {}), String(row.text ?? ''), secrets).summary,
+            text: project(safeParse(row.payload, {}), String(row.text ?? '')).anchor,
             deliveryStatus: null,
           });
         }
@@ -1209,17 +1287,16 @@ export function readConversationMessagesReadOnly(
         ? source.actorName.trim()
         : actorRef ? resolveActorName(actorRef) : undefined;
       const speakerName = name ? scrubText(name, secrets, 80) : null;
-      const content = projectContent(presentation, payload, String(row.text ?? ''), secrets,
+      const content = project(payload, String(row.text ?? ''),
         presentation && ((i, target) => cardPreview(images, rawKey, presentation, Number(row.rowid), String(row.id), i, target)));
-      const attachments = presentation ? chatAttachments(presentation, payload) : [];
-      const imageOnly = presentation && chatImageOnly(presentation, content.text, attachments);
+      const { attachments } = content;
       const media: SafeMediaDescriptor[] = presentation && attachments.length
         ? chatMedia(images, rawKey, presentation, Number(row.rowid), String(row.id), attachments)
         : source.message ? ((source.message as MessageContext).attachments ?? []).map(({ kind, filename, mimeType }) => ({
           kind, filename: filename ? scrubText(filename, secrets, 256) : null, mimeType: mimeType ? scrubText(mimeType, secrets, 128) : null,
           available: false, reason: 'external_media_unavailable',
         })) : legacyAttachments(platform, payload);
-      return { ...content, actorRef, speakerName, imageOnly, media };
+      return { ...content, actorRef, speakerName, media };
     }
 
     // Resolve references from the read snapshot, independently of which
@@ -1246,7 +1323,7 @@ export function readConversationMessagesReadOnly(
         }
       } else if (source) {
         const args = safeParse<Record<string, any>>(source.args, {});
-        quote.text = projectSend(presentation, args, secrets).summary.slice(0, 120);
+        quote.text = project(args).summary.slice(0, 120);
         if (source.needsVerification && quote.text) quote.needsVerification = true;
       }
       quoteCache.set(id, quote);
@@ -1263,7 +1340,7 @@ export function readConversationMessagesReadOnly(
         const message = receipts.metadata(entry.id);
         const status = String(row.status);
         const deliveryStatus = deliveryStatusOf(status);
-        const content = projectSend(presentation, result?.redacted ? {} : args, secrets);
+        const content = project(result?.redacted ? {} : args);
         const { text, cards, replyId } = content;
         const media = inst.platform === 'local'
           ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
@@ -1280,6 +1357,7 @@ export function readConversationMessagesReadOnly(
           speakerRef: null,
           speakerName: null,
           text,
+          parts: content.parts,
           ...(cards.length ? { cards } : {}),
           replyTo: resolveQuote(replyInfo),
           media,
@@ -1291,7 +1369,7 @@ export function readConversationMessagesReadOnly(
         };
         pageItemsWithMeta.push({
           item,
-          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.summary, deliveryStatus }),
+          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.anchor, deliveryStatus }),
           stream: entry.stream,
           rowid: entry.rowid,
         });
@@ -1319,6 +1397,7 @@ export function readConversationMessagesReadOnly(
           imageOnly,
           speakerName,
           text,
+          parts: content.parts,
           ...(cards.length ? { cards } : {}),
           replyTo: resolveQuote(replyInfo),
           media,
@@ -1326,7 +1405,7 @@ export function readConversationMessagesReadOnly(
         };
         pageItemsWithMeta.push({
           item,
-          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.summary, deliveryStatus: null }),
+          fp: messageItemFingerprint({ id: item.id, at: item.at, speakerRole: item.speakerRole, text: content.anchor, deliveryStatus: null }),
           stream: entry.stream,
           rowid: entry.rowid,
         });

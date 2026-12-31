@@ -2260,3 +2260,72 @@ test('expired segment images refresh once through the bound read-only App, with 
     await env.close();
   }
 });
+
+test('inline mentions and faces use scoped names across sends, snippets and quoted messages', async () => {
+  const env = await createEnv();
+  try {
+    enableQq(env);
+    const path = join(env.dir, 'apps', 'snowluma', 'app.json');
+    const app = JSON.parse(readFileSync(path, 'utf8'));
+    Object.assign(app.chatPresentation.segments, {
+      reply: { kind: 'reply', idField: 'data.id', marker: '[Quoted message {id}]' },
+      inline: [
+        { kind: 'at', as: 'mention', idField: 'data.qq', nameField: 'data.name', everyoneId: 'all', marker: '[@{id}]' },
+        { kind: 'face', as: 'face', idField: 'data.id', nameField: 'data.name', marker: '[face {id}]', symbols: { 32: '🤔' } },
+        { kind: 'record', as: 'record', marker: '[record]' },
+      ],
+    });
+    writeFileSync(path, JSON.stringify(app));
+    const db = new DatabaseSync(env.dbPath);
+    const conversation = 'qq:12345:group:23456';
+    const actor = 'qq:user:34567';
+    const source = { instance: 'qq_main', platform: 'qq', accountId: '12345', conversation, actor, actorName: 'Lin', own: false };
+    const words = (text: string) => ({ type: 'text', data: { text } });
+    const mention = (qq: string, name?: string) => ({ type: 'at', data: { qq, name } });
+    const face = { type: 'face', data: { id: 32 } };
+    insertEvent(db, { id: 'e:start', at: 100, conversation, actor, source: { ...source, messageId: '1' }, text: 'Thanks!' });
+    insertEvent(db, { id: 'e:elsewhere', at: 110, conversation: 'qq:12345:group:123', actor,
+      source: { ...source, conversation: 'qq:12345:group:123', actorName: 'Other room' }, text: 'Other' });
+    insertEvent(db, { id: 'e:foreign', at: 120, conversation, actor,
+      source: { ...source, instance: 'other', actorName: 'Other account' }, text: 'Other' });
+    insertEvent(db, { id: 'e:mixed', at: 200, conversation, actor, source: { ...source, messageId: '2' },
+      text: '[Quoted message 1][@34567]Token?[face 32][image]',
+      payload: { message: [{ type: 'reply', data: { id: 1 } }, mention('34567'), words('Token?'), face,
+        { type: 'image', data: { url: 'https://gchat.qpic.cn/photo?rkey=PRIVATE' } }] } });
+    insertEvent(db, { id: 'e:literal', at: 210, conversation, actor, source, text: '[image][image]',
+      payload: { message: [words('[image]'), { type: 'image' }] } });
+    insertEvent(db, { id: 'e:unknown', at: 220, conversation, actor, source, text: '[@9999999][face 909][record]',
+      payload: { message: [mention('9999999'), { type: 'face', data: { id: 909, name: 'sk-synthetic-secret-value-999' } },
+        { type: 'record', data: { file: 'PRIVATE' } }] } });
+    insertAction(db, { id: 'a:send', kind: 'qq_main__send_group_msg', at: 300, conversation, status: 'success',
+      args: { message: [{ type: 'reply', data: { id: 2 } }, mention('all'), mention('34567', '@Sky'), face] },
+      result: { message_id: 3 } });
+    db.close();
+    const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
+    const url = '/api/conversations/' + key + '/messages?limit=3';
+    const list = await env.req('/api/conversations?platform=qq');
+    assert.equal(list.json.items.find((v: any) => v.key === key).snippet.text, '@everyone @Sky 🤔');
+    const first = await env.req(url);
+    const [literal, unknown, sent] = first.json.items;
+    assert.equal(literal.text, '[image]');
+    assert.equal(literal.imageOnly, false);
+    assert.equal(unknown.parts[0].text, '@…9999');
+    assert.equal(unknown.parts[1].id, '909');
+    assert.equal(unknown.parts[2].text, 'Voice message');
+    assert.equal(sent.text, '@everyone @Sky 🤔');
+    assert.equal(sent.replyTo.text, '@Lin Token?🤔');
+    const beforeName = await env.req(url.replace('limit=3', 'limit=2'));
+    const writer = new DatabaseSync(env.dbPath);
+    insertEvent(writer, { id: 'e:next', at: 400, conversation, actor: 'qq:user:9999999',
+      source: { ...source, actor: 'qq:user:9999999', actorName: 'New speaker' }, text: 'Hey!' });
+    writer.close();
+    assert.equal((await env.req(url + '&before=' + beforeName.json.nextBefore)).status, 200);
+    const second = await env.req(url + '&before=' + first.json.nextBefore);
+    const mixed = second.json.items.at(-1);
+    assert.equal(mixed.replyTo.text, 'Thanks!');
+    assert.equal(mixed.text, sent.replyTo.text);
+    assert.equal(mixed.media.length, 1);
+    assert.deepEqual(mixed.parts.map((v: any) => v.kind), ['mention', 'text', 'face']);
+    assert.doesNotMatch(JSON.stringify([first.json, second.json]), /PRIVATE|sk-synthetic-secret-value-999|Other room|Other account/);
+  } finally { await env.close(); }
+});

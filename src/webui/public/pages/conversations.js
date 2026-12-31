@@ -2,7 +2,8 @@ import { useId } from 'preact/hooks';
 import { api, html, Modal, t, time, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { openExternalUrl } from '../desktop-bridge.js';
-import { TechnicalDetails } from '../technical-details.js';
+import { numberedFields, TechnicalDetails } from '../technical-details.js';
+import { MessagePart } from '../message-part.js';
 import { useUnsavedChanges } from '../navigation.js';
 import { useCurrentLive, useForgetRevision } from './chronicle.js';
 import { runtimeState } from '../runtime-state.js';
@@ -178,9 +179,16 @@ function Attachment({ url, kind }) {
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const unavailable = () => setFailed(true);
-  if (!url || failed) return html`<span class="small muted message-unavailable">
-    <${Icon} name="attachment" />${t('Attachment unavailable', '附件不可预览')}
-  </span>`;
+  if (!url || failed) {
+    const [icon, label] = {
+      image: ['gallery', t('Image unavailable', '图片暂时无法查看')],
+      drawing: ['gallery', t('Drawing unavailable', '画作暂时无法查看')],
+      voice: ['pulse', t('Voice message unavailable', '语音暂时无法播放')],
+      audio: ['pulse', t('Audio unavailable', '音频暂时无法播放')],
+      video: ['play', t('Video unavailable', '视频暂时无法播放')],
+    }[kind] || ['attachment', t('Attachment unavailable', '附件不可预览')];
+    return html`<span class="small muted message-unavailable"><${Icon} name=${icon} />${label}</span>`;
+  }
   if (kind === 'voice') return html`<audio src=${url} controls preload="none"
     aria-label=${t('Voice message', '语音消息')} onError=${unavailable}></audio>`;
   const label = kind === 'drawing' ? t('Drawing', '画作') : t('Chat image', '聊天图片');
@@ -245,6 +253,7 @@ function Receipt({ item, group, inspecting }) {
   const verify = delivery?.needsVerification || !pending && waiting(delivery?.status);
   const failed = delivery?.status === 'failed';
   if (!inspecting && !pending && !failed && !verify) return null;
+  const ids = kind => [...new Set(item.parts?.filter(part => part.kind === kind && part.id).map(part => part.id))];
   const outcome = verify ? verifyLabel() : pending ? t('Sending…', '发送中…') : failed ? t('Send failed', '发送失败')
     : delivery?.status === 'success' ? t('Receipt recorded', '有回执') : '';
   const summary = html`${inspecting && html`<time dateTime=${new Date(item.at).toISOString()}>${time(item.at)}</time>`}
@@ -253,6 +262,8 @@ function Receipt({ item, group, inspecting }) {
     <${TechnicalDetails} group=${group} summary=${summary} fields=${[
       [t('Record ID', '记录编号'), item.id], [t('Speaker', '发言人标识'), item.speakerRef],
       [t('Quoted message ID', '引用消息编号'), item.replyTo?.id],
+      ...numberedFields(t('Mentioned account', '提及账号'), ids('mention')),
+      ...numberedFields(t('Emoji ID', '表情编号'), ids('face')),
       [t('Action ID', '行动编号'), delivery?.actionId], [t('Result', '结果'), delivery?.status],
     ]} />
     ${verify && html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>`}
@@ -287,7 +298,8 @@ function Message({ onPerson, item, previous, identity, group, room, compactNames
       <div class="message-content">
         ${!compactNames && !joined && html`<strong class="message-author" dir="auto">${name}</strong>`}
         <${Quote} reply=${item.replyTo} room=${room} />
-        ${item.text && !placeholder && html`<div class="conversation-bubble" dir="auto">${item.text}</div>`}
+        ${item.text && !placeholder && html`<div class="conversation-bubble" dir="auto">${item.parts?.length
+          ? item.parts.map((part, i) => html`<${MessagePart} key=${i} part=${part} />`) : item.text}</div>`}
         ${item.cards?.map((card, i) => html`<${SharedPost} key=${i} card=${card} room=${room} />`)}
         <${MessageMedia} item=${item} room=${room} />
         ${!item.text && !item.media?.length && !item.cards?.length && !item.replyTo && (!item.delivery || item.delivery.status === 'success') && html`<span class="small muted">${t('Message unavailable', '消息内容不可用')}</span>`}
@@ -379,6 +391,7 @@ function Thread({ preview, discussion, onPerson, mobileThread, focusHeader, row,
   const [search, setSearch] = useState(false);
   const [query, setQuery] = useState('');
   const shown = preview ? items.slice(-1) : query ? items.filter(item => [item.text, item.replyTo?.text,
+    ...(item.parts ?? []).flatMap(part => [part.kind === 'mention' && part.id ? '@' + part.id : part.id, part.name]),
     ...(item.cards ?? []).flatMap(card => [card.source, card.title, card.description])].some(text =>
     text?.toLowerCase().includes(query.trim().toLowerCase()))) : items;
   return html`<section class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>

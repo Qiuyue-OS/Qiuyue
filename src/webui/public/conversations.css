@@ -103,14 +103,30 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .message-content { max-width: min(82%, 660px); min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-tight); }
 .message-author { font-size: var(--type-caption); font-weight: 550; color: var(--muted); }
 .conversation-bubble {
+  max-width: 100%;
   padding: var(--space-item) var(--space-row); background: var(--panel); border: 1px solid var(--line);
-  border-radius: var(--radius-tag) var(--radius-bubble) var(--radius-bubble) var(--radius-bubble); font-size: var(--type-lead); line-height: 1.6; white-space: pre-wrap; user-select: text;
+  border-radius: var(--radius-tag) var(--radius-bubble) var(--radius-bubble) var(--radius-bubble); font-size: var(--type-lead); line-height: 1.6; white-space: pre-wrap; text-wrap: pretty; user-select: text;
 }
 .mine .message-content { align-items: end; }
 .mine .conversation-bubble { background: var(--accent-soft); border-color: var(--accent-line); border-radius: var(--radius-bubble) var(--radius-tag) var(--radius-bubble) var(--radius-bubble); }
+.message-mention {
+  color: var(--accent); background: var(--accent-soft); font-weight: 550;
+  padding: .05em .25em; border-radius: var(--radius-tag); margin-inline-end: .18em;
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}
+.mine .message-mention, .outgoing .message-mention { background: var(--panel); }
+.message-emoji { font-size: var(--type-heading); line-height: 1; vertical-align: -.06em; margin-inline: .08em; }
+/* Keep a closing emoji with the preceding word without changing copied text. */
+.message-emoji:last-child::before { content: "\2060"; }
+.message-inline-label {
+  display: inline-flex; max-width: 100%; align-items: center; gap: var(--space-inline);
+  margin-inline: .15em; font-size: var(--type-label); color: var(--muted); vertical-align: middle;
+}
+.message-inline-label .ui-icon { width: 1.15em; height: 1.15em; flex: none; }
 .message-quote {
   display: flex; align-items: center; gap: var(--space-item);
   margin: 0; padding: var(--space-small) var(--space-item); max-width: 100%; border-inline-start: 2px solid var(--accent-line);
+  border-radius: 0 var(--radius-tag) var(--radius-tag) 0;
   background: var(--panel-2); color: var(--muted); font-size: var(--type-caption); white-space: pre-wrap;
 }
 .message-quote strong { display: block; }

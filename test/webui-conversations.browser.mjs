@@ -188,6 +188,10 @@ async function run(width, lang, colorScheme) {
     ];
     if (room.key === 'a-group') {
       const prefix = '/api/conversations/a-group/images/';
+      const mention = '@' + name;
+      items[0].parts = [{ kind: 'mention', id: '123456789', text: mention },
+        { kind: 'text', text: items[0].text }, { kind: 'face', text: '🤔', symbol: '🤔', id: '32' }];
+      items[0].text = mention + ' ' + items[0].text + '🤔';
       items[0].cards = [{ title: txt('A walk in the hills', '到山里散步'), source: txt('Travel journal', '旅行手记'),
         imageUrl: prefix + 'card-3-0-' + 'a'.repeat(32), url: 'https://share.example.org/5' }];
       items[0].replyTo = { id: '-8', speakerName: 'Lin', imageOnly: true, imageUrl: prefix + 'event-2-0-' + 'b'.repeat(32) };
@@ -376,10 +380,22 @@ async function run(width, lang, colorScheme) {
     assert.equal(writes.length, 0);
     await page.waitForFunction(() => [...document.querySelectorAll('.message-thumbnail')].filter(i => i.naturalWidth > 0).length === 2);
     assert.match(await page.locator('.message-quote').innerText(), /Lin/);
+    const bubble = page.locator('.conversation-bubble').first();
+    assert.equal(await bubble.locator('.message-mention').innerText(), '@' + name);
+    assert.equal(await bubble.locator('.message-mention').getAttribute('title'), '@123456789');
+    assert.equal(await bubble.locator('.message-emoji').innerText(), '🤔');
+    assert.doesNotMatch(await bubble.innerText(), /123456789|face 32/);
+    assert.ok(await bubble.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     assert.equal(await page.evaluate(() => window.lastOpened), undefined);
     await page.locator('button.message-card').click();
     assert.deepEqual(await page.evaluate(() => window.lastOpened), ['https://share.example.org/5', '_blank', 'noopener,noreferrer']);
     await capture('external');
+    const search = page.getByRole('button', { name: txt('Search loaded messages', '搜索已加载的消息') });
+    await search.click();
+    await page.locator('.thread-search').fill('123456789');
+    await bubble.locator('.message-mention').waitFor();
+    assert.equal(await page.locator('.conversation-message').count(), 1);
+    await search.click();
     if (mobile) {
       const toggle = page.locator('.thread-head summary');
       await toggle.press('Enter');

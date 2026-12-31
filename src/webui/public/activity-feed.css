@@ -65,7 +65,6 @@ button.feed-replay-btn:hover:not(:disabled) {
 
 .feed-quote { display: flex; gap: var(--space-inline); align-items: center; padding: var(--space-compact) var(--space-item); margin: 0 0 var(--space-control); color: var(--muted); border-left: 2px solid var(--accent-art); font-size: var(--type-micro); white-space: normal; }
 .feed-quote .ui-icon { width: 13px; height: 13px; }
-.feed-mention { color: var(--accent); font-weight: 500; }
 .feed-attachment { display: inline-flex; align-items: center; gap: var(--space-inline); padding: var(--space-tight) var(--space-button); margin: var(--space-tight) var(--space-tight) var(--space-tight) 0; border: 1px solid var(--line); border-radius: var(--radius-chip); background: var(--panel); font-size: var(--type-caption); white-space: normal; }
 .feed-attachment .ui-icon { width: 14px; height: 14px; }
 button.feed-picture { display: block; position: relative; padding: 0; margin: var(--space-control) 0; max-width: 100%; width: 340px; border: 1px solid var(--line); border-radius: var(--radius-field); overflow: hidden; background: var(--panel); }
