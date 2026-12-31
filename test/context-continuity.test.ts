@@ -841,6 +841,51 @@ async function summaryFixture(t: TestContext, silent = false) {
   };
 }
 
+const newMarker = 'POISON-NEW';
+const realSummary = 'A real summary of the harmless history';
+function refuseOnlyNew(f: Awaited<ReturnType<typeof summaryFixture>>) {
+  const provider: FauxResponseFactory = ({ messages }) => {
+    const summary = isSummary(messages);
+    (summary ? f.summaries : f.decisions).push(messages);
+    if (JSON.stringify(messages).includes(newMarker)) return answer('', { stopReason: 'error', errorMessage: filter });
+    if (summary) return answer(realSummary);
+    return answer(call('qq_main__send_group_msg', { group_id: 200, message: textMsg('Answered') }));
+  };
+  f.faux.setResponses(Array(16).fill(provider));
+}
+
+for (const together of [true, false]) {
+  test('a refused new message preserves harmless history for a message arriving ' + (together ? 'together' : 'after quarantine'), async t => {
+    const f = await summaryFixture(t);
+    f.full();
+    refuseOnlyNew(f);
+    const bad = event(f.store, newMarker);
+    const ask = () => event(f.store, 'Harmless question', 200);
+    const concurrent = together ? ask() : undefined;
+    await f.start(); await f.tick();
+    assert.equal(f.store.event(bad.id)?.status, 'quarantined');
+    const good = concurrent ?? ask();
+    await f.tick();
+    assert.equal(f.store.event(good.id)?.status, 'processed');
+    assert.deepEqual(f.sent.slice(1).map(item => item.args.message), [textMsg('Answered')]);
+    assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 1 });
+    const final = f.store.loadContext(String(f.checkpoint()!.identity))!;
+    for (const messages of [f.decisions.at(-1), final.messages]) {
+      const text = JSON.stringify(messages);
+      assert.ok(text.includes('Harmless question') && text.includes(realSummary));
+      assert.ok(!text.includes(newMarker));
+      assert.doesNotMatch(text, summaryRefusal);
+    }
+    // A rejected main request rolls the thought back. The next attempt starts narrow.
+    assert.equal(f.cfg.compaction.retries, 0);
+    assert.deepEqual(f.summaries.map(messages => JSON.stringify(messages).includes(newMarker)), [true, false, false, false]);
+    assert.ok(f.summaries.every(messages => JSON.stringify(messages).includes(oldMarker)));
+    assert.ok(f.summaries.slice(1).every(messages => !JSON.stringify(messages).includes('Harmless question')));
+    assert.equal(f.store.logs(200).filter(log => log.kind === 'context_summary_refused').length, 0);
+    assert.equal(f.store.dailyCalls(), 2 + f.summaries.length + f.decisions.length);
+  });
+}
+
 test('a refused foreground summary leaves one note, answers both waiting events and preserves readable originals and receipts', async t => {
   const f = await summaryFixture(t);
   const earlier = f.store.recent(10).find(item => item.text === 'Previous observation')!;
@@ -853,7 +898,9 @@ test('a refused foreground summary leaves one note, answers both waiting events 
   assert.deepEqual(f.sent.slice(1).map(item => item.args.message), [textMsg('Reply 100'), textMsg('Reply 200')]);
   assert.deepEqual(f.store.attentionHealth(), HEALTHY);
   assert.equal(f.store.failureStreak(), null);
-  assert.equal(f.summaries.length, 1);
+  assert.deepEqual(f.summaries.map(messages => JSON.stringify(messages).includes('First question')), [true, false]);
+  assert.ok(f.summaries.every(messages => JSON.stringify(messages).includes(oldMarker)));
+  assert.equal(f.store.dailyCalls(), 5, 'two prior turns, two summaries and one decision');
   assert.equal(f.decisions.length, 1);
   assert.match(JSON.stringify(f.decisions[0]), summaryRefusal);
   assert.ok(!JSON.stringify(f.decisions[0]).includes(oldMarker));
@@ -948,14 +995,67 @@ test('three idle periods leave refused history unchanged until a foreground requ
     assert.deepEqual(f.checkpoint(), saved);
     assert.equal(JSON.stringify(f.brain.agent.state.messages), current);
   }
-  assert.equal(f.summaries.length, 1);
+  assert.equal(f.summaries.length, 2);
   assert.equal(f.store.logs(200).filter(log => log.kind === 'consolidation_stopped').length, 0);
   f.full();
   event(f.store, 'Now the context is full');
   await f.tick();
-  assert.equal(f.summaries.length, 1);
+  assert.equal(f.summaries.length, 2);
   assert.match(JSON.stringify(f.decisions[2]), summaryRefusal);
   assert.equal(f.store.logs(200).filter(log => log.kind === 'context_summary_refused').length, 1);
+});
+
+test('a refused recent exchange lets idle compaction summarize the older history alone', async t => {
+  const f = await summaryFixture(t);
+  f.cfg.limits.contextTokens = 64_000;
+  Object.assign(f.cfg.compaction, { idleAfterMs: 0, idleRatio: 0.05 });
+  event(f.store, 'Recent message');
+  f.faux.setResponses([answer(newMarker)]);
+  await f.brain.run(f.store.claim(1)!);
+  refuseOnlyNew(f);
+  await f.start();
+  assert.deepEqual(f.summaries.map(messages => JSON.stringify(messages).includes(newMarker)), [true, false]);
+  assert.ok(f.summaries.every(messages => JSON.stringify(messages).includes(oldMarker)));
+  const saved = JSON.stringify(f.store.loadContext(String(f.checkpoint()!.identity))!.messages);
+  assert.ok(saved.includes(realSummary) && saved.includes(newMarker));
+  assert.doesNotMatch(saved, summaryRefusal);
+  assert.equal(compactedLog(f)?.background, true);
+  assert.equal(compactedLog(f)?.includedRecentContext, false);
+});
+
+test('a two-call run keeps one decision after a refused summary and archives the older exchanges', async t => {
+  const f = await summaryFixture(t);
+  f.full();
+  f.cfg.limits.maxTurnsPerRun = 2;
+  const waiting = event(f.store, 'Waiting for the last call');
+  const before = f.store.dailyCalls();
+  await f.start();
+  assert.equal(f.store.dailyCalls(), before + 2);
+  assert.equal(f.summaries.length, 1);
+  assert.ok(!JSON.stringify(f.summaries[0]).includes('Waiting for the last call'));
+  assert.equal(f.decisions.length, 1);
+  assert.match(JSON.stringify(f.decisions[0]), summaryRefusal);
+  assert.equal(f.store.event(waiting.id)?.status, 'processed');
+  assert.deepEqual(f.store.attentionHealth(), HEALTHY);
+  assert.ok(references(f.brain.agent.state.messages).some(id => JSON.stringify(f.store.contextRecord(id)).includes(oldMarker)));
+  assert.match(JSON.stringify(f.decisions[0]), /last step in this thought/i);
+});
+
+test('failure of the narrower summary keeps the history and leaves the observation pending', async t => {
+  const f = await summaryFixture(t);
+  f.full();
+  const saved = f.checkpoint();
+  const waiting = event(f.store, 'Current question');
+  f.faux.setResponses([
+    answer('', { stopReason: 'error', errorMessage: filter }),
+    answer('', { stopReason: 'error', errorMessage: '500: server down' }),
+  ]);
+  await f.start();
+  assert.deepEqual(f.checkpoint(), saved);
+  assert.equal(f.store.attentionHealth().category, 'server_error');
+  assert.equal(f.store.event(waiting.id)?.status, 'pending');
+  assert.equal(f.store.claim(1)?.isolated, undefined);
+  assert.equal(f.store.logs(200).filter(log => log.kind === 'context_summary_refused').length, 0);
 });
 
 test('a refused main input after successful compaction still isolates and quarantines', async t => {
@@ -1086,6 +1186,37 @@ test('a refused review summary keeps its task, saved memory and review watermark
   assert.ok(f.store.reviewMark(conversation) > source.at);
   assert.equal(f.store.setting('reflectionWatermark', 0), 1);
   assert.equal(f.store.logs(150).filter(log => log.kind === 'review_finished').length, 1);
+});
+
+test('the review task stays pinned in both summary requests and the following decision', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  Object.assign(f.cfg.compaction, { contextTokens: 64_000, summaryMaxTokens: 512, keepRecentTokens: 200, retries: 0 });
+  const source = event(f.store, 'A kestrel');
+  f.store.acknowledge(f.store.claim(1)!.batchId);
+  const task = f.store.receive({ key: 'pinned', kind: 'memory_maintenance', at: Date.now(), text: 'PINNED-TASK', payload: {} }, true)!;
+  const requests: Message[][] = [];
+  const refusePinned: FauxResponseFactory = ({ messages }) => {
+    requests.push(messages);
+    return JSON.stringify(messages).includes('PINNED-TASK') ? answer('', { stopReason: 'error', errorMessage: filter }) : answer('Finished');
+  };
+  f.reviewFaux.setResponses([
+    answer([fauxText('Older evidence '.repeat(800)), call('read_chat_record', { conversation: source.source!.conversation! })]),
+    () => {
+      // Trigger compaction once the read has been accepted and the write is in the retained tail.
+      const contextTokens = estimatedContextTokens(f.reviewer.agent.state.messages) + f.cfg.limits.contextSafetyTokens + 2048 - 200;
+      f.cfg.review = { limits: { contextTokens, outputReserveTokens: 2048 } };
+      return answer(call('remember', { kind: 'experience', title: 'Kestrel', content: 'We saw a kestrel', importance: 6, sources: [source.id] }));
+    },
+    refusePinned, refusePinned, refusePinned,
+  ]);
+  await assert.rejects(f.reviewer.review({ batchId: 'review', events: [task] }), /content_filter/);
+  assert.deepEqual(requests.map(isSummary), [true, true, false]);
+  assert.ok(requests.every(messages => JSON.stringify(messages).includes('PINNED-TASK')));
+  assert.deepEqual(requests.map(messages => messages.some(m => m.role === 'toolResult' && m.toolName === 'remember')), [true, false, true]);
+  assert.match(JSON.stringify(requests[2]), summaryRefusal);
+  assert.equal(f.store.search('Kestrel').length, 1);
+  assert.equal(f.store.logs(150).filter(log => log.kind === 'review_finished').length, 0);
 });
 
 test('idle consolidation compacts between runs and persists, so the next run does not compact', async () => {
