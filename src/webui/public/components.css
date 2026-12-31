@@ -66,7 +66,7 @@
   gap: var(--space-field);
   padding: var(--space-row) var(--space-group);
 }
-.alert-banner > .ui-icon { margin-top: var(--space-hairline); width: 19px; height: 19px; }
+.alert-banner > .ui-icon { width: 19px; height: 1lh; }
 
 .tabs {
   display: flex;

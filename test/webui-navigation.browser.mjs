@@ -8,6 +8,7 @@ import { loadConfig } from '../src/config.ts';
 import { Store } from '../src/store.ts';
 import { WebUi } from '../src/webui/server.ts';
 import { installStaticPackageApp } from './packaged-apps.ts';
+import { assertIconAligned } from './webui-icon-alignment.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const dir = mkdtempSync(join(tmpdir(), 'nav-'));
@@ -124,6 +125,12 @@ async function visitAll() {
     if (tab === 'view:desk') await page.getByRole('dialog').waitFor();
     assert.equal(new URL(page.url()).hash, '#/' + route.replace(/^plugins/, 'apps'), route);
     if (!contentOnly) {
+      if (route === 'workbench') await assertIconAligned(page.locator('.health-panel .alert-banner'));
+      if (route === 'chronicle') {
+        await page.locator('.chron-toolbar button.primary').click();
+        await assertIconAligned(page.locator('.chron-export .note'));
+        await page.keyboard.press('Escape');
+      }
       const daily = ['now', 'conversations', 'chronicle', 'gallery', 'memories'].includes(id);
       const active = page.locator(id === 'library' ? '.area-link[aria-current=page]' : daily ? '.daily-nav [aria-current=page]' : '.side nav a.active[aria-current=page]');
       assert.equal(await active.getAttribute('href'), '#/' + (parents[id] ?? id), route);
@@ -226,6 +233,7 @@ async function keyboard(lang, mobile) {
     }
     const sections = page.locator('.page-sections');
     await go(sections.getByRole('link', { name: childLabel, exact: true }), child, heading);
+    if (child === 'participation') await assertIconAligned(page.locator('.participation-disclosure'));
     if (!mobile) {
       console.log(await sections.ariaSnapshot());
       if (child === 'participation') console.log(await nav.ariaSnapshot());

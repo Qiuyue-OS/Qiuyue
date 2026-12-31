@@ -11,6 +11,7 @@ import { initializeInstallation } from '../src/init.ts';
 import { WebUi } from '../src/webui/server.ts';
 import { Store } from '../src/store.ts';
 import { mixedPricing } from './webui-chatgpt-usage.ts';
+import { assertIconAligned } from './webui-icon-alignment.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const proof = process.env.PROOF_DIR;
@@ -104,6 +105,7 @@ async function run(lang, width, theme, local) {
     else await page.locator('#wizard-api-key').waitFor();
     assert.equal(await page.locator('#wizard-model-id').inputValue(), 'deepseek-flash');
     assert.match(await page.locator('#wizard-model-id').textContent(), /DeepSeek V4.1 Flash/);
+    await assertIconAligned(page.locator('.meeting-privacy'));
     await inspect('deepseek');
     await button('Online services', '其他在线服务').click();
     await button('OpenAI', 'OpenAI').click();

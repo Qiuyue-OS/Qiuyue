@@ -75,7 +75,7 @@
 .participation-modes small { display: block; margin-top: var(--space-hairline); color: var(--pencil); font-size: var(--type-label); }
 .participation-modes .chosen small { color: var(--participation-note); }
 .participation-disclosure { display: flex; gap: var(--space-field); font-size: var(--type-body); color: var(--pencil); }
-.participation-disclosure .ui-icon { margin-top: var(--space-accent); width: 22px; height: 22px; }
+.participation-disclosure > .ui-icon { width: 22px; height: 1lh; }
 .participation-disclosure p, .participation-status { margin: var(--space-compact) 0 0; }
 .participation-disclosure a { display: block; width: fit-content; font-size: var(--type-label); margin-top: var(--space-small); }
 .participation-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-field) var(--space-section); margin: var(--space-block) 0 var(--space-field); }

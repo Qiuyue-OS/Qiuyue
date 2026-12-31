@@ -189,7 +189,7 @@
 .meeting .wizard-advanced, .meeting .endpoint-options { font-size: var(--type-body); }
 .meeting .wizard-advanced-body { background: var(--meeting-advanced); }
 .meeting-privacy { display: flex; gap: var(--space-item); font-size: var(--type-label); line-height: 1.58; color: var(--muted); }
-.meeting-privacy > svg { margin-top: var(--space-accent); color: var(--accent); }
+.meeting-privacy > .ui-icon { height: 1lh; color: var(--accent); }
 .meeting .wizard-endpoint-hint { margin-top: var(--space-small); color: var(--accent); }
 .meeting .wizard-endpoint-hint code { font-size: var(--type-caption); }
 .meeting .wizard-summary { margin: 0; }

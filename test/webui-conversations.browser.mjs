@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WebUi } from '../dist/webui/server.js';
+import { assertIconAligned } from './webui-icon-alignment.mjs';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, headless: true });
@@ -222,8 +223,8 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('.now-project').count(), 2);
     assert.equal(await page.locator('.daily-nav a').count(), 5);
     assert.equal(await page.locator('.daily-nav a[href*="people"], .side, .top-chat').count(), 0);
-    const discuss = page.locator('.now-entry button.link').last();
-    await discuss.waitFor();
+    const discuss = page.getByRole('button', { name: txt('Talk about this drawing', '聊聊这张画'), exact: true });
+    await assertIconAligned(discuss);
     await page.waitForFunction(() => document.querySelector('.now-art img')?.naturalWidth > 0);
     assert.ok(await page.locator('.daily-nav').evaluate(nav => nav.scrollWidth <= nav.clientWidth + 1));
     assert.equal(await page.locator('.now-plan').count(), 5);
@@ -367,16 +368,7 @@ async function run(width, lang, colorScheme) {
     await input.fill('');
     if (mobile) await back();
     await row(1).click();
-    await page.locator('.thread-readonly').waitFor();
-    const offset = await page.locator('.thread-readonly').evaluate(footer => {
-      const icon = footer.querySelector('.ui-icon');
-      const label = document.createRange();
-      label.selectNodeContents(footer);
-      label.setStartAfter(icon);
-      const centerY = rect => rect.top + rect.height / 2;
-      return centerY(icon.getBoundingClientRect()) - centerY(label.getBoundingClientRect());
-    });
-    assert.ok(Math.abs(offset) <= 1, `Read-only icon offset from label: ${offset}px`);
+    await assertIconAligned(page.locator('.thread-readonly'));
     if (mobile) await page.locator('.thread-head h1').focus();
     await page.keyboard.press('Enter');
     assert.equal(await page.locator('.thread-head details[open]').count(), 0);

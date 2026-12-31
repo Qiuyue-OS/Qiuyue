@@ -34,6 +34,7 @@
 .now-page h2 { font-size: var(--type-heading); }
 .now-link, .now-service { font-size: var(--type-label); text-decoration: none; }
 .now-link { display: inline-flex; align-items: center; gap: var(--space-tight); }
+.now-entry button.link:has(> .ui-icon) { display: inline-flex; }
 .now-link .ui-icon, .now-entry .link .ui-icon { width: 15px; height: 15px; }
 .now-link:hover, .now-title:hover { text-decoration: underline; text-underline-offset: 4px; }
 .now-service { display: inline-block; margin-top: var(--space-row); }
