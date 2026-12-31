@@ -39,8 +39,6 @@ export function inspectConfig(config: Config, credential: CredentialReader = env
         semantics: recall,
         embedding: config.embedding,
         defaultGalleryDir: () => resolveDefaultGalleryDirectory(config),
-        timeZone: config.timeZone,
-        actionsPerHour: config.limits.actionsPerHour,
       }).map(reg => [reg.manifest.id, reg]),
     );
 

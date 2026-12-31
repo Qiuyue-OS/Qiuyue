@@ -15,7 +15,6 @@ import type { AttentionHealth } from './attention-health.js';
 import { parseConversationRef } from './identity.js';
 import { describeMedia, isMedia } from './media.js';
 import { projectActionDisplay, projectEventDisplay, type DisplayMessage, type DisplayProjector, type MediaPreviewResolver } from './display-message.js';
-import { builtinDisplayProjectors } from './apps/index.js';
 
 // Store notices are shared with operator requests and background App jobs. Only
 // a new ledger entry made inside this tool call belongs to its thinking run.
@@ -140,7 +139,7 @@ export class Monitor {
   private reviewing = false;
   private explicitEmbodiment?: Partial<Omit<EmbodimentState, 'at'>>;
   private lastEmbodiment!: EmbodimentState;
-  private readonly extraProjectors?: () => readonly DisplayProjector[];
+  private readonly projectors: () => readonly DisplayProjector[];
   private readonly previewUrl?: MediaPreviewResolver;
   private readonly operationLabel?: (name: string) => AppLabel | undefined;
   constructor(
@@ -155,17 +154,13 @@ export class Monitor {
     },
     private readonly secrets: RedactionSecrets = redactionSecrets(config, credential),
   ) {
-    this.extraProjectors = display?.projectors;
+    this.projectors = display?.projectors ?? (() => []);
     this.previewUrl = display?.previewUrl;
     this.operationLabel = display?.operationLabel;
     this.secretsSignature = JSON.stringify(readRedactionSecrets(this.secrets));
     this.loadHistory();
     this.syncEmbodiment(Date.now(), false);
     this.disconnect = store.subscribe(notice => this.onStore(notice));
-  }
-  private allProjectors(): readonly DisplayProjector[] {
-    const extra = this.extraProjectors?.();
-    return extra?.length ? [...extra, ...builtinDisplayProjectors] : builtinDisplayProjectors;
   }
   private safe(value: unknown, depth = 0, secrets = readRedactionSecrets(this.secrets)): unknown {
     if (typeof value === 'string') {
@@ -395,7 +390,7 @@ export class Monitor {
     const previous = this.items.get(event.id);
     const source = event.source?.conversation ?? ui('Environment', '环境');
     const payload = event.payload as Record<string, any>;
-    const projected = projectEventDisplay(event, this.allProjectors(), this.previewUrl);
+    const projected = projectEventDisplay(event, this.projectors(), this.previewUrl);
     const eventData = Object.fromEntries(['since', 'until', 'chats', 'revisions', 'withdrawn', 'cites', 'wakeKind', 'freeTime', 'dueAt', 'backlog'].filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
     if (event.kind === 'recovery_backlog' && Array.isArray(eventData.chats)) {
       eventData.chats = eventData.chats.map(({ conversation, messages }) => ({ conversation, messages }));
@@ -425,7 +420,7 @@ export class Monitor {
     const current = this.runActions.has(action.id) || startsRunAction(action, this.runId, this.runningTools);
     const runId = this.items.get(action.id)?.runId ?? (current ? this.runId : undefined);
     if (runId && runId === this.runId) this.runActions.set(action.id, action.status);
-    const projected = projectActionDisplay(action, this.allProjectors(), this.previewUrl);
+    const projected = projectActionDisplay(action, this.projectors(), this.previewUrl);
     this.put({ id: action.id, at: action.createdAt, type: 'action', title: ui(`Action · ${action.kind}`, `行动 · ${action.kind}`), state: action.status,
       runId, actionKind: action.kind,
       message: projected.message,
@@ -528,7 +523,7 @@ export class Monitor {
     const ambient = (event: EnvironmentEvent) => ambientEvent(event);
     return [...observation.events.filter(event => !ambient(event)), ...observation.events.filter(ambient)].map(event => {
       const source = event.source?.conversation ?? event.kind;
-      const projected = projectEventDisplay(event, this.allProjectors(), this.previewUrl);
+      const projected = projectEventDisplay(event, this.projectors(), this.previewUrl);
       const name = projected.sender && (event.kind === 'message' || projected.sender !== event.source?.actor) ? projected.sender : undefined;
       const text = event.kind === 'perception_gap' ? ui('Perception gap notification', '感知缺口通知') : event.kind.startsWith('meta_event:lifecycle') ? ui('Connection state notification', '连接状态通知') : event.text;
       return `${source}${name ? ` / ${name}` : ''}: ${text.replace(/\s+/g, ' ').slice(0, 180)}`;

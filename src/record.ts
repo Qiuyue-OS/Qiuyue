@@ -23,7 +23,6 @@ import {
   type ChatRecordPage,
   type ChatRecordSession,
 } from './record-format.js';
-import { builtinRecordFormatters } from './apps/index.js';
 
 export {
   DEFAULT_TIME_ZONE,
@@ -190,13 +189,12 @@ export class ChatRecord {
     faces: Record<string, string> = {},
     private mode?: Observed | 'rest',
     actionCaption?: (action: Action) => string | undefined,
-    extraFormatters: readonly ChatRecordFormatter[] = [],
+    formatters: readonly ChatRecordFormatter[] = [],
     timeZone = DEFAULT_TIME_ZONE,
   ) {
     this.timeZone = timeZone;
     const identity = requireConversationRef(conversation);
     const context: ChatRecordContext = { store, conversation, identity, faces, observed: mode === 'rest' ? undefined : mode, actionCaption, timeZone };
-    const formatters = extraFormatters.length ? [...extraFormatters, ...builtinRecordFormatters] : builtinRecordFormatters;
     const formatter = formatters.find(item => item.platform === identity.platform && (item.matches?.(identity) ?? true));
     this.session = formatter ? formatter.create(context) : new GenericChatRecordSession(context);
   }
@@ -275,14 +273,14 @@ export function observationText(
   events: EnvironmentEvent[],
   faces: Record<string, string>,
   limit: number,
-  extraFormatters: readonly ChatRecordFormatter[] = [],
+  formatters: readonly ChatRecordFormatter[] = [],
   timeZone = DEFAULT_TIME_ZONE,
 ): string {
   const groups = new Map<string, EnvironmentEvent[]>();
   for (const event of events) { const key = eventChat(event) ?? event.id; groups.set(key, [...groups.get(key) ?? [], event]); }
   const today = recordDay(Date.now(), timeZone);
   return [...groups].map(([key, items]) => {
-    if (key !== items[0]!.id) return new ChatRecord(store, key, faces, { limit }, undefined, extraFormatters, timeZone).observe(items);
+    if (key !== items[0]!.id) return new ChatRecord(store, key, faces, { limit }, undefined, formatters, timeZone).observe(items);
     const event = items[0]!; const ref = eventRef(event.id);
     const pushed = typeof event.payload.post_type === 'string';
     // A push's text only repeats its kind. A review's prompt is its instructions, which must arrive whole.

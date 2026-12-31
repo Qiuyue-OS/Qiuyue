@@ -523,8 +523,6 @@ test('POST /api/apps/reload enforces offline 409 and returns structured hot vs r
         host,
         embedding: cfg.embedding,
         defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-        timeZone: cfg.timeZone,
-        actionsPerHour: cfg.limits.actionsPerHour,
       }),
       createMockQqRegistration({ social }),
     ],

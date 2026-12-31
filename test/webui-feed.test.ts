@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { displayImageUrl } from '../src/display-message.js';
-import { outgoingMessage } from '../src/apps/index.js';
+import { displayImageUrl, projectActionDisplay } from '../src/display-message.js';
 import { discordDisplayProjector } from '../packages/discord/index.js';
 import { telegramDisplayProjector } from '../packages/telegram/index.js';
 import { Monitor } from '../src/monitor.js';
@@ -88,9 +87,12 @@ test('media projections reject local files, executable URLs, embedded credential
   }
   assert.equal(imageUrl('/api/gallery/drawing%3Aabc-123/image'), '/api/gallery/drawing%3Aabc-123/image');
   assert.equal(displayImageUrl('drawing:abc-123'), '/api/gallery/drawing%3Aabc-123/image');
-  assert.equal(outgoingMessage('telegram_main__sendMessage', { text: 'Hello' }, chatProjectors)?.parts[0]?.text, 'Hello');
-  assert.equal(outgoingMessage('discord_main__createMessage', { channel_id: '100', content: 'Hi Discord' }, chatProjectors)?.parts[0]?.text, 'Hi Discord');
-  assert.equal(outgoingMessage('telegram_main__getMe', { message: 'Not a send' }, chatProjectors), undefined);
+  const outgoingMessage = (kind: string, args: Record<string, unknown>) => projectActionDisplay({
+    id: 'a:1', key: 'send', fingerprint: '', kind, args, sources: [], status: 'pending', result: null, createdAt: 0,
+  }, chatProjectors).message;
+  assert.equal(outgoingMessage('telegram_main__sendMessage', { text: 'Hello' })?.parts[0]?.text, 'Hello');
+  assert.equal(outgoingMessage('discord_main__createMessage', { channel_id: '100', content: 'Hi Discord' })?.parts[0]?.text, 'Hi Discord');
+  assert.equal(outgoingMessage('telegram_main__getMe', { message: 'Not a send' }), undefined);
 });
 
 test('the feed uses occurrence time, keeps failures visible, and filters routine records without losing details', () => {

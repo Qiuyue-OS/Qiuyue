@@ -331,8 +331,6 @@ export function createPlugins(
       host,
       semantics,
       embedding: cfg.embedding,
-      timeZone: cfg.timeZone,
-      actionsPerHour: cfg.limits.actionsPerHour,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
       ...extraDeps,
     }),

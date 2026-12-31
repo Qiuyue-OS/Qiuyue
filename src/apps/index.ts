@@ -1,73 +1,20 @@
-/**
- * Unified registry entry point for the 5 platform-neutral built-in Apps (`src/apps/*`).
- *
- * - `createStaticBuiltinRegistrations()` exposes pure offline manifests for `AppRegistry`
- *   (used by `validate`, `config.ts`, `inspectConfig`, and WebUI without requiring runtime
- *   dependencies or executing external code, ADR-0020).
- * - `createBuiltinAppRegistrations(deps)` wires the 5 built-in Apps (`drawing`, `gallery`,
- *   `web-reader`, `web-search`, `workspace`) with host runtime dependencies.
- *
- * All chat platform Apps (`discord`, `telegram`, `qq-bot`, `local-chat`) and online-life/media Apps
- * (`bilibili`, `xiaohongshu`, `music`, `voice-tts`) live symmetrically under `packages/`
- * and install via `npm run app:install -- <id>` (ADR-0033).
- */
 import { fileURLToPath } from 'node:url';
-import type { AppManifest } from '../app-sdk.js';
-import type { BuiltinAppRegistration } from '../app-registry.js';
 import type { AppHost } from '../app-host.js';
-import {
-  projectActionDisplay,
-  type DisplayMessage,
-  type DisplayProjector,
-  type MediaPreviewResolver,
-} from '../display-message.js';
-import type { SemanticSource } from '../embedding.js';
-import type { ChatRecordFormatter } from '../record-format.js';
+import type { BuiltinAppRegistration } from '../app-registry.js';
 import { asGalleryResources, type GallerySource } from '../store/gallery-resources.js';
-import type { ToolExtensions } from '../tool-runtime.js';
-import type { publicFetch } from '../web.js';
-import {
-  DRAWING_MANIFEST,
-  createDrawingRegistration,
-  type DrawingAppDeps,
-  type DrawingController,
-  type EventImageResolver,
-  type Painter,
-} from './drawing/index.js';
-import {
-  GALLERY_MANIFEST,
-  createGalleryRegistration,
-  type GalleryAppDeps,
-  type GalleryController,
-} from './gallery/index.js';
-import {
-  WEB_READER_MANIFEST,
-  createWebReaderRegistration,
-  type WebReaderAppDeps,
-} from './web-reader/index.js';
-import {
-  WEB_SEARCH_MANIFEST,
-  createWebSearchRegistration,
-  type WebSearchAppDeps,
-} from './web-search/index.js';
-import {
-  WORKSPACE_MANIFEST,
+import { DRAWING_MANIFEST, createDrawingRegistration, type DrawingAppDeps } from './drawing/index.js';
+import { GALLERY_MANIFEST, createGalleryRegistration, type GalleryAppDeps } from './gallery/index.js';
+import { WEB_READER_MANIFEST, createWebReaderRegistration, type WebReaderAppDeps } from './web-reader/index.js';
+import { WEB_SEARCH_MANIFEST, createWebSearchRegistration, type WebSearchAppDeps } from './web-search/index.js';
+import { WORKSPACE_MANIFEST, createWorkspaceRegistration, type WorkspaceAppDeps } from './workspace/index.js';
+
+export {
+  DRAWING_MANIFEST, GALLERY_MANIFEST, WEB_READER_MANIFEST, WEB_SEARCH_MANIFEST, WORKSPACE_MANIFEST,
+  createDrawingRegistration, createGalleryRegistration, createWebReaderRegistration, createWebSearchRegistration,
   createWorkspaceRegistration,
-  type WorkspaceAppDeps,
-  type WorkspaceStore,
-} from './workspace/index.js';
+};
 
-export const BUILTIN_APP_IDS = [
-  'drawing',
-  'gallery',
-  'web-reader',
-  'web-search',
-  'workspace',
-] as const;
-
-export type BuiltinAppId = (typeof BUILTIN_APP_IDS)[number];
-
-export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> = Object.freeze({
+export const BUILTIN_APP_MANIFESTS = Object.freeze({
   drawing: DRAWING_MANIFEST,
   gallery: GALLERY_MANIFEST,
   'web-reader': WEB_READER_MANIFEST,
@@ -75,197 +22,61 @@ export const BUILTIN_APP_MANIFESTS: Readonly<Record<BuiltinAppId, AppManifest>> 
   workspace: WORKSPACE_MANIFEST,
 });
 
-/** Built-in display projectors; installed chat platform Apps register their own via `ctx.display(...)`. */
-export const builtinDisplayProjectors: readonly DisplayProjector[] = [];
+export type BuiltinAppId = keyof typeof BUILTIN_APP_MANIFESTS;
+export const BUILTIN_APP_IDS = Object.freeze(Object.keys(BUILTIN_APP_MANIFESTS) as BuiltinAppId[]);
 
-/** Project an outgoing action across the supplied display projectors. */
-export function outgoingMessage(
-  kind: string,
-  args: Record<string, unknown>,
-  projectors: readonly DisplayProjector[] = builtinDisplayProjectors,
-  preview?: MediaPreviewResolver,
-): DisplayMessage | undefined {
-  return projectActionDisplay(
-    { id: '', key: '', fingerprint: '', kind, args, sources: [], status: 'pending', result: null, createdAt: 0 },
-    projectors,
-    preview,
-  ).message;
+function withDirectory(registration: BuiltinAppRegistration): BuiltinAppRegistration {
+  const directory = fileURLToPath(new URL(`./${registration.manifest.id}/`, import.meta.url));
+  return { ...registration, directory };
 }
 
-/** Built-in conversation record formatters; installed chat platform Apps register their own via `ctx.recordFormatter(...)`. */
-export const builtinRecordFormatters: readonly ChatRecordFormatter[] = [];
-
-export {
-  DRAWING_MANIFEST,
-  GALLERY_MANIFEST,
-  WEB_READER_MANIFEST,
-  WEB_SEARCH_MANIFEST,
-  WORKSPACE_MANIFEST,
-  createDrawingRegistration,
-  createGalleryRegistration,
-  createWebReaderRegistration,
-  createWebSearchRegistration,
-  createWorkspaceRegistration,
-};
-
-function staticOnlyDefinition(id: BuiltinAppId): () => never {
-  return () => {
-    throw new Error(
-      `Built-in app "${id}" was registered via createStaticBuiltinRegistrations() without runtime dependencies.`,
-    );
-  };
-}
-
-/**
- * Pure offline built-in registrations for `AppRegistry` (ADR-0020).
- * Reads only static manifests; requires zero runtime dependencies.
- */
+/** Offline discovery needs only manifests and directories (ADR-0020). */
 export function createStaticBuiltinRegistrations(): BuiltinAppRegistration[] {
-  return [
-    {
-      manifest: DRAWING_MANIFEST,
-      definition: staticOnlyDefinition('drawing'),
-      directory: fileURLToPath(new URL('./drawing/', import.meta.url)),
+  return BUILTIN_APP_IDS.map(id => withDirectory({
+    manifest: BUILTIN_APP_MANIFESTS[id],
+    definition() {
+      throw new Error(`Built-in app "${id}" was registered via createStaticBuiltinRegistrations() without runtime dependencies.`);
     },
-    {
-      manifest: GALLERY_MANIFEST,
-      definition: staticOnlyDefinition('gallery'),
-      directory: fileURLToPath(new URL('./gallery/', import.meta.url)),
-    },
-    {
-      manifest: WEB_READER_MANIFEST,
-      definition: staticOnlyDefinition('web-reader'),
-      directory: fileURLToPath(new URL('./web-reader/', import.meta.url)),
-    },
-    {
-      manifest: WEB_SEARCH_MANIFEST,
-      definition: staticOnlyDefinition('web-search'),
-      directory: fileURLToPath(new URL('./web-search/', import.meta.url)),
-    },
-    {
-      manifest: WORKSPACE_MANIFEST,
-      definition: staticOnlyDefinition('workspace'),
-      directory: fileURLToPath(new URL('./workspace/', import.meta.url)),
-    },
-  ];
-}
-
-export interface BuiltinAppEmbeddingDeps {
-  /** Cosine similarity threshold for semantic gallery search (defaults to `0.55`). */
-  readonly searchThreshold?: number;
-}
-
-export interface BuiltinAppImageDeps {
-  readonly painter?: Painter;
-  readonly fetch?: typeof fetch;
-  readonly resolveEventImage?: EventImageResolver;
+  }));
 }
 
 export interface BuiltinAppRuntimeDeps {
   readonly store: GallerySource;
-  /** Optional `AppHost` (or `ToolExtensions` subset) for event image lookup and dynamic `isDrawingEnabled` detection. */
-  readonly host?: AppHost | Pick<ToolExtensions, 'images'>;
-  /** Optional semantic embedding source for `gallery` hybrid recall. */
-  readonly semantics?: SemanticSource;
-  /** Optional embedding thresholds/limits for `gallery` search. */
-  readonly embedding?: BuiltinAppEmbeddingDeps;
-  /** Optional image generation / reference-image lookup overrides for `drawing`. */
-  readonly image?: BuiltinAppImageDeps;
-  /** Optional base directory (e.g. config directory) for resolving relative `drawing`/`gallery` dirs. */
+  readonly host?: Pick<AppHost, 'listInstances'>;
+  readonly semantics?: GalleryAppDeps['semantics'];
+  readonly embedding?: Pick<GalleryAppDeps, 'searchThreshold'>;
+  readonly image?: Pick<DrawingAppDeps, 'painter' | 'fetch' | 'resolveEventImage'>;
   readonly baseDir?: string;
-  /** Default gallery directory (typically inherited from `apps.drawing.settings.dir`). */
-  readonly defaultGalleryDir?: string | (() => string | undefined);
-  /** Optional shared `isDrawingEnabled` predicate for `gallery` (defaults to dynamic `host.listInstances` check). */
-  readonly isDrawingEnabled?: () => boolean;
-  /** Optional shared SSRF-protected fetcher override (for tests). */
-  readonly fetchUrl?: typeof publicFetch;
-  /** Optional IANA timezone metadata. */
-  readonly timeZone?: string;
-  /** Optional hourly action limit metadata. */
-  readonly actionsPerHour?: number | null;
-  /** Optional callbacks invoked when `drawing`, `gallery`, or `workspace` start their controllers. */
-  readonly onDrawingReady?: (controller: DrawingController) => void;
-  readonly onGalleryReady?: (controller: GalleryController) => void;
-  readonly onWorkspaceReady?: (store: WorkspaceStore) => void;
-  /** Optional per-app fine-grained overrides. */
+  readonly defaultGalleryDir?: GalleryAppDeps['defaultDir'];
+  readonly isDrawingEnabled?: GalleryAppDeps['isDrawingEnabled'];
+  readonly fetchUrl?: WebReaderAppDeps['fetchUrl'];
+  readonly onDrawingReady?: DrawingAppDeps['onReady'];
+  readonly onGalleryReady?: GalleryAppDeps['onReady'];
+  readonly onWorkspaceReady?: WorkspaceAppDeps['onReady'];
   readonly drawing?: Partial<DrawingAppDeps>;
   readonly gallery?: Partial<GalleryAppDeps>;
-  readonly webReader?: Partial<WebReaderAppDeps>;
-  readonly webSearch?: Partial<WebSearchAppDeps>;
-  readonly workspace?: Partial<WorkspaceAppDeps>;
+  readonly webReader?: WebReaderAppDeps;
+  readonly webSearch?: WebSearchAppDeps;
+  readonly workspace?: WorkspaceAppDeps;
 }
 
-function isAppHost(host: AppHost | Pick<ToolExtensions, 'images'> | undefined): host is AppHost {
-  return Boolean(host && typeof (host as AppHost).listInstances === 'function');
-}
-
-/**
- * Build full runtime registrations for the 5 platform-neutral built-in Apps wired to host dependencies.
- */
 export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): BuiltinAppRegistration[] {
-  const storage = asGalleryResources(deps.store);
-  const drawingDeps: DrawingAppDeps = {
-    store: storage,
-    ...(deps.baseDir !== undefined ? { baseDir: deps.baseDir } : {}),
-    ...(deps.image?.painter ? { painter: deps.image.painter } : {}),
-    ...(deps.image?.fetch ? { fetch: deps.image.fetch } : {}),
-    ...(deps.image?.resolveEventImage ? { resolveEventImage: deps.image.resolveEventImage } : {}),
-    ...(deps.onDrawingReady ? { onReady: deps.onDrawingReady } : {}),
-    ...deps.drawing,
+  const { host, baseDir, fetchUrl } = deps;
+  const store = asGalleryResources(deps.store);
+  const registrations = {
+    drawing: createDrawingRegistration({
+      store, baseDir, ...deps.image, onReady: deps.onDrawingReady, ...deps.drawing,
+    }),
+    gallery: createGalleryRegistration({
+      store, baseDir, defaultDir: deps.defaultGalleryDir,
+      semantics: deps.semantics, searchThreshold: deps.embedding?.searchThreshold,
+      // Drawing can be switched off or replaced while the gallery stays open.
+      isDrawingEnabled: deps.isDrawingEnabled ?? (host ? () => host.listInstances({ appId: 'drawing' }).length > 0 : undefined),
+      onReady: deps.onGalleryReady, ...deps.gallery,
+    }),
+    'web-reader': createWebReaderRegistration({ fetchUrl, ...deps.webReader }),
+    'web-search': createWebSearchRegistration({ fetchUrl, ...deps.webSearch }),
+    workspace: createWorkspaceRegistration({ onReady: deps.onWorkspaceReady, ...deps.workspace }),
   };
-
-  const appHost = isAppHost(deps.host) ? deps.host : undefined;
-  const resolvedIsDrawingEnabled =
-    deps.gallery?.isDrawingEnabled
-    ?? deps.isDrawingEnabled
-    ?? (appHost ? () => appHost.listInstances({ appId: 'drawing' }).length > 0 : undefined);
-
-  const galleryDeps: GalleryAppDeps = {
-    store: storage,
-    ...(deps.baseDir !== undefined ? { baseDir: deps.baseDir } : {}),
-    ...(deps.defaultGalleryDir !== undefined ? { defaultDir: deps.defaultGalleryDir } : {}),
-    ...(deps.semantics ? { semantics: deps.semantics } : {}),
-    ...(deps.embedding?.searchThreshold !== undefined ? { searchThreshold: deps.embedding.searchThreshold } : {}),
-    ...(resolvedIsDrawingEnabled ? { isDrawingEnabled: resolvedIsDrawingEnabled } : {}),
-    ...(deps.onGalleryReady ? { onReady: deps.onGalleryReady } : {}),
-    ...deps.gallery,
-  };
-
-  const webReaderDeps: WebReaderAppDeps = {
-    ...(deps.fetchUrl ? { fetchUrl: deps.fetchUrl } : {}),
-    ...deps.webReader,
-  };
-
-  const webSearchDeps: WebSearchAppDeps = {
-    ...(deps.fetchUrl ? { fetchUrl: deps.fetchUrl } : {}),
-    ...deps.webSearch,
-  };
-
-  const workspaceDeps: WorkspaceAppDeps = {
-    ...(deps.onWorkspaceReady ? { onReady: deps.onWorkspaceReady } : {}),
-    ...deps.workspace,
-  };
-
-  return [
-    {
-      ...createDrawingRegistration(drawingDeps),
-      directory: fileURLToPath(new URL('./drawing/', import.meta.url)),
-    },
-    {
-      ...createGalleryRegistration(galleryDeps),
-      directory: fileURLToPath(new URL('./gallery/', import.meta.url)),
-    },
-    {
-      ...createWebReaderRegistration(webReaderDeps),
-      directory: fileURLToPath(new URL('./web-reader/', import.meta.url)),
-    },
-    {
-      ...createWebSearchRegistration(webSearchDeps),
-      directory: fileURLToPath(new URL('./web-search/', import.meta.url)),
-    },
-    {
-      ...createWorkspaceRegistration(workspaceDeps),
-      directory: fileURLToPath(new URL('./workspace/', import.meta.url)),
-    },
-  ];
+  return BUILTIN_APP_IDS.map(id => withDirectory(registrations[id]));
 }

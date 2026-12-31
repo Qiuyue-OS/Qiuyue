@@ -55,8 +55,6 @@ function harness(readCredentials?: () => CredentialReader, adapter?: SocialAdapt
         host: f.plugins,
         embedding: f.cfg.embedding,
         defaultGalleryDir: () => drawingDir,
-        timeZone: f.cfg.timeZone,
-        actionsPerHour: f.cfg.limits.actionsPerHour,
       }),
       createMockQqRegistration({ social }),
     ],

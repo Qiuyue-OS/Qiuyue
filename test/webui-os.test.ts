@@ -335,8 +335,6 @@ test('GET /api/apps/:instanceId/view/:viewId validates static views, rejects non
       host,
       embedding: cfg.embedding,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-      timeZone: cfg.timeZone,
-      actionsPerHour: cfg.limits.actionsPerHour,
       onWorkspaceReady: s => { wsStore = s; },
     }),
   });
@@ -1145,8 +1143,6 @@ test('GET /api/apps/:instanceId/read exposes safe read-only workspace file reads
       host,
       embedding: cfg.embedding,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-      timeZone: cfg.timeZone,
-      actionsPerHour: cfg.limits.actionsPerHour,
       onWorkspaceReady: s => { wsStore = s; },
     }),
   });

@@ -1236,8 +1236,6 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
       host,
       embedding: cfg.embedding,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-      timeZone: cfg.timeZone,
-      actionsPerHour: cfg.limits.actionsPerHour,
     }),
   });
   const thought = { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false };
@@ -1327,8 +1325,6 @@ test('gallery APIs browse offline, authenticate images, and send versioned edits
       host,
       embedding: cfg.embedding,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-      timeZone: cfg.timeZone,
-      actionsPerHour: cfg.limits.actionsPerHour,
     }),
   });
   const brain = { thought: { generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false }, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {} };

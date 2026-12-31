@@ -25,7 +25,7 @@ Following the pure-neutral-core adapter model (similar to Koishi), **all** chat 
 - `web-reader` (utility, `defaultEnabled: true`)
 - `web-search` (utility, originally `defaultEnabled: true`; *later revised to `defaultEnabled: false` so fresh installations do not pre-bind a provider-specific search API key*)
 
-`builtinDisplayProjectors` and `builtinRecordFormatters` in `src/apps/index.ts` are empty arrays; active installed chat apps supply their own display projectors and chat record formatters via `ctx.display(...)` and `ctx.recordFormatter(...)`. Offline views without loaded chat code fall back cleanly to `GenericChatRecordSession`.
+Installed chat Apps supply display projectors and chat record formatters through `ctx.display(...)` and `ctx.recordFormatter(...)`. Without a matching formatter, chat records use `GenericChatRecordSession`.
 
 ### 2. Symmetric chat packages under `packages/`
 

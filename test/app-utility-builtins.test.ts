@@ -7,6 +7,7 @@ import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join, resolve } from 'node:path';
 import sharp from 'sharp';
 import { AppHost } from '../src/app-host.js';
@@ -1484,13 +1485,22 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
 });
 
 test('createStaticBuiltinRegistrations registers all 5 platform-neutral built-in apps offline', () => {
-  const registry = new AppRegistry({ builtins: createStaticBuiltinRegistrations() });
+  const registrations = createStaticBuiltinRegistrations();
+  const store = new Store(':memory:');
+  try {
+    const runtime = createBuiltinAppRegistrations({ store });
+    const describe = ({ manifest, directory }: (typeof runtime)[number]) => ({ manifest, directory });
+    assert.deepEqual(runtime.map(describe), registrations.map(describe));
+    for (const { manifest, directory, definition } of registrations) {
+      assert.equal(directory, fileURLToPath(new URL(`../src/apps/${manifest.id}/`, import.meta.url)));
+      assert.ok(typeof definition === 'function');
+      assert.throws(() => definition(), /without runtime dependencies/);
+    }
+  } finally { store.close(); }
+  const registry = new AppRegistry({ builtins: registrations });
   assert.deepEqual(registry.diagnostics(), []);
-  assert.deepEqual(
-    registry.list().map(entry => entry.id),
-    [...BUILTIN_APP_IDS],
-  );
-  assert.equal(BUILTIN_APP_IDS.length, 5);
+  assert.deepEqual(registry.list().map(entry => entry.id), BUILTIN_APP_IDS);
+  assert.deepEqual(BUILTIN_APP_IDS, ['drawing', 'gallery', 'web-reader', 'web-search', 'workspace']);
   for (const id of BUILTIN_APP_IDS) {
     assert.equal(registry.get(id)?.origin, 'builtin');
     assert.equal(registry.get(id)?.manifest.apiVersion, 3);

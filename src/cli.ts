@@ -680,8 +680,6 @@ async function runDaemon(config: Config, configPath: string, credentials: Creden
       embedding: config.embedding,
       baseDir: configDir,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(activeConfig, configDir),
-      timeZone: config.timeZone,
-      actionsPerHour: config.limits.actionsPerHour,
     }),
     appsDirectory: config.appsDirectory,
   });
