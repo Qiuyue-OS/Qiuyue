@@ -14,7 +14,7 @@ import { WebUi } from '../src/webui/server.ts';
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 
-async function run(width, height, lang) {
+async function run(width, height, lang, columns) {
   const txt = (en, zh) => lang === 'zh' ? zh : en;
   const dir = mkdtempSync(join(tmpdir(), 'memory-ui-'));
   const configPath = join(dir, 'config.json');
@@ -90,6 +90,30 @@ async function run(width, height, lang) {
     assert.equal(store.memory(practice.id).retired, true);
     assert.equal(store.event(source.id).text, 'History');
     assert.deepEqual(commands, ['weaken', 'retire', 'restore', 'correct', 'retire']);
+
+    // A short related-memory list must not leave an empty column beside a long conversation.
+    const actor = 'telegram:user:42';
+    for (let i = 0; i < 9; i++) {
+      store.receive({
+        key: randomUUID(), kind: 'message', at: Date.now() - i * 60000, text: txt(`Message ${i}`, `消息 ${i}`), payload: {},
+        source: { platform: 'telegram', accountId: '1', instance: 'tg', conversation: 'telegram:1:group:2', conversationType: 'group',
+          conversationName: txt('Garden', '花园'), actor, actorName: txt('Lin', '小林'), own: false, addressed: false, attention: 'normal' },
+      }, true);
+    }
+    store.writeMemory({ kind: 'experience', title: note.title, content: note.title, importance: 5, subjects: [actor], sources: [source.id] }, false);
+    await page.goto(base + '/#/memories/people');
+    const activity = page.locator('.people-detail-panel .card:has(.person-message)');
+    await activity.waitFor();
+    const related = await page.locator('.people-detail-panel .card:has(.person-memory)').boundingBox();
+    const recent = await activity.boundingBox();
+    assert.ok(recent.y >= related.y + related.height, 'Recent activity follows related memories');
+    assert.equal(recent.width, (await page.locator('.people-detail-panel').boundingBox()).width);
+    const list = activity.locator('.compact-list');
+    const messages = await list.locator('.compact-list-item').evaluateAll(items => items.map(item => item.getBoundingClientRect().toJSON()));
+    assert.equal(messages.length, 9);
+    assert.equal(new Set(messages.map(item => item.top)).size, Math.ceil(messages.length / columns));
+    assert.equal(messages.at(-1).width, (await list.boundingBox()).width, 'An unpaired message fills the row');
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
     console.log(JSON.stringify({ width, height, lang, browser: browser.version(), commands, errors }));
   } catch (error) {
@@ -109,7 +133,7 @@ async function run(width, height, lang) {
 }
 
 try {
-  for (const [width, height] of [[1366, 850], [375, 667]]) {
-    for (const lang of ['en', 'zh']) await run(width, height, lang);
+  for (const [width, height, columns] of [[1366, 850, 2], [375, 667, 1]]) {
+    for (const lang of ['en', 'zh']) await run(width, height, lang, columns);
   }
 } finally { await browser.close(); }

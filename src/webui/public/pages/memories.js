@@ -343,43 +343,41 @@ function PeopleDirectory({ initialPerson, onInspect, onAction, onCaptureReplay, 
             </div>` : null}
         <//>
 
-        <div class="grid2">
-          <${Card} title=${t('Related memories', '关联记忆与经历')} subtitle=${t('Experiences, notes, and understandings referencing this person.', '主题中提及此人的经历、随笔与理解。')}>
-            ${profile.relatedMemories.length ? html`<div class="compact-list">
-              ${profile.relatedMemories.map(mem => html`
-                <div key=${mem.id} class="compact-list-item">
-                  <div class="row wrap between">
-                    <span class="row wrap">
-                      <${Badge} kind=${memoryKindTone(mem.kind)}>${memoryKindLabel(mem.kind)}<//>
-                      ${!mem.active ? html`<${Badge} kind="warn">${memoryStatus(mem)}<//>` : null}
-                      <button class="link" onClick=${() => onInspect(mem.id)}>${mem.title}</button>
-                    </span>
-                    <span class="muted small mono">${time(mem.createdAt, false)}</span>
-                  </div>
-                  <p class="small muted clamp person-memory">${mem.content}</p>
-                </div>`)}
-            </div>` : html`<p class="muted small">${t('No related experiences or notes yet.', '还没有关联的经历或随笔。')}</p>`}
-          <//>
+        <${Card} title=${t('Related memories', '关联记忆与经历')} subtitle=${t('Experiences, notes, and understandings referencing this person.', '主题中提及此人的经历、随笔与理解。')}>
+          ${profile.relatedMemories.length ? html`<div class="compact-list person-entries">
+            ${profile.relatedMemories.map(mem => html`
+              <div key=${mem.id} class="compact-list-item">
+                <div class="row wrap between">
+                  <span class="row wrap">
+                    <${Badge} kind=${memoryKindTone(mem.kind)}>${memoryKindLabel(mem.kind)}<//>
+                    ${!mem.active ? html`<${Badge} kind="warn">${memoryStatus(mem)}<//>` : null}
+                    <button class="link" onClick=${() => onInspect(mem.id)}>${mem.title}</button>
+                  </span>
+                  <span class="muted small mono">${time(mem.createdAt, false)}</span>
+                </div>
+                <p class="small muted clamp person-memory">${mem.content}</p>
+              </div>`)}
+          </div>` : html`<p class="muted small">${t('No related experiences or notes yet.', '还没有关联的经历或随笔。')}</p>`}
+        <//>
 
-          <${Card} title=${t('Recent activity', '近期互动')} subtitle=${t('Conversations and recent messages observed from this person.', '参与过的会话与最近观察到的消息。')}>
-            ${profile.interactions.conversations.length ? html`<div class="chips person-conversations">
-              ${profile.interactions.conversations.map(conv => html`<span key=${conv.ref} class="chip small">${chat(conv.ref, conv.name)} <strong>${conv.count}</strong></span>`)}
-            </div>` : null}
-            ${profile.interactions.recentEvents.length ? html`<div class="compact-list">
-              ${profile.interactions.recentEvents.map(ev => html`
-                <div key=${ev.id} class="compact-list-item">
-                  <div class="row wrap between">
-                    <span class="muted small">${chat(ev.conversation, ev.conversationName) || sourceKindLabel(ev.kind)} · <span class="mono">${time(ev.at, false)}</span></span>
-                    <button class="ghost tiny hover-reveal-action" onClick=${() => onCaptureReplay({
-                      id: ev.id, triggers: [ev.id], at: ev.at, query: ev.text.slice(0, 140),
-                      preview: { sender: profile.name, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
-                    })}>${t('+ Replay case', '+ 存为回放')}</button>
-                  </div>
-                  <p class="small pre clamp person-message">${ev.text}</p>
-                </div>`)}
-            </div>` : html`<p class="muted small">${t('No recent chat events stored.', '近期没有互动记录。')}</p>`}
-          <//>
-        </div>
+        <${Card} title=${t('Recent activity', '近期互动')} subtitle=${t('Conversations and recent messages observed from this person.', '参与过的会话与最近观察到的消息。')}>
+          ${profile.interactions.conversations.length ? html`<div class="chips person-conversations">
+            ${profile.interactions.conversations.map(conv => html`<span key=${conv.ref} class="chip small">${chat(conv.ref, conv.name)} <strong>${conv.count}</strong></span>`)}
+          </div>` : null}
+          ${profile.interactions.recentEvents.length ? html`<div class="compact-list person-entries">
+            ${profile.interactions.recentEvents.map(ev => html`
+              <div key=${ev.id} class="compact-list-item">
+                <div class="row wrap between">
+                  <span class="muted small">${chat(ev.conversation, ev.conversationName) || sourceKindLabel(ev.kind)} · <span class="mono">${time(ev.at, false)}</span></span>
+                  <button class="ghost tiny hover-reveal-action" onClick=${() => onCaptureReplay({
+                    id: ev.id, triggers: [ev.id], at: ev.at, query: ev.text.slice(0, 140),
+                    preview: { sender: profile.name, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
+                  })}>${t('+ Replay case', '+ 存为回放')}</button>
+                </div>
+                <p class="small pre clamp person-message">${ev.text}</p>
+              </div>`)}
+          </div>` : html`<p class="muted small">${t('No recent chat events stored.', '近期没有互动记录。')}</p>`}
+        <//>
 
         ${profile.historicalImpressions.length ? html`<${Card} title=${t(`Historical / retired impressions (${profile.historicalImpressions.length})`, `历史或已停用印象（${profile.historicalImpressions.length}）`)}>
           <div class="compact-list">

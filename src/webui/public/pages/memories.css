@@ -207,6 +207,12 @@
   background: var(--panel-2);
   border: 1px solid var(--line);
 }
+.person-entries { flex-flow: row wrap; }
+.person-entries > .compact-list-item {
+  flex: 1 1 360px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 
 .kind-pills { display: flex; flex-wrap: wrap; gap: var(--space-compact); }
 .kind-pill {
