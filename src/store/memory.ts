@@ -159,7 +159,9 @@ export class MemoryStore {
       if (typeof ref !== 'string' || !ref.length || ref.length > 100) { problems.push('Each source must be a non-empty event or memory ID of at most 100 characters.'); continue; }
       try {
         const source = this.host.resolve(ref); const event = readEvent(this.db, source); const memory = this.memory(source);
-        if (!event && !memory) problems.push(`Source does not exist or has been deleted: ${ref}`);
+        if (source.startsWith('a:') && this.db.prepare('SELECT 1 FROM actions WHERE id=?').get(source)) {
+          problems.push(`${ref} is an action receipt and cannot serve as evidence in sources. Cite the events or memories behind it.`);
+        } else if (!event && !memory) problems.push(`Source does not exist or has been deleted: ${ref}`);
         else if (memory && !memory.active) {
           const current = this.currentVersion(source);
           problems.push(`Source has been revised; read its current version first: ${ref}${current ? `. ${current}` : ''}`);
@@ -177,7 +179,7 @@ export class MemoryStore {
         // Each kind has its own budget in a scope; replacing an entry frees its old content.
         const used = this.db.prepare('SELECT content FROM memories WHERE active=1 AND scope=? AND kind=? AND id IS NOT ?').all(scope, input.kind, typeof input.supersedes === 'string' ? input.supersedes : null).reduce((sum, row) => sum + characters(String(row.content)), 0);
         const length = characters(input.content);
-        if (used + length > cap) problems.push(`Your ${input.kind}s in ${scope} would reach ${used + length} characters, above the limit of ${cap}; retire entries you no longer see with retire_memory, or fold entries that say the same thing into one with supersedes, first. This write has room for ${Math.max(0, cap - used)} characters; its content has ${length}. Shorten it before retrying.`);
+        if (used + length > cap) problems.push(`Your ${input.kind}s in ${scope} would reach ${used + length} characters, above the limit of ${cap}. You have ${Math.max(0, cap - used)} characters left for this entry${input.supersedes ? ' after excluding the entry it replaces' : ''}. Its content has ${length}. Shorten it, retire stale entries with retire_memory, or merge duplicates with supersedes.`);
       }
     }
     return { sources: [...sources], problems };

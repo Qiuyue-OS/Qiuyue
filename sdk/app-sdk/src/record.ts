@@ -159,6 +159,8 @@ export interface ChatRecordContext {
   readonly identity: ReturnType<typeof requireConversationRef>;
   readonly faces: Record<string, string>;
   readonly observed?: { limit: number };
+  /** Include observation-style message IDs on compact records the thought can act on. */
+  readonly showMessageIds?: boolean;
   readonly actionCaption?: (action: Action) => string | undefined;
   /** The zone record times are written in; pass it to recordDay/recordClock. */
   readonly timeZone: string;

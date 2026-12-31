@@ -457,14 +457,14 @@ export class Store {
     const event: EnvironmentEvent = { ...input, id: eventId, status: processed ? 'processed' : 'pending', receivedAt };
     this.notify({ kind: 'environment', event }); return event;
   }
-  /** Resolve a #xxxxxxxx reference from a chat record to its full event ID, also when written without # or lengthened into a full ID that does not exist (ADR-0019); other IDs pass through. */
+  /** Resolve a unique short reference (#xxxxxxxx, xxxxxxxx or e:xxxxxxxx) or a lengthened one (ADR-0019). Other IDs pass through. */
   resolve(reference: string): string {
     const lengthened = /^e:([0-9a-f]{8})-/.exec(reference);
     if (lengthened && !this.event(reference)) {
       const matches = this.eventsStarting(lengthened[1]!);
       return matches.length === 1 ? matches[0]! : reference;
     }
-    const digits = /^#?([0-9a-f]{8})$/.exec(reference)?.[1];
+    const digits = /^(?:#|e:)?([0-9a-fA-F]{8})$/.exec(reference)?.[1]?.toLowerCase();
     if (!digits) return reference;
     const matches = this.eventsStarting(digits);
     if (matches.length !== 1) throw new Error(matches.length ? `Reference #${digits} is ambiguous; use the full event ID.` : `Reference ${reference} does not exist or has been deleted.`);

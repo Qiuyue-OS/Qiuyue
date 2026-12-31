@@ -216,7 +216,7 @@ class TelegramChatRecordSession implements ChatRecordSession {
   }
 
   private messageId(id: string | undefined) {
-    return this.ctx.observed && id ? ` [message_id ${id}]` : '';
+    return (this.ctx.observed || this.ctx.showMessageIds) && id ? ` [message_id ${id}]` : '';
   }
 
   /**

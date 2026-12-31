@@ -206,7 +206,7 @@ class QqBotChatRecordSession implements ChatRecordSession {
   }
 
   private messageId(id: string | undefined): string {
-    return this.ctx.observed && id ? ` [message_id ${id}]` : '';
+    return (this.ctx.observed || this.ctx.showMessageIds) && id ? ` [message_id ${id}]` : '';
   }
 
   private messageBody(event: EnvironmentEvent, withQuote = true): string {

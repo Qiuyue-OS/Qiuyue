@@ -5,7 +5,7 @@ import { Store, entryTitle } from './store.js';
 import { parsePersonRef } from './identity.js';
 import type { PersonLinkProvenance } from './store/person-links.js';
 import type { EnvironmentEvent, Memory } from './domain.js';
-import { actionSummary, parseRuntimeMessage, runtimeEvidence } from './runtime-context.js';
+import { actionSummary, developmentBudgets, parseRuntimeMessage, runtimeEvidence } from './runtime-context.js';
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
 import { redactActionRecord } from './store/conversations.js';
 import { ChatRecord } from './record.js';
@@ -87,7 +87,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
     description: Type.Optional(string('30–80 char recall cue with names, aliases, abbreviations, topics and when to recall', 240)),
     content: string('Evidence-backed text without source IDs or #xxxxxxxx references.', 12000),
     importance: Type.Optional(Type.Integer({ minimum: 1, maximum: 10, description: '5 when left out' })),
-    sources: Type.Optional(Type.Array(string('Exact event or memory ID or #xxxxxxxx. Defaults to messages in view. Required in review.', 100), { maxItems: 50 })),
+    sources: Type.Optional(Type.Array(string('Event ID (e:… or #xxxxxxxx) or current memory ID (m:…). Defaults to messages in view. Required in review.', 100), { maxItems: 50 })),
     subjects: Type.Optional(Type.Array(Type.String(), { maxItems: 20 })),
     supersedes: Type.Optional(string('ID of the previous memory being updated', 100)),
     scope: Type.Optional(string('global, conversation:<canonical conversation reference>, or person:<canonical person reference>.', 1024)),
@@ -126,7 +126,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
   const withPlugins = plugins.bind(runtime);
   const builtins: AgentTool[] = [
     {
-      name: 'view_event_image', label: 'view_event_image', description: 'View an image in an original event. Use index (starting at 0) for an image in a message, or index 0 for a generated image in a drawing event; use url for an image URL in any other event, such as a feed post or webpage in a tool result. Specify exactly one. Only read an image URL actually present in that event.',
+      name: 'view_event_image', label: 'view_event_image', description: 'View an image by event ID or #xxxxxxxx. Omit index for a single image or drawing. For several images, choose an index starting at 0. For a feed post or webpage in a tool result, use url instead of index with an image URL present in the event.',
       parameters: Type.Object({ id: string('Event ID', 100), index: Type.Optional(Type.Integer({ minimum: 0 })), url: Type.Optional(string('Image URL as it appears in the event', 2000)) }), replay: 'never', executionMode: 'sequential',
       execute: async (_callId, args: any, signal) => {
         ensureCurrent(store, context(), signal);
@@ -214,11 +214,12 @@ export function createTools(config: Config, store: Store, context: () => Thought
       }
       return { id: record.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }, { executionMode: 'parallel' }),
-    tool('read_event', 'Read an original experience record in chunks.', Type.Object({ id: string('Event source ID', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
+    tool('read_event', 'Read the original event in chunks by event ID or #xxxxxxxx, including its message_id when available.', Type.Object({ id: string('Event source ID', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
       const event = store.event(store.resolve(args.id)); if (!event) throw new Error('The experience does not exist or has been deleted.');
       const text = JSON.stringify(event); const offset = args.offset ?? 0;
       if (offset < text.length) context().sources.add(event.id);
-      return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
+      const messageId = offset === 0 && event.kind === 'message' && event.source?.messageId;
+      return { id: event.id, ...(messageId ? { message_id: messageId } : {}), text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }, { executionMode: 'parallel' }),
     tool('link_person', 'Link two observed <platform>:user:<id> actors as one person.', personLinkParams, args => {
       const result = store.linkPersons(args.refA, args.refB, provenance(args));
@@ -299,7 +300,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       }
       return jsonResult(result);
     }, { executionMode: 'parallel' }),
-    validatedMemoryTool(Object.assign(tool('remember', `Save kind and content or revise one entry via supersedes. Limits in Unicode characters: experience ${config.memory.experienceChars}. Each habit, practice or impression says one thing in at most ${config.development.entryChars} characters, ${config.development.scopeChars} total per kind and scope excluding the replaced entry. Top ${config.development.personChars} impression characters load in full, others by title. ${rememberFictionGuidance} See find_tools for details.`, rememberParams, args => {
+    validatedMemoryTool(Object.assign(tool('remember', `Save kind and content or revise one entry via supersedes. Cite event IDs (e:… or #xxxxxxxx) or current memory IDs (m:…) in sources. For an action receipt (a:…), cite the evidence behind it. Limits in Unicode characters: experience ${config.memory.experienceChars}. Each habit, practice or impression says one thing in at most ${config.development.entryChars} characters, ${config.development.scopeChars} total per kind and scope excluding the replaced entry. Top ${config.development.personChars} impression characters load in full, others by title. ${rememberFictionGuidance} See find_tools for details.`, rememberParams, args => {
       const input = { ...args };
       // What it wrote is in the call; what the revision reached is all the result adds.
       const reach = input.supersedes ? store.revisionReach(input.supersedes) : undefined;
@@ -326,7 +327,9 @@ export function createTools(config: Config, store: Store, context: () => Thought
       // A review cannot revise what is under way, so the conversations hear of what cites the old version, all at once when the review ends.
       const handedOn = context().reviewing && !revisiting && reach?.cites.length;
       if (handedOn) (context().handedOn ??= []).push({ memory, reach });
-      return { id: memory.id, kind: memory.kind, ...(memory.scope ? { scope: memory.scope } : {}), ...(memory.supersedes ? { supersedes: memory.supersedes } : {}), ...(memory.fictional ? { fictional: true } : {}), ...(reach?.withdrawn.length ? revisiting ? { stillRestingOnOldVersion: reach.withdrawn } : { withdrawn: reach.withdrawn } : {}), ...(reach?.cites.length ? { cites: reach.cites } : {}), ...(handedOn ? { citesHandedOn: 'Your conversations hear of these when this review ends and revise or finish them; a review cannot.' } : {}) };
+      // Count after the write, including any dependents withdrawn by a revision in this batch.
+      const budget = memory.scope && developmentBudgets(store.development([memory.scope]), limits).find(item => item.kind === memory.kind);
+      return { id: memory.id, kind: memory.kind, ...(memory.scope ? { scope: memory.scope } : {}), ...(budget ? { remainingChars: budget.remaining } : {}), ...(memory.supersedes ? { supersedes: memory.supersedes } : {}), ...(memory.fictional ? { fictional: true } : {}), ...(reach?.withdrawn.length ? revisiting ? { stillRestingOnOldVersion: reach.withdrawn } : { withdrawn: reach.withdrawn } : {}), ...(reach?.cites.length ? { cites: reach.cites } : {}), ...(handedOn ? { citesHandedOn: 'Your conversations hear of these when this review ends and revise or finish them; a review cannot.' } : {}) };
     }), {
       documentation: () => ({
         kinds: {

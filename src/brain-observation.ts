@@ -13,7 +13,7 @@ import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
 import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
-import { actionSummary, runtimeActions, rankRuntimeImpressions, trimRuntime, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
+import { actionSummary, developmentBudgets, runtimeActions, rankRuntimeImpressions, trimRuntime, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, type RecordEvidence, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
 import { memoriesInView, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
 import type { OnlineActivity } from './app-host.js';
@@ -282,6 +282,12 @@ export function buildRuntimeSnapshot(params: {
   const recent = store.recent(config.memory.recentEvents);
   const { recalled, development, listed, personLinks = [] } = memoryView ?? memoriesInView(config, store, recall, observations);
   const linkedScopes = linkedPersonScopes(personLinks);
+  // Reranking can promote an indexed impression into recall, or recall just one entry from another scope.
+  const recalledScopes = new Set(recalled.flatMap(({ memory }) => memory.scope ? [memory.scope] : []));
+  const held = [...development, ...listed];
+  const budgets = developmentBudgets(recalledScopes.size
+    ? [...held.filter(memory => !recalledScopes.has(memory.scope!)), ...store.development([...recalledScopes])]
+    : held, config.development);
   // When each was formed, so a judgment from last night's review reads as that rather than as settled.
   const entries = (kind: MemoryKind) => development
     .filter(memory => memory.kind === kind)
@@ -310,6 +316,7 @@ export function buildRuntimeSnapshot(params: {
     personLinks,
     impressions: entries('impression'),
     impressionIndex: listed.map(memory => ({ id: memory.id, scope: memory.scope, title: clean(memory.title) })),
+    ...(budgets.length ? { developmentBudgets: budgets } : {}),
   };
   rankRuntimeImpressions(runtime, development, listed);
   return runtime;
@@ -328,11 +335,11 @@ export function buildRestRecord(params: {
   const { store, tools, contextTokens, payload, faces, timeZone = DEFAULT_TIME_ZONE } = params;
   const { until, chats } = payload as { until: number; chats: { conversation: string; from: number; messages: number; notices: number }[] };
   const items = chats.reduce((sum, chat) => sum + chat.messages + chat.notices, 0) || 1;
+  const budget = Math.floor(contextTokens / 4) - Math.max(0, chats.length - 1); // Include the blank lines between chats.
   return chats.map(chat => {
-    const share = Math.floor(contextTokens / 4 * (chat.messages + chat.notices) / items);
-    const { text, omitted } = new ChatRecord(store, chat.conversation, faces, undefined, action => tools.plugins.actionCaption(action), tools.plugins.recordFormatters(), timeZone).span(chat.from, until, share, params.evidence);
-    return omitted ? `${text}\n${RUNTIME_FRAMES.restOverflowNote(omitted, recordTime(chat.from, timeZone))}` : text;
-  }).join('\n\n');
+    const share = Math.floor(budget * (chat.messages + chat.notices) / items);
+    return new ChatRecord(store, chat.conversation, faces, 'rest', action => tools.plugins.actionCaption(action), tools.plugins.recordFormatters(), timeZone).span(chat.from, until, share, params.evidence).text;
+  }).filter(Boolean).join('\n\n');
 }
 
 /** How long each tracked group chat has been quiet, so a life wake need not guess which chats are in a lull (ADR-0014). */

@@ -2,6 +2,7 @@ import { requireConversationRef } from './identity.js';
 import { eventChat, type Action, type EnvironmentEvent } from './domain.js';
 import { eventRef, type Store } from './store.js';
 import { textTokens } from './context.js';
+import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import {
   DEFAULT_TIME_ZONE,
   RECORD_LINE_LIMIT,
@@ -74,10 +75,12 @@ class GenericChatRecordSession implements ChatRecordSession {
       }
     }
     const limit = this.ctx.observed?.limit ?? RECORD_LINE_LIMIT;
+    const messageId = (event: EnvironmentEvent) => (this.ctx.observed || this.ctx.showMessageIds) && event.kind === 'message' && event.source?.messageId
+      ? ` [message_id ${event.source.messageId}]` : '';
     const items = [
       ...events.map(event => ({
         at: event.at,
-        text: `${eventRef(event.id)} [${event.kind}] ${event.source?.own ? 'me' : [event.source?.actorName, event.source?.actor].filter(Boolean).join(' ')}: ${clipRecordText(event.text, eventRef(event.id), limit)}`,
+        text: `${eventRef(event.id)}${messageId(event)} [${event.kind}] ${event.source?.own ? 'me' : [event.source?.actorName, event.source?.actor].filter(Boolean).join(' ')}: ${clipRecordText(event.text, eventRef(event.id), limit)}`,
       })),
       ...actions.map(action => {
         const caption = this.ctx.actionCaption?.(action);
@@ -153,14 +156,15 @@ export class ChatRecord {
     private store: Store,
     private conversation: string,
     faces: Record<string, string> = {},
-    observed?: Observed,
+    private mode?: Observed | 'rest',
     actionCaption?: (action: Action) => string | undefined,
     extraFormatters: readonly ChatRecordFormatter[] = [],
     timeZone = DEFAULT_TIME_ZONE,
   ) {
     this.timeZone = timeZone;
     const identity = requireConversationRef(conversation);
-    const context: ChatRecordContext = { store, conversation, identity, faces, observed, actionCaption, timeZone };
+    const context: ChatRecordContext = { store, conversation, identity, faces, actionCaption, timeZone,
+      observed: mode === 'rest' ? undefined : mode, showMessageIds: mode === 'rest' };
     const formatters = extraFormatters.length ? [...extraFormatters, ...builtinRecordFormatters] : builtinRecordFormatters;
     const formatter = formatters.find(item => item.platform === identity.platform && (item.matches?.(identity) ?? true));
     this.session = formatter ? formatter.create(context) : new GenericChatRecordSession(context);
@@ -193,10 +197,23 @@ export class ChatRecord {
   span(from: number, until: number, budget: number, evidence?: RecordEvidence): { text: string; omitted: number } {
     const { events, actions } = this.store.conversationRecord(this.conversation, from, Number.MAX_SAFE_INTEGER, until);
     const { lines } = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
+    const header = `${this.session.title()}, from ${recordTime(from, this.timeZone)} through ${recordTime(until, this.timeZone)}:`;
+    const overflow = (count: number) => RUNTIME_FRAMES.restOverflowNote(count, recordTime(from, this.timeZone));
     let omitted = 0; let tokens = lines.reduce((sum, line) => sum + textTokens(line) + 1, 0);
-    while (omitted < lines.length && tokens > budget) tokens -= textTokens(lines[omitted++]!) + 1;
+    let available = budget;
+    if (this.mode === 'rest') {
+      // Charge the framing too. Reserve the longest possible omission count before cutting whole lines.
+      available -= textTokens(`${header}\n${this.legendFor({ lines }, until)}`);
+      if (tokens > available) available -= textTokens(`\n${overflow(lines.length)}`);
+    }
+    while (omitted < lines.length && tokens > available) tokens -= textTokens(lines[omitted++]!) + 1;
     const kept = lines.slice(omitted);
-    const text = [`${this.session.title()}, from ${recordTime(from, this.timeZone)} through ${recordTime(until, this.timeZone)}:`, this.legendFor({ lines: kept }, until), ...(kept.length ? kept : ['(nothing)'])].filter(Boolean).join('\n');
+    const text = [header, this.legendFor({ lines: kept }, until), ...(kept.length ? kept : ['(nothing)']),
+      this.mode === 'rest' && omitted ? overflow(omitted) : ''].filter(Boolean).join('\n');
+    if (this.mode === 'rest' && textTokens(text) > budget) {
+      const note = `${this.conversation}: ${overflow(lines.length)}`;
+      return { text: textTokens(note) <= budget ? note : '', omitted: lines.length };
+    }
     citeRecord(evidence, events, actions, lines, this.timeZone, omitted);
     return { text, omitted };
   }
