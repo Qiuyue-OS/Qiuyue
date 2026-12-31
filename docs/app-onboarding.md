@@ -43,6 +43,57 @@ A chat App could include this fragment in its manifest.
   declare a token destination or add a WebUI endpoint. Runtime Apps use
   `ctx.display` to project messages and `ctx.manage` for instance commands.
 
+## Settings in English and Chinese
+
+WebUI uses the operator's `uiLanguage` for both new and existing instances.
+Put English titles and help in `configSchema`. Supply Chinese text in
+`management.fieldsZh`, including a separate entry for each group and each
+child field. For an array of objects, use paths such as `channels.id`.
+Without a Chinese title or description, that piece of text falls back to
+the schema. A missing schema title falls back to the property name.
+
+For a string enum, put `enumLabels` next to `enum` on the field itself.
+
+```json
+{
+  "management": {
+    "fieldsZh": { "mode": { "title": "同步方式" } }
+  },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "mode": {
+        "type": "string",
+        "title": "Sync mode",
+        "enum": ["auto", "manual"],
+        "enumLabels": {
+          "auto": { "en": "Automatic", "zh": "自动" },
+          "manual": { "en": "Manual", "zh": "手动" }
+        }
+      }
+    }
+  }
+}
+```
+
+Selecting “手动” saves `"manual"`. The enum controls the order and allowed
+values. Each label must refer to a declared value and contain both languages.
+An option without a label displays its stored value. Older WebUI versions
+also display the stored values.
+
+To catch missing text in an App's tests, check the validated manifest with
+the SDK. The check returns dotted field paths for missing titles, missing
+Chinese help, or unlabeled string choices. It skips retired fields marked
+both `deprecated` and `readOnly`. Translation coverage is optional at install time.
+
+```ts
+import assert from 'node:assert/strict';
+import { missingAppFieldTranslations, validateAppManifest } from '@qiuyue-os/app-sdk';
+import manifest from './app.json' with { type: 'json' };
+
+assert.deepEqual(missingAppFieldTranslations(validateAppManifest(manifest)), []);
+```
+
 ## Before the first instance exists
 
 The SDK defines `AppSetupProbe` for checking a **pasted** credential and sending

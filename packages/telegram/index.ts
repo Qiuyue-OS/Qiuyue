@@ -74,39 +74,7 @@ export const TELEGRAM_MANIFEST: AppManifest = {
     receive: 'polling',
     maxFileBytes: 50_000_000,
   },
-  configSchema: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      url: {
-        type: 'string',
-        minLength: 1,
-        pattern: '^https?://',
-        format: 'http-url',
-        title: 'API Base URL',
-        description: 'Telegram Bot API base URL (defaults to https://api.telegram.org).',
-      },
-      receive: {
-        type: 'string',
-        enum: ['polling', 'manual'],
-        title: 'Update Reception Mode',
-        description: 'Use "polling" for background long polling or "manual" for explicit getUpdates calls.',
-      },
-      maxFileBytes: {
-        type: 'integer',
-        minimum: 1,
-        title: 'Max File Bytes',
-        description: 'Maximum size in bytes for a single uploaded local file.',
-      },
-      pollTimeoutSeconds: {
-        type: 'integer',
-        minimum: 0,
-        maximum: 60,
-        title: 'Long-Poll Timeout (Seconds)',
-        description: 'Optional getUpdates long-poll timeout in seconds (defaults to 30).',
-      },
-    },
-  },
+  configSchema: manifest.configSchema,
 };
 
 export const TELEGRAM_SOCIAL_ACTIONS: string[] = [

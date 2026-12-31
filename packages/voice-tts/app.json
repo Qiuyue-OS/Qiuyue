@@ -1,7 +1,7 @@
 {
   "id": "voice-tts",
   "apiVersion": 3,
-  "version": "1.0.5",
+  "version": "1.0.6",
   "name": "Voice TTS",
   "description": "Asynchronously synthesize custom speech over OpenAI-compatible /audio/speech endpoints (OpenAI TTS, Fish Speech, GPT-SoVITS, CosyVoice), maintain a local voice library, audition clips via view_event_media, and send them to Discord, Telegram, or QQ chats.",
   "management": {
@@ -14,10 +14,10 @@
       "send": { "en": "Send voice message", "zh": "发送语音" }
     },
     "fieldsZh": {
-      "baseUrl": { "title": "TTS 接口 Base URL", "description": "兼容 OpenAI 的接口根地址（请求 <baseUrl>/audio/speech），例如 https://api.openai.com/v1 或本地语音网关。" },
+      "baseUrl": { "title": "语音合成接口根地址", "description": "填写兼容 OpenAI 的接口根地址，例如 https://api.openai.com/v1 或本地语音网关。请求路径为 /audio/speech。" },
       "model": { "title": "语音模型 ID" },
       "voice": { "title": "默认音色 / 说话人 ID" },
-      "format": { "title": "默认音频格式", "description": "可选 mp3、ogg（Ogg Opus）或 wav；Telegram sendVoice 与原生听觉模型均支持 mp3 与 ogg。" },
+      "format": { "title": "默认音频格式", "description": "Telegram 的 sendVoice 接口与原生听觉模型均支持 MP3 和 Ogg Opus。" },
       "speed": { "title": "默认语速（0.25 - 4.0）" },
       "apiKeyEnv": { "title": "TTS API 凭据名称", "description": "在凭据页保存密钥值；无需鉴权的本地网关可留空，也可由顶层 tokenEnv 覆盖。" },
       "timeoutMs": { "title": "单次合成超时（毫秒）" },
@@ -95,8 +95,13 @@
           "ogg",
           "wav"
         ],
+        "enumLabels": {
+          "mp3": { "en": "MP3", "zh": "MP3" },
+          "ogg": { "en": "Ogg Opus", "zh": "Ogg Opus" },
+          "wav": { "en": "WAV", "zh": "WAV" }
+        },
         "title": "Default audio format",
-        "description": "mp3, ogg (Ogg Opus), or wav. Both Telegram sendVoice and native audio models accept mp3 and ogg."
+        "description": "Telegram sendVoice and native audio models both accept MP3 and Ogg Opus."
       },
       "speed": {
         "type": "number",

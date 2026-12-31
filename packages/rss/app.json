@@ -1,7 +1,7 @@
 {
   "id": "rss",
   "apiVersion": 3,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "name": "RSS",
   "description": "Browse RSS, Atom and JSON Feed subscriptions, read public articles in pages, save local bookmarks and share links in chat.",
   "management": {
@@ -26,7 +26,7 @@
       "feeds.tag": { "title": "分类标签（可选）", "description": "例如 tech、news" },
       "timeoutMs": { "title": "请求超时（毫秒）", "description": "" },
       "requestGapMs": { "title": "最小请求间隔（毫秒）", "description": "" },
-      "requestsPerDay": { "title": "每日请求上限（UTC）", "description": "" },
+      "requestsPerDay": { "title": "最近 24 小时请求上限", "description": "每次请求占用一次额度，24 小时后释放。" },
       "cooldownMs": { "title": "限流冷却时间（毫秒）" }
     }
   },
@@ -82,21 +82,25 @@
           "type": "object",
           "properties": {
             "id": {
+              "title": "Feed ID",
               "type": "string",
               "pattern": "^[a-zA-Z0-9_-]{1,48}$"
             },
             "title": {
+              "title": "Feed name (optional)",
               "type": "string",
               "minLength": 1,
               "maxLength": 300
             },
             "url": {
+              "title": "Feed URL",
               "type": "string",
               "maxLength": 2000,
               "pattern": "^https?://[^\\s/@?#\\\\]+(?:[/?#][^\\s\\\\]*)?$",
               "description": "Public HTTP(S) feed URL without credentials."
             },
             "tag": {
+              "title": "Tag (optional)",
               "type": "string",
               "minLength": 1,
               "maxLength": 80

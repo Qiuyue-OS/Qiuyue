@@ -2,7 +2,7 @@
   "id": "telegram",
   "apiVersion": 3,
   "name": "Telegram",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Connect a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).",
   "management": {
     "nameZh": "Telegram",
@@ -32,7 +32,7 @@
     "fieldsZh": {
       "url": { "title": "Telegram API 地址", "description": "默认为 https://api.telegram.org。" },
       "maxFileBytes": { "title": "上传大小上限", "description": "单个本地文件的最大字节数。" },
-      "receive": { "title": "更新接收方式", "description": "polling 为长轮询拉取，manual 由显式 getUpdates 调用拉取。" },
+      "receive": { "title": "更新接收方式", "description": "长轮询会在后台自动接收更新。手动模式下，只有调用 getUpdates 时才会获取更新。" },
       "pollTimeoutSeconds": { "title": "长轮询超时（秒）", "description": "getUpdates 默认等待 30 秒。" }
     }
   },
@@ -79,8 +79,12 @@
       "receive": {
         "type": "string",
         "enum": ["polling", "manual"],
+        "enumLabels": {
+          "polling": { "en": "Long polling", "zh": "长轮询" },
+          "manual": { "en": "Manual", "zh": "手动获取" }
+        },
         "title": "Update Reception Mode",
-        "description": "Use \"polling\" for background long polling or \"manual\" for explicit getUpdates calls."
+        "description": "Long polling fetches updates in the background. Manual mode fetches updates only when you call getUpdates."
       },
       "maxFileBytes": {
         "type": "integer",

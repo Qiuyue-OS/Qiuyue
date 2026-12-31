@@ -214,7 +214,7 @@ function ObjectArrayField({ validation, fieldsZh, fieldId, fieldKey, prop, value
                     ? html`<${Toggle} id=${subId} value=${Boolean(subVal)} onChange=${next => updateRowField(index, subKey, next, subProp)} />`
                     : Array.isArray(subProp.enum)
                       ? html`<select id=${subId} value=${subVal ?? ''} onChange=${e => updateRowField(index, subKey, e.currentTarget.value, subProp)}>
-                          ${subProp.enum.map(opt => html`<option key=${String(opt)} value=${String(opt)}>${String(opt)}</option>`)}
+                          ${enumOptions(subProp)}
                         </select>`
                       : subType === 'integer' || subType === 'number'
                         ? html`<input id=${subId} type="number" class="num" value=${subVal ?? ''}
@@ -239,6 +239,14 @@ function ObjectArrayField({ validation, fieldsZh, fieldId, fieldKey, prop, value
       </div>
     `}
   </div>`;
+}
+
+function enumOptions(prop) {
+  return prop.enum.map(option => {
+    const value = String(option);
+    const label = prop.enumLabels && Object.hasOwn(prop.enumLabels, value) ? prop.enumLabels[value] : undefined;
+    return html`<option key=${value} value=${value}>${label ? t(label.en, label.zh) : value}</option>`;
+  });
 }
 
 function localizedSchemaMeta(fields, key, prop, parentKey) {
@@ -304,7 +312,7 @@ export function SchemaFields({ validation, primaryCredential, fieldsZh, schema, 
           control = html`<${Toggle} id=${fieldId} value=${Boolean(shown)} onChange=${next => setKey(key, next)} />`;
         } else if (Array.isArray(prop.enum)) {
           control = html`<select id=${fieldId} value=${shown ?? ''} onChange=${event => setKey(key, event.currentTarget.value)}>
-            ${prop.enum.map(opt => html`<option key=${String(opt)} value=${String(opt)}>${String(opt)}</option>`)}
+            ${enumOptions(prop)}
           </select>`;
         } else if (type === 'integer' || type === 'number') {
           const isFloat = type === 'number';

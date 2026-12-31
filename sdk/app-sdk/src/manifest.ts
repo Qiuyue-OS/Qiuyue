@@ -1,4 +1,4 @@
-import { validateManagement } from './management.js';
+import { isAppLabel, validateManagement } from './management.js';
 import { validateChatPresentation } from './chat-presentation.js';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -111,6 +111,18 @@ function validateSchemaStructure(schema: unknown, label: string): void {
   if (schema.format !== undefined && typeof schema.format !== 'string') {
     throw new Error(`${label}.format must be a string.`);
   }
+  if (schema.enumLabels !== undefined) {
+    const choices = schema.enum;
+    if (!Array.isArray(choices) || !choices.every(choice => typeof choice === 'string')
+      || !isPlainObject(schema.enumLabels) || Object.keys(schema.enumLabels).length > 512) {
+      throw new Error(`${label}.enumLabels must be a map of up to 512 labels for a string enum.`);
+    }
+    for (const [choice, text] of Object.entries(schema.enumLabels)) {
+      if (!choices.includes(choice) || !isAppLabel(text)) {
+        throw new Error(`${label}.enumLabels[${JSON.stringify(choice)}] must label a declared option in English and Chinese.`);
+      }
+    }
+  }
   if (schema.properties !== undefined) {
     if (!isPlainObject(schema.properties)) throw new Error(`${label}.properties must be an object.`);
     for (const [key, prop] of Object.entries(schema.properties)) {
@@ -136,6 +148,31 @@ function validateSchemaStructure(schema: unknown, label: string): void {
   for (const key of ['not', 'if', 'then', 'else']) {
     if (schema[key] !== undefined) validateSchemaStructure(schema[key], `${label}.${key}`);
   }
+}
+
+/** Opt-in authoring check for settings that would fall back to a field key, English text or a raw enum value. */
+export function missingAppFieldTranslations(manifest: AppManifest): string[] {
+  const fields = manifest.management?.fieldsZh;
+  const missing: string[] = [];
+  function visit(schema: unknown, prefix = '') {
+    if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return;
+    for (const [key, field] of Object.entries(schema.properties)) {
+      if (!isPlainObject(field) || (field.deprecated === true && field.readOnly === true)) continue;
+      const path = prefix + key;
+      const zh = fields && Object.hasOwn(fields, path) ? fields[path] : undefined;
+      const labels = field.enumLabels;
+      const untranslatedOption = Array.isArray(field.enum) && field.enum.some(option =>
+        typeof option === 'string' && (!isPlainObject(labels) || !Object.hasOwn(labels, option)));
+      if (typeof field.title !== 'string' || !field.title.trim() || !zh?.title
+        || (field.description && zh.description === undefined) || untranslatedOption) {
+        missing.push(path);
+      }
+      if (field.type === 'object') visit(field, path + '.');
+      if (field.type === 'array') visit(field.items, path + '.');
+    }
+  }
+  visit(manifest.configSchema);
+  return missing;
 }
 
 /** Validate and normalize a static `app.json` manifest (SDK `apiVersion: 3`). */

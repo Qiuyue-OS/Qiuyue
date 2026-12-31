@@ -666,6 +666,40 @@ function mountView(t: TestContext) {
   return { window, mount, root };
 }
 
+test('App settings translate option text while keeping the original values in fields and array rows', async t => {
+  const { mount, root, window } = mountView(t);
+  const { SchemaFields } = await import('../src/webui/public/pages/apps/schema.js');
+  const mode = {
+    type: 'string', title: 'Mode', enum: ['auto', 'manual', 'legacy'],
+    enumLabels: { manual: { en: 'Manual', zh: '手动' }, auto: { en: 'Automatic', zh: '自动' } },
+  };
+  const schema = { type: 'object', properties: {
+    mode, rows: { type: 'array', items: { type: 'object', properties: { mode } } },
+    legacy: { type: 'string', enum: ['plain'] },
+  } };
+  let value = { mode: 'auto', rows: [{ mode: 'auto' }] };
+  const show = () => render(html`<${SchemaFields} schema=${schema} validation=${{}} value=${value}
+    onChange=${(next: typeof value) => { value = next; }} />`, mount);
+  for (const lang of ['zh', 'en']) {
+    setLang(lang);
+    show();
+    assert.equal(root.querySelector('#schema-legacy option')!.textContent, 'plain');
+    for (const id of ['schema-mode', 'schema-rows-0-mode']) {
+      const select = root.querySelector<HTMLSelectElement>('#' + id)!;
+      const options = [...select.querySelectorAll('option')];
+      assert.deepEqual(options.map(o => o.value), mode.enum);
+      assert.deepEqual(options.map(o => o.textContent), lang === 'zh'
+        ? ['自动', '手动', 'legacy'] : ['Automatic', 'Manual', 'legacy']);
+      if (lang === 'zh') {
+        options[1]!.selected = true;
+        select.dispatchEvent(new window.Event('change', { bubbles: true }));
+        show();
+      }
+    }
+    assert.deepEqual(value, { mode: 'manual', rows: [{ mode: 'manual' }] });
+  }
+});
+
 test('app dialogs load on demand, retry a failed import and keep open drafts mounted', async t => {
   const { mount, root } = mountView(t);
   setLang('en');

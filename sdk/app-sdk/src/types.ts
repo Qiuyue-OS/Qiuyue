@@ -39,7 +39,12 @@ export interface Action {
   chatAction?: boolean;
 }
 
-export type JsonSchema = { type?: string | readonly string[]; [key: string]: unknown };
+export type JsonSchema = {
+  type?: string | readonly string[];
+  /** Optional WebUI labels keyed by the original string enum values in configSchema. */
+  enumLabels?: Readonly<Record<string, import('./management.js').AppLabel>>;
+  [key: string]: unknown;
+};
 export type AppCategory = 'chat' | 'social' | 'creative' | 'utility' | 'embodiment' | 'sense' | 'workspace' | 'bridge';
 export type AppReloadMode = 'hot' | 'restart';
 export type AppHistoryPermission = 'none' | 'self';

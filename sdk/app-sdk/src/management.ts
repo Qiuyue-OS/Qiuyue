@@ -51,6 +51,17 @@ export interface AppSetupScan {
   };
 }
 
+function validText(s: unknown, max = 200): boolean {
+  return typeof s === 'string' && !!s.trim() && s.length <= max && !/[\0-\x1f\x7f]/.test(s);
+}
+
+export function isAppLabel(value: unknown, max?: number): value is AppLabel {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const text = value as Record<string, unknown>;
+  return Object.keys(text).every(key => key === 'en' || key === 'zh')
+    && validText(text.en, max) && validText(text.zh, max);
+}
+
 export function validateManagement(value: unknown): AppManagement {
   const fail = (field: string): never => { throw new Error('Invalid management.' + field + ' in App manifest.'); };
   function fields(raw: unknown, field: string, allowed?: string[]) {
@@ -60,14 +71,12 @@ export function validateManagement(value: unknown): AppManagement {
       : !/^[A-Za-z0-9_.-]{1,128}$/.test(key) || key.split('.').some(k => ['__proto__', 'prototype', 'constructor'].includes(k)))) fail(field);
     return raw as Record<string, unknown>;
   }
-  const valid = (s: unknown, max = 200) => typeof s === 'string' && !!s.trim() && s.length <= max && !/[\0-\x1f\x7f]/.test(s);
   const pair = (v: unknown, key: string, max?: number) => {
-    const text = fields(v, key, ['en', 'zh']);
-    if (!valid(text.en, max) || !valid(text.zh, max)) fail(key);
+    if (!isAppLabel(v, max)) fail(key);
   };
   const m = fields(value, 'fields', ['label', 'nameZh', 'descriptionZh', 'account', 'operations', 'fieldsZh', 'serviceHint']);
-  if (m.nameZh !== undefined && !valid(m.nameZh)) fail('nameZh');
-  if (m.descriptionZh !== undefined && !valid(m.descriptionZh, 2000)) fail('descriptionZh');
+  if (m.nameZh !== undefined && !validText(m.nameZh)) fail('nameZh');
+  if (m.descriptionZh !== undefined && !validText(m.descriptionZh, 2000)) fail('descriptionZh');
   if (m.label !== undefined) pair(m.label, 'label');
   if (m.serviceHint !== undefined) pair(m.serviceHint, 'serviceHint', 1000);
   if (m.account !== undefined) {
@@ -81,8 +90,8 @@ export function validateManagement(value: unknown): AppManagement {
   if (m.fieldsZh !== undefined) {
     for (const [key, words] of Object.entries(fields(m.fieldsZh, 'fieldsZh'))) {
       const entry = fields(words, 'fieldsZh.' + key, ['title', 'description']);
-      if (!valid(entry.title) || (entry.description !== undefined && entry.description !== ''
-        && !valid(entry.description, 2000))) fail('fieldsZh.' + key);
+      if (!validText(entry.title) || (entry.description !== undefined && entry.description !== ''
+        && !validText(entry.description, 2000))) fail('fieldsZh.' + key);
     }
   }
   return value as AppManagement;

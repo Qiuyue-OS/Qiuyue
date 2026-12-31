@@ -144,29 +144,7 @@ export const QQ_BOT_MANIFEST: AppManifest = {
     silkEncoder: [],
     nonSilkVoiceFallback: 'file',
   },
-  configSchema: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      receive: { type: 'string', enum: ['websocket', 'webhook'], title: 'Event Reception Mode' },
-      sandbox: { type: 'boolean', title: 'Sandbox Environment' },
-      authMode: { type: 'string', enum: ['oauth2', 'static', 'bot'], title: 'Authentication Mode' },
-      apiBaseUrl: { type: 'string', title: 'OpenAPI Base URL' },
-      tokenUrl: { type: 'string', minLength: 1, format: 'http-url', title: 'Access Token URL' },
-      gatewayUrl: { type: 'string', title: 'Gateway WebSocket URL Override' },
-      intents: { type: 'integer', minimum: 0, maximum: 2_147_483_647, title: 'Gateway Intents' },
-      webhookHost: { type: 'string', minLength: 1, title: 'Webhook Bind Host' },
-      webhookPort: { type: 'integer', minimum: 0, maximum: 65535, title: 'Webhook Bind Port' },
-      webhookPath: { type: 'string', minLength: 1, pattern: '^/', title: 'Webhook Path' },
-      webhookRequireSignedValidation: { type: 'boolean', title: 'Require Signed Op 13 Challenges' },
-      allowProactive: { type: 'boolean', title: 'Allow Proactive Messages' },
-      passiveWindowMs: { type: 'integer', minimum: 1000, maximum: 3_600_000, title: 'Passive Reply Window (ms)' },
-      allowGuildIds: { type: 'array', items: { type: 'string', pattern: '^[0-9A-Za-z_-]{1,64}$' }, title: 'Allowed Guild IDs' },
-      maxFileBytes: { type: 'integer', minimum: 1, maximum: 104_857_600, title: 'Max File Bytes' },
-      silkEncoder: { type: 'array', items: { type: 'string', minLength: 1 }, title: 'Optional SILK Encoder Command' },
-      nonSilkVoiceFallback: { type: 'string', enum: ['file', 'error'], title: 'Non-SILK Voice Fallback' },
-    },
-  },
+  configSchema: manifest.configSchema,
 };
 
 const MAX_TRACKED_MSG_SEQS = 1000;

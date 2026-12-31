@@ -29,6 +29,7 @@ export {
   VIEW_MANAGE_COMMAND_PATTERN,
   catalogOperation,
   formatAppToolName,
+  missingAppFieldTranslations,
   permitsOperation,
   validAppId,
   validateAppCatalog,

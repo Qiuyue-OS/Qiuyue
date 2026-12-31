@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { validateAppManifest, type AppSetupProbe, type AppSetupScan } from '../src/app-sdk.js';
+import { APPS } from '../packages/build.mjs';
+import { missingAppFieldTranslations, validateAppManifest, type AppSetupProbe, type AppSetupScan } from '../src/app-sdk.js';
+import { BUILTIN_APP_MANIFESTS } from '../src/apps/index.js';
 import { AccountScans } from '../src/webui/account-scans.js';
 import { diagnoseBot, sendBotTest, setupRequest } from '../src/webui/bot-diagnostics.js';
 import { forms } from '../src/webui/bundled-management.mjs';
@@ -11,6 +14,46 @@ import { setLang } from '../src/webui/public/lib.js';
 
 const name = { en: 'Example', zh: '示例' };
 const operation = { en: 'Post reply', zh: '回复消息' };
+
+test('settings translations are optional and report gaps by dotted path, including array rows', () => {
+  const validate = (enumLabels: unknown) => {
+    const mode = { type: 'string', title: 'Mode', enum: ['auto', 'manual'], enumLabels };
+    const rows = { type: 'array', title: 'Rows', items: { type: 'object', properties: { mode } } };
+    const url = { type: 'string', title: 'Address', description: 'Address help' };
+    return validateAppManifest({
+      id: 'example', apiVersion: 3,
+      configSchema: { type: 'object', properties: {
+        retired: { type: 'string', deprecated: true, readOnly: true },
+        group: { type: 'object', title: 'Group', description: 'Group help', properties: { rows, url } },
+      } },
+      management: { fieldsZh: {
+        group: { title: '分组', description: '' },
+        'group.rows': { title: '条目' }, 'group.rows.mode': { title: '模式' }, 'group.url': { title: '地址' },
+      } },
+    });
+  };
+  const manifest = validate({ auto: name });
+  assert.deepEqual(missingAppFieldTranslations(manifest), ['group.rows.mode', 'group.url']);
+  assert.deepEqual(missingAppFieldTranslations(validate({ auto: name, manual: operation })), ['group.url']);
+  assert.deepEqual(missingAppFieldTranslations({ ...manifest, management: undefined }),
+    ['group', 'group.rows', 'group.rows.mode', 'group.url']);
+  for (const enumLabels of [
+    { unknown: name }, { auto: { en: 'Automatic' } }, { auto: { ...name, url: 'example' } },
+    { auto: { ...name, zh: ' ' } }, { auto: { ...name, en: 'x\ny' } }, [name],
+  ]) {
+    assert.throws(() => validate(enumLabels), /items.properties.mode.enumLabels/);
+  }
+});
+
+test('built-in and packaged Apps translate all settings and select options', () => {
+  const packages = APPS.map(id => validateAppManifest(
+    JSON.parse(readFileSync(new URL(`../packages/${id}/app.json`, import.meta.url), 'utf8')), id,
+  ));
+  const builtins = Object.values(BUILTIN_APP_MANIFESTS).map(app => validateAppManifest(app));
+  const gaps = [...builtins, ...packages].flatMap(app =>
+    missingAppFieldTranslations(app).map(path => app.id + '.' + path));
+  assert.deepEqual(gaps, []);
+});
 
 test('App management metadata is static text and does not authorize delivery or requests', t => {
   const manifest = { id: 'sample', apiVersion: 3, management: { label: name, operations: { postReply: operation } } };

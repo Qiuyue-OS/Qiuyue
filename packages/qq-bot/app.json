@@ -2,7 +2,7 @@
   "id": "qq-bot",
   "apiVersion": 3,
   "name": "QQ Bot",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Connect a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.",
   "management": {
     "nameZh": "QQ 官方机器人 (QQ Bot)",
@@ -33,23 +33,23 @@
       "secretPlaceholder": { "en": "Paste QQ Bot AppSecret…", "zh": "粘贴 QQ 机器人 AppSecret…" }
     },
     "fieldsZh": {
-      "receive": { "title": "事件接收方式", "description": "websocket 为官方长连接（默认，免公网 IP）；webhook 为本地 HTTP 回调监听（Ed25519 验签，配合反代或隧道使用）。" },
+      "receive": { "title": "事件接收方式", "description": "默认通过 WebSocket 主动连接，无需公网 IP。Webhook 在本地接收 HTTP 回调并校验 Ed25519 签名。" },
       "sandbox": { "title": "沙箱环境", "description": "开启后默认请求腾讯官方沙箱接口（sandbox.api.sgroup.qq.com）；显式填写 apiBaseUrl 时以 apiBaseUrl 为准。" },
-      "authMode": { "title": "鉴权模式", "description": "oauth2（默认）使用 AppID + AppSecret 向 tokenUrl 换取 QQBot access_token；static 将凭据直接作为静态鉴权令牌发送，兼容无 OAuth2 交换的本地网关。" },
+      "authMode": { "title": "鉴权模式", "description": "OAuth 2.0（默认）使用 AppID 和 AppSecret 换取访问令牌。静态令牌模式直接使用提供的 QQBot 令牌。旧版 Bot 模式使用 Bot <AppID>.<令牌> 格式。" },
       "apiBaseUrl": { "title": "OpenAPI 根地址", "description": "腾讯官方 QQ Bot OpenAPI 地址（正式环境默认 https://api.sgroup.qq.com，沙箱默认 https://sandbox.api.sgroup.qq.com），也可填兼容网关地址。" },
-      "tokenUrl": { "title": "Access Token 换票地址", "description": "默认 https://bots.qq.com/app/getAppAccessToken（oauth2 模式使用）。" },
-      "gatewayUrl": { "title": "WebSocket Gateway 地址（可选覆盖）", "description": "留空时自动调用 GET /gateway 获取接入点；配置兼容网关时可显式指定 ws:// 或 wss:// 地址。" },
-      "intents": { "title": "Gateway Intents 位掩码", "description": "事件订阅位掩码（默认订阅 QQ 群与单聊 C2C + 频道公域消息与表情表态）。" },
-      "webhookHost": { "title": "Webhook 监听主机", "description": "仅 receive=\"webhook\" 时使用，默认 127.0.0.1（推荐通过反代或隧道暴露 HTTPS）。" },
-      "webhookPort": { "title": "Webhook 监听端口", "description": "仅 receive=\"webhook\" 时使用，默认 8090。" },
-      "webhookPath": { "title": "Webhook 回调路径", "description": "仅 receive=\"webhook\" 时使用，默认 /webhook。" },
+      "tokenUrl": { "title": "访问令牌获取地址", "description": "仅用于 OAuth 2.0 模式，默认 https://bots.qq.com/app/getAppAccessToken。" },
+      "gatewayUrl": { "title": "WebSocket 网关地址（可选）", "description": "留空时自动调用 GET /gateway 获取接入点。使用兼容网关时可指定 ws:// 或 wss:// 地址。" },
+      "intents": { "title": "网关事件订阅位掩码", "description": "默认值 1107301379，订阅群聊、单聊、频道及成员变更、频道公开消息、私信和表情回应。" },
+      "webhookHost": { "title": "Webhook 监听地址", "description": "仅用于 Webhook 回调，默认 127.0.0.1。建议通过反向代理或隧道提供 HTTPS 访问。" },
+      "webhookPort": { "title": "Webhook 监听端口", "description": "仅用于 Webhook 回调，默认 8090。" },
+      "webhookPath": { "title": "Webhook 回调路径", "description": "仅用于 Webhook 回调，默认 /webhook。" },
       "webhookRequireSignedValidation": { "title": "要求回调验证签名", "description": "开启后拒绝未签名的 OpCode 13 请求。腾讯标准回调注册默认关闭此项，仍校验令牌格式和时间戳。" },
       "maxFileBytes": { "title": "上传大小上限", "description": "单个附件或富媒体文件的最大字节数。" },
       "allowProactive": { "title": "允许主动消息", "description": "开启（默认）后在无有效被动 msg_id 时允许发送主动消息；关闭后无有效被动窗口将拒绝发送以防消耗月度主动额度。" },
       "passiveWindowMs": { "title": "被动回复有效窗口（毫秒）", "description": "自动回填最近收到的 msg_id 的最大时间窗口（默认 300000 毫秒 / 5 分钟）。" },
       "allowGuildIds": { "title": "允许感知的频道 ID 白名单", "description": "留空表示感知全部已加入频道；群聊与单聊不受此白名单限制。" },
       "silkEncoder": { "title": "可选 SILK 语音转码命令（参数数组）", "description": "非 SILK 音频通过 messaging.sendVoice 发送时的无 shell 转码命令（如 [\"ffmpeg-to-silk\", \"{input}\", \"{output}\"]）；留空时不执行外部转码。" },
-      "nonSilkVoiceFallback": { "title": "非 SILK 语音降级策略", "description": "未配置转码命令或转码失败时：file 降级为普通音频文件（file_type=4）发送，error 明确报错提示需要 SILK。" }
+      "nonSilkVoiceFallback": { "title": "非 SILK 语音处理方式", "description": "未配置转码命令或转码失败时，可改发普通音频文件，或停止发送并提示错误。" }
     }
   },
   "category": "chat",
@@ -121,8 +121,12 @@
       "receive": {
         "type": "string",
         "enum": ["websocket", "webhook"],
+        "enumLabels": {
+          "websocket": { "en": "WebSocket connection", "zh": "WebSocket 长连接" },
+          "webhook": { "en": "Webhook callback", "zh": "Webhook 回调" }
+        },
         "title": "Event Reception Mode",
-        "description": "Use \"websocket\" for outbound Gateway v2 long connection (default) or \"webhook\" for local HTTP callback with Ed25519 verification."
+        "description": "WebSocket connects to Gateway v2 by default. Webhook receives local HTTP callbacks with Ed25519 verification."
       },
       "sandbox": {
         "type": "boolean",
@@ -132,8 +136,13 @@
       "authMode": {
         "type": "string",
         "enum": ["oauth2", "static", "bot"],
+        "enumLabels": {
+          "oauth2": { "en": "OAuth 2.0", "zh": "OAuth 2.0" },
+          "static": { "en": "Static QQBot token", "zh": "QQBot 静态令牌" },
+          "bot": { "en": "Legacy Bot token", "zh": "旧版 Bot 令牌" }
+        },
         "title": "Authentication Mode",
-        "description": "Use \"oauth2\" (default) to exchange AppID + AppSecret at tokenUrl for a QQBot access_token, \"static\" for compatible gateways accepting a direct QQBot token, or \"bot\" for legacy Bot <AppID>.<token> auth."
+        "description": "OAuth 2.0 (default) exchanges the AppID and AppSecret for an access token. Static mode uses the supplied QQBot token directly. Legacy mode uses Bot <AppID>.<token>."
       },
       "apiBaseUrl": {
         "type": "string",
@@ -224,8 +233,12 @@
       "nonSilkVoiceFallback": {
         "type": "string",
         "enum": ["file", "error"],
+        "enumLabels": {
+          "file": { "en": "Send as an audio file", "zh": "作为音频文件发送" },
+          "error": { "en": "Stop and report an error", "zh": "停止发送并报错" }
+        },
         "title": "Non-SILK Voice Fallback",
-        "description": "When messaging.sendVoice receives non-SILK audio and no silkEncoder is configured: \"file\" sends it as a file attachment (file_type=4), \"error\" rejects before dispatch."
+        "description": "If the encoder is missing or conversion fails, send the audio as a file attachment or stop before sending."
       }
     }
   }
