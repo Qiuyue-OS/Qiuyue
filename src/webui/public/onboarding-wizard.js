@@ -1502,6 +1502,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           <div><dt><${Icon} name="pulse" />${t('Runtime service', '常驻服务')}</dt>
             <dd>${running && overview.status?.paused ? t('Paused', '已暂停') : running ? t('Running', '运行中') : overview.daemon?.running ? t('Starting', '正在启动') : externalService ? t('Managed externally', '由外部命令启动') : t('Not started', '尚未启动')}</dd></div>
         </dl>
+        ${!configSnap?.raw?.embedding?.enabled ? html`<p class="muted">
+          ${t('Recall by association is off until you connect an embedding model in ', '联想回忆默认关闭，可稍后在「')}
+          <a href="#/models/embedding" onClick=${event => {
+            event.preventDefault();
+            void handleSkip(false, event.currentTarget.getAttribute('href'));
+          }}>${t('Models & credentials → Embeddings', '模型与凭据 → 向量检索')}</a>${t('.', '」接入向量模型并开启。')}
+        </p>` : null}
         ${isPlan(model) ? html`<p class="meeting-privacy">${t('This model will use your ChatGPT plan after startup.', '启动后此模型将使用 ChatGPT 订阅额度。')}</p>` : !externalService && !local ? html`<p class="meeting-privacy">
           <${Icon} name="shield" />${t('While running, this model may send context to the provider and incur charges, even between chats.',
             '运行时，模型可能在两次聊天之间调用在线服务，发送上下文并产生费用。')}

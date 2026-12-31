@@ -334,6 +334,41 @@ test('homepage guide and story links follow the chosen language on static entrie
   }
 });
 
+test('the first screen identifies the product and the demos explain optional setup in each language', () => {
+  function check(document: Document, zh: boolean) {
+    const text = (selector: string) => document.querySelector(selector)?.textContent ?? '';
+    assert.match(text('header .story-position'), zh ? /AI 伙伴.*开源操作系统/ : /open-source OS for AI companions/);
+    assert.ok(document.querySelector('header [data-download]'));
+    assert.match(text('.recall-card .recall-note'), zh
+      ? /自动回忆默认关闭.*自行接入向量模型/ : /Automatic recall is off until you connect an embedding model/);
+    const guide = document.querySelector('.recall-card .recall-note a')!;
+    assert.equal(decodeURI(guide.getAttribute('href')!), 'https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/' +
+      (zh ? 'usage.zh.md#语义记忆-embedding' : 'usage.md#semantic-memory-embedding'));
+    assert.match(text('[data-app="drawing"]'), zh ? /接入绘图模型/ : /connect an image model/i);
+    assert.match(text('[data-app="web-search"]'), zh ? /设置搜索服务/ : /set up a search provider/i);
+    assert.match(text('#lt-online'), zh ? /添加应用/ : /add apps/i);
+  }
+  for (const lang of ['zh', 'en'] as const) {
+    check(parseHTML(lang === 'zh' ? html : enHtml).document, lang === 'zh');
+    const page = openSite(lang, '', lang === 'zh' ? 'root' : 'en');
+    check(page.document, lang === 'zh');
+    page.click('#language');
+    check(page.document, lang !== 'zh');
+  }
+});
+
+test('the phone layout omits the duplicate capture and keeps the interactive day', () => {
+  const css = readFileSync(new URL('styles.css', site), 'utf8');
+  assert.match(css, /@media \(max-width: 760px\)\s*\{[^@]*#life \.product\s*\{\s*display: none;/);
+  for (const page of [html, enHtml]) {
+    const { document } = parseHTML(page);
+    assert.ok(document.querySelector('#life .product [data-hero-desktop]'));
+    assert.ok(document.querySelector('#life [role="tab"][aria-controls="day-card"]'));
+    assert.equal(document.querySelectorAll('#life #day-card [data-entry]').length, 7);
+    assert.equal(document.querySelector('#life .product #day-card'), null);
+  }
+});
+
 test('the three-day sample keeps the photo, sketch and cover local, reversible and bilingual', async () => {
   for (const language of ['zh', 'en'] as const) {
     const requests: string[] = [];
@@ -367,6 +402,7 @@ test('the three-day sample keeps the photo, sketch and cover local, reversible a
     click('[data-close-art]');
     click('[data-turn]');
     checkDay(2, 'sketch');
+    assert.match(get('.story-note').textContent!, language === 'zh' ? /接入绘图模型/ : /needs an image model/);
     click('[data-art="sketch"]');
     assert.equal(get('[data-pair] img + img').dataset.alt, 'sketch');
     click('[data-close-art]');
@@ -400,6 +436,7 @@ test('the three-day sample keeps the photo, sketch and cover local, reversible a
     assert.deepEqual(requests, ['https://api.github.com/repos/Qiuyue-OS/Qiuyue/releases/latest']);
     click('#language');
     checkDay(2, 'sketch');
+    assert.match(get('.story-note').textContent!, language === 'zh' ? /needs an image model/ : /接入绘图模型/);
     assert.equal(location.hash, '#playground');
     assert.match(get('[data-turn]').textContent!, language === 'zh' ? /day three/ : /第三天/);
     assert.match(get('[data-art="sketch"] img').getAttribute('alt')!, language === 'zh' ? /blue pencil/ : /蓝色铅笔/);
@@ -497,6 +534,24 @@ test('wheel paging leaves modified, horizontal, dialog and editor input alone', 
   assert.equal(wheel('[data-editor]', 90), false);
   get('[data-art-view]').setAttribute('open', '');
   assert.equal(wheel('#playground', 90), false);
+});
+
+test('only a single horizontal swipe turns the story, in either direction', () => {
+  const { document, get } = openSite('zh', '#playground');
+  const swipe = (dx: number, dy: number, fingers = 1) => {
+    const target = get('.print:not([hidden])');
+    const start = new document.defaultView!.Event('touchstart', { bubbles: true });
+    target.dispatchEvent(Object.assign(start, { touches: Array(fingers).fill({ clientX: 150, clientY: 200 }) }));
+    const end = new document.defaultView!.Event('touchend', { bubbles: true });
+    target.dispatchEvent(Object.assign(end, { changedTouches: [{ clientX: 150 + dx, clientY: 200 + dy }] }));
+    return get('#playground').dataset.day;
+  };
+  assert.equal(swipe(-90, 4), '2');
+  assert.equal(swipe(-80, 180), '2');
+  assert.equal(swipe(-90, 0, 2), '2');
+  assert.equal(swipe(5, 0), '2');
+  assert.equal(swipe(90, 0), '1');
+  assert.equal(get('[data-art-view]').hasAttribute('open'), false);
 });
 
 test('story keyboard navigation is scoped to the story and follows the active print', () => {

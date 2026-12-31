@@ -362,15 +362,15 @@ Explore the [architecture decision](https://github.com/Qiuyue-OS/Qiuyue/blob/mai
 - `qq-bot` (Package / 应用包) — QQ Bot / QQ 官方机器人. Official QQ bot for groups, DMs, and channels · 群聊、单聊与频道
 - `telegram` (Package / 应用包) — Telegram / Telegram. Bot account · 机器人账号
 - `discord` (Package / 应用包) — Discord / Discord. Bot account · 机器人账号
-- `bilibili` (Package / 应用包) — Bilibili / B 站. Search, following feed, and segmented video watching · 搜索、看关注动态、分段看视频
-- `xiaohongshu` (Package / 应用包) — Xiaohongshu / 小红书. Read image posts together and watch video notes · 图文一起读、分段看视频笔记
+- `bilibili` (Package / 应用包) — Bilibili / B 站. Search and watch in segments. Sign in for your following feed. · 搜索、分段看视频，登录后可看关注动态
+- `xiaohongshu` (Package / 应用包) — Xiaohongshu / 小红书. Connect a signed-in service to read posts with images and watch video notes in segments · 接入已登录的服务后，读图文、分段看视频笔记
 - `youtube` (Package / 应用包) — YouTube / YouTube. Public channels, chapters, and captions · 公开频道、章节与字幕
 - `rss` (Package / 应用包) — RSS / RSS 订阅. Subscriptions and paginated article reading · 订阅源与文章分页阅读
 - `music` (Package / 应用包) — Music & Lyrics / 音乐与歌词. Search tracks, read lyrics, and log listening · 搜歌、读歌词、记听歌记录
-- `drawing` (Built-in / 内置) — Drawing / 图像生成. Generate images or edit from references · 生成图片，或照参考图改图
+- `drawing` (Built-in / 内置) — Drawing / 图像生成. Connect an image model to draw or edit from references · 接入绘图模型后可生成图片或照参考图改图
 - `gallery` (Built-in / 内置) — Gallery / 作品画廊. Save, search, and reuse their own drawings · 保存、检索和复用自己的画
-- `voice-tts` (Package / 应用包) — Voice TTS / 自定义语音合成. Synthesize voice notes and send them in chat · 合成语音，发到聊天里
-- `web-search` (Built-in / 内置) — Web Search / 联网搜索. Search public web pages with swappable backends · 搜公开网页，后端可换
+- `voice-tts` (Package / 应用包) — Voice TTS / 自定义语音合成. Connect a speech service to send voice notes in chat · 接入语音合成服务后可在聊天里发语音
+- `web-search` (Built-in / 内置) — Web Search / 联网搜索. Set up a search provider for public pages. You can switch providers later. · 设置搜索服务后可查找公开网页，支持更换服务商
 - `web-reader` (Built-in / 内置) — Web Reader / 网页阅读. Read clean text from public web pages · 读公开网页的正文
 - `workspace` (Built-in / 内置) — Personal Workspace / 个人工作区. Notes, drafts, and ongoing projects across days · 笔记、草稿与跨天持续的事
 - `mcp-bridge` (Package / 应用包) — MCP Bridge / MCP 桥接. Connect tools from external MCP servers · 接入外部 MCP 服务端的工具
