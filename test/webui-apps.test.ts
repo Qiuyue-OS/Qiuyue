@@ -2045,6 +2045,19 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     assert.ok([...demoCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Upgrade'));
     assert.ok([...demoCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Uninstall'));
 
+    // On a filled button the card's accent would hide the plus against its background.
+    const add = [...demoCard.querySelectorAll('button')].find(b => b.textContent?.trim() === 'Add instance');
+    const plus = add?.querySelector('.ui-icon');
+    assert.ok(plus);
+    const css = readFileSync(new URL('../src/webui/public/pages/apps.css', import.meta.url), 'utf8');
+    const { document } = parseHTML(`<style>${css}</style>`);
+    const accentSelectors = Array.from(document.querySelector('style')!.sheet!.cssRules)
+      .filter((rule): rule is CSSStyleRule => 'selectorText' in rule)
+      .filter(rule => rule.style.color === 'var(--accent)')
+      .map(rule => rule.selectorText).join(', ');
+    assert.ok(demoCard.querySelector('.ui-icon')!.matches(accentSelectors), 'category icon keeps the accent');
+    assert.ok(!plus.matches(accentSelectors), 'Add instance icon inherits the button text color');
+
     const editedCard = [...root.querySelectorAll('.app-template-card')].find(el => el.textContent?.includes('edited'))!;
     assert.ok(editedCard);
     assert.ok(![...editedCard.querySelectorAll('button')].some(b => b.textContent?.trim() === 'Upgrade'));

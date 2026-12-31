@@ -204,7 +204,7 @@ export function AppCatalog({ catalog, instances, category, needle, clearFilters,
           return html`<div key=${tpl.id} class="app-template-card">
             <div class="row between wrap app-row-tight">
               <div class="row app-row-compact">
-                <${Icon} name=${categoryIcon(tpl.category)} />
+                <${Icon} class="app-template-icon" name=${categoryIcon(tpl.category)} />
                 <strong>${item.name}</strong>
               </div>
               <div class="row wrap app-tile-badges">
@@ -240,7 +240,7 @@ export function AppCatalog({ catalog, instances, category, needle, clearFilters,
         return html`<div key=${pkg.id} class="app-template-card">
           <div class="row between wrap app-row-tight">
             <div class="row app-row-compact">
-              <${Icon} name=${categoryIcon(pkg.category)} />
+              <${Icon} class="app-template-icon" name=${categoryIcon(pkg.category)} />
               <strong>${item.name}</strong>
             </div>
             <div class="row wrap app-tile-badges">

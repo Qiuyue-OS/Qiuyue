@@ -55,7 +55,7 @@
   border: 1px solid var(--line);
   min-width: 0;
 }
-.app-template-card .ui-icon { color: var(--accent); flex: none; }
+.app-template-icon { color: var(--accent); }
 
 .app-instance .modal { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
 .app-instance .modal-body { overflow: auto; margin: -4px; padding: var(--space-tight); }
