@@ -350,3 +350,17 @@ test('chat receipts match server message IDs regardless of browser clock skew or
   const viewReply = { ...oldReply, id: 'new', createdAt: new Date(300).toISOString() };
   assert.equal(mainRoom([], { ...followUp, viewItems: [viewReply, viewMessage] }).kind, 'replied');
 });
+
+test('only the temporarily awake room shows ordinary group messages as queued before its idle deadline', () => {
+  withLang('en', () => {
+    const overview = onlineOverview({ status: { lifeEnabled: true, wakes: [{ rest: true, status: 'pending', dueAt: 10_000 }] } });
+    const live = onlineLive({ status: { lifeEnabled: true, temporaryRestChats: [{ conversation: 'local:default:group:main', until: 2000 }] } });
+    const room = (roomId: string, now: number) => computeRoomReplyStatus({
+      overview, live, instance, roomId, roomType: 'group', now,
+      lastSent: { roomId, at: 900, messageId: 'follow-up', addressed: false },
+    });
+    assert.match(room('main', 1000).label, /queued/);
+    assert.match(room('lounge', 1000).detail, /resting/);
+    assert.match(room('main', 2000).detail, /resting/);
+  });
+});

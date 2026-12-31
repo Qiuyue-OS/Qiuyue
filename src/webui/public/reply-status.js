@@ -382,7 +382,6 @@ export function computeRoomReplyStatus({
   const connected = live ? Boolean(live.connected) : Boolean(overview?.live?.connected);
   const paused = Boolean(display.paused ?? status.paused);
   const busy = display.busy;
-  const resting = isRestingState(overview, live, now);
   const notice = runtimeNotice(overview, live);
   if (notice?.kind === 'transition') return notice;
   if (daemon && !daemon.running) {
@@ -413,6 +412,8 @@ export function computeRoomReplyStatus({
   const conversation = (lastSent?.roomId === roomId && lastSent?.conversation)
     ? lastSent.conversation
     : conversationRef ?? (isGroup ? groupRef : `local:${accountId}:private:${roomId}`);
+  const resting = isRestingState(overview, live, now)
+    && !display.temporaryRestChats?.some(chat => chat.conversation === conversation && chat.until > now);
   let roomIncoming = null;
   let roomOutgoing = null;
   for (const item of items) {

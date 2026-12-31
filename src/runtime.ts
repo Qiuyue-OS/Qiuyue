@@ -72,6 +72,7 @@ export interface KernelTaskSnapshot {
   rest: {
     resting: boolean;
     restingSince: number | null;
+    temporarilyAwake?: boolean;
     nextWake: KernelTaskNextWake | null;
   };
   queue: {
@@ -109,7 +110,7 @@ export function inspectOfflineTasks(store: Store, appJobs?: readonly KernelAppJo
     thought: { active: false, startedAt: null, streaming: false },
     review: { active: false, kind: null, startedAt: null },
     compaction: { active: false, startedAt: null },
-    rest: { resting, restingSince, nextWake },
+    rest: { resting, restingSince, nextWake, ...(resting && store.temporaryRestChats(now).length && { temporarilyAwake: true }) },
     queue: {
       waking: Number(queueRow.waking ?? 0),
       ambient: Number(queueRow.ambient ?? 0),
@@ -214,7 +215,7 @@ export class LifeRuntime {
       // Persist-only suppression for operator conversation policies and ignored bots (ADR-0011 / ADR-0030).
       this.store.applyPolicies(this.config.policies);
       // After due wakes are queued, so the wake a rest was for ends it.
-      const resting = this.rest(now);
+      const resting = this.store.syncRest(now);
       const identity = this.wait && 'identity' in this.wait ? this.wait.identity : this.streakIdentity;
       if (identity) this.checkModelChange(identity);
       if (this.wait && 'until' in this.wait && now >= this.wait.until) this.wait = undefined;
@@ -238,8 +239,6 @@ export class LifeRuntime {
           && !this.subscriptionPause((this.config.compaction.model ?? this.config.model).apiKeyEnv)) this.consolidate();
         return;
       }
-      // Anything that wakes or steers a thought during rest brings the held chat with it.
-      if (resting) this.store.transaction(() => this.setAsideRest(this.store.setting<number>('restingSince'), checkedAt));
       // A life wake waits for the thought under way to end rather than steering it.
       const observation = this.store.claim(this.config.limits.batchSize, settings.lifeEnabled && !this.work, resting, checkedAt, !!this.work);
       if (!observation) return;
@@ -583,29 +582,6 @@ export class LifeRuntime {
       return now - (last ?? first) >= debounceMs || now - urgentFirst >= maxDelayMs || now - first >= groupMaxDelayMs;
     }
     return now - (last ?? first) >= groupDebounceMs || now - first >= groupMaxDelayMs;
-  }
-  /** Whether the digital life rests now. Held group chat accompanies the next thought, or comes when the rest ends, as one chat-record note (ADR-0016). */
-  private rest(now: number) {
-    const resting = this.store.resting(now);
-    const since = this.store.setting<number | null>('restingSince');
-    if (resting && since === null) this.store.setSetting('restingSince', now);
-    if (!resting && since !== null) this.store.transaction(() => { this.setAsideRest(since, now); this.store.setSetting('restingSince', null); });
-    return resting;
-  }
-  private setAsideRest(since: number, now: number) {
-    const held = this.store.restHeld(now);
-    if (!held.length) return;
-    const groups = new Map<string, EnvironmentEvent[]>();
-    for (const event of held) groups.set(event.source!.conversation!, [...groups.get(event.source!.conversation!) ?? [], event]);
-    const chats = [...groups].map(([conversation, events]) => {
-      const messages = events.filter(event => event.kind === 'message').length;
-      return { conversation, from: events[0]!.at, messages, notices: events.length - messages };
-    });
-    // One observation by events would be several times the size of the same chat as a record, and would come in batches.
-    this.store.setAside(held.map(event => event.id));
-    const tz = this.config.timeZone;
-    const lines = chats.map(chat => `${chat.conversation}: ${chat.messages} messages${chat.notices ? ` and ${chat.notices} notices such as reactions` : ''} from ${recordTime(chat.from, tz)}`);
-    this.store.receive({ key: `rest:${held[0]!.id}`, kind: 'rest_backlog', at: now, text: RUNTIME_FRAMES.restBacklogWake(recordTime(since, tz), recordTime(now, tz), lines.join('; ')), payload: { since, until: now, chats } });
   }
   /** Compact an oversized working context once per idle period, so a later observation does not wait for it. */
   private consolidate() {

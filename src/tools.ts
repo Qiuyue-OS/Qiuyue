@@ -386,7 +386,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       title: string('Activity and associated people or groups', 1000),
       kind: Type.Union([Type.Literal('life'), Type.Literal('commitment')]),
       at: string('ISO time with timezone, for example 2026-10-28T09:00:00+08:00', 100),
-      rest: Type.Optional(Type.Boolean({ description: 'You rest until this activity, as when going to sleep or taking a nap: no free-time wake comes before it, and group chat reaches you only where someone mentions or replies to you, or matches watch' })),
+      rest: Type.Optional(Type.Boolean({ description: 'Rest until this activity. Free-time wakes pause. A direct address or watch match can wake you for a conversation.' })),
       watch: Type.Optional(Type.Object({
         people: Type.Optional(Type.Array(string('Canonical person reference (format <platform>:user:<id>)', 256), { maxItems: 10 })),
         conversations: Type.Optional(Type.Array(string('Canonical conversation reference (format <platform>:<account>:<type>:<id>)', 512), { maxItems: 10 })),
@@ -400,6 +400,10 @@ export function createTools(config: Config, store: Store, context: () => Thought
       if (args.watch !== undefined && !args.rest) throw new Error('watch may only be set when rest is true.');
       if (dueAt < Date.now() + config.life.minWakeMs) throw new Error('The wake interval is too short; adjust the plan.');
       return store.schedule(args.title, args.kind, dueAt, [...context().sources], args.rest, args.watch);
+    }),
+    tool('resume_rest', 'Return to rest across all chats, keeping your scheduled wake and watch cues. You can send a final message in the same batch.', Type.Object({}), () => {
+      store.resumeRest(context().sources);
+      return { resting: true };
     }),
     tool('finish_activity', 'End a commitment or life plan: use status="done" when finished or "cancelled" when cancelled. "completed" is accepted as an alias of "done".', Type.Object({ id: string('Activity ID', 100), status: Type.Union([Type.Literal('done'), Type.Literal('cancelled'), Type.Literal('completed')]) }), args => { store.finishWake(args.id, args.status === 'completed' ? 'done' : args.status); return store.wakes(); }),
     runtime.tool('update_pursuit', "Start something you pursue over days, such as a song you are learning, a series you follow, or a hobby project, or record where one stands now. Without id it starts a pursuit; with id it replaces that pursuit's progress. Setbacks and stalls are progress too. Only call it when starting a pursuit or when its progress actually changes.", updatePursuitParams, args => {

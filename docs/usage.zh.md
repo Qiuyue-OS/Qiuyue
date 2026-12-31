@@ -213,6 +213,8 @@ TA 每天第一次因自主生活醒来时，会看到日期、星期、节日�
 
 TA 可以用 `schedule_activity` 的 `rest: true` 暂缓空闲唤醒和未点名群聊，也可以通过 `watch` 指定人物、会话或关键词，匹配时提前醒来并读到休息期间的群聊记录（[ADR-0016](adr/0016-hold-group-chat-while-resting.md)）。
 
+在群聊、频道或话题里被 @、引用回复、戳一戳或触发 `watch` 后，TA 可以继续听大家聊，不用每句都点名。想继续睡时，TA 可以单独调用 `resume_rest`，也可以在发晚安的同时调用。每个会话分别计时，TA 连续五分钟没有参与，该会话的普通消息就会重新积压。原定起床时间和 `watch` 条件保持不变。想提前起床时，TA 可以用 `finish_activity` 结束休息计划。
+
 `life.calendarMarkers` 控制当天第一次生活唤醒的节日提示，不随界面语言变化。`default` 和 `cn` 包含国际节日和中国节日，`international` 只保留国际节日，`none` 关闭节日提示。日期和星期仍按 `timeZone` 提供。
 
 ### 限额 (`limits`)

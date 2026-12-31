@@ -249,6 +249,7 @@ export class PiBrain implements Brain {
     });
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
     const mergeUsers = shouldMergeConsecutiveUsers(use.thinking, model);
+    const endsThought = (name: string, details?: unknown) => name === 'resume_rest' || tools.plugins.endsThought(name, details);
     this.agent = new Agent({
       initialState: { model, systemPrompt: this.instructions(), tools: this.declaredTools(), thinkingLevel: initialThinking },
       sessionId: this.sessionId,
@@ -284,7 +285,7 @@ export class PiBrain implements Brain {
         return (await this.skipStale(toolCall.name, args))
           ?? run.loops.before(toolCall.id, toolCall.name, args, run.batch);
       },
-      // A batch ends the thought when every call in it does. Something remembered beside a message sent is part of that reply, not a reason to decide again (ADR-0028).
+      // All calls must succeed and end the thought. A memory saved alongside a reply or a return to rest can end with it (ADR-0028).
       afterToolCall: async ({ toolCall, args, isError, result }) => {
         const run = this.requireRun();
         const key = run.loops.release(toolCall.id, toolCall.name, args);
@@ -298,7 +299,7 @@ export class PiBrain implements Brain {
           return { ...contentPatch, terminate: true };
         }
         run.loops.succeeded(key, toolCall.name, args, result);
-        if (this.tools.plugins.endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && run.batch.some(name => this.tools.plugins.endsThought(name, undefined)))) {
+        if (endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && run.batch.some(name => endsThought(name)))) {
           return { ...contentPatch, terminate: true };
         }
         return contentPatch;

@@ -9,7 +9,7 @@ const core = {
   view_event_image: ['View image', '查看事件图片'], view_event_media: ['View media', '查看事件媒体'],
   set_activity: ['Update activity', '更新当前活动'], schedule_activity: ['Schedule activity', '安排活动'],
   finish_activity: ['End activity', '结束活动'], update_pursuit: ['Update pursuit', '更新追求'],
-  finish_pursuit: ['End pursuit', '结束追求'],
+  finish_pursuit: ['End pursuit', '结束追求'], resume_rest: ['Go back to rest', '继续休息'],
   imagen: ['Create image', '创作图片'], search_drawings: ['Search gallery', '搜索作品'],
   view_drawing: ['View artwork', '查看作品'], update_drawing: ['Update artwork', '更新作品'],
   search_web: ['Search the web', '搜索网页'], read_webpage: ['Read webpage', '阅读网页'],

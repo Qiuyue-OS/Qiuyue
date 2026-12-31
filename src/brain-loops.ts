@@ -34,6 +34,7 @@ export class ChatHistory {
     return this.owner === 'main'
       && tool !== 'remember'
       && tool !== 'retire_memory'
+      && tool !== 'resume_rest' // Each new wake can legitimately end in a silent return to rest.
       && !this.tools.plugins.endsThought(tool, undefined)
       && !isLookup(this.tools, tool);
   }

@@ -280,6 +280,7 @@ export function buildRuntimeSnapshot(params: {
   // Filter free text before clipping it, without changing IDs used for recall and forgetting.
   const clean = (text: string) => redactKnownValues(redactHeaderFragments(text), secrets);
   const settings = store.settings();
+  const temporarilyAwakeIn = store.temporarilyAwakeIn();
   // The final cut determines which events still have an observation in view.
   const recent = store.recent(config.memory.recentEvents);
   const { recalled, development, listed, personLinks = [] } = memoryView ?? memoriesInView(config, store, recall, observations);
@@ -306,7 +307,7 @@ export function buildRuntimeSnapshot(params: {
         ...(entry.accountId !== undefined ? { accountId: entry.accountId } : {}),
         tools: entry.tools,
       })),
-    settings: { ...settings, activity: clean(settings.activity) },
+    settings: { ...settings, activity: clean(settings.activity), ...(temporarilyAwakeIn.length && { temporarilyAwakeIn }) },
     allowFiction: config.life.allowFiction,
     activeCommitmentsAndPlans: store.wakes().map(wake => ({ ...wake, title: clean(wake.title) })),
     pursuits: store.pursuits().map(item => ({ ...item, title: clean(item.title), progress: clean(item.progress) })),

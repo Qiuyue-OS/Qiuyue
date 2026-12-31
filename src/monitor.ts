@@ -64,6 +64,7 @@ export interface DisplayStatus {
   contextTokens?: number; inputBudget?: number; contextLimit: number;
   busy?: DisplayBusy;
   lastRun?: DisplayLastRun;
+  temporaryRestChats?: { conversation: string; until: number }[];
   /** Whether it can think now, decided by the runtime. Absent from a daemon older than this field. */
   health?: AttentionHealth;
 }
@@ -179,7 +180,9 @@ export class Monitor {
   }
   private describe(value: unknown) { return String(this.safe(JSON.stringify(this.safe(value), null, 2))); }
   private status(): DisplayStatus {
+    const temporaryRestChats = this.store.temporaryRestChats();
     return this.safe({
+      ...(temporaryRestChats.length && { temporaryRestChats }),
       ...subscription(this.config.model.apiKeyEnv),
       model: `${this.config.model.provider}/${this.config.model.id}`, connection: this.connection,
       phase: this.busy ? busyLabel(this.busy) : ui('Idle', '空闲'), busy: this.busy, ...this.store.settings(), pendingEvents: this.store.pending(),

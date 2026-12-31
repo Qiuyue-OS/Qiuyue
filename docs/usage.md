@@ -213,6 +213,8 @@ The first life wake of the day shows the date, weekday, holiday cues and commitm
 
 The Agent can mark `rest: true` on `schedule_activity` to defer free-time wakes and unaddressed group chat. An optional `watch` for people, conversations or keywords lets a matching event wake it early with the rest backlog ([ADR-0016](adr/0016-hold-group-chat-while-resting.md)).
 
+After a mention, reply, poke or `watch` match, the Agent can follow ordinary messages in that group, channel or thread. Nobody needs to mention it again. It can call `resume_rest` on its own or with a goodnight message to go back to sleep. Otherwise each conversation goes quiet for the Agent after five minutes without its participation. The original wake time and watch cues stay in place. To get up early, the Agent can end the plan with `finish_activity`.
+
 `life.calendarMarkers` selects holiday cues for the first life wake of the day independently of interface language. Both `default` and `cn` include international and Chinese holidays. Use `international` for international holidays alone or `none` to omit holiday cues. The local date and weekday still use `timeZone`.
 
 ### Limits (`limits`)

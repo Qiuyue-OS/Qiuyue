@@ -347,6 +347,15 @@ for (const trigger of ['mention', 'reply', 'private', 'poke', 'commitment'] as c
       assert.ok(held.every(item => store.event(item.id)?.status === 'processed'));
       assert.equal(store.pending(), 0);
       assert.equal(store.resting(), true);
+
+      // Reading the backlog does not open every chat it mentions.
+      t.mock.timers.tick(10_000);
+      const followUp = event(store, 'Tomorrow at three?');
+      const elsewhere = event(store, 'Elsewhere again', 200);
+      await runtime.tick(); await runtime.idle();
+      const wokeHere = trigger === 'mention' || trigger === 'reply' || trigger === 'poke';
+      assert.deepEqual(runs.slice(1).flatMap(run => run.events.map(item => item.id)), wokeHere ? [followUp.id] : []);
+      assert.equal(store.event(elsewhere.id)?.status, 'pending');
     } finally { await runtime.stop(); store.close(); }
   });
 }
@@ -556,9 +565,13 @@ test('conditional wake watch during rest wakes early on matching person, convers
     assert.deepEqual(runs, [['I am back', 'rest_backlog']]);
     assert.equal(store.resting(), true, 'early watch wake does not automatically end rest');
 
+    // A different person in the same chat can follow up without matching the watch.
+    event(store, 'So what happened?', 100);
+    await step(1000); assert.deepEqual(runs[1], ['So what happened?']);
+
     // 2) Matching keyword (case-insensitive) in another group wakes early with new held chatter.
-    event(store, 'More quiet chatter', 100);
-    await step(1000); assert.equal(runs.length, 1);
+    event(store, 'More quiet chatter', 400);
+    await step(1000); assert.equal(runs.length, 2);
     store.receive(qqEvent({ key: 'watched-kw', kind: 'message', at: Date.now(), groupId: 200, actorId: 9, text: 'Tomorrow rehearsal moved to 3pm', payload: { message_type: 'group', message: [{ type: 'text', data: { text: 'Tomorrow rehearsal moved to 3pm' } }] } }, store));
     await step(0);
     assert.deepEqual(runs.at(-1), ['Tomorrow rehearsal moved to 3pm', 'rest_backlog']);

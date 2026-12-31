@@ -8,6 +8,7 @@ export { digest, eventRef };
 
 export const REVIEW_LOOKBACK_MS = 7 * 86_400_000;
 export const REVIEW_BACKLOG_CAP = 500;
+export const REST_IDLE_MS = 5 * 60_000;
 const MAX_WATCH_ITEMS = 10;
 const MAX_WATCH_KEYWORD_CHARS = 60;
 
@@ -21,8 +22,17 @@ export const makeId = (prefix: string) => `${prefix}:${randomUUID()}`;
 export const carriesEvidence = (recordId: string) => recordId.startsWith('m:') || recordId.startsWith('e:');
 /** A memory and the memories resting on it, through memories alone: what merely had it in view when a plan was set does not rest on it. */
 export const restingOnSql = "dependent(id) AS (SELECT ? UNION SELECT owner_id FROM sources JOIN dependent ON source_id=dependent.id WHERE owner_id LIKE 'm:%')";
-/** While the digital life rests, group chat not addressed to it waits instead of starting or steering a thought (ADR-0016). */
-export const restHoldsSql = "(kind='message' OR kind LIKE 'notice:%') AND json_extract(source,'$.conversationType') IN ('group','channel','thread') AND addressed=0";
+/** A follow-up qualifies by local arrival, even if group debounce crosses the idle deadline.
+ * Compare insertion order to the waking event so older chat, including same-millisecond
+ * arrivals, cannot become a fresh observation. Recovered history still waits as a record. */
+export const restFollowUpSql = `EXISTS (
+  SELECT 1 FROM rest_attention a JOIN events opener ON opener.id=a.event_id
+  WHERE a.conversation=events.conversation_ref AND events.rowid>opener.rowid
+    AND events.received_at<a.expires_at AND coalesce(json_extract(events.source,'$.recovered'),0)=0
+)`;
+export const unaddressedGroupSql = `(kind='message' OR kind LIKE 'notice:%')
+  AND coalesce(json_extract(source,'$.conversationType'),'') IN ('group','channel','thread') AND addressed=0`;
+export const restHoldsSql = `${unaddressedGroupSql} AND NOT ${restFollowUpSql}`;
 /** Backward-compatible transport check: prefer canonical source.attention='transport', while still matching historical heartbeat rows. */
 export const transportEventSql = "(coalesce(json_extract(source,'$.attention'),'')='transport' OR kind='meta_event:heartbeat' OR kind LIKE 'meta_event:heartbeat:%')";
 /** Backward-compatible ephemeral check: prefer canonical source.ephemeral=true, while still matching historical typing rows. */
@@ -30,8 +40,9 @@ export const nonEphemeralEventSql = "coalesce(json_extract(source,'$.ephemeral')
 /** Keep the usage query and its partial index on exactly the same trace kinds. */
 export const modelRequestTraceSql = "kind IN ('model_request_started','model_request_finished')";
 export const personLinkTraceSql = "kind IN ('person_linked','person_unlinked')";
-/** Parameters: whether life wakes may be claimed, then whether the digital life rests. */
-export const claimableSql = `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}))`;
+/** Use the same rest exceptions for timing and claiming. */
+export const claimableSql = `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life')
+  AND (?=0 OR NOT (${restHoldsSql}) OR id IN (SELECT value FROM json_each(?)))`;
 /** Memories Stage-1 two-stage retrieval may consider: active non-habit/practice entries, including impressions not currently supplied whole. */
 export const rerankCandidateSql = "active=1 AND kind NOT IN ('habit','practice')";
 /** Memories spontaneous recall may bring up: current ones, apart from development, which is supplied by scope (ADR-0012). */
@@ -150,6 +161,13 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', batch_id TEXT, received_at INTEGER, addressed INTEGER NOT NULL DEFAULT 0, source TEXT, conversation_ref TEXT, actor_ref TEXT, ambient_flag INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS events_pending ON events(status, at);
+    CREATE TABLE IF NOT EXISTS rest_attention(
+      conversation TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL
+    );
+    -- Released steering and failed observations have not been perceived. A retry can open the chat again.
+    CREATE TRIGGER IF NOT EXISTS release_rest_attention AFTER UPDATE OF status ON events
+      WHEN old.status='processing' AND new.status IN ('pending','quarantined')
+      BEGIN DELETE FROM rest_attention WHERE event_id=old.id; END;
     CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, importance INTEGER NOT NULL, subjects TEXT NOT NULL, conversations_json TEXT NOT NULL, fictional INTEGER NOT NULL, supersedes TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, scope TEXT, description TEXT);
     CREATE TABLE IF NOT EXISTS sources(owner_id TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(owner_id,source_id));
     CREATE INDEX IF NOT EXISTS source_dependents ON sources(source_id);

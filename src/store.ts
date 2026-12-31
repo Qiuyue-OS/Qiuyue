@@ -7,7 +7,7 @@ import { ui } from './ui-language.js';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { validateSource, type PlatformIdentity } from './identity.js';
 import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type PoliciesConfig, type Pursuit, type RestWatch, type Wake } from './domain.js';
-import { DEFAULT_TIME_ZONE } from './record-format.js';
+import { DEFAULT_TIME_ZONE, recordTime } from './record-format.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { setPrivateMode } from './platform-io.js';
 import { contextRecordId, extractPendingImages, isNativeSummary, persistableMessage, rehydrateContext, type ContextCheckpoint, type StoredContext } from './context.js';
@@ -23,7 +23,10 @@ import {
   makeId,
   normalizeRestWatch,
   parse,
+  restFollowUpSql,
   restHoldsSql,
+  unaddressedGroupSql,
+  REST_IDLE_MS,
   REVIEW_BACKLOG_CAP,
   REVIEW_LOOKBACK_MS,
   transportEventSql,
@@ -329,7 +332,11 @@ export class Store {
     if (!row && arguments.length > 1) return fallback!;
     return parse<T>(row!.value);
   }
-  setSetting(key: string, value: unknown) { this.db.prepare('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, json(value)); this.notify({ kind: 'state' }); }
+  setSetting(key: string, value: unknown) {
+    if (key === 'lifeEnabled' && !value) this.db.exec('DELETE FROM rest_attention');
+    this.db.prepare('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, json(value));
+    this.notify({ kind: 'state' });
+  }
   acquireDaemon(): () => void {
     using guard = databaseGuard(this.file);
     const unlock = lockDatabase(this.file, 'acquire lease');
@@ -515,7 +522,7 @@ export class Store {
       }
     }
     if (!people.size && !conversations.size && !keywords.length) return new Set();
-    const candidates = this.db.prepare(`SELECT id, text, actor_ref, conversation_ref, ambient_flag, coalesce(json_extract(source,'$.own'),0) AS own FROM events WHERE status='pending' AND ${restHoldsSql}`).all();
+    const candidates = this.db.prepare(`SELECT id, text, actor_ref, conversation_ref, ambient_flag, coalesce(json_extract(source,'$.own'),0) AS own FROM events WHERE status='pending' AND ${unaddressedGroupSql}`).all();
     const matched = new Set<string>();
     for (const row of candidates) {
       if (Number(row.own) === 1 || Number(row.ambient_flag) === 1) continue;
@@ -583,16 +590,22 @@ export class Store {
   claim(limit: number, allowLife = true, resting = false, now = Date.now(), steering = false): { batchId: string; events: EnvironmentEvent[]; isolated?: boolean } | undefined {
     return this.transaction(() => {
       if (!resting) this.bundleRecovered(now);
-      const matched = resting ? [...this.watchMatchedIds(now)] : [];
-      const where = matched.length
-        ? `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}) OR id IN (${matched.map(() => '?').join(',')}))`
-        : claimableSql;
-      const claimed = this.db.prepare(`SELECT * FROM events WHERE ${where} AND kind NOT IN ('rest_backlog','recovery_backlog') ORDER BY at,rowid LIMIT ?`).all(allowLife ? 1 : 0, resting ? 1 : 0, ...matched, limit);
-      const backlogs = this.db.prepare("SELECT * FROM events WHERE status='pending' AND kind IN ('rest_backlog','recovery_backlog') ORDER BY at,rowid").all();
-      if (!claimed.length && !backlogs.length) return;
+      const matched = resting ? this.watchMatchedIds(now) : new Set<string>();
+      const claimed = this.db.prepare(`SELECT *, ${resting ? restFollowUpSql : '0'} AS follow_up
+        FROM events WHERE ${claimableSql} AND kind NOT IN ('rest_backlog','recovery_backlog') ORDER BY at,rowid LIMIT ?`)
+        .all(allowLife ? 1 : 0, resting ? 1 : 0, json([...matched]), limit);
       const life = (row: Record<string, any>) => row.kind === 'wake' && parse<Record<string, unknown>>(row.payload).wakeKind === 'life';
       const cut = claimed.findIndex(row => life(row) !== life(claimed[0]!));
-      const candidates = (cut < 0 ? claimed : claimed.slice(0, cut)).concat(backlogs);
+      const batch = cut < 0 ? claimed : claimed.slice(0, cut);
+      // Only a fresh wake carries the backlog. Even urgent recalls and replies
+      // in an ongoing exchange leave unrelated chats waiting (ADR-0016).
+      if (resting && batch.some(row => !row.ambient_flag && !row.follow_up)) {
+        const since = this.setting<number | null>('restingSince');
+        if (since !== null) this.setAsideRest(since, now, matched);
+      }
+      const backlogs = this.db.prepare("SELECT * FROM events WHERE status='pending' AND kind IN ('rest_backlog','recovery_backlog') ORDER BY at,rowid").all();
+      const candidates = batch.concat(backlogs);
+      if (!candidates.length) return;
       // An uncommitted failed observation gets one isolated pass per event.
       // Never add another backlog, or steer a suspect into a different thought.
       const retry = candidates.find(row => Number(row.failure_attempts) > 0);
@@ -601,7 +614,9 @@ export class Store {
       const batchId = makeId('b');
       for (const row of rows) this.db.prepare("UPDATE events SET status='processing',batch_id=? WHERE id=?").run(batchId, String(row.id));
       this.notifyEvents(rows.map(row => String(row.id)));
-      return { batchId, events: rows.map(readEventRow), ...(retry && { isolated: true }) };
+      const events = rows.map(readEventRow);
+      if (resting) this.openRestChats(events.filter((_, i) => !rows[i]!.follow_up), matched, now);
+      return { batchId, events, ...(retry && { isolated: true }) };
     });
   }
   /** Completed turns have already acknowledged their batches (ADR-0024).
@@ -685,15 +700,12 @@ export class Store {
     });
   }
   pendingTiming(allowLife = true, resting = false, now = Date.now()): PendingTiming {
-    const matched = resting ? [...this.watchMatchedIds(now)] : [];
-    const where = matched.length
-      ? `status='pending' AND (?=1 OR coalesce(json_extract(payload,'$.wakeKind'),'')!='life') AND (?=0 OR NOT (${restHoldsSql}) OR id IN (${matched.map(() => '?').join(',')}))`
-      : claimableSql;
-    const unaddressedGroup = "(kind='message' OR (kind LIKE 'notice:%' AND kind NOT LIKE '%recall%')) AND coalesce(json_extract(source,'$.conversationType'),'') IN ('group','channel','thread') AND addressed=0";
-    const urgentExpr = matched.length
-      ? `CASE WHEN ambient_flag THEN NULL WHEN NOT (${unaddressedGroup}) OR id IN (${matched.map(() => '?').join(',')}) THEN coalesce(received_at,0) END`
-      : `CASE WHEN ambient_flag THEN NULL WHEN NOT (${unaddressedGroup}) THEN coalesce(received_at,0) END`;
-    const row = this.db.prepare(`SELECT min(CASE WHEN ambient_flag THEN NULL ELSE coalesce(received_at,0) END) AS first, max(coalesce(received_at,0)) AS last, min(CASE WHEN ambient_flag THEN coalesce(received_at,0) END) AS ambient, min(${urgentExpr}) AS urgentFirst FROM events WHERE ${where}`).get(...matched, allowLife ? 1 : 0, resting ? 1 : 0, ...matched)!;
+    const matched = resting ? json([...this.watchMatchedIds(now)]) : '[]';
+    const unaddressedGroup = `${unaddressedGroupSql} AND kind NOT LIKE '%recall%'`;
+    const row = this.db.prepare(`SELECT min(CASE WHEN ambient_flag THEN NULL ELSE coalesce(received_at,0) END) AS first,
+      max(coalesce(received_at,0)) AS last, min(CASE WHEN ambient_flag THEN coalesce(received_at,0) END) AS ambient,
+      min(CASE WHEN ambient_flag THEN NULL WHEN NOT (${unaddressedGroup}) OR id IN (SELECT value FROM json_each(?)) THEN coalesce(received_at,0) END) AS urgentFirst
+      FROM events WHERE ${claimableSql}`).get(matched, allowLife ? 1 : 0, resting ? 1 : 0, matched)!;
     const time = (value: unknown) => value == null ? undefined : Number(value);
     const urgentFirst = time(row.urgentFirst);
     return { first: time(row.first), last: time(row.last), ambient: time(row.ambient), ...(urgentFirst === undefined ? {} : { urgentFirst }) };
@@ -759,6 +771,7 @@ export class Store {
     if (this.wakes().length >= 100) throw new Error('The 100 unfinished activity limit has been reached; organize existing commitments and plans first.');
     const wakeId = makeId('w');
     this.transaction(() => {
+      if (rest && !this.resting()) this.db.exec('DELETE FROM rest_attention');
       this.db.prepare('INSERT INTO wakes(id,title,kind,due_at,rest,watch) VALUES (?,?,?,?,?,?)').run(wakeId, title, kind, dueAt, rest ? 1 : 0, normalizedWatch ? json(normalizedWatch) : null);
       for (const source of sources) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(wakeId, source);
     });
@@ -804,9 +817,66 @@ export class Store {
       }
     });
   }
-  resting(now = Date.now()): boolean { return this.settings().lifeEnabled && this.db.prepare("SELECT 1 FROM wakes WHERE rest=1 AND status='pending' AND due_at>? LIMIT 1").get(now) !== undefined; }
-  restHeld(now = Date.now()): EnvironmentEvent[] {
-    const matched = this.watchMatchedIds(now);
+  resting(now = Date.now()): boolean { return this.setting<boolean>('lifeEnabled') && this.db.prepare("SELECT 1 FROM wakes WHERE rest=1 AND status='pending' AND due_at>? LIMIT 1").get(now) !== undefined; }
+  /** Track the rest across restarts. Its end releases any chat still held (ADR-0016). */
+  syncRest(now: number) {
+    const resting = this.resting(now);
+    const since = this.setting<number | null>('restingSince');
+    if (resting && since === null) this.setSetting('restingSince', now);
+    if (!resting && since !== null) this.transaction(() => {
+      this.setAsideRest(since, now);
+      this.db.exec('DELETE FROM rest_attention');
+      this.setSetting('restingSince', null);
+    });
+    return resting;
+  }
+  private setAsideRest(since: number, now: number, matched?: Set<string>) {
+    const held = this.restHeld(now, matched);
+    if (!held.length) return;
+    const groups = new Map<string, EnvironmentEvent[]>();
+    for (const event of held) {
+      const conversation = event.source!.conversation!;
+      if (!groups.has(conversation)) groups.set(conversation, []);
+      groups.get(conversation)!.push(event);
+    }
+    const chats = [...groups].map(([conversation, events]) => {
+      const messages = events.filter(event => event.kind === 'message').length;
+      return { conversation, from: events[0]!.at, messages, notices: events.length - messages };
+    });
+    // One observation by events would be several times the size of the same chat as a record, and would come in batches.
+    this.setAside(held.map(event => event.id));
+    const tz = this.timeZone;
+    const lines = chats.map(chat => `${chat.conversation}: ${chat.messages} messages${chat.notices ? ` and ${chat.notices} notices such as reactions` : ''} from ${recordTime(chat.from, tz)}`);
+    this.receive({ key: `rest:${held[0]!.id}`, kind: 'rest_backlog', at: now, text: RUNTIME_FRAMES.restBacklogWake(recordTime(since, tz), recordTime(now, tz), lines.join('; ')), payload: { since, until: now, chats } });
+  }
+  /** A real group interruption opens only its own chat. A backlog, private message,
+   * self echo or ordinary follow-up cannot open another chat or keep this one awake. */
+  private openRestChats(events: EnvironmentEvent[], matched: ReadonlySet<string>, now: number) {
+    for (const { id, source, kind } of events) {
+      if (!source?.conversation || source.conversationType === 'private' || source.own || source.attention !== 'normal'
+        || source.recovered || (kind !== 'message' && !kind.startsWith('notice:')) || (!source.addressed && !matched.has(id))) continue;
+      this.db.prepare(`INSERT INTO rest_attention(conversation,event_id,expires_at) VALUES (?,?,?)
+        ON CONFLICT(conversation) DO UPDATE SET event_id=excluded.event_id, expires_at=excluded.expires_at
+        WHERE rest_attention.expires_at<=?`).run(source.conversation, id, now + REST_IDLE_MS, now);
+    }
+  }
+  temporaryRestChats(now = Date.now()) {
+    if (!this.resting(now)) return [];
+    return this.db.prepare('SELECT conversation,expires_at FROM rest_attention WHERE expires_at>? ORDER BY conversation')
+      .all(now).map(row => ({ conversation: String(row.conversation), until: Number(row.expires_at) }));
+  }
+  temporarilyAwakeIn(now = Date.now()) { return this.temporaryRestChats(now).map(chat => chat.conversation); }
+  resumeRest(seen?: ReadonlySet<string>) {
+    if (!this.resting()) throw new Error('There is no pending rest to resume.');
+    // Another conversation may already be queued for steering while the model
+    // is still deciding. Its interruption belongs to the next decision.
+    if (seen) {
+      this.db.prepare(`DELETE FROM rest_attention WHERE event_id IN (SELECT value FROM json_each(?))
+        OR EXISTS (SELECT 1 FROM events WHERE id=rest_attention.event_id AND status='processed')`).run(json([...seen]));
+    } else this.db.exec('DELETE FROM rest_attention');
+    this.notify({ kind: 'state' });
+  }
+  restHeld(now = Date.now(), matched = this.watchMatchedIds(now)): EnvironmentEvent[] {
     const held = this.db.prepare(`SELECT * FROM events WHERE status='pending' AND ${restHoldsSql} ORDER BY at,rowid`).all().map(readEventRow);
     return matched.size ? held.filter(event => !matched.has(event.id)) : held;
   }

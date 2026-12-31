@@ -434,3 +434,54 @@ test('multilingual Intl.Segmenter tokenizer improves Chinese lexical recall for 
     assert.equal(store.search('qq:user:7')[0]?.id, bun.id);
   } finally { store.close(); }
 });
+
+test('temporary attention keeps its original deadline across reopen and clears on forgetting, life off and a new rest', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const dir = mkdtempSync(join(tmpdir(), 'life-rest-'));
+  const file = join(dir, 'life.sqlite');
+  let store = new Store(file, true);
+  const rest = () => store.schedule('Breakfast', 'life', Date.now() + 3_600_000, [], true, { keywords: ['awake'] });
+  const wake = () => {
+    const trigger = event(store, 'Are you awake?');
+    store.acknowledge(store.claim(10, true, true)!.batchId);
+    assert.deepEqual(store.temporarilyAwakeIn(), ['qq:900:group:100']);
+    return trigger;
+  };
+  try {
+    const alarm = rest();
+    wake();
+    store.close();
+    t.mock.timers.tick(299_999);
+    store = new Store(file);
+    store.recover();
+    assert.deepEqual(store.temporarilyAwakeIn(), ['qq:900:group:100']);
+    t.mock.timers.tick(1);
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    store.forget(wake().id);
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    wake();
+    store.setSetting('lifeEnabled', false);
+    store.setSetting('lifeEnabled', true);
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    wake();
+    store.finishWake(alarm.id, 'cancelled');
+    rest();
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('released and quarantined wake events cannot admit ordinary follow-ups', () => {
+  const store = new Store(':memory:', true);
+  try {
+    store.schedule('Breakfast', 'life', Date.now() + 3_600_000, [], true, { keywords: ['awake'] });
+    const trigger = event(store, 'Are you awake?');
+    const claim = () => store.claim(10, true, true)!.batchId;
+    store.releaseBatch(claim());
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    for (let i = 0; i < 2; i++) store.failObservations(new Set([claim()]), 'rejected', Date.now());
+    assert.equal(store.event(trigger.id)?.status, 'quarantined');
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    event(store, 'Ordinary follow-up');
+    assert.equal(store.claim(10, true, true), undefined);
+  } finally { store.close(); }
+});

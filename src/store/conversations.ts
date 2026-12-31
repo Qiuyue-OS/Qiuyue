@@ -14,7 +14,7 @@ import {
 } from './queries.js';
 import { drawingMedia } from './drawing-provenance.js';
 import { sentMessageIds, withoutForgottenQuotes } from './quotes.js';
-import { actionFingerprint, characters, json, makeId, parse, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
+import { actionFingerprint, characters, json, makeId, parse, REST_IDLE_MS, restFollowUpSql, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
 
 // Older ledgers have no behavior bit. A conversation alone could be moderation.
@@ -588,8 +588,21 @@ export class ConversationStore {
       WHERE id=? AND NOT EXISTS (SELECT 1 FROM action_resolutions WHERE action_id=actions.id)`)
       .run(status, json(kept), conversation ?? null, actionId);
     if (!updated.changes) return;
+    const action = this.actionById(actionId);
+    // Only renew an existing interruption. Saying goodnight cannot undo resume_rest,
+    // whichever tool ran first. Unknown outcomes and administrative actions do not count.
+    if (!redacted && status === 'success' && action?.conversation
+      && (action.chatAction ?? legacyChatDelivery(action.kind, action.conversation, status, kept))) {
+      // Debounce or inference can outlast the deadline even for an on-time follow-up.
+      this.db.prepare(`UPDATE rest_attention SET expires_at=? WHERE conversation=?
+        AND (expires_at>? OR EXISTS (
+          SELECT 1 FROM action_triggers t JOIN events ON events.id=t.event_id
+          WHERE t.action_id=? AND events.conversation_ref=rest_attention.conversation
+            AND (events.id=rest_attention.event_id OR ${restFollowUpSql})
+        ))`).run(Date.now() + REST_IDLE_MS, action.conversation, action.createdAt, action.id);
+    }
     this.host.log('action_result', { id: actionId, status });
-    const action = this.actionById(actionId); if (action) this.host.notify({ kind: 'action', action });
+    if (action) this.host.notify({ kind: 'action', action });
   }
 
   hourlyActions(now = Date.now()) { return Number(this.db.prepare('SELECT count(*) AS n FROM actions WHERE created_at>?').get(now - 3_600_000)!.n); }

@@ -620,8 +620,10 @@ function KernelTasksCard({ tasksState, embedded = false }) {
       <div class="kernel-meta-box">
         <span class="kernel-meta-label">${t('Rest & next wake', '休息与下次唤醒')}</span>
         <div class="row wrap small kernel-wake">
-          <${Badge} kind=${rest.resting ? 'warn' : 'ok'}>${rest.resting ? t('Resting', '休息中') : t('Awake', '清醒')}<//>
-          ${rest.resting && rest.restingSince ? html`<span class="muted">${t('since', '始于')} ${duration(Date.now() - rest.restingSince)}</span>` : null}
+          <${Badge} kind=${rest.resting && !rest.temporarilyAwake ? 'warn' : 'ok'}>
+            ${rest.temporarilyAwake ? t('Temporarily awake', '暂时醒来') : rest.resting ? t('Resting', '休息中') : t('Awake', '清醒')}
+          <//>
+          ${rest.resting && !rest.temporarilyAwake && rest.restingSince ? html`<span class="muted">${t('since', '始于')} ${duration(Date.now() - rest.restingSince)}</span>` : null}
           ${rest.nextWake ? html`<span class="muted">· ${t('Next:', '下次:')} <strong>${rest.nextWake.title}</strong> (${time(rest.nextWake.dueAt, false)})</span>` : html`<span class="muted">· ${t('No wake scheduled', '无待执行唤醒')}</span>`}
         </div>
       </div>

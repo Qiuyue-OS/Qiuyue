@@ -169,7 +169,7 @@ A life wake the program offers when the digital life's chats have been quiet for
 _Avoid_: a fixed-frequency timer, a reminder to do a particular activity
 
 **Rest**:
-A period the digital life marks for itself, until an activity it has scheduled, during which no free-time wake comes and group chat not addressed to it waits. It may also name optional conditional `watch` cues (specific people, conversations, or keywords) that wake it early on a matching incoming event. Whenever something wakes its thinking, or the rest ends, the group chat still waiting comes together as a chat record.
+A period the digital life chooses until a scheduled activity. Free-time wakes stop, and ordinary group chat waits. A direct address or a match for optional `watch` cues (people, conversations, or keywords) can wake it temporarily in that conversation. It can follow the exchange, go back to resting, or get up early by ending the plan. A fresh wake or the end of rest brings the waiting chat together as a record.
 _Avoid_: quiet hours fixed by the operator, Agent pause
 
 **Generated Image**:
