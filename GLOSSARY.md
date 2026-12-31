@@ -45,7 +45,7 @@ An environment event that carries little information on its own, such as a notic
 _Avoid_: discarded noise, a connection heartbeat, an event that demands attention
 
 **Quarantined Event** (已搁置的消息):
-An environment event that failed again when tried on its own. It stays outside attention until the operator retries or dismisses it. It has not been perceived.
+An environment event that failed again when tried on its own. It stays outside attention until the operator retries or dismisses it, or the runtime recovers a group of events affected by a shared failure. It has not been perceived.
 _Avoid_: held, set aside (both refer to the rest backlog), processed
 
 **Perception Gap**:

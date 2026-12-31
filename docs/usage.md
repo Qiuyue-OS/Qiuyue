@@ -171,7 +171,9 @@ Check `health` in `status` or `tasks`. New messages continue to arrive during a 
 - **Retrying** (`retrying`) follows the provider's deadline or waits about 30 seconds, doubling to at most 15 minutes. Use `resume` to clear a local wait. Subscription cooldowns still apply.
 - **Daily limit reached** (`budget_exhausted`) lasts until midnight in `timeZone`.
 
-After an input refusal, a timeout or an unexplained failure, the runtime tries each affected message on its own. A second failure in isolation puts the message in quarantine so other conversations can continue. `health.quarantined` counts these messages even when attention is `ok`. They survive a restart. Retry returns one to the queue. Dismiss skips it without recording it as perceived. Use the separate forget command to delete its source. See [ADR-0038](adr/0038-recover-attention-and-quarantine-failing-events.md).
+After an input refusal, a timeout or an unexplained failure, the runtime tries each affected message on its own. A second failure in isolation puts the message in quarantine so other conversations can continue. `health.quarantined` counts these messages even when attention is `ok`. They survive a restart. Retry returns one to the queue. Dismiss skips it without recording it as perceived. Use the separate forget command to delete its source.
+
+If two different messages fail in isolation without a successful thought between them, check the model or gateway. The runtime slows down and shows **Retrying**. Correct the model or key, or run `resume` after fixing the service. If nothing is pending, the runtime tries the oldest affected message first. Once a thought succeeds, the remaining affected messages return to the queue in order. Earlier quarantines stay in place. Use `resume` if a manual key edit or environment change went undetected after restart. See [ADR-0038](adr/0038-recover-attention-and-quarantine-failing-events.md).
 
 ### Conversation policies (`policies`)
 

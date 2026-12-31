@@ -11,7 +11,9 @@ import { callControl, handleControl } from '../src/control.js';
 import { classifyError, providerRetryAt } from '../src/failure-policy.js';
 import { Monitor, type DisplayPacket } from '../src/monitor.js';
 import { LifeRuntime, inspectOfflineTasks } from '../src/runtime.js';
-import { Store } from '../src/store.js';
+import { Store, digest } from '../src/store.js';
+import { stableJson } from '../src/brain-observation.js';
+import { Credentials } from '../src/credentials.js';
 import { ManagedDaemon } from '../src/webui/daemon.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
@@ -231,7 +233,7 @@ test('the daily budget publishes one transition and reopens on the next local da
   } finally { await runtime.stop(); store.close(); }
 });
 
-for (const repair of ['key', 'model']) {
+for (const repair of ['key', 'model', '400 key']) {
   test('a running daemon binds the corrected ' + repair + ' on the next real model request', async t => {
     const dir = scratch(t);
     const configPath = join(dir, 'config.json');
@@ -242,8 +244,9 @@ for (const repair of ['key', 'model']) {
       const key = req.headers.authorization;
       requests.push({ model, key });
       if (key !== 'Bearer corrected' || model !== 'good') {
-        res.writeHead(repair === 'key' ? 401 : 404, { 'content-type': 'application/json' });
-        res.end(JSON.stringify({ error: { message: 'request refused' } }));
+        res.writeHead(repair === 'key' ? 401 : repair === 'model' ? 404 : 400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(repair === '400 key'
+          ? { message: keyRejection, status: 'INVALID_ARGUMENT' } : { error: { message: 'request refused' } }));
         return;
       }
       const chunk = {
@@ -267,7 +270,7 @@ for (const repair of ['key', 'model']) {
     const saveKey = (value: string) => writeFileSync(join(dir, cfg.credentialsFile), JSON.stringify({
       version: 1, credentials: { ATTENTION_FIXTURE_ONLY: value }, changes: [],
     }));
-    saveKey(repair === 'key' ? 'old-key' : 'corrected');
+    saveKey(repair === 'model' ? 'corrected' : 'old-key');
     writeFileSync(configPath, JSON.stringify(cfg));
     writeFileSync(join(dir, cfg.personaFile), 'Synthetic profile');
     const paths = WebUi.paths(configPath);
@@ -286,7 +289,7 @@ for (const repair of ['key', 'model']) {
       const prior = await status();
       assert.equal(prior.modelCallsToday, 1);
       assert.doesNotMatch(JSON.stringify(prior), /old-key|corrected/);
-      if (repair === 'key') saveKey('corrected');
+      if (repair !== 'model') saveKey('corrected');
       else { cfg.model.id = 'good'; writeFileSync(configPath, JSON.stringify(cfg)); }
       await t.waitFor(async () => {
         const next = await status();
@@ -401,4 +404,261 @@ test('quarantined rest backlogs stay out of both chronicle day counts and the ti
     assert.deepEqual(reader.chronicleDays(), []);
     assert.deepEqual(reader.chronicle().items, []);
   } finally { store.close(); }
+});
+
+const keyRejection = 'API key not valid. Please pass a valid API key.';
+const noCredit = 'Your credit balance is too low to access the Anthropic API.';
+
+test('provider account diagnostics in a 400 are distinct from quoted input and content refusals', () => {
+  for (const [message, category] of [[keyRejection, 'auth'], [noCredit, 'quota_or_rate_limit']] as const) {
+    const body = { message, status: 'INVALID_ARGUMENT' };
+    for (const error of [new Error('400: ' + JSON.stringify(body)), 'HTTP 400 ' + message,
+      { status: 400, message }, 'API error (400): ' + JSON.stringify({ error: body }), JSON.stringify({ error: { code: 400, ...body } })]) {
+      assert.equal(classifyError(error), category);
+    }
+    for (const error of [
+      'HTTP 400 content_filter: ' + message,
+      '400: ' + JSON.stringify({ error: { message: 'invalid input', prompt: message } }),
+      '400: ' + JSON.stringify({ error: { message, code: 'content_filter' } }),
+      '400: ' + JSON.stringify({ message: 'Refused user text "' + message + '"' }),
+      '400: "' + message + '"',
+      '400: ' + message + ' was not allowed in the user message.',
+    ]) assert.equal(classifyError(error), 'rejected');
+  }
+  assert.equal(classifyError('400: Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.'), 'quota_or_rate_limit');
+  assert.equal(classifyError('400: Unsupported parameter max_tokens'), 'rejected');
+});
+
+for (const restart of [false, true]) {
+  test('four normal messages wait through a 400 invalid key and all succeed after repair, restart=' + restart, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: start });
+    const dir = scratch(t), cfg = config();
+    cfg.credentialsFile = join(dir, 'credentials.json');
+    cfg.model.apiKeyEnv = 'SYNTHETIC_BAD_KEY';
+    const save = (value: string) => writeFileSync(cfg.credentialsFile, JSON.stringify({
+      version: 1, credentials: { SYNTHETIC_BAD_KEY: value }, changes: [],
+    }));
+    save('failed-value');
+    const db = join(dir, 'life.sqlite');
+    let store = new Store(db);
+    let calls = 0, repaired = false;
+    const answers: string[] = [];
+    const brain = stub(async observation => {
+      calls++;
+      if (!repaired) throw new Error('400: ' + JSON.stringify({ message: keyRejection, status: 'INVALID_ARGUMENT' }));
+      answers.push(...observation.events.map(item => item.text));
+      store.acknowledge(observation.batchId);
+    });
+    let runtime = new LifeRuntime(cfg, store, brain);
+    const messages = ['one', 'two', 'three', 'four'];
+    try {
+      runtime.start();
+      for (const text of messages) {
+        event(store, text); await step(runtime); await step(runtime);
+        t.mock.timers.tick(5_000);
+      }
+      assert.equal(calls, 1);
+      assert.equal(store.attentionHealth().state, 'model_unavailable');
+      assert.equal(store.attentionHealth().quarantined, 0);
+      assert.equal(store.pending(), 4);
+      if (restart) { await runtime.stop(); store.close(); }
+      save('fixed-value'); repaired = true;
+      if (restart) { store = new Store(db); runtime = new LifeRuntime(cfg, store, brain); runtime.start(); }
+      await step(runtime);
+      assert.deepEqual(answers, messages);
+      assert.equal(calls, 2);
+      assert.deepEqual(store.attentionHealth(), HEALTHY);
+    } finally { await runtime.stop(); store.close(); }
+  });
+}
+
+function failedService(t: TestContext, error: Error = new Error('400: unsupported parameter')) {
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const cfg = config(), dir = scratch(t);
+  const db = join(dir, 'life.sqlite');
+  cfg.credentialsFile = join(dir, 'credentials.json');
+  cfg.model.apiKeyEnv = 'SYNTHETIC_SERVICE_KEY';
+  cfg.limits.batchSize = 1;
+  const key = (value: string, other = '') => writeFileSync(cfg.credentialsFile, JSON.stringify({
+    version: 1, credentials: { SYNTHETIC_SERVICE_KEY: value, OTHER: other }, changes: [],
+  }));
+  key('secret-1');
+  let store = new Store(db), broken = true;
+  const answers: string[] = [];
+  const calls: string[] = [];
+  const brain = stub(async observation => {
+    const text = observation.events[0]!.text;
+    calls.push(text);
+    if (text === 'preempted') {
+      store.log('thought_preempted', { phase: 'calling' });
+      store.acknowledge(observation.batchId);
+      return;
+    }
+    if (broken || text.startsWith('bad')) throw error;
+    answers.push(text);
+    store.acknowledge(observation.batchId);
+  });
+  const makeRuntime = () => new LifeRuntime(cfg, store, brain, undefined, () => 0);
+  let runtime = makeRuntime();
+  runtime.start();
+  t.after(async () => { await runtime.stop(); store.close(); });
+  return {
+    get store() { return store; }, cfg, key, answers, calls,
+    repair() { broken = false; },
+    async restart(change?: () => void) {
+      await runtime.stop(); store.close();
+      change?.();
+      store = new Store(db); runtime = makeRuntime();
+      runtime.start(); await runtime.idle();
+    },
+    resume() { runtime.control('resume'); },
+    async tick() { await step(runtime); },
+    async next() {
+      const at = store.attentionHealth().resumesAt;
+      if (at && at > Date.now()) t.mock.timers.tick(at - Date.now());
+      await step(runtime);
+    },
+    async fail(text: string) {
+      const item = event(store, text);
+      await this.next(); await this.next();
+      assert.equal(store.event(item.id)?.status, 'quarantined');
+      return item.id;
+    },
+  };
+}
+
+test('two different isolated refusals throttle the queue, yet a good fourth message succeeds without intervention', async t => {
+  const f = failedService(t);
+  f.repair();
+  const first = await f.fail('bad one');
+  const second = await f.fail('bad two');
+  const health = f.store.attentionHealth();
+  assert.deepEqual(health, { state: 'retrying', category: 'rejected', since: start, resumesAt: start + 30_000, quarantined: 2 });
+  event(f.store, 'bad three'); event(f.store, 'good');
+  t.mock.timers.tick(29_999);
+  await f.tick(); assert.equal(f.calls.length, 4);
+  await f.restart();
+  assert.equal(f.calls.length, 4);
+  assert.equal(f.store.attentionHealth().resumesAt, health.resumesAt);
+  await f.next(); assert.equal(f.store.attentionHealth().resumesAt, Date.now() + 60_000);
+  await f.next(); assert.equal(f.store.attentionHealth().resumesAt, Date.now() + 120_000);
+  await f.next();
+  assert.deepEqual(f.answers, ['good']);
+  assert.equal(f.calls.length, 7);
+  assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 3 });
+  await f.restart(() => { f.cfg.model.id = 'different'; });
+  f.resume(); event(f.store, 'next'); await f.next(); await f.next();
+  assert.deepEqual(f.answers, ['good', 'next']);
+  for (const id of [first, second]) assert.equal(f.store.event(id)?.status, 'quarantined');
+});
+
+for (const cause of ['rejected', 'unknown', 'timeout'] as const) {
+  test('only the current ' + cause + ' streak returns after resume and success, even across restart', async t => {
+    const f = failedService(t, cause === 'timeout' ? new ThoughtTimeoutError(100) : new Error(cause === 'unknown' ? 'broken' : 'HTTP 400'));
+    const old = await f.fail('bad previous');
+    f.repair();
+    event(f.store, 'boundary'); await f.next();
+    const first = await f.fail('bad oldest');
+    const dismissed = await f.fail('bad dismissed');
+    const forgotten = await f.fail('bad forgotten');
+    const second = await f.fail('bad newest');
+    f.store.resolveQuarantined(dismissed, 'dismiss'); f.store.forget(forgotten);
+    assert.equal(f.store.attentionHealth().category, cause);
+    await f.restart();
+    event(f.store, 'preempted');
+    event(f.store, 'probe');
+    f.resume();
+    assert.equal(f.store.attentionHealth().quarantined, 3, 'an intervention alone cannot confirm recovery');
+    await f.next();
+    assert.equal(f.store.attentionHealth().quarantined, 3, 'a preemption cannot confirm recovery');
+    await f.next();
+    assert.deepEqual(f.answers, ['boundary', 'probe']);
+    assert.equal(f.store.attentionHealth().quarantined, 1);
+    assert.equal(f.store.event(old)?.status, 'quarantined');
+    assert.equal(f.store.event(dismissed)?.status, 'dismissed');
+    assert.equal(f.store.event(forgotten), undefined);
+    for (const id of [first, second]) {
+      assert.equal(f.store.event(id)?.status, 'pending');
+      assert.equal(attempts(f.store, id), 0);
+    }
+    assert.equal(f.store.pending(), 2);
+    assert.equal(f.store.claim(1)?.events[0]?.id, first);
+    assert.equal(f.store.claim(1)?.events[0]?.id, second);
+  });
+}
+
+for (const change of ['key', 'model', 'resume']) for (const restart of [false, true]) {
+  test('a general refusal recovers an otherwise empty queue after ' + change + ', restart=' + restart, async t => {
+    const f = failedService(t);
+    const messages = ['first', 'second', 'third', 'fourth'];
+    for (const message of messages) await f.fail(message);
+    assert.equal(f.store.attentionHealth().quarantined, 4);
+    f.key('secret-1', 'unrelated');
+    await f.tick();
+    assert.equal(f.calls.length, 8);
+    f.repair();
+    const repair = () => {
+      if (change === 'model') f.cfg.model.id = 'new-model';
+      if (change === 'key') f.key('secret-2');
+    };
+    if (restart) {
+      await f.restart(repair);
+      if (change === 'resume') assert.equal(f.calls.length, 8, 'an unrelated file edit cannot release the wait');
+    } else repair();
+    if (change === 'resume') f.resume();
+    for (let i = 0; i < 5; i++) await f.tick();
+    assert.deepEqual(f.answers, messages);
+    assert.equal(f.calls.length, 12);
+    assert.equal(f.store.pending(), 0);
+    assert.deepEqual(f.store.attentionHealth(), HEALTHY);
+  });
+}
+
+test('unrelated saved credentials and a plain restart cannot confirm recovery', async t => {
+  const f = failedService(t);
+  await f.fail('message-1');
+  await f.fail('message-2');
+  const values = JSON.stringify(f.store.db.prepare('SELECT * FROM settings').all());
+  for (const value of ['message-1', 'message-2', 'secret-1', digest('secret-1'), digest([stableJson(f.cfg.model), 'secret-1'])]) {
+    assert.ok(!values.includes(value));
+  }
+  const save = (name: string, value: string) => {
+    const keys = new Credentials({ file: f.cfg.credentialsFile });
+    keys.set(name, value, keys.revision);
+  };
+  f.repair();
+  await f.restart(() => save('OTHER', 'unrelated'));
+  assert.equal(f.calls.length, 4);
+  assert.equal(f.store.attentionHealth().state, 'retrying');
+  await f.restart(() => save(f.cfg.model.apiKeyEnv, 'secret-2'));
+  await f.tick(); await f.tick();
+  assert.deepEqual(f.answers, ['message-1', 'message-2']);
+});
+
+test('a still-refused probe stays quarantined when a later thought succeeds', async t => {
+  const f = failedService(t);
+  const persistent = await f.fail('bad input');
+  const interrupted = await f.fail('ordinary');
+  f.repair(); f.resume();
+  await f.next(); await f.next();
+  assert.equal(f.store.event(persistent)?.status, 'quarantined');
+  event(f.store, 'probe'); await f.next();
+  assert.equal(f.store.event(persistent)?.status, 'quarantined');
+  assert.equal(f.store.event(interrupted)?.status, 'pending');
+  await f.next();
+  assert.deepEqual(f.answers, ['probe', 'ordinary']);
+});
+
+test('an offline resume records a repair for the next successful thought', async t => {
+  const f = failedService(t);
+  await f.fail('first'); await f.fail('second');
+  const file = String(f.store.db.prepare('PRAGMA database_list').get()?.file);
+  f.repair();
+  await f.restart(() => {
+    const offline = new Store(file);
+    try { handleControl(offline, { args: ['resume'] }); }
+    finally { offline.close(); }
+  });
+  await f.tick();
+  assert.deepEqual(f.answers, ['first', 'second']);
 });

@@ -12,12 +12,34 @@ export function upstreamStatus(error: unknown) {
   return Number.isInteger(status) && status >= 400 && status < 600 ? status : null;
 }
 
+/** Some providers use 400 for account errors. Inspect only the provider's
+ * own diagnostic, never a substring of input echoed in a request or refusal. */
+function accountFailure(error: unknown): FailureCategory | undefined {
+  const e = error as { message?: string; code?: string; type?: string } | null;
+  let message = String(e?.message ?? error).trim().replace(/^(?:(?:HTTP(?:\/[\d.]+)?\s+)?400\b(?: Bad Request)?|(?:[\w -]+ )?API error \(400\))[:\s]*/i, '');
+  if (/content[_ -]?filter|content[_ -]?policy|safety[_ -]?(?:filter|block)/i.test([e?.code, e?.type, message].join(' '))) return;
+  if (message.startsWith('{')) {
+    try {
+      const body = JSON.parse(message);
+      const diagnostic = body.error ?? body;
+      if (typeof diagnostic.message !== 'string' || diagnostic.role || diagnostic.prompt || diagnostic.input || diagnostic.messages) return;
+      message = diagnostic.message.trim();
+    } catch { return; }
+  }
+  if (/^(?:API key (?:is )?not valid(?:\. Please pass a valid API key)?|invalid API key|API key is invalid|invalid x-api-key)\.?$/i.test(message)) return 'auth';
+  if (/^Your credit balance is too low to access the (?:[\w-]+ )?API\.?(?: Please go to Plans & Billing to upgrade or purchase credits\.)?$/i.test(message)) return 'quota_or_rate_limit';
+}
+
 export function classifyError(error: unknown): FailureCategory {
   if (error instanceof ThoughtTimeoutError || /^The thought exceeded limits\.runTimeoutMs \(\d+ ms\)\.$/.test(String(error))) return 'timeout';
   const status = upstreamStatus(error);
   if (status === 401 || status === 403) return 'auth';
   if (status === 402 || status === 429) return 'quota_or_rate_limit';
   if (status === 404) return 'not_found';
+  if (status === 400 || status === null) {
+    const account = accountFailure(error);
+    if (account) return account;
+  }
   const { message, code } = (error ?? {}) as { message?: string; code?: string };
   const detail = [code, message ?? String(error)].join(' ');
   // A token-window overflow has its own compaction path. A body-size limit alone is a rejected request.

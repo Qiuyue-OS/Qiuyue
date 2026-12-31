@@ -9,11 +9,13 @@ One rejected message used to return to the front of the queue every 30 seconds. 
 - Subscription cooldowns retain their account-specific deadlines. A refusal or signed-out account waits for a usable account. The existing interruption and account-change rules still apply, including any required administrative resume. An operator cannot override a provider cooldown or the daily budget.
 - At the daily call limit, stop dispatch until the next midnight in the configured time zone. The daily count includes reviews and compaction. Report `budget_exhausted` while the budget is spent. Each transition between health states emits one `attention_health` trace with timing, category and count, without message or provider text.
 
-Ordinary backoff and model waits belong to the running process. The event queue, isolation attempts, operator pause and daily call accounting survive a restart.
+Ordinary backoff and model waits belong to the running process. The event queue, isolation attempts, operator pause and daily call accounting survive a restart. A suspected service-wide problem also retains its backoff, as described below.
 
 ## Isolating input
 
-A provider refusal of the input (including HTTP 400, 413 or 422, excluding context-window overflow), a thought timeout or an unclassified error counts against the uncommitted events that entered the failed thought. A rejected input can be isolated on the next tick. Timeout and unclassified errors must first wait through backoff. Failures of credentials, quota, connectivity and servers never count against an event.
+Some providers use HTTP 400 for an invalid API key or insufficient account credit. Recognize these specific full diagnostics in the provider message or its error envelope before assigning input failures. Never search for a matching phrase inside a quoted prompt or a content-filter refusal.
+
+A provider refusal of the input (including other HTTP 400, 413 or 422 responses, excluding context-window overflow), a thought timeout or an unclassified error counts against the uncommitted events that entered the failed thought. A rejected input can be isolated on the next tick. Timeout and unclassified errors must first wait through backoff. Failures of credentials, quota, connectivity and servers never count against an event.
 
 Each affected event gets a separate thought in arrival order. During this pass new events wait in the queue through the end of the thought. Rest backlogs also take their own turn. An event that fails again on its own becomes a Quarantined Event. This favors a predictable bound and simple restart recovery over partitioning a failed batch into successive groups.
 
@@ -21,8 +23,18 @@ For **N** uncommitted events, isolation schedules **at most N additional first m
 
 [Completed turns](0024-keep-what-happened-in-the-working-context.md) remain perceived even when a later request fails. Only claims still processing in entered batches count. Queued steering that never entered returns untouched. Isolation never changes an [external action outcome](0008-preserve-unknown-action-outcomes.md) or retries an action.
 
+## Distinguishing a shared failure from bad input
+
+Two **different** events quarantined in succession, without a successful main thought between them, suggest a shared cause. Two is the earliest point at which a single bad message cannot explain all the failures. From the second quarantine onward, report `retrying` with the failure category and apply the existing exponential backoff even to rejections. The next eligible message still gets a turn after the wait. Without an operator change, a successful thought ends the streak and leaves its quarantines intact.
+
+A change to the main model settings or effective credential, or an administrative `resume`, starts a recovery attempt. Keep the current streak's members in quarantine until a main thought succeeds. If the queue is empty, return only the oldest surviving member to pending to test the repair. Interruption, preemption and a failed call do not confirm recovery. After success, return the other eligible members to pending with fresh attempt counts. The scheduler uses the original timestamps and insertion order. Exclude earlier streaks, messages that have since failed again in isolation and anything dismissed or forgotten.
+
+For **K** eligible quarantined events, one intervention can add at most **2 × K** first model calls, including the trial if needed. Each member is admitted once with fresh attempts and can receive at most one isolated retry. The normal per-run allowance still applies, giving at most **2 × K × T** charged calls with a finite turn limit. This is in addition to the initial isolation bound. There is no repeated trial on an empty queue without another intervention.
+
+Persist only event IDs, scheduling metadata, a revision of non-secret model settings and the selected credential's edit time. The credential value and its fingerprint never enter the database. Live comparisons use the effective credential in memory. On restart, use the selected entry's change history when available. A hand-edited file with no history supplies only a file modification time, so a rewrite while the daemon is down can look like a repair. An unchanged environment binding has no edit history. Use `resume` when an edit cannot be detected.
+
 ## Storage and administration
 
 The additive v2 migration gives existing events zero attempts and empty category and quarantine time. It leaves statuses intact. There is no second copy of the message. [Forgetting](0003-separate-runtime-control-from-social-requests.md) follows the original source graph and removes the event with its metadata. Quarantined rows survive retention, remain out of pending and processed counts, and stay out of chat lookups, review and chronicle ranges.
 
-Only the operator can inspect a redacted preview, retry with a fresh attempt count or dismiss. Dismissal keeps the source until normal retention or forgetting, without recording perception. Neither operation changes pause or model waits. [Limited Life sessions](0037-limited-life-access.md) have no access. Before downgrading, resolve quarantined events using the current version. Older runtimes do not provide quarantine controls.
+Only the operator can inspect the redacted list, request a manual retry or dismiss an event. Dismissal keeps the source until normal retention or forgetting, without recording perception. Neither operation changes pause or model waits. [Limited Life sessions](0037-limited-life-access.md) have no access. Before downgrading, resolve quarantined events using the current version. Older runtimes do not provide quarantine controls.
