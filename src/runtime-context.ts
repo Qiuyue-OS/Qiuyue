@@ -35,10 +35,8 @@ export function developmentBudgets(entries: Memory[], { scopeChars: limit, entry
   });
 }
 
-/** At most ten older unresolved attempts accompany the recent window. Already
- * shown unknowns still receive a correction when they fall outside both windows.
- * Optional `perKindCap` bounds repetitive non-unknown completed actions of a single
- * kind so housekeeping tools cannot crowd out recent chat actions or flood runtime_data. */
+// Keep recent receipts and corrections to previously shown outcomes. Older attempts
+// remain available through inspect_actions without following the Agent into every chat.
 export function runtimeActions(
   store: Store,
   shown?: RuntimeSnapshot,
@@ -66,8 +64,6 @@ export function runtimeActions(
     recent = store.actions(10);
   }
   const ids = new Set(recent.map(action => action.id));
-  const unresolved = store.queryActions({ status: 'unknown', limit: 20 })
-    .filter(action => !ids.has(action.id)).slice(0, 10);
   const previous = (shown?.actualActions ?? []) as Pick<Action, 'id' | 'status'>[];
   for (const action of previous) if (action.status === 'unknown') ids.add(action.id);
   // Use only the public status and reason. A resolution is not a remote receipt.
@@ -75,7 +71,6 @@ export function runtimeActions(
   const resolved = new Set(resolutions.map(action => action.id));
   return [
     ...recent.filter(action => !resolved.has(action.id)).map(action => actionSummary(action, 2000, secrets)),
-    ...unresolved.map(action => actionSummary(action, 240, secrets)),
     ...resolutions,
   ];
 }

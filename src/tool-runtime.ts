@@ -376,7 +376,10 @@ export class ToolRuntime {
   constructor(readonly config: Config, readonly store: Store, readonly context: () => ThoughtContext, private extensions: ToolExtensions = emptyExtensions, private namespace?: string) {}
   async executeAppTool(tool: PluginTool, ...[id, args, parent, update]: Parameters<AgentTool['execute']>) {
     const ms = this.config.limits.toolTimeoutMs;
-    if (ms == null) return tool.execute(id, args, parent, update);
+    if (ms == null) {
+      const work = tool.execute(id, args, parent, update);
+      return tool.readOnly && parent ? waitFor(work, parent) : work;
+    }
     const controller = new AbortController();
     const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
     const actions = new Map<string, TrackedAction>();
@@ -386,10 +389,10 @@ export class ToolRuntime {
     ))));
     try {
       const work = appCall.run(scope, () => tool.execute(id, args, signal, update));
-      // Forward parent cancellation to the App, but give it until the original deadline to report the outcome.
-      return await waitFor(work, controller.signal);
+      // Only writes may need the remaining deadline to return a receipt after cancellation.
+      return await waitFor(work, tool.readOnly ? signal : controller.signal);
     } catch (error) {
-      if (!controller.signal.aborted) throw error;
+      if (tool.readOnly || !controller.signal.aborted) throw error;
       // Let immediate abort handlers report a definite outcome before taking the receipt snapshot.
       if (actions.size) await nextTurn();
       const unsent = ui('No external action was dispatched.', '没有发出对外操作。');
@@ -410,7 +413,6 @@ export class ToolRuntime {
         tracked.settledByTimeout = true;
         outcomes.push({ id: actionId, status, result });
       }
-      if (tool.readOnly) throw error;
       const message = controller.signal.reason.message;
       if (!outcomes.length) throw new ActionNotDispatchedError(`${message} ${unsent}`);
       const outcome = outcomes.find(item => item.status === 'unknown') ?? outcomes.at(-1)!;

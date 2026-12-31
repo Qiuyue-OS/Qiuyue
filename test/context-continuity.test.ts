@@ -42,7 +42,7 @@ function smallWindow(f: ReturnType<typeof fixture>) {
 let sends = 0;
 const longSend = (label: string, repeat = 1100) => answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(repeat)}${label}`) }));
 
-test('older unknown actions reach the model with the same redacted headers and nested values as inspected receipts', async () => {
+test('unknown actions use the same bounded recent window and redaction as other receipts', async () => {
   const { store, brain, faux, sent } = fixture();
   try {
     const { action } = store.beginAction('old', 'send', {
@@ -54,7 +54,7 @@ test('older unknown actions reach the model with the same redacted headers and n
       'Outcome still unconfirmed',
     ].join('\r\n') });
     for (let i = 0; i < 12; i++) {
-      const next = store.beginAction('new-' + i, 'other', { i }, []).action;
+      const next = store.beginAction('new-' + i, 'send', { i }, []).action;
       store.finishAction(next.id, 'success', { ok: true });
     }
     assert.ok(!store.actions(10).some(item => item.id === action.id));
@@ -66,12 +66,11 @@ test('older unknown actions reach the model with the same redacted headers and n
     assert.ok(typeof content === 'string');
     const data = JSON.parse(content.slice('<runtime_data>'.length, -'</runtime_data>'.length));
     const shown = data.actualActions.find((item: { id: string }) => item.id === action.id);
-    assert.equal(shown.status, 'unknown');
+    assert.equal(shown, undefined);
     assert.doesNotMatch(JSON.stringify(request), /private-/);
     const original = store.actionById(action.id)!;
     const inspected = store.inspectActionRedacted(action.id)!.action;
     const summary = actionSummary(original, 240);
-    assert.deepEqual(shown, summary);
     assert.deepEqual(summary, {
       id: action.id, kind: action.kind, createdAt: action.createdAt, status: 'unknown',
       args: inspected.args, result: inspected.result,
@@ -85,7 +84,7 @@ test('older unknown actions reach the model with the same redacted headers and n
   } finally { store.close(); }
 });
 
-test('runtime_data removes header arrays and bare credentials from complete receipts before either preview limit', async t => {
+test('runtime_data removes header arrays and bare credentials before previewing recent receipts', async t => {
   const { cfg, store, tools, faux } = fixture();
   const dir = mkdtempSync(join(tmpdir(), 'runtime-receipts-'));
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -111,12 +110,7 @@ test('runtime_data removes header arrays and bare credentials from complete rece
     return action.id;
   };
   const older = [pairs, pairs.flat(), pairs.map(([name, value]) => ({ name, value })), pairs.map(([key, val]) => ({ key, val }))].map(pending);
-  for (let i = 0; i < 11; i++) {
-    const next = store.beginAction('new-' + i, 'other', { i }, []).action;
-    store.finishAction(next.id, 'success', { ok: true });
-  }
   const recent = pending(pairs, 4);
-  assert.ok(!store.actions(10).some(action => older.includes(action.id)));
   event(store, 'Any unconfirmed attempts?');
   let request: Message[] = [];
   faux.setResponses([context => { request = structuredClone(context.messages); return answer('Wait for verification'); }]);
@@ -161,15 +155,18 @@ test('runtime_data and both inspect_actions views clean prefixed and cut-off hea
     `[{"key":"Proxy-Authorization","val":"custom ${remote}`,
     `HAR: {"value":"sid=${remote}","name":"Cookie"`,
   ];
-  const ids = fragments.map((fragment, i) => {
+  const ids: string[] = [];
+  let runtime = '';
+  // Exercise every shape in the recent window, including the delta after the first ten.
+  for (const [i, fragment] of fragments.entries()) {
     const { action } = store.beginAction('partial-' + i, 'send', { text: fragment }, []);
     store.finishAction(action.id, 'unknown', { message: fragment });
-    return action.id;
-  });
-  event(store, 'Check the receipts');
-  let runtime = '';
-  faux.setResponses([context => { runtime = JSON.stringify(snapshots(context.messages)); return answer('Wait for confirmation'); }]);
-  await brain.run(store.claim(10)!);
+    ids.push(action.id);
+    if (ids.length % 10 && ids.length < fragments.length) continue;
+    event(store, 'Check the receipts');
+    faux.setResponses([context => { runtime = JSON.stringify(snapshots(context.messages)); return answer('Wait for confirmation'); }]);
+    await brain.run(store.claim(10)!);
+  }
   const inspect = tools.current().find(tool => tool.name === 'inspect_actions')!;
   const summary = JSON.stringify((await inspect.execute('summary', {})).content);
   for (const id of ids) {

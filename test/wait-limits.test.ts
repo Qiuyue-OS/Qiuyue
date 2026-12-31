@@ -24,6 +24,27 @@ import { TestWebUi } from './webui-server.js';
 const parameters = { type: 'object', properties: {} };
 const never = () => new Promise<never>(() => {});
 
+test('cancelling a read stops waiting even when the App ignores the signal', { timeout: 3000 }, async () => {
+  const f = fixture(undefined, undefined, undefined, () => [defineApp({
+    id: 'slow', apiVersion: 3,
+    setup(ctx) {
+      ctx.tool({ name: 'slow_read', description: 'Read', parameters, readOnly: true, execute: never });
+    },
+  })]);
+  try {
+    f.brain.thought.lifeOnly = false;
+    for (const deadline of [60_000, null]) {
+      f.cfg.limits.toolTimeoutMs = deadline;
+      const parent = new AbortController();
+      const work = f.tools.current().find(tool => tool.name === 'slow_read')!.execute('read', {}, parent.signal);
+      await tick();
+      parent.abort(new Error('Stop reading'));
+      await assert.rejects(work, /Stop reading/);
+    }
+    assert.equal(f.store.actions().length, 0);
+  } finally { await f.plugins.stop(); f.store.close(); }
+});
+
 test('a stalled read-only app tool times out and the same thought continues', { timeout: 3000 }, async () => {
   let signal: AbortSignal | undefined;
   const f = fixture(undefined, undefined, undefined, () => [defineApp({

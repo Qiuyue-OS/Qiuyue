@@ -525,7 +525,7 @@ test('separate conversations can schedule distinct commitments after silent thou
   } finally { f.store.close(); }
 });
 
-test('runtime_data.actualActions caps repetitive non-send completed tools while preserving chat sends and all unknown outcomes', async () => {
+test('runtime_data.actualActions caps repetitive non-send completed tools while preserving recent chat sends and unknown outcomes', async () => {
   const f = fixture();
   try {
     const src = event(f.store, 'Source');
@@ -547,7 +547,7 @@ test('runtime_data.actualActions caps repetitive non-send completed tools while 
     await f.brain.run(f.store.claim(10)!);
     assert.equal(snapshotActions.filter(a => a.kind === 'qq_main__set_group_ban').length, 2, 'non-send tool capped at 2 completed entries');
     assert.ok(snapshotActions.some(a => a.id === sent1.id), 'earlier chat send must remain visible');
-    assert.ok(snapshotActions.some(a => a.id === unk.id && a.status === 'unknown'), 'unknown outcome must never be dropped');
+    assert.ok(snapshotActions.some(a => a.id === unk.id && a.status === 'unknown'), 'recent unknown send remains visible');
   } finally { f.store.close(); }
 });
 

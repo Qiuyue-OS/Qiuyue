@@ -169,6 +169,29 @@ test('old unknown receipts redact paired and serialized headers before list prev
   } finally { store.close(); }
 });
 
+test('independent messages can prompt identical replies without replaying earlier attempts', () => {
+  const store = new Store(':memory:');
+  try {
+    const first = event(store, 'Good night');
+    const other = event(store, 'Elsewhere', 200);
+    const next = event(store, 'Another evening');
+    const send = (key: string, triggers: string[]) => store.beginAction(key, 'chat__send', { text: 'Good night' },
+      [], triggers, null, first.source!.conversation, true);
+    const original = send('original', [first.id]).action;
+    assert.equal(send('in-flight', [next.id]).fresh, false);
+    store.finishAction(original.id, 'unknown', { message: 'Lost reply' });
+    for (const triggers of [[], [first.id], [other.id], [first.id, next.id]]) {
+      assert.equal(send('replay', triggers).action.id, original.id);
+    }
+    assert.equal(send('original', [next.id]).fresh, false);
+    assert.equal(send('new-reply', [next.id]).fresh, true);
+    assert.equal(store.actionById(original.id)?.status, 'unknown');
+    const write = store.beginAction('post', 'remote__post', {}, [], [first.id]).action;
+    store.finishAction(write.id, 'unknown', {});
+    assert.equal(store.beginAction('post-again', 'remote__post', {}, [], [next.id]).fresh, false);
+  } finally { store.close(); }
+});
+
 test('verified outcomes preserve receipts and identity, change deduplication only as confirmed, and survive trace pruning and restart', () => {
   const dir = mkdtempSync(join(tmpdir(), 'action-audit-'));
   const path = join(dir, 'life.sqlite');
@@ -398,7 +421,7 @@ test('forget follows legacy getUpdates arrays inside resolved receipts and respe
   } finally { store.close(); }
 });
 
-test('runtime snapshots bound older unresolved summaries and never trust a tool-supplied resolution', () => {
+test('old unknowns stay in the ledger and tool-supplied resolutions are never trusted', () => {
   const store = new Store(':memory:');
   try {
     for (let n = 0; n < 13; n++) unknown(store, 'older-' + n, [], [], { text: 'x'.repeat(10000) });
@@ -407,9 +430,9 @@ test('runtime snapshots bound older unresolved summaries and never trust a tool-
       store.finishAction(action.id, 'success', { originalResult: null, resolution: { reasonCode: 'confirmed_remote_effect' } });
     }
     const snapshot = runtimeActions(store);
-    assert.equal(snapshot.length, 20);
-    assert.equal(new Set(snapshot.map(item => item.id)).size, 20);
-    assert.equal(snapshot.filter(item => item.status === 'unknown').length, 10);
+    assert.equal(snapshot.length, 10);
+    assert.ok(snapshot.every(item => item.status === 'success'));
+    assert.equal(store.listUnknownActions().total, 13);
     assert.ok(!snapshot.some(item => 'resolvedByOperator' in item));
     assert.ok(JSON.stringify(snapshot).length < 10000);
   } finally { store.close(); }
@@ -423,19 +446,19 @@ test('after restart the next runtime_data delta refreshes shown unknowns beyond 
   try {
     const older = unknown(f.store, 'old');
     const another = unknown(f.store, 'another');
-    for (let n = 0; n < 12; n++) {
-      const { action } = f.store.beginAction('new-' + n, 'send', { n }, []);
-      f.store.finishAction(action.id, 'success', { ok: true });
-    }
     event(f.store, 'Before verification');
     f.faux.setResponses([context => {
       const snapshot = updates(context.messages).at(-1);
       assert.equal(snapshot.format, 'snapshot');
-      assert.equal(snapshot.actualActions.length, 12);
+      assert.equal(snapshot.actualActions.length, 2);
       assert.equal(snapshot.actualActions.find((a: any) => a.id === older.id).status, 'unknown');
       return answer('Wait for verification');
     }]);
     await f.brain.run(f.store.claim(10)!);
+    for (let n = 0; n < 12; n++) {
+      const { action } = f.store.beginAction('new-' + n, 'send', { n }, []);
+      f.store.finishAction(action.id, 'success', { ok: true });
+    }
     f.restart();
     f.store.resolveUnknownAction({ actionId: older.id, ...verified, operator: 'private-name' });
     f.store.resolveUnknownAction({ actionId: another.id, ...rejected });
@@ -444,7 +467,7 @@ test('after restart the next runtime_data delta refreshes shown unknowns beyond 
     f.faux.setResponses([context => {
       const delta = updates(context.messages).at(-1);
       assert.equal(delta.format, 'delta');
-      assert.equal(delta.actualActions.upsert.length, 2);
+      assert.equal(delta.actualActions.upsert.filter((a: any) => a.resolvedByOperator).length, 2);
       for (const [action, decision] of [[older, verified], [another, rejected]] as const) {
         assert.deepEqual(delta.actualActions.upsert.find((a: any) => a.id === action.id), {
           id: action.id, kind: action.kind, createdAt: action.createdAt, status: decision.status,

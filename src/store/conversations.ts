@@ -547,12 +547,18 @@ export class ConversationStore {
         if (existing.fingerprint !== fingerprint) throw new Error('The same action key cannot be used for different actions.');
         return { action: readActionRow(existing), fresh: false };
       }
-      const unknown = this.db.prepare("SELECT * FROM actions WHERE fingerprint=? AND status IN ('pending','unknown') LIMIT 1").get(fingerprint);
-      if (unknown) return { action: readActionRow(unknown), fresh: false };
-      for (const trigger of triggers) {
-        const completed = this.db.prepare("SELECT a.* FROM actions a JOIN action_triggers t ON t.action_id=a.id WHERE a.fingerprint=? AND a.status='success' AND t.event_id=? LIMIT 1").get(fingerprint, trigger);
-        if (completed) return { action: readActionRow(completed), fresh: false };
-      }
+      // An independent message in the target conversation can prompt the same reply again.
+      // Keep replays, in-flight dispatches and unconfirmed non-chat writes tied to their receipt.
+      const target = (message ? message.effect === 'send' : chatAction) ? conversation : undefined;
+      const prior = this.db.prepare(`WITH triggers(id) AS (SELECT value FROM json_each(:triggers))
+        SELECT a.* FROM actions a WHERE a.fingerprint=:fingerprint AND a.status IN ('pending','unknown','success')
+          AND (a.status='pending'
+            OR (a.status='unknown' AND (a.chat_action IS NOT 1 OR a.conversation IS NOT :target OR NOT EXISTS (
+              SELECT 1 FROM events WHERE id IN triggers AND conversation_ref=:target AND kind='message'
+                AND json_extract(source,'$.own')=0)))
+            OR EXISTS (SELECT 1 FROM action_triggers WHERE action_id=a.id AND event_id IN triggers))
+        LIMIT 1`).get({ fingerprint, triggers: json(triggers), target: target ?? null });
+      if (prior) return { action: readActionRow(prior), fresh: false };
       if (hourlyLimit != null && this.hourlyActions() >= hourlyLimit) throw new Error('The external action rate limit has been reached.');
       const actionId = makeId('a');
       // The fingerprint keeps the call as made; the ledger keeps it without the words of a forgotten message it quotes.
