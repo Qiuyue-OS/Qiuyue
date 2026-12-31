@@ -1010,7 +1010,7 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.ok(htmlText.includes(lang === 'zh' ? '应用与账号' : 'Apps &amp; accounts'), `${lang}: page heading`);
       assert.ok(htmlText.includes(lang === 'zh' ? '线上生活' : 'Social'), `${lang}: social category filter`);
       assert.ok(htmlText.includes(lang === 'zh' ? '添加应用' : 'Add Apps'), `${lang}: unified catalog tab`);
-      assert.ok(root.querySelector('.page-sections a[href="#/participation"]'), 'group policy setup is available before connecting any accounts');
+      assert.equal(root.querySelectorAll('.page-sections').length, 0, 'Apps opens directly on its own tabs');
       assert.ok(root.querySelector('.app-card a[href="#/participation/telegram/telegram_main"]'), 'disabled chat accounts can configure rules');
       assert.equal(root.querySelector('.app-card a[href*="bili_main"]'), null);
 

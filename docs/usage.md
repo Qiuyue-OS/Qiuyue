@@ -429,7 +429,9 @@ A connected browser can read the same private conversation and shared artwork an
 
 #### Set up group participation
 
-Open **Apps & accounts → Group participation** and select a recent group, channel or thread, or enter the canonical reference provided by the App. The illustrated chat stays local. Review the rule, confirm the save and follow the activation instructions before joining the group through its platform. All modes receive and store messages, and the selected model may process them remotely. **Wake when addressed** still permits spontaneous speech. **Observe only** blocks outgoing social actions. See [conversation policies](#conversation-policies-policies).
+In **Apps & accounts**, select **Group participation** on a chat account’s row to see its conversations. To see conversations across accounts or set a rule before connecting an account, open **Configuration → Conversation policies → Group participation**.
+
+Select a recent group, channel or thread, or enter the canonical reference provided by the App. The illustrated chat stays local. Review the rule, confirm the save and follow the activation instructions before joining the group through its platform. All modes receive and store messages, and the selected model may process them remotely. **Wake when addressed** still permits spontaneous speech. **Observe only** blocks outgoing social actions. See [conversation policies](#conversation-policies-policies).
 
 ### Model pricing
 

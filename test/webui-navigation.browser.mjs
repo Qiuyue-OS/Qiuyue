@@ -18,6 +18,7 @@ const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.met
 installStaticPackageApp(join(dir, 'apps'), 'local-chat');
 installStaticMockQqApp(join(dir, 'apps'));
 raw.apps = { desk: { app: 'local-chat', accountId: 'main', enabled: true } };
+raw.policies.conversations['local:other:group:music'] = 'observe-only';
 raw.socket = 's';
 raw.identity.name = 'Robin';
 raw.model.id = 'gpt-4.1-mini';
@@ -71,7 +72,7 @@ async function open(width, height, colorScheme, lang = 'en') {
   return page;
 }
 
-const parents = { participation: 'apps', access: 'config' };
+const parents = { participation: 'config', access: 'config' };
 const headings = {
   now: 'Life chronicle', library: 'Apps', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
   gallery: 'Gallery', apps: 'Apps & accounts', participation: 'Group participation', models: 'Models & credentials',
@@ -92,6 +93,16 @@ const configSections = {
   limits: 'Pace and limits', budgets: 'Context & memory budgets', fading: 'Memory fading', webui: 'WebUI & apps runtime', files: 'File paths',
 };
 const promptViews = { edit: 'Preferences', preview: 'Final prompt preview', context: 'Working Context', history: 'Versions' };
+
+async function checkSections(page, id) {
+  const sections = page.locator('.page-sections');
+  if (id === 'config' || id === 'access') {
+    assert.equal(await sections.locator('[aria-current=page]').getAttribute('href'), '#/' + id);
+    assert.equal(await sections.locator('a').count(), 2);
+  } else {
+    assert.equal(await sections.count(), 0, id);
+  }
+}
 
 async function visitAll() {
   const page = await open(1440, 900, 'light');
@@ -153,9 +164,7 @@ async function visitAll() {
       }
       const active = page.locator(id === 'library' ? '.area-link[aria-current=page]' : daily ? '.daily-nav [aria-current=page]' : '.side nav a.active[aria-current=page]');
       assert.equal(await active.getAttribute('href'), '#/' + (parents[id] ?? id), route);
-      const local = page.locator('.page-sections a[aria-current=page]');
-      if (parents[id] || Object.values(parents).includes(id)) assert.equal(await local.getAttribute('href'), '#/' + id, route);
-      else assert.equal(await local.count(), 0, route);
+      await checkSections(page, id);
       await page.waitForFunction(title => document.title.startsWith(title + ' · '), id === 'models' ? 'Models & keys' : id === 'now' ? 'Now' : expected);
     }
     console.log(route, expected, selectedTab ?? '');
@@ -182,15 +191,16 @@ async function keyboard(lang, mobile) {
     }
     assert.fail('Did not reach ' + locator);
   };
-  const go = async (link, id, name, backwards = false) => {
+  const go = async (link, path, name, backwards = false) => {
+    const [id] = path.split('/');
     await tabTo(link, backwards);
     await keys.press('Enter');
-    await page.waitForURL(base + '/#/' + id);
+    await page.waitForURL(base + '/#/' + path);
     await page.locator('main h1[tabindex="-1"]:focus').waitFor();
     assert.equal(await page.locator('main h1').innerText(), name);
     assert.equal(await page.evaluate(() => scrollY), 0);
     assert.equal(await page.locator('.side nav [aria-current=page]').getAttribute('href'), '#/' + (parents[id] ?? id));
-    assert.equal(await page.locator('.page-sections [aria-current=page]').getAttribute('href'), '#/' + id);
+    await checkSections(page, id);
   };
   assert.equal(await page.locator('h1:focus').count(), 0, 'first load');
   if (mobile) {
@@ -238,27 +248,30 @@ async function keyboard(lang, mobile) {
     assert.equal(await page.getByRole('dialog').count(), 0);
     assert.equal(await page.evaluate(() => window.returnedToMenu), false);
   }
-  const pairs = [
-    ['apps', text('Apps & accounts', '应用与账号'), 'participation', text('Group participation', '群聊参与'), text('Group participation', '在群里，怎么参与？')],
-    ['config', text('Configuration', '运行配置'), 'access', text('Life access', '生活访问')],
-  ];
-  for (const [parent, label, child, childLabel, heading = childLabel] of pairs) {
-    if (parent !== 'apps') {
-      if (mobile) {
-        await tabTo(trigger, true);
-        await keys.press('Enter');
-      }
-      await go(nav.getByRole('link', { name: label, exact: true }), parent, label, !mobile);
-    }
-    const sections = page.locator('.page-sections');
-    await go(sections.getByRole('link', { name: childLabel, exact: true }), child, heading);
-    if (child === 'participation') await assertIconAligned(page.locator('.participation-disclosure'));
-    if (!mobile) {
-      console.log(await sections.ariaSnapshot());
-      if (child === 'participation') console.log(await nav.ariaSnapshot());
-    }
-    await go(sections.getByRole('link', { name: label, exact: true }), parent, label);
+  const participation = text('Group participation', '群聊参与');
+  const heading = text('Group participation', '在群里，怎么参与？');
+  const config = text('Configuration', '运行配置');
+  const access = text('Life access', '生活访问');
+  const picker = page.locator('.participation-target select');
+  const choices = () => picker.evaluate(select => [...select.options].map(option => option.value).filter(Boolean));
+  await go(page.locator('.app-card').getByRole('link', { name: participation }), 'participation/local/desk', heading);
+  await assertIconAligned(page.locator('.participation-disclosure'));
+  assert.deepEqual(await choices(), ['local:main:group:book']);
+  await go(page.locator('.participation-disclosure a'), 'config/policies', config);
+  await go(page.locator('.config-results').getByRole('link', { name: participation }), 'participation', heading);
+  assert.deepEqual(await choices(), ['local:main:group:book', 'local:other:group:music']);
+  if (mobile) {
+    await tabTo(trigger, true);
+    await keys.press('Enter');
   }
+  await go(nav.getByRole('link', { name: config, exact: true }), 'config', config, !mobile);
+  const sections = page.locator('.page-sections');
+  await go(sections.getByRole('link', { name: access, exact: true }), 'access', access);
+  if (!mobile) {
+    console.log(await sections.ariaSnapshot());
+    console.log(await nav.ariaSnapshot());
+  }
+  await go(sections.getByRole('link', { name: config, exact: true }), 'config', config);
   await tabTo(page.getByRole('tab', { name: text('Settings', '配置项'), exact: true }));
   await keys.press('ArrowRight');
   await page.waitForURL(base + '/#/config/raw');
@@ -357,7 +370,7 @@ async function drafts() {
     return select.getBoundingClientRect().bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
   });
   assert.ok((await manual.boundingBox()).y > outlineBottom, 'Manual input must clear the conversation picker’s focus outline');
-  await testDraft('participation/local/desk', manual, page.locator('.page-sections a[href="#/apps"]'));
+  await testDraft('participation/local/desk', manual, page.locator('.side nav a[href="#/apps"]'));
   await page.goto(base + '/#/config');
   await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator('.page-sections a[href="#/access"]'));
   await testDraft('access', page.getByLabel('Device name', { exact: true }), page.locator('.page-sections a[href="#/config"]'));

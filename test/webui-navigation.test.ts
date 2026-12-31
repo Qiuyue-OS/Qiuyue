@@ -17,21 +17,36 @@ test('Now and Memory are daily pages, people stay within Memory, legacy links st
   const people = parseRoute('#/memories/people');
   assert.equal(people.entryId, 'memories');
   assert.equal(people.subtab, 'people');
-  for (const [parent, child] of [['apps', 'participation'], ['config', 'access']]) {
-    for (const id of [parent, child]) {
-      const route = parseRoute('#/' + id);
-      assert.ok(route.page);
-      assert.equal(route.page.id, id);
-      assert.equal(route.entryId, parent);
-      assert.deepEqual(route.sections.map(item => item.id), [parent, child]);
-      assert.equal(route.replace, undefined);
-    }
+  for (const id of ['config', 'access']) {
+    const route = parseRoute('#/' + id);
+    assert.ok(route.page);
+    assert.equal(route.page.id, id);
+    assert.equal(route.entryId, 'config');
+    assert.deepEqual(route.sections.map(item => item.id), ['config', 'access']);
+    assert.equal(route.replace, undefined);
   }
   assert.deepEqual(parseRoute('#/overview/timeline'), { ...parseRoute('#/now/timeline'), replace: '#/now/timeline' });
   assert.deepEqual(parseRoute('#/prompt'), parseRoute('#/persona/prompt'));
   assert.deepEqual(parseRoute('#/plugins/view:desk'), { ...parseRoute('#/apps/view:desk'), replace: '#/apps/view:desk' });
   assert.deepEqual(parseRoute('#/unknown'), parseRoute(''));
-  assert.equal(parseRoute('#/participation/local/desk').detail, 'desk');
+});
+
+test('group participation is a configuration detail reachable by global and scoped links', () => {
+  assert.deepEqual(parseRoute('#/apps').sections.map(item => item.id), ['apps']);
+  for (const [path, platform, instance] of [
+    ['#/participation', '', ''],
+    ['#/participation/local', 'local', ''],
+    ['#/participation/local/desk', 'local', 'desk'],
+  ] as const) {
+    const route = parseRoute(path);
+    assert.ok(route.page);
+    assert.equal(route.page.id, 'participation');
+    assert.equal(route.entryId, 'config');
+    assert.deepEqual(route.sections, []);
+    assert.equal(route.replace, undefined);
+    assert.equal(route.subtab, platform);
+    assert.equal(route.detail, instance);
+  }
 });
 
 test('a non-JSON 200 cannot confirm a write and a timed out request is never repeated', async t => {

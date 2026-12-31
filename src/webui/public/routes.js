@@ -23,11 +23,11 @@ const pages = [
   { id: 'library', group: 'daily', utility: true, label: () => t('Apps', '应用'), icon: 'apps', Page: AppLibrary },
   { id: 'overview', group: 'system', label: () => t('Overview', '运行总览'), icon: 'overview', Page: Overview },
   { id: 'apps', group: 'manage', label: () => t('Apps & accounts', '应用与账号'), icon: 'apps', Page: AppsPage, alias: 'plugins' },
-  { id: 'participation', group: 'manage', parent: 'apps', label: () => t('Group participation', '群聊参与'), icon: 'participation', Page: ParticipationPage },
   { id: 'models', group: 'manage', label: () => t('Models & keys', '模型与凭据'), icon: 'models', Page: ModelsPage },
   { id: 'persona', group: 'manage', label: () => t('Persona & prompt', '人格与提示词'), icon: 'persona', Page: PersonaPage, alias: 'prompt', aliasTab: 'prompt' },
   { id: 'config', group: 'manage', label: () => t('Configuration', '运行配置'), icon: 'config', Page: ConfigPage },
   { id: 'access', group: 'manage', parent: 'config', label: () => t('Life access', '生活访问'), icon: 'access', Page: LifeAccessPage },
+  { id: 'participation', group: 'manage', parent: 'config', standalone: true, label: () => t('Group participation', '群聊参与'), icon: 'participation', Page: ParticipationPage },
   { id: 'analytics', group: 'maintenance', label: () => t('Usage & cost', '用量与费用'), icon: 'analytics', Page: AnalyticsPage },
   { id: 'workbench', group: 'maintenance', label: () => t('Health & evaluation', '诊断与评测'), icon: 'workbench', Page: WorkbenchPage },
 ];
@@ -46,7 +46,8 @@ export function parseRoute(hash) {
   const head = movedTimeline ? 'now' : requested;
   const page = pages.find(item => item.id === head || item.alias === head) ?? pages.find(item => item.id === 'overview');
   const entryId = page.parent ?? page.id;
-  const sections = pages.filter(item => item.id === entryId || item.parent === entryId);
+  // Standalone editors highlight their parent in the sidebar without joining its section links.
+  const sections = page.standalone ? [] : pages.filter(item => item.id === entryId || (item.parent === entryId && !item.standalone));
   // Keep #/prompt as written, and preserve the suffix when canonicalizing #/plugins.
   const alias = page.alias === head;
   const [subtab = '', detail = ''] = alias && page.aliasTab ? [page.aliasTab] : rest;
