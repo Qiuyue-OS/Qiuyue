@@ -92,7 +92,6 @@ export function runtimeState(overview, live, stale = false) {
     lifeEnabled,
     health,
     issue,
-    href: '#/overview',
     label,
     phaseLabel,
     detail: phaseLabel ? `${label} · ${phaseLabel}` : label,
@@ -100,13 +99,14 @@ export function runtimeState(overview, live, stale = false) {
     liveDisconnected: Boolean(notice),
     liveNotice: notice,
   });
-  if (stale) return state(t('Status unavailable', '状态待更新'), 'warn');
+  const onOverview = (label, tone, notice) => ({ ...state(label, tone, notice), href: '#/overview' });
+  if (stale) return onOverview(t('Status unavailable', '状态待更新'), 'warn');
   if (starting) return state(t('Starting', '正在启动'), 'info');
   if (stopping) return state(t('Stopping', '正在停止'), 'info');
   if (job?.state === 'running') return state(job.action === 'restart' ? t('Restarting', '正在重启') : t('Stopping', '正在停止'), 'info');
   if (!daemon.running) return service?.lastError || service?.ActiveState === 'failed'
-    ? state(t('Service error', '服务异常'), 'bad') : state(t('Stopped', '未启动'), '');
-  if (paused) return state(t('Paused', '已暂停'), 'warn', liveNotice);
+    ? onOverview(t('Service error', '服务异常'), 'bad') : state(t('Stopped', '未启动'), '');
+  if (paused) return onOverview(t('Paused', '已暂停'), 'warn', liveNotice);
   if (!ready) return state(t('Starting', '正在启动'), 'info', liveReconnecting ? liveNotice : null);
   const label = t('Running', '运行中');
   if (liveNotice) return state(label, issue ? 'warn' : 'ok', liveNotice);

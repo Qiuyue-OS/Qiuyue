@@ -97,6 +97,11 @@ async function run(width, height, colorScheme) {
       assert.equal((await top.innerText()).trim(), await page.locator('.runtime-label').innerText());
       assert.equal(await page.locator('.attention-item').count(), state === 'ok' ? 0 : 1);
       await capture('overview-' + state);
+      // Moving from the name to the status must still reach any separate action.
+      const home = page.locator('.panel-identity').getByRole('link', { name: /小满.*此刻/ });
+      assert.equal(await home.count(), 1);
+      await home.locator('.identity-name').hover();
+      await top.click({ trial: true });
     }
     store.publishHealth(now, 'ok');
     const event = store.receive({ key: 'fixture', kind: 'message', at: now, text: '周日的读书会改到下午两点，图书馆见。', payload: {},

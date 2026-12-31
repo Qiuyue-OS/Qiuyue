@@ -53,6 +53,24 @@ function ResidentIcon({ name }) {
     : html`<span class="resident-icon" aria-hidden="true"><${Icon} name="moon" /></span>`;
 }
 
+function ResidentIdentity({ name, showIcon, dbId, state, admin }) {
+  const label = admin ? state.label : state.phaseLabel || state.label;
+  const status = html`<${state.href ? 'a' : 'span'} class="connection-state" href=${state.href}
+    title=${state.attention?.detail ?? state.detail} data-runtime-tone=${state.tone || 'neutral'}>
+    <span class=${`dot ${state.tone}`.trim()} aria-hidden="true"></span>
+    <span>${label}</span>
+  <//>`;
+  return html`<div class="resident-state">
+    <a class="resident-home" href="#/now">
+      ${showIcon && html`<${ResidentIcon} key=${JSON.stringify([name, dbId])} name=${name} />`}
+      <span class="identity-name" title=${name}>${name}</span>
+      ${!state.href && status}
+      <span class="visually-hidden">${t('Now', '此刻')}</span>
+    </a>
+    ${state.href && status}
+  </div>`;
+}
+
 function Navigation({ route, desktop, collapsed, toggle, onSelect }) {
   return html`<nav aria-label=${t('Main navigation', '主导航')}>
     ${management.map(group => {
@@ -333,16 +351,8 @@ export function App({ initial }) {
         <div class="row panel-identity">
           ${admin && html`<button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
             aria-label=${t('Open navigation', '打开导航')} onClick=${() => setMenuOpen(true)}><${Icon} name="menu" /></button>`}
-          ${!accessLost && overview.config.valid && html`<span class="resident-link">
-            <${ResidentIcon} key=${JSON.stringify([panelLabel, overview.forgetRevision?.dbId])} name=${panelLabel} />
-          </span>`}
-          <div class="resident-state">
-            <a href="#/now" class="identity-name" title=${panelLabel}>${panelLabel}</a>
-            <a class="connection-state" href=${state.href} title=${state.attention?.detail ?? state.detail} data-runtime-tone=${state.tone || 'neutral'}>
-              <span class=${`dot ${state.tone}`.trim()} aria-hidden="true"></span>
-              <span>${admin ? state.label : state.phaseLabel || state.label}</span>
-            </a>
-          </div>
+          <${ResidentIdentity} name=${panelLabel} showIcon=${!accessLost && overview.config.valid}
+            dbId=${overview.forgetRevision?.dbId} state=${state} admin=${admin} />
           ${state.liveNotice ? html`<span class="live-notice" role="status" title=${state.liveNotice.title} aria-label=${state.liveNotice.label}>
             <${Icon} name="alert" />
             <span class="live-notice-text">${state.liveNotice.label}</span>

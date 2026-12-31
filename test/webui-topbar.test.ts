@@ -205,10 +205,25 @@ async function mountShell(
   return { document, root, location, flush, clickElement, clickButton, navigate, refresh, emitLive, emitLiveError };
 }
 
+test('the topbar portrait, name and ordinary status share one Now link across management and daily pages', async t => {
+  const { root, emitLive, navigate } = await mountShell(t);
+  await emitLive({ type: 'snapshot', connected: true, status: { embodimentPhase: 'resting' }, items: [] });
+  for (const [hash, label] of [['#/overview', '运行中'], ['#/now', '休息中']] as const) {
+    await navigate(hash);
+    const identity = root.querySelector('.panel-identity')!;
+    const home = identity.querySelector('a[href="#/now"]');
+    assert.ok(home);
+    assert.ok(home.querySelector('.resident-icon'));
+    assert.equal(home.querySelector('.identity-name')?.textContent, '秋月');
+    assert.equal(home.querySelector('.connection-state')?.textContent?.trim(), label);
+    assert.equal(identity.querySelectorAll('a').length, 1);
+  }
+});
+
 test('topbar and hero use live health, keep pause and disconnect priority, and list each cause once', async t => {
   const at = new Date().setHours(9, 5, 0, 0);
   const cases: [AttentionHealth, string, string, string][] = [
-    [HEALTHY, '运行中', 'ok', '#/overview'],
+    [HEALTHY, '运行中', 'ok', '#/now'],
     [{ state: 'retrying', category: 'rejected', since: at - 100, resumesAt: at, quarantined: 0 }, '模型暂时不可用，将在 09:05 重试', 'warn', '#/models/main'],
     [{ state: 'model_unavailable', category: 'auth', since: at - 100, resumesAt: null, quarantined: 0 }, '模型不可用，需要处理', 'bad', '#/models/credentials'],
     [{ state: 'budget_exhausted', category: null, since: at - 100, resumesAt: at, quarantined: 0 }, '今日额度已用完，09:05 恢复', 'warn', '#/config/limits'],
@@ -218,7 +233,10 @@ test('topbar and hero use live health, keep pause and disconnect priority, and l
   const check = (label: string, tone: string, href: string, cause: string) => {
     const top = root.querySelector('.connection-state')!;
     assert.equal(top.textContent?.trim(), label);
-    assert.equal(top.getAttribute('href'), href);
+    assert.equal(top.closest('a')?.getAttribute('href'), href);
+    const home = root.querySelector('.panel-identity a[href="#/now"]')!;
+    assert.ok(home.querySelector('.identity-name'));
+    assert.equal(home.contains(top), href === '#/now');
     assert.equal(top.getAttribute('data-runtime-tone'), tone);
     assert.equal(root.querySelector('.service-name .runtime-label')?.textContent, label);
     assert.ok(root.querySelector(`.service-name .badge.${tone} .dot.${tone}`));
@@ -242,12 +260,12 @@ test('topbar and hero use live health, keep pause and disconnect priority, and l
     await emitLive({ type: 'change', change: { type: 'status', status: { paused: true, health } } });
     check('已暂停', 'warn', '#/overview', cause);
     await emitLive({ type: 'connection', connected: false });
-    check('运行中', cause ? 'warn' : 'ok', '#/overview', cause);
+    check('运行中', cause ? 'warn' : 'ok', '#/now', cause);
     assert.equal(root.querySelector('.live-notice')?.textContent?.trim(), '动态未连接');
   }
   // A new snapshot takes precedence over the last polled exhausted budget.
   await emitLive({ type: 'snapshot', connected: true, status: { health: { ...HEALTHY, quarantined: 3 } }, items: [] });
-  check('运行中', 'ok', '#/overview', '有 3 条消息已搁置');
+  check('运行中', 'ok', '#/now', '有 3 条消息已搁置');
   assert.equal(root.querySelector('.attention-list a')?.getAttribute('href'), '#/workbench/health');
 });
 
@@ -638,6 +656,7 @@ test('SSE disconnect while running keeps Running primary state, and error/loadin
   await emitLiveError();
   await refresh();
   assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Status unavailable');
+  assert.equal(root.querySelector('.topbar .connection-state')?.closest('a')?.getAttribute('href'), '#/overview');
   assert.equal(root.querySelector('.topbar .live-notice'), null);
   assert.match(root.querySelector('.refresh-error')?.textContent ?? '', /Backend offline/);
 
