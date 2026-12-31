@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -306,11 +305,10 @@ for (const repair of ['key', 'model', '400 key']) {
   });
 }
 
-test('quarantine survives retention, retry resets attempts, dismiss skips perception, and forgetting removes all stored text', async t => {
+test('quarantine survives retention, retry resets attempts and dismissed events age out without perception', async t => {
   const file = join(scratch(t), 'life.sqlite');
   let store = new Store(file);
-  const marker = 'private-fixture-do-not-retain';
-  const bad = event(store, marker + ' api_key=example-key ' + 'x'.repeat(250));
+  const bad = event(store, 'rejected message api_key=example-key ' + 'x'.repeat(250));
   const refuse = () => {
     const claim = store.claim(1)!;
     store.failObservations(new Set([claim.batchId]), 'rejected', Date.now());
@@ -339,17 +337,11 @@ test('quarantine survives retention, retry resets attempts, dismiss skips percep
     assert.equal(store.eventForModel(other.id), undefined);
     assert.equal(store.processedCount(), 0);
     assert.equal(store.claim(10), undefined);
-    const origin = store.receive({ key: 'source', kind: 'fixture', text: marker, at: Date.now(), payload: {} }, true)!;
-    store.linkEventDerivations(bad.id, [origin.id]);
-    legacyV04(store).forget(origin.id);
-    assert.equal(store.event(bad.id), undefined);
-    assert.deepEqual(command('quarantined'), { items: [] });
+    assert.deepEqual(command('dismiss', bad.id), { items: [] });
     assert.equal(store.status().health.quarantined, 0);
-    for (const { name } of store.db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all()) {
-      const rows = store.db.prepare('SELECT * FROM "' + name + '"').all();
-      assert.ok(!JSON.stringify(rows).includes(marker), String(name));
-    }
+    assert.equal(store.eventForModel(bad.id), undefined);
     store.retain(1, Date.now() + 3 * 86_400_000);
+    assert.equal(store.event(bad.id), undefined);
     assert.equal(store.event(other.id), undefined);
   } finally { store.close(); }
 });

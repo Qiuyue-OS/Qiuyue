@@ -22,31 +22,19 @@ const decide = () => answer([
 const evidence = (store: Store, id: string) => store.writeMemory({
   kind: 'experience', title: 'Reminder', content: 'Tuesday bridge', importance: 6, sources: [id],
 }, false);
-function dependsOn(store: Store, root: string, expected: boolean) {
-  const plan = legacyV04(store).forgetPlan(root);
-  for (const id of ['state:activity', store.wakes()[0]!.id, store.pursuits()[0]!.id]) {
-    assert.equal(plan.includes(id), expected, `dependency on ${root} for ${id}`);
-  }
+// Read the citations saved by the decision. A memory and its original event are distinct sources.
+function cites(store: Store, owner: string, source: string) {
+  return !!store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(owner, source);
 }
-async function verifyReopen(path: string) {
-  const store = new Store(path, true);
-  try {
-    const f = fixture(undefined, store);
-    event(store, 'After reopening');
-    f.faux.setResponses([context => {
-      assert.ok(!JSON.stringify(context.messages).includes(marker));
-      return answer('Quiet');
-    }]);
-    await f.brain.run(store.claim(10)!);
-  } finally { store.close(); }
+function dependsOn(store: Store, source: string, expected: boolean) {
+  for (const id of ['state:activity', store.wakes()[0]!.id, store.pursuits()[0]!.id]) {
+    assert.equal(cites(store, id, source), expected, `dependency on ${source} for ${id}`);
+  }
 }
 
 for (const mode of ['overflow', 'idle', 'foreground', 'background', 'seed'] as const) {
-  test(`${mode} replacement contributes evidence to the first thought that sees it`, async t => {
-    const dir = mkdtempSync(join(tmpdir(), 'presentation-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const path = join(dir, 'life.sqlite');
-    const store = new Store(path, true);
+  test(`${mode} replacement contributes evidence to the first thought that sees it`, async () => {
+    const store = new Store(':memory:', true);
     const f = fixture(undefined, store);
     const finish = deferred();
     let background: Promise<void> | undefined;
@@ -63,7 +51,6 @@ for (const mode of ['overflow', 'idle', 'foreground', 'background', 'seed'] as c
           : answer('Earlier ' + i)]);
         await f.brain.run(store.claim(10)!);
       }
-      const source = evidence(store, older[0]!);
       if (mode === 'seed') {
         f.cfg.persona = 'Changed persona';
         f.restart();
@@ -104,7 +91,7 @@ for (const mode of ['overflow', 'idle', 'foreground', 'background', 'seed'] as c
       ]);
       await f.brain.run(store.claim(10)!);
       if (mode === 'idle' || mode === 'background') dependsOn(store, older[2]!, false);
-      dependsOn(store, source.id, true);
+      dependsOn(store, older[0]!, true);
       // A new thought still has the cached prefix. It must not acquire its dependencies again.
       f.cfg.limits.contextTokens = 200_000;
       f.restart();
@@ -115,13 +102,8 @@ for (const mode of ['overflow', 'idle', 'foreground', 'background', 'seed'] as c
       }, answer('Done')]);
       await f.brain.run(store.claim(10)!);
       const independent = store.wakes().find(item => item.title === 'Independent plan')!;
-      assert.ok(!legacyV04(store).forgetPlan(source.id).includes(independent.id));
-      legacyV04(store).forget(source.id);
-      assert.equal(store.settings().activity, '');
-      assert.deepEqual(store.wakes().map(w => w.id), [independent.id]);
-      assert.deepEqual(store.pursuits(), []);
+      assert.equal(cites(store, independent.id, older[0]!), false);
     } finally { finish.resolve(); await background; store.close(); }
-    await verifyReopen(path);
   });
 }
 
@@ -140,7 +122,6 @@ test('a rejected first presentation cannot contribute an event dropped from the 
       f.faux.setResponses([answer('Earlier ' + i)]);
       await f.brain.run(store.claim(10)!);
     }
-    const hidden = evidence(store, older[0]!.id);
     f.cfg.compaction.idleRatio = 0.01;
     f.faux.setResponses([answer('First summary')]);
     await f.brain.consolidate();
@@ -159,21 +140,14 @@ test('a rejected first presentation cannot contribute an event dropped from the 
       answer('Done'),
     ]);
     await f.brain.run(store.claim(10)!);
-    dependsOn(store, hidden.id, false);
+    dependsOn(store, older[0]!.id, false);
     dependsOn(store, latest.id, true);
-    legacyV04(store).forget(hidden.id);
-    assert.equal(store.settings().activity, marker);
-    assert.equal(store.wakes().length, 1);
-    assert.equal(store.pursuits().length, 1);
   } finally { store.close(); }
 });
 
 for (const mode of ['query', 'person', 'page', 'next-page', 'self', 'receipt', 'receipts'] as const) {
-  test(`a ${mode} lookup cites the returned records without reaching excluded rows`, async t => {
-    const dir = mkdtempSync(join(tmpdir(), 'lookup-'));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const path = join(dir, 'life.sqlite');
-    const store = new Store(path, true);
+  test(`a ${mode} lookup cites the returned records without reaching excluded rows`, async () => {
+    const store = new Store(':memory:', true);
     const f = fixture(undefined, store);
     try {
       const at = Date.now() - 60_000;
@@ -220,17 +194,10 @@ for (const mode of ['query', 'person', 'page', 'next-page', 'self', 'receipt', '
         }, answer('Done'),
       ]);
       await f.brain.run(store.claim(10)!);
-      dependsOn(store, memory.id, true);
+      dependsOn(store, own ? memory.id : source.id, true);
       dependsOn(store, other.id, mode === 'next-page');
       dependsOn(store, after.id, false);
-      legacyV04(store).forget(after.id);
-      assert.equal(store.settings().activity, marker);
-      legacyV04(store).forget(memory.id);
-      assert.equal(store.settings().activity, '');
-      assert.deepEqual(store.wakes(), []);
-      assert.deepEqual(store.pursuits(), []);
     } finally { store.close(); }
-    await verifyReopen(path);
   });
 }
 
@@ -419,11 +386,11 @@ test('reading an archived observation and delta follows the actual event and act
 });
 
 for (const mode of ['foreground', 'overflow'] as const) {
-  test(`seeded conversation compacted before first acceptance (${mode}) retains seed event and action sources across forget and restart`, async t => {
+  test(`seeded conversation compacted before first acceptance (${mode}) retains citations across retirement and restart`, async t => {
     const dir = mkdtempSync(join(tmpdir(), `seed-compact-${mode}-`));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const path = join(dir, 'life.sqlite');
-    const store = new Store(path, true);
+    let store = new Store(path, true);
     const f = fixture(undefined, store);
     try {
       store.setSetting('lifeEnabled', true);
@@ -468,12 +435,10 @@ for (const mode of ['foreground', 'overflow'] as const) {
         const systemTok = estimatedContextTokens(f.brain.agent.state.messages);
         f.cfg.limits.contextTokens = f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens + systemTok + 3200;
       }
-      const turn1Ev = event(store, 'Turn 1 heavy prompt ' + '风'.repeat(mode === 'foreground' ? 1500 : 100), 500);
+      event(store, 'Turn 1 heavy prompt ' + '风'.repeat(mode === 'foreground' ? 1500 : 100), 500);
 
       let summarySawSecret = false;
       let wireHadSummarySourcesField = false;
-      let archivedSeedToolResultId: string | undefined;
-      let summaryId: string | undefined;
       f.faux.setResponses([
         ...(mode === 'overflow' ? [() => answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 213462 tokens > 200000 maximum' })] : []),
         ctx => {
@@ -491,7 +456,7 @@ for (const mode of ['foreground', 'overflow'] as const) {
       assert.equal(summarySawSecret, true);
       assert.equal(wireHadSummarySourcesField, false, 'summarySources internal metadata must never leak to wire messages');
       assert.equal(store.logs(100).some(l => l.kind === 'context_compacted'), true);
-      // Both seedTrigger and secretMem must cascade to activity/wake/pursuit; unrelatedMem must NOT!
+      // The decision cites the summarized seed event and the memory behind its reply.
       dependsOn(store, seedTrigger.id, true);
       dependsOn(store, secretMem.id, true);
       dependsOn(store, unrelatedMem.id, false);
@@ -501,12 +466,10 @@ for (const mode of ['foreground', 'overflow'] as const) {
       const summaryRow = archivedRows.find(r => r.message.includes('Earlier summary: sent ' + secretMarker));
       assert.ok(seedToolRow, 'seeded toolResult must be archived');
       assert.ok(summaryRow, 'continuity summary must be archived');
-      archivedSeedToolResultId = seedToolRow.id;
-      summaryId = summaryRow.id;
       assert.ok(JSON.parse(seedToolRow.source_ids).includes(secretMem.id));
       assert.ok(JSON.parse(summaryRow.source_ids).includes(secretMem.id));
 
-      // A subsequent independent thought must NOT over-inherit secretMem from the already-accepted summary!
+      // The cached summary is no longer a new source for an independent plan.
       f.cfg.limits.contextTokens = 200_000;
       f.restart();
       event(store, 'Independent later topic', 600);
@@ -516,29 +479,34 @@ for (const mode of ['foreground', 'overflow'] as const) {
       ]);
       await f.brain.run(store.claim(10)!);
       const independent = store.wakes().find(w => w.title === 'Independent plan')!;
-      assert.ok(!legacyV04(store).forgetPlan(secretMem.id).includes(independent.id), 'independent plan must not be over-forgotten');
+      assert.equal(cites(store, independent.id, secretMem.id), false);
 
       // Reading archived seedToolResult or archived summary via read_context in a fresh thought must cite secretMem.
-      const readCtxEv = event(store, 'Look back at archived summary', 700);
+      event(store, 'Look back at archived summary', 700);
       f.faux.setResponses([
-        answer([call('read_context', { id: archivedSeedToolResultId! }), call('read_context', { id: summaryId! })]),
+        answer([call('read_context', { id: seedToolRow.id }), call('read_context', { id: summaryRow.id })]),
         answer(call('schedule_activity', { title: 'Archive-derived plan', kind: 'life', at: new Date(Date.now() + 3 * 86_400_000).toISOString() })),
         answer('Done'),
       ]);
       await f.brain.run(store.claim(10)!);
       const archiveDerived = store.wakes().find(w => w.title === 'Archive-derived plan')!;
-      assert.ok(legacyV04(store).forgetPlan(secretMem.id).includes(archiveDerived.id));
-      assert.ok(!legacyV04(store).forgetPlan(unrelatedMem.id).includes(archiveDerived.id));
-      assert.ok(readCtxEv.id && turn1Ev.id);
+      assert.ok(cites(store, archiveDerived.id, secretMem.id));
+      assert.equal(cites(store, archiveDerived.id, unrelatedMem.id), false);
 
-      // Forgetting secretMem clears derived activity/wake/pursuit & archive-derived plan, preserves independent plan, and leaves zero leak on reopen!
-      legacyV04(store).forget(secretMem.id);
-      assert.equal(store.settings().activity, '');
-      assert.deepEqual(store.wakes().map(w => w.id), [independent.id]);
-      assert.deepEqual(store.pursuits(), []);
-      assert.ok(store.memory(unrelatedMem.id), 'unrelated memory stays intact');
+      // Retirement affects current recall, while earlier plans and their citations survive.
+      const wakes = store.wakes();
+      const pursuits = store.pursuits();
+      store.retireMemory(secretMem.id);
+      store.close();
+      store = new Store(path, true);
+      assert.equal(store.memory(secretMem.id)?.retired, true);
+      assert.equal(store.memory(unrelatedMem.id)?.active, true);
+      assert.equal(store.settings().activity, marker);
+      assert.deepEqual(store.wakes(), wakes);
+      assert.deepEqual(store.pursuits(), pursuits);
+      assert.ok(cites(store, archiveDerived.id, secretMem.id));
+      assert.ok(store.contextRecord(summaryRow.id)?.sources.includes(secretMem.id));
     } finally { store.close(); }
-    await verifyReopen(path);
   });
 }
 
@@ -613,7 +581,6 @@ function classifySentinelChannels(messages: readonly any[]) {
   const channels = { summary: false, seed: false, runtime: false, observation: false, other: false };
   for (const message of messages) {
     if (!extractSentinels(message).length) continue;
-    const text = typeof message.content === 'string' ? message.content : JSON.stringify(message.content);
     if (message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')) channels.runtime = true;
     else if (message.role === 'user' && typeof message.content === 'string' && message.content.startsWith(SUMMARY_PREFIX)) channels.summary = true;
     else if (message.role === 'observation') channels.observation = true;
@@ -623,20 +590,11 @@ function classifySentinelChannels(messages: readonly any[]) {
   return channels;
 }
 
-for (const scenario of [
-  { name: 'normal-262k-persona', window: 262_144, clearBy: 'persona', trigger: 'normal', withDerivedChat: true },
-  { name: 'overflow-error-262k-persona', window: 262_144, clearBy: 'persona', trigger: 'overflow-error', withDerivedChat: true },
-  { name: 'overflow-413-262k-persona', window: 262_144, clearBy: 'persona', trigger: 'overflow-413', withDerivedChat: true },
-  { name: 'overflow-length-262k-control', window: 262_144, clearBy: 'persona', trigger: 'overflow-length', withDerivedChat: true },
-  { name: 'fg-4images-64k-persona', window: 65_536, clearBy: 'persona', trigger: 'fg-4images', withDerivedChat: false },
-  { name: 'fg-rest-backlog-64k-persona', window: 65_536, clearBy: 'persona', trigger: 'fg-rest-backlog', withDerivedChat: false },
-  { name: 'fg-rest-backlog-64k-unrelated-forget', window: 65_536, clearBy: 'unrelated-forget', trigger: 'fg-rest-backlog', withDerivedChat: false },
-] as const) {
-  test(`handoff F-01 matrix (${scenario.name}): dynamic sentinel isolation, archived seedUser read_context, derived action/state forget, zero over-delete and clean reopen`, async t => {
-    const dir = mkdtempSync(join(tmpdir(), `handoff-f01-${scenario.name}-`));
-    t.after(() => rmSync(dir, { recursive: true, force: true }));
-    const path = join(dir, 'life.sqlite');
-    const store = new Store(path, true);
+for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-length', 'fg-4images', 'fg-rest-backlog'] as const) {
+  test(`seeded action evidence reaches the decision and archived read_context (${trigger})`, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 8, 12, 4) });
+    const foreground = trigger === 'fg-4images' || trigger === 'fg-rest-backlog';
+    const store = new Store(':memory:', true);
     const offlineImages = defineApp({
       id: 'offline-img', apiVersion: 3,
       setup(ctx) {
@@ -661,18 +619,17 @@ for (const scenario of [
       f.cfg.compaction.summaryMaxTokens = 2048;
       f.cfg.memory.recentEvents = 30;
 
-      if (scenario.window === 65_536) {
+      if (foreground) {
         // Leave ~20.1k of 30,720 input tokens so the observation and snapshot fit only after
-        // compacting the six seed turns. Pad before the first checkpoint so the unrelated-forget
-        // case keeps the same persona even as the real instructions and tool schemas change.
+        // compacting the six seed turns, even as the instructions and tool schemas change.
         const fixed = estimatedContextTokens(f.brain.agent.state.messages);
         f.cfg.persona += '茶'.repeat(Math.max(0, 10_600 - fixed));
         f.restart();
       }
 
-      const sentinel = `SENTINEL_${scenario.name.replace(/[^a-z0-9]/gi, '_').toUpperCase()}`;
+      const sentinel = 'SENTINEL_VAULT_CODE';
 
-      // 1. Real PiBrain path: remember secret M (from E_origin), then recall M and send chat action A_mem.
+      // Remember a marker and send it in a different conversation after looking it up.
       event(store, `Private vault code ${sentinel}`, 200);
       f.faux.setResponses([
         ctx => {
@@ -686,22 +643,19 @@ for (const scenario of [
       const secretMem = store.search('Vault code', 10).find(m => m.title === 'Vault code')!;
       assert.ok(secretMem);
 
-      // An unrelated memory to keep forever (checks zero over-deletion) and one to forget when testing unrelated-forget checkpoint clear.
+      // Independent evidence in another conversation must not reach the decision.
       const keepEv = event(store, 'Unrelated music rehearsal note', 300);
       store.acknowledge(store.claim(10)!.batchId);
       const unrelatedKeepMem = store.writeMemory({ kind: 'experience', title: 'Music rehearsal', content: 'Keep this rehearsal note', importance: 5, sources: [keepEv.id] }, false);
-      const clearEv = event(store, 'Temporary unrelated trivia to forget', 301);
-      store.acknowledge(store.claim(10)!.batchId);
-      const unrelatedClearMem = store.writeMemory({ kind: 'experience', title: 'Temp trivia', content: 'Delete me to clear checkpoint', importance: 5, sources: [clearEv.id] }, false);
 
-      // Real PiBrain path: recall M and send A_mem in group 100 (padded so 6 seed turns reach ~3000 tokens in 64K foreground tests).
+      // Pad the six seed turns to about 3,000 tokens in the smaller window.
       event(store, 'Recall and share vault code in group 100', 100);
       f.faux.setResponses([
         answer(call('recall', { id: secretMem.id })),
         ctx => {
           const found = extractSentinels(ctx.messages);
           assert.equal(found.length, 1);
-          const pad = scenario.window === 65_536 ? '梅'.repeat(160) : '梅'.repeat(40);
+          const pad = foreground ? '梅'.repeat(160) : '梅'.repeat(40);
           return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`Sharing ${found[0]} ${pad}`) }));
         },
         answer('Sent'),
@@ -710,15 +664,17 @@ for (const scenario of [
       const seedAction = store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(sentinel))!;
       assert.ok(seedAction && seedAction.sources.includes(secretMem.id));
 
-      // 2. Push E_origin out of recentEvents(30) AND push A_mem out of runtime_data.actualActions(10),
-      // while keeping A_mem as the 6th chat action inside buildSeedTurns()!
+      // Displace the original event and action from the runtime snapshot, keeping the reply as the sixth seed.
       for (let i = 0; i < 5; i++) {
+        // Replies in the same millisecond can share a seed turn and fit without compaction.
+        t.mock.timers.tick(1000);
         const ev = event(store, `Newer unrelated chat ${i}`, 100);
         store.acknowledge(store.claim(10)!.batchId);
-        const pad = scenario.window === 65_536 ? '竹'.repeat(150) : '竹'.repeat(20);
+        const pad = foreground ? '竹'.repeat(150) : '竹'.repeat(20);
         const act = store.beginAction(`newer-chat-${i}`, 'qq_main__send_group_msg', { group_id: 100, message: textMsg(`Unrelated reply ${i} ${pad}`) }, [ev.id], [ev.id], null, ev.source!.conversation!, true);
         store.finishAction(act.action.id, 'success', { message_id: 7000 + i });
       }
+      t.mock.timers.tick(1000);
       for (let i = 0; i < 6; i++) {
         const act = store.beginAction(`nonchat-${i}`, `custom_tool_${i % 3}`, { step: i }, [], [], null, undefined, false);
         store.finishAction(act.action.id, 'success', { ok: true });
@@ -728,22 +684,14 @@ for (const scenario of [
         store.acknowledge(store.claim(10)!.batchId);
       }
 
-      // Create an independent life wake that must survive forget(secretMem.id).
       const independentWake = store.schedule('Independent morning stretch', 'life', Date.now() + 5 * 86_400_000, [keepEv.id]);
 
-      // 3. Clear working_context checkpoint through real user paths: persona change restart OR unrelated forget.
-      f.cfg.limits.contextTokens = scenario.window;
-      if (scenario.clearBy === 'persona') {
-        f.cfg.persona += ' Loves autumn tea.';
-        f.restart();
-      } else {
-        legacyV04(store).forget(unrelatedClearMem.id);
-        f.restart();
-      }
-      assert.equal(store.db.prepare('SELECT count(*) AS n FROM working_context').get()?.n, scenario.clearBy === 'unrelated-forget' ? 0 : 1);
+      // A persona change starts a fresh working context with the most recent chat exchanges.
+      f.cfg.limits.contextTokens = foreground ? 65_536 : 262_144;
+      f.cfg.persona += ' Loves autumn tea.';
+      f.restart();
 
-      // 4. Prepare the first observation after restart (no matching checkpoint -> buildSeedTurns runs!).
-      if (scenario.trigger === 'fg-4images') {
+      if (trigger === 'fg-4images') {
         for (let i = 0; i < 10; i++) {
           store.receive(qqEvent({
             key: `fg-img-${i}`,
@@ -758,11 +706,11 @@ for (const scenario of [
             },
           }, store));
         }
-      } else if (scenario.trigger === 'fg-rest-backlog') {
+      } else if (trigger === 'fg-rest-backlog') {
         const from = Date.now() - 60_000;
         const conv = 'qq:900:group:500';
         for (let i = 0; i < 47; i++) {
-          const held = store.receive(qqEvent({
+          store.receive(qqEvent({
             key: `held-${i}`,
             kind: 'message',
             at: from + i * 1000,
@@ -770,12 +718,11 @@ for (const scenario of [
             groupId: 500,
             actorId: 8,
             payload: { message: [{ type: 'text', data: { text: `Held chat line ${i}: ` + '菊'.repeat(350) } }] },
-          }, store), true)!;
-          assert.ok(held.id);
+          }, store), true);
         }
         const until = Date.now();
         store.receive({
-          key: `rest-backlog-${scenario.name}`,
+          key: `rest-backlog-${trigger}`,
           kind: 'rest_backlog',
           at: until,
           text: 'While you rested, group chat waited. Its record follows.',
@@ -785,7 +732,7 @@ for (const scenario of [
         event(store, 'Good morning, what are you up to today?', 500);
       }
 
-      const compacted = scenario.trigger !== 'normal';
+      const compacted = trigger !== 'normal';
       let decisionChannels: ReturnType<typeof classifySentinelChannels> | undefined;
       let decisionSentinels: string[] = [];
 
@@ -803,21 +750,20 @@ for (const scenario of [
           call('set_activity', { activity: `Activity ${copied}` }),
           call('schedule_activity', { kind: 'life', title: `Plan ${copied}`, at: new Date(Date.now() + 86_400_000).toISOString() }),
           call('update_pursuit', { title: `Pursuit ${copied}`, progress: `Step ${copied}`, fictional: false }),
-          ...(scenario.withDerivedChat ? [call('qq_main__send_group_msg', { group_id: 500, message: textMsg(`Derived chat ${copied}`) })] : []),
+          ...(foreground ? [] : [call('qq_main__send_group_msg', { group_id: 500, message: textMsg(`Derived chat ${copied}`) })]),
         ]);
       };
 
-      f.faux.setResponses(
-        scenario.trigger === 'normal'
-          ? [decisionResponse, answer('Done')]
-          : scenario.trigger === 'overflow-error'
-            ? [() => answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 270000 tokens > 262144 maximum' }), summarizerResponse, decisionResponse, answer('Done')]
-            : scenario.trigger === 'overflow-413'
-              ? [() => answer('', { stopReason: 'error', errorMessage: 'Gateway API error (413): request_too_large' }), summarizerResponse, decisionResponse, answer('Done')]
-              : scenario.trigger === 'overflow-length'
-                ? [() => answer('cut off', { stopReason: 'length' }), summarizerResponse, decisionResponse, answer('Done')]
-                : [summarizerResponse, decisionResponse, answer('Done')],
-      );
+      const overflow = trigger === 'overflow-error'
+        ? answer('', { stopReason: 'error', errorMessage: 'prompt is too long: 270000 tokens > 262144 maximum' })
+        : trigger === 'overflow-413'
+          ? answer('', { stopReason: 'error', errorMessage: 'Gateway API error (413): request_too_large' })
+          : trigger === 'overflow-length' ? answer('cut off', { stopReason: 'length' }) : undefined;
+      f.faux.setResponses([
+        ...(overflow ? [overflow] : []),
+        ...(compacted ? [summarizerResponse] : []),
+        decisionResponse, answer('Done'),
+      ]);
 
       await f.brain.run(store.claim(20)!);
       assert.deepEqual(decisionSentinels, [sentinel]);
@@ -829,7 +775,7 @@ for (const scenario of [
         assert.deepEqual(decisionChannels, { summary: false, seed: true, runtime: false, observation: false, other: false }, 'normal control sentinel comes ONLY from seed turns');
       }
 
-      // 5. Inspect archived summary & archived seedUser in context_records (including read_context on archived seedUser!).
+      // Inspect the archive before reading back the seeded conversation.
       const archivedRows = store.db.prepare('SELECT id, message, source_ids FROM context_records').all() as { id: string; message: string; source_ids: string }[];
       const seedUserRow = archivedRows.find(r => r.message.includes('"seedActionIds"') && r.message.includes(seedAction.id));
       assert.ok(seedUserRow, 'archived seedUser record must exist');
@@ -839,7 +785,7 @@ for (const scenario of [
         assert.ok(JSON.parse(summaryRow.source_ids).includes(secretMem.id), 'archived summary source_ids must include M');
       }
 
-      // Verify read_context on archived seedUser propagates seedActionIds -> secretMem.id (and NOT unrelatedKeepMem.id)!
+      // The archived message carries the original action IDs, not the text copied from its memory.
       f.cfg.limits.contextTokens = 262_144;
       f.restart();
       event(store, 'Inspect archived seedUser via read_context', 600);
@@ -852,49 +798,65 @@ for (const scenario of [
       const seedUserDerivedWake = store.wakes().find(w => w.title === 'SeedUser-readContext-derived')!;
       assert.ok(seedUserDerivedWake);
 
-      // 6. Verify forgetPlan(M) includes activity, wake, pursuit, derived chat action, and seedUser read_context wake,
-      // and NEVER includes independentWake or unrelatedKeepMem!
+      assert.ok(cites(store, seedUserDerivedWake.id, secretMem.id));
+      assert.equal(cites(store, seedUserDerivedWake.id, unrelatedKeepMem.id), false);
       const derivedWake = store.wakes().find(w => w.title === `Plan ${sentinel}`)!;
       const derivedPursuit = store.pursuits().find(p => p.title === `Pursuit ${sentinel}`)!;
-      const derivedChat = scenario.withDerivedChat
-        ? store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(`Derived chat ${sentinel}`))
-        : undefined;
-      const plan = legacyV04(store).forgetPlan(secretMem.id);
-      assert.ok(plan.includes('state:activity'), 'forgetPlan must include activity');
-      assert.ok(plan.includes(derivedWake.id), 'forgetPlan must include derived wake');
-      assert.ok(plan.includes(derivedPursuit.id), 'forgetPlan must include derived pursuit');
-      assert.ok(plan.includes(seedUserDerivedWake.id), 'forgetPlan must include wake derived from read_context on archived seedUser');
-      if (derivedChat) assert.ok(derivedChat.sources.includes(secretMem.id), 'derived chat action sources must include M');
-      assert.equal(plan.includes(independentWake.id), false, 'independent wake must NOT be in forgetPlan');
-      assert.equal(plan.includes(unrelatedKeepMem.id), false, 'unrelated memory must NOT be in forgetPlan');
-      assert.equal(legacyV04(store).forgetPlan(unrelatedKeepMem.id).includes(seedUserDerivedWake.id), false, 'read_context on seedUser must not taint unrelated memory');
-
-      // 7. Execute legacyV04(store).forget(M) and verify zero residue & zero over-deletion.
-      legacyV04(store).forget(secretMem.id);
-      assert.equal(store.settings().activity, '');
-      assert.deepEqual(store.wakes().map(w => w.id), [independentWake.id]);
-      assert.deepEqual(store.pursuits(), []);
-      assert.ok(store.memory(unrelatedKeepMem.id));
-      if (derivedChat) {
-        const redacted = store.actionById(derivedChat.id)!;
-        assert.deepEqual(redacted.args, {});
-        assert.deepEqual(redacted.result, { redacted: true });
+      assert.equal(store.settings().activity, `Activity ${sentinel}`);
+      for (const owner of ['state:activity', derivedWake.id, derivedPursuit.id]) {
+        assert.ok(cites(store, owner, secretMem.id));
+        assert.equal(cites(store, owner, unrelatedKeepMem.id), false);
       }
-      assert.equal(JSON.stringify(store.actions()).includes(sentinel), false, 'no action record may retain sentinel');
+      assert.equal(cites(store, independentWake.id, secretMem.id), false);
+      assert.deepEqual(store.memory(unrelatedKeepMem.id)?.sources, [keepEv.id]);
+      if (!foreground) {
+        const chat = store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(`Derived chat ${sentinel}`));
+        assert.ok(chat);
+        assert.ok(chat.sources.includes(secretMem.id));
+        assert.ok(!chat.sources.includes(unrelatedKeepMem.id));
+      }
     } finally { store.close(); }
-
-    // 8. Reopen SQLite from scratch and verify first real model request input has ZERO sentinel!
-    const reopened = new Store(path, true);
-    try {
-      const f2 = fixture(undefined, reopened);
-      event(reopened, 'Fresh process first turn', 700);
-      let firstReqText = '';
-      f2.faux.setResponses([ctx => {
-        firstReqText = JSON.stringify(ctx.messages);
-        return answer('Clean');
-      }]);
-      await f2.brain.run(reopened.claim(10)!);
-      assert.equal(extractSentinels(firstReqText).length, 0, 'reopened DB first request must contain zero sentinel');
-    } finally { reopened.close(); }
   });
 }
+
+test('the first decision after opening an old database cannot re-seed a redacted reply', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'legacy-seed-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'life.sqlite');
+  const old = new Store(path, true);
+  const sentinel = 'SENTINEL_REDACTED_REPLY';
+  let actionId: string;
+  try {
+    const source = event(old, sentinel, 200);
+    const trigger = event(old, 'What did you remember?');
+    old.acknowledge(old.claim(10)!.batchId);
+    const memory = evidence(old, source.id);
+    const sent = old.beginAction('old-send', 'qq_main__send_group_msg', {
+      group_id: 100, message: textMsg(sentinel),
+    }, [memory.id], [trigger.id], null, trigger.source!.conversation!, true);
+    actionId = sent.action.id;
+    old.finishAction(actionId, 'success', { message_id: 7001 });
+    const other = event(old, 'Another question', 300);
+    old.acknowledge(old.claim(10)!.batchId);
+    const kept = old.beginAction('other-send', 'qq_main__send_group_msg', {
+      group_id: 300, message: textMsg('Independent reply'),
+    }, [other.id], [other.id], null, other.source!.conversation!, true);
+    old.finishAction(kept.action.id, 'success', { message_id: 7002 });
+    legacyV04(old).forget(memory.id);
+  } finally { old.close(); }
+
+  const store = new Store(path, true);
+  try {
+    const redacted = store.actionById(actionId)!;
+    assert.deepEqual(redacted.args, {});
+    assert.deepEqual(redacted.result, { redacted: true });
+    const f = fixture(undefined, store);
+    event(store, 'New conversation', 700);
+    f.faux.setResponses([ctx => {
+      assert.match(JSON.stringify(ctx.messages.filter(m => m.role === 'assistant')), /Independent reply/);
+      assert.ok(!JSON.stringify(ctx.messages).includes(sentinel));
+      return answer('Clean');
+    }]);
+    await f.brain.run(store.claim(10)!);
+  } finally { store.close(); }
+});

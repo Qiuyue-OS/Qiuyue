@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -44,7 +43,7 @@ function lookup(messages: Message[]) {
   return result.content[0].text;
 }
 
-for (const size of [4000, 11800]) test(`a steered recall of ${size} characters cites the text used by an activity across forget and restart`, async t => {
+for (const size of [4000, 11800]) test(`a steered recall of ${size} characters remains evidence for an activity after retirement and restart`, async t => {
   const marker = 'synthetic-orchid';
   const { f, store, ids, steer } = pressure(t, [marker + '茶'.repeat(size)]);
   const id = ids[0]!;
@@ -63,12 +62,14 @@ for (const size of [4000, 11800]) test(`a steered recall of ${size} characters c
   assert.equal(store.settings().activity, 'derived from ' + marker);
   assert.ok(f.brain.thought.sources.has(id));
   assert.equal(store.recalls(id)?.deliberate, 1);
-  assert.ok(legacyV04(store).forget(id).includes('state:activity'));
+  store.retireMemory(id);
   f.restart();
   event(store, 'unrelated');
-  f.faux.setResponses([ctx => { assert.ok(!JSON.stringify(ctx.messages).includes(marker)); return answer('done'); }]);
+  f.faux.setResponses([answer('done')]);
   await f.brain.run(store.claim(1)!);
-  assert.equal(store.settings().activity, '');
+  assert.equal(store.memory(id)?.retired, true);
+  assert.equal(store.settings().activity, 'derived from ' + marker);
+  assert.ok(store.revisionReach(id).activityEvidence?.sourceIds.includes(id));
 });
 
 test('a pruned batch cites both displayed ends but never the hidden middle, even when archived', async t => {
@@ -97,11 +98,9 @@ test('a pruned batch cites both displayed ends but never the hidden middle, even
     return answer(call('set_activity', { activity: 'based on archived preview' }));
   }, answer('done')]);
   await f.brain.run(store.claim(1)!);
-  assert.deepEqual(ids.filter(id => legacyV04(store).forgetPlan(id).includes('state:activity')), visible);
-  legacyV04(store).forget(ids[1]!);
+  const sources = store.revisionReach(ids[0]!).activityEvidence?.sourceIds;
+  assert.deepEqual(ids.filter(id => sources?.includes(id)), visible);
   assert.equal(store.settings().activity, 'based on archived preview');
-  legacyV04(store).forget(ids[2]!);
-  assert.equal(store.settings().activity, '');
 });
 
 test('overflow retries retain the pending preview and never count the rejected request or the summary', async t => {
@@ -128,7 +127,7 @@ test('overflow retries retain the pending preview and never count the rejected r
   await f.brain.run(store.claim(1)!);
   assert.ok(store.logs(100).some(log => log.kind === 'context_overflow_recovered'));
   assert.equal(store.recalls(id)?.deliberate, 1);
-  assert.ok(legacyV04(store).forgetPlan(id).includes('state:activity'));
+  assert.ok(store.revisionReach(id).activityEvidence?.sourceIds.includes(id));
 });
 
 test('a preview interrupted by message withdrawal is credited only after reopening and accepting it', async t => {
@@ -184,13 +183,13 @@ test('a preview interrupted by message withdrawal is credited only after reopeni
   }, answer('done')]);
   await next.brain.run(reopened.claim(10)!);
   assert.equal(reopened.recalls(id)?.deliberate, 1);
-  assert.ok(legacyV04(reopened).forgetPlan(id).includes('state:activity'));
+  assert.ok(reopened.revisionReach(id).activityEvidence?.sourceIds.includes(id));
   next.restart();
   event(reopened, 'unrelated decision');
   next.faux.setResponses([answer(call('set_activity', { activity: 'unrelated' })), answer('done')]);
   await next.brain.run(reopened.claim(1)!);
   assert.equal(reopened.recalls(id)?.deliberate, 1);
-  assert.ok(!legacyV04(reopened).forgetPlan(id).includes('state:activity'));
+  assert.equal(reopened.revisionReach(id).activityEvidence, undefined);
 });
 
 for (const finishReading of [false, true]) test(`a revisit needs the full entry after a preview (finish=${finishReading})`, async t => {
@@ -261,7 +260,7 @@ test('a model handoff that must flatten calls links an unread page without copyi
     answer('done'),
   ]);
   await brain.run(store.claim(1)!);
-  assert.ok(legacyV04(store).forgetPlan(id).includes('state:activity'));
+  assert.ok(store.revisionReach(id).activityEvidence?.sourceIds.includes(id));
 });
 
 for (const order of ['small-first', 'huge-first'] as const) {
@@ -338,10 +337,9 @@ for (const order of ['small-first', 'huge-first'] as const) {
     assert.equal(store.recalls(m2a.id)?.deliberate, 1);
     assert.equal(store.recalls(m2mid.id), undefined);
     assert.equal(store.recalls(m2b.id)?.deliberate, 1);
-    assert.equal(legacyV04(store).forgetPlan(m1.id).includes('state:activity'), true);
-    assert.equal(legacyV04(store).forgetPlan(m2a.id).includes('state:activity'), true);
-    assert.equal(legacyV04(store).forgetPlan(m2b.id).includes('state:activity'), true);
-    assert.equal(legacyV04(store).forgetPlan(m2mid.id).includes('state:activity'), false);
+    const sources = store.revisionReach(m1.id).activityEvidence?.sourceIds;
+    const ids = [m1.id, m2a.id, m2mid.id, m2b.id];
+    assert.deepEqual(ids.filter(id => sources?.includes(id)), [m1.id, m2a.id, m2b.id]);
     // Both original full records are readable via read_context!
     assert.ok(ctxSmall && ctxHuge);
     f.cfg.limits.contextTokens = 64_000;

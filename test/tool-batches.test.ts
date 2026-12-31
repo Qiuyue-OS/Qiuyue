@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, toToolDeclaration } from '@earendil-works/pi-ai';
@@ -7,7 +6,7 @@ import { createWebReaderApp } from '../src/apps/web-reader/index.js';
 import { registerOnlineReading, type Reading } from '../packages/online-reading/index.js';
 import { deferred, event, fixture, makeTestAppInstance } from './helpers.js';
 
-test('Pi reserves identical lookups before parallel dispatch, releases failures and never creates a second copy after forgetting', async () => {
+test('Pi releases failed lookups and records only one copy after duplicate parallel calls', async () => {
   let requests = 0;
   const marker = 'Unique synthetic field note';
   const url = 'https://example.invalid/page';
@@ -34,12 +33,6 @@ test('Pi reserves identical lookups before parallel dispatch, releases failures 
     assert.equal(requests, 2);
     const copies = f.store.recent(10).filter(item => item.text.includes(marker));
     assert.equal(copies.length, 1);
-    const note = f.store.writeMemory({ kind: 'note', title: 'Page', content: marker, importance: 4, sources: [copies[0]!.id] }, false);
-    assert.ok(legacyV04(f.store).forget(note.id).includes(copies[0]!.id));
-    f.restart();
-    event(f.store, 'Something unrelated');
-    f.faux.setResponses([context => { assert.ok(!JSON.stringify(context).includes(marker)); return answer('Done'); }]);
-    await f.brain.run(f.store.claim(10)!);
   } finally { f.store.close(); }
 });
 

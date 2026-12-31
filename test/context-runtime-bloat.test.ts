@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
@@ -137,8 +136,8 @@ test('P0: recalled omits raw source UUIDs and duplicate matchedLine while keepin
     assert.equal(multiItem.sourceCount, 8);
     assert.equal(multiItem.matchedLine, '1. Practiced the Chopin nocturne melody for thirty minutes.');
 
-    // Provenance tracking for ADR-0003 forgetting remains intact via thought.sources.
-    assert.ok(legacyV04(f.store).forget(singleLine.id).includes(manySources[0]!));
+    assert.ok(harness.brain.thought.sources.has(singleLine.id));
+    assert.deepEqual(new Set(f.store.memory(singleLine.id)?.sources), new Set(manySources));
   } finally {
     await recall.stop();
     f.store.close();
@@ -815,18 +814,18 @@ for (const pressure of [false, true]) test(`deliberate recall remains evidence f
     assert.equal(store.logs(500).some(log => log.kind === 'context_compacted'), false);
     const dependencies = ['state:activity', store.wakes()[0]!.id, store.pursuits()[0]!.id];
     for (const item of [...read, primary, candidate]) {
-      const plan = legacyV04(store).forgetPlan(item.id);
-      for (const id of dependencies) assert.equal(plan.includes(id), item !== candidate || !pressure, item.content);
+      const cited = store.revisionReach(item.id).cites.map(entry => entry.id);
+      for (const id of dependencies) assert.equal(cited.includes(id), item !== candidate || !pressure, item.content);
     }
-    legacyV04(store).forget(piece.id);
-    assert.equal(store.settings().activity, '');
-    assert.deepEqual(store.wakes(), []);
-    assert.deepEqual(store.pursuits(), []);
+    store.retireMemory(piece.id);
+    assert.equal(store.settings().activity, marker);
+    assert.equal(store.wakes()[0]?.title, marker);
+    assert.equal(store.pursuits()[0]?.title, marker);
     f.restart();
     fromPerson(store, 8, 'Hello');
     await recall.idle();
     f.faux.setResponses([context => {
-      assert.ok(!JSON.stringify(context).includes(marker));
+      assert.ok(JSON.stringify(context.messages).includes(marker));
       return answer('done');
     }]);
     await f.brain.run(store.claim(10)!);

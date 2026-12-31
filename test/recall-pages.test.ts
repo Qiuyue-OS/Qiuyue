@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
@@ -107,8 +106,8 @@ test('a new thought reading an archived batch cites only the part in its 8000-ch
       return answer(call('set_activity', { activity: 'derived from first' }));
     }, answer('Done')]);
     await f.brain.run(f.store.claim(1)!);
-    assert.ok(legacyV04(f.store).forgetPlan(ids[0]!).includes('state:activity'));
-    assert.ok(!legacyV04(f.store).forgetPlan(ids[1]!).includes('state:activity'));
+    const sources = f.store.revisionReach(ids[0]!).activityEvidence?.sourceIds;
+    assert.deepEqual(ids.filter(id => sources?.includes(id)), [ids[0]]);
   } finally { f.store.close(); }
 });
 
@@ -140,9 +139,10 @@ for (const [window, count, size, groups] of [[32768, 4, 6500, 1], [128000, 16, 1
         answer('Done'),
       ]);
       await f.brain.run(f.store.claim(10)!);
+      const sources = f.store.revisionReach(ids[0]!).activityEvidence?.sourceIds;
       for (const id of ids) {
         assert.equal(f.store.recalls(id)?.deliberate ?? 0, presented.has(id) ? 1 : 0);
-        assert.equal(legacyV04(f.store).forgetPlan(id).includes('state:activity'), presented.has(id));
+        assert.equal(sources?.includes(id), presented.has(id));
       }
     } finally { f.store.close(); }
   });
@@ -222,7 +222,7 @@ test('unseen results retained beside a completed write are credited on first pre
     assert.equal(f.store.recalls(ids[0]!), undefined);
     const row = f.store.visibleHistory().messages.find(m => m.message.role === 'toolResult' && m.message.toolName === 'recall')!;
     assert.ok(!f.store.contextRecord(row.id)?.sources.includes(ids[0]!));
-    assert.ok(!legacyV04(f.store).forgetPlan(ids[0]!).includes('state:activity'));
+    assert.equal(f.store.revisionReach(ids[0]!).activityEvidence, undefined);
     f.restart();
     event(f.store, 'resume');
     f.faux.setResponses([ctx => {
@@ -232,6 +232,6 @@ test('unseen results retained beside a completed write are credited on first pre
     await f.brain.run(f.store.claim(1)!);
     assert.equal(f.store.recalls(ids[0]!)?.deliberate, 1);
     assert.deepEqual(f.store.contextRecord(row.id)?.sources, ids);
-    assert.ok(legacyV04(f.store).forgetPlan(ids[0]!).includes('state:activity'));
+    assert.ok(f.store.revisionReach(ids[0]!).activityEvidence?.sourceIds.includes(ids[0]!));
   } finally { f.store.close(); }
 });

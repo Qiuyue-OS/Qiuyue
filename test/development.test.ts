@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
@@ -124,7 +123,7 @@ test('a habit or practice entry says one thing: one too long is refused, and rev
   } finally { store.close(); }
 });
 
-test('a list kept as one entry is split once into its items, which rest on its evidence and are forgotten with it', async () => {
+test('a list splits once into distinct entries that retain their evidence and can be retired independently', async () => {
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   try {
     const store = f.store; store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
@@ -170,13 +169,12 @@ test('a list kept as one entry is split once into its items, which rest on its e
     const corrected = handleControl(store, { args: ['memory', 'correct', prose.id, '1. 这个群说话很短，多半不带标点，一条两到六个字\n2. 有人讲翻车的事先接具体感受，不给建议'] }) as { id: string };
     assert.equal(store.splitDevelopment(40), 0);
     assert.equal(store.memory(corrected.id)?.active, true);
-    // Forgetting the evidence takes the list and every entry that came of it (ADR-0003).
-    const plan = legacyV04(store).forgetPlan(seen.id);
-    for (const gone of [list.id, bullets.id, person.id, ...known.map(memory => memory.id), habits[1]!.id, habits[2]!.id, revised.id, ...store.development([group]).filter(memory => memory.kind === 'practice').map(memory => memory.id)]) assert.ok(plan.includes(gone));
-    assert.ok(!plan.includes(brief.id));
-    legacyV04(store).forget(seen.id);
-    assert.deepEqual(store.development(['global', group]).map(memory => memory.id).sort(), [corrected.id, brief.id].sort());
-    assert.equal(store.search('反应词换着来', 8, [], true).length, 0);
+    store.retireMemory(habits[1]!.id);
+    assert.ok(!store.development(['global']).some(m => m.id === habits[1]!.id));
+    assert.ok(store.memory(habits[2]!.id)?.active);
+    assert.ok(store.memory(revised.id)?.active);
+    assert.deepEqual(store.memory(list.id)?.sources, [seen.id]);
+    assert.ok(store.search('反应词换着来', 8, [], true).some(m => m.id === habits[1]!.id));
   } finally { await runtime.stop(); f.store.close(); }
 });
 
@@ -450,12 +448,13 @@ test('an experience tells one thing, and the longer ones from before are due to 
     // Among them, the one that has come to mind goes first.
     store.noteRecalled('spontaneous', [{ id: digest.id, similarity: 0.7 }]);
     assert.deepEqual(store.revisitDue(10, 30, now).map(item => item.memory.id), [digest.id, older.id]);
-    // Once gone over it is not due again, and neither is one replaced or forgotten meanwhile.
+    // Once gone over it is not due again, and neither is a replaced entry.
     store.markRevisited([digest.id, 'm:none']);
     store.writeMemory({ kind: 'experience', title: 'Older, checked', content: 'short', importance: 5, sources: [first.id], supersedes: older.id }, false);
     assert.deepEqual(store.revisitDue(10, 30, now), []);
-    legacyV04(store).forget(digest.id);
-    assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM memory_revisits').get()!.n), 0);
+    store.retireMemory(digest.id);
+    store.restoreMemory(digest.id);
+    assert.deepEqual(store.revisitDue(10, 30, now), [], 'restoring an entry preserves its completed revisit');
   } finally { store.close(); }
 });
 

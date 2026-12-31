@@ -1,4 +1,4 @@
-import { legacyV04 } from './legacy-v04/store.js';
+import { handleControl } from '../src/control.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -1360,9 +1360,9 @@ test('native fallback cannot lose the saved prefix when its own request fails', 
   assert.equal(f.saved().native, undefined);
 });
 
-test('native history survives retention until a portable checkpoint commits, and forget invalidates both', async t => {
+test('native history survives retention until a portable checkpoint commits', async t => {
   const f = await nativeFixture(t);
-  const first = await f.think('forget this source');
+  await f.think('keep this source');
   await f.cycle('archived');
   const checkpoint = f.saved();
   const old = Date.now() - 100 * 86_400_000;
@@ -1374,18 +1374,13 @@ test('native history survives retention until a portable checkpoint commits, and
   f.restart();
   f.cfg.compaction.idleRatio = 1;
   await f.brain.consolidate();
-  assert.match(JSON.stringify(f.bodies.at(-1)), /forget this source/);
+  assert.match(JSON.stringify(f.bodies.at(-1)), /keep this source/);
   assert.equal(f.saved().native, undefined);
   f.store.retain(90);
   assert.equal(f.store.contextRecord(id), undefined);
   f.cfg.compaction.idleRatio = .001;
   await f.cycle('latest');
   assert.ok(f.saved().native);
-  legacyV04(f.store).forget(first.id);
-  assert.equal(f.store.db.prepare('SELECT count(*) n FROM working_context').get()?.n, 0);
-  assert.equal(f.store.db.prepare('SELECT count(*) n FROM context_records').get()?.n, 0);
-  await f.think('fresh');
-  assert.doesNotMatch(JSON.stringify(f.bodies.at(-1)), /opaque-checkpoint|forget this source|Internal working context consolidation/);
 });
 
 test('native handoff to a smaller Chat Completions endpoint rolls the local history forward in chunks', async t => {
@@ -1616,7 +1611,7 @@ test('native fallback after a completed tool exchanges only the rejected turn an
   assert.doesNotMatch(JSON.stringify(f.bodies.slice(7)), /opaque-checkpoint/);
 });
 
-test('native background results cannot publish across a forget, even if the request completes', async t => {
+test('retiring a memory invalidates in-flight native compaction without erasing the archive', async t => {
   const f = await nativeFixture(t);
   const source = await f.think('private history');
   for (let i = 0; i < 3; i++) await f.think('history-' + i + ' details'.repeat(900));
@@ -1624,12 +1619,16 @@ test('native background results cannot publish across a forget, even if the requ
   f.replies.push(async () => { entered.resolve(); await release.promise; return compactedOutput(1); });
   const result = assert.rejects(f.brain.consolidate(), /state changed/);
   await entered.promise;
-  legacyV04(f.store).forget(source.id);
+  const checkpoint = f.saved();
+  const note = f.store.writeMemory({ kind: 'note', title: 'Old note', content: 'Old judgment', importance: 4, sources: [source.id] }, false);
+  handleControl(f.store, { args: ['memory', 'retire', note.id] });
   release.resolve();
   await result;
-  assert.equal(f.store.db.prepare('SELECT count(*) n FROM working_context').get()?.n, 0);
-  await f.think('after deletion');
-  assert.doesNotMatch(JSON.stringify(f.bodies.at(-1)), /private history|opaque-checkpoint/);
+  assert.deepEqual(f.saved(), checkpoint);
+  assert.equal(f.store.event(source.id)?.text, 'private history');
+  assert.equal(f.store.memory(note.id)?.active, false);
+  await f.think('after retirement');
+  assert.doesNotMatch(JSON.stringify(f.bodies.at(-1)), /opaque-checkpoint/);
 });
 
 test('native idle compaction preserves observations that arrived while the prefix was in flight', async t => {

@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage as answer, fauxToolCall as call, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
@@ -249,7 +248,7 @@ for (const order of ['first', 'last']) {
       assert.equal(s.settings().activity, activity);
       if (id) {
         assert.equal(s.recalls(id)?.deliberate, 1);
-        assert.ok(!legacyV04(s).forgetPlan(id).includes('state:activity'), 'the write preceded presentation');
+        assert.ok(!s.revisionReach(id).activityEvidence?.sourceIds.includes(id), 'the write preceded presentation');
       }
       const lookups = s.visibleHistory().messages.map(row => row.message).filter(m => m.role === 'toolResult' && m.toolName === 'find_tools');
       assert.equal(lookups.length, 1);

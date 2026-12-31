@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -242,7 +241,7 @@ test('health drops resolved, retired and forgotten embedding rejections while re
     };
     const id = rejected('still missing');
     store.retireMemory(rejected('inactive'));
-    legacyV04(store).forget(rejected('deleted'));
+    store.log('recall_error', { stage: 'memory', memoryId: 'm:removed-in-legacy-db', message: 'refused' });
     store.saveMemoryVectors(rejected('recovered'), 'current', [{ line: 'recovered', vector: new Float32Array([1, 0]) }]);
     assert.deepEqual(inspectHealth(cfg, store).embeddings.rejectedMemoryIds, [id]);
     assert.deepEqual(new LifeReader(cfg.database).health(cfg).embeddingIndex.rejectedMemories.map(m => m.memoryId), [id]);
