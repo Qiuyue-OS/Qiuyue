@@ -173,16 +173,14 @@ test('semantic search survives wording changes, falls back offline, and invalida
   } finally { await recall.stop(); h.close(); }
 });
 
-test('an embedding in flight cannot resurrect a deleted entry and quiescing prevents new work', async () => {
-  const h = setup(); const pending = deferred<Float32Array[]>(); let calls = 0;
-  const semantics: SemanticSource = { model: 'slow', queries: () => [], embed: async () => { calls++; return pending.promise; } };
+test('an embedding in flight cannot resurrect a deleted entry', async () => {
+  const h = setup(); const pending = deferred<Float32Array[]>();
+  const semantics: SemanticSource = { model: 'slow', queries: () => [], embed: async () => pending.promise };
   const recall = new GalleryRecall(h.library, semantics, h.store, 0.7);
   try {
     const key = await h.save('first'); recall.index();
-    const resume = recall.quiesce(); h.library.delete(key, 1); pending.resolve([new Float32Array([1, 0])]); await recall.idle();
+    h.library.delete(key, 1); pending.resolve([new Float32Array([1, 0])]); await recall.idle();
     assert.equal(h.library.similar('slow', new Float32Array([1, 0]), 0).size, 0);
-    await h.save('second'); recall.index(); assert.equal(calls, 1);
-    resume(); await recall.idle(); assert.equal(calls, 2);
   } finally { await recall.stop(); h.close(); }
 });
 

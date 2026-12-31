@@ -800,16 +800,8 @@ function scanInstalledApps(appsDir: string): InstalledAppInventoryEntry[] {
   const installed: InstalledAppInventoryEntry[] = [];
   for (const appId of discoverExternalAppDirs(appsDir)) {
     if (BUILTIN_APP_ID_SET.has(appId)) continue;
-    const appDir = join(appsDir, appId);
-    let dirStat;
     try {
-      dirStat = lstatSync(appDir);
-    } catch {
-      continue;
-    }
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) continue;
-    try {
-      const manifest = loadAppManifestFromDir(appDir, appId);
+      const manifest = loadAppManifestFromDir(join(appsDir, appId), appId);
       installed.push({
         id: manifest.id,
         ...(manifest.version !== undefined ? { version: manifest.version } : {}),
@@ -1348,9 +1340,6 @@ function inspectSnapshotTree(
         throw new Error(`Snapshot ${label} contains unsafe path segment "${entry}".`);
       }
       const fullPath = join(currentDir, entry);
-      if (!isSubPath(rootDir, fullPath)) {
-        throw new Error(`Snapshot ${label} entry escapes snapshot directory: ${fullPath}`);
-      }
       const stat = lstatSync(fullPath);
       if (stat.isSymbolicLink()) {
         throw new Error(`Snapshot ${label} must not contain symbolic links: ${fullPath}`);
@@ -1439,7 +1428,7 @@ function snapshotInputs(snapshotDir: string) {
   const manifest = parseManifest(rawManifest);
 
   const databasePath = join(resolvedSnapshotDir, manifest.database.file);
-  if (!isSubPath(resolvedSnapshotDir, databasePath) || !existsSync(databasePath)) {
+  if (!existsSync(databasePath)) {
     throw new Error(`Snapshot is missing database file: ${databasePath}`);
   }
   let configBytes: Buffer | undefined;
@@ -2127,9 +2116,6 @@ function restoreTree(
       }
       if (fromStat.isDirectory() && isAppStagingDirectory(options.label, depth, entry)) continue;
       const to = join(currentDest, entry);
-      if (!isSubPath(destDir, to)) {
-        throw new Error(`Restored ${options.label} path escapes target directory: ${to}`);
-      }
       if (isCredential(to) || isSensitiveFilename(entry)) {
         throw new Error(`Refusing to overwrite protected credential file: ${to}`);
       }
@@ -2200,13 +2186,7 @@ export function restoreBackup(
   configPath: string,
   options: RestoreOptions = {},
 ): RestorePlan | RestoreResult {
-  if (typeof configPath !== 'string' || !configPath.trim() || configPath.includes('\0')) {
-    throw new Error('Target configPath must be a non-empty file path.');
-  }
   const now = options.now ?? new Date();
-  if (!Number.isFinite(now.getTime())) {
-    throw new Error('options.now must be a valid Date.');
-  }
 
   const inputs = snapshotInputs(snapshotDir);
   const { raw: snapshotRawConfig, configBytes, normalizedPaths } = inputs;

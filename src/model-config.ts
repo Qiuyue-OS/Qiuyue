@@ -138,13 +138,7 @@ export function filterCompatForApi(api: string, compat: Record<string, unknown> 
 
 export function validateCompat(api: string, compat: unknown) {
   const schema = compatSchemaForApi(api);
-  if (
-    !compat ||
-    typeof compat !== 'object' ||
-    Array.isArray(compat) ||
-    !Check(schema, compat) ||
-    Object.keys(compat).some(key => !Object.hasOwn(schema.properties, key))
-  ) {
+  if (!Check(schema, compat) || Object.keys(compat as object).some(key => !Object.hasOwn(schema.properties, key))) {
     throw new Error('model.compat contains options incompatible with the selected model.api.');
   }
 }

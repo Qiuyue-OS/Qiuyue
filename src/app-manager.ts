@@ -225,11 +225,6 @@ export class AppManager {
     this.deferred = deferred;
   }
 
-  /** Wait for any in-flight reload operation to finish. */
-  async settled(): Promise<void> {
-    await this.activeReload?.catch(() => {});
-  }
-
   /** Control-socket command dispatcher for `apps list|status|reload|prompts|notes|deferred|manage|action`. */
   request(args: string[]): unknown {
     const [sub, target, ...rest] = args;

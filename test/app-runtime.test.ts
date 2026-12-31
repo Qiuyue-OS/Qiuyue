@@ -22,7 +22,6 @@ import {
   loadAppCatalogFromDir,
   loadAppManifestFromDir,
   normalizeToolPermissions,
-  parseAppToolName,
   permitsOperation,
   resolveAppTraits,
   validateAccountId,
@@ -252,14 +251,10 @@ test('instance key validation and strict multi-instance tool namespacing (zero s
   assert.equal(validInstanceId('drawing_alt', 'drawing', false), false);
   assert.throws(() => assertValidInstanceId('drawing_alt', 'drawing', false), /Singleton app/);
 
-  // Formatting & parsing
+  // Formatting
   assert.equal(formatAppToolName('bili_main', 'read', true), 'bili_main__read');
   assert.equal(formatAppToolName('discord_main', 'createMessage', true), 'discord_main__createMessage');
   assert.equal(formatAppToolName('drawing', 'imagen', false), 'imagen');
-  assert.deepEqual(parseAppToolName('qq_main__send_group_msg'), { instanceId: 'qq_main', operation: 'send_group_msg' });
-  assert.deepEqual(parseAppToolName('qq_main__op__with__dunder'), { instanceId: 'qq_main', operation: 'op__with__dunder' });
-  assert.equal(parseAppToolName('imagen'), undefined);
-  assert.equal(parseAppToolName('all__read'), undefined);
 
   // Verify runtime tool names when ONLY ONE instance of a multiInstance:true app is configured
   const store = new Store(':memory:');

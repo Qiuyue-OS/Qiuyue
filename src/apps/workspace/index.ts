@@ -202,19 +202,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function positiveIntSetting(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 1 ? value : fallback;
-}
-
-/** Resolve effective workspace quota settings with defaults. */
-export function resolveWorkspaceConfig(settings: Readonly<Record<string, unknown>> = {}): WorkspaceConfig {
-  return {
-    maxFileBytes: positiveIntSetting(settings.maxFileBytes, DEFAULT_WORKSPACE_MAX_FILE_BYTES),
-    maxFiles: positiveIntSetting(settings.maxFiles, DEFAULT_WORKSPACE_MAX_FILES),
-    maxTotalBytes: positiveIntSetting(settings.maxTotalBytes, DEFAULT_WORKSPACE_MAX_TOTAL_BYTES),
-  };
-}
-
 /**
  * Validate a workspace relative file path strictly:
  * - UTF-8 relative path using `/` separators
@@ -395,7 +382,8 @@ export class WorkspaceStore {
     readonly rootDir: string,
     config: Partial<WorkspaceConfig> = {},
   ) {
-    this.config = resolveWorkspaceConfig(config as Record<string, unknown>);
+    // The host checks quota settings against configSchema; direct callers may omit any of them.
+    this.config = { ...(WORKSPACE_MANIFEST.defaults as unknown as WorkspaceConfig), ...config };
   }
 
   /** Ensure the workspace root exists as a real non-symlink directory (mode 0700) and return its realpath. */
@@ -519,7 +507,6 @@ export class WorkspaceStore {
       if (!isStrictlyInside(realRoot, cursor)) {
         throw new Error(`Workspace path "${relPath}" escapes the workspace directory.`);
       }
-      let created = false;
       try {
         const stats = lstatSync(cursor);
         if (stats.isSymbolicLink()) {
@@ -532,7 +519,6 @@ export class WorkspaceStore {
         if (!isErrno(error, 'ENOENT')) throw error;
         mkdirSync(cursor, { mode: 0o700 });
         setPrivateMode(cursor, 0o700);
-        created = true;
       }
       const verified = lstatSync(cursor);
       if (verified.isSymbolicLink() || !verified.isDirectory()) {
@@ -541,9 +527,6 @@ export class WorkspaceStore {
       const realCursor = realpathSync(cursor);
       if (!isStrictlyInside(realRoot, realCursor)) {
         throw new Error(`Workspace path "${relPath}" escapes the workspace directory.`);
-      }
-      if (created) {
-        setPrivateMode(realCursor, 0o700);
       }
       cursor = realCursor;
     }
@@ -644,16 +627,14 @@ export class WorkspaceStore {
     rawPath: string,
     options: WorkspaceReadOptions = {},
   ): { result: WorkspaceReadResult; title?: string } {
-    const relPath = validateWorkspacePath(rawPath);
-    const offset = options.offset ?? 0;
-    const limit = options.limit ?? DEFAULT_WORKSPACE_READ_LIMIT;
-
+    const { offset = 0, limit = DEFAULT_WORKSPACE_READ_LIMIT } = options;
     if (!Number.isSafeInteger(offset) || offset < 0) {
       throw new Error('offset must be a non-negative integer.');
     }
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_WORKSPACE_READ_LIMIT) {
       throw new Error(`limit must be an integer between 1 and ${MAX_WORKSPACE_READ_LIMIT}.`);
     }
+    const relPath = validateWorkspacePath(rawPath);
 
     const realRoot = this.existingRoot();
     if (!realRoot) {
@@ -737,9 +718,6 @@ export class WorkspaceStore {
 
     const parentDir = this.ensureParentDirs(realRoot, relPath, inspected.segments);
     const targetPath = join(parentDir, inspected.segments[inspected.segments.length - 1]!);
-    if (!isStrictlyInside(realRoot, targetPath)) {
-      throw new Error(`Workspace path "${relPath}" escapes the workspace directory.`);
-    }
 
     // Re-check target immediately prior to atomic swap to block late symlink replacement.
     try {
@@ -835,18 +813,7 @@ export class WorkspaceStore {
     if (!rawPath) {
       throw new Error('A workspace file path or id is required.');
     }
-    const offset = args.offset === undefined ? undefined : args.offset;
-    const limit = args.limit === undefined ? undefined : args.limit;
-    if (offset !== undefined && (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)) {
-      throw new Error('offset must be a non-negative integer.');
-    }
-    if (limit !== undefined && (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > MAX_WORKSPACE_READ_LIMIT)) {
-      throw new Error(`limit must be an integer between 1 and ${MAX_WORKSPACE_READ_LIMIT}.`);
-    }
-    const { result, title } = this.readInternal(rawPath, {
-      ...(offset !== undefined ? { offset } : {}),
-      ...(limit !== undefined ? { limit } : {}),
-    });
+    const { result, title } = this.readInternal(rawPath, args as WorkspaceReadOptions);
 
     return {
       id: result.path,
@@ -861,7 +828,7 @@ export function createWorkspaceApp(deps?: WorkspaceAppDeps): AppDefinition {
   return defineApp({
     ...WORKSPACE_MANIFEST,
     setup(ctx) {
-      const workspace = new WorkspaceStore(ctx.dataDirectory, resolveWorkspaceConfig(ctx.settings));
+      const workspace = new WorkspaceStore(ctx.dataDirectory, ctx.settings);
 
       ctx.tool({
         name: 'workspace_list',

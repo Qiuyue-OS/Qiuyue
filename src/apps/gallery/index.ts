@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import { defineApp, type AppCall, type AppDefinition, type AppManifest, type JsonSchema } from '../../app-sdk.js';
+import { defineApp, type AppDefinition, type AppManifest, type JsonSchema } from '../../app-sdk.js';
 import type { BuiltinAppRegistration } from '../../app-registry.js';
 import { errorText } from '../../domain.js';
 import type { SemanticSource } from '../../embedding.js';
@@ -63,16 +63,11 @@ export const GALLERY_MANIFEST: AppManifest = {
   },
 };
 
-type LocalImageAttachCall = AppCall & {
-  attachImageData?: (label: string, image: { data: Uint8Array; mimeType: string }) => void;
-};
-
 /** Indexing belongs to this app instance; disposal and a failed reload leave no duplicate workers. */
 export class GalleryRecall {
   private controller = new AbortController();
   private work?: Promise<void>;
   private retry?: ReturnType<typeof setTimeout>;
-  private paused = false;
   private rejected = new Set<string>();
   private unlinkLifetime?: () => void;
 
@@ -96,7 +91,7 @@ export class GalleryRecall {
   }
 
   index() {
-    if (this.paused || this.controller.signal.aborted || this.work) return;
+    if (this.controller.signal.aborted || this.work) return;
     clearTimeout(this.retry);
     const run = async () => {
       try {
@@ -104,10 +99,8 @@ export class GalleryRecall {
       } catch (error) {
         if (this.controller.signal.aborted) return;
         this.store.log('recall_error', { stage: 'gallery', message: errorText(error) });
-        if (!this.paused) {
-          this.retry = setTimeout(() => this.index(), 60_000);
-          this.retry.unref();
-        }
+        this.retry = setTimeout(() => this.index(), 60_000);
+        this.retry.unref();
       }
     };
     if (this.schedule) {
@@ -160,7 +153,7 @@ export class GalleryRecall {
   }
 
   private async drain() {
-    while (!this.paused && !this.controller.signal.aborted) {
+    while (!this.controller.signal.aborted) {
       const item = this.library.unindexed(this.semantics.model).find(entry => !this.rejected.has(`${entry.id}:${drawingText(entry)}`));
       if (!item) return;
       try {
@@ -202,21 +195,11 @@ export class GalleryRecall {
     return { ...this.library.search(options), retrieval: 'recent' };
   }
 
-  quiesce() {
-    this.paused = true;
-    clearTimeout(this.retry);
-    return () => {
-      this.paused = false;
-      this.index();
-    };
-  }
-
   async idle() {
     await this.work;
   }
 
   async stop() {
-    this.paused = true;
     clearTimeout(this.retry);
     this.unlinkLifetime?.();
     this.unlinkLifetime = undefined;
@@ -396,7 +379,7 @@ export function createGalleryApp(deps: GalleryAppDeps): AppDefinition {
           }
           library.markSeen(args.id);
           // Attach binary image block cleanly without serializing megabytes of base64 into JSON text (ADR-0018).
-          (call as LocalImageAttachCall).attachImageData?.(`Your saved image ${args.id}`, {
+          call.attachImageData(`Your saved image ${args.id}`, {
             data: picture.data,
             mimeType: picture.mimeType,
           });

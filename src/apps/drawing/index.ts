@@ -1,4 +1,3 @@
-import { CHATGPT } from '../../oauth-store.js';
 import { requireIndependentKey } from '../../subscription.js';
 import { resolve } from 'node:path';
 import sharp from 'sharp';
@@ -18,7 +17,6 @@ import type { CredentialReader } from '../../credentials.js';
 const environmentCredential: CredentialReader = name => process.env[name];
 import { errorText } from '../../domain.js';
 import { asGalleryResources, type GalleryResources, type GallerySource } from '../../store/gallery-resources.js';
-import { ui } from '../../ui-language.js';
 import {
   DrawingLibrary,
   drawingIdPattern,
@@ -136,20 +134,6 @@ export const DRAWING_MANIFEST: AppManifest = {
     },
   },
 };
-
-/** Validate the OpenAI-compatible drawing endpoint URL and model ID. */
-export function validateDrawingEndpoint(baseUrl: unknown, model: unknown): void {
-  let url: URL | undefined;
-  if (typeof baseUrl === 'string') {
-    try { url = new URL(baseUrl); } catch { /* reported below */ }
-  }
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-    throw new Error('drawing.baseUrl must be an HTTP/HTTPS URL without credentials, query parameters, or a fragment, such as https://api.openai.com/v1.');
-  }
-  if (typeof model !== 'string' || !model.trim()) {
-    throw new Error('drawing.model must not be empty.');
-  }
-}
 
 /** Map optional `aspect_ratio` / explicit `size` into a validated OpenAI-compatible `size` parameter; returns `{}` when both are omitted. */
 export function resolvePaintSize(options?: { size?: string; aspectRatio?: AspectRatio }): { size?: string; aspectRatio?: AspectRatio } {
@@ -640,9 +624,6 @@ function resolveReferences(
   items: { drawingId?: string; event?: string; index?: number; url?: string }[] | undefined,
 ): { prepared: PreparedReference[]; eventIds: string[] } {
   if (!items?.length) return { prepared: [], eventIds: [] };
-  if (items.length > MAX_REFERENCE_IMAGES) {
-    throw new Error(`At most ${MAX_REFERENCE_IMAGES} reference images may be included.`);
-  }
   const prepared: PreparedReference[] = [];
   const eventIds: string[] = [];
   for (const [i, item] of items.entries()) {
@@ -705,17 +686,6 @@ const referenceImageSchema: JsonSchema = {
   },
 };
 
-export function drawingCredentialProblems(
-  options: { enabled: boolean; tokenEnv?: string },
-  credential: CredentialReader = environmentCredential,
-): string[] {
-  const keyEnv = options.tokenEnv || DEFAULT_DRAWING_TOKEN_ENV;
-  if (options.enabled && keyEnv === CHATGPT) return ['Configure an independent API key for image generation or editing.'];
-  return options.enabled && !credential(keyEnv)
-    ? [ui(`Missing ${keyEnv} for image generation.`, `缺少图像生成所需的 ${keyEnv}。`)]
-    : [];
-}
-
 export interface DrawingController {
   readonly dir: string;
   readonly drawings: Drawings;
@@ -732,44 +702,25 @@ export interface DrawingAppDeps {
   readonly fetch?: typeof fetch;
   /** Optional test resolver. The daemon uses call.resources.image. */
   readonly resolveEventImage?: EventImageResolver;
-  /** Optional fallback tokenEnv when `ctx.tokenEnv` is not set (e.g. standalone tests). */
-  readonly tokenEnv?: string;
   /** Optional callback invoked when the drawing instance starts with its active controller. */
   readonly onReady?: (controller: DrawingController) => void;
 }
-
-type TokenAwareContext = AppContext & { readonly tokenEnv?: string };
 
 /** Build the unified App SDK v3 definition for the built-in `drawing` singleton App. */
 export function createDrawingApp(deps: DrawingAppDeps): AppDefinition {
   return defineApp({
     ...DRAWING_MANIFEST,
     setup(ctx) {
-      const baseUrl = typeof ctx.settings.baseUrl === 'string' ? ctx.settings.baseUrl : DEFAULT_DRAWING_BASE_URL;
-      const model = typeof ctx.settings.model === 'string' ? ctx.settings.model : DEFAULT_DRAWING_MODEL;
-      const timeoutMs =
-        typeof ctx.settings.timeoutMs === 'number' && Number.isSafeInteger(ctx.settings.timeoutMs) && ctx.settings.timeoutMs > 0
-          ? ctx.settings.timeoutMs
-          : DEFAULT_DRAWING_TIMEOUT_MS;
-      const rawDir =
-        typeof ctx.settings.dir === 'string' && ctx.settings.dir.trim()
-          ? ctx.settings.dir.trim()
-          : DEFAULT_DRAWING_DIR;
+      // The host checks settings against configSchema and resolves tokenEnv from traits.credential.
+      const settings = { ...DRAWING_MANIFEST.defaults, ...ctx.settings } as Omit<ImageClientConfig, 'apiKeyEnv'> & { dir: string };
+      // A blank directory passes the schema and means the default.
+      const rawDir = settings.dir.trim() || DEFAULT_DRAWING_DIR;
       const dir = deps.baseDir ? resolve(deps.baseDir, rawDir) : rawDir;
-      const tokenEnv =
-        (ctx as TokenAwareContext).tokenEnv
-        ?? deps.tokenEnv
-        ?? (typeof ctx.settings.apiKeyEnv === 'string' && ctx.settings.apiKeyEnv.trim() ? ctx.settings.apiKeyEnv.trim() : undefined)
-        ?? DEFAULT_DRAWING_TOKEN_ENV;
-
-      if (!deps.painter) {
-        validateDrawingEndpoint(baseUrl, model);
-      }
-
+      const tokenEnv = ctx.tokenEnv!;
       const painter: Painter =
         deps.painter
         ?? new ImageClient(
-          { baseUrl, model, apiKeyEnv: tokenEnv, timeoutMs },
+          { baseUrl: settings.baseUrl, model: settings.model, apiKeyEnv: tokenEnv, timeoutMs: settings.timeoutMs },
           deps.fetch ?? fetch,
           name => ctx.credential(name),
         );

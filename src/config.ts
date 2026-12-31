@@ -671,9 +671,6 @@ export function loadConfig(path: string): Config {
     throw new Error('life.calendarMarkers must be default, cn, international, or none.');
   }
 
-  for (const field of ['id', 'provider', 'apiKeyEnv'] as const) {
-    if (typeof config.model[field] !== 'string' || !config.model[field]) throw new Error(`model.${field} must not be empty.`);
-  }
   validateModelConfig(config.model);
 
   for (const [section, field] of coreCredentialFields) {

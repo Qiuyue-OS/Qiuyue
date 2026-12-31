@@ -58,7 +58,6 @@ import type {
   AppEvent,
   AppEventImage,
   AppInspector,
-  AppInstanceHealth,
   AppInstanceInfo,
   AppJobInfo,
   AppManageOptions,
@@ -203,7 +202,6 @@ export interface AppRuntimeInstance {
   actionCaption(action: Action): string | undefined;
   manage?(command: string, args: Record<string, any>, readOnlyOnly?: boolean): unknown;
   runOperatorAction?(command: AppActionContribution['command']): Promise<void>;
-  decorateTool?(tool: AgentTool, runtime: ToolRuntime): AgentTool;
   migrateChatHistory?(signal?: AbortSignal): Promise<void>;
   start(): Promise<void>;
   quiesce(): () => void;
@@ -2353,10 +2351,6 @@ export class AppHost implements ToolExtensions {
     return instance.operationAllowed(operation);
   }
 
-  operationToolName(instanceId: string, operation: string): string | undefined {
-    return this.get(instanceId)?.operationToolName(operation);
-  }
-
   /** The chat an instance's own operation addresses with these arguments, as that App resolves it. */
   operationChatTarget(instanceId: string, operation: string, args: Record<string, unknown>): UserChatTarget | undefined {
     const instance = this.get(instanceId);
@@ -2370,20 +2364,6 @@ export class AppHost implements ToolExtensions {
   /** List all background and periodic jobs tracked across installed App Instances. */
   listJobs(): AppJobInfo[] {
     return this.instances.flatMap(instance => instance.jobs());
-  }
-
-  /** Per-instance runtime health summary across installed App Instances. */
-  appHealth(): AppInstanceHealth[] {
-    return this.instances.map(instance => ({
-      instanceId: instance.instanceId,
-      appId: instance.appId,
-      state: instance.enabled() ? 'running' : 'disabled',
-      reload: instance.traits.reload,
-      restartRequired: false,
-      essential: instance.essential,
-      failures: instance.jobFailures(),
-      error: instance.lastJobError() ?? null,
-    }));
   }
 
   /** Enabled App Instances providing `capability` whose handler exists and passes `allowed(permissions)`. */
@@ -2685,13 +2665,7 @@ export class AppHost implements ToolExtensions {
           ordered.splice(ordered.findIndex(item => item.name === tool.insertBefore), 0, tool);
         }
       }
-      return ordered.map(tool => {
-        const decorated: PluginTool = this.decorate(tool, runtime, instances);
-        const { defer, documentation, readOnly }: PluginTool = tool;
-        return decorated.defer === defer && decorated.documentation === documentation && decorated.readOnly === readOnly
-          ? decorated
-          : { ...decorated, defer, documentation, readOnly };
-      });
+      return ordered;
     };
 
     let base: AgentTool[] = [];
@@ -2704,30 +2678,6 @@ export class AppHost implements ToolExtensions {
       after = following;
       return build(this.instances, builtins, following);
     };
-  }
-
-  decorate(original: AgentTool, runtime: ToolRuntime, instances = this.instances): AgentTool {
-    let result = original;
-    for (const instance of instances) {
-      if (!instance.enabled() || !instance.decorateTool) continue;
-      const decorated = instance.decorateTool(result, runtime);
-      if (decorated.name !== result.name) {
-        throw new Error(`App instance "${instance.instanceId}" cannot rename tool "${result.name}".`);
-      }
-      if (decorated === result) continue;
-      result = {
-        ...decorated,
-        parameters: sanitizeToolSchema(decorated.parameters),
-        execute: async (...args: Parameters<AgentTool['execute']>) => {
-          runtime.check(args[2]);
-          if (this.stopping || !this.instances.includes(instance) || !instance.enabled()) {
-            throw new Error(`App instance "${instance.instanceId}" is disabled, reloaded, or stopping.`);
-          }
-          return decorated.execute(...args);
-        },
-      };
-    }
-    return result;
   }
 
   reviewAllowed(tool: string): boolean {

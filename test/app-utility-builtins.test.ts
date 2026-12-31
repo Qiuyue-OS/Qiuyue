@@ -29,7 +29,6 @@ import {
   ImageClient,
   createDrawingApp,
   createDrawingRegistration,
-  drawingCredentialProblems,
   imageType,
   prepareReferenceImage,
   resolvePaintSize,
@@ -62,12 +61,19 @@ import {
   WebSearch,
   createWebSearchApp,
   createWebSearchRegistration,
-  webSearchCredentialWarnings,
 } from '../src/apps/web-search/index.js';
+import { appCredentials } from '../src/config.js';
 import { config as makeBaseConfig, deferred } from './helpers.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
+
+/** The credential diagnostics `validate` reports for one enabled built-in app. */
+function credentialReport(app: 'drawing' | 'web-search', tokenEnv: string, credential: (name: string) => string | undefined) {
+  const cfg = makeBaseConfig();
+  cfg.apps = { [app]: { app, enabled: true, tokenEnv, tools: { allow: '*', deny: [] }, settings: {} } };
+  return appCredentials(cfg, credential);
+}
 
 function makeTempDir(prefix = 'qiuyue-app-utility-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -1058,8 +1064,8 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
   assert.equal(preparedGif.mimeType, 'image/png');
   assert.equal(imageType(preparedGif.data), 'image/png');
   assert.deepEqual(resolvePaintSize({ aspectRatio: '16:9' }), { size: '1536x1024', aspectRatio: '16:9' });
-  assert.equal(drawingCredentialProblems({ enabled: true, tokenEnv: 'MISSING_KEY' }, () => undefined).length, 1);
-  assert.equal(drawingCredentialProblems({ enabled: true, tokenEnv: 'PRESENT_KEY' }, name => (name === 'PRESENT_KEY' ? 'ok' : undefined)).length, 0);
+  assert.equal(credentialReport('drawing', 'MISSING_KEY', () => undefined).problems.length, 1);
+  assert.deepEqual(credentialReport('drawing', 'PRESENT_KEY', name => (name === 'PRESENT_KEY' ? 'ok' : undefined)), { problems: [], warnings: [] });
 
   // Verify ctx.tokenEnv takes precedence inside createDrawingApp setup().
   const store = new Store(':memory:');
@@ -1136,16 +1142,6 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
     } finally {
       rmSync(String(ctx.settings.dir), { recursive: true, force: true });
     }
-
-    // Invalid endpoint URL or blank model is rejected during setup when using the real ImageClient.
-    await assert.rejects(
-      Promise.resolve().then(() => def.setup({ ...ctx, settings: { ...ctx.settings, baseUrl: 'ftp://bad.example' } })),
-      /drawing\.baseUrl/,
-    );
-    await assert.rejects(
-      Promise.resolve().then(() => def.setup({ ...ctx, settings: { ...ctx.settings, model: '   ' } })),
-      /drawing\.model/,
-    );
   } finally {
     store.close();
   }
@@ -1469,12 +1465,12 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
     assert.equal((customResult as any).result.results[0].title, 'Custom');
     assert.equal(requests.at(-1)?.auth, 'Bearer ds-custom-secret');
 
-    // Direct WebSearch query length validation & credential warnings helper.
+    // Direct WebSearch query length validation & credential diagnostics.
     const direct = new WebSearch({ searchUrl, searchKeyEnv: 'CUSTOM_SEARCH_TOKEN', timeoutMs: 5000, maxBytes: 2_000_000 }, name => secrets[name]);
-    await assert.rejects(direct.search('   '), /128/);
-    await assert.rejects(direct.search('😀'.repeat(129)), /128/);
-    assert.equal(webSearchCredentialWarnings({ enabled: true, tokenEnv: 'MISSING_SEARCH_KEY' }, () => undefined).length, 1);
-    assert.equal(webSearchCredentialWarnings({ enabled: true, tokenEnv: 'CUSTOM_SEARCH_TOKEN' }, name => secrets[name]).length, 0);
+    await assert.rejects(direct.execute({ query: '   ' }), /128/);
+    await assert.rejects(direct.execute({ query: '😀'.repeat(129) }), /128/);
+    assert.equal(credentialReport('web-search', 'MISSING_SEARCH_KEY', () => undefined).warnings.length, 1);
+    assert.deepEqual(credentialReport('web-search', 'CUSTOM_SEARCH_TOKEN', name => secrets[name]), { problems: [], warnings: [] });
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });

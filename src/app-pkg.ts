@@ -1458,10 +1458,6 @@ export function removeAppPackage(
   const appsDir = resolve(options.appsDir ?? configDerivedAppsDir ?? join(repoRoot, 'apps'));
   const targetDir = join(appsDir, appId);
 
-  if (relative(appsDir, targetDir) !== appId) {
-    throw new Error(`Refusing unsafe app removal path for "${appId}".`);
-  }
-
   const targetStat = lstatIfExists(targetDir);
   if (!targetStat) {
     throw new Error(`App "${appId}" is not installed in ${appsDir}.`);

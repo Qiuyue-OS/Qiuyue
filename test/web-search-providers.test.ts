@@ -8,9 +8,9 @@ import { AppRegistry } from '../src/app-registry.js';
 import {
   WEB_SEARCH_MANIFEST,
   createWebSearchRegistration,
-  defaultWebSearchTokenEnv,
-  webSearchCredentialWarnings,
 } from '../src/apps/web-search/index.js';
+import { resolveAppCredential } from '../src/app-manifest.js';
+import { appCredentials } from '../src/config.js';
 import { appCredentialReferences } from '../src/credentials.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
@@ -18,6 +18,12 @@ import { makeAppTestConfig } from './packaged-apps.js';
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+/** The credential diagnostics `validate` reports for web-search when no credential is set. */
+const credentialReport = (settings: Record<string, unknown>) => appCredentials(
+  makeAppTestConfig({ apps: { 'web-search': { app: 'web-search', enabled: true, settings } } }) as any,
+  () => undefined,
+);
 
 function fastClock(t: TestContext) {
   let now = Date.now();
@@ -148,7 +154,7 @@ test('built-in web-search manifest supports searxng provider with paging, catego
   assert.ok(!JSON.stringify(out).includes('searx-secret'));
 
   // Self-hosted SearXNG emits no missing-credential warning when SEARXNG_API_KEY is unset.
-  assert.deepEqual(webSearchCredentialWarnings({ enabled: true, provider: 'searxng' }, () => undefined), []);
+  assert.deepEqual(credentialReport({ provider: 'searxng' }), { problems: [], warnings: [] });
 });
 
 test('built-in web-search supports tavily, bocha, brave, and deepseek metadata with provider-aware credentials', async t => {
@@ -199,11 +205,12 @@ test('built-in web-search supports tavily, bocha, brave, and deepseek metadata w
   }) as typeof fetch;
 
   // Tavily uses TAVILY_API_KEY by default (overridable via tokenEnv or searchKeyEnv) and exposes news topic + timeRange.
-  assert.equal(defaultWebSearchTokenEnv('tavily'), 'TAVILY_API_KEY');
-  assert.equal(defaultWebSearchTokenEnv('bocha'), 'BOCHA_API_KEY');
-  assert.equal(defaultWebSearchTokenEnv('brave'), 'BRAVE_API_KEY');
-  assert.equal(defaultWebSearchTokenEnv('searxng'), 'SEARXNG_API_KEY');
-  assert.equal(defaultWebSearchTokenEnv('deepseek'), 'DEEPSEEK_API_KEY');
+  for (const [provider, env] of Object.entries({
+    tavily: 'TAVILY_API_KEY', bocha: 'BOCHA_API_KEY', brave: 'BRAVE_API_KEY',
+    searxng: 'SEARXNG_API_KEY', deepseek: 'DEEPSEEK_API_KEY',
+  })) {
+    assert.equal(resolveAppCredential(WEB_SEARCH_MANIFEST, undefined, { provider }).effective, env);
+  }
 
   const tavily = await loadWebSearch(t, fetcher, { provider: 'tavily' }, { TAVILY_API_KEY: 'tvly-key' });
   const tavilyProps = (tavily.tools.find(item => item.name === 'search_web')!.parameters as any).properties;
@@ -303,7 +310,7 @@ test('built-in web-search supports tavily, bocha, brave, and deepseek metadata w
   const unauth = await loadWebSearch(t, fetcher, { provider: 'tavily' }, {});
   await assert.rejects(unauth.run({ query: 'test' }), /TAVILY_API_KEY/);
   assert.equal(calls.length, callsBefore);
-  assert.match(webSearchCredentialWarnings({ enabled: true, provider: 'tavily' }, () => undefined)[0] ?? '', /TAVILY_API_KEY/);
+  assert.match(credentialReport({ provider: 'tavily' }).warnings[0] ?? '', /TAVILY_API_KEY/);
 
   const refs = appCredentialReferences({
     apps: { 'web-search': { app: 'web-search', enabled: true, settings: { provider: 'tavily' } } },

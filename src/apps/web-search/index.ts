@@ -2,7 +2,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { defineApp, type AppContext, type AppDefinition, type AppManifest } from '../../app-sdk.js';
 import type { BuiltinAppRegistration } from '../../app-registry.js';
 import type { CredentialReader } from '../../credentials.js';
-import { ui } from '../../ui-language.js';
 import { publicFetch } from '../../web.js';
 
 const environmentCredential: CredentialReader = name => process.env[name];
@@ -21,7 +20,6 @@ export const DEFAULT_WEB_SEARCH_MAX_BYTES = 2_000_000;
 export const DEFAULT_WEB_SEARCH_REQUEST_GAP_MS = 1000;
 export const DEFAULT_WEB_SEARCH_REQUESTS_PER_DAY = 200;
 export const DEFAULT_WEB_SEARCH_COOLDOWN_MS = 900_000;
-export const DEFAULT_WEB_SEARCH_TOKEN_ENV = 'DEEPSEEK_API_KEY';
 
 export const WEB_SEARCH_PROVIDER_TOKEN_ENVS: Readonly<Record<WebSearchProvider, string>> = Object.freeze({
   deepseek: 'DEEPSEEK_API_KEY',
@@ -51,27 +49,6 @@ const BRAVE_FRESHNESS: Record<WebSearchTimeRange, string> = {
   month: 'pm',
   year: 'py',
 };
-
-export function isWebSearchProvider(value: unknown): value is WebSearchProvider {
-  return typeof value === 'string' && (WEB_SEARCH_PROVIDERS as readonly string[]).includes(value);
-}
-
-/** Default credential env variable for the given search provider (`deepseek` -> `DEEPSEEK_API_KEY`, etc.). */
-export function defaultWebSearchTokenEnv(provider?: unknown): string {
-  return isWebSearchProvider(provider) ? WEB_SEARCH_PROVIDER_TOKEN_ENVS[provider] : DEFAULT_WEB_SEARCH_TOKEN_ENV;
-}
-
-/** Validate a DeepSeek search endpoint URL (HTTP/HTTPS without embedded credentials or fragment). */
-export function validateWebSearchUrl(value: unknown): string {
-  let url: URL | undefined;
-  if (typeof value === 'string') {
-    try { url = new URL(value.trim()); } catch { /* reported below */ }
-  }
-  if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash) {
-    throw new Error('web-search.settings.searchUrl must be an HTTP/HTTPS URL without embedded credentials or a fragment.');
-  }
-  return url.href;
-}
 
 /** Validate a self-hosted SearXNG base URL (HTTP/HTTPS without credentials, query, or fragment; loopback/LAN allowed). */
 export function validateSearxngBaseUrl(value: unknown): string {
@@ -330,7 +307,6 @@ export interface WebSearchConfig {
   readonly requestGapMs?: number;
   readonly requestsPerDay?: number;
   readonly cooldownMs?: number;
-  readonly enabled?: boolean;
 }
 
 class SearchLimiter {
@@ -458,9 +434,6 @@ export class WebSearch {
   }
 
   private async searchDeepseek(query: string, count: number, signal?: AbortSignal): Promise<WebSearchResultItem[]> {
-    if ([...query].length > 128) {
-      throw new Error('The search query must contain 1 to 128 Unicode characters and must not be entirely whitespace.');
-    }
     const key = this.requireKey();
     const result = await this.limiter.run(signal, async () => {
       try {
@@ -720,14 +693,8 @@ export class WebSearch {
     return hits;
   }
 
-  /** Direct search returning normalized hits (backward-compatible string entry point). */
-  async search(query: string, signal?: AbortSignal): Promise<WebSearchResultItem[]> {
-    return (await this.execute({ query }, signal)).results;
-  }
-
   /** Structured multi-provider search returning provider metadata, hits, and provenance note. */
   async execute(options: WebSearchOptions, signal?: AbortSignal): Promise<WebSearchResponse> {
-    if (this.config.enabled === false) throw new Error('The web tool is disabled.');
     const rawQuery = typeof options.query === 'string' ? options.query : '';
     const trimmed = rawQuery.trim();
     const maxQueryLen = this.provider === 'deepseek' ? 128 : 256;
@@ -760,8 +727,6 @@ export class WebSearch {
       case 'brave':
         results = await this.searchBrave({ ...options, query, count }, signal);
         break;
-      default:
-        throw new Error(`Unsupported search provider: ${String(this.provider)}`);
     }
 
     return {
@@ -773,22 +738,6 @@ export class WebSearch {
       note: 'Search results are excerpts, not full pages. Open a link with read_webpage before relying on details.',
     };
   }
-}
-
-export function webSearchCredentialWarnings(
-  options: { enabled: boolean; provider?: string; tokenEnv?: string },
-  credential: CredentialReader = environmentCredential,
-): string[] {
-  if (!options.enabled) return [];
-  const provider: WebSearchProvider = isWebSearchProvider(options.provider)
-    ? options.provider
-    : DEFAULT_WEB_SEARCH_PROVIDER;
-  // Self-hosted SearXNG authentication is optional.
-  if (provider === 'searxng') return [];
-  const keyEnv = options.tokenEnv || defaultWebSearchTokenEnv(provider);
-  return !credential(keyEnv)?.trim()
-    ? [ui(`Missing ${keyEnv}; web search is unavailable, but known webpages can still be read.`, `缺少 ${keyEnv}；联网搜索不可用，已知网页仍可阅读。`)]
-    : [];
 }
 
 function searchToolParameters(provider: WebSearchProvider, maxResults: number): Record<string, unknown> {
@@ -859,79 +808,19 @@ export interface WebSearchAppDeps {
   readonly fetchUrl?: typeof publicFetch;
   /** Optional `fetch` override for SearXNG / Tavily / Bocha / Brave. */
   readonly fetcher?: typeof fetch;
-  /** Optional fallback tokenEnv when `ctx.tokenEnv` is not set (e.g. standalone tests). */
-  readonly tokenEnv?: string;
 }
-
-type TokenAwareContext = AppContext & { readonly tokenEnv?: string };
 
 /** Build the unified App SDK v3 definition for the built-in `web-search` singleton App. */
 export function createWebSearchApp(deps?: WebSearchAppDeps): AppDefinition {
   return defineApp({
     ...WEB_SEARCH_MANIFEST,
     setup(ctx) {
-      const provider: WebSearchProvider = isWebSearchProvider(ctx.settings.provider)
-        ? ctx.settings.provider
-        : DEFAULT_WEB_SEARCH_PROVIDER;
-
-      const searchUrl =
-        typeof ctx.settings.searchUrl === 'string' && ctx.settings.searchUrl.trim()
-          ? ctx.settings.searchUrl.trim()
-          : DEFAULT_WEB_SEARCH_URL;
-      const baseUrl =
-        typeof ctx.settings.baseUrl === 'string' && ctx.settings.baseUrl.trim()
-          ? ctx.settings.baseUrl.trim()
-          : DEFAULT_SEARXNG_BASE_URL;
-
-      if (provider === 'deepseek') validateWebSearchUrl(searchUrl);
-      if (provider === 'searxng') validateSearxngBaseUrl(baseUrl);
-
-      const maxResults =
-        typeof ctx.settings.maxResults === 'number' && Number.isSafeInteger(ctx.settings.maxResults) && ctx.settings.maxResults >= 1
-          ? Math.min(ctx.settings.maxResults, 20)
-          : DEFAULT_WEB_SEARCH_MAX_RESULTS;
-      const language = typeof ctx.settings.language === 'string' ? ctx.settings.language.trim() : '';
-      const timeoutMs =
-        typeof ctx.settings.timeoutMs === 'number' && Number.isSafeInteger(ctx.settings.timeoutMs) && ctx.settings.timeoutMs > 0
-          ? ctx.settings.timeoutMs
-          : DEFAULT_WEB_SEARCH_TIMEOUT_MS;
-      const maxBytes =
-        typeof ctx.settings.maxBytes === 'number' && Number.isSafeInteger(ctx.settings.maxBytes) && ctx.settings.maxBytes > 0
-          ? ctx.settings.maxBytes
-          : DEFAULT_WEB_SEARCH_MAX_BYTES;
-      const requestGapMs =
-        typeof ctx.settings.requestGapMs === 'number' && Number.isSafeInteger(ctx.settings.requestGapMs) && ctx.settings.requestGapMs >= 0
-          ? ctx.settings.requestGapMs
-          : DEFAULT_WEB_SEARCH_REQUEST_GAP_MS;
-      const requestsPerDay =
-        typeof ctx.settings.requestsPerDay === 'number' && Number.isSafeInteger(ctx.settings.requestsPerDay) && ctx.settings.requestsPerDay >= 1
-          ? ctx.settings.requestsPerDay
-          : DEFAULT_WEB_SEARCH_REQUESTS_PER_DAY;
-      const cooldownMs =
-        typeof ctx.settings.cooldownMs === 'number' && Number.isSafeInteger(ctx.settings.cooldownMs) && ctx.settings.cooldownMs >= 1000
-          ? ctx.settings.cooldownMs
-          : DEFAULT_WEB_SEARCH_COOLDOWN_MS;
-
-      const tokenEnv =
-        (ctx as TokenAwareContext).tokenEnv
-        ?? deps?.tokenEnv
-        ?? (typeof ctx.settings.searchKeyEnv === 'string' && ctx.settings.searchKeyEnv.trim() ? ctx.settings.searchKeyEnv.trim() : undefined)
-        ?? defaultWebSearchTokenEnv(provider);
+      // The host checks settings against configSchema and resolves tokenEnv from traits.credential.
+      const settings = { ...WEB_SEARCH_MANIFEST.defaults, ...ctx.settings } as Required<WebSearchConfig>;
+      const { provider, maxResults } = settings;
 
       const web = new WebSearch(
-        {
-          provider,
-          searchUrl,
-          baseUrl,
-          searchKeyEnv: tokenEnv,
-          maxResults,
-          language,
-          timeoutMs,
-          maxBytes,
-          requestGapMs,
-          requestsPerDay,
-          cooldownMs,
-        },
+        { ...settings, searchUrl: settings.searchUrl.trim(), searchKeyEnv: ctx.tokenEnv! },
         name => ctx.credential(name),
         deps?.fetchUrl ?? publicFetch,
         deps?.fetcher ?? fetch,

@@ -91,13 +91,14 @@ test('DeepSeek search sends authenticated JSON and handles results and failures'
     ...options, autoSelectFamily: false, lookup: (_hostname, _options, done) => done(null, '127.0.0.1', 4),
   } as http.RequestOptions, callback));
   syncBuiltinESMExports();
-  const cfg = { timeoutMs: 15_000, maxBytes: 2_000_000, enabled: true, searchUrl: `http://search.example:${address.port}/v1/tools/search`, searchKeyEnv: 'TEST_DEEPSEEK_KEY' };
+  const cfg = { timeoutMs: 15_000, maxBytes: 2_000_000, searchUrl: `http://search.example:${address.port}/v1/tools/search`, searchKeyEnv: 'TEST_DEEPSEEK_KEY' };
   const oldKey = process.env.TEST_DEEPSEEK_KEY; process.env.TEST_DEEPSEEK_KEY = 'test-key';
   const reader = new WebSearch(cfg);
+  const search = async (query: string, signal?: AbortSignal, web = reader) => (await web.execute({ query }, signal)).results;
   try {
     const result = { title: 'Reference', url: 'https://example.com', summary: 'Detailed summary', snippet: 'Short summary' };
     body = { results: [result, { ...result, summary: '' }, ...Array(5).fill(result)] };
-    const results = await reader.search('Qiuyue site:example.com');
+    const results = await search('Qiuyue site:example.com');
     assert.equal(results.length, 5);
     assert.deepEqual(results[0], { title: result.title, url: result.url, description: result.summary });
     assert.equal(results[1]!.description, result.snippet);
@@ -107,25 +108,24 @@ test('DeepSeek search sends authenticated JSON and handles results and failures'
       body: { query: 'Qiuyue site:example.com', count: 5, need_content: false },
     });
     assert.equal((requests[0]!.headers as Record<string, unknown>)['x-subscription-token'], undefined);
-    body = { results: [] }; assert.deepEqual(await reader.search('No match'), []);
-    body = { web: { results: [] } }; await assert.rejects(reader.search('Invalid format'), /invalid results format/);
-    body = { results: [{ title: 'Missing link' }] }; await assert.rejects(reader.search('Invalid format'), /invalid results format/);
-    status = 401; await assert.rejects(reader.search('Authentication error'), /HTTP 401/);
-    status = 429; await assert.rejects(reader.search('Rate limited'), /HTTP 429/);
+    body = { results: [] }; assert.deepEqual(await search('No match'), []);
+    body = { web: { results: [] } }; await assert.rejects(search('Invalid format'), /invalid results format/);
+    body = { results: [{ title: 'Missing link' }] }; await assert.rejects(search('Invalid format'), /invalid results format/);
+    status = 401; await assert.rejects(search('Authentication error'), /HTTP 401/);
+    status = 429; await assert.rejects(search('Rate limited'), /HTTP 429/);
     status = 302; redirect = true;
-    const count = requests.length; await assert.rejects(reader.search('Redirect'), /cannot redirect/);
+    const count = requests.length; await assert.rejects(search('Redirect'), /cannot redirect/);
     assert.equal(requests.length, count + 1);
     status = 200; redirect = false; body = { results: [] };
-    await reader.search('😀'.repeat(128));
+    await search('😀'.repeat(128));
     const before = requests.length;
-    for (const query of ['', '   ', 'a'.repeat(129), '😀'.repeat(129)]) await assert.rejects(reader.search(query), /128/);
+    for (const query of ['', '   ', 'a'.repeat(129), '😀'.repeat(129)]) await assert.rejects(search(query), /128/);
     delete process.env.TEST_DEEPSEEK_KEY;
-    await assert.rejects(reader.search('Missing credential'), /search credential.*not configured/);
+    await assert.rejects(search('Missing credential'), /search credential.*not configured/);
     assert.equal(requests.length, before);
-    await assert.rejects(new WebSearch({ ...cfg, enabled: false }).search('Disabled'), /disabled/);
     process.env.TEST_DEEPSEEK_KEY = 'test-key';
-    await assert.rejects(new WebSearch({ ...cfg, maxBytes: 1 }).search('Response too large'), /size limit/);
-    await assert.rejects(reader.search('Cancel', AbortSignal.abort()), /abort/i);
+    await assert.rejects(search('Response too large', undefined, new WebSearch({ ...cfg, maxBytes: 1 })), /size limit/);
+    await assert.rejects(search('Cancel', AbortSignal.abort()), /abort/i);
   } finally {
     if (oldKey === undefined) delete process.env.TEST_DEEPSEEK_KEY; else process.env.TEST_DEEPSEEK_KEY = oldKey;
     t.mock.restoreAll(); syncBuiltinESMExports();
@@ -258,7 +258,7 @@ test('WebReader paginates long articles, handles JSON and plain text, preserves 
 
   const f = fixture(undefined, undefined, undefined, () => [createWebReaderApp()]);
   f.brain.thought.lifeOnly = false;
-  const reader = new WebReader({ timeoutMs: 15_000, maxBytes: 2_000_000, enabled: true });
+  const reader = new WebReader({ timeoutMs: 15_000, maxBytes: 2_000_000 });
   const base = `http://essay.example:${address.port}`;
   try {
     // Paginated reading through the registered read_webpage tool + view_event_image verification.

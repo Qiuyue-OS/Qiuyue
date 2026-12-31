@@ -63,7 +63,6 @@ export const WEB_READER_MANIFEST: AppManifest = {
 export interface WebReaderConfig {
   readonly timeoutMs: number;
   readonly maxBytes: number;
-  readonly enabled?: boolean;
 }
 
 export interface WebPageRead {
@@ -115,7 +114,6 @@ function firstSrcsetUrl(srcset: string | null | undefined): string | undefined {
 }
 
 function ensureHtmlDocument(raw: string): string {
-  if (/<html[\s>]/i.test(raw) && /<body[\s>]/i.test(raw)) return raw;
   if (/<html[\s>]/i.test(raw)) return raw;
   return `<!doctype html><html><body>${raw}</body></html>`;
 }
@@ -262,7 +260,6 @@ export class WebReader {
   ) {}
 
   async read(url: string, signal?: AbortSignal, offset = 0): Promise<WebPageRead> {
-    if (this.config.enabled === false) throw new Error('The web tool is disabled.');
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('offset must be a non-negative integer.');
     const result = await this.fetchUrl(url, {
       timeoutMs: this.config.timeoutMs,
@@ -320,14 +317,8 @@ export function createWebReaderApp(deps?: WebReaderAppDeps): AppDefinition {
   return defineApp({
     ...WEB_READER_MANIFEST,
     setup(ctx) {
-      const timeoutMs =
-        typeof ctx.settings.timeoutMs === 'number' && Number.isSafeInteger(ctx.settings.timeoutMs) && ctx.settings.timeoutMs > 0
-          ? ctx.settings.timeoutMs
-          : DEFAULT_WEB_READER_TIMEOUT_MS;
-      const maxBytes =
-        typeof ctx.settings.maxBytes === 'number' && Number.isSafeInteger(ctx.settings.maxBytes) && ctx.settings.maxBytes > 0
-          ? ctx.settings.maxBytes
-          : DEFAULT_WEB_READER_MAX_BYTES;
+      // The host merges manifest defaults and checks configSchema before setup.
+      const { timeoutMs, maxBytes } = ctx.settings;
       const web = new WebReader({ timeoutMs, maxBytes }, deps?.fetchUrl ?? publicFetch);
 
       ctx.tool({

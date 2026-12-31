@@ -157,22 +157,6 @@ export function assertValidInstanceId(instanceId: string, appId: string, multiIn
 }
 
 /**
- * Split a namespaced multi-instance tool name (`<instanceId>__<op>`) safely.
- * Returns `undefined` for unprefixed (singleton) or malformed tool names.
- */
-export function parseAppToolName(toolName: string): { instanceId: string; operation: string } | undefined {
-  if (typeof toolName !== 'string') return undefined;
-  const separator = toolName.indexOf('__');
-  if (separator <= 0) return undefined;
-  const instanceId = toolName.slice(0, separator);
-  const operation = toolName.slice(separator + 2);
-  if (!operation || instanceId === 'all' || instanceId.includes('__') || !MULTI_INSTANCE_ID_PATTERN.test(instanceId)) {
-    return undefined;
-  }
-  return { instanceId, operation };
-}
-
-/**
  * Compute resolved runtime traits with defaults:
  * - `multiInstance`: `false`
  * - `reload`: `'hot'`

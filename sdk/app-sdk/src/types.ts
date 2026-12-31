@@ -535,7 +535,7 @@ export interface AppJobInfo {
   readonly lastError?: string;
 }
 
-/** Per-instance health summary (`AppHost.appHealth()` / `AppManager.appHealth()`). */
+/** Per-instance health summary (`AppManager.appHealth()`). */
 export interface AppInstanceHealth {
   readonly instanceId: string;
   readonly appId: string;
