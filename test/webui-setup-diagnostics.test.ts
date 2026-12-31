@@ -16,6 +16,7 @@ import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
 import { normalizePricing } from '../src/webui/workbench.js';
 import { deferred } from './helpers.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 
 const secret = 'private-model-credential';
 const token = 'private-management-token';
@@ -137,6 +138,66 @@ test('model listing, testing, probing and saving cannot move a saved key between
   assert.deepEqual(await checks(switched), [409, 409, 409]);
   assert.deepEqual(a.headers, []);
   assert.equal((await put('/api/config', { raw: { ...raw, model: switched }, secretRevision, hash: (await call('/api/config')).body.hash })).status, 409);
+});
+
+test('App models are discovered offline, edit one instance and list only explicitly bound endpoints', async t => {
+  const { path, raw, credentials, call, put } = await setup(t);
+  raw.appsDirectory = 'installed';
+  installStaticPackageApp(join(dirname(path), raw.appsDirectory), 'voice-tts');
+  raw.apps = {
+    drawing: false,
+    first: { app: 'voice-tts', tokenEnv: 'VOICE_A', settings: { baseUrl: 'https://a.invalid/v1', model: 'a', voice: 'alloy' } },
+    second: { app: 'voice-tts', settings: { baseUrl: 'https://b.invalid/v1', apiKeyEnv: 'VOICE_B', model: 'b' } },
+    disabled: { app: 'voice-tts', enabled: false, tokenEnv: 'OFF', settings: { baseUrl: 'https://off.invalid/v1' } },
+    implicit: { app: 'voice-tts', settings: { baseUrl: 'https://implicit.invalid/v1' } },
+    defaults: { app: 'voice-tts', tokenEnv: 'DEFAULTS' },
+  };
+  writeFileSync(path, JSON.stringify(raw));
+  writeFileSync(credentials, JSON.stringify({ version: 1, changes: [],
+    credentials: { VOICE_A: 'synthetic-a', VOICE_B: 'synthetic-b', VOICE_TTS_API_KEY: 'synthetic-fallback' } }));
+  const calls: [string, string | null][] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    calls.push([String(url), new Headers(init.headers).get('authorization')]);
+    return Response.json({ data: [{ id: 'spoken' }] });
+  });
+  const initial = (await call('/api/config')).body;
+  assert.equal(initial.error, null);
+  assert.deepEqual(initial.appModels.map((item: any) => item.role), [
+    'drawing', 'app:first:speech', 'app:second:speech', 'app:disabled:speech', 'app:implicit:speech', 'app:defaults:speech',
+  ]);
+  assert.equal(initial.appSettings.length, 5);
+  assert.ok(!JSON.stringify(initial).includes('synthetic-'));
+  assert.deepEqual((await call('/api/providers')).body.providers.map((p: any) => p.apiKeyEnv), ['VOICE_A', 'VOICE_B']);
+  const secretRevision = (await call('/api/secrets')).body.revision;
+  const next = structuredClone(raw);
+  next.apps.second.settings.model = 'spoken';
+  next.apps.second.settings.requestsPerDay = 9;
+  const saved = await put('/api/config', { raw: next, hash: initial.hash, secretRevision });
+  assert.equal(saved.status, 200, saved.body.error);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), next);
+  assert.equal(loadConfig(path).apps.second!.settings.model, 'spoken');
+  assert.equal(saved.body.effective.apps.first.settings.model, 'a');
+  assert.equal(saved.body.effective.apps.second.settings.requestsPerDay, 9);
+  assert.equal((await put('/api/config', { raw, hash: initial.hash, secretRevision })).status, 409);
+  assert.deepEqual(calls, []);
+
+  const list = async (instance: string, baseUrl: string, apiKeyEnv: string) => {
+    const id = 'app:' + instance + ':speech';
+    return call('/api/providers/models', { provider: { id, name: id, api: 'openai-completions', baseUrl, apiKeyEnv },
+      configHash: saved.body.hash, secretRevision });
+  };
+  for (const [instance, url, key] of [
+    ['first', 'https://b.invalid/v1', 'VOICE_B'],
+    ['first', 'https://elsewhere.invalid/v1', 'VOICE_A'],
+    ['disabled', 'https://off.invalid/v1', 'OFF'],
+    ['implicit', 'https://implicit.invalid/v1', 'VOICE_TTS_API_KEY'],
+    ['defaults', 'https://api.openai.com/v1', 'DEFAULTS'],
+  ] as const) assert.equal((await list(instance, url, key)).status, 409);
+  assert.deepEqual(calls, []);
+  const listed = await list('second', 'https://b.invalid/v1', 'VOICE_B');
+  assert.equal(listed.status, 200, listed.body.error);
+  assert.deepEqual(listed.body.models, ['spoken']);
+  assert.deepEqual(calls, [['https://b.invalid/v1/models', 'Bearer synthetic-b']]);
 });
 
 test('an existing review key conflict allows unrelated saves but cannot authorize new model uses', async t => {

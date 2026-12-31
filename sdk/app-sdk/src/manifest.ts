@@ -9,6 +9,7 @@ import type {
   AppCatalogFile,
   AppCatalogSource,
   AppCategory,
+  AppContributions,
   AppCredentialPolicy,
   AppCredentialPrecedence,
   AppCredentialTrait,
@@ -430,63 +431,6 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     };
   }
 
-  let views: AppDeclarativeView[] | undefined;
-  if (value.views !== undefined) {
-    if (!Array.isArray(value.views)) {
-      throw new Error(`App "${id}".views must be an array of view descriptors.`);
-    }
-    const seenViewIds = new Set<string>();
-    views = value.views.map((rawView, index) => {
-      const viewLabel = `App "${id}".views[${index}]`;
-      if (!isPlainObject(rawView)) {
-        throw new Error(`${viewLabel} must be an object.`);
-      }
-      for (const key of Object.keys(rawView)) {
-        if (!ALLOWED_VIEW_KEYS.has(key)) {
-          throw new Error(`${viewLabel} contains unknown field "${key}".`);
-        }
-      }
-      if (typeof rawView.id !== 'string' || !VIEW_ID_PATTERN.test(rawView.id)) {
-        throw new Error(`${viewLabel}.id must match /^[a-z][a-z0-9_-]{0,63}$/.`);
-      }
-      if (seenViewIds.has(rawView.id)) {
-        throw new Error(`App "${id}".views contains duplicate view id "${rawView.id}".`);
-      }
-      seenViewIds.add(rawView.id);
-      if (typeof rawView.title !== 'string' || !rawView.title.trim() || rawView.title.length > 120) {
-        throw new Error(`${viewLabel}.title must be a non-empty string of at most 120 characters.`);
-      }
-      if (rawView.titleZh !== undefined && (typeof rawView.titleZh !== 'string' || !rawView.titleZh.trim() || rawView.titleZh.length > 120)) {
-        throw new Error(`${viewLabel}.titleZh must be a non-empty string of at most 120 characters.`);
-      }
-      if (rawView.description !== undefined && (typeof rawView.description !== 'string' || rawView.description.length > 500)) {
-        throw new Error(`${viewLabel}.description must be a string of at most 500 characters.`);
-      }
-      if (rawView.descriptionZh !== undefined && (typeof rawView.descriptionZh !== 'string' || rawView.descriptionZh.length > 500)) {
-        throw new Error(`${viewLabel}.descriptionZh must be a string of at most 500 characters.`);
-      }
-      if (typeof rawView.layout !== 'string' || !(VALID_VIEW_LAYOUTS as readonly string[]).includes(rawView.layout)) {
-        throw new Error(`${viewLabel}.layout must be one of ${VALID_VIEW_LAYOUTS.join(', ')}.`);
-      }
-      if (typeof rawView.manageCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.manageCommand)) {
-        throw new Error(`${viewLabel}.manageCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
-      }
-      if (rawView.mediaCommand !== undefined && (typeof rawView.mediaCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.mediaCommand))) {
-        throw new Error(`${viewLabel}.mediaCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
-      }
-      return {
-        id: rawView.id,
-        title: rawView.title.trim(),
-        ...(rawView.titleZh !== undefined ? { titleZh: rawView.titleZh.trim() } : {}),
-        ...(rawView.description !== undefined ? { description: rawView.description } : {}),
-        ...(rawView.descriptionZh !== undefined ? { descriptionZh: rawView.descriptionZh } : {}),
-        layout: rawView.layout as AppDeclarativeViewLayout,
-        manageCommand: rawView.manageCommand,
-        ...(rawView.mediaCommand !== undefined ? { mediaCommand: rawView.mediaCommand } : {}),
-      };
-    });
-  }
-
   if (value.defaults !== undefined && !isPlainObject(value.defaults)) {
     throw new Error(`App "${id}".defaults must be an object.`);
   }
@@ -537,12 +481,188 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     ...(provides !== undefined ? { provides } : {}),
     ...(requires !== undefined ? { requires } : {}),
     ...(manifestPermissions !== undefined ? { permissions: manifestPermissions } : {}),
-    ...(views !== undefined ? { views } : {}),
+    ...(value.views !== undefined ? { views: validateViews(value.views, `App "${id}".views`) } : {}),
     ...(value.defaults !== undefined ? { defaults: value.defaults as Record<string, unknown> } : {}),
     ...(value.configSchema !== undefined ? { configSchema: value.configSchema as JsonSchema } : {}),
   };
 
+  if (value.contributes !== undefined) validateContributions(value.contributes, manifest);
   return structuredClone(manifest);
+}
+
+function validateViews(raw: unknown, label: string): AppDeclarativeView[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`${label} must be an array of view descriptors.`);
+  }
+  const seenViewIds = new Set<string>();
+  return raw.map((rawView, index) => {
+    const viewLabel = `${label}[${index}]`;
+    if (!isPlainObject(rawView)) {
+      throw new Error(`${viewLabel} must be an object.`);
+    }
+    for (const key of Object.keys(rawView)) {
+      if (!ALLOWED_VIEW_KEYS.has(key)) {
+        throw new Error(`${viewLabel} contains unknown field "${key}".`);
+      }
+    }
+    if (typeof rawView.id !== 'string' || !VIEW_ID_PATTERN.test(rawView.id)) {
+      throw new Error(`${viewLabel}.id must match /^[a-z][a-z0-9_-]{0,63}$/.`);
+    }
+    if (seenViewIds.has(rawView.id)) {
+      throw new Error(`${label} contains duplicate view id "${rawView.id}".`);
+    }
+    seenViewIds.add(rawView.id);
+    if (typeof rawView.title !== 'string' || !rawView.title.trim() || rawView.title.length > 120) {
+      throw new Error(`${viewLabel}.title must be a non-empty string of at most 120 characters.`);
+    }
+    if (rawView.titleZh !== undefined && (typeof rawView.titleZh !== 'string' || !rawView.titleZh.trim() || rawView.titleZh.length > 120)) {
+      throw new Error(`${viewLabel}.titleZh must be a non-empty string of at most 120 characters.`);
+    }
+    if (rawView.description !== undefined && (typeof rawView.description !== 'string' || rawView.description.length > 500)) {
+      throw new Error(`${viewLabel}.description must be a string of at most 500 characters.`);
+    }
+    if (rawView.descriptionZh !== undefined && (typeof rawView.descriptionZh !== 'string' || rawView.descriptionZh.length > 500)) {
+      throw new Error(`${viewLabel}.descriptionZh must be a string of at most 500 characters.`);
+    }
+    if (typeof rawView.layout !== 'string' || !(VALID_VIEW_LAYOUTS as readonly string[]).includes(rawView.layout)) {
+      throw new Error(`${viewLabel}.layout must be one of ${VALID_VIEW_LAYOUTS.join(', ')}.`);
+    }
+    if (typeof rawView.manageCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.manageCommand)) {
+      throw new Error(`${viewLabel}.manageCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
+    }
+    if (rawView.mediaCommand !== undefined && (typeof rawView.mediaCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.mediaCommand))) {
+      throw new Error(`${viewLabel}.mediaCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
+    }
+    return {
+      id: rawView.id,
+      title: rawView.title.trim(),
+      ...(rawView.titleZh !== undefined ? { titleZh: rawView.titleZh.trim() } : {}),
+      ...(rawView.description !== undefined ? { description: rawView.description } : {}),
+      ...(rawView.descriptionZh !== undefined ? { descriptionZh: rawView.descriptionZh } : {}),
+      layout: rawView.layout as AppDeclarativeViewLayout,
+      manageCommand: rawView.manageCommand,
+      ...(rawView.mediaCommand !== undefined ? { mediaCommand: rawView.mediaCommand } : {}),
+    };
+  });
+}
+
+/** Descriptors only. The host selects the controls, request protocol and instance namespace. */
+function validateContributions(raw: unknown, manifest: AppManifest): void {
+  const root = `App "${manifest.id}".contributes`;
+  function object(value: unknown, label: string, allowed: string[]) {
+    if (!isPlainObject(value)) throw new Error(`${label} must be an object.`);
+    for (const key of Object.keys(value)) {
+      if (!allowed.includes(key)) throw new Error(`${label} contains unknown field "${key}".`);
+    }
+    return value;
+  }
+  const source = object(raw, root, ['models', 'settings', 'views', 'navigation', 'widgets', 'actions']);
+  const result: AppContributions = {};
+  for (const [kind, items] of Object.entries(source)) {
+    if (!Array.isArray(items) || items.length > 32) {
+      throw new Error(`${root}.${kind} must be an array of at most 32 entries.`);
+    }
+  }
+
+  // Existing view consumers read manifest.views. Accept an identical projection on revalidation.
+  const views = new Map(manifest.views?.map(view => [view.id, view]));
+  if (source.views !== undefined) {
+    result.views = validateViews(source.views, root + '.views');
+    for (const view of result.views) {
+      const prior = views.get(view.id);
+      if (prior && JSON.stringify(prior) !== JSON.stringify(view)) {
+        throw new Error(`${root}.views conflicts with view "${view.id}".`);
+      }
+      views.set(view.id, view);
+    }
+    manifest.views = [...views.values()];
+  }
+
+  function entries<K extends Exclude<keyof AppContributions, 'views'>>(kind: K, keys: string[],
+    parse: (item: Record<string, unknown>, label: string) => Omit<NonNullable<AppContributions[K]>[number], 'id' | 'title'>,
+  ) {
+    const items = source[kind];
+    if (!Array.isArray(items)) return;
+    const ids = new Set<string>();
+    result[kind] = items.map((entry, i) => {
+      const label = `${root}.${kind}[${i}]`;
+      const item = object(entry, label, ['id', 'title', ...keys]);
+      if (typeof item.id !== 'string' || !VIEW_ID_PATTERN.test(item.id) || ids.has(item.id)) {
+        throw new Error(`${label}.id must be unique and match ${VIEW_ID_PATTERN}.`);
+      }
+      ids.add(item.id);
+      if (!isAppLabel(item.title, 120)) throw new Error(`${label}.title needs English and Chinese labels.`);
+      return { id: item.id, title: item.title, ...parse(item, label) };
+    }) as AppContributions[K];
+  }
+
+  const properties = manifest.configSchema?.properties;
+  function field(name: unknown, label: string, stringOnly = false) {
+    const property = typeof name === 'string' && isPlainObject(properties) && Object.hasOwn(properties, name)
+      ? properties[name] : undefined;
+    if (typeof name !== 'string' || !/^[a-zA-Z][a-zA-Z0-9_-]{0,127}$/.test(name)
+      || name === 'constructor' || name === 'prototype' || !isPlainObject(property)
+      || property.credential === true || property.readOnly === true || (stringOnly && property.type !== 'string')) {
+      throw new Error(`${label} must reference a writable, non-credential ${stringOnly ? 'string ' : ''}field in configSchema.properties.`);
+    }
+    return name;
+  }
+  function fields(value: unknown, label: string, bound: string[] = []) {
+    if (!Array.isArray(value) || (!bound.length && !value.length) || value.length > 64) {
+      throw new Error(`${label}.fields must list up to 64 settings.`);
+    }
+    const seen = new Set(bound);
+    return value.map((key, i) => {
+      const name = field(key, `${label}.fields[${i}]`);
+      if (seen.has(name)) throw new Error(`${label}.fields repeats "${name}".`);
+      seen.add(name);
+      return name;
+    });
+  }
+  entries('settings', ['fields'], (item, label) => ({ fields: fields(item.fields, label) }));
+  entries('models', ['capability', 'protocol', 'bindings', 'fields'], (item, label) => {
+    const { credential, account } = manifest.traits ?? {};
+    if (account || !credential || (credential.precedence ?? 'token-first') !== 'token-first') {
+      throw new Error(`${label} requires token-first traits.credential and no account trait.`);
+    }
+    if (typeof item.capability !== 'string' || !CAPABILITY_ID_PATTERN.test(item.capability)) {
+      throw new Error(`${label}.capability must match ${CAPABILITY_ID_PATTERN}.`);
+    }
+    if (item.protocol !== 'openai-compatible' && item.protocol !== 'manual') {
+      throw new Error(`${label}.protocol must be openai-compatible or manual.`);
+    }
+    const bindings = object(item.bindings, label + '.bindings', ['model', 'baseUrl', 'credential']);
+    if (bindings.credential !== 'tokenEnv') throw new Error(`${label}.bindings.credential must be tokenEnv.`);
+    function binding(key: string) {
+      const path = bindings[key];
+      const name = typeof path === 'string' && path.startsWith('settings.') ? path.slice('settings.'.length) : undefined;
+      return field(name, `${label}.bindings.${key}`, true);
+    }
+    const model = binding('model'), baseUrl = binding('baseUrl');
+    if (model === baseUrl) throw new Error(`${label}.bindings must use distinct settings for model and baseUrl.`);
+    return {
+      capability: item.capability,
+      protocol: item.protocol,
+      bindings: { model: `settings.${model}`, baseUrl: `settings.${baseUrl}`, credential: 'tokenEnv' },
+      ...(item.fields !== undefined ? { fields: fields(item.fields, label, [model, baseUrl]) } : {}),
+    } as const;
+  });
+  for (const kind of ['navigation', 'widgets'] as const) {
+    entries(kind, ['view'], (item, label) => {
+      if (typeof item.view !== 'string' || !views.has(item.view)) {
+        throw new Error(`${label}.view must reference a declared view.`);
+      }
+      return { view: item.view };
+    });
+  }
+  entries('actions', ['command', 'confirm'], (item, label) => {
+    if (typeof item.command !== 'string' || !/^action_[a-z][a-z0-9_]{0,55}$/.test(item.command)) {
+      throw new Error(`${label}.command must be an action_ management command.`);
+    }
+    if (!isAppLabel(item.confirm, 500)) throw new Error(`${label}.confirm needs English and Chinese labels.`);
+    return { command: item.command as `action_${string}`, confirm: item.confirm };
+  });
+  manifest.contributes = result;
 }
 
 /**

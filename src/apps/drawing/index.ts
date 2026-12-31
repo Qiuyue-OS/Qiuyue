@@ -79,6 +79,14 @@ export const DRAWING_MANIFEST: AppManifest = {
       missingDiagnostic: 'error',
     },
   },
+  contributes: {
+    models: [{
+      id: 'drawing', title: { en: 'Drawing', zh: '画图模型' },
+      capability: 'image-generation', protocol: 'openai-compatible',
+      bindings: { model: 'settings.model', baseUrl: 'settings.baseUrl', credential: 'tokenEnv' },
+      fields: ['timeoutMs', 'dir'],
+    }],
+  },
   defaults: {
     baseUrl: DEFAULT_DRAWING_BASE_URL,
     model: DEFAULT_DRAWING_MODEL,

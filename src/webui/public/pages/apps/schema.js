@@ -3,8 +3,6 @@ import { Icon } from '../../icons.js';
 import { Badge, FieldLabel, html, jsonError, Toggle, t, useRef, useState } from '../../lib.js';
 import { generateShortObjectId } from './shared.js';
 
-const { InlineSecretControl } = await import('./account-fields.js' + new URL(import.meta.url).search);
-
 function formatMsHint(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) return '';
   if (ms >= 3_600_000 && ms % 3_600_000 === 0) return `= ${ms / 3_600_000}${t('h', ' 小时')}`;
@@ -262,7 +260,7 @@ function localizedSchemaMeta(fields, key, prop, parentKey) {
 }
 
 /** Recursively renders JSON Schema properties (`configSchema` + `defaults`) as native controls. */
-export function SchemaFields({ validation, primaryCredential, fieldsZh, schema, defaults, value, onChange, secretCtx, prefix = 'schema', parentKey = '' }) {
+export function SchemaFields({ validation, primaryCredential, fieldsZh, schema, defaults, value, onChange, secretCtx, InlineSecretControl, prefix = 'schema', parentKey = '' }) {
   const [draftTexts, setDraftTexts] = useState({});
   const [resetTicks, setResetTicks] = useState({});
   if (!schema || typeof schema !== 'object' || !schema.properties) return null;
@@ -373,7 +371,7 @@ export function SchemaFields({ validation, primaryCredential, fieldsZh, schema, 
             value=${rawVal ?? ''} placeholder=${fallback === undefined ? '' : String(fallback)}
             onInput=${event => setKey(key, event.currentTarget.value.trim() || undefined)} />`;
           // Aliases use the single editor beside tokenEnv. Independent schema keys stay editable.
-          extraHelp = envName && key !== primaryCredential ? html`<${InlineSecretControl} key=${envName}
+          extraHelp = InlineSecretControl && envName && key !== primaryCredential ? html`<${InlineSecretControl} key=${envName}
             envName=${envName}
             secretCtx=${secretCtx}
             idPrefix=${fieldId} />` : null;
@@ -434,7 +432,7 @@ export function SchemaFields({ validation, primaryCredential, fieldsZh, schema, 
       return html`<fieldset key=${key} class="app-schema-group">
         <legend>${meta.title}</legend>
         ${meta.description ? html`<p class="muted small app-schema-description">${meta.description}</p>` : null}
-        <${SchemaFields} validation=${validation}
+        <${SchemaFields} validation=${validation} InlineSecretControl=${InlineSecretControl}
           fieldsZh=${fieldsZh}
           schema=${prop}
           defaults=${defaultObj[key] ?? {}}

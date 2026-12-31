@@ -28,7 +28,7 @@ const stateBadge = (inst, daemonRunning) => {
 
 export function InstanceList({
   primaryChatId, instances, category, needle, clearFilters, data, templateMap, canHotReload, updates, writePending,
-  handleToggleEnabled, setEditing, setViewingInstance, setPermInstance, handleReload, reloadingTarget, setDeleting,
+  handleToggleEnabled, setEditing, setViewingInstance, setPermInstance, handleReload, reloadingTarget, setDeleting, runAction,
 }) {
   const filteredInstances = instances.filter(inst => {
     // Include disabled instances so they can be enabled again.
@@ -96,6 +96,12 @@ export function InstanceList({
               <${Icon} name="diary" />${inst.appId === 'local-chat' ? t('Open', '打开') : t('View', '查看内容')}
             </button>
           ` : null}
+          ${data.daemonRunning && inst.enabled && inst.state === 'running' && !inst.removedFromConfig && inst.actionRevision
+            && templateMap.get(inst.appId)?.manifest.contributes?.actions?.map(action => html`
+              <button key=${action.id} type="button" class="ghost tiny app-action"
+                disabled=${!runAction || writePending || inst.pending} onClick=${() => runAction(inst, action)}>
+                <${Icon} name="play" />${t(action.title.en, action.title.zh)}
+              </button>`)}
           ${inst.hasCatalog && !inst.removedFromConfig ? html`
             <button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => setPermInstance(inst)}>
               <${Icon} name="shield" />${t('Permissions', '接口权限')}

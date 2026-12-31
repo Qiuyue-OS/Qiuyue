@@ -102,6 +102,7 @@ POST /api/apps/instances operator 401 403 403
 PUT /api/apps/instances/:instanceId operator 401 403 403
 DELETE /api/apps/instances/:instanceId operator 401 403 403
 GET /api/apps/:appId/catalog operator 401 403 404
+POST /api/apps/:instanceId/actions/:actionId operator 401 403 403
 GET /api/apps/:instanceId/view/:viewId/media/:mediaId operator 401 403 404
 GET /api/apps/:instanceId/view/:viewId operator 401 403 404
 GET /api/apps/:instanceId/read operator 401 403 404

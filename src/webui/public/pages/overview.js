@@ -15,6 +15,7 @@ import { ActivityFeed } from '../activity-feed.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { computeOverallReplyStatus } from '../reply-status.js';
 import { notifyAppReload } from './apps.js';
+import { appViewHref } from './apps/shared.js';
 
 function ServiceControls({ overview, refresh, state, stale }) {
   const [confirm, setConfirm] = useState(null);
@@ -413,6 +414,29 @@ function Metrics({ status, current, context, budget }) {
   </div>`;
 }
 
+function AppWidget({ instanceId, appId, widget }) {
+  const state = useAsync(async signal => {
+    const result = await api(`/api/apps/${encodeURIComponent(instanceId)}/view/${encodeURIComponent(widget.view)}?limit=3`, { signal });
+    if (result.appId !== appId || result.instanceId !== instanceId || result.view?.id !== widget.view
+      || !Array.isArray(result.data?.items)) return null;
+    return result.data.items.filter(item => typeof item?.title === 'string').slice(0, 3);
+  }, [instanceId, appId, widget.view]);
+  const title = t(widget.title.en, widget.title.zh);
+  return html`<${Card} title=${title} subtitle=${instanceId} class="app-widget"
+    actions=${html`
+      <button class="ghost tiny" type="button" disabled=${state.loading} onClick=${state.reload}
+        aria-label=${t(`Refresh ${title}`, `刷新${title}`)}><${Icon} name="refresh" /></button>
+      <a class="small" href=${appViewHref(instanceId, widget.view)}>${t('Open', '打开')}</a>`}>
+    ${!state.data
+      ? html`<span class="small muted" role="status">${state.loading ? t('Loading…', '加载中…') : t('View unavailable.', '暂时无法读取此视图。')}</span>`
+      : state.data.length
+        ? state.data.map(item => html`<div class="app-widget-row">${item.title}
+            ${typeof item.subtitle === 'string' && html`<small class="muted">${item.subtitle}</small>`}
+          </div>`)
+        : html`<span class="small muted">${t('No items yet.', '暂无内容。')}</span>`}
+  <//>`;
+}
+
 export function Overview({ overview, live: snapshot, refresh, subtab, detail, stale, onSetup }) {
   const { revision, live } = useCurrentLive(overview, snapshot);
   // The polled action arguments may still describe a record just forgotten on SSE.
@@ -441,6 +465,12 @@ export function Overview({ overview, live: snapshot, refresh, subtab, detail, st
   const showReplyStrip = ready && !(replyStatus.kind === 'error' && hasReplyIssue)
     && ['error', 'turn_limit', 'unknown', 'interrupted'].includes(replyStatus.kind);
   const busy = current.busy;
+  // Keep view reads independent of the five-second status poll. Invalidate
+  // private previews when the profile, daemon, binding or history changes.
+  const widgets = tab === 'now' && ready && !stale ? (overview.instanceMeta ?? []).flatMap(({ appId, instanceId, widgets }) =>
+    (widgets ?? []).map(widget => html`<${AppWidget}
+      key=${JSON.stringify([revision, overview.config.hash, daemon.startedAt, appId, instanceId, widget.id, widget.view])}
+      appId=${appId} instanceId=${instanceId} widget=${widget} />`)) : [];
   const summary = stale ? t('Waiting for a fresh status.', '正在等待最新状态。')
     : state.transitioning ? t('Waiting for the service to finish.', '正在等待服务完成操作。')
       : !daemon.running ? t('You can still edit settings and browse saved records.', '仍可修改设置、查看已保存的记录。')
@@ -498,6 +528,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, detail, st
         <${Metrics} status=${status} current=${current} context=${overview.context} budget=${overview.budget} />
         ${overview.budget && html`<${TodayCosts} budget=${overview.budget} />`}
       </section>
+      ${widgets.length > 0 && html`<div class="app-widgets">${widgets}</div>`}
       <${QuickTools} key=${overview.configPath} ready=${ready && overview.job?.state !== 'waiting'} />
     </div>
 

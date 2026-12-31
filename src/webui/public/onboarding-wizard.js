@@ -705,7 +705,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     }
     setErrorField('');
     if (subscription) {
-      if (needsIndependentKey(configSnap?.raw)) throw new Error(independentKeyMessage());
+      if (needsIndependentKey(configSnap?.raw, configSnap?.appModels)) throw new Error(independentKeyMessage());
       if (!planReady) throw new Error(t('Choose an available ChatGPT model.', '请选择可用的 ChatGPT 模型。'));
       return;
     }

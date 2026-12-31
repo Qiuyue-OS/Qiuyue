@@ -13,6 +13,7 @@ import { act } from 'preact/test-utils';
 import { html, setLang } from '../src/webui/public/lib.js';
 import { createPlanSession, validCallback, validStart } from '../src/webui/public/chatgpt-session.js';
 import { ChatGPTPanel, Estimate, PlanStatus } from '../src/webui/public/chatgpt.js';
+import { appContributions } from '../src/webui/app-contributions.js';
 import { CHATGPT, planModel, needsIndependentKey } from '../src/webui/public/setup-models.js';
 import { AnalyticsPage } from '../src/webui/public/pages/analytics.js';
 import { ModelsPage } from '../src/webui/public/pages/models.js';
@@ -300,8 +301,9 @@ test('subscription models discard old endpoint parameters and require independen
   assert.ok(custom.input.includes('image') && custom.contextWindow >= custom.maxTokens && !custom.samplingParams);
   const forbidden = { enabled: true, apiKeyEnv: CHATGPT };
   for (const embedding of [forbidden, { rerank: forbidden }, { searchRerank: forbidden }]) assert.ok(needsIndependentKey({ embedding }));
-  assert.ok(needsIndependentKey({ apps: { drawing: { tokenEnv: CHATGPT } } }));
-  assert.ok(!needsIndependentKey({ apps: { drawing: { enabled: false, tokenEnv: CHATGPT } } }));
+  const { appModels } = appContributions({ appsDirectory: 'no-external-apps' }, '.');
+  assert.ok(needsIndependentKey({ apps: { drawing: { tokenEnv: CHATGPT } } }, appModels));
+  assert.ok(!needsIndependentKey({ apps: { drawing: { enabled: false, tokenEnv: CHATGPT } } }, appModels));
 });
 
 function dom(t: TestContext, handler: Handler = () => undefined) {

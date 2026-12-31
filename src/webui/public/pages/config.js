@@ -2,6 +2,7 @@ import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Choice } from '../choice.js';
 import { Icon } from '../icons.js';
 import { DesktopSettings } from '../desktop-settings.js';
+import { ContributedFields } from './apps/contributed-fields.js';
 import { api, Card, confirmAction, ConfigField, html, jsonError, Loading, PageHeader, SaveBar, t, Tabs, toast, useConfigDraft, useState } from '../lib.js';
 
 const timeZones = Intl.supportedValuesOf?.('timeZone') ?? ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'America/Los_Angeles'];
@@ -207,11 +208,26 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
   const all = [...general, ...advanced];
   const [search, setSearch] = useState('');
   const needle = search.trim().toLowerCase();
+  const matches = (...terms) => terms.some(value => typeof value === 'string' && value.toLowerCase().includes(needle));
+  const appGroups = (form.state.data?.appSettings ?? []).flatMap(source => {
+    const { instanceId, appId, manifest } = source;
+    const entry = form.draft?.apps?.[instanceId];
+    // The raw editor can remove or reassign an instance while this page is open.
+    if ((entry?.app ?? instanceId) !== appId || (entry === undefined && manifest.traits?.multiInstance)) return [];
+    return manifest.contributes.settings.map(contribution => {
+      const title = t(contribution.title.en, contribution.title.zh);
+      const matching = !needle || matches(title, instanceId, appId) || contribution.fields.some(field => {
+        const prop = manifest.configSchema.properties[field];
+        const zh = manifest.management?.fieldsZh?.[field];
+        return matches(field, prop.title, prop.description, zh?.title, zh?.description);
+      });
+      return { source, title, contribution, matching };
+    });
+  });
   const [section, navigate] = useSection('config', subtab === 'locale' ? 'identity' : subtab, [
-    ...all.map(([id]) => id), ...(hasDesktop ? ['desktop'] : []), 'raw',
+    ...all.map(([id]) => id), ...(hasDesktop ? ['desktop'] : []), ...(appGroups.length ? ['app-settings'] : []), 'raw',
   ], repairOnly ? 'raw' : undefined);
   const setSection = next => { setSearch(''); navigate(next); };
-  const matches = (...terms) => terms.some(value => value?.toLowerCase().includes(needle));
   const groups = all.map(([id, title, fields]) => [id, title, fields.filter(field =>
     !needle || matches(title, field.heading, field.description, field.path, field.label, field.help, field.warn))]);
   const showDesktop = hasDesktop && (needle ? matches(
@@ -219,7 +235,8 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
     'proxyMode', 'manualProxyUrl', 'ffmpeg', t('Data folder', '数据目录'),
     overview.desktop.desktop ? t('Launch at login · Start the service · autoStartDaemon · vault', '登录时启动 · 开机启动 · 自动启动服务 · autoStartDaemon · 凭据库') : '',
   ) : section === 'desktop');
-  const matchCount = groups.reduce((count, [, , fields]) => count + fields.length, Number(showDesktop));
+  const matchCount = groups.reduce((count, [, , fields]) => count + fields.length, Number(showDesktop))
+    + appGroups.filter(group => group.matching).length;
   const selected = needle ? '' : section;
   const title = t('Configuration', '运行配置');
   if (overview?.onboarding?.configExists === false) return html`<${PageHeader} title=${title} />${sections}<div class="note"><a href="#/overview">${t('Set up your configuration first', '先到总览创建配置')}</a></div>`;
@@ -243,6 +260,7 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
         <div class="toc-group-label">${t('General', '常用设置')}</div>
         ${general.map(([id, title]) => html`<button key=${id} class=${selected === id ? 'active' : ''} aria-pressed=${selected === id} onClick=${() => setSection(id)}>${title}</button>`)}
         ${hasDesktop ? html`<button key="desktop" class=${selected === 'desktop' ? 'active' : ''} aria-pressed=${selected === 'desktop'} onClick=${() => setSection('desktop')}>${t('Desktop', '桌面客户端')}</button>` : null}
+        ${appGroups.length > 0 && html`<button class=${selected === 'app-settings' ? 'active' : ''} aria-pressed=${selected === 'app-settings'} onClick=${() => setSection('app-settings')}>${t('App settings', '应用设置')}</button>`}
         <details class="toc-advanced" open=${isAdvancedActive}>
           <summary class="toc-group-label">${t('Advanced', '高级调优')}</summary>
           <div class="toc-sub">
@@ -272,6 +290,12 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
           </section>`;
         })}
         ${hasDesktop ? html`<section key="desktop" hidden=${!showDesktop}><${DesktopSettings} active=${showDesktop} desktop=${overview.desktop} refresh=${refresh} /></section>` : null}
+        ${form.draft && appGroups.map(({ source, title, contribution, matching }) => html`
+          <section key=${source.instanceId + ':' + contribution.id} hidden=${needle ? !matching : section !== 'app-settings'}>
+            <${Card} title=${title} actions=${html`<span class="muted mono">${source.instanceId}</span>`}>
+              <${ContributedFields} form=${form} ...${source} contribution=${contribution} />
+            <//>
+          </section>`)}
       </div>
     </div>
     <div hidden=${Boolean(form.raw) && tab !== 'raw'}><${RawEditor} form=${form} refresh=${refresh} /></div>

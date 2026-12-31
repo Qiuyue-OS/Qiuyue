@@ -4,6 +4,10 @@ import { confirmAction, fullDate, html, t, toast } from '../../lib.js';
 
 export const CATEGORIES = ['all', 'chat', 'social', 'creative', 'utility', 'workspace', 'embodiment', 'sense', 'bridge'];
 
+export function appViewHref(instanceId, viewId) {
+  return `#/apps/library/${encodeURIComponent(instanceId)}:${encodeURIComponent(viewId)}`;
+}
+
 export function externalServiceHint(appId, category = '', management = bundled[appId]) {
   const hint = management?.serviceHint;
   if (hint) return t(hint.en, hint.zh);

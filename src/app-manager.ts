@@ -21,6 +21,7 @@ import type {
   AppDefinition,
   AppInstanceHealth,
   AppJobInfo,
+  AppManifest,
   AppPermissions,
   AppReloadMode,
   AppSemanticsConfig,
@@ -76,6 +77,12 @@ export interface AppsRuntimeConfig {
  * the caller read, including its account, defaults and private data location. */
 export function appInstanceBinding(config: AppsRuntimeConfig, instanceId: string) {
   return digest([config.appsDataDirectory, instanceId, config.apps[instanceId]]);
+}
+
+/** Updating a package can change the operator's prompt or its command without touching config.json. */
+export function appActionRevision(manifest?: AppManifest) {
+  if (!manifest?.contributes?.actions?.length) return;
+  return digest([manifest.id, manifest.version, manifest.defaults, manifest.traits?.credential, manifest.contributes.actions]);
 }
 
 /** Thought-boundary synchronization hook (matched by `LifeRuntime.maintain`). */
@@ -223,7 +230,7 @@ export class AppManager {
     await this.activeReload?.catch(() => {});
   }
 
-  /** Control-socket command dispatcher for `apps list|status|reload|prompts|notes|deferred|manage`. */
+  /** Control-socket command dispatcher for `apps list|status|reload|prompts|notes|deferred|manage|action`. */
   request(args: string[]): unknown {
     const [sub, target, ...rest] = args;
     if (sub === 'list') {
@@ -249,6 +256,19 @@ export class AppManager {
     if (sub === 'deferred') {
       if (target !== undefined) throw new Error('Usage: apps deferred');
       return this.deferred?.() ?? [];
+    }
+    if (sub === 'action') {
+      // Resolve the command from the installed snapshot at dispatch. A prior
+      // status check would race reload, and the discovery registry can be newer.
+      const [id, binding, revision] = rest;
+      const instance = target && this.host.get(target);
+      const action = instance && instance.manifest.contributes?.actions?.find(item => item.id === id);
+      if (!this.ready || !instance || !instance.enabled() || !instance.runOperatorAction || !action
+        || rest.length !== 3 || appInstanceBinding(this.config, instance.instanceId) !== binding
+        || appActionRevision(instance.manifest) !== revision) {
+        throw new Error('App action unavailable or changed.');
+      }
+      return instance.runOperatorAction(action.command);
     }
     if (sub === 'manage') {
       const manageArgs = args.slice(1);

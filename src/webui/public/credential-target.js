@@ -8,7 +8,6 @@ export { firstCredentialName, trimCredentialName };
 export const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 const LEGACY_PRE_DECLARATION_CREDENTIALS = Object.freeze({
-  drawing: Object.freeze({ aliasField: 'apiKeyEnv', defaultEnv: 'MODEL_API_KEY', precedence: 'token-first', policy: 'essential' }),
   'web-search': Object.freeze({ aliasField: 'searchKeyEnv', providerField: 'provider', precedence: 'token-first', policy: 'optional' }),
   bilibili: Object.freeze({ aliasField: 'cookieEnv', precedence: 'settings-over-default-token' }),
   xiaohongshu: Object.freeze({ aliasField: 'tokenEnv', precedence: 'settings-over-default-token' }),
@@ -94,22 +93,44 @@ export function searchRerankFormat(api) {
   return api === 'standard' ? 'flat' : api === 'dashscope' ? 'nested' : api;
 }
 
+const reservedModelKeys = new Set(['OPENAI_CHATGPT_OAUTH', 'DEEPSEEK_PLATFORM_OAUTH', 'QIUYUE_DSH_GRANT', 'QIUYUE_LOCAL_NO_AUTH']);
+
+// Bindings are validated against top-level schema fields during manifest discovery.
+// The same resolution drives the editor, saved provider targets and credential-use checks.
+export function appModelEndpoint(raw, { instanceId, appId, manifest, model, origin }) {
+  const entry = raw?.apps?.[instanceId];
+  const settings = entry?.settings ?? {};
+  const enabled = typeof entry === 'boolean' ? entry
+    : entry == null ? manifest.defaultEnabled === true : entry.enabled !== false && (entry.app ?? instanceId) === appId;
+  const urlKey = model.bindings.baseUrl.slice('settings.'.length);
+  const modelKey = model.bindings.model.slice('settings.'.length);
+  const { effective: apiKeyEnv, fallback, field } = credentialTarget(appId, manifest, entry?.tokenEnv, settings);
+  // A package's defaults alone cannot designate a destination for a saved secret.
+  const explicitBinding = enabled && !reservedModelKeys.has(apiKeyEnv) && Boolean(trimCredentialName(settings[urlKey]) && apiKeyEnv
+    && (origin === 'builtin' || firstCredentialName(entry?.tokenEnv, field && settings[field])));
+  return {
+    enabled, apiKeyEnv, fallback, explicitBinding,
+    baseUrl: settings[urlKey] ?? manifest.defaults?.[urlKey] ?? '',
+    model: settings[modelKey] ?? manifest.defaults?.[modelKey] ?? '',
+  };
+}
+
 // Explicit model edits are checked per role. Keeping a role can still give its
 // key to a new consumer when an override is removed or another endpoint is enabled.
-export function addsModelCredentialUse(before, after, name) {
+export function addsModelCredentialUse(before, after, name, appModels = []) {
   const uses = model => model && (model.apiKeyEnv ?? 'MODEL_API_KEY') === name;
   if (before.review?.model && !after.review?.model && uses(after.model)) return true;
   if (before.compaction?.model && !after.compaction?.model && (uses(after.model) || uses(after.review?.model))) return true;
 
   const endpoints = config => {
-    const drawing = config.apps?.drawing;
     const embedding = config.embedding;
     const rerank = embedding?.rerank;
     const search = embedding?.searchRerank;
     return {
-      drawing: drawing && drawing.enabled !== false
-        && credentialTarget('drawing', undefined, drawing.tokenEnv, drawing.settings).effective === name
-        ? drawing.settings?.baseUrl ?? '' : null,
+      ...Object.fromEntries(appModels.map(item => {
+        const target = appModelEndpoint(config, item);
+        return [item.role, target.enabled && target.apiKeyEnv === name ? target.baseUrl : null];
+      })),
       embedding: embedding?.enabled && uses(embedding) ? embedding.baseUrl : null,
       rerank: rerank?.enabled && firstCredentialName(rerank.apiKeyEnv, embedding.apiKeyEnv, 'MODEL_API_KEY') === name
         ? rerank.baseUrl ?? embedding.baseUrl : null,

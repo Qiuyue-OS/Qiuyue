@@ -4,10 +4,10 @@ import { useSection } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { useCurrentLive } from './chronicle.js';
 import {
-  api, EmptyState, failed, html, Loading, PageTitle, Tabs, t, toast, useAsync, useEffect, useRef, useState,
+  api, confirmAction, EmptyState, failed, html, Loading, PageTitle, Tabs, t, toast, useAsync, useEffect, useOperation, useRef, useState,
 } from '../lib.js';
 import {
-  CATEGORIES, categoryCounts, categoryIcon, categoryLabel, localizeApp, localizeManifest, notifyAppReload,
+  appViewHref, CATEGORIES, categoryCounts, categoryIcon, categoryLabel, localizeApp, localizeManifest, notifyAppReload,
 } from './apps/shared.js';
 import { dialogModule, PermissionsModal } from './apps/dialog.js';
 import { InstanceList } from './apps/list.js';
@@ -53,13 +53,13 @@ export function AppsPage({ subtab, ...props } = {}) {
 }
 
 // Opening a running app needs neither the package inventory nor credential metadata.
-function AppLibrary({ overview, live, stale, accessLost, refresh }) {
+function AppLibrary({ overview, live, stale, accessLost, refresh, detail }) {
   const apps = useAsync(signal => api('/api/apps', { signal }), [overview.config.hash, overview.daemon.running]);
   const [selected, select] = useState('');
   if (accessLost) return null;
   if (!apps.data) return html`<${Loading} state=${apps} />`;
   const available = (apps.data.instances ?? []).filter(app => apps.data.daemonRunning
-    && app.state === 'running' && !app.removedFromConfig && app.views?.length);
+    && app.enabled && app.state === 'running' && !app.removedFromConfig && app.views?.length);
   if (!available.length) return html`<${EmptyState}
     icon=${html`<${Icon} name="apps" />`}
     title=${t('No apps to open yet', '暂无可打开的应用')}
@@ -70,25 +70,40 @@ function AppLibrary({ overview, live, stale, accessLost, refresh }) {
       ? html`<a class="button primary" href="#/apps/catalog">${t('Browse marketplace', '浏览应用市场')}</a>`
       : html`<a class="button primary" href="#/overview">${t('Go to Overview', '前往运行总览')}</a>`} />`;
   const primary = overview.onboarding?.localChatInstances?.find(instance => instance.enabled);
-  const current = available.find(app => app.instanceId === selected);
+  const current = detail ? available.find(app => app.views.some(view => detail === app.instanceId + ':' + view.id))
+    : available.find(app => app.instanceId === selected);
+  const shortcuts = new Map((apps.data.templates ?? []).map(app => [app.id, app.manifest?.contributes?.navigation]));
   const counts = new Map();
   for (const app of available) counts.set(app.appId, (counts.get(app.appId) ?? 0) + 1);
   const tile = (icon, name, caption) => html`<${Icon} name=${icon} /><span><strong>${name}</strong>
     <small>${caption}</small></span><${Icon} name="next" />`;
-  return html`<div class="app-library">
+  return html`
+  ${detail && !current && html`<p role="status" class="note warn">${t('This view is unavailable.', '此视图当前不可用。')}</p>`}
+  <nav class="app-library" aria-label=${t('App shortcuts', '应用快捷入口')}>
     ${available.map(app => {
       const name = localizeApp(app.appId, app.name, app.description, app.management).name;
       const caption = app.account?.alias || (counts.get(app.appId) > 1
         ? app.instanceId : app.views.map(view => t(view.title, view.titleZh || view.title)).filter(Boolean).join(' · '));
+      const links = shortcuts.get(app.appId);
+      if (links?.length) return links.map(link => html`<a key=${app.instanceId + ':' + link.id}
+        href=${appViewHref(app.instanceId, link.view)}>
+        ${tile(categoryIcon(app.category), t(link.title.en, link.title.zh), name + ' · ' + app.instanceId)}
+      </a>`);
       if (app.appId === 'local-chat' && app.instanceId === primary?.instanceId) {
         return html`<a key=${app.instanceId} href="#/conversations/local">${tile('chat', name, caption)}</a>`;
       }
-      return html`<button key=${app.instanceId} type="button" onClick=${() => select(app.instanceId)}>
+      return html`<button key=${app.instanceId} type="button" onClick=${() => {
+        select(app.instanceId);
+        if (detail) location.hash = '#/apps/library';
+      }}>
         ${tile(categoryIcon(app.category), name, caption)}</button>`;
     })}
-  </div>
-  ${current && html`<${AppViewModal} instance=${current} overview=${overview}
-    refresh=${refresh} live=${live} stale=${stale} onClose=${() => select('')} />`}`;
+  </nav>
+  ${current && html`<${AppViewModal} key=${detail || selected} initialView=${detail?.split(':')[1]} instance=${current} overview=${overview}
+    refresh=${refresh} live=${live} stale=${stale} onClose=${() => {
+      select('');
+      if (detail) location.hash = '#/apps/library';
+    }} />`}`;
 }
 
 function AppManagement({ activeTab, overview, live, refresh, subtab, detail, stale, accessLost }) {
@@ -107,9 +122,10 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, detail, sta
   const [permInstance, setPermInstance] = useState(null);
   const [viewingInstance, setViewingInstance] = useState(null);
   const [deleting, setDeleting] = useState(null);
+  const [acting, perform] = useOperation();
   const openedSubtabRef = useRef('');
 
-  const modalOpen = Boolean(editing || addingAppId !== null || scan || permInstance || viewingInstance || deleting);
+  const modalOpen = Boolean(editing || addingAppId !== null || scan || permInstance || viewingInstance || deleting || acting);
 
   // History and tab clicks should reset filters in the same way.
   useLayoutEffect(() => {
@@ -161,7 +177,7 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, detail, sta
   const templates = (info.data?.templates ?? []).map(tpl => ({ ...tpl, manifest: localizeManifest(tpl.id, tpl.manifest) }));
   const catalog = useCatalog({
     templates, info, packages, refresh, reloadAllData,
-    blocked: togglingId || reloadingTarget || info.error,
+    blocked: togglingId || reloadingTarget || info.error || acting,
   });
   const { unifiedCatalog, writePending, updates } = catalog;
 
@@ -190,6 +206,20 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, detail, sta
   const credWarnings = data.inspected?.credentials?.warnings ?? [];
   const enabled = instances.filter(inst => inst.enabled && !inst.removedFromConfig).length;
   const disabled = instances.filter(inst => !inst.enabled && !inst.removedFromConfig).length;
+
+  const runAction = (instance, action) => perform(action.id, async () => {
+    const title = t(action.title.en, action.title.zh);
+    const message = `${instance.instanceId} · ${title} — ${t(action.confirm.en, action.confirm.zh)}`;
+    if (!await confirmAction(message, t('Run action', '执行操作'), false, { focusCancel: true })) return;
+    try {
+      const result = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/actions/${encodeURIComponent(action.id)}`, {
+        method: 'POST', body: { hash: data.configHash, revision: instance.actionRevision }, timeout: 30_000,
+      });
+      if (!result?.ok) throw new Error(t('Action unconfirmed. Check the app before retrying.', '结果尚未确认，请先检查应用状态。'));
+      toast(t(`${title} completed.`, `${title}已完成。`), 'ok');
+      await info.reload();
+    } catch (error) { failed(error); }
+  });
 
   const handleToggleEnabled = async (inst, nextEnabled) => {
     if (writePending) return;
@@ -324,6 +354,7 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, detail, sta
       primaryChatId=${overview?.onboarding?.localChatInstances?.find(instance => instance.enabled)?.instanceId}
       instances=${instances} category=${category} needle=${needle} clearFilters=${clearFilters}
       data=${data} templateMap=${templateMap} canHotReload=${canHotReload} updates=${updates} writePending=${writePending}
+      runAction=${!stale && !accessLost && runAction}
       handleToggleEnabled=${handleToggleEnabled} setEditing=${setEditing} setViewingInstance=${setViewingInstance}
       setPermInstance=${setPermInstance} handleReload=${handleReload} reloadingTarget=${reloadingTarget} setDeleting=${setDeleting} />`
       : html`<${AppCatalog} catalog=${catalog} instances=${instances} category=${category} needle=${needle}

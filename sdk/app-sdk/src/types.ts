@@ -1,5 +1,6 @@
 import type { AppResourceCall, AppResources } from './resources.js';
 import type { AppMessages, MessageContext, QuerySources } from './messages.js';
+import type { AppLabel } from './management.js';
 import type {
   ActionDisplayProjection,
   DisplayImageUrlResolver,
@@ -75,6 +76,52 @@ export interface AppDeclarativeView {
   manageCommand: string;
   /** Optional read-only `ctx.manage` command (e.g. `"read_media"`) returning an `AppMediaDescriptor` for `item.mediaId`. */
   mediaCommand?: string;
+}
+
+interface AppContribution {
+  /** Stable within this App and contribution kind. The host adds the instance namespace. */
+  id: string;
+  title: AppLabel;
+}
+
+/** A model editor for this instance. Model IDs and endpoints bind to top-level string settings. */
+export interface AppModelContribution extends AppContribution {
+  capability: string;
+  /** OpenAI-compatible endpoints support model discovery. Manual endpoints use typed model IDs. */
+  protocol: 'openai-compatible' | 'manual';
+  bindings: {
+    model: `settings.${string}`;
+    baseUrl: `settings.${string}`;
+    credential: 'tokenEnv';
+  };
+  /** Extra top-level configSchema property names, without the settings prefix. */
+  fields?: string[];
+}
+
+export interface AppSettingsContribution extends AppContribution {
+  /** Top-level configSchema property names. Credential names have their own controls. */
+  fields: string[];
+}
+
+export interface AppViewLinkContribution extends AppContribution {
+  /** ID of a read-only view declared by this App. */
+  view: string;
+}
+
+/** An operator-confirmed, argument-free management command on the owning instance. */
+export interface AppActionContribution extends AppContribution {
+  command: `action_${string}`;
+  confirm: AppLabel;
+}
+
+/** Inert descriptors for the management shell. Never include scripts, URLs for navigation or secrets. */
+export interface AppContributions {
+  models?: AppModelContribution[];
+  settings?: AppSettingsContribution[];
+  views?: AppDeclarativeView[];
+  navigation?: AppViewLinkContribution[];
+  widgets?: AppViewLinkContribution[];
+  actions?: AppActionContribution[];
 }
 
 /** Read-only descriptor returned by a view's `mediaCommand` handler for host-verified WebUI media playback. */
@@ -177,6 +224,8 @@ export interface AppPermissions {
 
 /** Static `app.json` contract readable offline without executing app code (ADR-0020). */
 export interface AppManifest {
+  /** Static extension points. Validation also projects contributed views into views for existing consumers. */
+  contributes?: AppContributions;
   /** Static management text. No setup code, request templates or credentials. */
   management?: import('./management.js').AppManagement;
   /** Optional offline conversation display rules for a chat App. */

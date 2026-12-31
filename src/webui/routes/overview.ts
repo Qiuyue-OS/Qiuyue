@@ -1,4 +1,5 @@
 import { bundled } from '../bundled-management.mjs';
+import { appContributions } from '../app-contributions.js';
 import { credentialReady } from '../../oauth-store.js';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -66,7 +67,9 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
     );
     const registry = createConfigAppRegistry(appsDir);
-    // Only label metadata goes in the overview, never settings or credentials.
+    const appModelLinks = appContributions(raw, baseDir, registry).appModels
+      .map(({ role, model }) => ({ role, capability: model.capability }));
+    // Only labels and static view references go in the overview, never settings or credentials.
     const bindings = new Map(Object.entries(config?.apps ?? {}).map(([instanceId, app]) => [instanceId, app.app]));
     if (config) for (const entry of registry.list()) {
       if (!entry.traits.multiInstance && entry.manifest.defaultEnabled && !bindings.has(entry.id)) bindings.set(entry.id, entry.id);
@@ -74,7 +77,8 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     const instanceMeta = [...bindings].map(([instanceId, appId]) => {
       const entry = registry.get(appId);
       const declarations = entry?.manifest.management;
-      const metadata = { instanceId, appId };
+      const widgets = config?.apps[instanceId]?.enabled !== false && entry?.manifest.contributes?.widgets;
+      const metadata = { instanceId, appId, ...(widgets && widgets.length ? { widgets } : {}) };
       if (!entry || !declarations) return metadata;
       const { label, operations } = declarations;
       const fallback = Object.hasOwn(bundled, appId) ? bundled[appId] : undefined;
@@ -106,6 +110,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
 
     return {
       instanceMeta,
+      appModelLinks,
       configExists,
       configValid: Boolean(config),
       personaExists,
@@ -154,7 +159,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     const secrets = errors.length ? ctx.allKnownSecrets({ raw, config }, credentials) : [];
     const runtimeErrors = errors.map(({ at, source, message, ...context }) => ({ at, source, ...diagnoseError(message, secrets, context) }));
     const budget = ctx.reader().budget(config, ctx.pricing().read());
-    const { instanceMeta, ...onboarding } = onboardingSummary(raw, config, {
+    const { instanceMeta, appModelLinks, ...onboarding } = onboardingSummary(raw, config, {
       daemonRunning: running,
       personaPath: personaFile,
       credentials,
@@ -176,6 +181,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       daemon: { running, pid, startedAt, changed },
       // A pending config edit may give an existing tool namespace a different meaning.
       instanceMeta: changed.includes('config') ? [] : instanceMeta,
+      appModelLinks,
       service: service && 'lastError' in service && service.lastError
         ? { ...service, lastError: safeDetail(service.lastError, secrets) } : service,
       runtimeErrors, budget,

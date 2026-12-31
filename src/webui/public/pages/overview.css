@@ -90,6 +90,10 @@
 .onboarding-card details { margin-top: var(--space-compact); font-size: var(--type-caption); }
 .onboarding-cmd { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-control); margin-top: var(--space-compact); }
 .onboarding-cmd code { min-width: 0; overflow-wrap: anywhere; font-size: var(--type-caption); }
+.app-widgets { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: var(--space-panel); }
+.app-widget { min-width: 0; overflow-wrap: anywhere; }
+.app-widget-row, .app-widget-row small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.app-widget-row + .app-widget-row { padding-top: var(--space-control); margin-top: var(--space-control); border-top: 1px solid var(--line); }
 .stats {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

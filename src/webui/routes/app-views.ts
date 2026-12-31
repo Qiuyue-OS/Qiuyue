@@ -1,4 +1,5 @@
 import { dirname, resolve } from 'node:path';
+import { appActionRevision, appInstanceBinding } from '../../app-manager.js';
 import { createConfigAppRegistry, type Config } from '../../config.js';
 import { errorText } from '../../domain.js';
 import { MANAGE_COMMAND_PATTERN, VIEW_ID_PATTERN, VIEW_MANAGE_COMMAND_PATTERN } from '../../app-manifest.js';
@@ -283,6 +284,34 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
     if (!legacy) throw new HttpError(404, 'Voice clip not found.');
     return legacy;
   };
+
+  routes.on('POST', '/api/apps/:instanceId/actions/:actionId', async ({ params, body, url }) => {
+    const id = decoded(params[1]!);
+    if (!id || !VIEW_ID_PATTERN.test(id) || url.search || !isPlainObject(body)
+      || typeof body.hash !== 'string' || typeof body.revision !== 'string' || Object.keys(body).length !== 2) {
+      throw new HttpError(400, 'An action ID, configuration hash and action revision are required.');
+    }
+    ctx.files.guardConfig(body.hash);
+    const { instanceId, entry, config, enabled } = resolveStaticInstance(decoded(params[0]!));
+    if (!entry.manifest.contributes?.actions?.some(action => action.id === id)) {
+      throw new HttpError(404, 'App action not found.');
+    }
+    if (!config || !enabled || body.revision !== appActionRevision(entry.manifest)) {
+      throw new HttpError(409, 'App action unavailable or changed. Refresh the Apps page.');
+    }
+    try {
+      await ctx.callDaemon({
+        args: ['apps', 'action', instanceId, id, appInstanceBinding(config, instanceId), body.revision],
+      });
+      return { ok: true };
+    } catch (error) {
+      if (isDaemonOfflineError(error)) throw new HttpError(503, 'The daemon is offline.');
+      if (errorText(error) === 'App action unavailable or changed.') {
+        throw new HttpError(409, 'App action unavailable or changed. Reload the App or restart the daemon.');
+      }
+      throw new HttpError(502, 'App action could not be confirmed. Check the App before retrying.');
+    }
+  });
 
   routes.on('GET', '/api/apps/:instanceId/view/:viewId/media/:mediaId', readAppViewMedia);
   routes.on('GET', '/api/apps/:instanceId/view/:viewId', viewAppInstance);

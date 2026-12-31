@@ -1,7 +1,16 @@
 import type { AppCredentialPolicy, AppManifest, AppTraits } from '@qiuyue-os/app-sdk';
 import type { Config } from '../../config.js';
+import type { AppModelEntry } from '../app-contributions.js';
 
-export function addsModelCredentialUse(before: Config, after: Config, name: string): boolean;
+export function appModelEndpoint(raw: Record<string, any>, item: AppModelEntry): {
+  enabled: boolean;
+  apiKeyEnv: string;
+  fallback: string;
+  explicitBinding: boolean;
+  baseUrl: string;
+  model: string;
+};
+export function addsModelCredentialUse(before: Config, after: Config, name: string, appModels: AppModelEntry[]): boolean;
 export function searchRerankFormat(api: string | undefined): string | undefined;
 
 export const CREDENTIAL_ENV_RE: RegExp;

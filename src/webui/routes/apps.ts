@@ -3,7 +3,7 @@ import { appCredentialReferences, declaredFallbackCredentialNames } from '../../
 import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
 import { errorText } from '../../domain.js';
-import type { AppManagerStatus, AppReloadResult } from '../../app-manager.js';
+import { appActionRevision, type AppManagerStatus, type AppReloadResult } from '../../app-manager.js';
 import {
   CREDENTIAL_ENV_PATTERN,
   formatAppToolName,
@@ -224,6 +224,7 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
         requires: regEntry?.manifest.requires ?? [],
         permissions: regEntry?.manifest.permissions ?? null,
         views: regEntry?.manifest.views ?? [],
+        actionRevision: appActionRevision(regEntry?.manifest),
         hasCatalog,
         catalogActionCount,
         allowedOperationCount,

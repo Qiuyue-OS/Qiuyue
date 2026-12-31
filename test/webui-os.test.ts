@@ -1424,6 +1424,8 @@ test('generic read-only view media contract streams verified audio for any app, 
   const voiceManifestPath = join(dir, 'apps/voice-tts/app.json');
   const voiceManifest = JSON.parse(readFileSync(voiceManifestPath, 'utf8'));
   voiceManifest.version = '1.0.1';
+  voiceManifest.views = voiceManifest.contributes.views;
+  delete voiceManifest.contributes;
   delete voiceManifest.views[0].mediaCommand;
   writeFileSync(voiceManifestPath, JSON.stringify(voiceManifest, null, 2));
   const legacyOldPkg = await fetchRaw(`/api/apps/voice_main/voice/voice%3A${voiceUuid}`);

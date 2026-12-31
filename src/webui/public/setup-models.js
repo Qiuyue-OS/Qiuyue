@@ -1,4 +1,4 @@
-import { CREDENTIAL_ENV_RE } from './credential-target.js';
+import { appModelEndpoint, CREDENTIAL_ENV_RE } from './credential-target.js';
 
 export const CHATGPT = 'OPENAI_CHATGPT_OAUTH';
 export const planProvider = {
@@ -22,11 +22,13 @@ export function planModel(id, catalog, previous, requireVision = true) {
     input: requireVision ? ['text', 'image'] : ['text'], contextWindow: 131072, maxTokens: 32768, reasoning: false };
 }
 
-export function needsIndependentKey(raw) {
+export function needsIndependentKey(raw, appModels = []) {
   const embedding = raw?.embedding;
   return [embedding, embedding?.rerank, embedding?.searchRerank].some(item => item?.enabled && isPlan(item))
-    || Object.entries(raw?.apps ?? {}).some(([id, app]) => (app?.app ?? id) === 'drawing'
-      && app?.enabled !== false && isPlan({ apiKeyEnv: app?.tokenEnv || app?.settings?.apiKeyEnv }));
+    || appModels.some(item => {
+      const target = appModelEndpoint(raw, item);
+      return target.enabled && isPlan(target);
+    });
 }
 
 /**

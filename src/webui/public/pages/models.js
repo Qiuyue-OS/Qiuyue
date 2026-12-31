@@ -6,7 +6,8 @@ import { ChatGPTPanel, PlanModels, UsageLink, independentKeyMessage } from '../c
 import { useChatGPT } from '../chatgpt-session.js';
 import { DeepSeekPanel } from '../deepseek-oauth.js';
 import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSeek } from '../deepseek-session.js';
-import { addsModelCredentialUse, credentialTarget, searchRerankFormat } from '../credential-target.js';
+import { addsModelCredentialUse, appModelEndpoint, searchRerankFormat } from '../credential-target.js';
+import { ContributedFields } from './apps/contributed-fields.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { api, Badge, Card, confirmAction, ConfigField, failed, FieldLabel, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, setPath, Tabs, t, toast, Toggle, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
@@ -249,14 +250,12 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
     } catch (error) { if (!form.revisionReview.reject(error)) failed(error); }
   });
   const list = profiles.data.providers;
-  const drawingRaw = form.draft?.apps?.drawing;
-  const drawingEndpoint = drawingRaw && typeof drawingRaw === 'object'
-    ? { baseUrl: drawingRaw.settings?.baseUrl, apiKeyEnv: credentialTarget('drawing', undefined, drawingRaw.tokenEnv, drawingRaw.settings).effective }
-    : undefined;
+  const appEndpoints = form.appModels.map(item => [appModelTitle(item), appModelEndpoint(form.draft, item)])
+    .filter(([, endpoint]) => endpoint.enabled);
   const uses = profile => [
     ['model', form.draft?.model], ['review.model', assignments?.review.thinking ?? form.draft?.review?.model],
     ['compaction:main', assignments?.main.compaction ?? form.draft?.compaction?.model], ['compaction:review', assignments?.review.compaction],
-    ['embedding', form.draft?.embedding], ['app:drawing', drawingEndpoint],
+    ['embedding', form.draft?.embedding], ...appEndpoints,
   ].filter(([, section]) => safeSame(profile, section)).map(([name]) => name);
   return html`<${Card} title=${t('Providers', '模型供应商')} actions=${html`<button onClick=${() => setEditing({ id: crypto.randomUUID(), name: '', api: 'openai-completions', baseUrl: '', apiKeyEnv: '' })}>${t('Add provider', '添加供应商')}</button>`}>
     <p class="muted small">${t('Save reusable API endpoints to quick-fill model settings.', '保存常用中转站或自定义端点，配置模型时可一键填入。')}</p>
@@ -813,75 +812,70 @@ function Secrets({ secrets, refresh, active, editing, setOpen, review }) {
     <//>` : null}`;
 }
 
-function DrawingAppEndpoint({ form, profiles }) {
-  const rawEntry = form.draft?.apps?.drawing;
-  const effEntry = form.effective?.apps?.drawing;
-  const entryObj = rawEntry && typeof rawEntry === 'object'
-    ? rawEntry
-    : { app: 'drawing', enabled: typeof rawEntry === 'boolean' ? rawEntry : (effEntry?.enabled ?? false), settings: {} };
-  const effSettings = effEntry?.settings ?? {};
-  const curSettings = { ...effSettings, ...(entryObj.settings ?? {}) };
-  const { effective: tokenEnv, fallback } = credentialTarget('drawing', undefined, entryObj.tokenEnv, entryObj.settings);
+function appModelTitle({ instanceId, manifest, model }) {
+  const title = t(model.title.en, model.title.zh);
+  return manifest.traits?.multiInstance ? `${title} · ${instanceId}` : title;
+}
 
-  const conflict = form.binding({ apiKeyEnv: tokenEnv }) === 'conflict';
-  const [models, setModels] = useTargetResult([curSettings.baseUrl, tokenEnv, form.requestVersion]);
-  const updateDrawing = patch => {
-    const next = {
-      app: 'drawing',
-      enabled: typeof rawEntry === 'boolean' ? rawEntry : (entryObj.enabled ?? false),
-      ...(entryObj.tokenEnv ? { tokenEnv: entryObj.tokenEnv } : {}),
-      ...(entryObj.essential !== undefined ? { essential: entryObj.essential } : {}),
-      settings: { ...(entryObj.settings ?? {}) },
-      ...patch,
-    };
-    if (patch.settings) next.settings = { ...(entryObj.settings ?? {}), ...patch.settings };
-    for (const [k, v] of Object.entries(next.settings)) if (v === undefined) delete next.settings[k];
-    if (next.tokenEnv === undefined) delete next.tokenEnv;
-    form.set('apps.drawing', next);
+function AppModelEditor({ form, profiles, item }) {
+  const { appId, instanceId, role, manifest, model } = item;
+  const { bindings } = model;
+  const current = appModelEndpoint(form.draft, item);
+  const saved = appModelEndpoint(form.raw, item);
+  const raw = form.draft.apps?.[instanceId];
+  const entry = raw && typeof raw === 'object' ? raw : { app: appId, enabled: current.enabled };
+  const defaults = { settings: manifest.defaults };
+  const compatible = model.protocol === 'openai-compatible';
+  const target = { provider: role, api: 'openai-completions', baseUrl: current.baseUrl, apiKeyEnv: current.apiKeyEnv };
+  const listing = compatible && saved.explicitBinding && { ...saved, provider: role, api: target.api };
+  const binding = form.binding(target, listing);
+  const canList = listing && current.explicitBinding && safeSame(saved, current) && binding === 'matched';
+  const [models, setModels] = useTargetResult([canList, current.baseUrl, current.apiKeyEnv, form.requestVersion]);
+  // Only schema-checked paths relative to this instance can be contributed.
+  // Preserve permissions, unspecified settings and the distinction between defaults and overrides.
+  const update = changes => {
+    let next = entry;
+    for (const [path, value] of Object.entries(changes)) next = setPath(next, path, value);
+    form.set('apps.' + instanceId, next);
   };
-
-  const pick = profile => updateDrawing({
-    tokenEnv: profile.apiKeyEnv,
-    settings: { baseUrl: profile.baseUrl },
-  });
-
-  return html`<${Card} title=${t('Drawing app endpoint', '画图应用接口')}
-    actions=${html`<${FromProvider} profiles=${profiles.filter(profile => profile.api !== 'google-generative-ai')} onPick=${pick} />
-      <button class="ghost" disabled=${tokenEnv === CHATGPT || conflict} onClick=${() => listModels(form, { id: 'drawing', name: 'drawing', api: 'openai-completions', baseUrl: curSettings.baseUrl, apiKeyEnv: tokenEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
-      <a class="button ghost tiny" href=${form.raw?.apps?.drawing != null ? '#/apps/active/drawing' : '#/apps/catalog/drawing'}>${t('Manage in Apps', '在应用页管理')}</a>`}>
-    <p class="muted small">${conflict ? bindingConflict() : t('OpenAI-compatible image generation and editing endpoint.', '兼容 OpenAI 格式的生图与修图接口。')}</p>
+  const pick = profile => update({ [bindings.baseUrl]: profile.baseUrl, [bindings.credential]: profile.apiKeyEnv });
+  const list = () => canList && listModels(form, {
+    id: role, name: role, api: target.api, baseUrl: target.baseUrl, apiKeyEnv: target.apiKeyEnv,
+  }, setModels);
+  const id = role + '-app-';
+  const value = getPath(entry, bindings.model) ?? '';
+  return html`<${Card} title=${appModelTitle(item)} actions=${html`
+    ${compatible && html`<${FromProvider} profiles=${profiles.filter(p => p.api === 'openai-completions')} onPick=${pick} />
+      <button class="ghost" disabled=${!canList} onClick=${list}>${t('List models', '获取模型列表')}</button>`}
+    <a class="button ghost tiny" href=${form.raw?.apps?.[instanceId] != null
+      ? '#/apps/active/' + encodeURIComponent(instanceId) : '#/apps/catalog/' + encodeURIComponent(appId)}>${t('Manage in Apps', '在应用页管理')}</a>`}>
+    <p class="muted small">${appId} · ${model.capability}</p>
+    ${binding === 'conflict' ? html`<p class="note warn">${bindingConflict()}</p>` : compatible && !canList && html`
+      <p class="muted small">${t('To list models, enable the app and save its base URL and credential name.', '如需获取模型列表，请启用应用并保存接口地址和凭据名称。')}</p>`}
     <div class="fields">
       <div class="field field-bool">
-        <div class="field-label"><${FieldLabel} id="drawing-app-enabled" toggle>${t('Enabled', '启用画图应用')}<//></div>
-        <div class="field-control"><${Toggle} id="drawing-app-enabled" value=${entryObj.enabled} onChange=${enabled => updateDrawing({ enabled })} /></div>
+        <div class="field-label"><${FieldLabel} id=${id + 'enabled'} toggle>${t('Enabled', '启用应用')}<//></div>
+        <div class="field-control"><${Toggle} id=${id + 'enabled'} value=${current.enabled} onChange=${enabled => update({ enabled })} /></div>
       </div>
       <div class="field">
-        <div class="field-label"><label for="drawing-app-url">${t('Base URL', '接口地址')}</label></div>
-        <input id="drawing-app-url" value=${entryObj.settings?.baseUrl ?? ''} placeholder=${effSettings.baseUrl ?? 'https://api.openai.com/v1'} spellcheck="false"
-          onInput=${event => updateDrawing({ settings: { baseUrl: event.currentTarget.value || undefined } })} />
+        <div class="field-label"><label for=${id + 'url'}>${t('Base URL', '接口地址')}</label></div>
+        <input id=${id + 'url'} value=${getPath(entry, bindings.baseUrl) ?? ''} placeholder=${getPath(defaults, bindings.baseUrl) ?? ''} spellcheck="false"
+          onInput=${event => update({ [bindings.baseUrl]: event.currentTarget.value || undefined })} />
       </div>
       <div class="field">
-        <div class="field-label"><label for="drawing-app-model">${t('Image model', '画图模型')}</label></div>
-        <input id="drawing-app-model" list="drawing-models" value=${entryObj.settings?.model ?? ''} placeholder=${effSettings.model ?? ''} spellcheck="false"
-          onInput=${event => updateDrawing({ settings: { model: event.currentTarget.value || undefined } })} />
-        <${ModelList} id="drawing-models" models=${models} value=${entryObj.settings?.model} />
+        <div class="field-label"><label for=${id + 'model'}>${t('Model ID', '模型 ID')}</label></div>
+        <input id=${id + 'model'} list=${compatible ? role + '-models' : undefined} value=${value} placeholder=${getPath(defaults, bindings.model) ?? ''} spellcheck="false"
+          onInput=${event => update({ [bindings.model]: event.currentTarget.value || undefined })} />
+        ${compatible && html`<${ModelList} id=${role + '-models'} models=${models} value=${String(value)} />`}
       </div>
       <div class="field">
-        <div class="field-label"><label for="drawing-app-token">${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label></div>
-        <input id="drawing-app-token" class="mono" value=${entryObj.tokenEnv ?? ''} placeholder=${fallback} spellcheck="false"
-          onInput=${event => updateDrawing({ tokenEnv: event.currentTarget.value.trim() || undefined })} />
-      </div>
-      <div class="field">
-        <div class="field-label"><label for="drawing-app-timeout">${t('Timeout (ms)', '超时（毫秒）')}</label></div>
-        <input id="drawing-app-timeout" type="number" class="num" min="1" value=${entryObj.settings?.timeoutMs ?? ''} placeholder=${String(effSettings.timeoutMs ?? 300000)}
-          onInput=${event => { const v = event.currentTarget.value.trim(); updateDrawing({ settings: { timeoutMs: v === '' ? undefined : Number.parseInt(v, 10) } }); }} />
-      </div>
-      <div class="field">
-        <div class="field-label"><label for="drawing-app-dir">${t('Folder for drawings', '保存目录')}</label></div>
-        <input id="drawing-app-dir" value=${entryObj.settings?.dir ?? ''} placeholder="data/drawings" spellcheck="false"
-          onInput=${event => updateDrawing({ settings: { dir: event.currentTarget.value || undefined } })} />
+        <div class="field-label"><label for=${id + 'token'}>${t('Credential env var (tokenEnv)', '凭据环境变量名（tokenEnv）')}</label></div>
+        <input id=${id + 'token'} class="mono" value=${entry.tokenEnv ?? ''} placeholder=${current.fallback} spellcheck="false"
+          onInput=${event => update({ [bindings.credential]: event.currentTarget.value.trim() || undefined })} />
       </div>
     </div>
+    ${model.fields?.length > 0 && html`<${ContributedFields} form=${form} instanceId=${instanceId} appId=${appId}
+      manifest=${manifest} contribution=${model} kind="model" />`}
   <//>`;
 }
 
@@ -951,17 +945,20 @@ export function ModelsPage(props) {
 }
 
 function ConfiguredModels({ subtab, refresh, overview, stale }) {
+  const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
+  const form = useConfigDraft(profiles);
+  const appModels = form.state.data?.appModels ?? [];
+  form.appModels = appModels;
   const roles = [
     ['main', t('Primary', '主模型')], ['review', t('Review', '记忆复盘')], ['compaction', t('Compaction', '上下文压缩')],
-    ['embedding', t('Embeddings', '向量检索')], ['drawing', t('Drawing', '画图模型')],
+    ['embedding', t('Embeddings', '向量检索')],
+    ...appModels.map(item => [item.role, appModelTitle(item)]),
   ];
   const [tab, setTab] = useSection('models', subtab, [...roles.map(([id]) => id), 'providers', 'credentials']);
   // Keep existing deep links and return to the same role after managing shared settings.
   const section = tab === 'providers' || tab === 'credentials' ? tab : 'models';
   const lastRole = useRef('main');
   useEffect(() => { if (section === 'models') lastRole.current = tab; }, [section, tab]);
-  const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
-  const form = useConfigDraft(profiles);
   const { secrets, revisionReview } = form;
   const [editing, editKey] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -1008,7 +1005,8 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   form.discovery = discovery;
   form.wallet = model => walletTarget(model, savedTargets, form.credentials);
   const modelTarget = model => ({ apiKeyEnv: 'MODEL_API_KEY', provider: 'openai', ...model });
-  form.binding = model => credentialBinding(savedTargets, modelTarget(model));
+  // A listing may add its own saved endpoint, scoped to that role just like ProviderProfiles.
+  form.binding = (model, listing) => credentialBinding(listing ? [...savedTargets, listing] : savedTargets, modelTarget(model));
   form.environment = model => canUseEnvironment(discovery, catalogMeta.data?.visionProviders, model, form.binding(model));
   const bound = model => {
     if (isDeepSeekOAuth(model)) return model.provider === 'deepseek' && !model.api && !model.baseUrl;
@@ -1027,7 +1025,7 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
     if (!model || form.canSave(model)) return false;
     if (form.binding(model) !== 'conflict' || JSON.stringify(model) !== JSON.stringify(getPath(form.raw, path))) return true;
     const target = modelTarget(model);
-    return addsModelCredentialUse(form.raw, form.draft, target.apiKeyEnv)
+    return addsModelCredentialUse(form.raw, form.draft, target.apiKeyEnv, appModels)
       && credentialBinding(savedModelTargets(form.draft, profiles.data.providers), target) !== 'matched';
   });
   for (const path of paths) form.blocked ||= samplingIssue(form.get(path), getPath(form.raw, path));
@@ -1043,7 +1041,8 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const available = id => session?.ready() && session.view.entries?.some(entry => entry.slug === id);
   Object.assign(form, { session, version, activePath, visionProviders: catalogMeta.data?.visionProviders, overview, stale, available,
     preview: previewModel, previewSource: model => setPreview(model && { path: activePath, draft: form.draft, model }) });
-  if (needsIndependentKey(form.draft)) form.blocked ||= independentKeyMessage();
+  const independentKeyRequired = needsIndependentKey(form.draft, appModels);
+  if (independentKeyRequired) form.blocked ||= independentKeyMessage();
   if (overview?.onboarding?.configExists === false) form.blocked ||= t('Check configuration.', '请修复配置。');
   if (changedPlans.length) {
     form.saveTarget = version;
@@ -1075,7 +1074,7 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
     ${[profiles, secrets].map(state => state.error ? html`<${Loading} state=${state} />` : null)}
     ${inheritsPlan ? html`<${ChatGPTPanel} session=${session} />` : null}
     ${!showingDeepSeek ? html`<${DeepSeekPanel} session=${deepSeek} />` : null}
-    ${needsIndependentKey(form.draft) ? html`<p class="note warn">${independentKeyMessage()} <a href="#/config/raw">${t('Open configuration', '打开配置')}</a></p>` : null}
+    ${independentKeyRequired ? html`<p class="note warn">${independentKeyMessage()} <a href="#/config/raw">${t('Open configuration', '打开配置')}</a></p>` : null}
     ${resolved.error ? html`<p class="note error">${resolved.error.message}</p>` : assignments?.readiness.problems.length
       ? html`<div class="note warn">${plans.length && session?.view.status?.status !== 'ok'
         ? t('Check the ChatGPT account and model settings before starting.', '启动前请检查 ChatGPT 账号和模型配置。')
@@ -1114,9 +1113,10 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
       ]} />
     <${RerankSettings} form=${form} profiles=${keyed} role="rerank" />
     <${RerankSettings} form=${form} profiles=${keyed} role="searchRerank" />
-    </div><div hidden=${tab !== 'drawing'}>
-    <${DrawingAppEndpoint} form=${form} profiles=${keyed} />
     </div>
+    ${appModels.map(item => html`<div key=${item.role} hidden=${tab !== item.role}>
+      <${AppModelEditor} form=${form} profiles=${keyed} item=${item} />
+    </div>`)}
     <${Secrets} review=${revisionReview} secrets=${secrets} refresh=${refresh} active=${tab === 'credentials'} editing=${editing} setOpen=${editKey} />
     <${SaveBar} form=${form} onSaved=${() => { refresh?.(); profiles.reload(); secrets.reload(); }} />`;
 }

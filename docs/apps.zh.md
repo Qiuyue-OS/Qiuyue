@@ -203,6 +203,42 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 - `configSchema.properties` 中标注 `"credential": true` 的顶层字符串属性声明凭据**环境变量/键名**（绝不填密钥明文），供凭据自动发现与脱敏使用。
 - 加载时以静态 `app.json` 为准：若可执行模块同时声明了清单字段或 `traits`，必须与 `app.json` 一致。
 
+### WebUI 扩展（`contributes`）
+
+在 `app.json` 的可选字段 `contributes` 中声明各应用实例需要的控件。WebUI 离线时也能读取静态声明。展示实时内容或执行管理操作时，WebUI 通过守护进程调用运行中的应用。参见[可运行的清单和处理函数示例](../sdk/app-sdk/README.md#webui-contributions)。
+
+下表每个字段都接受一个数组，最多 32 项。同一数组内的 `id` 必须唯一，保持稳定且匹配 `/^[a-z][a-z0-9_-]{0,63}$/`。每项提供双语 `title`，例如 `{"en":"Speech synthesis","zh":"语音合成模型"}`。视图沿用原有的字符串 `title` 和可选的 `titleZh`。
+
+| 字段 | WebUI 功能 | 其他参数 |
+| --- | --- | --- |
+| `models` | 在**模型配置**中添加编辑器 | `capability`、`protocol`、`bindings` 和可选的 `fields` |
+| `settings` | 在配置页的**应用设置**中展示一组实例字段 | `fields` |
+| `views` | 声明只读视图，也可以通过 `manifest.views` 读取 | 与顶层 `views` 格式相同，原有声明仍然有效 |
+| `navigation` | 添加直达某一视图的快捷入口 | `view` 指向本应用的视图 ID |
+| `widgets` | 在**总览**页预览视图内容 | `view` 指向本应用的视图 ID |
+| `actions` | 经操作者确认后，调用当前实例通过 `ctx.manage` 注册的具名处理函数 | 双语确认提示 `confirm`，以及匹配 `/^action_[a-z][a-z0-9_]{0,55}$/` 的 `command`。调用时不传入用户参数。 |
+
+例如，语音合成应用可以将 `contributes` 设为以下内容。
+
+```json
+{
+  "models": [{
+    "id": "speech",
+    "title": { "en": "Speech synthesis", "zh": "语音合成模型" },
+    "capability": "speech-synthesis",
+    "protocol": "openai-compatible",
+    "bindings": { "model": "settings.model", "baseUrl": "settings.baseUrl", "credential": "tokenEnv" },
+    "fields": ["voice", "speed"]
+  }]
+}
+```
+
+声明模型的应用需设置 `traits.credential`，采用默认的 `token-first` 优先级，并且不能声明 `traits.account`。模型 ID 和接口地址分别绑定到 `settings` 下**两个不同的字符串字段**，凭据名绑定到实例的 `tokenEnv`。使用 `openai-compatible` 可选择供应商并获取模型列表，使用 `manual` 可手动输入模型 ID。应用通过 `ctx.settings` 和自身凭据调用模型。
+
+`models` 和 `settings` 中的 `fields` 最多列出 64 个 `configSchema.properties` 下的可写非凭据字段名，省略 `settings.` 前缀。模型的附加字段不能重复列出已绑定的两个字段。两个表单都将修改保存到同一份 `apps[instanceId]` 配置。
+
+为管理操作注册同名处理函数，例如 `ctx.manage('action_reindex', async () => { await rebuildIndex() })`。宿主传入 `{}`，忽略返回值。操作失败时抛出异常或返回被拒绝的 Promise。若结果未确认，先检查实例状态再决定是否重试。
+
 ### 聊天记录展示
 
 聊天应用在 [`ctx.messages`](app-messages.md) 的 `event` 和 `action` 中返回 [`content`](../sdk/app-sdk/src/chat-presentation.ts)。应用在收发时解析平台格式。WebUI 从本地记录读取结果，守护进程离线时也可以显示正文、引用和卡片。平台新增一种卡片时，只需修改应用里的解析代码。
@@ -725,6 +761,8 @@ npm start -- validate --config config.json
 
 - **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`GET /api/apps/:instanceId/view/:viewId/media/:mediaId`（经 `view.mediaCommand` 宿主校验并支持 Range 的只读音频流式接口，同时在单一兼容边界内保留旧版 `/api/apps/:instanceId/voice/:voiceId` 音频链接）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
 - **快捷打开**列出可直接打开的运行中应用。选择默认的本地对话即可进入**对话**。
+- 在**模型与凭据 → 模型配置**中设置**画图模型**或**语音合成模型**。原有配置可以直接使用。使用语音合成时，请将已安装的 `voice-tts` 应用包升级到 1.1.0 或更高版本，并选择已配置的实例。每日请求上限可在配置页的**应用设置**中调整。保存后重载对应应用或重启守护进程即可生效。
+- 获取外部应用的模型列表前，请显式保存接口地址和凭据名（`tokenEnv` 或已配置的别名）。仅凭应用包默认值无法授权 WebUI 使用凭据。也可以直接输入模型 ID。
 - **应用市场**列出系统应用、已安装的应用包和可安装的官方应用。可按分类浏览、搜索名称、添加实例或安装外部应用包。
 - 在**应用与账号**列表中查看运行状态、账号、待生效修改和错误。可按聊天、线上生活、创作、工具、工作区、具身、感知和桥接筛选，也可搜索名称或账号。打开**配置**查看声明的能力、权限和自动生成的表单。支持热重载的应用可以单独或一起重载。
 - **应用视图**支持搜索和刷新。声明了静态 `views` 的运行中实例可展示 `list`、`cards`、`grid` 或 `audio` 视图。

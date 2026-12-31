@@ -203,6 +203,42 @@ Rules enforced on `app.json`:
 - Top-level string properties in `configSchema.properties` annotated with `"credential": true` declare credential **environment variable names** (never secret values), enabling automatic credential discovery and redaction.
 - Static `app.json` fields are authoritative at load time: if the exported module also specifies manifest fields or `traits`, they must agree with `app.json`.
 
+### WebUI contributions (`contributes`)
+
+Use the optional `contributes` object in `app.json` to add controls for each App Instance. The WebUI reads static declarations while offline. It calls the running App through the daemon for content and operator actions. See the [working manifest and handlers](../sdk/app-sdk/README.md#webui-contributions).
+
+Each key below takes an array of up to 32 entries with unique IDs within the array. Use a stable `id` matching `/^[a-z][a-z0-9_-]{0,63}$/`. Give each entry a `title` such as `{"en":"Speech synthesis","zh":"语音合成模型"}`. Views retain the existing `title` and optional `titleZh` strings.
+
+| Key | WebUI behavior | Additional fields |
+| --- | --- | --- |
+| `models` | Adds an editor under **Models** | `capability`, `protocol`, `bindings`, optional `fields` |
+| `settings` | Groups instance fields under **App settings** in the configuration page | `fields` |
+| `views` | Supplies a read-only view, also available through `manifest.views` | Same descriptor as top-level `views`. Existing declarations continue to work. |
+| `navigation` | Opens a view from a shortcut | `view` names a view in the same App |
+| `widgets` | Previews a view on **Overview** | `view` names a view in the same App |
+| `actions` | Prompts the operator before calling a named `ctx.manage` handler on that instance | Bilingual `confirm` and a `command` matching `/^action_[a-z][a-z0-9_]{0,55}$/`. The handler receives no user arguments. |
+
+For example, a speech App can contribute a model editor with this `contributes` value.
+
+```json
+{
+  "models": [{
+    "id": "speech",
+    "title": { "en": "Speech synthesis", "zh": "语音合成模型" },
+    "capability": "speech-synthesis",
+    "protocol": "openai-compatible",
+    "bindings": { "model": "settings.model", "baseUrl": "settings.baseUrl", "credential": "tokenEnv" },
+    "fields": ["voice", "speed"]
+  }]
+}
+```
+
+Declare `traits.credential` with `token-first` precedence (the default) and omit `traits.account` for model integrations. Bind the model ID and base URL to **two distinct string properties** under `settings`. Bind the credential name to the instance's `tokenEnv`. Use `openai-compatible` for provider selection and model discovery or `manual` for typed IDs. The App implements the model call using `ctx.settings` and its credential.
+
+In both `models` and `settings`, `fields` lists up to 64 writable, non-credential property names from `configSchema.properties`, without the `settings.` prefix. Omit the two bound properties from a model's extra fields. Saving either form updates the same `apps[instanceId]` configuration.
+
+For an action, register a matching handler such as `ctx.manage('action_reindex', async () => { await rebuildIndex() })`. The host supplies `{}` and ignores the return value. Throw or reject on failure. If the outcome is uncertain, check the instance before trying again.
+
 ### Chat history presentation
 
 Chat Apps return [`content`](../sdk/app-sdk/src/chat-presentation.ts) from the `event` and `action` hooks of [`ctx.messages`](app-messages.md). The App interprets its native format at ingestion and dispatch. WebUI reads the saved result even while the daemon is offline. A new native card format only needs a change to the App's parser.
@@ -722,6 +758,8 @@ The process-isolated management shell (`npm start -- webui --config config.json`
 
 - **Offline-safe APIs (ADR-0020):** Backed by `GET /api/apps` (all built-in apps, discovered `appsDirectory` packages with static `provides`, `requires`, `permissions`, and `views`, configured instances, and live runtime state), `GET /api/apps/:appId/catalog` (unified static catalog reader for both built-in and external apps), `GET /api/apps/:instanceId/view/:viewId` (manifest-locked read-only declarative view proxy forwarding only allowlisted query params to `apps manage`), `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` (host-verified, Range-capable read-only audio streaming backed by `view.mediaCommand`, with legacy `/api/apps/:instanceId/voice/:voiceId` links isolated for backward compatibility), `POST /api/apps/:instanceId/local-chat` (authenticated, same-origin social message bridge for enabled `local-chat` instances strictly obeying ADR-0003), and `POST /api/apps/reload`. The WebUI never imports or executes external `index.mjs` code.
 - **Quick launch** lists running apps with views. Selecting the primary Local Chat instance opens **Conversations**.
+- Open **Models & credentials → Models** to configure **Drawing** or **Speech synthesis**. Existing settings carry over. For speech, upgrade the installed `voice-tts` package to 1.1.0 or later and select a configured instance. Set its daily request limit under **App settings**. Reload the affected App or restart the daemon to apply saved changes.
+- To list models for an external App, save the endpoint URL and credential name (`tokenEnv` or a configured alias) explicitly. Package defaults alone cannot authorize credential use. You can also enter a model ID directly.
 - **App marketplace** lists system apps, installed packages and available official apps. Browse by category, search by name, add instances or install external packages.
 - **Apps & accounts** shows live state, accounts, pending changes and errors. Filter by Chat, Social, Creative, Utility, Workspace, Embodiment, Sense or Bridge, or search by name or account. Open **Configure** to review capabilities, permissions and the schema-generated form. Reload supported instances individually or together.
 - **App views** support search and refresh. Running instances with static `views` can present `list`, `cards`, `grid` or `audio` layouts.

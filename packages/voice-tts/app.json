@@ -1,7 +1,7 @@
 {
   "id": "voice-tts",
   "apiVersion": 3,
-  "version": "1.0.6",
+  "version": "1.1.0",
   "name": "Voice TTS",
   "description": "Asynchronously synthesize custom speech over OpenAI-compatible /audio/speech endpoints (OpenAI TTS, Fish Speech, GPT-SoVITS, CosyVoice), maintain a local voice library, audition clips via view_event_media, and send them to Discord, Telegram, or QQ chats.",
   "management": {
@@ -43,18 +43,35 @@
   "requires": [
     "messaging.sendVoice"
   ],
-  "views": [
-    {
-      "id": "library",
-      "title": "Voice Library",
-      "titleZh": "语音库",
-      "description": "Synthesized voice clips saved locally on this instance.",
-      "descriptionZh": "此实例本地保存的合成语音片段。",
-      "layout": "audio",
-      "manageCommand": "view",
-      "mediaCommand": "read_media"
-    }
-  ],
+  "contributes": {
+    "models": [{
+      "id": "speech",
+      "title": { "en": "Speech synthesis", "zh": "语音合成模型" },
+      "capability": "speech-synthesis",
+      "protocol": "openai-compatible",
+      "bindings": { "model": "settings.model", "baseUrl": "settings.baseUrl", "credential": "tokenEnv" },
+      "fields": ["voice", "format", "speed", "timeoutMs", "allowLocalBaseUrl"]
+    }],
+    "settings": [{
+      "id": "usage",
+      "title": { "en": "Speech synthesis limits", "zh": "语音合成用量" },
+      "fields": ["requestsPerDay"]
+    }],
+    "navigation": [{ "id": "library", "title": { "en": "Voice library", "zh": "语音库" }, "view": "library" }],
+    "widgets": [{ "id": "recent", "title": { "en": "Recent voice clips", "zh": "最近合成的语音" }, "view": "library" }],
+    "views": [
+      {
+        "id": "library",
+        "title": "Voice Library",
+        "titleZh": "语音库",
+        "description": "Synthesized voice clips saved locally on this instance.",
+        "descriptionZh": "此实例本地保存的合成语音片段。",
+        "layout": "audio",
+        "manageCommand": "view",
+        "mediaCommand": "read_media"
+      }
+    ]
+  },
   "defaults": {
     "baseUrl": "https://api.openai.com/v1",
     "model": "gpt-4o-mini-tts",

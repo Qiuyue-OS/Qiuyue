@@ -13,7 +13,7 @@ import { dialogModule } from './dialog.js';
 
 const WorkspaceFileModal = dialogModule(suffix => import('./workspace-file.js' + suffix)).dialog('WorkspaceFileModal');
 
-export function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision, stale }) {
+export function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision, stale, initialView }) {
   const views = instance.views ?? [];
   const isLocalChat = instance.appId === 'local-chat';
   const isWorkspace = instance.appId === 'workspace';
@@ -24,7 +24,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   const secondaryRoom = defaultRoom === 'lounge' ? 'study' : 'lounge';
   const accountId = instance.account?.accountId ?? instance.accountId ?? 'default';
 
-  const [activeViewId, setActiveViewId] = useState('');
+  const [activeViewId, setActiveViewId] = useState(initialView ?? '');
   const [queryInput, setQueryInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [roomInput, setRoomInput] = useState(defaultRoom);

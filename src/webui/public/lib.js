@@ -727,7 +727,10 @@ export function useConfigDraft(profiles) {
   latest.current = { draft, buffers };
   const blocked = Object.values(buffers).find(entry => entry.error)?.error;
   const dirty = Boolean(raw && (blocked || JSON.stringify(raw) !== JSON.stringify(draft)));
-  const replace = value => { setBuffers({}); edit(value); };
+  // Schema controls can also keep an in-progress JSON editor of their own.
+  // A whole-draft replacement (including Discard) resets these controls.
+  const [draftEpoch, setDraftEpoch] = useState(0);
+  const replace = value => { setBuffers({}); edit(value); setDraftEpoch(epoch => epoch + 1); };
   const accept = (saved, result) => {
     if (!result?.hash) throw new Error(t('Missing save confirmation. Check the file before retrying.', '没有收到保存确认，请先检查文件。'));
     state.set({ ...state.data, ...result, raw: saved, text: JSON.stringify(saved, null, 2) + '\n', error: null });
@@ -743,7 +746,7 @@ export function useConfigDraft(profiles) {
     replace(null);
   };
   return {
-    state, raw, draft, dirty, blocked, buffers, buffer,
+    state, raw, draft, draftEpoch, dirty, blocked, buffers, buffer,
     secrets, credentialRevision: secrets.data?.revision, revisionReview,
     effective: state.data?.effective ?? {}, hash: state.data?.hash, error: state.data?.error,
     get: path => getPath(draft, path),

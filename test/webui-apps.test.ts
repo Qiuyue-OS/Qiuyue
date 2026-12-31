@@ -168,6 +168,26 @@ test('independent Apps supply static management text and only tool labels enter 
   assert.equal((await call('/api/apps/reader-test/diagnose', { method: 'POST', body: {} })).status, 404);
 }));
 
+test('overview publishes only enabled widget links and resolves the gallery model role from static declarations', () => withAppsPage(async ({ call, dir, configPath }) => {
+  installExternalPackage(dir, 'voice-tts');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.apps.voice_main = { app: 'voice-tts', settings: { voice: 'private-choice' } };
+  config.apps.voice_off = { app: 'voice-tts', enabled: false };
+  writeFileSync(configPath, JSON.stringify(config));
+  const overview = (await call('/api/overview')).body;
+  assert.deepEqual(overview.appModelLinks, [
+    { role: 'drawing', capability: 'image-generation' },
+    { role: 'app:voice_main:speech', capability: 'speech-synthesis' },
+    { role: 'app:voice_off:speech', capability: 'speech-synthesis' },
+  ]);
+  const find = (id: string) => overview.instanceMeta.find((item: any) => item.instanceId === id);
+  assert.deepEqual(find('voice_main').widgets, [
+    { id: 'recent', title: { en: 'Recent voice clips', zh: '最近合成的语音' }, view: 'library' },
+  ]);
+  assert.equal(find('voice_off').widgets, undefined);
+  assert.doesNotMatch(JSON.stringify(overview.instanceMeta), /private-choice|configSchema|tokenEnv/);
+}));
+
 test('GET /api/apps lists built-in + external templates and instances without executing external code (ADR-0020)', () => withAppsPage(async ({ call, dir }) => {
   // Install real external packages with poison index.mjs + one broken external app
   installExternalPackage(dir, 'bilibili', true);

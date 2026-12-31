@@ -45,6 +45,7 @@
 .app-enabled { grid-area: toggle; justify-self: end; display: flex; }
 .app-card-foot { grid-area: actions; justify-content: flex-end; gap: var(--space-tight); }
 .app-card-foot button { padding: var(--space-compact) var(--space-control); }
+.app-card-foot .app-action { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .app-card-foot button svg { width: 15px; height: 15px; }
 .app-card-foot button.danger { color: var(--muted); }
 .app-card .note { grid-column: 1 / -1; }

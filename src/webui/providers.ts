@@ -10,7 +10,7 @@ import { normalizeContext } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import { Type } from 'typebox';
 import { CREDENTIAL_ENV_PATTERN } from '../app-manifest.js';
-import { DRAWING_MANIFEST } from '../apps/drawing/index.js';
+import { appContributions } from './app-contributions.js';
 import type { Config } from '../config.js';
 import { LOCAL_NO_AUTH, localModelBaseUrl } from '../model-config.js';
 import { compatKeysForApi, createModelBackend, supportedThinkingLevels, validateModelConfig, type ModelConfig } from '../model.js';
@@ -19,14 +19,14 @@ import { ChatRerankClient } from '../recall-rerank.js';
 import { createSearchReranker } from '../search-rerank.js';
 import { hash } from './files.js';
 import { subscriptionEstimate, type PricingConfig } from './workbench.js';
-import { credentialTarget, firstCredentialName, trimCredentialName } from './public/credential-target.js';
+import { appModelEndpoint, firstCredentialName, trimCredentialName } from './public/credential-target.js';
 import { RED_PNG_BASE64 } from '../probe.js';
 import { scrubDiagnosticText } from './diagnostics.js';
 
 export const providerApis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions'] as const;
 /**
  * A model provider the operator keeps for the page: an endpoint, its API, and where its key lives.
- * The daemon never reads these; choosing one for the model, embedding, or drawing copies its fields into the configuration.
+ * The daemon never reads these; choosing one for a model or App copies its fields into the configuration.
  */
 export interface ProviderProfile { id: string; name: string; api: typeof providerApis[number]; baseUrl: string; apiKeyEnv: string; compat?: Record<string, unknown> }
 
@@ -49,20 +49,6 @@ function normalizedTarget(target: ModelTarget) {
 
 type BindingOptions = { listingId?: string; providers?: ProviderProfile[] };
 
-/** The embedding and drawing editors list models by role, while seeded profiles use the host name. */
-function auxiliaryTarget(raw: Record<string, any>, role: string): ModelTarget | undefined {
-  if (role === 'embedding' && raw.embedding?.enabled === true) {
-    return { provider: role, api: 'openai-completions', baseUrl: raw.embedding.baseUrl,
-      apiKeyEnv: firstCredentialName(raw.embedding.apiKeyEnv, 'MODEL_API_KEY') };
-  }
-  const drawing = raw.apps?.drawing;
-  if (role === 'drawing' && drawing && typeof drawing === 'object' && drawing.enabled !== false) {
-    const settings = drawing.settings ?? {};
-    const { effective } = credentialTarget('drawing', DRAWING_MANIFEST, drawing.tokenEnv, settings);
-    return { provider: role, api: 'openai-completions', baseUrl: settings.baseUrl, apiKeyEnv: effective };
-  }
-}
-
 function checkProfile(profile: ProviderProfile) {
   if (typeof profile.id !== 'string' || !profile.id) throw new Error('A provider needs an ID.');
   if (typeof profile.name !== 'string' || !profile.name.trim()) throw new Error('A provider needs a name.');
@@ -80,15 +66,31 @@ function checkProfile(profile: ProviderProfile) {
 }
 
 export class ProviderProfiles {
-  constructor(private path: string) {}
+  constructor(private path: string, private configDir: string) {}
+
+  /** Resolve listing roles from the saved file and static manifests, never client-supplied field mappings. */
+  private *auxiliaryTargets(raw: Record<string, any>): Generator<ModelTarget> {
+    if (raw.embedding?.enabled === true) {
+      yield { provider: 'embedding', api: 'openai-completions', baseUrl: raw.embedding.baseUrl,
+        apiKeyEnv: firstCredentialName(raw.embedding.apiKeyEnv, 'MODEL_API_KEY') };
+    }
+    for (const item of appContributions(raw, this.configDir).appModels) {
+      if (item.model.protocol !== 'openai-compatible') continue;
+      const { explicitBinding, baseUrl, apiKeyEnv } = appModelEndpoint(raw, item);
+      if (explicitBinding && ![LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(apiKeyEnv)) {
+        yield { provider: item.role, api: 'openai-completions', baseUrl, apiKeyEnv };
+      }
+    }
+  }
 
   private *savedTargets(raw: Record<string, any>, options: BindingOptions = {}): Generator<ModelTarget> {
     for (const model of [raw.model, raw.review?.model, raw.compaction?.model]) {
       if (model) yield { provider: 'openai', apiKeyEnv: 'MODEL_API_KEY', ...model };
     }
-    for (const profile of options.providers ?? this.list(raw)) yield { ...profile, provider: profile.name };
-    const auxiliary = options.listingId && auxiliaryTarget(raw, options.listingId);
-    if (auxiliary) yield auxiliary;
+    const auxiliary = options.listingId ? [...this.auxiliaryTargets(raw)] : undefined;
+    for (const profile of options.providers ?? this.list(raw, auxiliary)) yield { ...profile, provider: profile.name };
+    const listing = auxiliary?.find(target => target.provider === options.listingId);
+    if (listing) yield listing;
   }
 
   hasSavedKey(raw: Record<string, any>, key: string) {
@@ -135,7 +137,7 @@ export class ProviderProfiles {
   }
 
   /** The saved list; before the first save, one drawn from the endpoints the configuration already uses. */
-  list(raw: Record<string, any>): ProviderProfile[] {
+  list(raw: Record<string, any>, auxiliary?: ModelTarget[]): ProviderProfile[] {
     if (existsSync(this.path)) return JSON.parse(readFileSync(this.path, 'utf8')).providers;
     const seen = new Map<string, ProviderProfile>();
     const add = (name: string, api: ProviderProfile['api'], baseUrl: unknown, apiKeyEnv: unknown, compat?: Record<string, unknown>) => {
@@ -150,10 +152,9 @@ export class ProviderProfiles {
       try { if (model?.api) add(model.provider ?? name, model.api, model.baseUrl, firstCredentialName(model.apiKeyEnv, 'MODEL_API_KEY'), model.compat); }
       catch { /* an invalid endpoint does not hide the others */ }
     }
-    for (const role of ['embedding', 'drawing']) {
+    for (const target of auxiliary ?? this.auxiliaryTargets(raw)) {
       try {
-        const target = auxiliaryTarget(raw, role);
-        if (target?.baseUrl && target.api) add(new URL(target.baseUrl).host, target.api, target.baseUrl, target.apiKeyEnv);
+        if (target.baseUrl && target.api) add(new URL(target.baseUrl).host, target.api, target.baseUrl, target.apiKeyEnv);
       } catch { /* likewise */ }
     }
     return [...seen.values()];

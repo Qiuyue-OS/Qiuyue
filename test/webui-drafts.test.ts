@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { parseHTML } from 'linkedom';
@@ -6,6 +9,8 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html, setLang } from '../src/webui/public/lib.js';
 import { defaultFading } from '../src/memory-strength.js';
+import { appContributions, type AppModelEntry } from '../src/webui/app-contributions.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 import { canLeavePage } from '../src/webui/public/navigation.js';
 import { AnalyticsPage } from '../src/webui/public/pages/analytics.js';
 import { GalleryPage } from '../src/webui/public/pages/gallery.js';
@@ -23,7 +28,8 @@ const raw = {
 
 async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPage | typeof GalleryPage | typeof AppsPage | typeof PromptWorkspace,
   request: (url: string, init: RequestInit) => Promise<Response>, overview = {}, initial = raw,
-  providers: Array<{ id: string; name: string; api: string; baseUrl: string; apiKeyEnv: string }> = []) {
+  providers: Array<{ id: string; name: string; api: string; baseUrl: string; apiKeyEnv: string }> = [],
+  appModels: AppModelEntry[] = []) {
   const { document, window } = parseHTML('<html><body><main></main></body></html>');
   const mount = document.querySelector('main')!;
   const root = document.body;
@@ -39,7 +45,7 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
   });
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw: initial, systemTimeZone: 'Pacific/Auckland',
+    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw: initial, appModels, systemTimeZone: 'Pacific/Auckland',
       effective: { timeZone: 'Pacific/Auckland', ...initial, embedding: { ...initial.embedding, apiKeyEnv: '' } }, hash: 'before' });
     if (url === '/api/secrets') return Response.json({ entries: providers.map(p => ({ name: p.apiKeyEnv, set: true, usedBy: [] })), revision: 'rev' });
     if (url === '/api/providers') return Response.json({ providers });
@@ -744,6 +750,12 @@ test('new embedding drafts list and test with the default key or the current exp
 });
 
 
+function modelFixture(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'app-model-ui-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
 test('turning off drawing can be saved without reauthorizing a conflicting review key', async t => {
   const review = { ...raw.model, api: 'anthropic-messages', baseUrl: 'https://gateway.example', apiKeyEnv: 'REVIEW_KEY' };
   const profile = { id: 'chat', name: review.provider, api: 'openai-completions', baseUrl: review.baseUrl + '/v1', apiKeyEnv: review.apiKeyEnv };
@@ -756,7 +768,7 @@ test('turning off drawing can be saved without reauthorizing a conflicting revie
       return Response.json(url === '/api/config/check' ? { valid: true } : { hash: 'saved' });
     }
     return Response.json({});
-  }, {}, initial, [profile]);
+  }, {}, initial, [profile], appContributions(initial, modelFixture(t)).appModels);
   await update(() => {
     const toggle = field('#drawing-app-enabled');
     toggle.checked = false;
@@ -832,24 +844,123 @@ test('retrieval settings use draft inheritance, independent search credentials a
   assert.deepEqual(sent.shift().raw.embedding.rerank, { enabled: true, model: 'chat', temperature: 0, allowed_openai_params: ['thinking', 'temperature'] });
 });
 
-test('the drawing model picker drops a cleared override and lists using the settings name or default', async t => {
+test('the drawing model picker lists using a cleared override’s fallback only after saving', async t => {
   for (const apiKeyEnv of ['NEW_DRAW', undefined]) await t.test(apiKeyEnv ?? 'default', async st => {
     const sent: string[] = [];
-    const initial = { ...raw, apps: { drawing: { tokenEnv: 'OLD_DRAW', settings: { baseUrl: 'https://fixture.invalid', apiKeyEnv } } } };
-    const { root, update, enter, field } = await editor(st, ModelsPage, async (url, init) => {
+    const initial = { ...raw, model: { ...raw.model, apiKeyEnv: 'PRIMARY_KEY' },
+      apps: { drawing: { tokenEnv: 'OLD_DRAW', settings: { baseUrl: 'https://fixture.invalid', apiKeyEnv } } } };
+    const { root, update, enter, field, click } = await editor(st, ModelsPage, async (url, init) => {
+      if (url === '/api/config/check') return Response.json({ valid: true });
+      if (url === '/api/config') {
+        assert.ok(!Object.hasOwn(JSON.parse(String(init.body)).raw.apps.drawing, 'tokenEnv'));
+        return Response.json({ hash: 'saved' });
+      }
       if (url === '/api/providers/models') {
         sent.push(JSON.parse(String(init.body)).provider.apiKeyEnv);
         return Response.json({ models: [] });
       }
       return Response.json({ error: 'No assignment' }, { status: 400 });
-    }, {}, initial);
+    }, {}, initial, [], appContributions(initial, modelFixture(st)).appModels);
     const key = '#drawing-app-token';
     const button = [...field(key).closest('.card')!.querySelectorAll('button')].find(b => b.textContent?.trim() === 'List models')!;
     await update(() => button.click());
     await enter(key, '');
     assert.equal(field(key).getAttribute('placeholder'), apiKeyEnv ?? 'MODEL_API_KEY');
+    assert.ok(button.disabled);
+    await update(() => button.click());
+    assert.deepEqual(sent, ['OLD_DRAW']);
+    await click('.savebar button.primary');
+    await click('.modal-foot button.primary');
+    assert.ok(!button.disabled);
     await update(() => button.click());
     assert.deepEqual(sent, ['OLD_DRAW', apiKeyEnv ?? 'MODEL_API_KEY']);
     assert.ok(root.querySelector(key));
   });
+});
+
+test('speech model deep links, provider discovery, schema controls and saves stay scoped to the selected instance', async t => {
+  const dir = modelFixture(t);
+  installStaticPackageApp(join(dir, 'apps'), 'voice-tts');
+  const voice = { app: 'voice-tts', enabled: true, tools: { deny: ['send'] },
+    settings: { voice: 'original', requestsPerDay: 12, model: 'v1', apiKeyEnv: 'VENDOR_KEY' } };
+  const initial = { ...raw, apps: { voice_a: voice, voice_b: { ...voice, settings: { ...voice.settings, voice: 'other' } } } };
+  const profile = { id: 'speech', name: 'Speech service', baseUrl: 'https://voice.example/v1', api: 'openai-completions', apiKeyEnv: 'SPEECH_KEY' };
+  const providers = [profile, { ...profile, id: 'other', api: 'anthropic-messages', apiKeyEnv: 'OTHER_KEY' },
+    { ...profile, id: 'plan', apiKeyEnv: 'OPENAI_CHATGPT_OAUTH' }, { ...profile, id: 'oauth', apiKeyEnv: 'DEEPSEEK_PLATFORM_OAUTH' }];
+  const saved: unknown[] = [], listings: unknown[] = [];
+  const role = 'app:voice_a:speech';
+  const Speech = () => html`<${ModelsPage} subtab=${role} />`;
+  const { root, update, field, enter, click } = await editor(t, Speech, async (url, init) => {
+    if (url === '/api/config/check') return Response.json({ valid: true });
+    if (url === '/api/config') {
+      saved.push(JSON.parse(String(init.body)).raw);
+      return Response.json({ hash: 'after' });
+    }
+    if (url === '/api/providers/models') {
+      listings.push(JSON.parse(String(init.body)));
+      return Response.json({ models: ['v2', 'v3'] });
+    }
+    return Response.json({});
+  }, {}, initial, providers, appContributions(initial, dir).appModels);
+  assert.equal(field('.model-tabs [aria-selected="true"]').textContent, 'Speech synthesis · voice_a');
+  assert.match(field('.model-tabs').textContent!, /Speech synthesis · voice_b/);
+  const input = (key: string) => `[id="${role}-app-${key}"]`;
+  const card = field(input('model')).closest('.card')!;
+  const list = [...card.querySelectorAll('button')].find(b => b.textContent?.trim() === 'List models')!;
+  assert.ok(list.disabled);
+  const select = card.querySelector<HTMLSelectElement>('.card-head select')!;
+  assert.deepEqual([...select.options].map(option => option.value), ['', profile.id]);
+  await update(() => {
+    select.querySelector<HTMLOptionElement>('[value="speech"]')!.selected = true;
+    select.dispatchEvent(new window.Event('change'));
+  });
+  assert.equal(field(input('url')).value, profile.baseUrl);
+  assert.equal(field(input('token')).value, profile.apiKeyEnv);
+  await enter(input('model'), 'v2');
+  const extra = '[id="app-model:voice_a:speech-voice"]';
+  await t.waitFor(() => assert.ok(field(extra)));
+  await enter(extra, 'alto');
+  assert.ok(list.disabled, 'an unsaved URL and credential may not list models');
+  await click('.savebar button.primary');
+  await click('.modal-foot button.primary');
+  assert.deepEqual(saved, [{ ...initial, apps: { ...initial.apps, voice_a: { ...voice, tokenEnv: profile.apiKeyEnv,
+    settings: { ...voice.settings, baseUrl: profile.baseUrl, model: 'v2', voice: 'alto' } } } }]);
+  assert.ok(!list.disabled);
+  await update(() => list.click());
+  assert.deepEqual(listings, [{ provider: { ...profile, id: role, name: role }, providerId: role, configHash: 'after', secretRevision: 'rev' }]);
+  assert.ok(card.querySelector('datalist option[value="v2"]'));
+  assert.equal(root.querySelectorAll('datalist option[value="v2"]').length, 1);
+  assert.match(field('.table-wrap').textContent!, /Speech synthesis · voice_a/);
+  await enter(input('url'), 'https://changed.example');
+  assert.ok(list.disabled);
+  assert.equal(card.querySelector('datalist option'), null);
+});
+
+test('a manual app role edits its own nonstandard fields and cannot list models', async t => {
+  const dir = modelFixture(t);
+  const pkg = join(dir, 'apps', 'custom');
+  mkdirSync(pkg, { recursive: true });
+  writeFileSync(join(pkg, 'app.json'), JSON.stringify({
+    id: 'custom', apiVersion: 3, traits: { credential: { precedence: 'token-first' } },
+    configSchema: { type: 'object', properties: { engine: { type: 'string' }, service: { type: 'string' } } },
+    contributes: { models: [{ id: 'main', title: { en: 'Voice', zh: '声音' }, capability: 'voice', protocol: 'manual',
+      bindings: { model: 'settings.engine', baseUrl: 'settings.service', credential: 'tokenEnv' } }] },
+  }));
+  writeFileSync(join(pkg, 'index.mjs'), 'throw new Error("Offline discovery must not load this")');
+  const initial = { ...raw, apps: { custom: false } };
+  const checked: unknown[] = [];
+  const { field, enter, click } = await editor(t, ModelsPage, async (url, init) => {
+    if (url === '/api/config/check') checked.push(JSON.parse(String(init.body)).raw);
+    return Response.json({});
+  }, {}, initial, [], appContributions(initial, dir).appModels);
+  const id = (key: string) => `[id="app:custom:main-app-${key}"]`;
+  assert.equal(field('.model-tabs [aria-selected="true"]').textContent, 'Primary');
+  const card = field(id('url')).closest('.card')!;
+  assert.equal(card.querySelector('.card-head select, datalist'), null);
+  assert.doesNotMatch(card.textContent!, /List models/);
+  await enter(id('url'), 'https://manual.example');
+  await enter(id('model'), 'manual-engine');
+  await click('.savebar button.primary');
+  assert.deepEqual(checked, [{ ...initial, apps: { custom: { app: 'custom', enabled: false,
+    settings: { engine: 'manual-engine', service: 'https://manual.example' } } } }]);
 });

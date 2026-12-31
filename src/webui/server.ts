@@ -289,7 +289,7 @@ export class WebUi {
     return {
       paths, owner, reader, mirror, jobs: new ServiceJobs(mirror, reader), chronicle: new ChronicleProcess(paths.database, display),
       scans: new AccountScans(),
-      providers: new ProviderProfiles(resolve(data, 'providers.json')),
+      providers: new ProviderProfiles(resolve(data, 'providers.json'), dirname(this.files.configPath)),
       pricing: new PricingStore(resolve(data, 'pricing.json')),
       evalHistory: new EvalHistoryStore(resolve(data, 'eval-history.json')),
       replayDrafts: new ReplayDraftStore(resolve(data, 'replay-drafts.json')),

@@ -14,7 +14,7 @@ const retry = new URL(import.meta.url).search;
 const [
   { useAccountDraft },
   { credentialHint, hasCredentialFields, applySecretSaveSideEffects, MissingCredentialGuard,
-    InstanceAccountField, InstanceCredentialField, StartupPolicyField },
+    InstanceAccountField, InstanceCredentialField, StartupPolicyField, InlineSecretControl },
   { useJsonValidation, SchemaFields },
 ] = await Promise.all([
   import('../../bot-checks.js' + retry),
@@ -288,7 +288,7 @@ export function InstanceEditorModal({
     ${manifest?.configSchema ? html`
       <div class="app-modal-section">
         <h3>${t('App settings', '应用参数设置')}</h3>
-        <${SchemaFields} validation=${validation} primaryCredential=${target.field}
+        <${SchemaFields} validation=${validation} primaryCredential=${target.field} InlineSecretControl=${InlineSecretControl}
           fieldsZh=${manifest.management?.fieldsZh}
           schema=${manifest.configSchema}
           defaults=${manifest.defaults ?? {}}
@@ -524,7 +524,7 @@ export function AddInstanceModal({
         ${template.manifest.configSchema ? html`
           <div class="app-modal-section">
             <h3>${t('3. Settings', '3. 应用参数设置')}</h3>
-            <${SchemaFields} key=${template.id} validation=${validation} primaryCredential=${target.field}
+            <${SchemaFields} key=${template.id} validation=${validation} primaryCredential=${target.field} InlineSecretControl=${InlineSecretControl}
               fieldsZh=${template.manifest.management?.fieldsZh}
               schema=${template.manifest.configSchema}
               defaults=${template.manifest.defaults ?? {}}

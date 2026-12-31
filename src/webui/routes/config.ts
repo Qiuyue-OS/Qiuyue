@@ -5,6 +5,8 @@ import { DEEPSEEK, signIn } from '../../deepseek-store.js';
 import { credentialReady } from '../../oauth-store.js';
 import { Credentials } from '../../credentials.js';
 import { existsSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { appContributions } from '../app-contributions.js';
 import { sameConfigPath } from '../../platform-io.js';
 import { residentDisplayName, type Config } from '../../config.js';
 import { modelUse } from '../../model.js';
@@ -52,8 +54,10 @@ export function registerConfig(routes: Routes, ctx: ConfigContext) {
       if (ctx.providers().hasBinding(raw, model)) continue;
       // Retaining an existing conflict is safe only when the key gets no new use.
       // Removing the conflict may also restore inheritance from an unchanged role.
-      if (config?.credentialsFile === candidate.credentialsFile && isDeepStrictEqual(model, previous[index])
-        && (!addsModelCredentialUse(config, candidate, model.apiKeyEnv) || ctx.providers().hasBinding(candidate, model))) continue;
+      if (config?.credentialsFile === candidate.credentialsFile && isDeepStrictEqual(model, previous[index])) {
+        const { appModels } = appContributions(candidate, dirname(ctx.files.configPath));
+        if (!addsModelCredentialUse(config, candidate, model.apiKeyEnv, appModels) || ctx.providers().hasBinding(candidate, model)) continue;
+      }
       if (ctx.providers().hasSavedKey(raw, model.apiKeyEnv) || !await allowsSetupEnvironment(model)) throw new ConflictError(bindingConflict);
     }
   }
@@ -74,6 +78,7 @@ export function registerConfig(routes: Routes, ctx: ConfigContext) {
       hash: hash(text),
       raw,
       effective: config ? effective : null,
+      ...appContributions(raw ?? {}, dirname(ctx.files.configPath)),
       systemTimeZone: DEFAULT_TIME_ZONE,
       identityName: identityName(config, raw ?? undefined),
       error: error ?? null,
@@ -112,7 +117,8 @@ export function registerConfig(routes: Routes, ctx: ConfigContext) {
     // Return the same safe settings as GET, with the hash of this write.
     // A second GET could race the next edit or read another session's file.
     const { persona: _persona, systemPrompt: _prompt, systemPolicy: _policy, ...effective } = config;
-    return { hash: hash(ctx.files.configText()), identityName: residentDisplayName(config), context, effective };
+    return { hash: hash(ctx.files.configText()), identityName: residentDisplayName(config), context, effective,
+      ...appContributions(body.raw, dirname(ctx.files.configPath)) };
   });
   routes.on('GET', '/api/history/:kind', ({ params }) => ctx.files.history(kind(params[0]!)));
   routes.on('GET', '/api/history/:kind/:id', ({ params }) => {

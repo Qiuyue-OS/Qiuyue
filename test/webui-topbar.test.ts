@@ -899,3 +899,91 @@ for (const status of [401, 403]) {
     assert.equal(input()?.value, '');
   });
 }
+
+test('contributed shortcuts and widgets open the named view, and app actions require explicit confirmation', async t => {
+  const view = { id: 'archive', title: 'Archive', layout: 'list', manageCommand: 'view' };
+  const link = { id: 'recent', view: view.id, title: { en: 'Recent notes', zh: '最近笔记' } };
+  const action = { id: 'sync', title: { en: 'Sync now', zh: '立即同步' }, confirm: { en: 'Sync notes?', zh: '同步笔记？' } };
+  const instance = { instanceId: 'home', appId: 'notes', name: 'Notes', category: 'utility', enabled: true, state: 'running',
+    views: [{ ...view, id: 'index' }, view], actionRevision: 'r1' };
+  const initial = { ...makeOverview(), instanceMeta: [{ appId: 'notes', instanceId: 'home', widgets: [link] }] };
+  const posts: unknown[] = [];
+  const reads: string[] = [];
+  const { root, document, clickElement, clickButton, navigate, refresh } = await mountShell(t, {
+    initial,
+    onFetch: (url, init) => {
+      if (url === '/api/overview') return Response.json(initial);
+      if (url === '/api/apps') return Response.json({
+        daemonRunning: true, configHash: 'h1',
+        templates: [{ id: 'notes', manifest: { contributes: { navigation: [link], actions: [action] } } }],
+        instances: [instance, { ...instance, instanceId: 'off', enabled: false }],
+      });
+      if (url.startsWith('/api/apps/home/view/')) {
+        reads.push(url);
+        return Response.json({ instanceId: 'home', appId: 'notes', view, data: { items:
+          ['<b>First</b>', 'Second', 'Third', 'Fourth'].map(title => ({ id: title, title })) } });
+      }
+      if (init?.method === 'POST') posts.push([url, JSON.parse(String(init.body))]);
+      return Response.json({ ok: true, entries: [] });
+    },
+  });
+  const shortcut = '#/apps/library/home:archive';
+  const widget = root.querySelector('.app-widget')!;
+  assert.match(widget.textContent!, /最近笔记/);
+  assert.equal(widget.querySelector('b'), null);
+  assert.equal(widget.querySelectorAll('.app-widget-row').length, 3);
+  assert.equal(widget.querySelector('a')?.getAttribute('href'), shortcut);
+  await refresh();
+  assert.deepEqual(reads, ['/api/apps/home/view/archive?limit=3']);
+  await navigate('#/apps/library');
+  assert.equal(root.querySelectorAll('.app-library > *').length, 1);
+  assert.equal(root.querySelector('.app-library a')?.getAttribute('href'), shortcut);
+  await navigate(shortcut);
+  await t.waitFor(() => assert.equal(reads.at(-1), '/api/apps/home/view/archive?limit=50'));
+  await navigate('#/apps');
+  assert.equal(root.querySelectorAll('button.app-action').length, 1);
+  await clickButton('立即同步');
+  assert.match(document.querySelector('.confirm-choice')!.textContent!, /home.*同步笔记/);
+  await clickElement(document.querySelector('.confirm-choice .ghost'), 'cancel');
+  assert.deepEqual(posts, []);
+  await clickButton('立即同步');
+  await clickElement(document.querySelector('.confirm-choice .modal-foot .primary'), 'run action');
+  assert.deepEqual(posts, [['/api/apps/home/actions/sync', { hash: 'h1', revision: 'r1' }]]);
+});
+
+test('offline contributed settings use the shared draft and preserve unrelated settings, instances and disabled state', async t => {
+  const raw = { apps: { home: { app: 'notes', enabled: false, settings: { limit: 5, untouched: true } }, other: true } };
+  const source = { appId: 'notes', instanceId: 'home', manifest: {
+    traits: { multiInstance: true },
+    configSchema: { type: 'object', properties: {
+      limit: { type: 'integer', title: 'Daily limit' }, metadata: { type: 'object' }, untouched: { type: 'boolean' },
+    } },
+    contributes: { settings: [{ id: 'usage', title: { en: 'Note preferences', zh: '笔记偏好' }, fields: ['limit', 'metadata'] }] },
+  } };
+  const checked: unknown[] = [];
+  const { root, document, flush, clickButton } = await mountShell(t, {
+    initial: makeOverview({ daemon: { running: false, changed: [] } }),
+    hash: '#/config/app-settings',
+    onFetch: (url, init) => {
+      if (url === '/api/config') return Response.json({ hash: 'h1', raw, effective: raw, appSettings: [source] });
+      if (url === '/api/config/check') checked.push(JSON.parse(String(init?.body)).raw);
+      return Response.json({ entries: [], valid: false, error: 'test' });
+    },
+  });
+  const id = (field: string) => 'app-settings:home:usage-' + field;
+  const edit = async (field: string, value: string) => flush(() => {
+    const input = document.getElementById(id(field)) as HTMLInputElement;
+    input.value = value;
+    input.dispatchEvent(new window.Event('input'));
+  });
+  await t.waitFor(() => assert.ok(document.getElementById(id('limit'))));
+  assert.equal(document.getElementById(id('limit'))!.closest('section[hidden]'), null);
+  assert.equal(document.getElementById(id('untouched')), null);
+  await edit('metadata', '{');
+  assert.ok(root.querySelector('.savebar .primary[disabled]'));
+  await clickButton('放弃');
+  assert.equal((document.getElementById(id('metadata')) as HTMLTextAreaElement).value, '');
+  await edit('limit', '17');
+  await clickButton('检查并保存…');
+  assert.deepEqual(checked, [{ apps: { home: { app: 'notes', enabled: false, settings: { limit: 17, untouched: true } }, other: true } }]);
+});

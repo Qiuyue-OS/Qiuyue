@@ -44,6 +44,7 @@ import {
 import { fetchImage, publicFetch } from './web.js';
 import type {
   AppAccount,
+  AppActionContribution,
   AppLabel,
   AppActionResult,
   AppActivity,
@@ -201,6 +202,7 @@ export interface AppRuntimeInstance {
   knownEmojiNames(): Record<string, string>;
   actionCaption(action: Action): string | undefined;
   manage?(command: string, args: Record<string, any>, readOnlyOnly?: boolean): unknown;
+  runOperatorAction?(command: AppActionContribution['command']): Promise<void>;
   decorateTool?(tool: AgentTool, runtime: ToolRuntime): AgentTool;
   start(): Promise<void>;
   quiesce(): () => void;
@@ -2064,6 +2066,22 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         if (caption !== undefined) return caption;
       }
       return undefined;
+    },
+    // Operator buttons require an explicit named handler. Never fall through
+    // to a legacy dispatcher or return App-owned payloads on the socket.
+    runOperatorAction: async command => {
+      const named = manageCommands.get(command);
+      if (!named || state !== 'active' || suspended) throw new Error('App action unavailable or changed.');
+      const task = Promise.resolve().then(async () => {
+        controller.signal.throwIfAborted();
+        await named.handler({});
+      });
+      // Draining for reload waits for completion, including failed commands.
+      const drained = task.catch(() => {});
+      work.add(drained);
+      try { await task; }
+      catch { throw new Error('App action could not be confirmed.'); }
+      finally { work.delete(drained); }
     },
     ...(manageHandler || manageCommands.size > 0
       ? {

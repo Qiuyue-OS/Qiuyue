@@ -210,6 +210,7 @@ function GalleryView({ overview, sections }) {
     try { localStorage.setItem(pageSizeKey, String(next)); } catch { /* Keep the current selection in memory. */ }
   };
   const stats = state.data?.stats;
+  const model = overview.appModelLinks?.find(item => item.capability === 'image-generation');
   return html`
     <${PageHeader} title=${t('Gallery', '作品')}>
       ${overview.onboarding?.hasEnabledLocalChat && html`<a class="button ghost" href="#/gallery/shared">${t('Shared works', '共同作品')}</a>`}
@@ -244,7 +245,7 @@ function GalleryView({ overview, sections }) {
         <div class="gallery-card-copy"><div class="row between"><strong>${name(item)}</strong>${item.archived ? html`<${Badge}>${t('Archived', '归档')}<//>` : null}</div><p>${item.description || item.prompt || t('Creation details unknown', '创作信息未知')}</p><div class="gallery-tags">${item.tags.slice(0, 4).map(tag => html`<span>${tag}</span>`)}</div><div class="muted small">${date(item.createdAt)}</div></div>
       </button>`)}</div>` : html`<div class="card"><${EmptyState} icon=${html`<${Icon} name="gallery" />`} title=${stats?.total ? t('No matching works', '没有找到匹配的作品') : t('No works yet', '还没有作品')} description=${stats?.total ? t('Try another subject or widen the filters.', '换个关键词，或扩大筛选范围。') : t('Images created with the drawing app will appear here.', '使用画图应用生成的作品会自动保存在这里。')}
         action=${stats?.total ? html`<button onClick=${() => { const clean = { query: '', tag: '', person: '', conversation: '', from: '', to: '', view: 'all' }; setForm(clean); setFilter(clean); setOffset(0); }}>${t('Clear filters', '清除筛选')}</button>`
-          : html`<a class="button" href="#/models/drawing">${t('Drawing settings', '设置画图模型')}</a>`} /></div>`}
+          : html`<a class="button" href=${model ? `#/models/${model.role}` : '#/models'}>${t('Drawing settings', '设置画图模型')}</a>`} /></div>`}
       ${offset || state.data.total > pageSize ? html`<div class="row between gallery-pagination">
         <button class="ghost" disabled=${offset === 0 || state.loading} onClick=${() => setOffset(value => Math.max(0, value - pageSize))}>${t('Previous', '上一页')}</button>
         <span class="muted small">${Math.floor(offset / pageSize) + 1} / ${Math.max(1, Math.ceil(state.data.total / pageSize))}</span>
