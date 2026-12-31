@@ -49,7 +49,8 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .conversation-list { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); }
 .conversation-filters { display: grid; gap: var(--space-field); padding: var(--space-panel) var(--space-group) var(--space-field); border-bottom: 1px solid var(--line); }
 .conversation-filters h1 { font-size: var(--type-heading); line-height: 1.35; margin: 0; }
-.conversation-filters select { width: auto; max-width: 52%; border-radius: var(--radius-control); font-size: var(--type-caption); min-height: 30px; padding: var(--space-tight) var(--space-control); }
+.conversation-filters .choice { max-width: 52%; }
+.conversation-filters .choice > select { width: 100%; border-radius: var(--radius-control); font-size: var(--type-caption); min-height: 30px; padding: var(--space-tight) var(--space-control); }
 .conversation-filters .search-field { width: 100%; min-width: 0; }
 .conversation-filters input { background: var(--panel-2); border-color: transparent; }
 .conversation-types { display: flex; gap: var(--space-small); }
@@ -176,7 +177,7 @@ button.message-card:hover { border-color: var(--accent); }
   .thread-head { padding: var(--space-item) var(--space-row); gap: var(--space-compact); }
   .thread-dock { padding: var(--space-control) var(--space-field) var(--space-field); }
   .conversation-filters h1 { font-size: var(--type-lead); }
-  .conversation-filters select { max-width: 48%; }
+  .conversation-filters .choice { max-width: 48%; }
 }
 @media (max-width: 760px) {
   .conversation-workspace .content { padding: 0; }

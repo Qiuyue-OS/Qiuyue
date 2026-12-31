@@ -1,3 +1,4 @@
+import { Choice } from '../../choice.js';
 import { Icon } from '../../icons.js';
 import { Badge, html, jsonError, Toggle, t, useRef, useState } from '../../lib.js';
 import { generateShortObjectId } from './shared.js';
@@ -205,17 +206,17 @@ function ObjectArrayField({ validation, fieldsZh, fieldId, fieldKey, prop, value
                   ? t('Auto-generated from title or URL', '留空将按名称/链接自动生成')
                   : subKey === 'url' ? 'https://example.com/feed.xml' : subMeta.description || '';
 
-                return html`<label key=${subKey} class=${`schema-array-cell ${subKey === 'url' ? 'is-wide' : ''}`} for=${subId}>
-                  <span class="small">
+                return html`<div key=${subKey} class=${`schema-array-cell ${subKey === 'url' ? 'is-wide' : ''}`}>
+                  <label class="small" for=${subId}>
                     ${subMeta.title}${subReq && !(subKey === 'id' && autoIdSupported) ? html` <span class="error">*</span>` : null}
                     ${subKey === 'id' && autoIdSupported ? html` <span class="muted">(${t('auto', '自动')})</span>` : null}
-                  </span>
+                  </label>
                   ${subType === 'boolean'
                     ? html`<${Toggle} id=${subId} value=${Boolean(subVal)} onChange=${next => updateRowField(index, subKey, next, subProp)} />`
                     : Array.isArray(subProp.enum)
-                      ? html`<select id=${subId} value=${subVal ?? ''} onChange=${e => updateRowField(index, subKey, e.currentTarget.value, subProp)}>
+                      ? html`<${Choice} id=${subId} value=${subVal ?? ''} onChange=${e => updateRowField(index, subKey, e.currentTarget.value, subProp)}>
                           ${enumOptions(subProp)}
-                        </select>`
+                        <//>`
                       : subType === 'integer' || subType === 'number'
                         ? html`<input id=${subId} type="number" class="num" value=${subVal ?? ''}
                             min=${subProp.minimum} max=${subProp.maximum} step=${subType === 'number' ? 'any' : 1}
@@ -226,7 +227,7 @@ function ObjectArrayField({ validation, fieldsZh, fieldId, fieldKey, prop, value
                             placeholder=${placeholder}
                             onInput=${e => updateRowField(index, subKey, e.currentTarget.value, subProp)}
                             onBlur=${subKey === 'id' ? () => ensureAutoIdOnBlur(index) : undefined} />`}
-                </label>`;
+                </div>`;
               })}
             </div>
           </div>
@@ -311,9 +312,9 @@ export function SchemaFields({ validation, primaryCredential, fieldsZh, schema, 
         if (type === 'boolean') {
           control = html`<${Toggle} id=${fieldId} value=${Boolean(shown)} onChange=${next => setKey(key, next)} />`;
         } else if (Array.isArray(prop.enum)) {
-          control = html`<select id=${fieldId} value=${shown ?? ''} onChange=${event => setKey(key, event.currentTarget.value)}>
+          control = html`<${Choice} id=${fieldId} value=${shown ?? ''} onChange=${event => setKey(key, event.currentTarget.value)}>
             ${enumOptions(prop)}
-          </select>`;
+          <//>`;
         } else if (type === 'integer' || type === 'number') {
           const isFloat = type === 'number';
           const numHint = key.endsWith('Ms') ? formatMsHint(typeof shown === 'number' ? shown : fallback) : '';

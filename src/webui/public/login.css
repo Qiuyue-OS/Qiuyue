@@ -34,10 +34,7 @@
 .login-submit { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-top: var(--space-row); padding: var(--space-field) var(--space-panel); border-radius: var(--radius-field); font-size: var(--type-label); }
 .login-submit span { font-size: var(--type-heading); line-height: 1; }
 .login-help { margin-top: var(--space-block); border-top: 1px solid var(--line); padding-top: var(--space-group); }
-.login-help summary { display: flex; align-items: center; justify-content: space-between; gap: var(--space-field); color: var(--text); margin: 0; font-size: var(--type-caption); list-style: none; }
-.login-help summary::-webkit-details-marker { display: none; }
-.login-help summary span { color: var(--muted); }
-.login-help[open] summary span { transform: rotate(45deg); }
+.login-help summary { margin: 0; color: var(--text); }
 .login-help-content { color: var(--muted); font-size: var(--type-label); line-height: 1.8; padding-top: var(--space-tight); }
 .login-help-content ul { margin: var(--space-control) 0 0; padding-inline-start: var(--space-card); }
 .login-help code { font: var(--type-micro)/1.7 var(--mono); color: var(--text); background: var(--panel-2); padding: var(--space-hairline) var(--space-small); border-radius: var(--radius-tag); overflow-wrap: anywhere; }

@@ -69,6 +69,7 @@ button.preset-tile.is-selected, button.wizard-starter-tile.is-selected {
 .preset-tile { min-height: 39px; padding: var(--space-inline) var(--space-small); font-size: var(--type-caption); overflow-wrap: anywhere; }
 .preset-tile strong { font-weight: 550; }
 .preset-tile small { font-size: var(--type-micro); color: var(--muted); }
+.wizard-more-row .choice { width: 100%; }
 .wizard-more-row select { width: 100%; min-height: 0; font-size: var(--type-label); padding-block: var(--space-inline); color: var(--muted); border-color: var(--line); }
 .wizard-more-row.is-selected select { border-color: var(--accent); color: var(--accent); }
 .wizard-custom { display: grid; gap: var(--space-item); }
@@ -89,7 +90,7 @@ button.preset-tile.is-selected, button.wizard-starter-tile.is-selected {
 .endpoint-options > div { padding-top: var(--space-small); }
 .wizard-advanced-body { margin-top: var(--space-control); padding: var(--space-field); border-radius: var(--radius-field); border: 1px solid var(--line); background: var(--bg); }
 .wizard-advanced-body input { flex: 1 1 145px; }
-.wizard-advanced-body select { flex: 1 1 124px; }
+.wizard-advanced-body :is(.choice, .choice-segments) { flex: 1 1 124px; }
 .wizard-advanced-body button { min-height: 38px; }
 .wizard-error { display: flex; gap: var(--space-button); max-height: 26vh; overflow: auto; }
 .wizard-error p { margin: 0; }

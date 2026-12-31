@@ -15,10 +15,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-button);
-  list-style: none;
-  cursor: pointer;
+  min-width: 0;
 }
-.chron-picker summary::-webkit-details-marker, .chron-pursuits summary::-webkit-details-marker { display: none; }
 .chron-picker summary {
   padding: var(--space-compact) var(--space-field);
   border: 1px solid var(--line-strong);
@@ -70,7 +68,7 @@
 .chron-stats dt { font-size: var(--type-caption); color: var(--muted); }
 .chron-stats dd { margin: 0; font: 600 var(--type-title)/1.35 var(--serif); color: var(--accent); font-variant-numeric: tabular-nums; }
 .chron-pursuits { border-top: 1px solid var(--accent-line); background: color-mix(in srgb, var(--panel) 53%, transparent); }
-.chron-pursuits summary { flex-wrap: wrap; padding: var(--space-field) var(--space-page); color: var(--accent); font-size: var(--type-label); }
+.chron-pursuits > summary { --fold-inset: var(--space-group); flex-wrap: wrap; padding: var(--space-field) var(--space-region) var(--space-field) var(--space-page); color: var(--accent); font-size: var(--type-label); }
 .chron-pursuits summary span { font-size: var(--type-caption); color: var(--muted); }
 .chron-pursuits progress { min-width: 48px; max-width: 160px; height: 7px; flex: 1; accent-color: var(--accent); }
 .chron-pursuits .chron-pursuit { border-top: 1px solid var(--accent-line); margin: 0 var(--space-page); padding: var(--space-field) 0; }
@@ -178,7 +176,7 @@
   .chron-garden { position: absolute; top: 10px; right: 12px; width: 112px; }
   .chron-cover h2, .chron-cover .eyebrow, .chron-cover p { max-width: calc(100% - 105px); }
   .chron-stats { gap: var(--space-item) var(--space-card); }
-  .chron-pursuits summary { padding: var(--space-field) var(--space-card); }
+  .chron-pursuits summary { padding-inline-start: var(--space-card); }
   .chron-pursuits .chron-pursuit { margin-inline: var(--space-card); }
   .chron-entry { --stamp: 46px; --pin: 26px; --gap: 10px; }
   .chron-entry time { margin-top: var(--space-group); }
@@ -203,8 +201,9 @@
   .chron-origin { font-size: var(--type-micro); }
 }
 @media (max-width: 360px) {
-  .chron-picker summary .ui-icon { display: none; }
+  .chron-picker summary .ui-icon { width: 14px; height: 14px; }
   .chron-nav .chron-today, .chron-picker summary { padding-inline: var(--space-small); }
-  .chron-cover, .chron-pursuits summary { padding-inline: var(--space-row); }
+  .chron-cover { padding-inline: var(--space-row); }
+  .chron-pursuits summary { padding-inline-start: var(--space-row); }
   .chron-filters [role="group"] { width: 100%; display: grid; grid-template-columns: repeat(2, 1fr); }
 }

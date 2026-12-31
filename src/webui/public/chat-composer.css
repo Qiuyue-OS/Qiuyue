@@ -41,26 +41,9 @@
   cursor: pointer;
   font-weight: 500;
   color: var(--muted);
-  list-style: none;
   display: flex;
   align-items: center;
   gap: var(--space-compact);
-}
-.local-chat-guide summary::-webkit-details-marker { display: none; }
-.local-chat-guide summary::before {
-  content: '';
-  width: 5px;
-  height: 5px;
-  margin-right: var(--space-hairline);
-  border-right: 1.5px solid currentColor;
-  border-bottom: 1.5px solid currentColor;
-  transform: rotate(-45deg);
-  flex: none;
-  opacity: 0.72;
-  transition: transform var(--motion-control) ease;
-}
-.local-chat-guide[open] summary::before {
-  transform: rotate(45deg) translateY(-1px);
 }
 .local-chat-guide summary:hover, .local-chat-guide[open] summary { color: var(--text); }
 .local-chat-guide ol {

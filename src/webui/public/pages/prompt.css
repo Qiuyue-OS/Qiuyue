@@ -6,6 +6,7 @@
 .token-swatch { display: inline-block; width: 9px; height: 9px; margin-inline-end: var(--space-compact); border-radius: var(--radius-mark); }
 .token-breakdown .table :is(td, th):not(:first-child) { text-align: end; white-space: nowrap; }
 .token-breakdown .table td:first-child { min-width: 150px; overflow-wrap: anywhere; }
+.token-breakdown button.link.fold-toggle { display: inline-flex; gap: var(--space-tight); align-items: center; text-decoration: none; }
 .token-breakdown button.link { text-align: start; white-space: normal; max-width: calc(100% - 22px); vertical-align: top; }
 .token-breakdown .token-detail { color: var(--muted); background: var(--panel-2); }
 .token-breakdown .token-detail td { padding-block: var(--space-compact); }

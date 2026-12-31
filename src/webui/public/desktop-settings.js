@@ -1,3 +1,4 @@
+import { Choice } from './choice.js';
 import { getDesktopAutostart, isDesktopShell, openDataDir, openExternalUrl, quitDesktopApp, setDesktopAutostart } from './desktop-bridge.js';
 import { canLeavePage, useUnsavedChanges } from './navigation.js';
 import { api, Badge, Card, confirmAction, failed, html, Loading, t, toast, Toggle, useAsync, useEffect, useOperation, useState } from './lib.js';
@@ -128,11 +129,11 @@ export function DesktopSettings({ desktop, active, refresh }) {
     <div class="fields">
       <div class="field">
         <label for="desktop-proxy-mode">${t('Network proxy', '网络代理')}</label>
-        <select id="desktop-proxy-mode" disabled=${locked} value=${draft.proxyMode} onChange=${event => change({ proxyMode: event.currentTarget.value })}>
+        <${Choice} mode="segments" id="desktop-proxy-mode" disabled=${locked} value=${draft.proxyMode} onChange=${event => change({ proxyMode: event.currentTarget.value })}>
           <option value="system">${t('Follow system proxy', '跟随系统代理')}</option>
           <option value="manual">${t('Manual proxy URL', '手动指定代理')}</option>
           <option value="direct">${t('Direct', '直连')}</option>
-        </select>
+        <//>
         <div class="small muted">${t('In use', '当前使用')} · <code class="mono">${received.proxy?.effectiveProxyDisplay || t('Direct', '直连')}</code>
           ${received.proxy?.effectiveProxyHasCredentials ? html`<${Badge} kind="info">${t('Authenticated', '已含认证')}<//>` : null}
         </div>

@@ -17,8 +17,8 @@ function TokenRow({ row, index, prompt }) {
   const name = label(row);
   return html`<tr>
     <td><span class="token-swatch" style=${{ background: color(index) }}></span>
-      ${prompt || row.detail ? html`<button class="link" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>
-        ${expanded ? '▾' : '▸'} ${name}
+      ${prompt || row.detail ? html`<button class="link fold-toggle" aria-expanded=${expanded} onClick=${() => setExpanded(!expanded)}>
+        ${name}
       </button>` : name}
       ${row.formats ? html`<div class="muted small">${t('Snapshots', '快照')} ${row.formats.snapshot} · ${t('Deltas', '增量')} ${row.formats.delta}</div>` : null}
     </td>

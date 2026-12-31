@@ -1,3 +1,4 @@
+import { Choice } from '../choice.js';
 import { ShareCard } from '../life/share.js';
 import { distinctNames } from '../feed-model.js';
 import { TechnicalField } from '../technical-details.js';
@@ -429,16 +430,16 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
           ${[['active', t('Active', '生效中')], ['inactive', t('Historical', '历史')], ['all', t('All', '全部')]].map(([id, label]) => html`
             <button type="button" class=${active === id ? 'active' : ''} onClick=${() => { setOffset(0); setActive(id); }}>${label}</button>`)}
         </div>
-        <select aria-label=${t('Scope filter', '范围筛选')} value=${scope} onChange=${event => { setOffset(0); setScope(event.currentTarget.value); }}>
+        <${Choice} mode="search" compact aria-label=${t('Scope filter', '范围筛选')} value=${scope} onChange=${event => { setOffset(0); setScope(event.currentTarget.value); }}>
           <option value="">${t('All scopes', '全部范围')}</option>
           <option value="__unscoped__">${t('Unscoped (experiences/notes)', '无范围限定（经历/随笔等）')}</option>
           ${(data?.scopes ?? []).map(item => html`<option key=${item.scope} value=${item.scope}>${scopeName(item.scope, scopeLabel(item))} (${item.count})</option>`)}
-        </select>
-        <select aria-label=${t('Reality filter', '虚构筛选')} value=${fictional} onChange=${event => { setOffset(0); setFictional(event.currentTarget.value); }}>
+        <//>
+        <${Choice} mode="segments" aria-label=${t('Reality filter', '虚构筛选')} value=${fictional} onChange=${event => { setOffset(0); setFictional(event.currentTarget.value); }}>
           <option value="all">${t('Actual & fiction', '全部（实际+虚构）')}</option>
           <option value="real">${t('Actual only', '仅实际经历')}</option>
           <option value="fiction">${t('Fictional only', '仅虚构日常')}</option>
-        </select>
+        <//>
         <button type="submit">${t('Search', '搜索')}</button>
         <button type="button" class="ghost" disabled=${state.loading} onClick=${state.reload}>${t('Refresh', '刷新')}</button>
       </div>

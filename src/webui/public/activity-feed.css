@@ -105,8 +105,7 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: var(-
 
 /* A run of marks sits closer to the entry it follows than to the one it precedes, like a caption. */
 .feed-mark + .feed-chat, .feed-mark + .feed-note { margin-top: var(--space-item); }
-.feed-mark summary { width: auto; display: flex; align-items: center; gap: var(--space-control); min-width: 0; margin: 0; padding: var(--space-accent) 0; font-size: var(--type-micro); color: var(--muted); list-style: none; border-radius: var(--radius-chip); }
-.feed-mark summary::-webkit-details-marker { display: none; }
+.feed-mark summary { width: auto; display: flex; align-items: center; gap: var(--space-control); min-width: 0; margin: 0; padding-block: var(--space-accent); font-size: var(--type-micro); color: var(--muted); border-radius: var(--radius-chip); }
 .feed-mark summary:hover, .feed-mark details[open] > summary { color: var(--text); }
 .feed-mark-dot { width: 34px; height: 14px; display: grid; place-items: center; flex: none; }
 .feed-mark-dot::before { content: ""; width: 5px; height: 5px; border-radius: var(--radius-round); background: var(--line-strong); }

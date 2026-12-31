@@ -46,8 +46,12 @@
 .life-away header button { min-height: 46px; color: var(--life-dismiss); }
 .life-away header button:first-child { display: flex; align-items: center; gap: var(--space-field); flex: 1; text-align: start; font-weight: 600; }
 .life-away header button:last-child { width: 40px; font-size: var(--type-headline); }
-.life-away i { flex: none; width: 8px; height: 8px; transform: rotate(-45deg); border: solid currentColor; border-width: 0 2px 2px 0; }
-.life-away [aria-expanded=true] i { transform: translateY(-2px) rotate(45deg); }
+.life-away i {
+  flex: none; order: 1; margin-inline-start: auto; width: 14px; height: 14px;
+  background: linear-gradient(currentColor 0 0) center / 12px 1.5px no-repeat,
+              linear-gradient(currentColor 0 0) center / 1.5px 12px no-repeat;
+}
+.life-away [aria-expanded=true] i { background-size: 12px 1.5px, 1.5px 0; }
 .life-highlights { min-height: 0; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 0 var(--space-row) var(--space-button); }
 .life-downtime { font-size: var(--type-label); margin: 0 0 var(--space-item); color: var(--life-downtime); }
 .life-away .life-highlights button {

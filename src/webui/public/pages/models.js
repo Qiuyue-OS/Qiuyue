@@ -1,3 +1,4 @@
+import { Choice } from '../choice.js';
 import { CHATGPT, isPlan, planModel, needsIndependentKey } from '../setup-models.js';
 import { ModelIssue, ModelResult } from '../model-feedback.js';
 import { bindingConflict, credentialBinding, canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from '../model-setup.js';
@@ -14,8 +15,11 @@ const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-respon
 const gemini = api => api === 'google-generative-ai' || api === 'google-interactions';
 const geminiBaseHelp = () => t('Include the API version, e.g. https://generativelanguage.googleapis.com/v1beta, or your gateway’s equivalent path.', '地址须包含 API 版本，例如 https://generativelanguage.googleapis.com/v1beta，或网关对应的路径。');
 const thinking = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const cacheRetentions = [['', t('short (default)', 'short（默认）')], ['short', 'short'], ['long', 'long'], ['none', 'none']];
-const deferredModes = [['', t('auto (default — load seldom-used tools on demand)', 'auto（默认——按需加载低频工具）')], ['auto', 'auto'], ['in-place-only', t('in-place-only (only when gateway supports mid-conversation additions)', 'in-place-only（仅当网关支持对话中增量声明时）')], ['never', t('never (declare every tool up front)', 'never（启动时声明全部工具）')]];
+const thinkingLabel = level => t(level, {
+  off: '关闭', minimal: '最低', low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高',
+}[level] ?? level);
+const cacheRetentions = () => [['', t('short (default)', 'short（默认）')], ['short', 'short'], ['long', 'long'], ['none', 'none']];
+const deferredModes = () => [['', t('auto (default)', 'auto（默认）')], ['auto', 'auto'], ['in-place-only', 'in-place-only'], ['never', 'never']];
 const sameEndpoint = (profile, section) => section?.baseUrl && profile.apiKeyEnv === section.apiKeyEnv && (!section.api || profile.api === section.api) && new URL(profile.baseUrl).href.replace(/\/+$/, '') === new URL(section.baseUrl).href.replace(/\/+$/, '');
 const safeSame = (profile, section) => { try { return sameEndpoint(profile, section); } catch { return false; } };
 const modelPaths = ['model', 'review.model', 'compaction.model'];
@@ -158,7 +162,7 @@ function ProviderEditor({ profile, form, secrets, compatKeysByApi, onSave, onClo
     footer=${html`<button class="ghost" disabled=${busy || !canCheck} onClick=${() => canCheck && listModels(frozen, draft, setModels)}>${t('Test: list models', '测试：获取模型列表')}</button><button class="primary" disabled=${busy || !form.canSave(target)} onClick=${save}>${busy ? t('Saving…', '保存中…') : t('Save provider', '保存供应商')}</button>`}>
     <fieldset disabled=${busy} class="fields form-group">
       <div class="field"><div class="field-label"><label>${t('Name', '名称')}</label></div><input value=${draft.name} onInput=${event => field('name', event.currentTarget.value)} /></div>
-      <div class="field"><div class="field-label"><label>API</label></div><select value=${draft.api} onChange=${event => changeApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select></div>
+      <div class="field"><div class="field-label"><label>API</label></div><${Choice} mode="search" aria-label="API" value=${draft.api} onChange=${event => changeApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}<//></div>
       <div class="field"><div class="field-label"><label>${t('Base URL', '接口地址')}</label></div><input value=${draft.baseUrl} placeholder=${gemini(draft.api) ? 'https://generativelanguage.googleapis.com/v1beta' : 'https://api.example.com/v1'} onInput=${event => field('baseUrl', event.currentTarget.value)} spellcheck="false" />
         ${gemini(draft.api) ? html`<div class="field-help">${geminiBaseHelp()}</div>` : null}</div>
       <div class="field"><div class="field-label"><label>${t('Credential name', '凭据名称')}</label></div><input list="secret-names" value=${draft.apiKeyEnv} onInput=${event => field('apiKeyEnv', event.currentTarget.value)} spellcheck="false" />
@@ -208,8 +212,8 @@ function Providers({ profiles, secrets, form, assignments, compatKeysByApi }) {
 }
 
 function FromProvider({ profiles, onPick, label }) {
-  return html`<select aria-label=${label ?? t('Fill from provider', '从供应商填入')} value="" onChange=${event => { const profile = profiles.find(item => item.id === event.currentTarget.value); if (profile) onPick(profile); }}>
-    <option value="">${label ?? t('Fill from a provider…', '从供应商填入…')}</option>${profiles.map(profile => html`<option value=${profile.id}>${profile.name}</option>`)}</select>`;
+  return html`<${Choice} mode="search" compact aria-label=${label ?? t('Fill from provider', '从供应商填入')} value="" onChange=${event => { const profile = profiles.find(item => item.id === event.currentTarget.value); if (profile) onPick(profile); }}>
+    <option value="">${label ?? t('Fill from a provider…', '从供应商填入…')}</option>${profiles.map(profile => html`<option value=${profile.id}>${profile.name}</option>`)}<//>`;
 }
 
 /** Resolve draft inheritance on the server through the same module used by the daemon. Ignore stale replies. */
@@ -465,7 +469,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     <div class="fields">
       ${source === 'custom' ? html`
         <${ConfigField} form=${routeForm} path=${`${path}.baseUrl`} label=${t('Base URL', '接口地址')} help=${gemini(model.api) ? geminiBaseHelp() : undefined} />
-        <div class="field"><div class="field-label"><label for=${listId + '-api'}>${t('API format', '接口格式')}</label></div><select id=${listId + '-api'} value=${model.api ?? ''} onChange=${event => changeCustomApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select></div>` : null}
+        <div class="field"><div class="field-label"><label for=${listId + '-api'}>${t('API format', '接口格式')}</label></div><${Choice} mode="search" id=${listId + '-api'} value=${model.api ?? ''} onChange=${event => changeCustomApi(event.currentTarget.value)}>${apis.map(([id, name]) => html`<option value=${id}>${name}</option>`)}<//></div>` : null}
       ${local ? html`<div class="local-config">
         <${LocalServers} discovery=${discovery} baseUrl=${model.baseUrl} onSelect=${chooseLocal}
           keyed=${!keyless} onKeyed=${changeKey} list=${localList} onFix=${fixModel} />
@@ -476,19 +480,19 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
       </div>` : oauth ? form.activePath === path ? html`
         <${DeepSeekPanel} session=${form.deepSeek} oauth onUseKey=${() => useProviderKey('deepseek')} />` : null
       : custom ? html`<${ConfigField} form=${routeForm} path=${`${path}.provider`} label=${t('Provider name', '供应商名称')} help=${t('Any name for a custom endpoint.', '自定义端点可以任意命名。')} />`
-        : html`<div class="field"><div class="field-label"><label for=${listId + '-provider'}>${t('Provider', '供应商')}</label></div><select id=${listId + '-provider'} value=${model.provider ?? ''} onChange=${event => {
+        : html`<div class="field"><div class="field-label"><label for=${listId + '-provider'}>${t('Provider', '供应商')}</label></div><${Choice} mode="search" icon="social" id=${listId + '-provider'} value=${model.provider ?? ''} onChange=${event => {
           const provider = event.currentTarget.value;
           if (provider === 'deepseek' && deepseek) return setModel({ provider, id: deepseek.defaultModel, apiKeyEnv: deepseek.apiKeyEnv });
           setModel({ ...model, provider, id: '', baseUrl: undefined,
             apiKeyEnv: form.visionProviders?.find(entry => entry.id === provider)?.apiKeyEnv ?? '' });
         }}>
-          <option value="">—</option>${(providers.data?.providers ?? []).map(id => html`<option value=${id}>${id}</option>`)}</select></div>`}
+          <option value="">—</option>${(providers.data?.providers ?? []).map(id => html`<option value=${id}>${id}</option>`)}<//></div>`}
       ${custom ? html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model ID', '模型 ID')}</label></div>
           <div class="row"><input id=${listId + '-id'} list=${listId} value=${model.id ?? ''} placeholder=${t('Select or enter model ID', '选择或输入模型 ID')} onInput=${event => setModel({ ...model, id: event.currentTarget.value })} spellcheck="false" />
           <button class="ghost tiny" disabled=${!canCheck} onClick=${local && keyless ? localList.reload : () => canCheck && listModels(form, { id: path, name: model.provider || 'model', api: model.api, baseUrl: model.baseUrl, apiKeyEnv: keyName }, setModels)}>${t('List', '获取列表')}</button></div>
           <${ModelList} id=${listId} models=${local && keyless ? localList.models : models} value=${model.id} /></div>`
-        : html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model', '模型')}</label></div><select id=${listId + '-id'} value=${model.id ?? ''} onChange=${event => setModel({ ...model, id: event.currentTarget.value })}>
-          <option value="">—</option>${(entries ?? []).map(item => html`<option value=${item.id} selected=${item.id === model.id} disabled=${requireVision && !item.input.includes('image')}>${model.provider === 'deepseek' && item.name ? item.name : item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}${item.reasoning ? t(' · reasoning', ' · 推理') : ''}</option>`)}</select></div>`}
+        : html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model', '模型')}</label></div><${Choice} mode="search" icon="models" id=${listId + '-id'} value=${model.id ?? ''} onChange=${event => setModel({ ...model, id: event.currentTarget.value })}>
+          <option value="">—</option>${(entries ?? []).map(item => html`<option value=${item.id} selected=${item.id === model.id} disabled=${requireVision && !item.input.includes('image')}>${model.provider === 'deepseek' && item.name ? item.name : item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}${item.reasoning ? t(' · reasoning', ' · 推理') : ''}</option>`)}<//></div>`}
       ${builtinDeepSeek && !oauth && form.activePath === path ? html`
         <${DeepSeekPanel} session=${form.deepSeek} binding=${!form.editingKey && form.wallet(model)} />` : null}
       ${!custom && !oauth ? html`<${ConfigField} form=${routeForm} path=${`${path}.baseUrl`} label=${t('Base URL override', '覆盖接口地址')} help=${t('Optional; leave empty for the provider default.', '可选；留空使用供应商默认地址。')} />` : null}
@@ -499,13 +503,13 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
           <${Badge} kind=${canCheck && (environment || credential?.set) ? 'ok' : 'warn'}>${!canCheck ? t('Not linked', '未绑定')
             : environment || credential?.set ? t('Set', '已设置') : t('Missing', '待设置')}<//>
         </div>
-        ${!keyName ? html`<select id=${listId + '-key'} value="" disabled=${!matchingKeys.length}
+        ${!keyName ? html`<${Choice} mode="search" icon="key" id=${listId + '-key'} value="" disabled=${!matchingKeys.length}
           onChange=${event => setModel({ ...model, apiKeyEnv: event.currentTarget.value })}>
           <option value="" selected disabled>${needsAddress ? t('Enter the base URL first', '请先填写接口地址')
             : matchingKeys.length ? t('Choose a credential for this endpoint', '为此接口选择凭据')
               : t('No matching credentials', '暂无匹配的凭据')}</option>
           ${matchingKeys.map(entry => html`<option value=${entry.name}>${entry.name}</option>`)}
-        </select>` : html`<div class="row credential-field"><input id=${listId + '-key'} type="text" class="mono" value=${keyName} readOnly />
+        <//>` : html`<div class="row credential-field"><input id=${listId + '-key'} type="text" class="mono" value=${keyName} readOnly />
           ${!canCheck ? null : environment || credential?.writable === false ? html`<span class="small muted">${t('External', '外部管理')}</span>`
             : html`<button type="button" onClick=${() => form.editKey(credential ?? { name: keyName })}>${credential?.set ? t('Replace key', '更换密钥') : t('Set key', '填写密钥')}</button>`}
         </div>`}
@@ -515,21 +519,21 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
           : t('Choose a matching provider or enter a new credential name under Advanced settings.', '请选择匹配的供应商，或在高级设置中填写新的凭据名称。')}</div>` : null}
       </div>` : null}
     </div>`}
-    ${main ? html`<${ModelGuide} />` : null}
     <div class="fields">
-      <div class="field"><div class="field-label"><label for=${listId + '-thinking'}>${t('Thinking level', '思考强度')}</label></div>
-        <select id=${listId + '-thinking'} value=${currentThinking} onChange=${event => { const value = event.currentTarget.value; const next = { ...model }; if (value) next.thinkingLevel = value; else delete next.thinkingLevel; setModel(next); }}>
-          <option value="">${t('(off / model default)', '（关闭 / 模型默认）')}</option>
+      <div class="field wide"><div class="field-label"><label for=${listId + '-thinking'}>${t('Thinking level', '思考强度')}</label></div>
+        <${Choice} class="thinking-level" mode="segments" id=${listId + '-thinking'} value=${currentThinking} onChange=${event => { const value = event.currentTarget.value; const next = { ...model }; if (value) next.thinkingLevel = value; else delete next.thinkingLevel; setModel(next); }}>
+          <option value="">${t('Model default', '模型默认')}</option>
           ${thinking.map(level => {
             const unsupported = supportedSet && !supportedSet.has(level);
-            return html`<option value=${level} disabled=${Boolean(unsupported && currentThinking !== level)}>${level}${unsupported ? t(' (unsupported)', '（不支持）') : ''}</option>`;
+            return html`<option value=${level} disabled=${Boolean(unsupported && currentThinking !== level)}>${thinkingLabel(level)}${unsupported ? t(' (unsupported)', '（不支持）') : ''}</option>`;
           })}
-        </select>
+        <//>
         <div class="field-help">${supportedLevels
-          ? t(`Supported by this model: ${supportedLevels.join(', ')}.`, `当前模型支持：${supportedLevels.join(', ')}。`)
+          ? t(`Supported by this model: ${supportedLevels.join(', ')}.`, `当前模型支持：${supportedLevels.map(thinkingLabel).join('、')}。`)
           : t('Reasoning models use the nearest supported level.', '推理模型会使用最接近的可用档位。')}</div>
       </div>
     </div>
+    ${main ? html`<${ModelGuide} />` : null}
     ${providers.error || catalog.error ? html`<${Loading} state=${providers.error ? providers : catalog} />` : null}
     ${!oauth && (!plan || subscription && custom) ? html`<details class="advanced-model">
       <summary>${t('Advanced settings', '高级设置')}<span>${subscription ? t('Model capabilities', '模型能力') : t('Key name, limits & compatibility', '凭据名称、用量限制与兼容性')}</span></summary>
@@ -542,8 +546,8 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
         <${ConfigField} form=${form} path=${`${path}.maxTokens`} type="int" label=${t('Largest output (tokens)', '最大输出（tokens）')} />
         <${ConfigField} form=${form} path=${`${path}.reasoning`} type="bool" label=${t('Reasoning model', '推理模型')} />` : null}
         ${!subscription ? html`${custom ? html`<${ConfigField} form=${form} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder=${t('provider/model-id', '供应商/模型 ID')} help=${t('Override automatic catalog template matching.', '覆盖自动匹配的内置目录模板。')} />` : null}
-        <${ConfigField} form=${form} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
-        ${path !== 'compaction.model' ? html`<${ConfigField} form=${form} path=${`${path}.deferredTools`} type="select" options=${deferredModes} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Loads seldom-used tools on demand.', '按需加载低频工具。')} />` : null}
+        <${ConfigField} form=${form} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions()} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
+        ${path !== 'compaction.model' ? html`<${ConfigField} form=${form} path=${`${path}.deferredTools`} type="select" options=${deferredModes()} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Auto loads seldom-used tools on demand. In-place-only requires a gateway that supports adding tools mid-conversation. Choose never to declare all tools up front.', 'auto 按需加载低频工具。in-place-only 仅用于支持对话中增量声明的网关。never 在启动时声明全部工具。')} />` : null}
         <${ConfigField} form=${form} path=${`${path}.maxRetries`} type="int" placeholder="2" label=${t('Transient retries', '瞬时错误重试次数')} help=${t('Automatic retries on 429/5xx/network errors (0–10, default 2).', '遇到 429/5xx/网络波动时的自动重试次数（0–10，默认 2）。')} />
         <${ConfigField} form=${form} path=${`${path}.mergeConsecutiveUsers`} type="bool" label=${t('Merge consecutive user turns', '合并连续用户消息')} help=${t('Enable for gateways that reject back-to-back user messages.', '当网关拒绝连续 user 消息时开启。')} />
         <${ConfigField} form=${form} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Optional gateway compatibility overrides.', '可选的网关兼容参数覆盖。')} />` : null}

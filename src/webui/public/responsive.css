@@ -55,7 +55,7 @@
 }
 @media (max-width: 680px) {
   .apps-filters .kind-pills { display: none; }
-  .apps-filters select.app-category { display: block; width: 39%; min-height: 44px; }
+  .apps-filters .choice.app-category { display: block; width: 39%; min-height: 44px; }
   .apps-filters .search-field { flex: 1; min-width: 0; }
   .apps-filters .search-field input { min-height: 44px; }
   .app-card { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "info toggle" "state state" "description description" "actions actions"; gap: var(--space-control); }

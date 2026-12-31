@@ -1,3 +1,4 @@
+import { Choice } from '../choice.js';
 import { useId } from 'preact/hooks';
 import { api, html, Modal, t, time, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
@@ -114,11 +115,11 @@ function ConversationList({ showHeading, filters, update, platforms, rows, selec
     <div class="conversation-filters">
       <div class="row between">
         ${showHeading && html`<${ConversationsHeading} />`}
-        <select value=${platform} aria-label=${t('Platform', '筛选平台')} disabled=${locked}
+        <${Choice} mode="search" compact value=${platform} aria-label=${t('Platform', '筛选平台')} disabled=${locked}
           onChange=${e => update({ ...filters, platform: e.currentTarget.value })}>
           <option value="all">${t('All platforms', '全部平台')}</option>
           ${platforms.map(item => html`<option key=${item.platform} value=${item.platform}>${platformName(item)}</option>`)}
-        </select>
+        <//>
       </div>
       <label class="search-field"><${Icon} name="search" />
         <input type="search" maxlength="100" autocomplete="off" value=${q} disabled=${locked}

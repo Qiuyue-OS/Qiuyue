@@ -118,6 +118,21 @@ async function run(width, height, colorScheme) {
     assert.equal(await page.locator('.alert-banner .primary').innerText(), '查看消息');
     await page.locator('.alert-banner .ghost:enabled').waitFor();
     await capture('diagnostics');
+    const checks = page.locator('.health-checks');
+    const toggleAll = page.locator('.health-check-title button');
+    await toggleAll.click();
+    await checks.locator('.receipts .receipt-lookup').waitFor();
+    assert.equal(await checks.locator('.health-fold:not([open])').count(), 0);
+    assert.equal(await toggleAll.innerText(), '全部收起');
+    const tasks = checks.locator('.tasks > summary');
+    await tasks.press('Space');
+    await toggleAll.filter({ hasText: '全部展开' }).waitFor();
+    assert.equal(await tasks.evaluate(el => getComputedStyle(el).listStyleType), 'none');
+    await toggleAll.click();
+    await toggleAll.click();
+    assert.equal(await checks.locator('.health-fold[open]').count(), 0);
+    await page.locator('.alert-banner .primary').click();
+    await row.waitFor();
     await row.getByText('重试').click();
     await row.waitFor({ state: 'detached' });
     assert.equal(store.event(event.id).status, 'pending');
@@ -136,6 +151,23 @@ async function run(width, height, colorScheme) {
     assert.equal(await tabs.getByRole('tab').count(), 7);
     assert.equal(await tabs.locator('button.icon:enabled').count(), width < 500 ? 1 : 0);
     await capture('models');
+    const model = page.locator('#model-models-id');
+    const picker = page.locator('#model-models-id + .choice-open');
+    await model.locator('option[value="gpt-4.1-mini"]').waitFor({ state: 'attached' });
+    assert.equal(await model.evaluate(el => getComputedStyle(el).appearance), 'none');
+    await picker.click();
+    const popup = page.locator('.choice-popup:popover-open');
+    const query = popup.getByRole('searchbox');
+    await query.waitFor();
+    await page.keyboard.type('no-model-matches');
+    await popup.getByRole('status').waitFor();
+    await query.fill('4.1-mini');
+    await popup.getByRole('button', { name: 'gpt-4.1-mini', exact: true }).waitFor();
+    await capture('model-picker');
+    await page.keyboard.press('Escape');
+    await popup.waitFor({ state: 'detached' });
+    assert.ok(await picker.evaluate(el => document.activeElement === el));
+    assert.equal(await model.inputValue(), 'gpt-4.1-mini');
     const active = tabs.locator('[aria-selected=true]');
     await active.focus();
     for (const [key, title] of [['End', '画图模型'], ['ArrowLeft', '向量检索'], ['Home', '主模型']]) {
@@ -194,6 +226,22 @@ async function run(width, height, colorScheme) {
     await checkAxes();
     await page.locator('.chart-card button').getByText('费用').click();
     await checkAxes();
+
+    // Drive the visible controls as well as their native keyboard path.
+    await page.goto(base + '/#/config/identity');
+    const language = page.locator('#field-uiLanguage');
+    await language.waitFor();
+    await page.locator('.choice-segments:has(#field-uiLanguage) > span').filter({ hasText: 'English' }).click();
+    assert.equal(await language.inputValue(), 'en');
+    await language.press('ArrowRight');
+    assert.equal(await language.inputValue(), 'zh');
+    await page.goto(base + '/#/models/main');
+    await model.locator('option[value="gpt-4.1"]').waitFor({ state: 'attached' });
+    await picker.click();
+    await query.fill('gpt-4.1');
+    await query.press('ArrowDown');
+    await page.keyboard.press('Enter');
+    assert.equal(await model.inputValue(), 'gpt-4.1');
     assert.deepEqual(errors, []);
   } finally {
     if (errors.length) console.error(errors);

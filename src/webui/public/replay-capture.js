@@ -1,3 +1,4 @@
+import { Choice } from './choice.js';
 import { api, Badge, failed, fullDate, html, Modal, t, toast, useState } from './lib.js';
 
 const splitIds = text => text.split(/[\s,，\n]+/).map(item => item.trim()).filter(Boolean);
@@ -54,13 +55,13 @@ export function ReplayCaptureModal({ seed, onClose, onSaved }) {
       </div>
       <div class="field">
         <div class="field-label"><label>${t('What they actually did (did)', '当时的实际表现（did）')}</label></div>
-        <select value=${did} onChange=${event => setDid(event.currentTarget.value)}>
+        <${Choice} aria-label=${t('What they actually did', '当时的实际表现')} value=${did} onChange=${event => setDid(event.currentTarget.value)}>
           <option value="">${t('— Unlabeled —', '— 暂不标注 —')}</option>
           <option value="used">${t('used — recalled and used properly', 'used — 成功想起并自然用上')}</option>
           <option value="missed">${t('missed — should have remembered but missed', 'missed — 应该想起但遗漏了')}</option>
           <option value="wrong">${t('wrong — recalled wrong or stale memory', 'wrong — 想起错误或过期记忆')}</option>
           <option value="restraint">${t('restraint — stayed quiet appropriately', 'restraint — 恰当保持沉默')}</option>
-        </select>
+        <//>
       </div>
       <div class="field">
         <div class="field-label"><label>${t('Trigger event IDs (triggers)', '触发事件 ID（triggers）')}</label></div>

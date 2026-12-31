@@ -1,3 +1,4 @@
+import { Choice } from '../../choice.js';
 import { forms } from '#app-management';
 import { CHATGPT } from '../../setup-models.js';
 import { CREDENTIAL_ENV_RE, trimCredentialName } from '../../credential-target.js';
@@ -117,11 +118,11 @@ export function InstanceCredentialField({
 export function StartupPolicyField({ id, essentialMode, setEssentialMode, defaultEssential, showHelp = false }) {
   return html`<div class="field">
     <div class="field-label"><label for=${id}>${t('Startup policy', '启动策略')}</label></div>
-    <select id=${id} value=${essentialMode} onChange=${event => setEssentialMode(event.currentTarget.value)}>
+    <${Choice} mode="list" id=${id} value=${essentialMode} onChange=${event => setEssentialMode(event.currentTarget.value)}>
       <option value="default">${t(`Default (${defaultEssential ? 'essential' : 'isolated'})`, `默认（${defaultEssential ? '核心必需' : '故障隔离'}）`)}</option>
       <option value="true">${t('Essential (abort boot on failure)', '核心必需（启动失败则中止进程）')}</option>
       <option value="false">${t('Isolated (keep daemon running on failure)', '故障隔离（失败时服务继续运行）')}</option>
-    </select>
+    <//>
     ${showHelp ? html`<div class="field-help">${t('Starting without an app’s tools can reset the working context.', '若启动时缺少此应用的工具，工作上下文可能重置。')}</div>` : null}
   </div>`;
 }

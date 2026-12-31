@@ -78,9 +78,9 @@ function Navigation({ route, desktop, collapsed, toggle, onSelect }) {
       const here = route.page.group === group.id;
       const expanded = !group.collapsible || here || !collapsed.includes(group.id);
       return html`<div key=${group.id} class="nav-group">
-        ${group.collapsible ? html`<button class="nav-label" type="button" aria-controls=${id}
+        ${group.collapsible ? html`<button class="nav-label fold-toggle" type="button" aria-controls=${id}
           aria-expanded=${expanded} aria-disabled=${here} onClick=${() => { if (!here) toggle(group.id); }}>
-          ${group.label()}<${Icon} name="next" />
+          ${group.label()}
         </button>` : html`<div class="nav-label">${group.label()}</div>`}
         <div id=${id} hidden=${!expanded}>
           ${group.items.map(page => html`

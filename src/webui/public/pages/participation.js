@@ -1,3 +1,4 @@
+import { Choice } from '../choice.js';
 import { distinctNames, getIdentityName } from '../feed-model.js';
 import { Icon } from '../icons.js';
 import {
@@ -239,7 +240,7 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
     <div class="participation-form">
       <fieldset class="participation-target" disabled=${Boolean(busy || review)}>
         <legend><${Icon} name="people" />${t('Group, channel or thread', '群聊、频道或话题')}</legend>
-        ${(groups.size > 0 || picked) && html`<select value=${picked} aria-label=${t('Recent and configured conversations', '最近和已配置的会话')}
+        ${(groups.size > 0 || picked) && html`<${Choice} mode="search" value=${picked} aria-label=${t('Recent and configured conversations', '最近和已配置的会话')}
             onChange=${event => {
               const next = event.currentTarget.value;
               if (dirty || typed) {
@@ -250,7 +251,7 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
           ${picked && !groups.has(picked) && html`<option value=${picked}>${picked}</option>`}
           ${[...groups].map(([key, label]) => html`<option key=${key} value=${key}>${optionLabel(key, label)}</option>`)}
           <option value="">${t('Enter a different conversation…', '手动输入其他会话…')}</option>
-        </select>`}
+        <//>`}
         ${picked ? html`<code dir="ltr">${picked}</code>` : html`
           <input type="text" ref=${refInput} dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false"
             aria-label=${t('Exact conversation reference', '完整会话标识')} aria-describedby="participation-help"

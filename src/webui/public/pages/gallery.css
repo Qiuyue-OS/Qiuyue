@@ -3,7 +3,6 @@
    ========================================================================== */
 .gallery-filters { padding: var(--space-group) var(--space-panel); background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
 .gallery-filters .gallery-search { flex: 1; min-width: 180px; }
-.gallery-filters select { width: auto; }
 .gallery-filters details { margin-top: var(--space-item); font-size: var(--type-caption); color: var(--muted); }
 .gallery-filter-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-field); margin-top: var(--space-field); }
 .gallery-filter-grid label, .gallery-form label { display: flex; flex-direction: column; gap: var(--space-compact); font-size: var(--type-caption); }

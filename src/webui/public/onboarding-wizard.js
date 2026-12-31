@@ -1,3 +1,4 @@
+import { Choice } from './choice.js';
 import { Icon } from './icons.js';
 import { ModelCheck, ModelIssue } from './model-feedback.js';
 import { bindingConflict, credentialBinding, canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from './model-setup.js';
@@ -1302,10 +1303,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
           <div class="wizard-field">
             <label for="wizard-api">${t('API format', '接口格式')}</label>
-            <select id="wizard-api" value=${customApi} disabled=${step2Locked || localMode} onChange=${e => changeApi(e.currentTarget.value)}>
+            <${Choice} mode="search" id="wizard-api" value=${customApi} disabled=${step2Locked || localMode} onChange=${e => changeApi(e.currentTarget.value)}>
               ${[...new Set(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions', customApi])].map(api =>
                 html`<option key=${api} value=${api}>${api}</option>`)}
-            </select>
+            <//>
           </div>
         </div>
         ${usesDerivedKeyEnv ? html`
@@ -1327,12 +1328,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         : proxyMode === 'system' ? t('Follow system', '跟随系统') : proxyMode === 'manual' ? t('Manual', '手动') : t('Direct', '直连')}</span></summary>
       <div class="wizard-advanced-body">
         <div class="row wrap">
-          <select id="wizard-proxy" value=${proxyMode} disabled=${step2Locked} onChange=${e => { setProxyMode(e.currentTarget.value); setError(''); setErrorField(''); }} aria-label=${t('Proxy mode', '代理模式')}
+          <${Choice} mode="segments" id="wizard-proxy" value=${proxyMode} disabled=${step2Locked} onChange=${e => { setProxyMode(e.currentTarget.value); setError(''); setErrorField(''); }} aria-label=${t('Proxy mode', '代理模式')}
             aria-invalid=${errorField === 'wizard-proxy'} aria-describedby=${errorField === 'wizard-proxy' ? 'wizard-proxy-error' : undefined}>
             <option value="system">${t('System proxy', '跟随系统代理')}</option>
             <option value="manual">${t('Manual proxy URL', '手动指定代理')}</option>
             <option value="direct">${t('Direct', '直连')}</option>
-          </select>
+          <//>
           ${proxyMode === 'manual' ? html`
             <input type="text" autocomplete="off" aria-label=${t('Manual proxy URL', '代理地址')} disabled=${step2Locked} value=${manualProxyUrl}
               onInput=${e => setManualProxyUrl(e.currentTarget.value)} placeholder="http://127.0.0.1:7890" />` : null}
@@ -1388,13 +1389,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
           </div>
         ${extraBuiltinPresets.length ? html`
           <div class=${`wizard-more-row ${selectedExtraBuiltin ? 'is-selected' : ''}`}>
-            <select id="wizard-more-provider" aria-label=${t('More providers', '其他服务商')} disabled=${step2Locked || fetchingRemoteModels}
+            <${Choice} mode="search" id="wizard-more-provider" aria-label=${t('More providers', '其他服务商')} disabled=${step2Locked || fetchingRemoteModels}
               value=${selectedExtraBuiltin?.id || ''} onChange=${e => { if (e.currentTarget.value) handleSelectPreset(e.currentTarget.value); }}>
               <option value="">${t('More providers…', '其他服务商…')}</option>
               ${extraBuiltinPresets.map(item => html`<option key=${item.id} value=${item.id} selected=${selectedExtraBuiltin?.id === item.id}>
                 ${t(item.labelEn, item.labelZh)}${item.directCn ? t(' · Direct CN', ' · 直连') : ''}
               </option>`)}
-            </select>
+            <//>
           </div>` : null}
         </div>
       <//>
@@ -1436,10 +1437,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
               </button>` : null}
           </div>
           ${!preset.custom && catalogModels.length ? html`
-            <select key=${preset.id} id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
+            <${Choice} mode="search" icon="models" key=${preset.id} id="wizard-model-id" disabled=${step2Locked} value=${modelId} onChange=${e => handleModelIdChange(e.currentTarget.value)}>
               ${!catalogModels.some(item => item.id === modelId) ? html`<option value=${modelId}>${modelId} · ${t('Not listed', '目录外')}</option>` : null}
               ${catalogModels.map(item => html`<option key=${item.id} value=${item.id} selected=${item.id === modelId}>${preset.id === 'deepseek' && item.name ? item.name : item.id}</option>`)}
-            </select>` : html`
+            <//>` : html`
             <input id="wizard-model-id" type="text" list=${choices.length ? 'wizard-remote-models' : undefined} disabled=${step2Locked}
               aria-describedby=${errorField === 'wizard-model-id' ? 'wizard-model-id-error' : undefined}
               aria-invalid=${errorField === 'wizard-model-id'} value=${modelId} onInput=${e => handleModelIdChange(e.currentTarget.value)} placeholder=${t('Enter model ID', '输入模型 ID')} />

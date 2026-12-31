@@ -161,7 +161,6 @@
 .search-field > input { padding-left: 34px; }
 
 .check { display: inline-flex; gap: var(--space-inline); align-items: center; cursor: pointer; }
-.row > select { width: auto; max-width: 100%; }
 
 .switch { display: inline-flex; align-items: center; gap: var(--space-button); cursor: pointer; }
 .switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
@@ -185,11 +184,141 @@
 .field-bool .field-control { grid-column: 2; grid-row: 1 / 4; align-self: center; }
 .field-bool .field-help { grid-column: 1; }
 .field-bool .field-label .tiny { margin-left: 0; }
-.field-control .time-unit { width: auto; max-width: 115px; flex-shrink: 0; }
-.field-control:has(.time-unit) .num { flex: 1; min-width: 90px; max-width: none; }
+/* A select remains the single keyboard and assistive-technology control.
+   The visible segments are pointer targets for those same options. */
+.choice-segments {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  flex-wrap: wrap;
+  max-width: 100%;
+  min-width: 0;
+  gap: var(--space-hairline);
+  padding: var(--space-accent);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  background: var(--panel-2);
+}
+.choice-segments > select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.choice-segments > span {
+  flex: 1 0 auto;
+  max-width: 100%;
+  display: grid;
+  place-items: center;
+  text-align: center;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: var(--type-label);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  padding: var(--space-compact) var(--space-item);
+  border: 1px solid transparent;
+  border-radius: var(--radius-chip);
+  transition: color var(--motion-tap) ease, background-color var(--motion-control) ease;
+}
+.choice-segments > span:hover { color: var(--text); }
+.choice-segments > .selected, .choice-segments > .selected:hover {
+  color: var(--accent);
+  font-weight: 600;
+  background: var(--panel);
+  border-color: var(--line);
+  box-shadow: var(--shadow-sm);
+}
+.choice-segments:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice-segments:has([aria-invalid=true]) { border-color: var(--bad); }
+.choice-segments > span[data-disabled], .choice-segments:has(select:disabled) > span {
+  opacity: .5;
+  cursor: default;
+}
+.field-control > .choice-segments { width: 100%; }
+.field-control .time-unit { flex: 1 1 auto; }
+.field-control:has(.time-unit) .num { flex: 1 1 96px; min-width: 0; max-width: none; }
+.time-unit > span { font-size: var(--type-caption); padding-inline: var(--space-control); }
+
+/* The select still handles type-ahead. The overlaid action opens the same
+   choices in a searchable panel for pointer and keyboard users. */
+.choice {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  min-width: 0;
+  vertical-align: middle;
+}
+.choice > select { width: 100%; text-overflow: ellipsis; }
+.choice:has(.choice-open) > select { padding-inline-end: 5em; }
+.choice:has(.choice-open > svg) > select { padding-inline-start: 38px; }
+.choice-fallback { pointer-events: none; position: absolute; inset-inline-end: var(--space-field); align-self: center; color: var(--muted); }
+.choice:has(.choice-fallback) > select, .choice.compact:has(.choice-open) > select { padding-inline-end: 34px; }
+.choice > button.choice-open {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  padding: 0 var(--space-field);
+  background: transparent;
+  box-shadow: none;
+  border-color: transparent;
+  color: var(--accent);
+  font-size: var(--type-caption);
+}
+.choice-open > span { margin-inline-start: auto; display: inline-flex; }
+.choice-open > .ui-icon, .choice.compact .choice-open { color: var(--muted); }
+.choice > .choice-open:is(:hover:not(:disabled), [aria-expanded=true]) {
+  background: transparent;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.choice:has(select:disabled) { opacity: .62; }
+.choice-open:disabled > span { visibility: hidden; }
+.choice-popup {
+  position: fixed;
+  max-height: var(--choice-height);
+  margin: 0;
+  background: var(--panel);
+  color: var(--text);
+  padding: var(--space-item);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-modal);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.choice-results { display: flex; flex-direction: column; max-height: calc(var(--choice-height) - 2 * var(--space-item) - 2px); gap: var(--space-control); }
+.choice-results .search-field { flex: none; min-width: 0; }
+.choice-list { overflow-y: auto; overscroll-behavior: contain; max-height: 280px; }
+.choice-list > button {
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--space-field);
+  min-height: 38px;
+  text-align: start;
+  padding: var(--space-control) var(--space-field);
+  border: 0;
+  box-shadow: none;
+  font-size: var(--type-body);
+}
+.choice-list > button > span { overflow-wrap: anywhere; white-space: pre-wrap; }
+.choice-list > button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.choice-list > button:focus-visible { outline-offset: -2px; }
+.choice-list > p { text-align: center; }
+@media (max-width: 680px) {
+  .choice-segments > span { min-height: 36px; padding-inline: var(--space-control); }
+  .choice-list > button { min-height: 44px; }
+  .choice > select { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .choice-segments > .selected, .choice-list > button[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
 
 .filter-bar { padding: var(--space-row) var(--space-panel); }
-.filter-bar select { width: auto; }
 
 .table { width: 100%; border-collapse: collapse; font-size: var(--type-caption); }
 .table th {

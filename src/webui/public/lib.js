@@ -1,4 +1,4 @@
-import { render } from 'preact';
+import { render, toChildArray } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { html } from 'htm/preact';
 export { html, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState };
@@ -274,6 +274,33 @@ export function DiffView({ before, after, context = 3 }) {
 export function Card({ title, subtitle, actions, children, class: extra = '' }) {
   return html`<section class=${`card ${extra}`.trim()}>${title || actions ? html`<header class="card-head"><div class="card-head-title"><h2>${title}</h2>${subtitle ? html`<div class="card-subtitle">${subtitle}</div>` : null}</div><div class="row">${actions}</div></header>` : null}${children}</section>`;
 }
+
+export function chooseOption(select, option) {
+  if (!option || option.parentElement !== select || select.matches(':disabled') || option.disabled || option.selected) return;
+  option.selected = true;
+  select.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+// The native select stays in the tab order for keyboard and screen reader
+// navigation. Pointer users can choose a value in one click.
+export function Segments({ children, class: extra = '', ...props }) {
+  const field = useRef(null);
+  const options = toChildArray(children);
+  const choose = (event, index) => {
+    event.preventDefault();
+    const select = field.current;
+    select.focus({ preventScroll: true });
+    chooseOption(select, select.options[index]);
+  };
+  return html`<span class=${`choice-segments ${extra}`.trim()}>
+    <select ref=${field} ...${props}>${options}</select>
+    ${options.map(({ props: option }, i) => html`<span key=${option.value} aria-hidden="true"
+      class=${String(option.value) === String(props.value) ? 'selected' : ''}
+      data-disabled=${option.disabled ? '' : undefined}
+      onClick=${event => choose(event, i)}>${option.children}</span>`)}
+  </span>`;
+}
+
 export function Toggle({ value, onChange, disabled, label, id, accessibleName }) {
   return html`<label class=${`switch ${disabled ? 'disabled' : ''}`}><input id=${id} aria-label=${accessibleName} type="checkbox" checked=${Boolean(value)} disabled=${disabled} onChange=${event => onChange(event.currentTarget.checked)} /><span class="slider"></span>${label ? html`<span>${label}</span>` : null}</label>`;
 }
@@ -509,14 +536,14 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
   const displayLabel = type === 'ms' ? label.replace(/\s*\(ms\)|（毫秒）/g, '') : label;
   let control;
   if (type === 'bool') control = html`<${Toggle} id=${`field-${path}`} value=${shown} onChange=${set} />`;
-  else if (type === 'select') control = html`<select id=${`field-${path}`} value=${shown ?? ''} onChange=${event => set(event.currentTarget.value || undefined)}>${options.map(([id, name]) => html`<option value=${id}>${name}</option>`)}</select>`;
+  else if (type === 'select') control = html`<${Segments} id=${`field-${path}`} value=${shown ?? ''} onChange=${event => set(event.currentTarget.value || undefined)}>${options.map(([id, name]) => html`<option value=${id}>${name}</option>`)}<//>`;
   else if (type === 'int' || type === 'number' || type === 'ms') {
     const isNull = shown === null;
     const scale = type === 'ms' ? unit : 1;
     control = html`<div class="row">
       <input id=${`field-${path}`} type="number" class="num" value=${isNull || value === undefined ? '' : value / scale} placeholder=${isNull ? t('unlimited', '不限') : fallback == null ? placeholder ?? '' : fallback / scale} min=${min == null ? undefined : min / scale} max=${max == null ? undefined : max / scale} step=${step ?? (type === 'number' || type === 'ms' ? 'any' : 1)} disabled=${isNull}
         onInput=${event => { const raw = event.currentTarget.value; set(raw === '' ? undefined : type === 'number' ? Number(raw) : Math.round(Number(raw) * scale)); }} />
-      ${type === 'ms' ? html`<select class="time-unit" aria-label=${t(`${displayLabel} unit`, `${displayLabel}单位`)} value=${unit} onChange=${event => setUnit(Number(event.currentTarget.value))}>${[[1, t('ms', '毫秒')], [1000, t('seconds', '秒')], [60000, t('minutes', '分钟')], [3600000, t('hours', '小时')]].map(([scale, name]) => html`<option value=${scale}>${name}</option>`)}</select>` : null}
+      ${type === 'ms' ? html`<${Segments} class="time-unit" aria-label=${t(`${displayLabel} unit`, `${displayLabel}单位`)} value=${unit} onChange=${event => setUnit(Number(event.currentTarget.value))}>${[[1, t('ms', '毫秒')], [1000, t('seconds', '秒')], [60000, t('minutes', '分钟')], [3600000, t('hours', '小时')]].map(([scale, name]) => html`<option value=${scale}>${name}</option>`)}<//>` : null}
       ${nullable ? html`<label class="check"><input type="checkbox" checked=${isNull} onChange=${event => set(event.currentTarget.checked ? null : fallback ?? 1)} />${t('unlimited', '不限')}</label>` : null}
     </div>`;
   } else if (type === 'list' || type === 'intlist' || type === 'json') {

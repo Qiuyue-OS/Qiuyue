@@ -1,3 +1,4 @@
+import { Choice } from '../choice.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import {
   api, Badge, Card, confirmAction, compactNumber, duration, EmptyState, failed, fullDate, html, Loading, money, number, PageHeader, percent, StatTile, Tabs, t, toast, useAsync, useEffect, useLayoutEffect, useRef, useState,
@@ -357,9 +358,9 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
     <${Card} title=${t('Per-1M token pricing rates', '模型计费单价（每百万 tokens）')}
       subtitle=${t('Estimates use local rates. Automatic lookup checks provider or OpenRouter catalogs.', '按本地单价估算费用。自动获取会查询供应商或 OpenRouter 的价格目录。')}
       actions=${html`
-        <select aria-label=${t('Currency', '币种')} disabled=${!!busy} value=${draft.currency} onChange=${changeCurrency}>
+        <${Choice} mode="segments" aria-label=${t('Currency', '币种')} disabled=${!!busy} value=${draft.currency} onChange=${changeCurrency}>
           ${['USD', 'CNY', 'EUR', 'GBP'].map(c => html`<option key=${c} value=${c}>${c}</option>`)}
-        </select>
+        <//>
         <button class="primary" disabled=${!!busy || !dirty} onClick=${save}>${busy === 'save' ? t('Saving…', '保存中…') : t('Save rates', '保存单价')}</button>`}>
 
       ${!usd ? html`<div class="note warn pricing-note">${t('Automatic lookup requires USD. Other currencies use manual rates.', '自动获取仅支持 USD，其他币种请手动填写。')}</div>` : null}

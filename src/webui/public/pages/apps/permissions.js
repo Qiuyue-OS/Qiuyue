@@ -1,3 +1,4 @@
+import { Choice } from '../../choice.js';
 import { Icon } from '../../icons.js';
 import { api, Badge, html, Loading, Modal, t, toast, useAsync, useMemo, useOperation, useState } from '../../lib.js';
 
@@ -171,13 +172,13 @@ export function PermissionsModal({ instance, configHash: initialHash, onClose, o
           <${Icon} name="search" />
           <input type="search" placeholder=${t('Search operation name or summary…', '搜索接口名称或说明…')} value=${query} onInput=${event => setQuery(event.currentTarget.value)} />
         </div>
-        <select value=${accessFilter} onChange=${event => setAccessFilter(event.currentTarget.value)} aria-label=${t('Access filter', '读写与权限筛选')}>
+        <${Choice} mode="list" value=${accessFilter} onChange=${event => setAccessFilter(event.currentTarget.value)} aria-label=${t('Access filter', '读写与权限筛选')}>
           <option value="all">${t('All operations', '全部接口')}</option>
           <option value="readonly">${t('Read-only', '只读接口')}</option>
           <option value="write">${t('Write / actions only', '仅写操作')}</option>
           <option value="allowed">${t('Allowed', '已允许')}</option>
           <option value="denied">${t('Denied', '已拒绝')}</option>
-        </select>
+        <//>
         ${category ? html`
           <button type="button" class="ghost tiny" onClick=${() => applyBulk(actions.filter(a => (a.category || 'general') === category), true)}>
             ${t(`Allow "${category}"`, `允许分类「${category}」`)}

@@ -1,3 +1,4 @@
+import { Choice } from '../choice.js';
 import { actionLabel } from '../action-labels.js';
 import { distinctNames } from '../feed-model.js';
 import { TechnicalDetails } from '../technical-details.js';
@@ -163,7 +164,7 @@ function GalleryView({ overview, sections }) {
     </div>` : null}
     <form class="gallery-filters" onSubmit=${search}>
       <div class="row wrap"><input class="gallery-search" type="search" aria-label=${t('Search works', '搜索作品')} placeholder=${t('Search subjects, titles, prompts…', '搜索主体、作品名、提示词…')} value=${form.query} onInput=${event => set('query', event.currentTarget.value)} />
-        <select aria-label=${t('Collection', '作品范围')} value=${form.view} onChange=${event => { const next = { ...form, view: event.currentTarget.value }; setForm(next); setFilter(next); setOffset(0); }}><option value="active">${t('Current works', '未归档')}</option><option value="favorite">${t('Favorites', '收藏')}</option><option value="archived">${t('Archived', '已归档')}</option><option value="undescribed">${t('Without description', '待描述')}</option><option value="all">${t('All works', '全部作品')}</option></select>
+        <${Choice} mode="segments" aria-label=${t('Collection', '作品范围')} value=${form.view} onChange=${event => { const next = { ...form, view: event.currentTarget.value }; setForm(next); setFilter(next); setOffset(0); }}><option value="active">${t('Current works', '未归档')}</option><option value="favorite">${t('Favorites', '收藏')}</option><option value="archived">${t('Archived', '已归档')}</option><option value="undescribed">${t('Without description', '待描述')}</option><option value="all">${t('All works', '全部作品')}</option><//>
         <button type="submit">${t('Search', '搜索')}</button>
         ${stats ? html`<span class="muted small gallery-total">${stats.total} ${t('works', '件')} · ${size(stats.bytes)}</span>` : null}
       </div>

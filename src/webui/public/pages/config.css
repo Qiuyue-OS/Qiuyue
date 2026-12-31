@@ -15,17 +15,7 @@
   padding-top: var(--space-control);
   border-top: 1px solid var(--line);
 }
-.toc-advanced > summary {
-  cursor: pointer;
-  user-select: none;
-  list-style: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-small);
-}
-.toc-advanced > summary::-webkit-details-marker { display: none; }
-.toc-advanced > summary::before { content: '▸'; font-size: var(--type-micro); transition: transform var(--motion-tap) ease; }
-.toc-advanced[open] > summary::before { transform: rotate(90deg); }
+.toc-advanced > summary { user-select: none; padding-inline-end: var(--space-page); --fold-inset: var(--space-compact); }
 .toc-sub { display: flex; flex-direction: column; gap: var(--space-accent); margin-top: var(--space-tight); }
 .hover-reveal-action { color: var(--muted); }
 .toc button {

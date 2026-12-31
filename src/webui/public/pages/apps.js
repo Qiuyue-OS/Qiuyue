@@ -1,3 +1,4 @@
+import { Choice } from '../choice.js';
 import { useLayoutEffect } from 'preact/hooks';
 import { useSection } from '../navigation.js';
 import { Icon } from '../icons.js';
@@ -281,9 +282,9 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
             onClick=${() => setCategory(cat)}>${categoryLabel(cat)} <span>${activeCategoryCounts[cat] ?? 0}</span>
           </button>`)}
       </div>
-      <select class="app-category" aria-label=${t('Category', '应用分类')} value=${category} onChange=${e => setCategory(e.currentTarget.value)}>
+      <${Choice} mode="search" compact class="app-category" aria-label=${t('Category', '应用分类')} value=${category} onChange=${e => setCategory(e.currentTarget.value)}>
         ${CATEGORIES.map(cat => html`<option key=${cat} value=${cat}>${categoryLabel(cat)} (${activeCategoryCounts[cat] ?? 0})</option>`)}
-      </select>
+      <//>
       <div class="search-field">
         <${Icon} name="search" />
         <input type="search" aria-label=${t('Search apps', '搜索应用或账号')} placeholder=${t('Search apps…', '搜索应用或账号…')}

@@ -48,8 +48,8 @@
 button.nav-label[aria-disabled="true"] { cursor: default; }
 button.nav-label:hover:not(:disabled) { color: var(--side-muted); background: transparent; }
 button.nav-label[aria-disabled="false"]:hover { color: var(--side-strong); background: var(--side-hover); }
-button.nav-label .ui-icon { width: var(--type-body); height: var(--type-body); }
-button.nav-label[aria-expanded="true"] .ui-icon { transform: rotate(90deg); }
+button.nav-label { --fold-size: 16px; }
+button.nav-label[aria-disabled="true"]::after { visibility: hidden; }
 button.nav-label:focus-visible { outline-color: var(--side-text); }
 :is(.side,.mobile-navigation) nav a, .side-foot a, .side-foot button.ghost {
   display: flex;

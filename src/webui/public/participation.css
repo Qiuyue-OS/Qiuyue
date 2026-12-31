@@ -30,6 +30,7 @@
 .participation .ui-icon { width: 1.25em; height: 1.25em; flex: none; }
 .participation fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .participation-target legend { padding: 0 0 var(--space-control); font-weight: 600; }
+.participation-target > .choice { width: 100%; }
 .participation-target :is(input, select) {
   background: var(--bubble);
   color: var(--ink);
@@ -38,10 +39,10 @@
   text-overflow: ellipsis;
   min-height: 44px;
 }
-.participation-target select + input { margin-top: var(--space-field); }
+.participation-target .choice + input { margin-top: var(--space-field); }
 .participation-target input::placeholder { color: var(--pencil); }
 .participation .participation-target input[aria-invalid=true] { border-color: var(--participation-invalid); }
-.participation-target :is(code, small, div), .participation-rule, .participation-status {
+.participation-target :is(code, small, div):not(.choice-popup, .choice-popup *), .participation-rule, .participation-status {
   color: var(--pencil);
   font-size: var(--type-label);
   margin-top: var(--space-compact);

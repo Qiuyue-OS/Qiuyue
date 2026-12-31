@@ -59,7 +59,7 @@ function DateNavigator({ day, today, days, loading, onReload, defaultDay, partia
   return html`<div class="chron-nav">
     <button class="ghost icon" disabled=${!day} aria-label=${t('Previous day', '前一天')} onClick=${() => go(moveDay(day, -1))}><${Icon} name="previous" /></button>
     <details class="chron-picker" ref=${picker}>
-      <summary><${Icon} name="calendar" />${day || t('Choose a day', '选择日期')}${days.data?.some(entry => entry.day === day) ? html`<i></i>` : null} ▾</summary>
+      <summary><${Icon} name="calendar" />${day || t('Choose a day', '选择日期')}${days.data?.some(entry => entry.day === day) ? html`<i></i>` : null}</summary>
       <div class="chron-dropdown">
         <label>${t('Jump to date', '跳转日期')}<input type="date" value=${day} onChange=${event => event.currentTarget.value && go(event.currentTarget.value)} /></label>
         <strong>${t('Days with stories', '有故事的日子')}</strong>
@@ -129,7 +129,7 @@ function DayOverview({ state, clock }) {
       <summary>
         <${Icon} name="bookmark" /><strong>${t('Ongoing pursuits', '跨天追求')}</strong>
         <progress max=${activePursuits.length} value=${changed} aria-label=${t('Pursuits updated that day', '当天有进展的追求')}></progress>
-        <span>${t(`${changed} of ${activePursuits.length} updated`, `当天有进展 ${changed} / ${activePursuits.length}`)} ▾</span>
+        <span>${t(`${changed} of ${activePursuits.length} updated`, `当天有进展 ${changed} / ${activePursuits.length}`)}</span>
       </summary>
       ${activePursuits.map(item => html`<div class="chron-pursuit">
         <strong>${item.title}</strong> <${Origin} item=${item} />

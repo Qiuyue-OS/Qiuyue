@@ -205,8 +205,9 @@
   flex-shrink: 0;
 }
 .local-chat-guide.is-menu > summary {
-  height: 28px;
-  padding: 0 var(--space-button);
+  min-height: 30px;
+  padding: 0 var(--space-page) 0 var(--space-button);
+  --fold-inset: var(--space-tight);
   border-radius: var(--radius-chip);
   border: 1px solid transparent;
   font-size: var(--type-caption);

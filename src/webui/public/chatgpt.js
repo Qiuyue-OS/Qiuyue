@@ -1,3 +1,4 @@
+import { Choice } from './choice.js';
 import { html, money, t, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { openExternalUrl } from './desktop-bridge.js';
 import { planError } from './chatgpt-session.js';
@@ -23,7 +24,7 @@ export function PlanModels({ session, id, value, onChange, disabled, catalog, re
   const current = entries?.some(item => item.slug === value) ? value : '';
   return html`<div class="field plan-models">
     <label for=${id}>${t('ChatGPT model', 'ChatGPT 模型')}</label>
-    <select id=${id} disabled=${disabled || !session?.ready() || !entries?.length} value=${current}
+    <${Choice} mode="search" icon="models" id=${id} disabled=${disabled || !session?.ready() || !entries?.length} value=${current}
       onChange=${event => { if (event.currentTarget.value) onChange(event.currentTarget.value); }}>
       <option value="" disabled selected=${!current}>${placeholder}</option>
       ${(entries ?? []).map(({ slug, display_name }) => {
@@ -31,7 +32,7 @@ export function PlanModels({ session, id, value, onChange, disabled, catalog, re
         const textOnly = requireVision && meta?.input && !meta.input.includes('image');
         return html`<option key=${slug} value=${slug} selected=${slug === current} disabled=${textOnly}>${display_name || slug}${textOnly ? t(' (text only)', '（纯文本）') : ''}</option>`;
       })}
-    </select>
+    <//>
   </div>`;
 }
 
@@ -132,10 +133,10 @@ export function ChatGPTPanel({ session, disabled, onRepair }) {
     ${status && !waiting ? html`
       ${selected && !active ? html`<div class="small" role="status">${t('Selected', '已选')} · ${accountName(selected, accounts)} · ${accountState(selected, confirming)}</div>` : null}
       <div class="row wrap plan-actions">
-        ${accounts.length > 1 ? html`<select aria-label=${t('Manage account', '管理账号')} disabled=${locked}
+        ${accounts.length > 1 ? html`<${Choice} mode="search" aria-label=${t('Manage account', '管理账号')} disabled=${locked}
           value=${selected?.accountId} onChange=${event => choose(event.currentTarget.value)}>
           ${accounts.map(a => html`<option key=${a.accountId} value=${a.accountId} selected=${a === selected}>${accountName(a, accounts)}${a.active ? t(' (current)', '（当前）') : ''}</option>`)}
-        </select>` : null}
+        <//>` : null}
         ${canLogin && !verify ? reconnect ? html`<button type="button" disabled=${locked} onClick=${start}>
           ${selected.status === 'plan_disabled' ? t('Allow plan access', '授权使用订阅') : active ? t('Sign in again', '重新登录') : t('Switch account', '切换账号')}
         </button>` : html`<button class="chatgpt-continue" type="button" disabled=${locked} onClick=${start}>

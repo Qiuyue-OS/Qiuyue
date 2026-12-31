@@ -12,12 +12,12 @@
 }
 .chatgpt-panel .note { margin: 0; }
 .chatgpt-panel :is(button, select) { min-height: 36px; max-width: 100%; white-space: normal; }
-.plan-actions select, .plan-paste input { flex: 1 1 195px; min-width: 0; }
-.chatgpt-panel .plan-actions select { max-width: min(100%, 340px); white-space: nowrap; text-overflow: ellipsis; }
+.plan-actions .choice, .plan-paste input { flex: 1 1 195px; min-width: 0; }
+.chatgpt-panel .plan-actions .choice { max-width: min(100%, 340px); white-space: nowrap; text-overflow: ellipsis; }
 .plan-status { gap: var(--space-accent); flex: 1 1 200px; }
 .plan-status span { font-size: var(--type-label); color: var(--muted); }
 .plan-status:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: var(--radius-tag); }
-.plan-models select { width: 100%; min-width: 0; text-overflow: ellipsis; }
+.plan-models .choice { width: 100%; min-width: 0; text-overflow: ellipsis; }
 .model-editor :is(.chatgpt-panel, .plan-models) { margin-block: var(--space-field); }
 .plan-estimate { display: block; margin-top: var(--space-tight); font: 500 var(--type-label)/1.45 var(--sans); color: var(--text); }
 button.chatgpt-continue, button.chatgpt-continue:hover:not(:disabled) {
@@ -49,7 +49,7 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 }
 @media (max-width: 540px) {
   .chatgpt-panel, .plan-summary { padding: var(--space-field); gap: var(--space-button); }
-  .plan-actions select, .plan-actions .chatgpt-continue { flex-basis: 100%; }
+  .plan-actions .choice, .plan-actions .chatgpt-continue { flex-basis: 100%; }
   .meeting:has(.chatgpt-panel) .wizard-foot, .content:has(.chatgpt-panel) .savebar { position: relative; bottom: auto; }
   .chatgpt-panel button { min-height: 40px; }
 }
@@ -57,13 +57,22 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 .model-editor .field > .row > button { min-height: 38px; }
 .model-editor .field-label, .config-results .field-label { min-height: 26px; font-size: var(--type-label); }
 .model-editor .credential-field input[readonly] { background: var(--panel-2); font-size: var(--type-label); min-height: 38px; }
-.model-editor .advanced-model { margin-top: var(--space-card); padding-top: var(--space-group); border-top: 1px solid var(--line); }
-.model-editor .advanced-model summary { font-weight: 550; font-size: var(--type-label); }
+.model-editor .advanced-model { margin-top: var(--space-card); padding-top: var(--space-control); border-top: 1px solid var(--line); }
+.model-editor .model-guide { border-top: 1px solid var(--line); margin: var(--space-card) 0 0; }
+.model-editor .model-guide + .advanced-model { margin-top: 0; padding-top: 0; }
+.model-editor :is(.model-guide, .advanced-model) summary {
+  margin: 0;
+  padding-block: var(--space-field);
+  font-weight: 550;
+  font-size: var(--type-label);
+}
+.model-editor details:not([open]) > summary:not(:hover, :focus-visible) { color: var(--text); }
+.model-editor .model-guide dl { margin-bottom: var(--space-card); }
 .advanced-model summary span { font-size: var(--type-caption); margin-left: var(--space-item); color: var(--muted); font-weight: 400; }
 /* Both entry points share the same connection and endpoint choices. */
 .model-choice { display: grid; gap: var(--space-item); margin-bottom: var(--space-group); }
 .model-choice .model-routes { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-item); }
-.model-choice select { width: auto; max-width: 100%; font-size: var(--type-label); }
+.model-choice .choice { width: auto; max-width: 100%; font-size: var(--type-label); }
 .model-editor .model-choices, .model-editor .endpoint-choices { width: min(100%, 570px); }
 .model-editor .model-choices button { min-height: 44px; }
 .model-editor .deepseek-panel { grid-column: 1 / -1; }
@@ -121,7 +130,9 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 }
 .endpoint-choices button[aria-pressed=true] { color: var(--accent); background: var(--panel); border-color: var(--line); box-shadow: var(--shadow-sm); }
 .model-guide { margin-block: var(--space-control); }
-.model-guide summary { cursor: pointer; color: var(--accent); }
+.model-editor .thinking-level { align-self: flex-start; min-width: min(100%, 290px); }
+.thinking-level > span { min-width: min(67px, 100%); }
+.thinking-level > span[data-disabled] { display: none; }
 .model-guide dl { display: grid; grid-template-columns: auto 1fr; gap: var(--space-compact) var(--space-row); margin: var(--space-button) 0 0; }
 .model-guide dt { font-weight: 600; }
 .model-guide dd { margin: 0; color: var(--muted); }
@@ -132,7 +143,7 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 .server-options button[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); border-color: var(--accent); }
 .server-options small { font-weight: 400; }
 @media (max-width: 540px) {
-  .model-choice select { width: 100%; }
+  .model-choice .choice { width: 100%; }
   .endpoint-choices button { flex-wrap: wrap; gap: var(--space-tight); }
   .endpoint-choices svg { display: none; }
   .model-choices { gap: var(--space-compact); }
