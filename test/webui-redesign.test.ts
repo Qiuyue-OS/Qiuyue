@@ -418,10 +418,12 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
   assert.ok(!reviewCases.body.cases.some((c: any) => c.id === 'silence_technical_chatter'));
 
   const progress: unknown[] = [];
+  const requests: unknown[] = [];
   const mockModelServer = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    requests.push([body.model, body.temperature]);
     progress.push((await call('/api/eval/progress/mock-run')).body);
     const chunk = {
       id: 'eval-run', object: 'chat.completion.chunk', created: 1, model: body.model,
@@ -441,10 +443,12 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
     };
     const { raw } = (await call('/api/config')).body;
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...raw, model }));
+    const configHash = (await call('/api/config')).body.hash;
     const run = await call('/api/eval/run', {
       method: 'POST',
       body: {
-        role: 'main', model, secretRevision: (await call('/api/secrets')).body.revision,
+        role: 'main', model: { ...model, id: 'eval-v2', thinkingLevel: 'high', reasoning: true, samplingParams: { temperature: 0.25 } },
+        configHash, secretRevision: (await call('/api/secrets')).body.revision,
         progressId: 'mock-run',
         caseIds: ['silence_chorus', 'silence_technical_chatter', 'silence_chorus'],
       },
@@ -452,6 +456,8 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
     assert.equal(run.status, 200);
     assert.equal(run.body.entry.ok, true);
     assert.equal(run.body.entry.passed, 2);
+    assert.deepEqual(requests, [['eval-v2', 0.25], ['eval-v2', 0.25]]);
+    assert.equal((await call('/api/config')).body.hash, configHash);
     assert.deepEqual(progress, [
       { completed: 0, total: 2, caseId: 'silence_technical_chatter' },
       { completed: 1, total: 2, caseId: 'silence_chorus' },
@@ -465,6 +471,9 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
     assert.equal(history.status, 200);
     assert.equal(history.body.entries.length, 1);
     assert.equal(history.body.entries[0].runId, run.body.entry.runId);
+    assert.equal(history.body.entries[0].modelId, 'eval-v2');
+    assert.equal(history.body.entries[0].thinkingLevel, 'high');
+    assert.doesNotMatch(readFileSync(historyFile, 'utf8'), /MODEL_API_KEY|127\.0\.0\.1/);
 
     assert.equal((await call(`/api/eval/history/${encodeURIComponent(run.body.entry.runId)}`, { method: 'DELETE' })).status, 200);
     assert.equal((await call('/api/eval/history')).body.entries.length, 0);

@@ -662,6 +662,131 @@ test('eval history marks only subscription entries and does not replay the suite
   assert.equal(evals[0]!.body.configHash, 'h');
 });
 
+test('evaluation can use another ChatGPT model, retain it across suites and restore the role default', async t => {
+  const saved = { provider: 'openai', id: 'a-known', apiKeyEnv: 'SAVED_KEY' };
+  const { show, mount, calls, click, select, document, update } = dom(t, path => {
+    if (path === '/api/config') return { raw: { model: saved, review: { model: { ...saved, id: 'review-model' } } }, hash: 'h' };
+    if (path === '/api/eval/history') return { entries: [] };
+    if (path === '/api/eval/cases?role=main') return { role: 'main', cases: [{ id: 'main-case' }] };
+    if (path === '/api/eval/cases?role=review') return { role: 'review', cases: [{ id: 'review-case' }] };
+    if (path === '/api/eval/run') return { entry: { runId: 'one', passed: 1, total: 1, score: 1 } };
+  });
+  await show(html`<${WorkbenchPage} overview=${{}} live=${{}} subtab="eval" />`);
+  assert.equal(calls.some(c => c.path === directory), false);
+  await click('Choose model');
+  await select('#eval-model-source', 'chatgpt');
+  await update(() => {});
+  assert.equal(document.querySelector<HTMLSelectElement>('#eval-model-id')!.options.length, 3);
+  await select('#eval-model-id', 'z-new');
+  assert.equal(document.getElementById('field-model.samplingParams.temperature'), null);
+  await select('#eval-thinking', 'high');
+  await click('Use for evaluation');
+  await click('Review cases');
+  await update(() => {});
+  assert.match(mount.querySelector('.eval-model')!.textContent!, /openai\/z-new.*high/);
+  assert.match(mount.textContent!, /uses your ChatGPT plan/);
+  await click('Run 1');
+  const evals = () => calls.filter(c => c.path === '/api/eval/run');
+  assert.equal(evals().length, 1);
+  assert.deepEqual(evals()[0]!.body.caseIds, ['review-case']);
+  assert.equal(evals()[0]!.body.role, 'review');
+  assert.deepEqual(evals()[0]!.body.model, { ...planModel('z-new', []), reasoning: true, thinkingLevel: 'high' });
+  assert.equal(evals()[0]!.body.secretRevision, 's');
+  await click('Use default');
+  assert.match(mount.querySelector('.eval-model')!.textContent!, /review-model/);
+  assert.doesNotMatch(mount.textContent!, /uses your ChatGPT plan/);
+  await click('Run 1');
+  assert.equal(evals().length, 2);
+  assert.ok(!('model' in evals()[1]!.body));
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+});
+
+test('an evaluation can change a saved gateway model and its options without copying the role configuration', async t => {
+  const profile = { id: 'other', name: 'Gateway', api: 'openai-completions', apiKeyEnv: 'OTHER_KEY',
+    baseUrl: 'https://gateway.invalid/v1', compat: { supportsDeveloperRole: false } };
+  const primary = { provider: 'openai', id: 'a-known', apiKeyEnv: CHATGPT, headers: { 'X-Role': 'primary' } };
+  const { show, mount, calls, click, select, document, window, update, writes } = dom(t, path => {
+    if (path === '/api/config') return { raw: { model: primary }, hash: 'h' };
+    if (path === '/api/providers') return { providers: [profile] };
+    if (path === '/api/secrets') return { revision: 's', entries: [{ name: 'OTHER_KEY', set: true }] };
+    if (path === directory) return { models: ['alternate'] };
+    if (path === '/api/eval/history') return { entries: [] };
+    if (path === '/api/eval/cases?role=main') return { role: 'main', cases: [{ id: 'first' }, { id: 'second' }] };
+    if (path === '/api/eval/run') return { entry: { runId: 'one', passed: 1, total: 1, score: 1 } };
+  });
+  const input = (id: string, value: string) => update(() => {
+    const field = document.getElementById(id) as HTMLInputElement;
+    field.value = value;
+    field.dispatchEvent(new window.Event('input'));
+  });
+  const apply = () => document.querySelector<HTMLButtonElement>('.modal-foot .primary')!;
+  await show(html`<${WorkbenchPage} overview=${{}} live=${{}} subtab="eval" />`);
+  await click('Choose cases');
+  await click('Clear');
+  await update(() => mount.querySelector<HTMLInputElement>('.eval-case-chip input')!.dispatchEvent(new window.Event('change')));
+  await click('Choose model');
+  await select('#eval-model-source', 'provider-other');
+  assert.ok(apply().disabled);
+  await click('List models');
+  assert.ok(document.querySelector('#eval-endpoint-models option[value="alternate"]'));
+  const list = calls.find(c => c.path === directory && c.body.providerId === 'Gateway')!;
+  assert.equal(list.body.configHash, 'h');
+  assert.equal(list.body.secretRevision, 's');
+  await select('#eval-endpoint-models', 'alternate');
+  await input('field-model.maxTokens', '200000');
+  assert.ok(apply().disabled);
+  await input('field-model.maxTokens', '8192');
+  await input('field-model.samplingParams.temperature', '0.25');
+  await select('#eval-thinking', 'low');
+  await click('Use for evaluation');
+  await click('Choose model');
+  await input('eval-model-id', 'discarded');
+  await click('Cancel');
+  assert.doesNotMatch(mount.textContent!, /uses your ChatGPT plan/);
+  await click('Run 1');
+  const submitted = calls.filter(c => c.path === '/api/eval/run');
+  assert.equal(submitted.length, 1);
+  const { model, caseIds, secretRevision, configHash } = submitted[0]!.body;
+  assert.deepEqual({ caseIds, secretRevision, configHash }, { caseIds: ['first'], secretRevision: 's', configHash: 'h' });
+  assert.deepEqual(model, { provider: 'Gateway', id: 'alternate', apiKeyEnv: 'OTHER_KEY', baseUrl: profile.baseUrl,
+    api: profile.api, compat: profile.compat, input: ['text', 'image'], contextWindow: 131072, maxTokens: 8192,
+    samplingParams: { temperature: 0.25 }, reasoning: true, thinkingLevel: 'low' });
+  assert.ok(!calls.some(c => c.method === 'PUT'));
+  assert.deepEqual(writes, []);
+});
+
+test('a DeepSeek evaluation override requires a ready account and never repeats a stale submission', async t => {
+  const account = deferred<any>();
+  let revision = 's';
+  const { show, mount, calls, click, select, document, update } = dom(t, path => {
+    if (path === '/api/secrets') return { revision, entries: [] };
+    if (path === '/api/oauth/deepseek/status') return revision === 's' ? account.promise : { status: 'ok', secretRevision: revision };
+    if (path === '/api/catalog?provider=deepseek') return { models: [{ id: 'deepseek-flash', input: ['text', 'image'] }] };
+    if (path === '/api/eval/cases?role=main') return { role: 'main', cases: [{ id: 'first' }] };
+    if (path === '/api/eval/history') return { entries: [] };
+    if (path === '/api/eval/run') {
+      revision = 'new';
+      return Response.json({ code: 'secret_revision_mismatch' }, { status: 409 });
+    }
+  });
+  await show(html`<${WorkbenchPage} overview=${{}} live=${{}} subtab="eval" />`);
+  await click('Choose model');
+  await select('#eval-model-source', 'deepseek');
+  await select('#eval-model-id', 'deepseek-flash');
+  assert.ok(document.querySelector<HTMLButtonElement>('.modal-foot .primary')!.disabled);
+  await update(() => account.resolve({ status: 'ok', secretRevision: 's' }));
+  await click('Use for evaluation');
+  await click('Run 1');
+  await update(() => {});
+  assert.ok(mount.querySelector<HTMLButtonElement>('.card-head .primary')!.disabled);
+  await click('Load latest');
+  const runs = calls.filter(c => c.path === '/api/eval/run');
+  assert.equal(runs.length, 1);
+  assert.equal(runs[0]!.body.secretRevision, 's');
+  assert.deepEqual(runs[0]!.body.model, { provider: 'deepseek', id: 'deepseek-flash', apiKeyEnv: 'DEEPSEEK_PLATFORM_OAUTH' });
+  assert.match(mount.querySelector('.eval-model')!.textContent!, /deepseek-flash/);
+});
+
 test('the workbench follows one subscription evaluation through progress read failures and stops polling on completion', async t => {
   t.mock.timers.enable({ apis: ['setInterval', 'Date'], now: 1000 });
   const run = deferred<any>();
@@ -684,6 +809,7 @@ test('the workbench follows one subscription evaluation through progress read fa
   await update(() => {});
   await click('Run 2');
   const progress = () => mount.querySelector('.eval-progress')?.textContent ?? '';
+  assert.ok(mount.querySelector<HTMLButtonElement>('.eval-model button')!.disabled);
   assert.match(progress(), /0 \/ 2 completed · 0%/);
   await update(() => t.mock.timers.tick(1000));
   assert.match(progress(), /Reconnecting/);

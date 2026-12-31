@@ -1,6 +1,15 @@
 /* ==========================================================================
    Eval, Replay & Health Workbench
    ========================================================================== */
+.eval-model {
+  padding-block: var(--space-field);
+  margin-bottom: var(--space-field);
+  border-block: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.eval-model-dialog .field > .row > button { flex: none; }
+.eval-model-dialog .field > .row > .choice { flex: 0 0 8em; }
+.eval-model-dialog .advanced-model > .fields { margin-top: var(--space-field); }
 .eval-progress {
   display: grid;
   gap: var(--space-compact);

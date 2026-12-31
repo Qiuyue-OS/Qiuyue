@@ -3,6 +3,7 @@ import { useSection } from '../navigation.js';
 import { isPlan } from '../setup-models.js';
 import { PlanStatus, UsageLink } from '../chatgpt.js';
 import { useChatGPT } from '../chatgpt-session.js';
+import { EvalModelDialog, evalCredentialIssue, evalThinking } from '../eval-model.js';
 import {
   ago, api, RevisionNotice, useRevisionReview, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useOperation, useRef, useState,
 } from '../lib.js';
@@ -21,7 +22,15 @@ const categoryTone = cat => ({
   tools: 'warn',
 })[cat] ?? '';
 
-const evalBilling = entry => entry.billingMode === 'subscription' ? ' · ' + t('ChatGPT plan', 'ChatGPT 订阅') : '';
+const evalSettings = entry => (entry.billingMode === 'subscription' ? ' · ' + t('ChatGPT plan', 'ChatGPT 订阅') : '')
+  + (entry.thinkingLevel ? ' · ' + evalThinking(entry.thinkingLevel) : '');
+
+function evalNotice(model, override) {
+  if (isPlan(model)) return t('Evaluation uses your ChatGPT plan.', '评测将使用 ChatGPT 订阅额度。');
+  const target = override ? t('the selected model', '所选模型') : t('your configured model', '已配置的模型');
+  return t(`Tests call ${target} and may incur charges. Chat messages are simulated. Reports stay local.`,
+    `评测会调用${target}，可能产生费用。聊天消息为模拟发送，报告保存在本机。`);
+}
 
 function EvalProgress({ id, count }) {
   const [elapsed, setElapsed] = useState(0);
@@ -67,19 +76,29 @@ function EvalWorkbench({ overview }) {
   const [progressId, setProgressId] = useState(null);
   const config = useAsync(signal => api('/api/config', { signal }));
   const secrets = useAsync(signal => api('/api/secrets', { signal, sensitive: true }));
-  const review = useRevisionReview(snapshot => { config.set(snapshot.config); secrets.set(snapshot.secrets); });
+  const profiles = useAsync(signal => api('/api/providers', { signal }));
+  const review = useRevisionReview(snapshot => {
+    config.set(snapshot.config);
+    secrets.set(snapshot.secrets);
+    profiles.set(snapshot.profiles);
+  }, { providers: true });
   const secretRevision = secrets.data?.revision;
-  const raw = config.data?.raw;
-  const model = role === 'review' ? raw?.review?.model ?? raw?.model : raw?.model;
+  const saved = config.data?.error ? null : config.data?.effective ?? config.data?.raw;
+  const [editing, setEditing] = useState(false);
+  const [override, setOverride] = useState(null);
+  const model = saved && (override ?? (role === 'review' ? saved.review?.model ?? saved.model : saved.model));
+  const issue = override && model && evalCredentialIssue(override, saved, profiles.data.providers, secrets.data);
   const session = useChatGPT({ enabled: !review.blocked && isPlan(model) && !!secretRevision, secretRevision, review, configHash: config.data?.hash, scope: role, directory: false, overview });
   const current = useRef();
-  const version = JSON.stringify([role, config.data?.hash, secretRevision, review.version, session?.view.version]);
+  const version = JSON.stringify([role, override, config.data?.hash, secretRevision, review.version, session?.view.version]);
   current.current = version;
   useLayoutEffect(() => () => { current.current = null; }, []);
   const [activeId, setActiveId] = useState(null);
   const [compareId, setCompareId] = useState(null);
 
   const casesLoadedForRole = casesState.data?.role === role;
+  const canRun = !running && !editing && !issue && !review.blocked && secretRevision && !config.loading && model
+    && (!isPlan(model) || session?.ready()) && casesLoadedForRole && selectedCases.length > 0;
   const allCases = casesLoadedForRole ? (casesState.data?.cases ?? []) : [];
   const entries = historyState.data?.entries ?? [];
 
@@ -115,7 +134,8 @@ function EvalWorkbench({ overview }) {
       const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
       setProgressId(id);
       const body = { role, caseIds: picked, configHash: config.data.hash, secretRevision, progressId: id };
-      const { entry } = session ? await session.run('/api/eval/run', { ...body, model }, session.view.version, 0)
+      if (override || session) body.model = model;
+      const { entry } = session ? await session.run('/api/eval/run', body, session.view.version, 0)
         : await api('/api/eval/run', { method: 'POST', sensitive: true, body });
       if (current.current !== version) return;
       setProgressId(null);
@@ -153,18 +173,36 @@ function EvalWorkbench({ overview }) {
 
   return html`<div class="stack">
     <${Card} title=${t('Run behavioral evaluation', '运行行为回归评测')}
-      subtitle=${session ? t('Evaluation uses your ChatGPT plan.', '评测将使用 ChatGPT 订阅额度。') : t('Tests call your configured model and may incur charges. Chat messages are simulated. Reports stay local.', '评测会调用已配置的模型，可能产生费用。聊天消息为模拟发送，报告保存在本机。')}
+      subtitle=${evalNotice(model, override)}
       actions=${html`
-        <div class="segmented" role="group" aria-label=${t('Model role', '模型角色')}>
-          <button type="button" disabled=${Boolean(running)} class=${role === 'main' ? 'active' : ''} onClick=${() => setRole('main')}>${t('Main (main)', '主思考（main）')}</button>
-          <button type="button" disabled=${Boolean(running)} class=${role === 'review' ? 'active' : ''} onClick=${() => setRole('review')}>${t('Review (review)', '记忆复盘（review）')}</button>
+        <div class="segmented" role="group" aria-label=${t('Evaluation suite', '评测用例集')}>
+          <button type="button" disabled=${Boolean(running)} aria-pressed=${role === 'main'} class=${role === 'main' ? 'active' : ''} onClick=${() => setRole('main')}>${t('Main cases', '主思考用例')}</button>
+          <button type="button" disabled=${Boolean(running)} aria-pressed=${role === 'review'} class=${role === 'review' ? 'active' : ''} onClick=${() => setRole('review')}>${t('Review cases', '记忆复盘用例')}</button>
         </div>
-        <button class="primary" disabled=${Boolean(running || review.blocked || !secretRevision || config.loading || !raw || (session && !session.ready()) || !casesLoadedForRole || !selectedCases.length)} onClick=${runEval}>
+        <button class="primary" disabled=${!canRun} onClick=${runEval}>
           ${running ? t('Running suite…', '评测执行中…') : t(`Run ${selectedCases.length} cases`, `运行 ${selectedCases.length} 个用例`)}
         </button>`}>
-      <${RevisionNotice} review=${review} />
+      ${!editing ? html`<${RevisionNotice} review=${review} />` : null}
       ${secrets.error ? html`<${Loading} state=${secrets} />` : null}
-      ${config.error || config.data && !raw ? html`<a href="#/config/raw">${t('Check configuration', '修复配置')}</a>` : null}
+      ${profiles.error ? html`<${Loading} state=${profiles} />` : null}
+      ${config.error || config.data && !saved ? html`<a href="#/config/raw">${t('Check configuration', '修复配置')}</a>` : null}
+      ${model ? html`<div class="row wrap between eval-model">
+        <div class="row wrap">
+          <strong class="mono">${model.provider}/${model.id}</strong>
+          <span class="small muted">${evalThinking(model.thinkingLevel)}</span>
+          <${Badge} kind=${override ? 'info' : ''}>${override ? t('Evaluation only', '仅用于评测')
+            : role === 'review' && saved.review?.model ? t('Follows review', '跟随记忆复盘') : t('Follows primary', '跟随主思考')}<//>
+        </div>
+        <div class="row wrap">
+          ${override ? html`<button type="button" class="ghost tiny" disabled=${Boolean(running)} onClick=${() => setOverride(null)}>${t('Use default', '恢复默认')}</button>` : null}
+          <button type="button" aria-haspopup="dialog" disabled=${Boolean(running || review.blocked || !profiles.data || !secretRevision)}
+            onClick=${() => setEditing(true)}><${Icon} name="sliders" />${t('Choose model & settings', '选择模型与配置')}</button>
+        </div>
+      </div>` : null}
+      ${issue ? html`<div class="note warn small">${issue}</div>` : null}
+      ${editing && saved ? html`<${EvalModelDialog} config=${saved} configHash=${config.data.hash} profiles=${profiles.data.providers}
+        secrets=${secrets.data} review=${review} overview=${overview} role=${role} override=${override}
+        onApply=${next => { setOverride(next); setEditing(false); }} onClose=${() => setEditing(false)} />` : null}
       ${session ? html`<${PlanStatus} session=${session} />
         <div class="row wrap"><a href="#/models">${t('Check ChatGPT account', '查看 ChatGPT 账号')}</a>
           ${!session.view.status?.quotaExceeded && !session.view.status?.retryAt ? html`<${UsageLink} />` : null}</div>` : null}
@@ -211,7 +249,7 @@ function EvalWorkbench({ overview }) {
               const isBaseline = baseline?.runId === entry.runId;
               return html`<div key=${entry.runId} class=${`eval-run-item ${isSelected ? 'active' : ''}`}>
                 <button type="button" class="link" aria-pressed=${isSelected} onClick=${() => setActiveId(entry.runId)}>
-                  <strong>${entry.provider}/${entry.modelId}${evalBilling(entry)}</strong>
+                  <strong>${entry.provider}/${entry.modelId}${evalSettings(entry)}</strong>
                 </button>
                 <span class="mono muted">${fullDate(entry.at)} · ${entry.role} · ${duration(entry.ms)}</span>
                 <${Badge} kind=${entry.ok ? 'ok' : entry.score >= 0.7 ? 'warn' : 'bad'}>${entry.passed}/${entry.total} · ${percent(entry.score, 0)}<//>
@@ -228,8 +266,8 @@ function EvalWorkbench({ overview }) {
 
       ${active ? html`<${Card} title=${baseline ? t('Side-by-side comparison', '双次评测对比') : t('Run details', '评测明细')}
         subtitle=${baseline
-          ? html`<span class="mono">${baseline.provider}/${baseline.modelId}${evalBilling(baseline)} (${percent(baseline.score, 0)}) → ${active.provider}/${active.modelId}${evalBilling(active)} (${percent(active.score, 0)})</span>`
-          : html`<span class="mono">${active.provider}/${active.modelId}${evalBilling(active)} · ${active.role} · ${fullDate(active.at)}</span>`}
+          ? html`<span class="mono">${baseline.provider}/${baseline.modelId}${evalSettings(baseline)} (${percent(baseline.score, 0)}) → ${active.provider}/${active.modelId}${evalSettings(active)} (${percent(active.score, 0)})</span>`
+          : html`<span class="mono">${active.provider}/${active.modelId}${evalSettings(active)} · ${active.role} · ${fullDate(active.at)}</span>`}
         actions=${baseline ? html`<button class="ghost tiny" onClick=${() => setCompareId(null)}>${t('Exit diff', '退出对比')}</button>` : null}>
         ${baseline ? html`<div class="table-wrap eval-comparison"><table class="table small">
             <thead><tr>

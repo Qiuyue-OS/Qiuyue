@@ -109,6 +109,7 @@ export class PricingStore {
 
 export interface EvalHistoryEntry {
   billingMode?: 'subscription';
+  thinkingLevel?: string;
   runId: string;
   at: number;
   role: 'main' | 'review';
@@ -153,6 +154,7 @@ export class EvalHistoryStore {
     const at = Date.now();
     const entry: EvalHistoryEntry = {
       ...(report.billingMode === 'subscription' ? { billingMode: 'subscription' } : {}),
+      ...(report.thinkingLevel && { thinkingLevel: report.thinkingLevel }),
       runId: `eval-${at}-${randomBytes(3).toString('hex')}`,
       at,
       role,
