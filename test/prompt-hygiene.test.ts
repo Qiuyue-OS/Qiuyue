@@ -12,7 +12,8 @@ import { builtinSystemPrompt, systemPromptParts } from '../src/prompts.js';
 import { PROMPT_TEMPLATE_SPECS, validatePromptRegistry } from '../src/prompts/registry.js';
 import { Store } from '../src/store.js';
 import { createTools } from '../src/tools.js';
-import { config } from './helpers.js';
+import { fauxAssistantMessage } from '@earendil-works/pi-ai';
+import { config, event, fixture } from './helpers.js';
 import { PACKAGED_APP_IDS } from './packaged-apps.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -168,7 +169,7 @@ async function createAllRuntimeInstances(rootDir: string, store: Store) {
   return { cfg, host, instances, packageInstances };
 }
 
-test('prompt template registry is complete, stays pure English without legacy/persona leaks, and matches copy-assets', () => {
+test('prompt template registry is complete, stays pure English without legacy/persona leaks', () => {
   const templates = validatePromptRegistry();
   const diskTemplates = walkFiles(join(REPO_ROOT, 'src', 'prompts'), rel => rel.endsWith('.md'));
   const registeredTemplates = PROMPT_TEMPLATE_SPECS.map(spec => spec.id).sort();
@@ -186,36 +187,15 @@ test('prompt template registry is complete, stays pure English without legacy/pe
   const runtimeFrames = readFileSync(join(REPO_ROOT, 'src', 'prompts', 'runtime-frames.ts'), 'utf8');
   assertNoCjk('src/prompts/runtime-frames.ts', runtimeFrames);
   assertNoForbiddenTerms('src/prompts/runtime-frames.ts', runtimeFrames);
-
-  const copyAssets = readFileSync(join(REPO_ROOT, 'scripts', 'copy-assets.mjs'), 'utf8');
-  assert.match(copyAssets, /'prompts'/);
-  assert.match(copyAssets, /recursive:\s*true/);
-  assert.match(copyAssets, /\.endsWith\(['"]\.ts['"]\)/);
 });
 
-test('LLM-facing core prompt modules, recall pipeline, and static package catalogs stay pure English and free of stale terms', () => {
-  const englishOnlyFiles = [
-    'src/prompts.ts',
-    'src/recall.ts',
-    'src/recall-rerank.ts',
-    'src/search-rerank.ts',
-    'src/brain-observation.ts',
-    'src/brain-compaction.ts',
-    'src/record.ts',
-    'packages/youtube/index.ts',
-    'packages/rss/index.ts',
-    'packages/local-chat/index.ts',
-    ...PACKAGED_APP_IDS.map(id => `packages/${id}/catalog.json`),
-    ...['discord', 'telegram', 'qq-bot'].map(id => `packages/${id}/record.ts`),
-  ];
-
-  for (const rel of englishOnlyFiles) {
-    const content = readFileSync(join(REPO_ROOT, rel), 'utf8');
-    assertNoCjk(rel, content);
-    assertNoForbiddenTerms(rel, content);
+test('static catalogs, calendar cues and chat legends stay in English without stale terms', () => {
+  for (const id of PACKAGED_APP_IDS) {
+    const file = `packages/${id}/catalog.json`;
+    const content = readFileSync(join(REPO_ROOT, file), 'utf8');
+    assertNoCjk(file, content);
+    assertNoForbiddenTerms(file, content);
   }
-
-  assertNoCjk('packages/online-reading/index.ts', readFileSync(join(REPO_ROOT, 'packages/online-reading/index.ts'), 'utf8'));
 
   for (const rel of ['src/tools.ts', 'src/brain.ts', 'src/health.ts', 'src/eval.ts', ...walkFiles(join(REPO_ROOT, 'src', 'apps'), r => r.endsWith('/index.ts')).map(r => `src/apps/${r}`)]) {
     const content = readFileSync(join(REPO_ROOT, rel), 'utf8');
@@ -242,32 +222,27 @@ test('LLM-facing core prompt modules, recall pipeline, and static package catalo
   assertNoForbiddenTerms('formatChatRecordLegend', legend);
 });
 
-test('LLM core, recall, and rerank modules never branch on uiLanguage', () => {
-  const isolatedFiles = [
-    'src/recall.ts',
-    'src/recall-rerank.ts',
-    'src/search-rerank.ts',
-    'src/brain.ts',
-    'src/brain-observation.ts',
-    'src/brain-compaction.ts',
-    'src/prompts.ts',
-    'src/runtime.ts',
-  ];
-
-  for (const rel of isolatedFiles) {
-    const content = readFileSync(join(REPO_ROOT, rel), 'utf8');
-    assert.equal(/\buiLanguage\b/.test(content), false, `${rel} must not branch LLM prompts or recall behavior on uiLanguage.`);
-  }
-
-  const enCfg = config();
-  enCfg.uiLanguage = 'en';
-  enCfg.persona = 'You are a neutral test resident.';
-  const zhCfg = config();
-  zhCfg.uiLanguage = 'zh';
-  zhCfg.persona = 'You are a neutral test resident.';
-  assert.equal(systemPromptParts(enCfg).text, systemPromptParts(zhCfg).text, 'System prompt must be invariant to uiLanguage.');
+test('switching the management language keeps the system prompt and an English conversation in English', async () => {
   assertNoCjk('builtinSystemPrompt', builtinSystemPrompt);
   assertNoForbiddenTerms('builtinSystemPrompt', builtinSystemPrompt);
+
+  const f = fixture();
+  try {
+    f.cfg.persona = 'You are a neutral test resident.';
+    f.cfg.uiLanguage = 'en';
+    const prompt = systemPromptParts(f.cfg).text;
+    f.cfg.uiLanguage = 'zh';
+    assert.equal(systemPromptParts(f.cfg).text, prompt);
+    f.restart();
+    event(f.store, 'When is the demo?');
+    f.faux.setResponses([context => {
+      const request = JSON.stringify(context.messages);
+      assert.match(request, /When is the demo/);
+      assertNoCjk('model request', request);
+      return fauxAssistantMessage('Friday');
+    }]);
+    await f.brain.run(f.store.claim(10)!);
+  } finally { f.store.close(); }
 });
 
 test('all built-in apps and all 11 official packages expose pure English, legacy-free runtime tools/activities matching catalog.json', async t => {

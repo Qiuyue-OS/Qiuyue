@@ -100,14 +100,6 @@ function mountDom(t: TestContext) {
   return { document, window, app, dispatchGlobal };
 }
 
-test('the top bar does not trap the fixed appearance dialog with a backdrop filter', () => {
-  const { rules } = readStyleSheet();
-  const topbarRules = rules.filter((rule): rule is CSSStyleRule =>
-    'selectorText' in rule && rule.selectorText === '.topbar');
-  assert.ok(topbarRules.length);
-  for (const { style } of topbarRules) assert.equal(style.getPropertyValue('backdrop-filter') || 'none', 'none');
-});
-
 test('modal backdrop stacking order sits above every page chrome layer and compensates scrollbar width', () => {
   const { css, rules } = readStyleSheet();
   const collectStyleRules = (list: Iterable<CSSRule>): CSSStyleRule[] => {

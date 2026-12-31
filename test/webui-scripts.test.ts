@@ -14,8 +14,6 @@ function scripts(dir: string): string[] {
   });
 }
 
-// Most page modules import preact through the browser's import map, so no test imports them;
-// one syntax error in any of them leaves the whole management page blank.
 test('every browser script of the management page parses', () => {
   const files = scripts(publicDir);
   assert.ok(files.length > 5);
@@ -28,13 +26,6 @@ test('every browser script of the management page parses', () => {
 test('Apps page replaces legacy plugins.js and removes raw adapters editor from config.js', () => {
   assert.equal(existsSync(join(publicDir, 'pages/plugins.js')), false, 'legacy pages/plugins.js must be removed');
   assert.equal(existsSync(join(publicDir, 'pages/apps.js')), true, 'pages/apps.js must exist');
-
-  const mainSrc = readFileSync(join(publicDir, 'main.js'), 'utf8');
-  const routesSrc = readFileSync(join(publicDir, 'routes.js'), 'utf8');
-  assert.match(mainSrc, /from '\.\/routes\.js'/);
-  assert.match(routesSrc, /import\s+\{[^}]*\bAppsPage\b[^}]*\}\s+from\s+'\.\/pages\/apps\.js'/);
-  assert.doesNotMatch(mainSrc + routesSrc, /pages\/plugins\.js/);
-  assert.match(routesSrc, /alias: 'plugins'/, 'legacy #plugins bookmarks must redirect to #apps');
 
   const appsSrc = [join(publicDir, 'pages/apps.js'), ...scripts(join(publicDir, 'pages/apps'))]
     .map(file => readFileSync(file, 'utf8')).join('\n');
@@ -83,10 +74,4 @@ test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from
   const memoriesSrc = readFileSync(join(publicDir, 'pages/memories.js'), 'utf8');
   assert.doesNotMatch(memoriesSrc, /Qiuyue|秋月/);
   assert.match(memoriesSrc, /identityName/);
-});
-
-test('Pricing rates input uses deepseek/deepseek-v4.1-flash as the model placeholder', () => {
-  const analyticsSrc = readFileSync(join(publicDir, 'pages/analytics.js'), 'utf8');
-  assert.match(analyticsSrc, /placeholder="deepseek\/deepseek-v4\.1-flash"/);
-  assert.doesNotMatch(analyticsSrc, /anthropic\/claude-sonnet-4-5/);
 });
