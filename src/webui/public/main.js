@@ -374,9 +374,6 @@ export function App({ initial }) {
             ? html`<a href="#/config/raw"><${Badge} kind="bad">${t('Check config', '修复配置')}<//></a>`
             : pending ? html`<button type="button" class="restart-badge" title=${restartTitle} aria-label=${restartTitle}
                 onClick=${handlePendingRestart}><${Icon} name="refresh" /><span>${t('Restart needed', '待重启')}</span></button>` : null}
-          ${admin && localChatInstance && state.ready
-            ? html`<button type="button" class="ghost top-chat" aria-label=${t('Local chat', '本地对话')}
-                title=${t('Local chat', '本地对话')} onClick=${openLocalChat}><${Icon} name="chat" /><span class="top-chat-label">${t('Local chat', '本地对话')}</span></button>` : null}
           <${Appearance} />
         </div>
       </header>

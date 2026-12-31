@@ -61,6 +61,12 @@ function makeOverview(overrides: Partial<OverviewFixture> = {}): OverviewFixture
   };
 }
 
+const conversation = {
+  key: 'desk', platform: 'local', accountId: 'main', instanceId: 'local_main', chatType: 'private',
+  roomId: 'main', conversationRef: 'local:main:private:main', pinned: true, readOnly: false,
+  capabilities: { canSend: true, canUpload: true, canXray: true },
+};
+
 async function mountShell(
   t: TestContext,
   {
@@ -125,6 +131,8 @@ async function mountShell(
     const url = String(input);
     if (onFetch) return await onFetch(url, init);
     if (url === '/api/overview') return Response.json(initial);
+    if (url.startsWith('/api/conversations?')) return Response.json({ revision: 'r', platforms: [], items: [conversation] });
+    if (url.startsWith('/api/conversations/desk/messages?')) return Response.json({ revision: 'r', conversation, items: [] });
     if (url === '/api/apps') {
       return Response.json({
         configHash: initial.config.hash ?? 'h1',
@@ -269,6 +277,18 @@ test('topbar and hero use live health, keep pause and disconnect priority, and l
   assert.equal(root.querySelector('.attention-list a')?.getAttribute('href'), '#/workbench/health');
 });
 
+test('the overview keeps activity and private thought traces out of its status and tab counts', async t => {
+  const { root, emitLive } = await mountShell(t);
+  await emitLive({ type: 'snapshot', connected: true, status: { activity: 'Live activity marker' }, items: [
+    { id: 'trace:1', type: 'system', title: 'thought_xray', at: 1, text: 'Private title' },
+  ] });
+  assert.ok(root.querySelector('.overview-now'));
+  assert.doesNotMatch(root.textContent ?? '', /Live activity marker|Private title/);
+  assert.equal(root.querySelector('.tabs .tab-count'), null);
+  await emitLive({ type: 'connection', connected: false });
+  assert.doesNotMatch(root.querySelector('.service-bar')!.textContent!, /Live activity marker/);
+});
+
 test('a shared provider failure and a quarantine have separate remedies alongside unrelated errors', async t => {
   const initial = makeOverview({
     daemon: { running: true, changed: [] },
@@ -277,14 +297,16 @@ test('a shared provider failure and a quarantine have separate remedies alongsid
       { target: 'review', source: 'review_stopped', category: 'not_found' },
     ],
   });
-  const { root, document, emitLive, clickElement } = await mountShell(t, { initial });
-  await clickElement(root.querySelector('.top-chat'), 'local chat');
+  const { root, emitLive, navigate } = await mountShell(t, { initial });
   for (const category of ['rejected', 'unknown', 'timeout']) {
+    await navigate('#/overview');
     const health = { state: 'retrying', category, since: 1, resumesAt: 2, quarantined: 2 };
     await emitLive({ type: 'snapshot', connected: true, status: { health }, items: [] });
     assert.deepEqual([...root.querySelectorAll('.attention-item a')].map(a => a.getAttribute('href')),
       ['#/models/main', '#/workbench/health', '#/models/review']);
-    const banner = document.querySelector('.local-chat-status.tone-warn')!;
+    await navigate('#/conversations');
+    await t.waitFor(() => assert.ok(root.querySelector('.local-chat-status.tone-warn')));
+    const banner = root.querySelector('.local-chat-status.tone-warn')!;
     assert.equal(banner.querySelector('strong')?.textContent, root.querySelector('.connection-state')?.textContent?.trim());
     assert.match(banner.textContent!, /请检查模型设置/);
     assert.equal(banner.querySelector('a')?.getAttribute('href'), '#/models/main');
@@ -660,66 +682,44 @@ test('SSE disconnect while running keeps Running primary state, and error/loadin
   assert.equal(root.querySelector('.topbar .live-notice'), null);
   assert.match(root.querySelector('.refresh-error')?.textContent ?? '', /Backend offline/);
 
-  // Loading / starting -> Starting, no SSE pill, Local chat hidden
+  // Loading / starting -> Starting, no SSE pill
   mode = 'starting';
   await refresh();
   assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Starting');
   assert.equal(root.querySelector('.topbar .live-notice'), null);
-  assert.equal(root.querySelector('.topbar .top-chat'), null);
 
-  // Stopped -> Stopped, no SSE pill, Local chat hidden
+  // Stopped -> Stopped, no SSE pill
   mode = 'stopped';
   await refresh();
   assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Stopped');
   assert.equal(root.querySelector('.topbar .live-notice'), null);
-  assert.equal(root.querySelector('.topbar .top-chat'), null);
 
-  // Back to running + live reconnected -> Running, Local chat restored, no SSE pill
+  // Back to running + live reconnected -> Running, no SSE pill
   mode = 'running';
   await refresh();
   await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: false }, items: [] });
   assert.equal(root.querySelector('.topbar .connection-state')?.textContent?.trim(), 'Running');
   assert.equal(root.querySelector('.topbar .live-notice'), null);
-  assert.ok(root.querySelector('.topbar .top-chat'));
 });
 
-test('Local chat remains available over management editors while daily pages use Conversations', async t => {
-  const initial = makeOverview({
-    lang: 'zh',
-    daemon: { running: true, changed: [] },
-    status: { ready: true, paused: false, lifeEnabled: true },
-  });
-  const { document, root, location, navigate, clickElement, emitLive } = await mountShell(t, {
-    hash: '#/overview',
-    initial,
-  });
-  await emitLive({ type: 'snapshot', connected: true, message: '', status: { paused: false, lifeEnabled: true }, items: [] });
-
-  await navigate('#/chronicle');
-  assert.equal(root.querySelector('.top-chat'), null);
-  assert.ok(root.querySelector('.daily-nav [href="#/conversations"]'));
-  for (const hash of ['#/overview', '#/apps']) {
+test('management and daily pages use the Conversations link without a separate Local Chat shortcut', async t => {
+  const { root, document, navigate, emitLive, clickElement } = await mountShell(t);
+  await emitLive({ type: 'snapshot', connected: true, status: { ready: true }, items: [] });
+  const check = (nav: Element) => {
+    assert.ok(!nav.querySelector('.top-chat, [aria-label="本地对话"], [href="#/conversations/local"]'));
+    assert.doesNotMatch(nav.textContent ?? '', /本地对话/);
+  };
+  for (const hash of ['#/chronicle', '#/overview', '#/apps']) {
     await navigate(hash);
-    const chatBtn = root.querySelector<HTMLButtonElement>('.topbar .top-chat');
-    assert.ok(chatBtn, `${hash}: topbar Local chat button must stay visible when ready`);
-    assert.equal(chatBtn.tagName, 'BUTTON');
-    assert.match(chatBtn.textContent ?? '', /本地对话/);
-
-    await clickElement(chatBtn, `${hash} .top-chat`);
-    await t.waitFor(() => assert.ok(document.querySelector('.local-chat-composer')));
-    assert.equal(location.hash, hash, `${hash}: opening Local chat from topbar must not jump routes`);
-    const modal = document.querySelector('[role="dialog"]');
-    assert.ok(modal, `${hash}: clicking topbar Local chat must open the modal`);
-    assert.ok(modal.querySelector('.local-chat-composer'), `${hash}: modal must render Local Chat composer`);
-
-    const closeBtn = modal.querySelector<HTMLButtonElement>('.modal-close-btn, button[aria-label="关闭"], button[aria-label="Close"]');
-    await clickElement(closeBtn, `${hash} modal close`);
-    assert.equal(Boolean(document.querySelector('[role="dialog"]')), false, `${hash}: modal must close cleanly`);
-    assert.equal(location.hash, hash, `${hash}: closing Local chat must keep current route`);
+    assert.ok(root.querySelector('.daily-nav [href="#/conversations"]'), hash);
+    check(root.querySelector('.topbar')!);
+    if (hash !== '#/chronicle') check(root.querySelector('.side')!);
   }
+  await clickElement(root.querySelector('.nav-trigger'), 'open mobile navigation');
+  check(document.querySelector('.mobile-navigation')!);
 });
 
-test('Local chat button preserves unready protection when daemon is stopped, starting, or not installed', async t => {
+test('the Conversations fallback requires a ready Local Chat instance', async t => {
   const cases: Array<[string, Partial<OverviewFixture>]> = [
     ['stopped', { daemon: { running: false, changed: [] }, status: null }],
     ['starting', { daemon: { running: true, changed: [] }, status: { ready: false, paused: false } }],
@@ -729,23 +729,25 @@ test('Local chat button preserves unready protection when daemon is stopped, sta
   for (const [label, overrides] of cases) {
     await t.test(label, async st => {
       const { root } = await mountShell(st, {
-        hash: '#/overview',
+        hash: '#/conversations',
         initial: makeOverview(overrides),
+        onFetch: () => Response.json({}, { status: 404 }),
       });
-      assert.equal(root.querySelector('.topbar .top-chat'), null, `${label}: topbar must hide Local chat`);
+      assert.ok(root.querySelector('.conversation-rows [role=alert]'));
+      assert.doesNotMatch(root.textContent ?? '', /打开本地对话/);
     });
   }
 });
 
-
-test('topbar Local Chat keeps unsent text and pictures across same-page history and confirms route changes and pending delivery', async t => {
+test('the Local Chat fallback keeps unsent text and pictures across same-page history and confirms route changes and pending delivery', async t => {
   let finish!: (res: Response) => void;
   let sent = 0;
   const pending = new Promise<Response>(resolve => { finish = resolve; });
   const initial = makeOverview({ lang: 'en', daemon: { running: true, changed: [] } });
-  const { root, document, location, flush, clickElement, navigate, emitLive } = await mountShell(t, {
-    initial,
+  const { document, location, flush, clickElement, clickButton, navigate, emitLive } = await mountShell(t, {
+    hash: '#/conversations/local', initial,
     onFetch: async url => {
+      if (url.startsWith('/api/conversations?')) return Response.json({}, { status: 404 });
       if (url === '/api/overview') return Response.json(initial);
       if (url.endsWith('/uploads')) return Response.json({ token: 'upload' });
       if (url.endsWith('/local-chat')) { sent++; return pending; }
@@ -753,11 +755,9 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
     },
   });
   await emitLive({ type: 'snapshot', connected: true, status: { ready: true, paused: false }, items: [] });
-  await navigate('#/overview/logs');
-  const open = () => clickElement(root.querySelector('.top-chat'), 'Local chat');
   const input = () => document.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea');
   const cancel = () => clickElement(document.querySelector('.confirm-choice .modal-foot .ghost'), 'cancel');
-  await open();
+  await clickButton('Open Local Chat');
   await t.waitFor(() => assert.ok(input()));
   await flush(() => {
     const el = input()!;
@@ -767,7 +767,7 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
     Object.defineProperty(file, 'files', { value: [{ name: 'fixture.png', type: 'image/png', size: 1 }] });
     file.dispatchEvent(new window.Event('change'));
   });
-  for (const path of ['#/overview', '#/overview/logs', '#/overview']) {
+  for (const path of ['#/conversations', '#/conversations/local', '#/conversations']) {
     await navigate(path);
     assert.equal(input()?.value, 'unsent');
     assert.ok(document.querySelector('.local-chat-attachments img'));
@@ -780,7 +780,7 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
   await navigate('#/apps');
   assert.match(document.querySelector('.confirm-choice')!.textContent!, /unconfirmed/i);
   await cancel();
-  assert.equal(location.hash, '#/overview');
+  assert.equal(location.hash, '#/conversations');
   assert.equal(input()?.value, 'unsent');
   await flush(() => { finish(Response.json({})); });
   assert.match(document.querySelector('.local-chat-composer-error')!.textContent!, /unconfirmed/i);
@@ -798,11 +798,6 @@ test('topbar Local Chat keeps unsent text and pictures across same-page history 
 for (const status of [401, 403]) {
   test('a denied overview destroys conversation drafts even if a later poll succeeds (' + status + ')', async t => {
     const initial = makeOverview();
-    const conversation = {
-      key: 'desk', platform: 'local', accountId: 'main', instanceId: 'local_main', chatType: 'private',
-      roomId: 'main', conversationRef: 'local:main:private:main', pinned: true, readOnly: false,
-      capabilities: { canSend: true, canUpload: true, canXray: true },
-    };
     let denial = 0;
     const { root, location, flush, refresh } = await mountShell(t, {
       hash: '#/conversations/local', initial,
@@ -831,10 +826,3 @@ for (const status of [401, 403]) {
     assert.equal(input()?.value, '');
   });
 }
-
-test('narrow layout retains a named Local Chat icon button', async t => {
-  const { root } = await mountShell(t);
-  assert.equal(root.querySelector('.top-chat')?.getAttribute('aria-label'), '本地对话');
-  const css = workbenchCss().toString();
-  assert.doesNotMatch(css, /\.top-chat\s*\{[^}]*display:\s*none/);
-});

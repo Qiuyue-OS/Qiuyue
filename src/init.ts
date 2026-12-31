@@ -420,8 +420,8 @@ export async function initializeInstallation(options: InitOptions): Promise<Init
     `运行 "npm run dev -- validate --config ${configPath}" 检查就绪状态，然后执行 "npm run build && npm start -- run --config ${configPath}" 启动。`,
   ));
   nextSteps.push(msg(
-    `In a second terminal, start "npm start -- webui --config ${configPath}" and open Local Chat from Overview.`,
-    `另开一个终端运行 "npm start -- webui --config ${configPath}"，在「状态总览」中直接打开本地对话。`,
+    `In a second terminal, start "npm start -- webui --config ${configPath}" and open Conversations.`,
+    `另开一个终端运行 "npm start -- webui --config ${configPath}"，打开「对话」。`,
   ));
 
   return {

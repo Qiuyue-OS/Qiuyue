@@ -183,8 +183,8 @@ button.nav-trigger { display: none; }
 .resident-state .connection-state > span:last-child {
   min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow: hidden;
 }
-.topbar .appearance-label, .topbar .top-chat-label { display: none; }
-.topbar .theme-trigger, .topbar .topbar-right .top-chat { width: 36px; height: 36px; justify-content: center; padding: 0; }
+.topbar .appearance-label { display: none; }
+.topbar .theme-trigger { width: 36px; height: 36px; justify-content: center; padding: 0; }
 .topbar .theme-chip { height: 16px; width: 16px; }
 
 
@@ -231,13 +231,6 @@ a.connection-state { z-index: 1; text-decoration: underline; }
 .live-notice-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .topbar-right { justify-self: end; flex-shrink: 0; gap: var(--space-compact); }
 .topbar-right a { text-decoration: none; }
-.topbar-right .top-chat {
-  min-height: 34px;
-  padding: var(--space-small) var(--space-field);
-  font-size: var(--type-caption);
-  white-space: nowrap;
-}
-.topbar-right .top-chat .ui-icon { width: 15px; height: 15px; }
 .panel-identity .nav-trigger { min-width: 36px; min-height: 36px; color: var(--muted); }
 .topbar-right .restart-badge {
   min-height: 30px;

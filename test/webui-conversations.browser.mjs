@@ -282,6 +282,7 @@ async function run(width, lang, colorScheme) {
     await page.goto(base + '/#/overview');
     await page.locator('.service-bar').waitFor();
     assert.equal(await page.locator('.overview-head [role=tab]').count(), 2);
+    assert.equal(await page.locator('.top-chat, :is(.topbar, .side) [href="#/conversations/local"]').count(), 0);
     assert.equal(await page.locator('.now-project, .now-plan, .autonomous-feed, .hero-shortcut-primary').count(), 0);
     assert.ok(!(await page.locator('main').innerText()).includes(overview.status.activity));
     assert.ok(!reads.some(path => path.startsWith('/api/events/recent')));

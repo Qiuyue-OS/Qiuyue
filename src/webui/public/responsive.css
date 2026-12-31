@@ -73,9 +73,6 @@
   .panel-identity { --identity-gap: var(--space-inline); }
   .live-notice { padding: var(--space-hairline) var(--space-inline); gap: var(--space-tight); font-size: var(--type-micro); }
   .topbar-right .restart-badge { padding: var(--space-accent) var(--space-control); font-size: var(--type-micro); }
-  .topbar .top-chat-label { display: none; }
-  .topbar-right .top-chat { width: 40px; min-height: 40px; padding: 0; justify-content: center; }
-  .topbar-right .top-chat .ui-icon { width: 18px; height: 18px; }
   .topbar .theme-trigger { width: 36px; height: 36px; padding: 0; }
   .topbar .theme-chip { height: 16px; width: 16px; }
   .content { padding: var(--space-panel) var(--space-row) 38px; gap: var(--space-row); }
@@ -156,5 +153,5 @@
 @media (max-width: 360px) {
   .area-link span, .topbar .restart-badge > span { display: none; }
   .topbar .panel-identity { --identity-gap: var(--space-tight); }
-  .topbar .nav-trigger, .topbar .area-link, .topbar .topbar-right .top-chat { min-width: 28px; width: 28px; padding: 0; }
+  .topbar .nav-trigger, .topbar .area-link { min-width: 28px; width: 28px; padding: 0; }
 }

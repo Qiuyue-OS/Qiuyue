@@ -253,7 +253,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     close() {}
   }
   const globals = {
-    document, window, location: { hash: '#/overview' }, EventSource: TestStream,
+    document, window, location: { hash: '#/conversations/local' }, EventSource: TestStream,
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     addEventListener() {}, removeEventListener() {},
   };
@@ -266,12 +266,19 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
       else Reflect.deleteProperty(globalThis, key);
     }
   });
+  const conversation = {
+    key: 'desk', platform: 'local', accountId: 'main', instanceId: 'local_main', chatType: 'private',
+    roomId: 'main', conversationRef: 'local:main:private:main', pinned: true, readOnly: false,
+    capabilities: { canSend: true, canXray: true },
+  };
   let historyTitle = 'Initial message';
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/overview') return Response.json({
-      lang: 'en', daemon: { running: true, changed: [] }, config: { valid: true }, activity: {},
-      onboarding: { ready: true, hasEvents: true, localChatInstalled: true, localChatInstances: [{ enabled: true, instanceId: 'local_main' }] },
+      lang: 'en', daemon: { running: true, changed: [] }, config: { valid: true }, activity: {}, status: { ready: true },
+      onboarding: { ready: true, hasEvents: true, localChatInstalled: true, localChatInstances: [{ enabled: true, instanceId: 'local_main', accountId: 'main' }] },
     });
+    if (url.startsWith('/api/conversations?')) return Response.json({ revision: 'r', platforms: [], items: [conversation] });
+    if (url.startsWith('/api/conversations/desk/messages?')) return Response.json({ revision: 'r', conversation, items: [] });
     if (url.startsWith('/api/memory/')) return Response.json({ sources: [], memory: { id: 'm1', kind: 'note', title: 'Private detail', content: 'Details' } });
     if (url.includes('/view/messages')) return Response.json({ data: { items: [{ id: 'e1', title: historyTitle }] } });
     return Response.json({ data: { items: [] } });
@@ -284,14 +291,13 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
   });
   const snapshot = (title: string) => push({ type: 'snapshot', connected: true, items: [trace(title)], status: { activity: 'Live activity marker' } });
   await snapshot('Initial title');
-  assert.equal(root.querySelector('.hero-shortcut-primary'), null);
-  assert.ok(root.querySelector('.daily-nav a[href="#/conversations"]'));
-  // Management keeps a single in-place shortcut for the opt-in inspector.
-  await act(() => { root.querySelector<HTMLElement>('.top-chat')!.click(); });
+  const rooms = '.thread-head [aria-label="Local rooms and group simulation"]';
+  await t.waitFor(() => assert.ok(root.querySelector(rooms)));
+  await act(() => { root.querySelector<HTMLElement>(rooms)!.click(); });
   await t.waitFor(() => assert.equal(root.querySelector('.app-view-item-title')?.textContent, historyTitle));
   assert.equal(root.querySelector('#thought-xray'), null);
-  await act(() => { root.querySelector<HTMLElement>('.local-chat-xray-toggle')!.click(); });
-  const draft = () => root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
+  await act(() => { root.querySelector<HTMLElement>('.local-chat-modal .local-chat-xray-toggle')!.click(); });
+  const draft = () => root.querySelector<HTMLTextAreaElement>('.local-chat-modal .local-chat-composer textarea')!;
   await act(() => {
     draft().value = 'Draft to keep';
     draft().dispatchEvent(new window.Event('input'));
@@ -301,8 +307,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     () => act(() => { source.onerror(); }),
   ]) {
     await push({ type: 'change', change: { type: 'item', item: trace('Private title') } });
-    assert.doesNotMatch(root.querySelector('.overview-now')!.textContent!, /Live activity marker/);
-    assert.equal(root.querySelector('.tabs .tab-count'), null, 'the autonomous feed must not count thought traces');
+    assert.doesNotMatch(root.querySelector('.thread-stream')!.textContent!, /Private title|Live activity marker/);
     assert.match(root.querySelector('.thought-xray-card')!.textContent!, /Private title/);
     await act(() => { root.querySelector<HTMLElement>('.thought-xray-recall button')!.click(); });
     await act(() => setImmediate());
@@ -311,14 +316,12 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     historyTitle += ' updated';
     await disconnect();
     assert.ok(!root.querySelector('.thought-xray-card'), 'disconnect must remove the previous X-Ray card');
-    assert.doesNotMatch(root.querySelector('.service-bar')!.textContent!, /Live activity marker/);
     assert.ok(!root.querySelector('.app-view-item-title'), 'room history can also be forgotten offline');
     assert.match(root.querySelector('#thought-xray')!.textContent!, /disconnect|connection lost/i);
     assert.doesNotMatch(root.textContent!, /Private title|Private detail|Live activity marker/);
     await push({ type: 'snapshot', connected: false, items: [trace('Private title')], status: { activity: 'Live activity marker' } });
     await push({ type: 'connection', connected: true });
     await push({ type: 'change', change: { type: 'item', item: trace('Late title') } });
-    assert.ok(!root.querySelector('.tabs .tab-count'));
     assert.doesNotMatch(root.textContent!, /Private title|Private detail|Late title|Live activity marker/);
     await snapshot('New title');
     await act(() => setImmediate());
