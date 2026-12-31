@@ -255,8 +255,7 @@ test('explicit forget removes separate drawing batches, notes, pursuits and edit
   assert.ok(store.db.prepare(fts).get('"' + marker + '"'));
   const preview = legacyV04(store).forgetPreview(message.id);
   assert.equal(preview.drawings.total, 3);
-  assert.throws(() => legacyV04(store).forget(message.id), /preview/);
-  assert.deepEqual(legacyV04(store).forget(message.id, { planVersion: preview.planVersion, deleteDrawings: true }), preview.affectedIds);
+  assert.deepEqual(legacyV04(store).forget(message.id, { deleteDrawings: true }), preview.affectedIds);
   assert.equal(store.event(message.id), undefined);
   for (const id of ids) assert.equal(store.memory(id), undefined);
   for (const work of [first, second, edit]) {
@@ -317,8 +316,7 @@ test('the full drawing receipt can veto a gallery entry whose 20 saved sources o
   assert.deepEqual(f.gallery.get(drawingId)!.sourceIds, [...wakes, message.id]);
   f.store.db.prepare('DELETE FROM events WHERE id=?').run(f.store.memory(id)!.sources[0]!);
   await expectExcluded(f, [id]);
-  const { planVersion } = legacyV04(f.store).forgetPreview(message.id);
-  legacyV04(f.store).forget(message.id, { planVersion, deleteDrawings: true });
+  legacyV04(f.store).forget(message.id, { deleteDrawings: true });
   assert.equal(f.gallery.get(drawingId), undefined);
   for (const wake of wakes) assert.ok(f.store.event(wake));
   await expectExcluded(f, [id]);
@@ -516,7 +514,7 @@ test('four new drawings retain parent identity after the first receipt expires, 
   for (const id of works) assert.ok(gallery.image(id));
   const plan = legacyV04(store).forgetPreview(root.id);
   assert.deepEqual(new Set(plan.drawings.active), new Set(works));
-  legacyV04(store).forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
+  legacyV04(store).forget(root.id, { deleteDrawings: true });
   for (const id of works) {
     assert.equal(gallery.get(id), undefined);
     assert.equal((await f.request('/api/gallery/' + encodeURIComponent(id) + '/image')).status, 404);

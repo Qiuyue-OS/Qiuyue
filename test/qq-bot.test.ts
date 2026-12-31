@@ -1513,8 +1513,7 @@ test('QQ native drawing sends and uploads lose media and captions without retryi
       assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(action.id, id));
       store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(action.id);
     }
-    const preview = legacyV04(store).forgetPreview(root.id);
-    legacyV04(store).forget(root.id, { planVersion: preview.planVersion, deleteDrawings: true });
+    legacyV04(store).forget(root.id, { deleteDrawings: true });
     for (const action of actions) {
       const current = store.actionById(action.id)!;
       assert.deepEqual(current.result, { redacted: true });

@@ -5,16 +5,15 @@
  * at run time. A canned database cannot exercise those exact bindings, partial
  * failures or races with live Apps. Build the old transaction in the test tree
  * so it produces the matching tombstones, redactions and cleanup queue. The
- * shipping runtime only consumes those records. A local preview token lets
- * tests invalidate a stale setup before invoking real recovery. There is no
- * CLI, management route or separate filesystem deleter in this fixture.
+ * shipping runtime only consumes those records. Fixtures that schedule real
+ * drawing cleanup must opt in explicitly.
  */
 import type { Store } from '../../src/store.js';
-import { databaseIdentity, retryDrawingCleanup } from '../../src/store/drawing-files.js';
+import { retryDrawingCleanup } from '../../src/store/drawing-files.js';
 import { readEvent } from '../../src/store/queries.js';
-import { digest, json } from '../../src/store/schema.js';
-import { forgetGraph, ForgetConflict, type ForgetConfirmation, type ForgetPreview } from './forget-graph.js';
-import { redactions } from './forget-redactions.js';
+import { json } from '../../src/store/schema.js';
+import { forgetGraph, type ForgetPreview } from './forget-graph.js';
+import { applyRedactions } from './forget-redactions.js';
 import { forgottenMarker } from './quotes.js';
 
 export function legacyV04(store: Store) { return new LegacyWriter(store); }
@@ -24,35 +23,27 @@ class LegacyWriter {
   private get db() { return this.host.db; }
   forgetPlan(root: string) { return this.forgetPreview(root).affectedIds; }
 
-  private plan(root: string, confirming = false) {
-    if (!this.host.memory(root) && !readEvent(this.db, root)) {
-      if (confirming) throw new ForgetConflict();
-      throw new Error('Record does not exist.');
-    }
-    const graph = forgetGraph(this.db, root);
-    const edits = redactions(this.db, graph);
-    const planVersion = digest([databaseIdentity(this.db), root, graph.summary, graph.revisions,
-      [...graph.copies.replies], [...graph.sends.keys()].sort(), edits.changes]);
-    return { graph, edits, preview: { ...graph.summary, planVersion } };
+  private graph(root: string) {
+    if (!this.host.memory(root) && !readEvent(this.db, root)) throw new Error('Record does not exist.');
+    return forgetGraph(this.db, root);
   }
 
   forgetPreview(root: string): ForgetPreview {
-    if (this.db.isTransaction) return this.plan(root).preview;
+    if (this.db.isTransaction) return this.graph(root).summary;
     this.db.exec('BEGIN');
-    try { return this.plan(root).preview; }
+    try { return this.graph(root).summary; }
     finally { this.db.exec('ROLLBACK'); }
   }
 
-  forget(root: string, confirmation: ForgetConfirmation = {}): string[] {
+  forget(root: string, options: { deleteDrawings?: boolean } = {}): string[] {
     const result = this.host.transaction(() => {
-      const { graph, edits, preview } = this.plan(root, confirmation.planVersion !== undefined);
-      if ((preview.hasDrawings && (confirmation.deleteDrawings !== true || !confirmation.planVersion))
-        || (confirmation.planVersion !== undefined && confirmation.planVersion !== preview.planVersion)) {
-        throw new ForgetConflict();
+      const graph = this.graph(root);
+      if (graph.summary.hasDrawings && options.deleteDrawings !== true) {
+        throw new Error('Legacy drawing cleanup requires deleteDrawings: true.');
       }
-      const selected = preview.affectedIds;
+      const selected = graph.summary.affectedIds;
       const { replies } = graph.copies;
-      edits.apply();
+      applyRedactions(this.db, graph);
       graph.applyResources();
       const tombstone = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
       for (const marker of graph.sends.keys()) tombstone.run(marker);

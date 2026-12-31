@@ -71,8 +71,8 @@ export function collectConfirmedSends(db: DatabaseSync, redacted: Set<string>, s
   }
 }
 
-/** Plan before removing evidence. Only the returned writer mutates anything, after version verification. */
-export function redactions(db: DatabaseSync, graph: ReturnType<typeof forgetGraph>) {
+/** Collect affected records before removing their evidence. */
+export function applyRedactions(db: DatabaseSync, graph: ReturnType<typeof forgetGraph>) {
   const { selected, copies, works, tasks } = graph;
   const chosen = new Set([...selected, ...copies.replies.keys()]);
   const ids = json([...chosen]);
@@ -121,23 +121,20 @@ export function redactions(db: DatabaseSync, graph: ReturnType<typeof forgetGrap
       || matches(data.message, true)) diagnostics.push(Number(row.id));
   }
 
-  function apply() {
-    const clearLink = db.prepare('UPDATE person_links SET provenance=NULL WHERE person_a=? AND person_b=?');
-    for (const row of linked) clearLink.run(row.person_a!, row.person_b!);
-    const cleanTrace = db.prepare("UPDATE trace SET data=json_remove(data,'$.reason','$.sourceIds') WHERE id=?");
-    for (const row of linkTrace) cleanTrace.run(row.id!);
-    db.prepare("UPDATE trace SET data=json_set(data,'$.message','[redacted]') WHERE id IN (SELECT value FROM json_each(?))").run(json(diagnostics));
-    db.exec("DELETE FROM trace WHERE kind='thought_xray'");
-    for (const [id, message] of graph.actions.projected) writeActionMessage(db, id, message);
-    for (const table of ['action_messages', 'sent_message_ids']) {
-      db.prepare(`DELETE FROM ${table} WHERE action_id IN (SELECT value FROM json_each(?))`).run(json([...redacted]));
-    }
-    const rewrite = db.prepare('UPDATE actions SET args=?,result=? WHERE id=?');
-    for (const args of quotes) rewrite.run(...args);
-    const redact = db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]',media_refs=NULL WHERE id=?");
-    const unlink = db.prepare('DELETE FROM sources WHERE owner_id=?');
-    for (const id of redacted) { redact.run(json({ redacted: true }), id); unlink.run(id); }
-    db.prepare("UPDATE action_resolutions SET evidence='[redacted]' WHERE id IN (SELECT value FROM json_each(?))").run(json(audits));
+  const clearLink = db.prepare('UPDATE person_links SET provenance=NULL WHERE person_a=? AND person_b=?');
+  for (const row of linked) clearLink.run(row.person_a!, row.person_b!);
+  const cleanTrace = db.prepare("UPDATE trace SET data=json_remove(data,'$.reason','$.sourceIds') WHERE id=?");
+  for (const row of linkTrace) cleanTrace.run(row.id!);
+  db.prepare("UPDATE trace SET data=json_set(data,'$.message','[redacted]') WHERE id IN (SELECT value FROM json_each(?))").run(json(diagnostics));
+  db.exec("DELETE FROM trace WHERE kind='thought_xray'");
+  for (const [id, message] of graph.actions.projected) writeActionMessage(db, id, message);
+  for (const table of ['action_messages', 'sent_message_ids']) {
+    db.prepare(`DELETE FROM ${table} WHERE action_id IN (SELECT value FROM json_each(?))`).run(json([...redacted]));
   }
-  return { apply, changes: { linked, linkTrace, audits, diagnostics, quotes, actions: [...redacted].sort() } };
+  const rewrite = db.prepare('UPDATE actions SET args=?,result=? WHERE id=?');
+  for (const args of quotes) rewrite.run(...args);
+  const redact = db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]',media_refs=NULL WHERE id=?");
+  const unlink = db.prepare('DELETE FROM sources WHERE owner_id=?');
+  for (const id of redacted) { redact.run(json({ redacted: true }), id); unlink.run(id); }
+  db.prepare("UPDATE action_resolutions SET evidence='[redacted]' WHERE id IN (SELECT value FROM json_each(?))").run(json(audits));
 }

@@ -1,11 +1,11 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { enqueueDrawingCleanup, hasDrawingFiles, ownershipVersion } from './drawing-files.js';
+import { enqueueDrawingCleanup, hasDrawingFiles } from './drawing-files.js';
 import { drawingIdPattern, drawingKeys } from '../../src/store/drawing-files.js';
 import { drawingReceipt } from '../../src/store/drawing-provenance.js';
 import { actionEdits, collectConfirmedSends } from './forget-redactions.js';
 import { readSetting } from '../../src/store/queries.js';
 import { messageCopies, type ConfirmedSends } from './quotes.js';
-import { digest, json, parse } from '../../src/store/schema.js';
+import { json, parse } from '../../src/store/schema.js';
 
 type Data = Record<string, any>;
 const carriesEvidence = (id: string) => id.startsWith('m:') || id.startsWith('e:');
@@ -21,12 +21,6 @@ export interface ForgetPreview {
   drawings: { active: string[]; archived: string[]; deleted: string[]; total: number };
   pendingDrawingTasks: string[];
   hasDrawings: boolean;
-  planVersion: string;
-}
-
-export interface ForgetConfirmation { planVersion?: string; deleteDrawings?: boolean }
-export class ForgetConflict extends Error {
-  constructor() { super('Obsolete or missing fixture preview'); }
 }
 
 /** Only the program's own structured records carry these edges. Do not interpret arbitrary App payloads. */
@@ -202,39 +196,24 @@ export function forgetGraph(db: DatabaseSync, root: string) {
   const drawings: ForgetPreview['drawings'] = { active: [], archived: [], deleted: [], total: 0 };
   const pending = new Set<string>();
   const files: string[] = [];
-  const revisions: unknown[] = [];
-  if (selected.has('state:activity')) revisions.push(['state:activity', readSetting(db, 'activityVersion')]);
   for (const id of selected) if (drawingIdPattern.test(id)) {
     const work = works.get(id);
     if (work) {
       drawings[work.deletedAt != null ? 'deleted' : work.archived ? 'archived' : 'active'].push(id);
       drawings.total++;
-      revisions.push([id, work.revision, digest(work)]);
     }
-    for (const [key, map] of tasks) if (object(map[id])) {
-      pending.add(id);
-      revisions.push([key, id, digest(map[id])]);
-    }
-    // An interrupted task can outlive both the pending map and its receipt. Legacy
-    // jobs require explicit review too, but only a file proof can authorize unlink.
+    for (const map of tasks.values()) if (object(map[id])) pending.add(id);
+    // An interrupted task can outlive both its pending map and its receipt.
     const residual = !work && !pending.has(id) && (Object.hasOwn(remnants, id) || hasDrawingFiles(db, id));
     if (residual) {
       drawings.deleted.push(id);
       drawings.total++;
     }
-    if (Object.hasOwn(remnants, id)) revisions.push(['remnant', id, remnants[id]]);
-    if (work || pending.has(id) || residual) {
-      files.push(id);
-      revisions.push([id, ownershipVersion(db, id)]);
-    }
+    if (work || pending.has(id) || residual) files.push(id);
   }
   const pendingDrawingTasks = [...pending];
   const summary = { affectedIds: [...selected], drawings, pendingDrawingTasks, hasDrawings: files.length > 0 };
   const resources = [...selected].filter(id => resource.test(id));
-  if (resources.length) {
-    revisions.push(...db.prepare('SELECT id,event_id FROM app_resources WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id')
-      .all(json(resources)));
-  }
   const applyResources = () => {
     if (resources.length) db.prepare('DELETE FROM app_resources WHERE id IN (SELECT value FROM json_each(?))').run(json(resources));
     const remove = hasTable(db, 'gallery_drawings') && db.prepare('DELETE FROM gallery_drawings WHERE id=?');
@@ -257,5 +236,5 @@ export function forgetGraph(db: DatabaseSync, root: string) {
     }
     enqueueDrawingCleanup(db, files);
   };
-  return { summary, selected, copies, actions, sends, revisions, applyResources, works, tasks };
+  return { summary, selected, copies, actions, sends, applyResources, works, tasks };
 }

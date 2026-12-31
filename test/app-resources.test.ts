@@ -234,7 +234,7 @@ test('declared custom media fields associate a gallery work with an action witho
     const mention = store.actions().find(action => action.args.photo === id)!;
     const preview = legacyV04(store).forgetPreview(origin.id);
     assert.equal(preview.hasDrawings, true);
-    legacyV04(store).forget(origin.id, { planVersion: preview.planVersion, deleteDrawings: true });
+    legacyV04(store).forget(origin.id, { deleteDrawings: true });
     assert.deepEqual(store.actionById(used!.id)!.result, { redacted: true });
     assert.deepEqual(store.actionById(mention.id)!.result, { ok: true });
   } finally {

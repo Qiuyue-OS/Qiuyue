@@ -264,7 +264,7 @@ test('Life verifies replies and drops forgotten evidence and deleted drawings ev
 
   const cache = store.setting('app:local_main:messages');
   const owners = store.setting('app:local_main:uploadOwners');
-  legacyV04(store).forget(source.id, { planVersion: legacyV04(store).forgetPreview(source.id).planVersion, deleteDrawings: true });
+  legacyV04(store).forget(source.id, { deleteDrawings: true });
   assert.equal(gallery.get(second), undefined);
   store.setSetting('app:local_main:messages', cache);
   store.setSetting('app:local_main:uploadOwners', owners);
@@ -380,7 +380,7 @@ test('Life bounds the timeline while verifying older reply targets outside the v
   assert.deepEqual(stories.map(s => s.id), [sent.id]);
   assert.deepEqual(stories[0]?.entries.map(m => m.text), ['Source', '0', 'Older message']);
   assert.deepEqual(stories[0]?.entries[0]?.media, [{ kind: 'image', url: '/api/apps/local_main/local-chat/media/' + token }]);
-  legacyV04(store).forget(photo.id, { planVersion: legacyV04(store).forgetPreview(photo.id).planVersion, deleteDrawings: true });
+  legacyV04(store).forget(photo.id, { deleteDrawings: true });
   assert.deepEqual(read().stories, []);
   assert.ok(store.event(original.id));
   legacyV04(store).forget(original.id);
@@ -423,7 +423,7 @@ test('Life keeps old artwork and verified replies across busy chat windows witho
   store.setAside([guest.id]);
   store.retain(1, Date.now() + 2 * 86_400_000);
   assert.deepEqual(read(), history);
-  legacyV04(store).forget(photo.id, { planVersion: legacyV04(store).forgetPreview(photo.id).planVersion, deleteDrawings: true });
+  legacyV04(store).forget(photo.id, { deleteDrawings: true });
   // Neither share has a verified participant after the original disappears.
   // A reply to the resident's own note cannot establish who received the edit.
   assert.deepEqual(read().stories, []);

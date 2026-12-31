@@ -903,7 +903,7 @@ for (const echoState of ['kept', 'expired', 'missing']) test(`forget follows Dis
     assert.ok(plan.affectedIds.includes(quoteDiary.id));
     assert.ok(plan.affectedIds.includes(history.sourceId));
     assert.ok(!plan.affectedIds.includes(reply.id));
-    legacyV04(store).forget(root.id, { planVersion: plan.planVersion, deleteDrawings: true });
+    legacyV04(store).forget(root.id, { deleteDrawings: true });
     assert.equal(store.messageById(chat, message.id), undefined);
     thought.generation = store.settings().generation;
     assert.equal((await read()).result, null);
