@@ -237,8 +237,6 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
 
   return html`<section class="participation" aria-labelledby="participation-title">
     <div class="participation-form">
-      <a class="participation-back" href="#/apps"><${Icon} name="previous" />${t('Apps & accounts', '应用与账号')}</a>
-      <h1 id="participation-title">${t('Group participation', '在群里，怎么参与？')}</h1>
       <fieldset class="participation-target" disabled=${Boolean(busy || review)}>
         <legend><${Icon} name="people" />${t('Group, channel or thread', '群聊、频道或话题')}</legend>
         ${(groups.size > 0 || picked) && html`<select value=${picked} aria-label=${t('Recent and configured conversations', '最近和已配置的会话')}
@@ -322,7 +320,13 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
   </section>`;
 }
 
-export function ParticipationPage({ overview, live: snapshot, stale, refresh, subtab, detail }) {
+export function ParticipationPage({ sections, ...props }) {
+  return html`<h1 id="participation-title" tabindex="-1">${t('Group participation', '在群里，怎么参与？')}</h1>
+    ${sections}
+    <${ParticipationSettings} ...${props} />`;
+}
+
+function ParticipationSettings({ overview, live: snapshot, stale, refresh, subtab, detail }) {
   const form = useConfigDraft();
   const { revision, live } = useCurrentLive(overview, snapshot);
   const recent = useAsync(async signal => {

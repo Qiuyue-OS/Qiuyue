@@ -170,3 +170,40 @@
 .health-fold[open] > summary.health-fold-summary strong::before {
   transform: rotate(90deg);
 }
+
+.eval-case-grid { margin-top: var(--space-row); }
+.eval-run-meta, .eval-detail { margin-top: var(--space-compact); }
+.eval-comparison { margin-top: 0; }
+.eval-failure { margin-top: var(--space-control); }
+.recent-picker > .row { margin-bottom: var(--space-item); }
+.recent-picker .clamp { margin-top: var(--space-tight); }
+.replay-note { margin: var(--space-compact) 0 0; }
+.replay-export { margin-top: var(--space-group); }
+
+.restore-missing { margin-top: var(--space-compact); }
+.restore-warnings { margin: var(--space-compact) 0 0; padding-left: var(--space-panel); }
+.restore-confirm { align-items: flex-start; }
+.restore-result { margin-bottom: var(--space-field); }
+.snapshot-row, .health-instance, .kernel-queue { gap: var(--space-control); }
+.snapshot-tags, .health-tags, .kernel-wake, .kernel-task-tile > .row.wrap { gap: var(--space-compact); }
+.snapshot-detail, .health-instance-error { margin-top: var(--space-tight); }
+.snapshot-pruned { margin: var(--space-item) 0 0; }
+.health-empty { margin: 0; }
+.health-recall, .kernel-jobs-section > .table-wrap { margin-top: var(--space-control); }
+.kernel-task-actions { margin-top: auto; }
+.kernel-jobs-section > p { margin: var(--space-control) 0 0; }
+
+.receipt-text, .receipt-summary { overflow-wrap: anywhere; }
+.receipt-json {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: clamp(110px, 16vh, 220px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  padding: var(--space-item);
+  border-radius: var(--radius-control);
+  margin: var(--space-control) 0 0;
+}
+.receipt-warning { margin-bottom: var(--space-row); }
+.receipt-summary { margin-top: var(--space-tight); }
+.receipt-lookup { margin-top: var(--space-field); }

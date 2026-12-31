@@ -285,7 +285,7 @@ export function Toggle({ value, onChange, disabled, label, id, accessibleName })
 }
 export function Badge({ kind = '', children, title }) { return html`<span title=${title} class=${`badge ${kind}`.trim()}>${children}</span>`; }
 export function PageHeader({ title, description, children }) {
-  return html`<header class="page-head"><div class="page-head-copy"><h1>${title}</h1>${description ? html`<p class="page-description">${description}</p>` : null}</div><div class="row wrap page-head-actions">${children}</div></header>`;
+  return html`<header class="page-head"><div class="page-head-copy"><h1 tabindex="-1">${title}</h1>${description ? html`<p class="page-description">${description}</p>` : null}</div><div class="row wrap page-head-actions">${children}</div></header>`;
 }
 export function StatTile({ label, value, sub, kind = '', badge, meter }) {
   return html`<div class=${`stat ${kind}`.trim()}>
@@ -359,7 +359,7 @@ function unlockPageScroll() {
   savedPageScroll = null;
 }
 
-export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, closeOnBackdrop = true, suspendParent = false, class: extra = '' }) {
+export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, children, footer, wide, busy = false, closeOnBackdrop = true, suspendParent = false, restoreFocus = () => true, class: extra = '' }) {
   const dialog = useRef(null);
   const hostRef = useRef(null);
   const focusedRef = useRef(false);
@@ -418,7 +418,7 @@ export function Modal({ title, ariaLabel, headerBadge, headerActions, onClose, c
       if (index >= 0) openDialogs.splice(index, 1);
       if (!openDialogs.length) unlockPageScroll();
       if (parent) parent.hidden = false;
-      if (top && previous?.isConnected) previous.focus({ preventScroll: true });
+      if (top && previous?.isConnected && restoreFocus()) previous.focus({ preventScroll: true });
     };
   }, []);
 

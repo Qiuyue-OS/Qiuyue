@@ -5,6 +5,29 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { api } from '../src/webui/public/lib.js';
+import { groups, parseRoute } from '../src/webui/public/routes.js';
+
+test('workbench pages share ten menu entries and preserve dependent addresses and legacy links', () => {
+  assert.deepEqual(groups.map(group => group.items.map(item => item.id)), [
+    ['overview', 'conversations', 'chronicle', 'memories'],
+    ['apps', 'models', 'persona', 'config'],
+    ['analytics', 'workbench'],
+  ]);
+  for (const [parent, child] of [['apps', 'participation'], ['chronicle', 'gallery'], ['config', 'access']]) {
+    for (const id of [parent, child]) {
+      const route = parseRoute('#/' + id);
+      assert.ok(route.page);
+      assert.equal(route.page.id, id);
+      assert.equal(route.entryId, parent);
+      assert.deepEqual(route.sections.map(item => item.id), [parent, child]);
+      assert.equal(route.replace, undefined);
+    }
+  }
+  assert.deepEqual(parseRoute('#/prompt'), parseRoute('#/persona/prompt'));
+  assert.deepEqual(parseRoute('#/plugins/view:desk'), { ...parseRoute('#/apps/view:desk'), replace: '#/apps/view:desk' });
+  assert.deepEqual(parseRoute('#/unknown'), parseRoute(''));
+  assert.equal(parseRoute('#/participation/local/desk').detail, 'desk');
+});
 
 test('a non-JSON 200 cannot confirm a write and a timed out request is never repeated', async t => {
   const mock = t.mock.method(globalThis, 'fetch', async () => new Response('<html>Offline</html>'));

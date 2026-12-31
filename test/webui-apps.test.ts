@@ -25,6 +25,8 @@ import {
   safeAudioUrl,
   safeExternalUrl,
 } from '../src/webui/public/pages/apps.js';
+import { PageSections } from '../src/webui/public/navigation.js';
+import { parseRoute } from '../src/webui/public/routes.js';
 import { dialogModule } from '../src/webui/public/pages/apps/dialog.js';
 import { inspectConfig } from '../src/webui/inspect.js';
 import { WebUi } from '../src/webui/server.js';
@@ -938,7 +940,8 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       lib.setLang(lang);
 
       // 1. Render AppsPage & verify cards, category bar, templates, and modals
-      render(lib.html`<${AppsPage} />`, mountRoot);
+      const sections = lib.html`<${PageSections} route=${parseRoute('#/apps')} />`;
+      render(lib.html`<${AppsPage} sections=${sections} />`, mountRoot);
       await waitUntil(() => root.innerHTML.includes('qq_main'), `${lang}: qq_main card rendered`);
       const htmlText = root.innerHTML;
       assert.ok(htmlText.includes('telegram_main'), `${lang}: telegram_main card rendered`);
@@ -947,7 +950,7 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.ok(htmlText.includes(lang === 'zh' ? '应用与账号' : 'Apps &amp; accounts'), `${lang}: page heading`);
       assert.ok(htmlText.includes(lang === 'zh' ? '线上生活' : 'Social'), `${lang}: social category filter`);
       assert.ok(htmlText.includes(lang === 'zh' ? '添加应用' : 'Add Apps'), `${lang}: unified catalog tab`);
-      assert.ok(root.querySelector('.page-head a[href="#/participation"]'), 'group policy setup is available before connecting any accounts');
+      assert.ok(root.querySelector('.page-sections a[href="#/participation"]'), 'group policy setup is available before connecting any accounts');
       assert.ok(root.querySelector('.app-card a[href="#/participation/telegram/telegram_main"]'), 'disabled chat accounts can configure rules');
       assert.equal(root.querySelector('.app-card a[href*="bili_main"]'), null);
 

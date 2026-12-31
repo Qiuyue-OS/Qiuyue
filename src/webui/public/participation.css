@@ -22,19 +22,12 @@
   outline-offset: 3px;
   box-shadow: none;
 }
-.participation-back, .participation-target legend, .participation-sample h2 {
+.participation-target legend, .participation-sample h2 {
   display: flex;
   align-items: center;
   gap: .65em;
 }
-.participation-back { width: fit-content; text-decoration: none; font-size: var(--type-body); }
 .participation .ui-icon { width: 1.25em; height: 1.25em; flex: none; }
-.participation h1 {
-  font: 600 var(--type-display)/1.2 var(--serif);
-  letter-spacing: -.018em;
-  margin: var(--space-panel) 0 var(--space-block);
-  text-wrap: balance;
-}
 .participation fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
 .participation-target legend { padding: 0 0 var(--space-control); font-weight: 600; }
 .participation-target :is(input, select) {

@@ -762,7 +762,14 @@ export function ModelsPage(props) {
   // Never drop an existing draft or silently enter initial setup after file loss.
   const configured = useRef(false);
   if (props.overview?.onboarding?.configExists !== false) configured.current = true;
-  return configured.current ? html`<${ConfiguredModels} ...${props} />` : html`<${SetupSignIn} overview=${props.overview} />`;
+  const title = t('Models & credentials', '模型与凭据');
+  if (!configured.current) return html`<${PageHeader} title=${title} /><${SetupSignIn} overview=${props.overview} />`;
+  return html`
+    <${PageHeader} title=${title}
+      description=${t('Tests use the selected credential. Restart to apply saved changes.', '测试使用所选凭据。保存后重启生效。')}>
+      <a class="button ghost" href="#/workbench/eval">${t('Evaluate models', '模型评测')} ↗</a>
+    <//>
+    <${ConfiguredModels} ...${props} />`;
 }
 
 function ConfiguredModels({ subtab, refresh, overview, stale }) {
@@ -862,10 +869,6 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const reviewTargets = assignments ? [{ label: t('Review', '复盘'), model: assignments.review.thinking, source: assignments.review.thinkingSource }] : [];
   const summaryTargets = assignments ? ['main', 'review'].map(owner => ({ label: owner === 'main' ? t('Primary context', '主思考上下文') : t('Review context', '复盘上下文'), model: { ...assignments[owner].compaction, thinkingLevel: assignments[owner].compactionThinkingLevel }, source: assignments[owner].compactionSource })) : [];
   return html`
-    <${PageHeader} title=${t('Models & credentials', '模型与凭据')}
-      description=${t('Tests use the selected credential. Restart to apply saved changes.', '测试使用所选凭据。保存后重启生效。')}>
-      <a class="button ghost" href="#/workbench/eval">${t('Evaluate models', '模型评测')} ↗</a>
-    <//>
     <${ModelTabs} value=${tab} onChange=${setTab} tabs=${[
       ['main', t('Primary', '主模型')], ['credentials', t('Credentials', '凭据'), secrets.data.entries.length],
       ['providers', t('Providers', '供应商')], ['review', t('Review', '记忆复盘')], ['compaction', t('Compaction', '上下文压缩')],

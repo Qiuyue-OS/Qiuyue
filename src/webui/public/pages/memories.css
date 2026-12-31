@@ -317,3 +317,16 @@
 .tech-field [role="status"]:empty { display: none; }
 .tech-details > summary:focus-visible, .tech-field button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .pagination-bar { margin-top: var(--space-compact); }
+
+.diary-total { margin-left: auto; }
+.people-list-head > .row { margin-top: var(--space-control); }
+.person-capacity { margin-top: var(--space-field); }
+.person-budgets { margin-top: var(--space-item); }
+.person-accounts { margin-bottom: var(--space-field); }
+.person-link-target { flex: 1; min-width: min(220px, 100%); }
+.folded-index-box > .row { margin-bottom: var(--space-item); }
+.folded-index-box h3 { margin: 0; }
+.person-memory { margin: var(--space-compact) 0 0; }
+.person-conversations { margin: 0 0 var(--space-row); }
+.person-message { margin: var(--space-small) 0 0; }
+.person-history { margin: var(--space-tight) 0 0; }

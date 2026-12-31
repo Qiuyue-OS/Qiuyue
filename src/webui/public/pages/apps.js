@@ -32,7 +32,7 @@ export function AppViewModal(props) {
   return html`<${AppView} key=${props.instance.instanceId} ...${props} live=${live} revision=${revision} />`;
 }
 
-export function AppsPage({ overview, live, refresh, subtab, stale, accessLost } = {}) {
+export function AppsPage({ sections, overview, live, refresh, subtab, stale, accessLost } = {}) {
   const info = useAsync(signal => api('/api/apps', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
@@ -101,7 +101,8 @@ export function AppsPage({ overview, live, refresh, subtab, stale, accessLost } 
   });
   const { unifiedCatalog, writePending, updates, setPkgError } = catalog;
 
-  if (!info.data) return html`<${Loading} state=${info} />`;
+  const title = t('Apps & accounts', '应用与账号');
+  if (!info.data) return html`<${PageHeader} title=${title} />${sections}<${Loading} state=${info} />`;
 
   const data = info.data;
   const instances = (data.instances ?? []).map(inst => {
@@ -204,15 +205,14 @@ export function AppsPage({ overview, live, refresh, subtab, stale, accessLost } 
   const activeCategoryCounts = categoryCounts(activeTab === 'active' ? instances : unifiedCatalog);
 
   return html`
-    <${PageHeader}
-      title=${t('Apps & accounts', '应用与账号')}
+    <${PageHeader} title=${title}
       description=${t(`${enabled} enabled · ${disabled} off`, `已启用 ${enabled} 个，已停用 ${disabled} 个`)}>
-      <a class="button ghost" href="#/participation"><${Icon} name="people" />${t('Group participation', '群聊参与')}</a>
       ${data.daemonRunning ? html`<button disabled=${!canHotReload || writePending} onClick=${() => handleReload('all')}>
         <${Icon} name="refresh" />${reloadingTarget === 'all' ? t('Reloading…', '重载中…') : t('Hot-reload all', '全部热重载')}
       </button>` : null}
       <button class="primary" disabled=${writePending} onClick=${() => setAddingAppId('')}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>
     <//>
+    ${sections}
     ${info.error ? html`<${Loading} state=${info} />` : null}
     ${secrets.error ? html`<${Loading} state=${secrets} />` : null}
 

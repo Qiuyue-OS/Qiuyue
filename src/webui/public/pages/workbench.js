@@ -142,7 +142,7 @@ function EvalWorkbench({ overview }) {
             <button type="button" class="ghost tiny" onClick=${() => setSelectedCases([])}>${t('Clear', '清空')}</button>
           </div>` : null}
         </div>
-        ${pickerOpen ? html`<div class="eval-case-grid" style="margin-top:14px">
+        ${pickerOpen ? html`<div class="eval-case-grid">
           ${allCases.map(item => {
             const checked = (selectedCases ?? []).includes(item.id);
             return html`<label key=${item.id} class=${`eval-case-chip ${checked ? 'checked' : ''}`}>
@@ -178,7 +178,7 @@ function EvalWorkbench({ overview }) {
                     <${Badge} kind=${entry.ok ? 'ok' : entry.score >= 0.7 ? 'warn' : 'bad'}>${entry.passed}/${entry.total} · ${percent(entry.score, 0)}<//>
                   </span>
                 </div>
-                <div class="row between wrap muted small" style="margin-top:6px">
+                <div class="row between wrap muted small eval-run-meta">
                   <span class="mono">${fullDate(entry.at)} · ${entry.role} · ${duration(entry.ms)}</span>
                   <span class="row">
                     ${!isSelected ? html`<button type="button" class=${`ghost tiny ${isBaseline ? 'active-chip' : ''}`} onClick=${() => setCompareId(isBaseline ? null : entry.runId)}>
@@ -198,7 +198,7 @@ function EvalWorkbench({ overview }) {
           : active ? html`<span class="mono">${active.provider}/${active.modelId}${evalBilling(active)} · ${active.role} · ${fullDate(active.at)}</span>` : null}
         actions=${baseline ? html`<button class="ghost tiny" onClick=${() => setCompareId(null)}>${t('Exit diff', '退出对比')}</button>` : null}>
         ${!active ? html`<p class="muted small">${t('Select a report to see results, tool calls and replies.', '选择评测记录，查看各项结果、工具调用和回复。')}</p>`
-          : baseline ? html`<div class="table-wrap" style="margin-top:0"><table class="table small">
+          : baseline ? html`<div class="table-wrap eval-comparison"><table class="table small">
             <thead><tr>
               <th>${t('Case', '用例')}</th>
               <th>${t('Baseline', '基线')}</th>
@@ -221,9 +221,9 @@ function EvalWorkbench({ overview }) {
                 </span>
                 <span class="muted small mono">${res.ms} ms</span>
               </div>
-              ${res.failure ? html`<p class="note error small" style="margin-top:8px">${res.failure}</p>` : null}
-              ${res.notes?.length ? html`<div class="small muted" style="margin-top:6px">${res.notes.join(' · ')}</div>` : null}
-              ${res.toolCalls?.length ? html`<div class="small mono muted" style="margin-top:6px">${t('Tools:', '调用工具：')} ${res.toolCalls.join(', ')}</div>` : null}
+              ${res.failure ? html`<p class="note error small eval-failure">${res.failure}</p>` : null}
+              ${res.notes?.length ? html`<div class="small muted eval-detail">${res.notes.join(' · ')}</div>` : null}
+              ${res.toolCalls?.length ? html`<div class="small mono muted eval-detail">${t('Tools:', '调用工具：')} ${res.toolCalls.join(', ')}</div>` : null}
               ${res.replies?.length ? html`<div class="small pre eval-reply">${res.replies.join('\n---\n')}</div>` : null}
             </div>`)}
           </div>`}
@@ -269,7 +269,7 @@ function ReplayWorkbench() {
         <button class="primary" onClick=${() => setCaptureSeed({})}>${t('+ New case', '+ 新建用例')}</button>`}>
 
       ${showRecent ? html`<div class="recent-picker">
-        <div class="row between" style="margin-bottom:10px">
+        <div class="row between">
           <strong class="small">${t('Recent events', '近期事件')}</strong>
           <button class="ghost tiny" onClick=${recentState.reload}>${t('Refresh', '刷新')}</button>
         </div>
@@ -283,7 +283,7 @@ function ReplayWorkbench() {
                   preview: { sender: ev.actorName, conversation: ev.conversation, conversationName: ev.conversationName, text: ev.text, eventKind: ev.kind },
                 })}>${t('Capture', '收藏为用例')}</button>
               </div>
-              <div class="small muted clamp" style="margin-top:4px">${ev.text}</div>
+              <div class="small muted clamp">${ev.text}</div>
             </div>`)}</div>`}
       </div>` : null}
 
@@ -316,10 +316,10 @@ function ReplayWorkbench() {
               ${draft.gold.length ? html`<span>gold: ${draft.gold.join(', ')}</span>` : null}
               ${draft.query ? html`<span>query: "${draft.query}"</span>` : null}
             </div>
-            ${draft.note ? html`<p class="small" style="margin:6px 0 0">${draft.note}</p>` : null}
+            ${draft.note ? html`<p class="small replay-note">${draft.note}</p>` : null}
           </article>`)}
         </div>
-        <details style="margin-top:16px">
+        <details class="replay-export">
           <summary>${t(`Export JSON preview (${drafts.length} cases · qiuyue replay compatible)`, `导出 JSON 预览（${drafts.length} 条 · 兼容 qiuyue replay）`)}</summary>
           <pre class="preview">${exportJson}</pre>
         </details>
@@ -350,7 +350,7 @@ function HotBackupModal({ onClose, onDone }) {
   return html`<${Modal} title=${t('Create online hot backup', '创建在线热备份')} onClose=${() => { if (!busy) onClose(); }}
     footer=${html`<button class="ghost" disabled=${busy} onClick=${onClose}>${t('Cancel', '取消')}</button><button class="primary" disabled=${busy} onClick=${run}>${busy ? t('Backing up…', '备份中…') : t('Create backup now', '立即创建热备份')}</button>`}>
     <p class="note ok">${t('Back up memories, settings, persona, gallery and app data while the service runs. API keys and credential files are excluded.', '无需停机。备份包含记忆、配置、人设、画廊和应用数据，不含 API 密钥和凭据文件。')}</p>
-    <div class="fields" style="margin-top:0">
+    <div class="fields">
       <div class="field wide">
         <div class="field-label"><label>${t('Destination directory (optional)', '备份目录（可选）')}</label></div>
         <input class="mono" value=${out} placeholder=${t('Default: backups/ beside life.sqlite', '默认：life.sqlite 同级 backups/ 目录')} onInput=${event => setOut(event.currentTarget.value)} spellcheck="false" />
@@ -431,20 +431,20 @@ function RestoreSnapshotModal({ snapshot, daemonRunning, onClose, onRestored }) 
       ` : plan ? html`<div class="stack-sm">
         <div class="compact-list-item">
           <div class="small"><strong>${t('Restore preview (dry-run verified)', '恢复预演（校验通过）')}</strong></div>
-          <div class="small muted" style="margin-top:4px">
+          <div class="small muted snapshot-detail">
             ${t(
               `${plan.files?.length ?? 0} core file(s) · ${plan.drawings?.count ?? 0} drawing(s) · ${plan.appsData?.instances?.length ?? 0} app instance data folder(s)`,
               `${plan.files?.length ?? 0} 个核心文件 · ${plan.drawings?.count ?? 0} 件画廊文件 · ${plan.appsData?.instances?.length ?? 0} 个应用数据目录`,
             )}
           </div>
-          ${plan.missingApps?.length ? html`<div class="small warn-text" style="margin-top:6px">
+          ${plan.missingApps?.length ? html`<div class="small warn-text restore-missing">
             ${t('Missing external apps to install after restore:', '恢复后需安装以下外部应用包：')} <span class="mono">${plan.missingApps.join(', ')}</span>
           </div>` : null}
-          ${plan.warnings?.length ? html`<ul class="small muted" style="margin:6px 0 0;padding-left:18px">
+          ${plan.warnings?.length ? html`<ul class="small muted restore-warnings">
             ${plan.warnings.map((w, idx) => html`<li key=${idx}>${w}</li>`)}
           </ul>` : null}
         </div>
-        <label class="check" style="align-items:flex-start">
+        <label class="check restore-confirm">
           <input type="checkbox" checked=${confirmed} disabled=${busy} onChange=${event => setConfirmed(event.currentTarget.checked)} />
           <span class="small">${t(
             'I confirm the service is stopped and agree to replace the data listed above.',
@@ -468,25 +468,25 @@ function LifeSnapshotsCard({ backupsState, daemonRunning, onBackup, onSelectRest
       <button class="primary tiny" disabled=${!daemonRunning} title=${daemonRunning ? '' : t('Start the daemon to run an online hot backup', '请先启动常驻进程以执行在线热备份')} onClick=${onBackup}>${t('Hot backup…', '在线热备份…')}</button>
       <button type="button" class="ghost tiny" disabled=${backupsState.loading} onClick=${backupsState.reload}>${t('Refresh', '刷新')}</button>
     `}>
-    ${lastRestore ? html`<div class="note ok" style="margin-bottom:12px">
-      <div class="row between wrap" style="gap:8px">
+    ${lastRestore ? html`<div class="note ok restore-result">
+      <div class="row between wrap snapshot-row">
         <strong>${t('Snapshot restored successfully', '生命快照已恢复完成')}</strong>
         <button type="button" class="ghost tiny" onClick=${onDismissRestore}>${t('Dismiss', '收起')}</button>
       </div>
-      <div class="small" style="margin-top:4px">
+      <div class="small snapshot-detail">
         ${t('Database integrity verified. You can start the service.', '数据库完整性校验通过，可启动常驻进程。')}
         ${lastRestore.safetyBackupDir ? html` <span class="muted">${t('Safety backup:', '恢复前自动备份：')} <span class="mono">${lastRestore.safetyBackupDir}</span></span>` : null}
       </div>
     </div>` : null}
 
     ${!backupsState.data ? html`<${Loading} state=${backupsState} />` : !items.length ? html`
-      <p class="muted small" style="margin:0">${daemonRunning
+      <p class="muted small health-empty">${daemonRunning
         ? t('No Life Snapshots in this folder.', '当前目录下暂无生命快照。')
         : t('No Life Snapshots in this folder. Start the service to create a hot backup.', '当前目录下暂无生命快照。启动常驻服务后可创建在线热备份。')}</p>
     ` : html`<div class="compact-list">
       ${items.map(snap => html`<div key=${snap.id} class="compact-list-item">
-        <div class="row between wrap" style="gap:8px">
-          <div class="row wrap small" style="gap:6px;min-width:0">
+        <div class="row between wrap snapshot-row">
+          <div class="row wrap small snapshot-tags">
             <strong class="mono">${snap.id}</strong>
             ${snap.version ? html`<${Badge} kind="info">v${snap.version}<//>` : null}
             ${snap.kind === 'safety' ? html`<${Badge}>${t('Safety backup', '安全备份')}<//>` : null}
@@ -501,14 +501,14 @@ function LifeSnapshotsCard({ backupsState, daemonRunning, onBackup, onSelectRest
             ${t('Restore…', '恢复快照…')}
           </button>
         </div>
-        <div class="row wrap small muted" style="gap:10px;margin-top:4px">
+        <div class="row wrap small muted snapshot-detail">
           <span class="mono">${fullDate(snap.createdAt)}</span>
           ${snap.totalBytes != null ? html`<span>${t('Total', '总计')} ${formatBytes(snap.totalBytes)}</span>` : null}
           ${snap.databaseBytes != null ? html`<span>${t('DB', '数据库')} ${formatBytes(snap.databaseBytes)}</span>` : null}
           ${snap.drawings ? html`<span>${t(`${snap.drawings.count} drawing(s)`, `${snap.drawings.count} 张画作`)}</span>` : null}
           ${snap.appsData ? html`<span>${t(`${snap.appsData.instances?.length ?? 0} app data`, `${snap.appsData.instances?.length ?? 0} 个应用数据`)}</span>` : null}
         </div>
-        ${snap.error ? html`<div class="small error" style="margin-top:4px">${snap.error}</div>` : null}
+        ${snap.error ? html`<div class="small error snapshot-detail">${snap.error}</div>` : null}
       </div>`)}
     </div>`}
   <//>`;
@@ -599,12 +599,12 @@ function KernelTasksCard({ tasksState, embedded = false }) {
     ${embedded ? html`<div class="health-fold-toolbar">${headerActions}</div>` : null}
     <div class="kernel-task-grid">
       ${taskRows.map(task => html`<div key=${task.id} class=${`kernel-task-tile ${task.active ? 'is-active' : ''}`}>
-        <div class="row between wrap" style="gap:6px">
+        <div class="row between wrap">
           <strong class="small">${task.title}</strong>
           <${Badge} kind=${task.active ? 'info' : ''}>${task.active ? t('Active', '执行中') : t('Idle', '空闲')}<//>
         </div>
         ${task.active ? html`<div class="small muted">${task.detail}${task.startedAt ? ` · ${duration(Date.now() - task.startedAt)}` : ''}</div>` : null}
-        <div class="row between" style="margin-top:auto">
+        <div class="row between kernel-task-actions">
           <span class="mono small muted">${task.active && task.startedAt ? time(task.startedAt, false) : '—'}</span>
           <button type="button" class="ghost tiny danger"
             disabled=${!canCancel || !task.active}
@@ -619,7 +619,7 @@ function KernelTasksCard({ tasksState, embedded = false }) {
     <div class="kernel-meta-strip">
       <div class="kernel-meta-box">
         <span class="kernel-meta-label">${t('Rest & next wake', '休息与下次唤醒')}</span>
-        <div class="row wrap small" style="gap:6px">
+        <div class="row wrap small kernel-wake">
           <${Badge} kind=${rest.resting ? 'warn' : 'ok'}>${rest.resting ? t('Resting', '休息中') : t('Awake', '清醒')}<//>
           ${rest.resting && rest.restingSince ? html`<span class="muted">${t('since', '始于')} ${duration(Date.now() - rest.restingSince)}</span>` : null}
           ${rest.nextWake ? html`<span class="muted">· ${t('Next:', '下次:')} <strong>${rest.nextWake.title}</strong> (${time(rest.nextWake.dueAt, false)})</span>` : html`<span class="muted">· ${t('No wake scheduled', '无待执行唤醒')}</span>`}
@@ -627,7 +627,7 @@ function KernelTasksCard({ tasksState, embedded = false }) {
       </div>
       <div class="kernel-meta-box">
         <span class="kernel-meta-label">${t('Event queue', '内核事件队列')}</span>
-        <div class="row wrap small mono" style="gap:8px">
+        <div class="row wrap small mono kernel-queue">
           <span>${t('waking', '唤醒')}: <strong>${number(queue.waking)}</strong></span>
           <span>${t('ambient', '环境')}: <strong>${number(queue.ambient)}</strong></span>
           <span>${t('processing', '处理中')}: <strong>${number(queue.processing)}</strong></span>
@@ -637,8 +637,8 @@ function KernelTasksCard({ tasksState, embedded = false }) {
     </div>
 
     <details class="kernel-jobs-section" open=${appJobs.some(job => job.running || job.failures > 0)}>
-      <summary class="small muted" style="cursor:pointer">${t(`App background jobs (${appJobs.length})`, `应用后台作业（${appJobs.length}）`)}</summary>
-      ${appJobs.length ? html`<div class="table-wrap" style="margin-top:8px">
+      <summary class="small muted">${t(`App background jobs (${appJobs.length})`, `应用后台作业（${appJobs.length}）`)}</summary>
+      ${appJobs.length ? html`<div class="table-wrap">
         <table class="table small">
           <thead>
             <tr>
@@ -667,7 +667,7 @@ function KernelTasksCard({ tasksState, embedded = false }) {
             </tr>`)}
           </tbody>
         </table>
-      </div>` : html`<p class="muted small" style="margin:8px 0 0">${tasks.running ? t('No app background jobs registered.', '当前没有应用后台作业。') : t('Start the daemon to inspect live background jobs.', '启动服务后可查看应用后台作业。')}</p>`}
+      </div>` : html`<p class="muted small">${tasks.running ? t('No app background jobs registered.', '当前没有应用后台作业。') : t('Start the daemon to inspect live background jobs.', '启动服务后可查看应用后台作业。')}</p>`}
     </details>
 
     ${confirmTarget ? html`<${Modal}
@@ -725,7 +725,7 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
       </button>` : null}`}>
     ${error ? html`<p class="note error" role="alert">${error}</p>` : null}
     ${!action ? html`<${Loading} state=${detail} />` : html`<div class="stack">
-      <div style="overflow-wrap:anywhere">
+      <div class="receipt-text">
         <div class="row wrap"><${Badge} kind=${unresolved ? 'warn' : action.status === 'success' ? 'ok' : 'bad'}>${action.status}<//>
           <strong class="mono">${action.kind}</strong><span class="small muted">${fullDate(action.createdAt)}</span></div>
         <div class="small mono muted">${action.id}</div>
@@ -734,16 +734,16 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
       </div>
       <details open>
         <summary>${t('Arguments and recorded receipt', '请求参数与已记录的收据')}</summary>
-        <pre class="small mono" tabindex="0" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:clamp(110px,16vh,220px);overflow:auto;border:1px solid var(--line);padding:10px;border-radius:8px;margin:8px 0 0">${JSON.stringify({ args: action.args, result: action.result }, null, 2)}</pre>
+        <pre class="small mono receipt-json" tabindex="0">${JSON.stringify({ args: action.args, result: action.result }, null, 2)}</pre>
       </details>
       ${detail.data.resolutions.map(entry => html`<div key=${entry.id} class="compact-list-item">
         <strong>${t('Resolution audit', '结案审计')}</strong>
         <div class="small mono">${entry.beforeStatus} → ${entry.afterStatus} · ${entry.reasonCode}</div>
         <div class="small muted">${fullDate(entry.resolvedAt)} · ${entry.operator} · ${entry.id}</div>
-        <div class="small pre" style="overflow-wrap:anywhere">${entry.evidence}</div>
+        <div class="small pre receipt-text">${entry.evidence}</div>
       </div>`)}
       ${unresolved ? html`<div>
-        <div class="note warn" style="margin-bottom:14px">${t(
+        <div class="note warn receipt-warning">${t(
           'Verify on the target platform. If the result is uncertain or pending, leave it unresolved. Recording a result does not resend the request.',
           '请先在目标平台核实结果。结果不明或可能延迟生效时，请保留未确认状态。结案不会重发请求。'
         )}</div>
@@ -790,7 +790,7 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = fals
           <span class="row wrap"><${Badge} kind="bad">unknown<//><strong class="mono small">${action.kind}</strong></span>
           <span class="muted small mono">${fullDate(action.createdAt)}</span>
         </div>
-        <div class="small muted" style="margin-top:4px;overflow-wrap:anywhere">${action.conversationName ?? action.conversation ?? '—'} · ${action.resultSummary}</div>
+        <div class="small muted receipt-summary">${action.conversationName ?? action.conversation ?? '—'} · ${action.resultSummary}</div>
         <div class="row between wrap">
           <button class="link mono small" onClick=${() => setSelected(action.id)}>${action.id}</button>
           <button class="ghost tiny" onClick=${() => setSelected(action.id)}>${t('Verify and resolve…', '核实并结案…')}</button>
@@ -803,7 +803,7 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = fals
       <span class="muted small">${data ? `${offset + 1}–${offset + data.items.length} / ${data.total}` : ''}</span>
       <button class="ghost tiny" disabled=${!data || offset + limit >= data.total || page.loading} onClick=${() => setOffset(offset + limit)}>${t('Next', '下一页')}</button>
     </div>` : null}
-    <form class="row wrap" style="margin-top:12px" onSubmit=${e => { e.preventDefault(); if (lookup.trim()) setSelected(lookup.trim()); }}>
+    <form class="row wrap receipt-lookup" onSubmit=${e => { e.preventDefault(); if (lookup.trim()) setSelected(lookup.trim()); }}>
       <input class="spacer mono small" aria-label=${t('Action ID', '行动 ID')} placeholder=${t('Action ID', '行动 ID')} value=${lookup} onInput=${e => setLookup(e.currentTarget.value)} />
       <button class="ghost tiny" type="submit" disabled=${!lookup.trim()}>${t('View audit', '查看审计')}</button>
     </form>
@@ -1002,7 +1002,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
         <div><span>${t('Operator files included', '包含配置文件')}</span><span class="mono small">${(lastBackup.manifest?.files ?? []).join(', ') || '—'}</span></div>
         <div><span>${t('Excluded', '未备份')}</span><span class="mono small">${(lastBackup.manifest?.excluded ?? []).join(', ') || 'credentialsFile'}</span></div>
       </div>
-      ${lastBackup.pruned?.length ? html`<p class="muted small" style="margin:10px 0 0">${t(`Rotated & pruned ${lastBackup.pruned.length} older backup(s).`, `已按保留策略清理 ${lastBackup.pruned.length} 份旧备份。`)}</p>` : null}
+      ${lastBackup.pruned?.length ? html`<p class="muted small snapshot-pruned">${t(`Rotated & pruned ${lastBackup.pruned.length} older backup(s).`, `已按保留策略清理 ${lastBackup.pruned.length} 份旧备份。`)}</p>` : null}
     <//>` : null}
 
     <${LifeSnapshotsCard}
@@ -1049,7 +1049,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
         ${appsHealth ? html`<details class="health-fold app-health" open=${hasAppIssue}>
           <summary class="card health-fold-summary">
             <strong>${t('App runtime health', '应用运行健康状态')}</strong>
-            <span class="row wrap" style="gap:6px">
+            <span class="row wrap health-tags">
               <${Badge} kind="ok">${appsHealth.running} / ${appsHealth.total} ${t('running', '运行中')}<//>
               ${appsHealth.failed > 0 ? html`<${Badge} kind="bad">${appsHealth.failed} ${t('failed', '异常')}<//>` : null}
               ${appsHealth.restartRequired > 0 ? html`<${Badge} kind="warn">${appsHealth.restartRequired} ${t('restart required', '待重启')}<//>` : null}
@@ -1063,8 +1063,8 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
               ${appsHealth.items.map(app => {
                 const badge = appHealthBadge(app.state);
                 return html`<div key=${app.instanceId} class="compact-list-item">
-                  <div class="row between wrap" style="gap:8px">
-                    <span class="row wrap small" style="gap:6px">
+                  <div class="row between wrap health-instance">
+                    <span class="row wrap small health-tags">
                       <strong class="mono">${app.instanceId}</strong>
                       <span class="muted mono">(${app.appId})</span>
                       <${Badge} kind=${badge.kind}>${badge.label}<//>
@@ -1072,10 +1072,10 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
                       ${app.failures > 0 ? html`<${Badge} kind="warn">${t(`${app.failures} failure(s)`, `${app.failures} 次失败`)}<//>` : null}
                     </span>
                   </div>
-                  ${app.error ? html`<div class="small error" style="margin-top:4px">${app.error}</div>` : null}
+                  ${app.error ? html`<div class="small error health-instance-error">${app.error}</div>` : null}
                 </div>`;
               })}
-            </div>` : html`<p class="muted small" style="margin:0">${t('No app instances reported.', '暂无应用实例记录。')}</p>`}
+            </div>` : html`<p class="muted small health-empty">${t('No app instances reported.', '暂无应用实例记录。')}</p>`}
           <//></div>
         </details>` : null}
 
@@ -1105,7 +1105,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
                 </div>
                 <div class="meter"><span class=${s.status === 'bad' ? 'bad' : s.status === 'warn' ? 'warn' : ''} style=${`width:${Math.min(100, Math.round(s.ratio * 100))}%`}></span></div>
               </div>`)}
-            </div>` : html`<p class="muted small" style="margin:0">${t('No active development scopes recorded.', '尚无活跃的发展作用域。')}</p>`}
+            </div>` : html`<p class="muted small health-empty">${t('No active development scopes recorded.', '尚无活跃的发展作用域。')}</p>`}
           <//></div>
         </details>
 
@@ -1122,7 +1122,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
                 <span class="mono">${data.embeddingIndex.indexedCount} / ${data.embeddingIndex.recallableTotal} (${percent(indexedRatio, 0)})</span>
               </div>
               <div class="meter"><span class=${data.embeddingIndex.enabled && data.embeddingIndex.unindexedCount > 0 ? 'warn' : ''} style=${`width:${Math.round(indexedRatio * 100)}%`}></span></div>
-              <p class="small muted" style="margin-top:8px">${t(`Recall errors (7d): ${data.embeddingIndex.recentRecallErrors}`, `近 7 天检索错误：${data.embeddingIndex.recentRecallErrors} 次`)}</p>
+              <p class="small muted health-recall">${t(`Recall errors (7d): ${data.embeddingIndex.recentRecallErrors}`, `近 7 天检索错误：${data.embeddingIndex.recentRecallErrors} 次`)}</p>
               ${data.embeddingIndex.rejectedMemories.length ? html`<h3>${t('Rejected memories', '被拒记忆')}</h3>
                 <div class="compact-list">${data.embeddingIndex.rejectedMemories.map(item => html`<div key=${item.memoryId} class="compact-list-item">
                   <div class="row between wrap">
@@ -1148,7 +1148,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
                   </span>
                   <span class="muted small mono">${t(`${item.ageDays}d old`, `${item.ageDays} 天前`)} · ${t('imp', '重要度')} ${item.importance}</span>
                 </div>`)}
-              </div>` : html`<p class="muted small" style="margin:0">${t('No aging 0-recall experiences.', '没有超过阈值的零回忆经历。')}</p>`}
+              </div>` : html`<p class="muted small health-empty">${t('No aging 0-recall experiences.', '没有超过阈值的零回忆经历。')}</p>`}
             <//>
           </div>
         </details>

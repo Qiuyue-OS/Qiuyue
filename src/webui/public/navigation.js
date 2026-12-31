@@ -1,5 +1,17 @@
 import { useLayoutEffect } from 'preact/hooks';
-import { confirmAction, t, useState } from './lib.js';
+import { Icon } from './icons.js';
+import { confirmAction, html, t, useState } from './lib.js';
+
+// These links change pages. Keep them separate from arrow-key tablists that switch views in place.
+export function PageSections({ route }) {
+  const { page: current, sections } = route;
+  if (sections.length < 2) return null;
+  return html`<nav class="page-sections" aria-label=${sections[0].label()}>
+    ${sections.map(page => html`<a key=${page.id} href=${'#/' + page.id} aria-current=${page === current ? 'page' : undefined}>
+      <${Icon} name=${page.icon} />${page.label()}
+    </a>`)}
+  </nav>`;
+}
 
 /** The first section is also the fallback for old or mistyped deep links. */
 export function useSection(page, requested, choices, initial = choices[0]) {

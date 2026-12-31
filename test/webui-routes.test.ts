@@ -230,7 +230,7 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
     [method, path, access].join(' ');
   assert.deepEqual(app.listRoutes().map(label).sort(), routes.map(label).sort());
 
-  for (const path of ['/app/workbench.css', '/app/pages/apps.css', '/app/shell.css']) {
+  for (const path of ['/app/workbench.css', '/app/pages/apps.css', '/app/shell.css', '/app/routes.js']) {
     assert.equal((await client(origin + path)).status, 401, path);
     assert.equal((await client(origin + path, { headers: { Cookie: cookie } })).status, 401, path);
   }

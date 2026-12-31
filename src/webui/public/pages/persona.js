@@ -54,7 +54,7 @@ function PersonaFile({ identityName, refresh }) {
     </div>
     <aside class="stack">
       <${Card} title=${t('Core persona', '核心人格')}>
-        <p class="muted small" style="margin:0">${t('You control the core persona. Habits and impressions are saved separately.', '核心人格由你设定。TA 养成的习惯和印象单独保存。')}</p>
+        <p class="muted small persona-note">${t('You control the core persona. Habits and impressions are saved separately.', '核心人格由你设定。TA 养成的习惯和印象单独保存。')}</p>
       <//>
       <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
     </aside>
@@ -103,7 +103,7 @@ function Development({ onForget }) {
       <${Tabs} value=${kind} onChange=${setKind} tabs=${[['', t('All', '全部'), entries.length], ...['habit', 'practice', 'impression'].map(item => [item, memoryKindLabel(item), entries.filter(entry => entry.kind === item).length])]} />
       <input type="search" placeholder=${t('Search', '搜索')} value=${query} onInput=${event => setQuery(event.currentTarget.value)} />
       <button class="ghost" onClick=${list.reload}>${t('Refresh', '刷新')}</button>
-      <a class="link small" style="margin-left:auto" href="#/memories/people">${t('People & memories ↗', '查看记忆与人物 ↗')}</a>
+      <a class="link small persona-people" href="#/memories/people">${t('People & memories ↗', '查看记忆与人物 ↗')}</a>
     </div>
     ${shown.length ? html`<div class="dev-list">${shown.map(entry => html`<article class="dev" key=${entry.id}>
       <header><${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//> <strong>${entry.title}</strong> <span class="scope-tag">${scopeName(entry.scope, scopeLabel(entry))}</span></header>
@@ -114,7 +114,7 @@ function Development({ onForget }) {
         <button class="ghost tiny" onClick=${() => setDialog({ type: 'correct', entry })}>${t('Correct', '修正')}</button>
         <button class="ghost tiny" onClick=${() => setDialog({ type: 'retire', entry })}>${t('Retire', '停用')}</button>
         <button class="ghost tiny danger" onClick=${() => onForget(entry)}>${t('Forget', '删除')}</button></footer>
-    </article>`)}</div>` : html`<${Card}><p class="muted small" style="margin:0">${t('Nothing matches this filter.', '当前筛选下没有内容。')}</p><//>`}
+    </article>`)}</div>` : html`<${Card}><p class="muted small persona-note">${t('Nothing matches this filter.', '当前筛选下没有内容。')}</p><//>`}
     ${inspectId ? html`<${MemoryDetailModal} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
     ${dialog?.type === 'correct' ? html`<${CorrectMemoryModal} entry=${dialog.entry} onClose=${close} onDone=${done} />` : null}
     ${dialog?.type === 'retire' ? html`<${RetireMemoryModal} entry=${dialog.entry} onClose=${close} onDone=${done} />` : null}

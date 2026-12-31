@@ -145,7 +145,7 @@ function RawEditor({ form, refresh }) {
   <//>`;
 }
 
-export function ConfigPage({ overview, refresh, subtab, repairOnly = false }) {
+export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = false }) {
   const form = useConfigDraft();
   useUnsavedChanges(form.dirty);
 
@@ -169,18 +169,20 @@ export function ConfigPage({ overview, refresh, subtab, repairOnly = false }) {
   ) : section === 'desktop');
   const matchCount = groups.reduce((count, [, , fields]) => count + fields.length, Number(showDesktop));
   const selected = needle ? '' : section;
-  if (overview?.onboarding?.configExists === false) return html`<div class="note"><a href="#/overview">${t('Set up your configuration first', '先到总览创建配置')}</a></div>`;
-  if (!form.state.data) return html`<${Loading} state=${form.state} />`;
+  const title = t('Configuration', '运行配置');
+  if (overview?.onboarding?.configExists === false) return html`<${PageHeader} title=${title} />${sections}<div class="note"><a href="#/overview">${t('Set up your configuration first', '先到总览创建配置')}</a></div>`;
+  if (!form.state.data) return html`<${PageHeader} title=${title} />${sections}<${Loading} state=${form.state} />`;
   const tab = section === 'raw' ? 'raw' : 'form';
   const isAdvancedActive = advanced.some(([id]) => id === selected);
   return html`
-    <${PageHeader} title=${t('Configuration', '运行配置')} description=${selected !== 'desktop' && t('Restart to apply file changes. Reset a field with ↺.', '文件修改在重启后生效，点 ↺ 恢复默认值。')}>
+    <${PageHeader} title=${title} description=${selected !== 'desktop' && t('Restart to apply file changes. Reset a field with ↺.', '文件修改在重启后生效，点 ↺ 恢复默认值。')}>
       ${form.raw && tab === 'form' ? html`<div class="search-field config-search">
         <${Icon} name="search" />
         <input type="search" aria-label=${t('Search settings', '搜索配置项')} placeholder=${t('Search settings…', '搜索配置项或字段名…')} value=${search}
           onInput=${event => setSearch(event.currentTarget.value)} />
       </div>` : null}
     <//>
+    ${sections}
     ${form.error ? html`<p class="note error">${t('The configuration on disk does not load: ', '磁盘上的配置无法加载：')}${form.error}</p>` : null}
     ${form.raw ? html`<${Tabs} value=${tab} onChange=${next => setSection(next === 'form' ? 'identity' : 'raw')}
       tabs=${[['form', t('Settings', '配置项')], ['raw', t('Raw JSON', '原始 JSON')]]} />` : null}

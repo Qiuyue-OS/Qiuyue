@@ -26,3 +26,6 @@
 .dev p { font-size: var(--type-label); }
 .dev footer { flex-wrap: wrap; }
 .folded { max-height: 15em; overflow: hidden; mask-image: linear-gradient(to bottom, black 68%, transparent); }
+
+.persona-note { margin: 0; }
+.persona-people { margin-left: auto; }

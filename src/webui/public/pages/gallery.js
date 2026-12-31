@@ -128,12 +128,12 @@ function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, canEdit
   <//>`;
 }
 
-export function GalleryPage({ overview, live }) {
+export function GalleryPage({ overview, live, sections }) {
   const revision = useForgetRevision(overview, live);
-  return html`<${GalleryView} key=${revision} overview=${overview} />`;
+  return html`<${GalleryView} key=${revision} overview=${overview} sections=${sections} />`;
 }
 
-function GalleryView({ overview }) {
+function GalleryView({ overview, sections }) {
   const [form, setForm] = useState({ query: '', tag: '', person: '', conversation: '', from: '', to: '', view: 'active' });
   const [filter, setFilter] = useState(form);
   const [offset, setOffset] = useState(0);
@@ -155,7 +155,8 @@ function GalleryView({ overview }) {
   const stats = state.data?.stats;
   return html`
     <${PageHeader} title=${t('Gallery', '作品画廊')}><button class="ghost" disabled=${state.loading} onClick=${refresh}>${t('Refresh', '刷新')}</button><//>
-    ${stats && (stats.missing > 0 || stats.needsDescription > 0) ? html`<div class="note warn small row wrap" style="gap:12px">
+    ${sections}
+    ${stats && (stats.missing > 0 || stats.needsDescription > 0) ? html`<div class="note warn small row wrap gallery-warning">
       ${stats.missing > 0 ? html`<span>${t(`${stats.missing} missing original file(s)`, `${stats.missing} 件作品缺失原图`)}</span>` : null}
       ${stats.needsDescription > 0 ? html`<span>${t(`${stats.needsDescription} work(s) missing descriptions`, `${stats.needsDescription} 件作品待补描述`)}</span>` : null}
     </div>` : null}
@@ -163,7 +164,7 @@ function GalleryView({ overview }) {
       <div class="row wrap"><input class="gallery-search" type="search" aria-label=${t('Search works', '搜索作品')} placeholder=${t('Search subjects, titles, prompts…', '搜索主体、作品名、提示词…')} value=${form.query} onInput=${event => set('query', event.currentTarget.value)} />
         <select aria-label=${t('Collection', '作品范围')} value=${form.view} onChange=${event => { const next = { ...form, view: event.currentTarget.value }; setForm(next); setFilter(next); setOffset(0); }}><option value="active">${t('Current works', '未归档')}</option><option value="favorite">${t('Favorites', '收藏')}</option><option value="archived">${t('Archived', '已归档')}</option><option value="undescribed">${t('Without description', '待描述')}</option><option value="all">${t('All works', '全部作品')}</option></select>
         <button type="submit">${t('Search', '搜索')}</button>
-        ${stats ? html`<span class="muted small" style="margin-left:auto">${stats.total} ${t('works', '件')} · ${size(stats.bytes)}</span>` : null}
+        ${stats ? html`<span class="muted small gallery-total">${stats.total} ${t('works', '件')} · ${size(stats.bytes)}</span>` : null}
       </div>
       <details><summary>${t('Filter by date, tag or origin', '按日期、标签或来源筛选')}</summary><div class="gallery-filter-grid">
         <label>${t('Tag', '标签')}<input value=${form.tag} onInput=${event => set('tag', event.currentTarget.value)} /></label>

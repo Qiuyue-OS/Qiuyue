@@ -77,7 +77,7 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .conversation-title time { margin-inline-start: auto; }
 .conversation-title .pinned, .conversation-snippet b { color: var(--accent); font-size: var(--type-micro); font-weight: 500; }
 .conversation-lines { flex: 1; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); line-height: 1.45; gap: var(--space-hairline); }
-.conversation-lines :is(strong, small, h2, .conversation-snippet) { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.conversation-lines :is(strong, small, h1, h2, .conversation-snippet) { display: block; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
 .conversation-lines small { color: var(--muted); font-size: var(--type-micro); }
 .conversation-snippet { color: var(--muted); font-size: var(--type-label); }
 .conversation-thread {
@@ -162,7 +162,7 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
   .thread-head .conversation-back { display: inline-flex; }
   .thread-head { padding: var(--space-control) var(--space-item); gap: var(--space-small); }
   .thread-head .conversation-face { width: 32px; height: 32px; }
-  .thread-head .conversation-lines h2 { font-size: var(--type-lead); }
+  .thread-head .conversation-lines h1 { font-size: var(--type-lead); font-weight: 600; line-height: inherit; letter-spacing: -.01em; }
   .thread-head button:is(.icon, .local-chat-xray-toggle) { padding: 0; height: 34px; width: 32px; justify-content: center; flex: none; }
   .thread-timeline { padding: var(--space-row) var(--space-field); gap: var(--space-item); }
   .thread-dock { padding: 7px 8px calc(7px + env(safe-area-inset-bottom)); background: var(--panel); border-top: 1px solid var(--line); }
