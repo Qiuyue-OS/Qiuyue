@@ -16,15 +16,13 @@ export class ThoughtXray {
   private readonly unsubscribe: () => void;
   private requestCount = 0;
   private prepared = false;
-  private forgotten = false;
   preemptedByEventId?: string;
 
   constructor(private store: Store, private runId: string, private secrets: RedactionSecrets) {
     this.unsubscribe = store.subscribe(notice => {
-      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') this.forgotten = true;
       if (notice.kind === 'trace' && notice.name === 'model_request_started'
         && (notice.data as ModelRequest).runId === this.runId) this.requestCount++;
-      if (!this.running.size || this.forgotten) return;
+      if (!this.running.size) return;
       if (notice.kind === 'action' && (this.actions.has(notice.action.id) || startsRunAction(notice.action, this.runId, this.running))) {
         this.actions.set(notice.action.id, notice.action.status);
       }
@@ -55,7 +53,7 @@ export class ThoughtXray {
   }
 
   prepare(runtime: RuntimeSnapshot, observations: EnvironmentEvent[], scores: ReadonlyMap<string, number>) {
-    if (this.prepared || this.forgotten) return;
+    if (this.prepared) return;
     this.prepared = true;
     // Keep the JSON below the live display's string limit even in large contexts.
     const entries = (key: string) => (runtime[key] as (Partial<Memory> & { id: string; matchedLine?: string })[]).slice(0, 12);
@@ -96,7 +94,6 @@ export class ThoughtXray {
 
   settle(result: 'done' | 'error' | 'interrupted', turnLimit: boolean) {
     this.unsubscribe();
-    if (this.forgotten) return;
     const states = [...this.actions.values()];
     const outcome = states.some(state => state === 'unknown' || state === 'pending') ? 'unknown'
       : result !== 'done' ? result : this.preemptedByEventId ? 'preempted'

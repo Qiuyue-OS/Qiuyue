@@ -238,7 +238,6 @@ export class Store {
   private releaseDaemon?: () => void;
   private listeners = new Set<(notice: StoreNotice) => void>();
   private notices: StoreNotice[] = [];
-  private forgetEpoch = 0;
   private readonly memories: MemoryStore;
   private readonly conversations: ConversationStore;
   private readonly personLinks: PersonLinkStore;
@@ -290,37 +289,15 @@ export class Store {
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
     } finally { unlock?.(committed !== undefined); }
-    const epoch = this.forgetEpoch;
-    for (const notice of committed) this.notify(notice, epoch);
+    for (const notice of committed) this.notify(notice);
     return value;
   }
   subscribe(listener: (notice: StoreNotice) => void) { this.listeners.add(listener); return () => { this.listeners.delete(listener); }; }
-  private notify(notice: StoreNotice, epoch = this.forgetEpoch) {
+  private notify(notice: StoreNotice) {
     if (this.db.isTransaction) { this.notices.push(notice); return; }
-    if (notice.kind === 'trace' && notice.name === 'memory_forgotten') this.forgetEpoch++;
     // Observability must never turn a committed operation into a failed action.
     for (const listener of this.listeners) {
-      try {
-        // Another listener may have forgotten a source since this notice was
-        // queued or since the previous listener ran. Only send the surviving record.
-        if (epoch !== this.forgetEpoch) {
-          if (notice.kind === 'action') {
-            const action = this.actionById(notice.action.id);
-            if (!action) return;
-            notice = { kind: 'action', action };
-          } else if (notice.kind === 'environment') {
-            const event = this.event(notice.event.id);
-            if (!event) return;
-            notice = { kind: 'environment', event };
-          } else if (notice.kind === 'trace') {
-            const row = this.db.prepare('SELECT id, at, kind, data FROM trace WHERE id=?').get(notice.id);
-            if (!row) return;
-            notice = { kind: 'trace', id: Number(row.id), at: Number(row.at), name: String(row.kind), data: parse(row.data) };
-          }
-          epoch = this.forgetEpoch;
-        }
-        listener(notice);
-      } catch {}
+      try { listener(notice); } catch {}
     }
   }
   setting<T>(key: string): T;
@@ -507,10 +484,6 @@ export class Store {
     const event = this.event(this.resolve(reference));
     return event?.status === 'quarantined' || event?.status === 'dismissed' ? undefined : event;
   }
-  /** The event as the store holds it now, or none once forgotten: a claim can predate a forget that rewrote or removed it. */
-  current(event: EnvironmentEvent): EnvironmentEvent | undefined {
-    return readEvent(this.db, event.id) ?? (this.db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(event.key) ? undefined : event);
-  }
   /** A review's prompt is perceived by the review alone, which has it as its observation (ADR-0012). */
   recent(limit: number): EnvironmentEvent[] { return this.db.prepare(`SELECT * FROM events WHERE status='processed' AND NOT ${transportEventSql} AND kind!='memory_maintenance' ORDER BY at DESC LIMIT ?`).all(limit).reverse().map(readEventRow); }
   private watchMatchedIds(now = Date.now()): Set<string> {
@@ -622,7 +595,7 @@ export class Store {
       const batchId = makeId('b');
       for (const row of rows) this.db.prepare("UPDATE events SET status='processing',batch_id=? WHERE id=?").run(batchId, String(row.id));
       this.notifyEvents(rows.map(row => String(row.id)));
-      const events = rows.map(readEventRow);
+      const events = rows.map(row => readEventRow({ ...row, status: 'processing' }));
       if (resting) this.openRestChats(events.filter((_, i) => !rows[i]!.follow_up), matched, now);
       return { batchId, events, ...(retry && { isolated: true }) };
     });

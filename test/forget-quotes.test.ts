@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
-import { deferred, fixture, qqEvent, toPublishedInboundEvent } from './helpers.js';
+import { fixture, qqEvent, toPublishedInboundEvent } from './helpers.js';
 import { embeddingConfig } from './embedding-helpers.js';
 import { SemanticRecall } from '../src/recall.js';
 import { Store } from '../src/store.js';
@@ -60,14 +60,13 @@ test('forgetting a memory about a reply leaves the quoted message, and what rest
   } finally { store.close(); }
 });
 
-test('forget invalidates queued and in-flight embeddings that included a quote', async () => {
+test('a reply to a legacy tombstone is embedded without the deleted quote', async () => {
   const store = new Store(':memory:');
-  const hold = deferred(), calls: string[][] = [];
+  const calls: string[][] = [];
   const recall = new SemanticRecall(embeddingConfig(), store, {
     model: 'test',
     async embed(texts) {
       calls.push(texts);
-      await hold.promise;
       return texts.map(() => Float32Array.of(1));
     },
   });
@@ -76,17 +75,12 @@ test('forget invalidates queued and in-flight embeddings that included a quote',
     payload: { message_id, message: reply ? [{ type: 'reply', data: { id: '42' } }] : [] },
   }, store))!;
   try {
-    const original = say(42, 'tea');
+    legacyV04(store).forget(say(42, 'tea').id);
     recall.start();
-    const active = say(43, 'one', true), queued = say(44, 'two', true);
-    assert.deepEqual(calls, [['tea one']]);
-    legacyV04(store).forget(original.id);
-    hold.resolve();
+    say(43, 'new reply', true);
     await recall.idle();
-    assert.equal(calls.length, 1);
-    assert.deepEqual(recall.queries([active, queued]), []);
+    assert.deepEqual(calls.flat(), ['new reply']);
   } finally {
-    hold.resolve();
     await recall.stop();
     store.close();
   }
@@ -146,16 +140,17 @@ for (const platform of ['telegram', 'discord']) {
         assert.equal(store.beginAction('next', 'reply', args, [], [], null, original.source!.conversation!).fresh, false);
         assert.deepEqual(store.actionById(quotedBefore!.id)?.args, { text: 'earlier', reply_parameters: { message_id: 22 } });
       }
-      assert.equal(store.event(reply.id)?.text, 'nice');
-      assert.doesNotMatch(JSON.stringify(store.event(reply.id)), /sky|blue_photo|selected words/);
-      const record = new ChatRecord(store, reply.source!.conversation!, {}, undefined, undefined, [tg ? telegramChatRecordFormatter : discordChatRecordFormatter]);
-      // An observation claimed before the forget is built from the store as it is now.
-      assert.equal(store.current(original), undefined);
-      const current = store.current(reply)!;
-      assert.match(record.observe([current]), /nice/);
-      assert.doesNotMatch(record.observe([current]), /sky|selected words/);
       store.close();
       store = new Store(path);
+      assert.equal(store.event(original.id), undefined);
+      const claimed = store.claim(10)!.events.find(item => item.id === reply.id)!;
+      assert.equal(claimed.text, 'nice');
+      assert.equal(claimed.status, 'processing');
+      assert.doesNotMatch(JSON.stringify(claimed), /sky|blue_photo|selected words/);
+      const record = new ChatRecord(store, reply.source!.conversation!, {}, undefined, undefined, [tg ? telegramChatRecordFormatter : discordChatRecordFormatter]);
+      const rendered = record.observe([claimed]);
+      assert.match(rendered, /nice/);
+      assert.doesNotMatch(rendered, /sky|selected words/);
       assert.equal(store.receive(message()), undefined);
       assert.equal(store.receive(message('notice:message_update')), undefined);
       const later = store.receive(message('message', true))!;

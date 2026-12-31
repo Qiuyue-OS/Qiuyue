@@ -436,9 +436,7 @@ export async function buildObservationMessage(params: {
   observation: Observation;
   signal: AbortSignal;
 }): Promise<ObservationMessage> {
-  const { config, store, tools, model, contextTokens, thought, signal } = params;
-  // Built from what the store holds now, not as claimed: a forget in between rewrites or removes events (ADR-0003).
-  const observation = { ...params.observation, events: params.observation.events.flatMap(event => store.current(event) ?? []) };
+  const { config, store, tools, model, contextTokens, thought, observation, signal } = params;
   const preview = Math.max(80, Math.min(2000, Math.floor(contextTokens / (observation.events.length * 8))));
   const backlogs = observation.events.filter(event => event.kind === 'rest_backlog'
     || (event.kind === 'recovery_backlog' && !event.source));

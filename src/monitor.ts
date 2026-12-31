@@ -117,9 +117,7 @@ export class Monitor {
   private itemBytes = new Map<string, number>();
   private totalItemBytes = 0;
   private subscribers = new Set<Subscription>();
-  private forgetEpoch = 0;
   private replayEpoch = 0;
-  private resetReason?: string;
   private secretsSignature: string;
   private pending = new Map<string, DisplayItem>();
   private timer?: ReturnType<typeof setTimeout>;
@@ -229,7 +227,7 @@ export class Monitor {
         let packet: DisplayPacket;
         if (sub.epoch !== this.replayEpoch || sub.overflow) {
           packet = this.snapshot(sub.epoch !== this.replayEpoch
-            ? this.resetReason
+            ? ui('Display refreshed after credentials changed.', '凭据已更改，展示已刷新。')
             : ui('Live changes exceeded the buffer; resynchronized.', '实时变化已超出缓冲，已重新同步。'));
           if (!this.subscribers.has(sub)) return;
           this.discard(sub);
@@ -266,8 +264,8 @@ export class Monitor {
     while (this.ring.length > this.capacity || this.ringBytes > 4_000_000) {
       const removed = this.ring.shift()!; this.ringBytes -= removed.bytes; this.replayFloor = removed.packet.cursor.seq;
     }
-    // Queue for everyone first. One listener may synchronously publish or forget
-    // before a second live listener has even received this change.
+    // Queue for everyone first. One listener may synchronously publish another
+    // change before a second live listener receives this one.
     for (const sub of this.subscribers) {
       if (sub.overflow || sub.epoch !== this.replayEpoch) continue;
       if (sub.staged.length >= 512 || sub.stagedBytes + bytes > 2_000_000) {
@@ -376,12 +374,8 @@ export class Monitor {
   flush() {
     this.refreshSecrets();
     if (this.timer) clearTimeout(this.timer); this.timer = undefined;
-    const epoch = this.forgetEpoch;
     const updates = [...this.pending.values()]; this.pending.clear();
-    for (const item of updates) {
-      this.put(item);
-      if (epoch !== this.forgetEpoch) return;
-    }
+    for (const item of updates) this.put(item);
     this.syncEmbodiment();
     if (this.statusDirty) { this.statusDirty = false; this.send({ type: 'status', status: this.status() }); }
   }
@@ -459,32 +453,23 @@ export class Monitor {
     for (const log of history.logs) this.trace(Number(log.id), Number(log.at), String(log.kind), log.data, false);
     this.items = new Map([...this.items].sort((a, b) => a[1].at - b[1].at));
   }
-  private refreshSecrets(forgotten = false) {
+  private refreshSecrets() {
     const signature = JSON.stringify(readRedactionSecrets(this.secrets));
-    if (!forgotten && signature === this.secretsSignature) return;
+    if (signature === this.secretsSignature) return;
     this.secretsSignature = signature;
     // Discard even a partially delivered replay or a suspended callback. A
     // credential change invalidates the display, but leaves the active run alone.
     this.replayEpoch++;
-    this.resetReason = forgotten
-      ? ui('Memory forgotten; display cache cleared.', '记忆已遗忘，展示缓存已清除。')
-      : ui('Display refreshed after credentials changed.', '凭据已更改，展示已刷新。');
     for (const sub of this.subscribers) this.discard(sub);
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    const active = forgotten ? [] : [
+    const active = [
       ...[...this.items.values()].filter(item => this.runId && item.runId === this.runId),
       ...this.pending.values(),
     ];
     this.conversationNames.clear();
     this.pending.clear(); this.items.clear(); this.itemBytes.clear(); this.totalItemBytes = 0;
     this.ring = []; this.ringBytes = 0; this.replayFloor = ++this.seq;
-    if (forgotten) {
-      this.forgetEpoch++;
-      this.assistantId = undefined; this.busy = undefined; this.runId = undefined;
-      this.runningTools.clear(); this.runActions.clear(); this.lastRun = undefined;
-      this.reviewing = false; this.explicitEmbodiment = undefined;
-    }
     // The replacement snapshot carries the status, without a gap in the event stream.
     this.statusDirty = false;
     this.loadHistory();
@@ -493,9 +478,7 @@ export class Monitor {
     this.drainLive();
   }
   private onStore(notice: StoreNotice) {
-    const epoch = this.forgetEpoch;
-    this.refreshSecrets(notice.kind === 'trace' && notice.name === 'memory_forgotten');
-    if (epoch !== this.forgetEpoch) return;
+    this.refreshSecrets();
     if (notice.kind === 'environment') this.environment(notice.event);
     if (notice.kind === 'action') this.action(notice.action);
     if (notice.kind === 'state') this.explicitEmbodiment = undefined;
@@ -506,7 +489,6 @@ export class Monitor {
     this.refresh();
   }
   startRun(runId: string, observation: Observation) {
-    const epoch = this.forgetEpoch;
     this.runId = runId; this.generation = this.store.settings().generation; this.assistantId = undefined;
     const now = Date.now();
     this.busy = { stage: 'preparing', since: now, stageSince: now, runId, requestCount: 0, completedTools: 0 };
@@ -515,7 +497,6 @@ export class Monitor {
       state: 'running', runId, observationId: observation.batchId, eventIds: observation.events.map(event => event.id),
       details: this.describe(observation.events.map(event => ({ id: event.id, kind: event.kind, source: event.source?.conversation ?? event.source?.actor, text: event.text }))),
     });
-    if (epoch !== this.forgetEpoch) return;
     this.observation(observation); this.syncEmbodiment(now); this.refresh();
   }
   private observationText(observation: Observation) {
@@ -552,7 +533,6 @@ export class Monitor {
   }
   agentEvent(event: AgentEvent) {
     if (this.generation !== this.store.settings().generation) return;
-    const epoch = this.forgetEpoch;
     if (event.type === 'message_start' && event.message.role === 'observation') {
       const message = event.message as AgentMessage & { batchId: string; eventIds: string[] };
       const item = this.items.get(message.batchId);
@@ -570,7 +550,6 @@ export class Monitor {
       if (update.type.startsWith('text')) this.stage('writing');
       if (update.type === 'toolcall_start' || update.type === 'toolcall_delta' || update.type === 'toolcall_end') { const block = update.partial.content[update.contentIndex]; this.stage('calling', block?.type === 'toolCall' && block.name ? block.name : undefined); }
     }
-    if (epoch !== this.forgetEpoch) return;
     if (event.type === 'message_start' && event.message.role === 'assistant') this.assistantId = `assistant:${randomUUID()}`;
     if ((event.type === 'message_update' || event.type === 'message_end') && event.message.role === 'assistant') {
       const id = this.assistantId ??= `assistant:${randomUUID()}`;
@@ -583,13 +562,11 @@ export class Monitor {
     }
     if (event.type === 'tool_execution_start' || event.type === 'tool_execution_update' || event.type === 'tool_execution_end') {
       this.flush();
-      if (epoch !== this.forgetEpoch) return;
       if (event.type === 'tool_execution_end') this.runningTools.delete(event.toolCallId); else this.runningTools.set(event.toolCallId, event.toolName);
       const running = [...this.runningTools.values()].at(-1);
       this.explicitEmbodiment = undefined;
       if (running) this.stage('tool', running); else this.stage('preparing');
       this.syncEmbodiment();
-      if (epoch !== this.forgetEpoch) return;
       const id = `tool:${event.toolCallId}`; const old = this.items.get(id);
       const now = Date.now();
       const startedAt = event.type === 'tool_execution_start' ? now : old?.startedAt;
@@ -607,9 +584,7 @@ export class Monitor {
     }
   }
   endRun(outcome: 'done' | 'error' | 'interrupted' = 'done') {
-    const epoch = this.forgetEpoch;
     this.flush();
-    if (epoch !== this.forgetEpoch) return;
     for (const item of this.items.values()) if (item.runId === this.runId && ['running', 'preparing', 'streaming'].includes(item.state ?? '')) this.put({ ...item, state: 'interrupted' });
     const run = this.items.get(`run:${this.runId}`);
     if (run && this.busy) {
@@ -622,7 +597,6 @@ export class Monitor {
       const durationMs = Math.max(0, Date.now() - this.busy.since);
       const summary = `${result} · ${ui(`${this.busy.requestCount ?? 0} model requests · ${this.busy.completedTools ?? 0} tools`, `${this.busy.requestCount ?? 0} 次模型请求 · ${this.busy.completedTools ?? 0} 次工具`)}`;
       this.put({ ...run, state: finalState, actionCount: actions.length, durationMs, summary });
-      if (epoch !== this.forgetEpoch) return;
       this.lastRun = {
         id: run.runId ?? this.runId!,
         at: Date.now(),

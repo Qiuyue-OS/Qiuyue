@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +12,6 @@ import { topics, embeddingConfig } from './embedding-helpers.js';
 const updates = (messages: Message[]) => messages.flatMap(message => message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')
   ? [JSON.parse(message.content.slice('<runtime_data>'.length, message.content.lastIndexOf('</runtime_data>')))] : []);
 
-/** Each memory rests on its own source, so forgetting one leaves the others. */
 const remember = (store: Store, title: string, content: string, kind: 'note' | 'experience' | 'habit' = 'note') =>
   store.writeMemory({ kind, title, content, importance: 5, sources: [event(store, `source of ${title}`).id] }, false);
 const vectorRows = (store: Store) => store.db.prepare('SELECT memory_id, model FROM memory_vectors ORDER BY memory_id, chunk').all().map(row => [String(row.memory_id), String(row.model)]);
@@ -55,7 +53,7 @@ test('what people say calls up the memory and line it is about, never developmen
   } finally { await Promise.all([recall.stop(), one.stop()]); store.close(); }
 });
 
-test('a correction replaces what is recalled, forgetting removes vectors, a restart reuses them, and another model starts over', async () => {
+test('a correction replaces what is recalled, retirement keeps archived vectors, and a model switch rebuilds active ones', async () => {
   const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
   const song = remember(store, '日记', '练夜曲的副歌又破音了，有点烦');
   const lunch = remember(store, '午饭', '地铁请大家吃小笼包，说下次还请');
@@ -66,8 +64,9 @@ test('a correction replaces what is recalled, forgetting removes vectors, a rest
     const asked = event(store, '夜曲练得怎么样');
     await recall.idle();
     assert.deepEqual(recall.recall([asked]).map(item => item.memory.id), [corrected.id]);
-    legacyV04(store).forget(corrected.id);
-    assert.deepEqual(vectorRows(store), [[lunch.id, 'topics']]);
+    store.retireMemory(corrected.id);
+    assert.equal(recall.loadedVectorMemoryCount, 1);
+    assert.ok(store.memoryVectors('topics', { inactiveOnly: true }).some(row => row.memoryId === corrected.id));
     assert.deepEqual(recall.recall([asked]), []);
     await recall.stop();
     const again = topics();
@@ -210,7 +209,7 @@ test('a thought sees the memories its messages call up, with the matching line, 
   } finally { await recall.stop(); store.close(); }
 });
 
-test('what comes to mind is counted once a thought, with how alike it was, and the count goes when the memory is forgotten', async () => {
+test('what comes to mind is counted once a thought and its recall history survives retirement', async () => {
   const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
   const song = remember(store, '日记', '练夜曲的副歌又破音了，有点烦');
   const lunch = remember(store, '午饭', '地铁请大家吃小笼包，说下次还请');
@@ -235,11 +234,9 @@ test('what comes to mind is counted once a thought, with how alike it was, and t
     event(store, '今天天气不错'); await recall.idle();
     f.faux.setResponses([answer('Quiet')]); await f.brain.run(store.claim(20)!);
     assert.equal(store.recalls(song.id)?.spontaneous, 2); assert.equal(noted().length, 2);
-    // Its text was never in the trace, and its count leaves with it (ADR-0003).
     assert.doesNotMatch(JSON.stringify(noted()), /夜曲|破音/);
-    legacyV04(store).forget(song.id);
-    assert.equal(store.recalls(song.id), undefined);
-    assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM memory_recalls').get()!.n), 0);
+    store.retireMemory(song.id);
+    assert.equal(store.recalls(song.id)?.spontaneous, 2);
   } finally { await recall.stop(); store.close(); }
 });
 
@@ -610,13 +607,10 @@ test('only explicit historical searches backfill inactive versions after an embe
     assert.equal((await recall.search('strings', 8, [], true))[0]?.id, item.id);
     assert.equal(calls.flat().filter(text => text.includes('cello')).length, 1);
     assert.equal(recall.loadedVectorMemoryCount, 1);
-    legacyV04(store).forget(item.id);
-    assert.deepEqual(await recall.search('strings', 8, [], true), []);
-    assert.ok(!store.memoryVectors('two').some(row => row.memoryId === item.id));
   } finally { await recall.stop(); store.close(); }
 });
 
-test('a historical search has a bounded backfill and never revives an item forgotten between batches', async () => {
+test('historical search limits backfill per request without interrupting a multi-batch memory', async () => {
   const store = new Store(':memory:');
   const cfg = embeddingConfig();
   cfg.database = ':memory:';
@@ -640,23 +634,7 @@ test('a historical search has a bounded backfill and never revives an item forgo
     await recall.search('夜曲', 8, [], true);
     assert.equal(store.memoryVectors('topics', { memoryIds: [old.id] }).length, 1);
     assert.equal(recall.loadedVectorMemoryCount, 0);
-  } finally { await recall.stop(); }
-  const removed = inactive(Array.from({ length: 20 }, (_, i) => '夜曲 private detail ' + i).join('\n'));
-  const during = topics('topics', texts => {
-    if (texts.some(t => t.includes('private detail 0'))) legacyV04(store).forget(removed.id);
-    return undefined;
-  });
-  const next = new SemanticRecall(cfg, store, during);
-  try {
-    next.start();
-    await next.idle();
-    const hits = await next.search('夜曲', 8, [], true);
-    assert.ok(!hits.some(hit => hit.id === removed.id));
-    assert.ok(!store.memory(removed.id));
-    assert.ok(!during.calls.flat().some(text => text.includes('private detail 10')));
-    assert.deepEqual(store.memoryVectors('topics', { memoryIds: [removed.id] }), []);
-    assert.equal(next.loadedVectorMemoryCount, 0);
-  } finally { await next.stop(); store.close(); }
+  } finally { await recall.stop(); store.close(); }
 });
 
 test('historical lookup keeps lexical results on unavailable vectors and omits retired items from health warnings', async () => {

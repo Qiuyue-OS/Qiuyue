@@ -329,7 +329,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
   }
 });
 
-test('overview distinguishes a restored database from ordinary writes and counts only committed forgets', () => page(async (call, dir) => {
+test('overview reads only committed legacy revisions and resets them when a snapshot replaces the database', () => page(async (call, dir) => {
   const configPath = join(dir, 'config.json');
   const config = loadConfig(configPath);
   const revision = async () => {
@@ -343,24 +343,20 @@ test('overview distinguishes a restored database from ordinary writes and counts
   try {
     assert.match(initial.dbId, /^[a-f0-9]{16}$/);
     assert.deepEqual(initial, { dbId: initial.dbId, forgetSeq: 0, lastForgetTraceId: 0 });
-    assert.equal(store.setting('forgetSeq', 0), 0);
-    store.db.exec("DELETE FROM settings WHERE key='forgetSeq'"); // Simulate an older snapshot.
     target = event(store, 'snapshot target').id;
     backup = createBackup(configPath, config, join(dir, 'snapshots'), undefined, store).backupDir;
     for (const args of [['pause'], ['resume'], ['life', 'on']]) handleControl(store, { args });
     assert.ok(store.settings().generation >= 3);
     assert.deepEqual(await revision(), initial);
-    store.db.exec(`CREATE TEMP TRIGGER reject_forget BEFORE INSERT ON trace WHEN NEW.kind='memory_forgotten'
-      BEGIN SELECT RAISE(ABORT, 'cannot log forget'); END`);
-    assert.throws(() => legacyV04(store).forget(target), /cannot log forget/);
+    // A previous release can leave a sequence number and only its latest trace.
+    store.db.exec("BEGIN IMMEDIATE; INSERT INTO settings VALUES ('forgetSeq','4')");
+    const trace = store.db.prepare("INSERT INTO trace(at, kind, data) VALUES (?, 'memory_forgotten', '{}')").run(Date.now());
     assert.deepEqual(await revision(), initial);
-    assert.ok(store.event(target));
-    store.db.exec('DROP TRIGGER reject_forget');
-    for (let i = 0; i < 4; i++) legacyV04(store).forget(event(store, 'temporary ' + i).id);
+    store.db.exec('COMMIT');
     const advanced = await revision();
     assert.equal(advanced.dbId, initial.dbId);
     assert.equal(advanced.forgetSeq, 4);
-    assert.ok(advanced.lastForgetTraceId >= 4);
+    assert.equal(advanced.lastForgetTraceId, Number(trace.lastInsertRowid));
     store.retain(1, Date.now() + 2 * 86_400_000);
     assert.deepEqual(await revision(), { ...advanced, lastForgetTraceId: 0 });
   } finally { store.close(); }

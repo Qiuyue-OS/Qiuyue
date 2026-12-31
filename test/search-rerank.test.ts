@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { SearchRerankConfig } from '../src/config.js';
@@ -148,7 +147,7 @@ test('search reranking is opt-in, rejects invalid permutations and missing keys,
   } finally { await baseline.stop(); await recall.stop(); await recallUnauthed.stop(); store.close(); }
 });
 
-test('timeout keeps local order, caller cancellation rejects, and a forgotten result never comes back', async () => {
+test('timeout and successful reranking both drop newly retired hits, and caller cancellation rejects', async () => {
   const cfg = config({ timeoutMs: 20 });
   const store = new Store(':memory:');
   const a = seed(store, '甲', 9), b = seed(store, '乙', 5), c = seed(store, '丙', 2);
@@ -156,14 +155,14 @@ test('timeout keeps local order, caller cancellation rejects, and a forgotten re
   let calls = 0;
   const search = createSearchReranker(cfg, () => 'key', async (_, init) => {
     if (++calls === 1) {
-      legacyV04(store).forget(c.id);
+      store.retireMemory(c.id);
       return new Promise<Response>((_, reject) => {
         const guard = setTimeout(() => reject(new Error('no timeout')), 1000);
         init!.signal!.addEventListener('abort', () => { clearTimeout(guard); reject(init!.signal!.reason); });
       });
     }
     if (calls === 2) caller.abort();
-    else legacyV04(store).forget(b.id);
+    else store.retireMemory(b.id);
     return answerStandard([1, 0]);
   });
   const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, search);
@@ -171,7 +170,7 @@ test('timeout keeps local order, caller cancellation rejects, and a forgotten re
     assert.deepEqual((await recall.search('夜曲', 8)).map(x => x.id), [a.id, b.id]);
     assert.match(JSON.stringify(store.logs().filter(x => x.kind === 'recall_error')), /TimeoutError/);
     await assert.rejects(recall.search('夜曲', 8, [], false, caller.signal), { name: 'AbortError' });
-    assert.deepEqual((await recall.search('夜曲', 8, [], true)).map(x => x.id), [a.id]);
+    assert.deepEqual((await recall.search('夜曲', 8)).map(x => x.id), [a.id]);
     assert.equal(store.logs(50).filter(x => x.kind === 'recall_error').length, 1);
   } finally { await recall.stop(); store.close(); }
 });

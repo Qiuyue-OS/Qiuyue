@@ -265,16 +265,6 @@ export class SemanticRecall implements SemanticSource {
         this.syncActiveVectors(ids.length ? ids : undefined);
         this.scheduleDescribe();
       }
-      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
-        const { ids = [], redactedReplies = [] } = notice.data as { ids?: string[]; redactedReplies?: string[] };
-        for (const id of [...ids, ...redactedReplies]) {
-          this.lines.delete(id); this.messages.delete(id);
-          this.waiting.delete(id); this.inFlight.delete(id);
-        }
-        // A burst vector may contain a fragment other than the one naming it.
-        this.bursts.clear(); this.burstVectors.clear();
-        for (const queue of [this.waiting, this.inFlight]) for (const key of queue.keys()) if (key.startsWith(BURST_PREFIX)) queue.delete(key);
-      }
     });
     this.index();
     this.scheduleDescribe();
@@ -535,7 +525,7 @@ export class SemanticRecall implements SemanticSource {
       unindexedHistoricalCount = this.unindexedHistoricalCount();
     }
     pending.throwIfAborted();
-    // Read lexical hits after the embedding await so a forgotten memory cannot be sent to the reranker.
+    // Read lexical hits after embedding so both sources use the current memory status.
     const lexical = this.store.search(query, limit, subjects, historical);
     // Reciprocal rank fusion needs no common scale between similarity and text scores.
     const scores = new Map<string, number>();
@@ -571,7 +561,7 @@ export class SemanticRecall implements SemanticSource {
     if (ordered !== hits) {
       this.store.log('search_reranked', { candidates: hits.length, firstChanged: ordered[0] !== hits[0], latencyMs: Math.round(performance.now() - started) });
     }
-    // Forgetting or revising a hit while the request was in flight also affects the fallback order.
+    // Retiring or revising a hit while the request was in flight also affects the fallback order.
     const liveHits = ordered.flatMap(hit => {
       const current = this.store.memory(hit.id);
       if (!current || (!historical && !current.active)) return [];
@@ -745,7 +735,6 @@ export class SemanticRecall implements SemanticSource {
     this.trimSet(this.rejectedMessages, KEPT_MESSAGES);
   }
   private storeQueryVector(key: string, vector: Float32Array) {
-    if (!this.inFlight.has(key)) return; // Forgotten while embedding.
     if (key.startsWith(BURST_PREFIX)) {
       this.burstVectors.set(key.slice(BURST_PREFIX.length), vector);
       this.trimMap(this.burstVectors, KEPT_MESSAGES);
@@ -771,12 +760,10 @@ export class SemanticRecall implements SemanticSource {
             if (batch.length > 1) {
               for (const [id, text] of batch) {
                 if (this.controller.signal.aborted) return;
-                if (!this.inFlight.has(id)) continue;
                 try {
                   const [vector] = await this.embedder.embed([text], this.controller.signal);
                   this.storeQueryVector(id, unit(vector!));
                 } catch (itemError) {
-                  if (!this.inFlight.has(id)) continue;
                   if (this.rejects(itemError)) {
                     this.rejectMessage(id);
                     this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(id), message: errorText(itemError) });
@@ -787,7 +774,6 @@ export class SemanticRecall implements SemanticSource {
               }
             } else {
               const [id] = batch[0]!;
-              if (!this.inFlight.has(id)) continue;
               this.rejectMessage(id);
               this.store.log('recall_error', { stage: 'message', eventId: this.eventIdFromKey(id), message: errorText(error) });
             }
@@ -804,12 +790,12 @@ export class SemanticRecall implements SemanticSource {
     if (this.indexing) { this.reindex = true; return; }
     this.indexing = this.indexMemories().finally(() => { this.indexing = undefined; if (this.reindex) { this.reindex = false; this.index(); } });
   }
-  /** Publish only complete memories. A forget, shutdown or model change during an await invalidates the work. */
+  /** Publish only complete memories. Shutdown or a model change during an await invalidates the work. */
   private async embedMemory(memory: Memory, lines: string[], model: string, signal: AbortSignal): Promise<boolean> {
     const entries: Line[] = [];
     for (let start = 0; start < lines.length; start += BATCH) {
       signal.throwIfAborted();
-      if (model !== this.embedder.model || !this.store.memory(memory.id)) return false;
+      if (model !== this.embedder.model) return false;
       const batch = lines.slice(start, start + BATCH);
       const vectors = await this.embedder.embed(batch.map(line => `${memory.title}：${line}`), signal);
       signal.throwIfAborted();
@@ -889,7 +875,6 @@ export class SemanticRecall implements SemanticSource {
         await this.embedMemory(memory, memoryLines(memory), this.embedder.model, this.controller.signal);
       } catch (error) {
         if (this.controller.signal.aborted) return;
-        if (!this.store.memory(memory.id)) continue;
         if (this.rejects(error)) { this.rejected.add(memory.id); this.store.log('recall_error', { stage: 'memory', memoryId: memory.id, message: errorText(error) }); continue; }
         this.fail(error, { stage: 'memory', memoryId: memory.id });
         this.retryLater();
@@ -964,14 +949,13 @@ export class SemanticRecall implements SemanticSource {
    * is asked about on its own, so one it will not take does not cost the others theirs; that one waits for a restart.
    */
   private async describeBatch(describe: NonNullable<RecallReranker['describe']>, ids: string[]): Promise<{ saved: number; refused: boolean; asked: number } | undefined> {
-    // Queue only IDs. The gap before a batch (and each single-item retry) can span a deletion, revision or manual description.
+    // Queue only IDs. The gap before a batch (and each single-item retry) can span retirement, revision or a manual description.
     const batch = this.store.memoriesWithoutDescription(ids.length, ids);
     if (!batch.length) return;
     let map: Record<string, string>;
     try {
       map = await describe(batch.map(memory => ({ id: memory.id, kind: memory.kind, people: this.memoryPeople(memory), title: memory.title, content: memory.content })), this.controller.signal);
     } catch (error) {
-      if (batch.every(memory => !this.store.memory(memory.id))) return;
       if (this.controller.signal.aborted || !this.rejects(error)) throw error;
       if (batch.length === 1) {
         this.rejectedDescriptions.add(batch[0]!.id);

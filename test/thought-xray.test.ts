@@ -74,8 +74,8 @@ async function localBrain(t: TestContext) {
   return { dir, cfg, brain, store, monitor, send, recall, faux, tools };
 }
 
-test('a silent local thought projects only bounded spontaneous recall, active development and pursuits, erased on forget', async t => {
-  const { cfg, brain, store, monitor, send, recall, faux } = await localBrain(t);
+test('a silent thought projects bounded recall and development, and retirement leaves past projections intact', async t => {
+  const { brain, store, monitor, send, recall, faux } = await localBrain(t);
   const original = send('早上练了一首夜曲');
   store.setAside([original.id]);
   const basis = { sources: [original.id], importance: 6 };
@@ -90,8 +90,7 @@ test('a silent local thought projects only bounded spontaneous recall, active de
   await recall.idle();
   faux.setResponses([answer([fauxThinking('secret-model-reasoning'), { type: 'text', text: 'unsent-model-text' }])]);
   await brain.run(store.claim(10)!);
-  const snapshot = monitor.snapshot();
-  const cards = xray(snapshot.items);
+  const cards = xray(monitor.snapshot().items);
   assert.equal(cards.length, 2);
   const [prepared, settled] = cards;
   assert.equal(prepared.stage, 'prepared');
@@ -121,14 +120,16 @@ test('a silent local thought projects only bounded spontaneous recall, active de
   assert.equal(persisted.length, 2);
   assert.doesNotMatch(JSON.stringify([cards, persisted]), /test-credential|PRIVATE-UNMATCHED|Omitted|secret-model|unsent-model/);
 
-  // A new snapshot and replay from a stale cursor must both drop the title.
-  const packets: unknown[] = [];
-  legacyV04(store).forget(memory.id);
-  monitor.subscribe(snapshot.cursor, packet => packets.push(packet))();
-  const rebuilt = new Monitor(cfg, store);
-  try {
-    assert.doesNotMatch(JSON.stringify([packets, monitor.snapshot(), rebuilt.snapshot(), store.logs(100)]), /Morning nocturne/);
-  } finally { rebuilt.close(); }
+  handleControl(store, { args: ['memory', 'retire', memory.id] });
+  const next = send('再聊聊夜曲？', { roomType: 'group', roomId: 'cafe' });
+  await recall.idle();
+  faux.setResponses([answer('')]);
+  await brain.run(store.claim(10)!);
+  const history = xray(monitor.snapshot().items);
+  assert.deepEqual(history.find(item => item.stage === 'prepared' && item.runId === prepared.runId), prepared);
+  const current = history.find(item => item.observationEventIds?.includes(next.id));
+  assert.ok(current);
+  assert.ok(!current.recalled.some((item: { id: string }) => item.id === memory.id));
 });
 
 test('persisted summaries remove credential-shaped text, media and internal reasoning even before the monitor projects them', async t => {
@@ -227,7 +228,7 @@ test('a telemetry write failure cannot turn an accepted message into a retry', a
   assert.deepEqual(store.actions().map(action => action.status), ['success']);
 });
 
-test('an offline forget clears durable projections even without a running brain or monitor', async t => {
+test('reopening a legacy database does not rebuild previously erased thought projections', async t => {
   const { cfg, brain, store, send, faux } = await localBrain(t);
   const source = send('Hello');
   faux.setResponses([answer(call('remember', { kind: 'experience', title: 'A private title', content: 'A detail', sources: [source.id] })), answer('')]);
@@ -236,14 +237,16 @@ test('an offline forget clears durable projections even without a running brain 
   try {
     assert.match(JSON.stringify(offline.logs(50)), /A private title/);
     legacyV04(offline).forget(source.id);
-    assert.doesNotMatch(JSON.stringify(offline.logs(50)), /A private title|thought_xray/);
-    const rebuilt = new Monitor(cfg, offline);
-    try { assert.deepEqual(xray(rebuilt.snapshot().items), []); }
-    finally { rebuilt.close(); }
   } finally { offline.close(); }
+  const reopened = new Store(cfg.database);
+  const rebuilt = new Monitor(cfg, reopened);
+  try {
+    assert.doesNotMatch(JSON.stringify(reopened.logs(50)), /A private title|thought_xray/);
+    assert.deepEqual(xray(rebuilt.snapshot().items), []);
+  } finally { rebuilt.close(); reopened.close(); }
 });
 
-test('the live WebUI stream carries preemption, tool and memory summaries and resets on forget', async t => {
+test('the live WebUI stream carries preemption, tool and memory summaries', async t => {
   const { dir, cfg, brain, store, monitor, send, faux } = await localBrain(t);
   const configPath = join(dir, 'config.json');
   writeFileSync(configPath, JSON.stringify({ database: cfg.database, socket: cfg.socket }));
@@ -328,10 +331,6 @@ test('the live WebUI stream carries preemption, tool and memory summaries and re
     await brain.run(store.claim(10)!);
     assert.equal((await nextTrace()).stage, 'prepared');
     assert.equal((await nextTrace()).outcome, 'silent');
-
-    legacyV04(store).forget(remembered.id);
-    const reset = await next(p => p.type === 'snapshot' && p.items.some(item => item.title === 'memory_forgotten'));
-    assert.doesNotMatch(JSON.stringify(reset), /Bob enjoys matcha|thought_xray/);
   } finally {
     controller.abort();
     if (work) {
@@ -480,28 +479,22 @@ test('a lost action receipt stays unknown, without exposing transport errors or 
   } finally { f.store.close(); }
 });
 
-test('an operator interruption is distinct from preemption, and a late result cannot restore forgotten data', async t => {
+test('an operator interruption is distinct from preemption', async t => {
   const { brain, store, monitor, send, faux } = await localBrain(t);
-  for (const forget of [false, true]) {
-    const source = send('a message');
-    const entered = deferred();
-    faux.setResponses([async (_, options) => {
-      entered.resolve();
-      await new Promise(resolve => options?.signal?.addEventListener('abort', resolve, { once: true }));
-      return answer('');
-    }]);
-    const work = brain.run(store.claim(10)!);
-    await entered.promise;
-    if (forget) legacyV04(store).forget(source.id);
-    brain.cancelThought();
-    await assert.rejects(work);
-    const trace = xray(monitor.snapshot().items);
-    if (forget) assert.deepEqual(trace, []);
-    else {
-      assert.equal(trace.at(-1).outcome, 'interrupted');
-      assert.equal(trace.at(-1).preemptedByEventId, undefined);
-    }
-  }
+  send('a message');
+  const entered = deferred();
+  faux.setResponses([async (_, options) => {
+    entered.resolve();
+    await new Promise(resolve => options?.signal?.addEventListener('abort', resolve, { once: true }));
+    return answer('');
+  }]);
+  const work = brain.run(store.claim(10)!);
+  await entered.promise;
+  brain.cancelThought();
+  await assert.rejects(work);
+  const settled = xray(monitor.snapshot().items).at(-1);
+  assert.equal(settled.outcome, 'interrupted');
+  assert.equal(settled.preemptedByEventId, undefined);
 });
 
 test('the drawer pairs only structured X-Ray traces by run, limits to five and discards previous snapshots', () => {

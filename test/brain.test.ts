@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
@@ -222,14 +221,21 @@ test('ordinary tool errors return to the model immediately without failing the r
   } finally { await runtime.stop(); f.store.close(); }
 });
 
-test('deletion invalidates in-flight generation before it can save a derived memory', async () => {
+test('retiring a memory prevents an in-flight thought from saving a stale decision', async () => {
   const f = fixture(); const entered = deferred(); const release = deferred();
   try {
-    const source = event(f.store, 'Content to forget');
-    f.faux.setResponses([async () => { entered.resolve(); await release.promise; return answer(call('remember', { kind: 'understanding', title: 'Old content', content: 'Content to forget', importance: 5, sources: [source.id] })); }]);
-    const work = f.brain.run(f.store.claim(10)!); const settled = work.catch(() => {});
-    await entered.promise; legacyV04(f.store).forget(source.id); release.resolve(); await settled;
-    assert.equal(f.store.search('').length, 0); assert.equal(f.store.event(source.id), undefined);
+    const source = event(f.store, 'The meeting is on Friday');
+    const note = f.store.writeMemory({ kind: 'experience', title: 'Meeting', content: source.text, importance: 5, sources: [source.id] }, false);
+    f.faux.setResponses([async () => {
+      entered.resolve(); await release.promise;
+      return answer(call('remember', { kind: 'understanding', title: 'Plan', content: 'Keep Friday free', importance: 5, sources: [source.id] }));
+    }]);
+    const rejected = assert.rejects(f.brain.run(f.store.claim(10)!), /state changed/);
+    await entered.promise;
+    handleControl(f.store, { args: ['memory', 'retire', note.id] });
+    release.resolve(); await rejected;
+    assert.deepEqual(f.store.search('', 10, [], true).map(item => item.id), [note.id]);
+    assert.equal(f.store.event(source.id)?.text, source.text);
   } finally { release.resolve(); f.store.close(); }
 });
 
@@ -329,7 +335,7 @@ test('an evening life wake keeps plans without random memories, diary reminders 
   } finally { f.store.close(); }
 });
 
-test('forgetting an unrelated impression leaves a pursuit started during free time intact', async () => {
+test('a free-time pursuit does not cite an impression from a previous thought', async () => {
   const { store, brain, faux } = fixture();
   try {
     store.setSetting('lifeEnabled', true);
@@ -348,9 +354,8 @@ test('forgetting an unrelated impression leaves a pursuit started during free ti
     await brain.run(store.claim(1)!);
     const [book] = store.pursuits();
     assert.ok(book);
-    const forgotten = legacyV04(store).forget(tea.id);
-    assert.ok(forgotten.includes(impression.id));
-    assert.ok(!forgotten.includes(book.id));
+    assert.ok(!store.revisionReach(tea.id).cites.some(item => item.id === book.id));
+    store.retireMemory(impression.id);
     assert.equal(store.pursuits()[0]?.progress, 'Chapter two');
   } finally { store.close(); }
 });
@@ -909,9 +914,10 @@ test('a thought cites what it had in view, not what earlier thoughts in the same
     await f.brain.run(f.store.claim(10)!);
     const sources = (message: string) => f.store.actions().find(action => JSON.stringify(action.args.message) === JSON.stringify(textMsg(message)))!.sources;
     assert.deepEqual(sources('One'), [first.id]); assert.deepEqual(sources('Two'), [second.id]);
-    // Forgetting the first message reaches what was done with it in view, not the plan a later thought set.
     const plan = f.store.wakes()[0]!;
-    assert.ok(!legacyV04(f.store).forgetPlan(first.id).includes(plan.id)); assert.ok(legacyV04(f.store).forgetPlan(second.id).includes(plan.id));
+    const cites = (id: string) => f.store.revisionReach(id).cites.some(item => item.id === plan.id);
+    assert.equal(cites(first.id), false);
+    assert.equal(cites(second.id), true);
   } finally { f.store.close(); }
 });
 
@@ -930,7 +936,7 @@ test('pausing, resuming, and the life switch keep the working context; a change 
     event(f.store, 'And after a restart?');
     f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /Humming it quietly to herself/); return answer('Yes'); }]);
     await f.brain.run(f.store.claim(10)!);
-    f.store.bumpGeneration(); // As forgetting or correcting a memory does.
+    f.store.bumpGeneration(); // As an operator correction does.
     event(f.store, 'And now?');
     f.faux.setResponses([context => { assert.doesNotMatch(JSON.stringify(context.messages), /Humming it quietly to herself/); return answer('Starting afresh'); }]);
     await f.brain.run(f.store.claim(10)!);
@@ -1089,12 +1095,12 @@ test('schedule_activity supports watch on rest wakes and rejects watch without r
   } finally { f.store.close(); }
 });
 
-test('A forgotten impression cannot reappear through a commitment', async () => {
+test('retiring an impression leaves an existing commitment and its evidence intact', async () => {
   const f = fixture();
   try {
-    const src = event(f.store, 'My favorite city is ERASE_MARKER.');
+    const src = event(f.store, 'My favorite city is Lisbon.');
     const imp = f.store.writeMemory({
-      kind: 'impression', title: 'Favorite city', content: 'ERASE_MARKER', importance: 9,
+      kind: 'impression', title: 'Favorite city', content: 'Lisbon', importance: 9,
       scope: 'person:qq:user:7', sources: [src.id],
     }, false);
     for (let i = 0; i < f.cfg.memory.recentEvents + 5; i++) event(f.store, 'filler ' + i);
@@ -1103,24 +1109,20 @@ test('A forgotten impression cannot reappear through a commitment', async () => 
     f.faux.setResponses([ctx => {
       const text = JSON.stringify(ctx);
       assert.ok(text.includes(imp.id) && !text.includes(src.id));
-      const city = text.match(/ERASE_MARKER/)?.[0];
+      const city = text.match(/Lisbon/)?.[0];
       assert.ok(city);
       return answer(call('schedule_activity', {
         kind: 'commitment', at: new Date(Date.now() + 86400000).toISOString(), title: 'remind about ' + city,
       }));
     }, answer('Done')]);
     await f.brain.run(f.store.claim(100)!);
-    assert.ok(JSON.stringify(f.store.wakes()).includes('ERASE_MARKER'));
-    assert.ok(legacyV04(f.store).forget(imp.id).includes(src.id));
-    event(f.store, 'Hello');
-    let next: string | undefined;
-    f.faux.setResponses([ctx => { next = JSON.stringify(ctx); return answer('Hi'); }]);
-    await f.brain.run(f.store.claim(100)!);
-    assert.ok(next);
-    assert.deepEqual({
-      presentInCommitment: JSON.stringify(f.store.wakes()).includes('ERASE_MARKER'),
-      presentInNextRequest: next.includes('ERASE_MARKER'),
-    }, { presentInCommitment: false, presentInNextRequest: false });
+    const [plan] = f.store.wakes();
+    assert.equal(plan?.title, 'remind about Lisbon');
+    assert.ok(f.store.revisionReach(imp.id).cites.some(item => item.id === plan.id));
+    handleControl(f.store, { args: ['memory', 'retire', imp.id] });
+    assert.equal(f.store.memory(imp.id)?.retired, true);
+    assert.ok(f.store.event(src.id));
+    assert.deepEqual(f.store.wakes(), [plan]);
   } finally { f.store.close(); }
 });
 

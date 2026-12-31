@@ -307,7 +307,7 @@ test('rejected link arguments keep the reason out of validation errors, live too
 });
 
 for (const explicit of [false, true]) for (const unlink of [false, true]) {
-  test(`uncited private recall stays out of link history after forget and reopen (${explicit ? 'B only' : 'default'}, ${unlink ? 'unlink' : 'keep'})`, async t => {
+  test(`uncited private recall stays out of link history when opening a legacy database (${explicit ? 'B only' : 'default'}, ${unlink ? 'unlink' : 'keep'})`, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'qiuyue-link-privacy-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const file = join(dir, 'life.sqlite');
@@ -346,12 +346,16 @@ for (const explicit of [false, true]) for (const unlink of [false, true]) {
       assert.ok(!JSON.stringify(store.recentAssistantMessages()).includes(marker));
       assert.ok(!JSON.stringify(changes(store)).includes(marker));
       if (!unlink) assert.deepEqual(JSON.parse(String(provenance(store))), evidence);
-      legacyV04(store).forget(explicit ? a.id : impression.id);
-      assert.ok(!JSON.stringify(monitor.snapshot()).includes(marker));
     } finally { unsubscribe(); monitor.close(); store.close(); }
 
+    const offline = new Store(file);
+    try { legacyV04(offline).forget(explicit ? a.id : impression.id); }
+    finally { offline.close(); }
+
     const reopened = new Store(file);
+    const restored = new Monitor(f.cfg, reopened);
     try {
+      assert.ok(!JSON.stringify(restored.snapshot()).includes(marker));
       assert.deepEqual(reopened.linkedPersons(B), unlink ? [B] : [B, A]);
       if (unlink) assert.equal(provenance(reopened), undefined);
       else assert.deepEqual(JSON.parse(String(provenance(reopened))), evidence);
@@ -368,7 +372,7 @@ for (const explicit of [false, true]) for (const unlink of [false, true]) {
       for (const args of [['logs'], ['person', 'list'], ['person', 'list', B]]) {
         assert.ok(!JSON.stringify(handleControl(reopened, { args })).includes(marker));
       }
-    } finally { reopened.close(); }
+    } finally { restored.close(); reopened.close(); }
   });
 }
 
@@ -405,7 +409,7 @@ test('old v2 preserves manual links and restarts with the original provenance af
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('forget() cascades cleanly when person_links exist and deleted impressions never reappear through linked accounts (ADR-0003)', () => {
+test('a corrected impression withdraws dependent judgments across linked accounts and preserves the evidence', () => {
   const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
   try {
     const cfg = config();
@@ -422,20 +426,18 @@ test('forget() cascades cleanly when person_links exist and deleted impressions 
     const derived = store.writeMemory({ kind: 'understanding', title: '衍生理解', content: '记得他的草莓派口令', importance: 6, sources: [secretImp.id] }, false);
     const keptImp = store.writeMemory({ kind: 'impression', title: '喝茶习惯', content: '平时喜欢喝绿茶', importance: 5, scope: 'person:qq:user:7', sources: [qqEvent2.id] }, false);
 
-    // Before forgetting: both impressions appear when telegram:user:42 speaks.
     const before = memoriesInView(cfg, store, undefined, [tgEvent]);
     assert.deepEqual(new Set(before.development.map(m => m.id)), new Set([secretImp.id, keptImp.id]));
 
-    // Forget secretImp -> cascades to qqEvent1 and derived, keeps person_links and unrelated keptImp intact!
-    const forgotten = legacyV04(store).forget(secretImp.id);
-    assert.ok(forgotten.includes(secretImp.id) && forgotten.includes(qqEvent1.id) && forgotten.includes(derived.id));
-    assert.ok(!forgotten.includes(keptImp.id));
-    assert.equal(store.search('草莓派', 10, [], true).length, 0);
+    const corrected = handleControl(store, { args: ['memory', 'correct', secretImp.id, '口味改成了苹果派'] }) as { id: string };
+    assert.equal(store.memory(derived.id)?.active, false);
+    assert.equal(store.memory(secretImp.id)?.active, false);
+    assert.equal(store.event(qqEvent1.id)?.text, qqEvent1.text);
+    assert.equal(store.search('草莓派', 10).length, 0);
+    assert.ok(store.search('草莓派', 10, [], true).some(m => m.id === secretImp.id));
     assert.deepEqual(store.linkedPersons('telegram:user:42'), ['telegram:user:42', 'qq:user:7']);
-
-    // After forgetting: telegram:user:42 sees ONLY keptImp; deleted secretImp cannot reappear.
     const after = memoriesInView(cfg, store, undefined, [tgEvent]);
-    assert.deepEqual(after.development.map(m => m.id), [keptImp.id]);
+    assert.deepEqual(new Set(after.development.map(m => m.id)), new Set([keptImp.id, corrected.id]));
     assert.deepEqual(after.listed, []);
   } finally { store.close(); }
 });

@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -758,7 +757,7 @@ test('switching from wildcard to allowlist keeps default-denied operations off u
   assert.ok((await instance()).toolNames.includes('qq_main__delete_msg'));
 }));
 
-test('resuming thinking and forgetting preserve the selected Local Chat room and unsent draft while clearing private views', async t => {
+test('a legacy history change clears Local Chat private views while preserving the room and unsent draft', async t => {
   const { window, mount, root } = mountView(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const dir = mkdtempSync(join(tmpdir(), 'local-chat-forget-'));
@@ -781,9 +780,9 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
     if (url.endsWith('/local-chat')) return Response.json({ messageId: 'pending', conversation: 'local:desk:private:lounge' });
     const roomId = new URL(url, 'http://localhost').searchParams.get('roomId')!;
     reads.push(roomId);
-    const forgotten = !store.memory(memory.id);
-    if (forgotten) await delayed.promise;
-    return Response.json({ data: { roomId, items: roomId === 'lounge' && !forgotten ? [item] : [] } });
+    const refreshing = store.setting('forgetSeq', 0) > 0;
+    if (refreshing) await delayed.promise;
+    return Response.json({ data: { roomId, items: roomId === 'lounge' && !refreshing ? [item] : [] } });
   });
   const show = async () => {
     const status = store.settings();
@@ -833,7 +832,11 @@ test('resuming thinking and forgetting preserve the selected Local Chat room and
   assert.match(root.textContent!, /Memory details/);
   assert.ok(root.querySelector('.feed-lightbox img'));
 
-  legacyV04(store).forget(memory.id);
+  // An older daemon can invalidate private views even when the open memory survives.
+  store.transaction(() => {
+    store.setSetting('forgetSeq', 1);
+    store.log('memory_forgotten', { ids: ['m:other'] });
+  });
   await show();
   assert.deepEqual(reads, ['main', 'lounge', 'lounge', 'lounge']);
   assert.equal(root.querySelector('.feed-lightbox, .local-chat-image, .mem-prose-box'), null);

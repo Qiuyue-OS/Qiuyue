@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
+import { handleControl } from '../src/control.js';
 import { HEALTHY } from '../src/attention-health.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { CHATGPT } from '../src/oauth-store.js';
@@ -439,29 +440,37 @@ test('budget pressure produces a handoff summary and retains the latest observat
   } finally { f.store.close(); }
 });
 
-test('forgetting between runs clears old exchanges and handoff summaries', async () => {
+function memoryFrom(store: Store, sourceId: string) {
+  return store.writeMemory({ kind: 'experience', title: 'Meeting', content: 'Meeting on Friday', importance: 5, sources: [sourceId] }, false);
+}
+
+test('an operator correction starts a fresh working context while keeping the original observation', async () => {
   const f = fixture();
   try {
-    const source = event(f.store, 'Original text to forget later');
-    f.faux.setResponses([answer('Related judgment only in model exchanges')]);
+    const source = event(f.store, 'The meeting is on Friday');
+    const memory = memoryFrom(f.store, source.id);
+    f.faux.setResponses([answer('Old judgment only in model exchanges')]);
     await f.brain.run(f.store.claim(20)!);
-    legacyV04(f.store).forget(source.id);
-    event(f.store, 'An unrelated new topic');
+    handleControl(f.store, { args: ['memory', 'correct', memory.id, 'Meeting moved to Monday'] });
+    event(f.store, 'When is the meeting?');
     f.faux.setResponses([context => {
-      assert.doesNotMatch(JSON.stringify(context.messages), /Original text to forget later|Related judgment only in model exchanges/);
+      assert.doesNotMatch(JSON.stringify(context.messages), /Old judgment only in model exchanges/);
+      assert.match(JSON.stringify(context.messages), /Meeting moved to Monday/);
       assert.equal(snapshots(context.messages).length, 1);
       return answer('Continue');
     }]);
     await f.brain.run(f.store.claim(20)!);
+    assert.equal(f.store.event(source.id)?.text, source.text);
   } finally { f.store.close(); }
 });
 
-test('deletion during summarization invalidates its result before any further model call', async () => {
+test('retirement during summarization invalidates its result before any further model call', async () => {
   const f = fixture(); const entered = deferred(); const release = deferred();
   try {
     smallWindow(f);
-    const source = event(f.store, 'Source in the summary pending deletion');
-    f.faux.setResponses([longSend('Judgment that must be forgotten with its source.')]);
+    const source = event(f.store, 'The meeting is on Friday');
+    const memory = memoryFrom(f.store, source.id);
+    f.faux.setResponses([longSend('Previous statement')]);
     await f.brain.run(f.store.claim(20)!);
     event(f.store, 'Trigger consolidation');
     let furtherCalls = 0;
@@ -474,9 +483,11 @@ test('deletion during summarization invalidates its result before any further mo
     ]);
     const work = f.brain.run(f.store.claim(20)!);
     const rejected = assert.rejects(work, /state changed/);
-    await entered.promise; legacyV04(f.store).forget(source.id); release.resolve(); await rejected;
+    await entered.promise;
+    handleControl(f.store, { args: ['memory', 'retire', memory.id] });
+    release.resolve(); await rejected;
     assert.equal(furtherCalls, 0);
-    assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /Old summary that must not be retained|Judgment that must be forgotten with its source/);
+    assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /Old summary that must not be retained/);
     f.store.releaseClaims();
     f.faux.setResponses([answer('Recover from the current state')]);
     await f.brain.run(f.store.claim(20)!);
@@ -588,11 +599,14 @@ test('SQLite checkpoints restore the compacted window, source records and tools 
     }]);
     await f.brain.run(f.store.claim(20)!);
     const source = f.store.recent(10).find(item => item.text === 'Observation before restart')!;
-    legacyV04(f.store).forget(source.id); assert.equal(f.store.contextRecord(recordId), undefined);
-    f.restart(); event(f.store, 'Recover after forgetting');
+    // Reopen a legacy database with its previously removed context and records.
+    legacyV04(f.store).forget(source.id);
+    f.store.close(); f = fixture(undefined, new Store(path));
+    assert.equal(f.store.contextRecord(recordId), undefined);
+    event(f.store, 'Recover on the new version');
     f.faux.setResponses([context => {
       assert.doesNotMatch(JSON.stringify(context.messages), /Handoff summary that must survive restart|Judgment only in working history/);
-      return answer('Forgotten');
+      return answer('Recovered');
     }]);
     await f.brain.run(f.store.claim(20)!);
   } finally { f.store.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -926,13 +940,11 @@ test('a refused foreground summary leaves one note, answers both waiting events 
   const receipt = await read('inspect_actions', sent.id);
   assert.equal(receipt.status, 'success');
   assert.deepEqual(receipt.result, sent.result);
-  legacyV04(f.store).forget(earlier.id);
-  assert.equal(f.store.contextRecord(originalId), undefined);
-  // Forgetting invalidates the old tool execution generation.
+  const memory = memoryFrom(f.store, earlier.id);
+  handleControl(f.store, { args: ['memory', 'retire', memory.id] }, f.runtime);
   event(f.store, 'A new thought');
-  f.faux.setResponses([answer('Fresh start')]);
   await f.tick();
-  await assert.rejects(read('read_context', originalId), /deleted/);
+  assert.ok(JSON.stringify(await read('read_context', originalId)).includes(oldMarker));
 });
 
 for (const [message, category, delay] of [
@@ -1397,17 +1409,20 @@ test('a background summary failure leaves newer context and event acknowledgemen
   } finally { release.resolve(); await rejected; f.store.close(); }
 });
 
-test('deleting a source while a background summary is running prevents its resurrection', async () => {
+test('a memory change invalidates a background summary without removing its sources', async () => {
   const f = await idleFixture(); const entered = deferred(); const release = deferred(); let rejected: Promise<void> | undefined;
   try {
     const source = f.brain.agent.state.messages.find(message => message.role === 'observation')!;
     assert.equal(source.role, 'observation');
-    f.faux.setResponses([async () => { entered.resolve(); await release.promise; return answer('Deleted material must never return'); }]);
+    const memory = memoryFrom(f.store, source.eventIds[0]!);
+    f.faux.setResponses([async () => { entered.resolve(); await release.promise; return answer('Stale background summary'); }]);
     rejected = assert.rejects(f.brain.consolidate()); await entered.promise;
-    legacyV04(f.store).forget(source.eventIds[0]!); release.resolve(); await rejected;
-    event(f.store, 'After deletion');
+    handleControl(f.store, { args: ['memory', 'retire', memory.id] });
+    release.resolve(); await rejected;
+    assert.ok(f.store.event(source.eventIds[0]!));
+    event(f.store, 'After retirement');
     f.faux.setResponses([context => {
-      assert.doesNotMatch(JSON.stringify(context.messages), /Deleted material must never return|Judgment from the previous run/);
+      assert.doesNotMatch(JSON.stringify(context.messages), /Stale background summary/);
       return answer('Start from valid state');
     }]);
     await f.brain.run(f.store.claim(20)!);

@@ -261,7 +261,7 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
   assert.equal('enable_thinking' in seen[8]!, false);
 });
 
-test('Store supports optional memory descriptions, v1->v2 migration, description search, and ADR-0003 forget cleanup', () => {
+test('Store migrates v1 descriptions and keeps deleted legacy records out of search and backfill after reopening', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-desc-migration-'));
   const dbPath = join(dir, 'life.sqlite');
   try {
@@ -286,7 +286,7 @@ test('Store supports optional memory descriptions, v1->v2 migration, description
     `);
     raw.close();
 
-    const store = new Store(dbPath);
+    let store = new Store(dbPath);
     try {
       const legacy = store.memory('m:legacy-1');
       assert.equal(legacy?.title, '旧记录');
@@ -326,10 +326,12 @@ test('Store supports optional memory descriptions, v1->v2 migration, description
         sources: [src.id],
       }, false), /240/);
 
-      // ADR-0003: forget deletes the memory and its description so it cannot reappear through search or backfill.
+      // Reopen the database as left by an older release (ADR-0042).
       legacyV04(store).forget(withDesc.id);
+      store.close();
+      store = new Store(dbPath);
       assert.equal(store.memory(withDesc.id), undefined);
-      assert.deepEqual(store.search('暗夜骑士', 5), []);
+      assert.deepEqual(store.search('暗夜骑士', 5, [], true), []);
       assert.equal(store.saveMemoryDescription(withDesc.id, '重写'), false);
     } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -606,7 +608,7 @@ test('description backfill revalidates after the gap and before each single retr
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const store = new Store(':memory:');
   const make = (title: string) => store.writeMemory({ kind: 'experience', title, content: title, importance: 5, sources: [event(store, title).id] }, false);
-  const removed = make('removed'), revised = make('revised'), manual = make('manual'), keep = make('keep');
+  const retired = make('retired'), revised = make('revised'), manual = make('manual'), keep = make('keep');
   for (let i = 0; i < 8; i++) make('first' + i);
   const calls: string[][] = [];
   const recall = new SemanticRecall(rerankConfig(), store, topics(), undefined, {
@@ -622,7 +624,7 @@ test('description backfill revalidates after the gap and before each single retr
   try {
     recall.start(); await turn();
     assert.equal(calls[0]!.length, 8);
-    legacyV04(store).forget(removed.id);
+    store.retireMemory(retired.id);
     t.mock.timers.tick(1000); await turn();
     assert.deepEqual(calls[1], ['keep', 'manual', 'revised']);
     store.writeMemory({ kind: 'experience', title: 'new', content: 'new version', description: 'ready', importance: 5, sources: revised.sources, supersedes: revised.id }, false);
