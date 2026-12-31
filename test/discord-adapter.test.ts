@@ -44,11 +44,13 @@ async function createMockDiscordServer(t: TestContext) {
   const restRequests: RecordedRestRequest[] = [];
   const wsReceived: any[] = [];
   const sockets = new Set<WsSocket>();
+  let session: WsSocket | undefined;
   const state = {
     meId: BOT_ID,
     meUsername: 'qiuyue_bot',
     readyUserId: BOT_ID,
-    heartbeatInterval: 60,
+    // Only the gateway lifecycle test needs an accelerated heartbeat.
+    heartbeatInterval: 41_250,
     closeCodeOnIdentify: 0,
     restOverride: null as ((req: RecordedRestRequest) => { status: number; body?: unknown; drop?: boolean } | null) | null,
     nextSeq: 1,
@@ -153,6 +155,7 @@ async function createMockDiscordServer(t: TestContext) {
           socket.close(state.closeCodeOnIdentify, 'Rejected');
           return;
         }
+        session = socket;
         const address = server.address();
         const port = address && typeof address === 'object' ? address.port : 0;
         socket.send(JSON.stringify({
@@ -169,6 +172,7 @@ async function createMockDiscordServer(t: TestContext) {
         return;
       }
       if (frame.op === 6) {
+        session = socket;
         socket.send(JSON.stringify({ op: 0, s: state.nextSeq++, t: 'RESUMED', d: {} }));
       }
     });
@@ -186,12 +190,12 @@ async function createMockDiscordServer(t: TestContext) {
   });
 
   const dispatch = (eventName: string, data: unknown) => {
-    const frame = JSON.stringify({ op: 0, s: state.nextSeq++, t: eventName, d: data });
-    for (const socket of sockets) if (socket.readyState === 1) socket.send(frame);
+    assert.ok(session?.readyState === 1, `No active gateway session for ${eventName}`);
+    session.send(JSON.stringify({ op: 0, s: state.nextSeq++, t: eventName, d: data }));
   };
   const sendOp = (op: number, d: unknown) => {
-    const frame = JSON.stringify({ op, d });
-    for (const socket of sockets) if (socket.readyState === 1) socket.send(frame);
+    assert.ok(session?.readyState === 1, `No active gateway session for op ${op}`);
+    session.send(JSON.stringify({ op, d }));
   };
 
   return {
@@ -313,6 +317,7 @@ test('built-in Discord app verifies bot identity via GET /users/@me and Gateway 
 
 test('built-in Discord gateway lifecycle: HELLO, IDENTIFY, HEARTBEAT, RECONNECT/RESUME, INVALID_SESSION, and clean shutdown', async t => {
   const mock = await createMockDiscordServer(t);
+  mock.state.heartbeatInterval = 60;
   const store = new Store(':memory:');
   const harness = makeDiscordHarness(store, mock, {
     token: BOT_TOKEN,
@@ -769,10 +774,10 @@ test('built-in Discord app exposes static SDK v3 manifest/catalog/credentials, e
   }
 });
 
-test('Discord forget removes history snapshots and their memories, and filters future reads', async t => {
+test('Discord starts with legacy history redactions and filters future reads for the same account', async t => {
   const mock = await createMockDiscordServer(t);
   const store = new Store(':memory:');
-  const harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN });
+  let harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN });
   try {
     await harness.manager.start();
     const h = harness.bind();
@@ -809,18 +814,18 @@ test('Discord forget removes history snapshots and their memories, and filters f
     const legacy = h.runtime.record('app:discord_main:getPinnedMessages', [quoted]);
     store.bindPlatformAccount('discord_other', { platform: 'discord', accountId: '222222222222222222' });
     const other = h.runtime.record('app:discord_other:getChannelMessage', msg);
-    const removed = legacyV04(store).forget(original.id);
-    for (const id of [original.id, sourceId, batch.sourceId, legacy.sourceId]) {
-      assert.ok(removed.includes(id), id);
-      assert.equal(store.event(id), undefined);
-    }
+    await harness.manager.stop();
+    legacyV04(store).forget(original.id);
+
+    harness = makeDiscordHarness(store, mock, { token: BOT_TOKEN });
+    await harness.manager.start();
+    const { run } = harness.bind();
+    for (const id of [original.id, sourceId, batch.sourceId, legacy.sourceId]) assert.equal(store.event(id), undefined);
     assert.ok(store.event(other.sourceId));
     assert.equal(store.search(msg.content).length, 0);
-    h.thought.generation = store.settings().generation;
-    h.thought.sources.clear();
-    assert.equal((await h.run('discord_main__getChannelMessage', { ...args, message_id: msg.id })).result, null);
+    assert.equal((await run('discord_main__getChannelMessage', { ...args, message_id: msg.id })).result, null);
     for (const op of ['getChannelMessages', 'getPinnedMessages']) {
-      assert.deepEqual((await h.run('discord_main__' + op, args)).result, [keep]);
+      assert.deepEqual((await run('discord_main__' + op, args)).result, [keep]);
     }
   } finally {
     await harness.manager.stop();
@@ -828,7 +833,7 @@ test('Discord forget removes history snapshots and their memories, and filters f
   }
 });
 
-for (const echoState of ['kept', 'expired', 'missing']) test(`forget follows Discord files and quoted copies across restart with a ${echoState} gateway echo`, async t => {
+for (const echoState of ['kept', 'expired', 'missing']) test(`Discord preserves legacy file and quote redactions after restart (gateway echo: ${echoState})`, async t => {
   const mock = await createMockDiscordServer(t);
   const dir = mkdtempSync(join(tmpdir(), 'discord-forget-'));
   const file = join(dir, 'life.sqlite');
@@ -883,14 +888,15 @@ for (const echoState of ['kept', 'expired', 'missing']) test(`forget follows Dis
     assert.deepEqual(store.memory(quoteDiary.id)?.sources, [reply.id]);
     mock.state.restOverride = req => req.method === 'POST' ? { status: 503, body: { message: 'outage' } }
       : req.path.endsWith('/messages/' + message.id) ? { status: 200, body: message } : null;
-    const read = () => run('discord_main__getChannelMessage', { channel_id: '2001', message_id: message.id });
-    const history = await read();
+    const readArgs = { channel_id: '2001', message_id: message.id };
+    const history = await run('discord_main__getChannelMessage', readArgs);
     assert.equal(history.result.content, caption);
     store.writeMemory({ kind: 'note', title: 'history', content: caption, importance: 5, sources: [history.sourceId] }, false);
     const uncertain = (await send(caption + ' uncertain')).outcome;
     assert.equal(uncertain.status, 'unknown');
     const old = store.actionById(uncertain.id)!;
     assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(old.id, id));
+    await harness.manager.stop();
     // Exercise the pre-upgrade ledger path independently of the new normalized edge.
     store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(old.id);
     while (store.pending()) store.acknowledge(store.claim(50)!.batchId);
@@ -898,26 +904,19 @@ for (const echoState of ['kept', 'expired', 'missing']) test(`forget follows Dis
     assert.equal(!!store.messageById(chat, message.id), echoState === 'kept');
     assert.ok(store.event(reply.id) && store.memory(quoteDiary.id));
     assert.ok(store.db.prepare('SELECT id FROM memories_fts WHERE memories_fts MATCH ?').get(caption));
-    const plan = legacyV04(store).forgetPreview(root.id);
-    if (diary && echo) assert.ok(plan.affectedIds.includes(echo.id) && plan.affectedIds.includes(diary.id));
-    assert.ok(plan.affectedIds.includes(quoteDiary.id));
-    assert.ok(plan.affectedIds.includes(history.sourceId));
-    assert.ok(!plan.affectedIds.includes(reply.id));
     legacyV04(store).forget(root.id, { deleteDrawings: true });
-    assert.equal(store.messageById(chat, message.id), undefined);
-    thought.generation = store.settings().generation;
-    assert.equal((await read()).result, null);
-    assert.equal(store.event(reply.id)!.text, 'Keep this reply');
-    assert.ok(!JSON.stringify(store.event(reply.id)).includes(caption));
-    assert.equal(store.beginAction('repeat', old.kind, old.args, []).fresh, false);
-    assert.equal(store.actionById(old.id)?.status, 'unknown');
-    assert.equal(store.actionById(old.id)?.fingerprint, old.fingerprint);
-    assert.ok(!new ChatRecord(store, chat, {}, undefined, undefined, harness.host.recordFormatters()).page(0, 30).text.includes(caption));
-    await harness.manager.stop();
     store.close();
     await checkReopenedDelivery(file, [delivered.id, old.id], chat);
     const check = new Store(file);
+    const restarted = makeDiscordHarness(check, mock, { token: BOT_TOKEN });
     try {
+      await restarted.manager.start();
+      assert.equal((await restarted.bind().run('discord_main__getChannelMessage', readArgs)).result, null);
+      assert.equal(check.event(history.sourceId), undefined);
+      assert.equal(check.beginAction('repeat', old.kind, old.args, []).fresh, false);
+      assert.equal(check.actionById(old.id)?.status, 'unknown');
+      assert.equal(check.actionById(old.id)?.fingerprint, old.fingerprint);
+      assert.ok(!new ChatRecord(check, chat, {}, undefined, undefined, restarted.host.recordFormatters()).page(0, 30).text.includes(caption));
       const after = localTools(check);
       assert.ok(!(await after('read_event', { id: reply.id })).text.includes(caption));
       assert.ok(!JSON.stringify(await after('recall', { query: caption })).includes(caption));
@@ -927,11 +926,14 @@ for (const echoState of ['kept', 'expired', 'missing']) test(`forget follows Dis
       assert.equal(check.memory(quoteDiary.id), undefined);
       assert.equal(check.event(reply.id)?.text, 'Keep this reply');
       assert.ok(!JSON.stringify(check.event(reply.id)).includes(caption));
-      if (echo) assert.equal(check.receive(echo), undefined);
+      if (echo) {
+        assert.equal(check.event(echo.id), undefined);
+        assert.equal(check.receive(echo), undefined);
+      }
       const late = check.receive({ ...reply, key: crypto.randomUUID() })!;
       assert.equal(late.text, reply.text);
       assert.ok(!JSON.stringify(late).includes(caption));
-    } finally { check.close(); }
+    } finally { await restarted.manager.stop(); check.close(); }
   } finally {
     if (store.db.isOpen) { await harness.manager.stop(); store.close(); }
     rmSync(dir, { recursive: true, force: true });
