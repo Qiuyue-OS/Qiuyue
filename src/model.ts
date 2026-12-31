@@ -216,11 +216,11 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
       if (deepSeek) throw new Error('DeepSeek requires the configured Messages model.');
       throw new Error('ChatGPT requires the configured OpenAI Responses model.');
     }
-    const { subscriptionSession, deepSeekGeneration, onDeepSeekDispatch, onSubscriptionRefused, ...piOptions } = request;
+    const { subscriptionSession, deepSeekGeneration, onDeepSeekDispatch, onSubscriptionRefused, nativeCompaction, ...piOptions } = request;
     if (deepSeek) return streamDeepSeek(credential, model, resolveOptions?.deepSeekGeneration ?? deepSeekGeneration, piOptions,
       safe => models.streamSimple(capped, context, safe), onDeepSeekDispatch);
     return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions,
-      safe => models.streamSimple(capped, context, safe), onSubscriptionRefused);
+      safe => models.streamSimple(capped, context, safe), onSubscriptionRefused, nativeCompaction);
   };
   return { model, stream: withIdleTimeout(stream, resolveOptions?.modelIdleTimeoutMs) };
 }

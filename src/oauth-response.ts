@@ -29,10 +29,21 @@ async function safeError(raw: any, retry: number | undefined, record: RecordDela
   const code = typeof raw?.code === 'string' && codes.has(raw.code) ? raw.code : 'chatgpt_request_failed';
   const param = parameters.has(raw?.param) ? raw.param as string : undefined;
   const quota = limits.has(code);
+  // Retain only a classification, never the provider's prose (it can echo the
+  // encrypted item). An ordinary input refusal must still reach the role policy.
+  const inputItem = /^input(?:\[(\d+)\]|\.(\d+))(?:\.|$)/.exec(raw?.param ?? '');
+  const itemIndex = inputItem ? Number(inputItem[1] ?? inputItem[2]) : undefined;
+  const compact = (status === undefined || status === 400 || status === 422) &&
+    (code === 'chatgpt_request_failed' || code === 'subscription_sharing_unsupported_capability') &&
+    (/^(?:invalid_encrypted_content|invalid_compaction(?:_item)?|compaction_expired|unsupported_compaction)$/.test(raw?.code ?? '')
+      || /\bcompaction(?:_trigger)?\b/i.test(raw?.param ?? '') || (inputItem && /\.encrypted_content$/.test(raw.param))
+      || /\bcompaction(?:_trigger)?\b/i.test(raw?.message ?? '') && /invalid|expired|unsupported|not supported|not allowed|not valid|unrecognized|cannot be verified/i.test(raw.message));
   if (quota) await record(retry ? { quotaUntil: retry } : { backoffUntil: observedAt + 900_000 });
   else if (code === 'rate_limit_exceeded' || status === 429) await record({ rateLimitUntil: retry ?? observedAt + 30_000 });
   return {
     code, param, status,
+    ...(compact ? { compactionRejected: true } : {}),
+    ...(itemIndex !== undefined && Number.isSafeInteger(itemIndex) ? { itemIndex } : {}),
     message: quota ? quotaMessage(retry)
       : code === 'rate_limit_exceeded' || status === 429 ? 'ChatGPT rate limited this request. Try again later.'
       : code === 'subscription_sharing_usage_unavailable' ? 'ChatGPT usage is temporarily unavailable. Try again later.'
@@ -68,7 +79,8 @@ export function subscriptionDiagnostic(error: { code?: string; message: string; 
 export async function subscriptionHttpError(response: Response) {
   const body = await response.json().catch(() => undefined);
   const error = body?.error ?? { status: response.status, message: 'ChatGPT request failed.' };
-  return { code: error.code as string | undefined, message: subscriptionDiagnostic(error, response.headers.get('x-request-id')) };
+  return { code: error.code as string | undefined, message: subscriptionDiagnostic(error, response.headers.get('x-request-id')),
+    compactionRejected: error.compactionRejected === true, itemIndex: error.itemIndex as number | undefined };
 }
 
 export function failure(status: number, message: string, code = 'chatgpt_request_failed') {

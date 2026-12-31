@@ -19,7 +19,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
-import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isNativeSummary, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type MemoryView, type SemanticRecall } from './recall.js';
 import {
@@ -35,6 +35,7 @@ import { ChatHistory } from './brain-loops.js';
 import { recordRequestFinished } from './brain-requests.js';
 import { BrainRun } from './brain-run.js';
 import { ThoughtXray } from './brain-xray.js';
+import { historyDue } from './native-compaction.js';
 
 const OMITTED_LOOKUP = 'The provider refused this content, so it was left out. Answer without it or look elsewhere.';
 
@@ -46,6 +47,7 @@ export interface Brain {
   review(observation: Observation): Promise<void>;
   steer(observation: Observation): Promise<boolean>;
   consolidate(): Promise<void>;
+  maintenanceDue?(): boolean;
   /** Cancel only the active background compaction without interrupting an active thought (ADR-0002 / ADR-0034). */
   cancelCompaction(): boolean;
   /** Stop only the active thought or review. A timeout keeps completed turns. Operator cancellation discards the thought. */
@@ -254,7 +256,9 @@ export class PiBrain implements Brain {
         // and earlier checkpoints are not new input. Record these IDs only at HTTP dispatch.
         const batches = session?.deepSeekGeneration ? run.pendingRequest.flatMap(message =>
           message.role === 'observation' && run.seen.has(message.batchId) ? [message.batchId] : []) : undefined;
+        run.nativeReplay = this.compactor.replay(run.pendingRequest, target);
         return stream(target, context, {
+          ...(run.nativeReplay && { nativeCompaction: run.nativeReplay }),
           ...options,
           ...(session && this.policy.options(session, use.thinking, batches)),
           sessionId: options?.sessionId ?? this.sessionId,
@@ -673,6 +677,14 @@ export class PiBrain implements Brain {
         if (clean !== original) updates.set(String(row.id), clean);
       }
       if (updates.size) this.store.transaction(() => {
+        // Redaction cannot edit an opaque prefix. Invalidate its binding in
+        // the same transaction and rebuild from the sanitized originals.
+        const marker = messages.find(isNativeSummary);
+        if (marker?.native.recordIds.some(id => updates.has(id))) {
+          marker.native.binding = '';
+          this.compactor.cancelBackground();
+          this.store.db.exec("UPDATE working_context SET data=json_set(data,'$.native.binding','') WHERE json_type(data,'$.native')='object'");
+        }
         const update = this.store.db.prepare('UPDATE context_records SET message=? WHERE id=?');
         for (const [id, message] of updates) update.run(JSON.stringify(message), id);
         // Give the new content-addressed record the original time and sources
@@ -899,11 +911,31 @@ export class PiBrain implements Brain {
     });
   }
 
+  /** Retry just the rejected model call. Completed turns, their actual receipts,
+   * queued observations and pending lookups remain in Pi's transcript. */
+  private async recoverNativeReplay() {
+    const run = this.requireRun();
+    const replay = run.nativeReplay;
+    const last = run.lastAssistant;
+    if (!replay?.rejected || !replay.previous || last?.stopReason !== 'error' || run.preempted
+      || run.controller.signal.aborted || last.content.some(block => block.type === 'toolCall')) return;
+    this.compactor.rejectReplay(replay.previous);
+    if (run.requests.remaining < 2) return;
+    const messages = this.agent.state.messages;
+    if (messages.at(-1) !== last || !messages.some(isNativeSummary)) return;
+    this.agent.state.messages = messages.slice(0, -1);
+    run.lastAssistant = undefined;
+    await this.agent.continue();
+  }
+
   /** Continue Pi's prepared exchange, never the calls that produced its results. */
   private async recoverRequest(rollback?: ContextCheckpoint) {
     const run = this.requireRun();
     await this.recoverOverflow();
     for (let retries = 0; ; retries++) {
+      await this.recoverNativeReplay();
+      // The item was refused, not the lookups. The next thought rebuilds the summary.
+      if (run.nativeReplay?.rejected) return;
       const last = run.lastAssistant;
       if (last?.stopReason !== 'error' || isPayloadTooLarge(last) || isContextOverflow(last, this.contextTokens)
         || classifyError(last.errorMessage) !== 'rejected') return;
@@ -1131,6 +1163,10 @@ export class PiBrain implements Brain {
       this.agent.state.messages = messages;
       this.store.saveContext(this.checkpoint(), [], records);
     } catch (error) { this.revert(rollback, rollback.generation); throw error; }
+  }
+  maintenanceDue() {
+    const marker = this.agent.state.messages.find(isNativeSummary);
+    return !!marker && historyDue(marker.native, this.budget(this.agent.state.model).budget, this.config.memory.retentionDays);
   }
   /** Start one summary of an idle snapshot. It keeps running while new thoughts append to the live context. */
   consolidate(): Promise<void> {

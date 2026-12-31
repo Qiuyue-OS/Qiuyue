@@ -8,6 +8,21 @@ import { recallPreview } from './recall-presentation.js';
 export const SUMMARY_PREFIX = RUNTIME_FRAMES.summaryPrefix;
 export const IMAGE_TOKENS = 2000;
 
+/** The encrypted item lives only on working_context. The ordered IDs are the portable
+ * source for rebuilding the entire prefix, including earlier native compactions. */
+export interface NativeCheckpoint {
+  binding: string;
+  item: { type: 'compaction'; encrypted_content: string; id?: string };
+  recordIds: string[];
+  oldestAt: number;
+  historyTokens: number;
+  tokens: number;
+}
+export type NativeSummary = UserMessage & { native: NativeCheckpoint; summarySources?: string[] };
+export function isNativeSummary(message: AgentMessage): message is NativeSummary {
+  return message.role === 'user' && 'native' in message && !!message.native;
+}
+
 /** Framing and references are part of the saved summary's limit, not extra generation space. */
 export function summaryEnvelope(ids: string[]) {
   const framing = `${SUMMARY_PREFIX} (historical material; use read_context to retrieve originals):\n`;
@@ -55,7 +70,8 @@ export function mergeConsecutiveUserMessages(messages: Message[]): Message[] {
   return merged;
 }
 export function toModelMessages(messages: AgentMessage[], options?: { mergeUsers?: boolean }): Message[] {
-  const converted = messages.map(message => message.role === 'observation' || (message.role === 'user' && ('seedEventIds' in message || 'summarySources' in message)) ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
+  // Native items travel separately through the bound subscription transport.
+  const converted = messages.filter(message => !isNativeSummary(message)).map(message => message.role === 'observation' || (message.role === 'user' && ('seedEventIds' in message || 'summarySources' in message)) ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
   return options?.mergeUsers ? mergeConsecutiveUserMessages(converted) : converted;
 }
 function contentTokens(content: unknown): number {
@@ -64,6 +80,7 @@ function contentTokens(content: unknown): number {
   return content.reduce((sum, block) => sum + (block.type === 'image' ? IMAGE_TOKENS : isMedia(block) ? mediaTokens(block) : block.type === 'text' ? textTokens(block.text) : block.type === 'thinking' ? textTokens(block.thinking) : estimateTokens(block)) + 4, 0);
 }
 export function messageTokens(message: AgentMessage): number {
+  if (isNativeSummary(message)) return message.native.tokens;
   if (message.role === 'system') return estimateTokens(message);
   return 12 + contentTokens(message.content);
 }
@@ -95,6 +112,7 @@ function surfaceContent(content: unknown): unknown {
   });
 }
 function bodySurface(message: AgentMessage): unknown {
+  if (isNativeSummary(message)) return hash(message.native.item);
   const value = toModelMessages([message])[0]!;
   if (value.role === 'system') return value;
   return { role: value.role, content: surfaceContent(value.content), ...(value.role === 'toolResult' ? { toolCallId: value.toolCallId, toolName: value.toolName, isError: value.isError } : {}) };
@@ -300,6 +318,10 @@ function withoutBinaryBytes<T>(content: T[]): T[] {
  * transiently on the single `working_context` row via `PendingImageRef`.
  */
 export function persistableMessage(message: AgentMessage): AgentMessage {
+  if (isNativeSummary(message)) {
+    const { native, ...marker } = message;
+    return marker;
+  }
   message = withoutLinkReasons(message);
   if (message.role === 'assistant') return { ...message, content: message.content.filter(block => block.type !== 'thinking') };
   if (message.role === 'toolResult') return { ...message, details: undefined, content: withoutBinaryBytes(message.content) };
@@ -625,6 +647,23 @@ export interface ContextCheckpoint {
   sessionId?: string;
   /** Model route that produced this checkpoint, used to detect cross-model Working Context handoffs. */
   route?: string;
+}
+
+export type StoredContext = Omit<ContextCheckpoint, 'messages'> & {
+  messageIds: string[];
+  pendingImages?: PendingImageRef[];
+  native?: NativeCheckpoint & { index: number };
+};
+
+export function rehydrateContext(messages: AgentMessage[], saved: StoredContext) {
+  const restored = rehydratePendingImages(messages, saved.pendingImages);
+  if (saved.native) {
+    const { index, ...native } = saved.native;
+    const marker = restored[index];
+    if (marker?.role !== 'user') throw new Error('Invalid native working context marker.');
+    restored[index] = { ...marker, native } as NativeSummary;
+  }
+  return restored;
 }
 
 /** An assistant call and all its results form one indivisible block. */

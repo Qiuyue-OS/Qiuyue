@@ -10,7 +10,7 @@ import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type 
 import { DEFAULT_TIME_ZONE } from './record-format.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { setPrivateMode } from './platform-io.js';
-import { contextRecordId, extractPendingImages, persistableMessage, rehydratePendingImages, type ContextCheckpoint, type PendingImageRef } from './context.js';
+import { contextRecordId, extractPendingImages, isNativeSummary, persistableMessage, rehydrateContext, type ContextCheckpoint, type StoredContext } from './context.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES } from './image.js';
 import {
   actionFingerprint,
@@ -436,19 +436,21 @@ export class Store {
   loadContext(identity: string): ContextCheckpoint | undefined {
     const row = this.db.prepare('SELECT * FROM working_context WHERE id=1 AND identity=? AND generation=?').get(identity, this.settings().generation);
     if (!row) return;
-    const data = parse<Omit<ContextCheckpoint, 'messages'> & { messageIds: string[]; pendingImages?: PendingImageRef[] }>(row.data);
+    const data = parse<StoredContext>(row.data);
     const records = data.messageIds.map(recordId => this.contextRecord(recordId));
     if (records.some(record => !record)) return;
-    const { pendingImages, ...rest } = data;
-    return { ...rest, messages: rehydratePendingImages(records.map(record => record!.message), pendingImages) };
+    const { pendingImages, native, messageIds, ...rest } = data;
+    return { ...rest, messages: rehydrateContext(records.map(record => record!.message), data) };
   }
   saveContext(checkpoint: ContextCheckpoint, batches: string[] = [], compactions: Record<string, unknown>[] = []) {
     this.transaction(() => {
       if (checkpoint.generation !== this.settings().generation || this.settings().paused) throw new Error('Management state changed; the old working context cannot be saved.');
       const messageIds = this.archiveContext(checkpoint.messages, checkpoint.sources);
       const pendingImages = extractPendingImages(checkpoint.messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES);
-      const { messages: _messages, ...data } = checkpoint;
-      const stored = pendingImages.length ? { ...data, messageIds, pendingImages } : { ...data, messageIds };
+      const { messages, ...data } = checkpoint;
+      const marker = messages.find(isNativeSummary);
+      const stored = { ...data, messageIds, ...(pendingImages.length ? { pendingImages } : {}),
+        ...(marker ? { native: { ...marker.native, index: messages.indexOf(marker) } } : {}) };
       this.db.prepare('INSERT INTO working_context VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET identity=excluded.identity,generation=excluded.generation,data=excluded.data,updated_at=excluded.updated_at').run(checkpoint.identity, checkpoint.generation, json(stored), Date.now());
       for (const batch of batches) this.markObserved(batch);
       for (const compacted of compactions) this.log('context_compacted', compacted);
@@ -677,7 +679,12 @@ export class Store {
     const before = now - days * 86_400_000;
     return this.transaction(() => {
       this.db.prepare('DELETE FROM working_context WHERE updated_at<?').run(before);
-      this.db.prepare("DELETE FROM context_records WHERE at<? AND id NOT IN (SELECT j.value FROM working_context,json_each(json_extract(data,'$.messageIds')) j)").run(before);
+      // Keep the fallback prefix until a portable summary has committed. Expiring or
+      // forgetting the working context itself also releases these references.
+      this.db.prepare(`DELETE FROM context_records WHERE at<? AND id NOT IN (
+        SELECT j.value FROM working_context,json_each(data,'$.messageIds') j
+        UNION ALL SELECT j.value FROM working_context,json_each(data,'$.native.recordIds') j
+      )`).run(before);
       this.db.prepare('DELETE FROM trace WHERE at<?').run(before);
       this.db.prepare('DELETE FROM calls WHERE at<?').run(before);
       const ended = "SELECT id FROM wakes WHERE status IN ('done','cancelled') AND due_at<?1 UNION ALL SELECT id FROM pursuits WHERE status!='active' AND updated_at<?1";

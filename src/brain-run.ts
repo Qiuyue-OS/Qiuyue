@@ -11,6 +11,7 @@ import { ambientEvent, eventChat, ownEvent, type EnvironmentEvent, type Observat
 import type { ModelOwner } from './model-config.js';
 import type { Recollection } from './recall.js';
 import type { Store } from './store.js';
+import type { CompactionExchange } from './subscription.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
 
 /** One primary thought or one review. Pi's callbacks share this object only for that run. */
@@ -55,6 +56,8 @@ export class BrainRun {
   /** The thought as it stood after its last completed turn, which a later failed call does not undo (ADR-0024). */
   completed?: { messages: AgentMessage[]; seen: string[]; sources: string[]; pendingInputs?: number[]; compactions: number; anchor: ContextCheckpoint['anchor']; turns: number };
   lastAssistant?: AssistantMessage;
+  /** The encrypted history sent with the latest model call, and whether the provider refused it. */
+  nativeReplay?: CompactionExchange;
   /** Consecutive turns in the active thought whose reply held only unnamed tool calls. */
   invalidToolTurns = 0;
   invalidToolError?: string;

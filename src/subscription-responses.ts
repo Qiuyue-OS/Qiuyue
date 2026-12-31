@@ -4,7 +4,7 @@ import {
 import type { CredentialReader } from './credentials.js';
 import type { SubscriptionSession } from './oauth-openai.js';
 import { subscriptionDiagnostic, subscriptionHttpError, type FailedUsage } from './oauth-response.js';
-import { bindSubscription } from './subscription.js';
+import { bindSubscription, type CompactionExchange } from './subscription.js';
 
 // Validate the serialized request, after Pi's compat, sampling and onPayload transforms.
 const fields = new Set(['model', 'input', 'store', 'stream', 'reasoning', 'include', 'instructions', 'prompt_cache_key', 'tool_choice', 'tools']);
@@ -24,7 +24,7 @@ function payload(body: BodyInit | null | undefined, model: string) {
   // route expects developer messages and declarations carried in additional_tools.
   for (const item of data.input) {
     if (!record(item) || (item.type === 'additional_tools' && !localTools(item.tools))
-      || ['tool_search_call', 'tool_search_output', 'configuration_update'].includes(String(item.type))) throw new Error(invalidPayload);
+      || ['tool_search_call', 'tool_search_output', 'configuration_update', 'compaction', 'compaction_trigger'].includes(String(item.type))) throw new Error(invalidPayload);
     if (item.role === 'system') item.role = 'developer';
     if (Array.isArray(item.content) && item.content.some(part => record(part) &&
       (part.type === 'input_audio' || part.type === 'input_video'))) throw new Error(invalidPayload);
@@ -34,7 +34,7 @@ function payload(body: BodyInit | null | undefined, model: string) {
     if (data.tools.length) data.input.unshift({ type: 'additional_tools', role: 'developer', tools: data.tools });
     delete data.tools;
   }
-  return JSON.stringify(data);
+  return data;
 }
 
 // Pi finalizes usage for completed and incomplete events, but throws before doing
@@ -59,6 +59,7 @@ export function streamSubscription(
   credential: CredentialReader, model: string, bound: SubscriptionSession | undefined, options: ModelsSimpleStreamOptions,
   start: (options: ModelsSimpleStreamOptions) => AssistantMessageEventStream,
   onRefused?: (code: string) => void,
+  native?: CompactionExchange,
 ) {
   const session = bindSubscription(credential, bound);
   let requestId: string | null = null;
@@ -67,17 +68,41 @@ export function streamSubscription(
   let failedCounts: Usage | undefined;
   let failure: string | undefined;
   let refusal: string | undefined;
+  let triggerIndex: number | undefined;
+  const rejectItem = (error: { compactionRejected?: unknown; itemIndex?: unknown; code?: unknown }) => {
+    if (!native) return;
+    const attributed = error.itemIndex !== undefined && (error.itemIndex === triggerIndex || (native.previous && error.itemIndex === 0));
+    if ((error.compactionRejected === true && (attributed || error.itemIndex === undefined))
+      || (attributed && error.code === 'subscription_sharing_unsupported_capability')) {
+      native.rejected = native.previous && (error.itemIndex === 0 || !native.trigger) ? 'item' : 'trigger';
+    }
+  };
   const source = start({
     ...options,
     maxRetries: 0,
     fetch: async (input, init) => {
       let body: string;
-      try { body = payload(init?.body, model); }
+      try {
+        const data = payload(init?.body, model);
+        // Explicit compaction does not restore additional_tools. Put the item
+        // before Pi's fresh declarations and keep the trigger strictly last.
+        const items = data.input as unknown[];
+        if (native?.previous) {
+          const { id, encrypted_content } = native.previous;
+          items.unshift({ type: 'compaction', encrypted_content, ...(id && { id }) });
+        }
+        if (native?.trigger) {
+          triggerIndex = items.length;
+          items.push({ type: 'compaction_trigger' });
+        }
+        body = JSON.stringify(data);
+      }
       catch { failure = invalidPayload; throw new Error(invalidPayload); }
       const response = await send(input, { ...init, body });
       requestId = response.headers.get('x-request-id');
       if (!response.ok) {
         const error = await subscriptionHttpError(response.clone());
+        if (response.status === 400 || response.status === 422) rejectItem(error);
         failure = error.message;
         if (response.status === 400 || response.status === 403) refusal = error.code;
       }
@@ -86,11 +111,21 @@ export function streamSubscription(
     onProviderStreamEvent: async (event, target) => {
       if (record(event)) {
         const result = record(event.response) ? event.response : undefined;
-        if (event.type === 'response.completed') completed = result?.status === 'completed';
+        if (event.type === 'response.completed') {
+          completed = result?.status === 'completed';
+          if (native?.trigger && completed && Array.isArray(result?.output) && result.output.length === 1) {
+            const item = result.output[0];
+            if (record(item) && item.type === 'compaction' && typeof item.encrypted_content === 'string' && item.encrypted_content.trim()) {
+              native.result = { type: 'compaction', encrypted_content: item.encrypted_content,
+                ...(typeof item.id === 'string' ? { id: item.id } : {}) };
+            }
+          }
+        }
         if (event.type === 'response.incomplete') failure = 'ChatGPT returned an incomplete response.';
         if (event.type === 'response.failed' || event.type === 'error') {
           failedCounts = failedUsage(target, result?.usage as FailedUsage);
           const error = record(result?.error) ? result.error : event;
+          rejectItem(error);
           refusal = typeof error.code === 'string' ? error.code : undefined;
           failure = typeof error.message === 'string' ? subscriptionDiagnostic({
             message: error.message, code: typeof error.code === 'string' ? error.code : undefined,
@@ -110,7 +145,7 @@ export function streamSubscription(
       }
       try { await session.wait(options.signal); }
       catch { refusal = undefined; failure ??= 'ChatGPT session changed. Start a new request.'; }
-      if (refusal === 'subscription_sharing_user_not_eligible' || refusal === 'subscription_sharing_unsupported_capability') {
+      if (!native?.rejected && (refusal === 'subscription_sharing_user_not_eligible' || refusal === 'subscription_sharing_unsupported_capability')) {
         onRefused?.(refusal);
       }
       if (event.type === 'done' && completed && !failure) output.push(event);

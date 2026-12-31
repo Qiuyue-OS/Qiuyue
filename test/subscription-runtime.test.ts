@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { normalizeContext } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
+import type { ModelConfig } from '../src/model-config.js';
 import { createModelBackend } from '../src/model.js';
 import { Credentials } from '../src/credentials.js';
 import { ACCOUNT, CHATGPT, DIRECT_SCOPE, RESOURCE, oauthStatus, updateOAuth } from '../src/oauth-store.js';
@@ -125,10 +126,10 @@ test('embedding, reranking and image routes reject subscription before credentia
   }
 });
 
-function response(end = 'completed', code = '', tool = false) {
+function response(end = 'completed', code = '', tool: boolean | 'activity' = false) {
   const item = tool
-    ? { type: 'function_call', id: 'fc_1', name: 'qq_main__send_group_msg', call_id: 'call_1',
-      arguments: JSON.stringify({ group_id: 100, message: [{ type: 'text', data: { text: 'synthetic' } }] }) }
+    ? { type: 'function_call', id: 'fc_1', name: tool === 'activity' ? 'set_activity' : 'qq_main__send_group_msg', call_id: 'call_1',
+      arguments: JSON.stringify(tool === 'activity' ? { activity: 'reading quietly' } : { group_id: 100, message: [{ type: 'text', data: { text: 'synthetic' } }] }) }
     : { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text: 'OK', annotations: [] }] };
   const events: Record<string, unknown>[] = [
     { type: 'response.created', response: { status: 'in_progress', id: 'resp_1', output: [] } },
@@ -146,6 +147,15 @@ function response(end = 'completed', code = '', tool = false) {
   return new Response(events.map(event => 'event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n').join(''), {
     headers: { 'content-type': 'text/event-stream' },
   });
+}
+
+/** The same exchange with a lookup in place of the action. */
+function lookup(id: string) {
+  const args = JSON.stringify(JSON.stringify({ id })).slice(1, -1);
+  const activity = JSON.stringify(JSON.stringify({ activity: 'reading quietly' })).slice(1, -1);
+  return new Response(response('completed', '', 'activity').body!.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, string>({
+    transform(chunk, controller) { controller.enqueue(chunk.replaceAll('set_activity', 'read_event').replaceAll(activity, args)); },
+  })).pipeThrough(new TextEncoderStream()), { headers: { 'content-type': 'text/event-stream' } });
 }
 
 test('Pi sends only Responses payloads with developer instructions and additional tools, paid requests keep sampling', async t => {
@@ -1165,4 +1175,414 @@ test('a stalled subscription response preserves the model idle diagnostic and ca
   assert.match(result.errorMessage!, /model stopped sending data.*300 ms/i);
   assert.equal(calls, 1);
   assert.equal(cancelled, true);
+});
+
+function compactedOutput(serial: number) {
+  const item = { type: 'compaction', id: 'cmp_' + serial, encrypted_content: 'opaque-checkpoint-' + serial };
+  const events = [
+    { type: 'response.created', response: { status: 'in_progress', id: 'resp_1', output: [] } },
+    { type: 'response.output_item.added', output_index: 0, item },
+    { type: 'response.output_item.done', output_index: 0, item },
+    { type: 'response.completed', response: { status: 'completed', output: [item],
+      usage: { input_tokens: 100, output_tokens: 100, total_tokens: 200 } } },
+  ];
+  return new Response(events.map(e => 'data: ' + JSON.stringify(e) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } });
+}
+
+async function nativeFixture(t: TestContext) {
+  const auth = await setup(t);
+  const cfg = config();
+  cfg.model = { ...selected, id: 'gpt-6.3-astra', thinkingLevel: 'low' };
+  cfg.credentialsFile = auth.credentialsFile;
+  cfg.database = join(auth.dir, 'native.sqlite');
+  cfg.limits.contextTokens = 64000;
+  Object.assign(cfg.compaction, { keepRecentTokens: 800, summaryMaxTokens: 1024, idleRatio: .001 });
+  let store = new Store(cfg.database);
+  auth.cleanup.defer(() => store.close());
+  let main: PiBrain;
+  function open() {
+    const tools = createTools(cfg, store, { execute: async () => { throw new Error('Unexpected action'); } }, () => main.thought);
+    main = new PiBrain(cfg, store, tools, undefined, undefined, undefined, auth.credential);
+  }
+  open();
+  const bodies: any[] = [];
+  const replies: (() => Response | Promise<Response>)[] = [];
+  let serial = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    bodies.push(body);
+    if (cfg.model.api === 'openai-completions') {
+      assert.equal(String(url), 'https://other.example/v1/chat/completions');
+      const override = replies.shift();
+      if (override) return override();
+      const data = { id: 'completion', object: 'chat.completion.chunk', model: cfg.model.id,
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'portable summary' }, finish_reason: 'stop' }] };
+      return new Response('data: ' + JSON.stringify(data) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    }
+    assert.equal(String(url), RESOURCE + '/responses');
+    const override = replies.shift();
+    if (override) return override();
+    return body.input.at(-1).type === 'compaction_trigger' ? compactedOutput(++serial) : response();
+  });
+  async function think(text: string) {
+    const input = event(store, text);
+    await main.run(store.claim(10)!);
+    return input;
+  }
+  async function cycle(label: string) {
+    for (let i = 0; i < 4; i++) await think(label + '-' + i + ' details'.repeat(900));
+    await main.consolidate();
+  }
+  return { ...auth, cfg, get store() { return store; }, get brain() { return main; }, bodies, replies, cycle, think,
+    restart() { store.close(); store = new Store(cfg.database); open(); },
+    saved() { return JSON.parse(String(store.db.prepare('SELECT data FROM working_context').get()?.data)); } };
+}
+
+test('native compaction cuts only the old prefix, replays tools after restart and rebuilds multiple cuts after model handoff', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('first-history');
+  assert.equal(f.bodies.length, 5);
+  const cut = f.bodies.at(-1);
+  assert.deepEqual(cut.input.at(-1), { type: 'compaction_trigger' });
+  assert.match(JSON.stringify(cut), /first-history-0/);
+  assert.doesNotMatch(JSON.stringify(cut), /first-history-3|Internal working context consolidation/);
+  assert.equal(f.saved().native.item.encrypted_content, 'opaque-checkpoint-1');
+  f.restart();
+  await f.cycle('second-history');
+  const replay = f.bodies[5];
+  assert.equal(replay.input[0].encrypted_content, 'opaque-checkpoint-1');
+  assert.ok(replay.input.some((i: any) => i.type === 'additional_tools' && i.tools.length > 0));
+  assert.match(JSON.stringify(replay.input), /first-history-3/);
+  assert.doesNotMatch(JSON.stringify(replay.input), /Native continuity checkpoint/);
+  assert.equal(f.bodies.at(-1).input[0].encrypted_content, 'opaque-checkpoint-1');
+  assert.equal(f.saved().native.item.encrypted_content, 'opaque-checkpoint-2');
+  assert.equal(f.store.db.prepare("SELECT count(*) n FROM context_records WHERE instr(message, 'opaque-checkpoint')").get()?.n, 0);
+  assert.doesNotMatch(JSON.stringify(f.store.logs(500)), /opaque-checkpoint/);
+  f.cfg.model = selected;
+  f.restart();
+  const from = f.bodies.length;
+  await f.think('first new decision');
+  assert.equal(f.bodies.length, from + 2);
+  const [summary, decision] = f.bodies.slice(from);
+  assert.match(JSON.stringify(summary), /Internal working context consolidation/);
+  assert.match(JSON.stringify(summary), /first-history-0/);
+  assert.match(JSON.stringify(summary), /second-history-0/);
+  assert.doesNotMatch(JSON.stringify([summary, decision]), /opaque-checkpoint|compaction_trigger|Native continuity checkpoint/);
+  assert.match(JSON.stringify(decision), /Original record IDs/);
+  assert.match(JSON.stringify(decision), /second-history-3/);
+  assert.match(JSON.stringify(decision), /first new decision/);
+  assert.equal(f.saved().native, undefined);
+});
+
+test('native replay rejection rebuilds and retries only the pending decision once', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('past');
+  f.replies.push(() => Response.json({ error: { code: 'invalid_encrypted_content', param: 'input[0].encrypted_content' } }, { status: 400 }));
+  const input = await f.think('pending decision');
+  assert.equal(f.store.event(input.id)?.status, 'processed');
+  assert.equal(f.bodies.length, 8);
+  assert.equal(f.bodies[5].input[0].type, 'compaction');
+  assert.match(JSON.stringify(f.bodies[6]), /Internal working context consolidation/);
+  assert.doesNotMatch(JSON.stringify(f.bodies.slice(6)), /opaque-checkpoint/);
+  assert.match(JSON.stringify(f.bodies[7]), /pending decision/);
+  assert.equal(f.saved().native, undefined);
+  assert.equal(f.brain.subscriptionRefusal('thinking'), undefined);
+});
+
+for (const change of ['account', 'api-key', 'strategy', 'explicit-summary'] as const) {
+  test(`native handoff to ${change} rebuilds before any new decision`, async t => {
+    const f = await nativeFixture(t);
+    await f.cycle('source');
+    if (change === 'account') await f.switchAccount('second');
+    if (change === 'api-key') f.cfg.model.apiKeyEnv = 'PAID';
+    if (change === 'strategy') f.cfg.compaction.strategy = 'summary';
+    if (change === 'explicit-summary') f.cfg.compaction.model = selected;
+    f.restart();
+    await f.think('next');
+    const after = f.bodies.slice(5);
+    assert.equal(after.length, 2);
+    assert.doesNotMatch(JSON.stringify(after), /opaque-checkpoint|compaction_trigger/);
+    assert.equal(after[0].model, change === 'explicit-summary' ? selected.id : 'gpt-6.3-astra');
+    assert.match(JSON.stringify(after[0]), /source-0/);
+    assert.match(JSON.stringify(after[1]), /Original record IDs/);
+  });
+}
+
+for (const failure of ['incomplete', 'eof', 'timeout', '429', '503', 'other-input'] as const) {
+  test(`native replay preserves the checkpoint without retry on ${failure}`, async t => {
+    const f = await nativeFixture(t);
+    await f.cycle('original');
+    const saved = f.saved();
+    f.replies.push(() => {
+      if (failure === 'timeout') throw new DOMException('Timeout', 'TimeoutError');
+      if (failure === 'eof' || failure === 'incomplete') return response(failure);
+      if (failure === 'other-input') return Response.json({ error: { code: 'subscription_sharing_unsupported_capability', param: 'input[2].type' } }, { status: 400 });
+      return Response.json({ error: { code: 'invalid_encrypted_content', message: 'invalid compaction' } }, { status: Number(failure) });
+    });
+    await assert.rejects(f.think('still pending'));
+    assert.equal(f.bodies.length, 6);
+    assert.deepEqual(f.saved(), saved);
+    if (failure === 'other-input') assert.equal(f.brain.subscriptionRefusal('thinking'), 'subscription_sharing_unsupported_capability');
+  });
+}
+
+test('native trigger rejection falls back without blocking the subscription or retrying the trigger', async t => {
+  const f = await nativeFixture(t);
+  for (let i = 0; i < 4; i++) await f.think('initial-' + i + ' text'.repeat(2000));
+  f.replies.push(() => Response.json({ error: { code: 'subscription_sharing_unsupported_capability',
+    param: 'input', message: 'Unsupported compaction_trigger. private-echo' } }, { status: 400 }));
+  await f.brain.consolidate();
+  assert.equal(f.bodies.length, 6);
+  assert.equal(f.bodies[4].input.at(-1).type, 'compaction_trigger');
+  assert.match(JSON.stringify(f.bodies[5]), /initial-0/);
+  assert.equal(f.brain.subscriptionRefusal('compaction'), undefined);
+  assert.equal(f.saved().native, undefined);
+  await f.cycle('second');
+  assert.doesNotMatch(JSON.stringify(f.bodies.slice(5)), /compaction_trigger/);
+  assert.doesNotMatch(JSON.stringify(f.store.logs(500)), /private-echo/);
+});
+
+test('native fallback cannot lose the saved prefix when its own request fails', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('preserve');
+  const before = f.saved();
+  f.replies.push(() => response('failed', 'invalid_encrypted_content'), () => response('incomplete'));
+  await assert.rejects(f.think('retry after failure'), /incomplete/);
+  assert.equal(f.bodies.length, 7);
+  assert.deepEqual(f.saved(), before);
+  f.store.releaseClaims();
+  await f.brain.run(f.store.claim(10)!);
+  assert.equal(f.bodies.length, 9);
+  assert.match(JSON.stringify(f.bodies[7]), /preserve-0/);
+  assert.doesNotMatch(JSON.stringify(f.bodies.slice(7)), /opaque-checkpoint/);
+  assert.equal(f.saved().native, undefined);
+});
+
+test('native history survives retention until a portable checkpoint commits, and forget invalidates both', async t => {
+  const f = await nativeFixture(t);
+  const first = await f.think('forget this source');
+  await f.cycle('archived');
+  const checkpoint = f.saved();
+  const old = Date.now() - 100 * 86_400_000;
+  const id = checkpoint.native.recordIds[0];
+  f.store.db.prepare('UPDATE context_records SET at=? WHERE id=?').run(old, id);
+  f.store.db.prepare("UPDATE working_context SET data=json_set(data,'$.native.oldestAt',?)").run(old);
+  f.store.retain(90);
+  assert.ok(f.store.contextRecord(id));
+  f.restart();
+  f.cfg.compaction.idleRatio = 1;
+  await f.brain.consolidate();
+  assert.match(JSON.stringify(f.bodies.at(-1)), /forget this source/);
+  assert.equal(f.saved().native, undefined);
+  f.store.retain(90);
+  assert.equal(f.store.contextRecord(id), undefined);
+  f.cfg.compaction.idleRatio = .001;
+  await f.cycle('latest');
+  assert.ok(f.saved().native);
+  f.store.forget(first.id);
+  assert.equal(f.store.db.prepare('SELECT count(*) n FROM working_context').get()?.n, 0);
+  assert.equal(f.store.db.prepare('SELECT count(*) n FROM context_records').get()?.n, 0);
+  await f.think('fresh');
+  assert.doesNotMatch(JSON.stringify(f.bodies.at(-1)), /opaque-checkpoint|forget this source|Internal working context consolidation/);
+});
+
+test('native handoff to a smaller Chat Completions endpoint rolls the local history forward in chunks', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('first-local-record');
+  await f.cycle('later-local-record');
+  f.cfg.model = { provider: 'other', id: 'another-model', api: 'openai-completions', apiKeyEnv: 'PAID',
+    baseUrl: 'https://other.example/v1', contextWindow: 64000, maxTokens: 4096, input: ['text', 'image'], maxRetries: 0 };
+  f.cfg.compaction.contextTokens = 8000;
+  f.restart();
+  const offset = f.bodies.length;
+  await f.think('new destination');
+  const requests = f.bodies.slice(offset);
+  assert.ok(requests.length >= 3);
+  assert.doesNotMatch(JSON.stringify(requests), /opaque-checkpoint|compaction_trigger|Native continuity checkpoint/);
+  assert.match(JSON.stringify(requests[0].messages), /first-local-record-0/);
+  const history = JSON.stringify(requests.slice(0, -1));
+  for (const key of ['first-local-record-0', 'first-local-record-3', 'later-local-record-0', 'later-local-record-2']) {
+    assert.ok(history.includes(key), key);
+  }
+  for (const request of requests.slice(1)) assert.match(JSON.stringify(request.messages), /portable summary/);
+  assert.match(JSON.stringify(requests.at(-1).messages), /new destination/);
+});
+
+const otherEndpoint: ModelConfig = { provider: 'other', id: 'another-model', api: 'openai-completions', apiKeyEnv: 'PAID',
+  baseUrl: 'https://other.example/v1', contextWindow: 64000, maxTokens: 4096, input: ['text', 'image'], maxRetries: 0 };
+const contentRefused = () => Response.json({ error: { code: 'content_filter', message: 'content_filter' } }, { status: 400 });
+
+test('a new provider that refuses the native history does not block later thoughts', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('refused-history');
+  f.cfg.model = otherEndpoint;
+  f.restart();
+  f.replies.push(contentRefused);
+  const input = await f.think('new destination');
+  assert.equal(f.store.event(input.id)?.status, 'processed');
+  assert.equal(f.bodies.length, 7);
+  // Current state may still preview a recent event. The refused text itself must be gone.
+  assert.match(JSON.stringify(f.bodies[5]), /refused-history-0( details){100}/);
+  assert.doesNotMatch(JSON.stringify(f.bodies[6]), /refused-history-0( details){100}|opaque-checkpoint/);
+  assert.match(JSON.stringify(f.bodies[6]), /the provider refused it/);
+  assert.match(JSON.stringify(f.bodies[6]), /refused-history-3/);
+  assert.match(JSON.stringify(f.bodies[6]), /new destination/);
+  assert.equal(f.saved().native, undefined);
+  await f.think('one more');
+  assert.equal(f.bodies.length, 8);
+});
+
+test('idle maintenance keeps the native checkpoint when its history is refused and does not send it again', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('refused-history');
+  f.store.db.prepare("UPDATE working_context SET data=json_set(data,'$.native.oldestAt',?)").run(Date.now() - 100 * 86_400_000);
+  const saved = f.saved();
+  f.cfg.model = otherEndpoint;
+  f.cfg.compaction.idleRatio = 1;
+  f.restart();
+  f.replies.push(contentRefused);
+  await f.brain.consolidate();
+  assert.equal(f.bodies.length, 6);
+  assert.deepEqual(f.saved(), saved);
+  await f.brain.consolidate();
+  assert.equal(f.bodies.length, 6);
+  await f.think('new destination');
+  assert.equal(f.bodies.length, 7);
+  assert.match(JSON.stringify(f.bodies[6]), /the provider refused it/);
+});
+
+test('a failed native summary call is reported as a summary failure and leaves the context alone', async t => {
+  const f = await nativeFixture(t);
+  for (let i = 0; i < 4; i++) await f.think('old-' + i + ' content'.repeat(900));
+  f.store.db.exec("UPDATE working_context SET data=json_set(data,'$.anchor.tokens',64000)");
+  f.cfg.compaction.contextTokens = 131072;
+  f.restart();
+  const saved = f.saved();
+  f.replies.push(() => Response.json({ error: { message: 'unavailable' } }, { status: 503 }));
+  await assert.rejects(f.think('new observation'), /^Error: The continuity summary was not generated completely: /);
+  assert.equal(f.bodies.length, 5);
+  assert.deepEqual(f.saved(), saved);
+});
+
+test('a rejected native item does not discard the lookup results sent with it', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('base');
+  const source = event(f.store, 'the page to look up');
+  await f.brain.run(f.store.claim(10)!);
+  const from = f.bodies.length;
+  f.replies.push(() => lookup(source.id), () => response('failed', 'invalid_encrypted_content'));
+  const input = await f.think('look it up');
+  assert.equal(f.store.event(input.id)?.status, 'processed');
+  assert.equal(f.bodies.length, from + 4);
+  const results = (request: any) => request.input.filter((item: any) => item.type === 'function_call_output');
+  assert.match(JSON.stringify(results(f.bodies[from + 1])), /the page to look up/);
+  assert.deepEqual(results(f.bodies.at(-1)), results(f.bodies[from + 1]));
+  assert.equal(f.store.logs(500).filter(entry => entry.kind === 'lookup_content_omitted').length, 0);
+});
+
+test('native foreground cut consumes a complete prefix before dispatching the new observation', async t => {
+  const f = await nativeFixture(t);
+  for (let i = 0; i < 4; i++) await f.think('old-' + i + ' content'.repeat(900));
+  f.store.db.exec("UPDATE working_context SET data=json_set(data,'$.anchor.tokens',64000)");
+  f.cfg.compaction.contextTokens = 131072;
+  f.restart();
+  await f.think('new observation');
+  assert.equal(f.bodies.length, 6);
+  assert.equal(f.bodies[4].input.at(-1).type, 'compaction_trigger');
+  assert.doesNotMatch(JSON.stringify(f.bodies[4]), /new observation/);
+  assert.equal(f.bodies[5].input[0].type, 'compaction');
+  assert.match(JSON.stringify(f.bodies[5]), /new observation/);
+});
+
+test('native fallback after a completed tool exchanges only the rejected turn and preserves the receipt', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('base');
+  f.replies.push(() => response('completed', '', 'activity'), () => response('failed', 'invalid_encrypted_content'));
+  await f.think('next step');
+  assert.equal(f.bodies.length, 9);
+  assert.equal(f.store.setting('activity', ''), 'reading quietly');
+  const receipt = (request: any) => request.input.filter((item: any) => item.type === 'function_call_output');
+  assert.equal(receipt(f.bodies[6]).length, 1);
+  assert.deepEqual(receipt(f.bodies.at(-1)), receipt(f.bodies[6]));
+  assert.doesNotMatch(JSON.stringify(f.bodies.slice(7)), /opaque-checkpoint/);
+});
+
+test('native background results cannot publish across a forget, even if the request completes', async t => {
+  const f = await nativeFixture(t);
+  const source = await f.think('private history');
+  for (let i = 0; i < 3; i++) await f.think('history-' + i + ' details'.repeat(900));
+  const entered = deferred(), release = deferred();
+  f.replies.push(async () => { entered.resolve(); await release.promise; return compactedOutput(1); });
+  const result = assert.rejects(f.brain.consolidate(), /state changed/);
+  await entered.promise;
+  f.store.forget(source.id);
+  release.resolve();
+  await result;
+  assert.equal(f.store.db.prepare('SELECT count(*) n FROM working_context').get()?.n, 0);
+  await f.think('after deletion');
+  assert.doesNotMatch(JSON.stringify(f.bodies.at(-1)), /private history|opaque-checkpoint/);
+});
+
+test('native idle compaction preserves observations that arrived while the prefix was in flight', async t => {
+  const f = await nativeFixture(t);
+  for (let i = 0; i < 4; i++) await f.think('prior-' + i + ' details'.repeat(900));
+  const entered = deferred(), release = deferred();
+  f.replies.push(async () => { entered.resolve(); await release.promise; return compactedOutput(1); });
+  const work = f.brain.consolidate();
+  await entered.promise;
+  try {
+    await f.think('concurrent event');
+    assert.doesNotMatch(JSON.stringify(f.bodies.at(-1)), /opaque-checkpoint/);
+  } finally { release.resolve(); await work; }
+  f.restart();
+  await f.think('after idle');
+  const request = f.bodies.at(-1);
+  assert.equal(request.input[0].encrypted_content, 'opaque-checkpoint-1');
+  assert.match(JSON.stringify(request), /concurrent event/);
+  assert.match(JSON.stringify(request), /after idle/);
+});
+
+test('native history affected by newly registered secrets is rebuilt from redacted records', async t => {
+  const f = await nativeFixture(t);
+  f.store.setSetting('activity', 'reading ticket sk-synthetic');
+  await f.cycle('original');
+  assert.match(JSON.stringify(f.bodies.at(-1)), /reading ticket sk-synthetic/);
+  f.cfg.review = { model: { ...selected, apiKeyEnv: 'PAID' } };
+  f.restart();
+  const offset = f.bodies.length;
+  await f.think('after registration');
+  const calls = f.bodies.slice(offset);
+  assert.equal(calls.length, 2);
+  assert.doesNotMatch(JSON.stringify(calls), /sk-synthetic|opaque-checkpoint/);
+  assert.match(JSON.stringify(calls[0]), /reading ticket <REDACTED>/);
+});
+
+test('native compaction charges the rejected trigger against the background limit', async t => {
+  const f = await nativeFixture(t);
+  for (let i = 0; i < 4; i++) await f.think('prior-' + i + ' details'.repeat(900));
+  f.cfg.limits.maxTurnsPerRun = 1;
+  const saved = f.saved();
+  f.replies.push(() => Response.json({ error: { code: 'unsupported_compaction' } }, { status: 400 }));
+  await assert.rejects(f.brain.consolidate(), /call limit/);
+  assert.equal(f.bodies.length, 5);
+  assert.deepEqual(f.saved(), saved);
+  assert.equal(f.store.logs(100).filter(row => row.kind === 'model_request_finished').length, 5);
+});
+
+test('native renewal with an expired earlier item rebuilds the full cut and leaves future triggers enabled', async t => {
+  const f = await nativeFixture(t);
+  await f.cycle('oldest');
+  for (let i = 0; i < 4; i++) await f.think('middle-' + i + ' details'.repeat(900));
+  f.replies.push(() => Response.json({ error: { param: 'input[0].encrypted_content', code: 'invalid_value' } }, { status: 400 }));
+  await f.brain.consolidate();
+  assert.equal(f.bodies.at(-2).input[0].type, 'compaction');
+  assert.equal(f.bodies.at(-2).input.at(-1).type, 'compaction_trigger');
+  const recovery = JSON.stringify(f.bodies.at(-1));
+  assert.match(recovery, /oldest-0/);
+  assert.match(recovery, /middle-0/);
+  assert.doesNotMatch(recovery, /opaque-checkpoint/);
+  assert.equal(f.saved().native, undefined);
+  await f.cycle('latest');
+  assert.equal(f.bodies.at(-1).input.at(-1).type, 'compaction_trigger');
+  assert.equal(f.saved().native.item.encrypted_content, 'opaque-checkpoint-2');
 });
