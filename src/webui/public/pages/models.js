@@ -625,9 +625,21 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
         <${ConfigField} form=${fields} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions()} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
         ${path !== 'compaction.model' ? html`<${ConfigField} form=${fields} path=${`${path}.deferredTools`} type="select" options=${deferredModes()} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Auto loads seldom-used tools on demand. In-place-only requires a gateway that supports adding tools mid-conversation. Choose never to declare all tools up front.', 'auto 按需加载低频工具。in-place-only 仅用于支持对话中增量声明的网关。never 在启动时声明全部工具。')} />` : null}
         <${ConfigField} form=${fields} path=${`${path}.maxRetries`} type="int" placeholder="2" label=${t('Transient retries', '瞬时错误重试次数')} help=${t('Automatic retries on 429/5xx/network errors (0–10, default 2).', '遇到 429/5xx/网络波动时的自动重试次数（0–10，默认 2）。')} />
+        <${ConfigField} form=${fields} path=${`${path}.maxRetryDelayMs`} type="ms" min=${0} max=${600000} label=${t('Maximum retry delay', '最长重试等待时间')} help=${t('Caps the wait requested by the provider. Defaults to 60 seconds.', '限制按供应商要求等待重试的时间，默认 60 秒。')} />
         <${ConfigField} form=${fields} path=${`${path}.mergeConsecutiveUsers`} type="bool" label=${t('Merge consecutive user turns', '合并连续用户消息')} help=${t('Enable for gateways that reject back-to-back user messages.', '当网关拒绝连续 user 消息时开启。')} />
         <${ConfigField} form=${fields} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Optional gateway compatibility overrides.', '可选的网关兼容参数覆盖。')} />` : null}
       </div>
+      ${!subscription && (model.reasoning || selectedCatalog?.reasoning || model.thinkingBudgets || model.thinkingLevelMap
+        || fields.buffers[path + '.thinkingBudgets'] || fields.buffers[path + '.thinkingLevelMap']) ? html`
+        <details class="advanced-model">
+          <summary>${t('Reasoning overrides', '推理参数覆盖')}<span>${t('Token budgets & level mapping', '思考预算与档位映射')}</span></summary>
+          <div class="fields">
+            <${ConfigField} form=${fields} path=${path + '.thinkingBudgets'} type="json" label=${t('Thinking budgets (tokens)', '各档思考预算（tokens）')}
+              help=${t('For budget-based models. Use positive integers for minimal, low, medium or high. Example: {"low": 1024}', '仅适用于按 token 分配思考预算的模型。可设置 minimal、low、medium、high，值为正整数，例如 {"low": 1024}。')} />
+            <${ConfigField} form=${fields} path=${path + '.thinkingLevelMap'} type="json" label=${t('Thinking level mapping', '思考档位映射')}
+              help=${t('Map a level to the provider’s name. Use null for unsupported levels, e.g. {"max": null}.', '将档位映射到供应商使用的名称。不支持的档位填 null，例如 {"max": null}。')} />
+          </div>
+        </details>` : null}
     </details>` : null}
   <//>`;
 }
@@ -635,7 +647,8 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
 function Endpoint({ form, profiles, section, title, help, fields, testable }) {
   // A disabled embedding has no effective key. A draft with its key cleared
   // will use the enabled default on save, even when the old file named a key.
-  const current = { ...form.effective[section], ...form.draft[section], apiKeyEnv: form.draft[section]?.apiKeyEnv || 'MODEL_API_KEY' };
+  const { baseUrl, model, dimensions, timeoutMs, apiKeyEnv } = form.draft[section] ?? {};
+  const current = { baseUrl, model, dimensions, timeoutMs, apiKeyEnv: apiKeyEnv || 'MODEL_API_KEY' };
   const conflict = form.binding(current) === 'conflict';
   const [models, setModels] = useTargetResult([current.baseUrl, current.apiKeyEnv, form.requestVersion]);
   const [test, setTest] = useTargetResult([current, form.requestVersion]);
@@ -658,6 +671,69 @@ function Endpoint({ form, profiles, section, title, help, fields, testable }) {
         help=${t(`Listing and testing use ${current.apiKeyEnv}.`, `获取列表和测试将使用 ${current.apiKeyEnv}。`)} />
       ${fields.map(field => html`<${ConfigField} form=${form} ...${{ ...field, path: `${section}.${field.path}` }} />`)}
     </div>
+  <//>`;
+}
+
+function RerankSettings({ form, profiles, role }) {
+  const chat = role === 'rerank';
+  const path = 'embedding.' + role;
+  const embedding = form.draft.embedding ?? {};
+  const settings = embedding[role] ?? {};
+  // Inheritance is from the current draft, even after clearing a saved override.
+  const defaults = chat ? {
+    baseUrl: embedding.baseUrl ?? '', apiKeyEnv: embedding.apiKeyEnv || 'MODEL_API_KEY',
+    timeoutMs: 2000, candidates: 18, temperature: 0, maxTokens: 200, disableThinking: true,
+    generateDescriptions: true, descriptionMaxTokens: 1800, descriptionTimeoutMs: Math.max(15000, 5 * (settings.timeoutMs ?? 2000)),
+  } : { api: 'standard', timeoutMs: 2000 };
+  const [test, setTest, execute] = useTargetResult([form.hash, form.credentialRevision, embedding]);
+  const saved = !form.revisionReview.blocked && embedding.enabled && settings.enabled
+    && JSON.stringify(embedding) === JSON.stringify(form.raw.embedding);
+  const run = () => execute(async () => {
+    if (!saved) return;
+    setTest({ running: true });
+    try {
+      setTest(await api('/api/test/rerank', { method: 'POST', sensitive: true, timeout: (settings.timeoutMs ?? 2000) + 5000,
+        body: { role, configHash: form.hash, secretRevision: form.credentialRevision } }));
+    } catch (error) { if (setTest({ error: error.message })) form.revisionReview.reject(error); }
+  });
+  const pick = profile => form.set(path, { ...settings, baseUrl: profile.baseUrl, apiKeyEnv: profile.apiKeyEnv });
+  const field = (key, label, props = {}) => html`<${ConfigField} key=${key} form=${form} path=${path + '.' + key} defaultValue=${defaults[key]} label=${label} ...${props} />`;
+  return html`<${Card} class="recall-editor" title=${chat ? t('Spontaneous recall · Chat reranker', '自动回忆精排（聊天模型）') : t('Deliberate recall · Rerank API', '主动检索重排（Rerank API）')}
+    actions=${settings.enabled ? html`
+      ${chat ? html`<${FromProvider} profiles=${profiles.filter(p => p.api === 'openai-completions')} onPick=${pick} />` : null}
+      <button disabled=${!saved || test?.running} onClick=${run}>${test?.running ? t('Testing…', '测试中…') : t('Test saved settings', '测试已保存配置')}</button>` : null}>
+    <p class="muted small">${chat
+      ? t('A chat model selects memories from recent conversation and candidate excerpts. On failure, recall uses vector matches.', '把近期对话和候选记忆片段交给聊天模型筛选。请求失败时沿用向量匹配结果。')
+      : t('A reranker receives a search query and matching memory excerpts. It only changes the order. On failure, local ordering is kept.', '主动搜索时，把查询和命中的记忆片段交给重排服务调整顺序。请求失败时保留本地排序。')}</p>
+    ${field('enabled', chat ? t('Enable chat reranking', '启用自动精排') : t('Enable search reranking', '启用检索重排'), { type: 'bool' })}
+    ${settings.enabled ? html`
+      ${!embedding.enabled ? html`<p class="note warn">${t('Enable embeddings above to use this reranker.', '需开启上方的 Embedding 才能使用此重排服务。')}</p>` : null}
+      ${test?.error ? html`<p class="note error">${test.error}</p>` : test?.ms != null ? html`<p class="note ok">${t(`Test passed in ${test.ms} ms.`, `测试通过，耗时 ${test.ms} 毫秒。`)}</p>` : null}
+      <div class="fields">
+        ${field('model', t('Model ID', '模型 ID'))}
+        ${chat ? field('baseUrl', t('Base URL', '接口地址'), { help: t('Leave blank to use the embedding URL.', '留空沿用 Embedding 的接口地址。') })
+          : field('url', t('Full rerank URL', '完整重排地址'), { placeholder: 'https://api.example.com/v1/rerank' })}
+        ${field('apiKeyEnv', t('Credential name', '凭据名称'), { help: chat
+          ? t('Leave blank to use the embedding key. Set a separate name for a different service.', '留空沿用 Embedding 的凭据。使用其他服务时请单独填写凭据名称。')
+          : t('Required. This endpoint does not inherit the embedding key.', '必填，此接口不会继承 Embedding 凭据。') })}
+        ${chat ? field('candidates', t('Candidate memories', '候选记忆数'), { type: 'int', min: 4, max: 40, help: t('4–40 before selection.', '筛选前的候选数量，范围 4～40。') })
+          : field('api', t('API format', '接口格式'), { type: 'select', options: [['standard', t('Standard', '标准')], ['dashscope', 'DashScope']] })}
+        ${field('timeoutMs', t('Timeout', '超时'), { type: 'ms', min: 1 })}
+        ${chat ? field('temperature', t('Temperature', '温度（Temperature）'), { type: 'number', min: 0, max: 2, help: t('0–2 for both selection and descriptions.', '范围 0～2，精排与后台摘要共用。') }) : null}
+        ${chat ? field('generateDescriptions', t('Backfill descriptions', '后台补写摘要'), { type: 'bool', wide: true, help: t('Sends the text of memories missing descriptions to this model.', '会把缺少摘要的记忆正文发送给这个模型。') }) : null}
+      </div>
+      ${chat ? html`<details class="advanced-model">
+        <summary>${t('Advanced settings', '高级设置')}<span>${t('Reasoning, output & descriptions', '思考、输出与后台摘要')}</span></summary>
+        <div class="fields">
+          ${field('maxTokens', t('Selection output limit (tokens)', '精排输出上限（tokens）'), { type: 'int', min: 1 })}
+          ${field('disableThinking', t('Disable thinking', '关闭思考'), { type: 'bool' })}
+          ${field('thinkingFormat', t('Thinking switch format', '关闭思考的字段'), { type: 'select', options: [['', t('Auto', '自动')], ['enable_thinking', 'enable_thinking'], ['thinking', 'thinking']], help: t('Used only when thinking is disabled.', '仅在关闭思考时使用。') })}
+          ${field('allowed_openai_params', t('Gateway passthrough parameters', '网关透传参数'), { type: 'list', help: t('One name per line, e.g. thinking. Leave blank to omit allowed_openai_params.', '每行一个参数名，例如 thinking。留空不发送 allowed_openai_params。') })}
+          ${field('descriptionMaxTokens', t('Description output limit (tokens)', '摘要输出上限（tokens）'), { type: 'int', min: 1 })}
+          ${field('descriptionTimeoutMs', t('Description timeout', '摘要超时'), { type: 'ms', min: 1 })}
+        </div>
+      </details>` : null}
+    ` : null}
   <//>`;
 }
 
@@ -1012,16 +1088,20 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
         <${ConfigField} form=${form} path="compaction.summaryMaxTokens" type="int" label=${t('Summary length limit (tokens)', '摘要长度上限（tokens）')} />
       </div><//>
     </div>
-    <div hidden=${tab !== 'embedding'}>
+    <div hidden=${tab !== 'embedding'} class="stack">
     <${Endpoint} form=${form} profiles=${keyed} section="embedding" testable title=${t('Embedding (recall by meaning)', 'Embedding（按语义想起）')}
       help=${t('OpenAI-compatible embeddings endpoint for semantic recall. Thresholds depend on the chosen embedding model.', '兼容 OpenAI 格式的向量嵌入接口，用于按语义回忆。阈值需与所选模型匹配。')}
       fields=${[
+        { path: 'dimensions', type: 'int', min: 1, label: t('Vector dimensions', '向量维度'), placeholder: t('Model default', '模型默认'), help: t('Only for models that support dimensions. Changing this rebuilds the index on restart.', '仅适用于支持指定维度的模型。更改后重启会重建向量索引。') },
+        { path: 'indexBatchSize', type: 'int', min: 1, max: 64, placeholder: '10', label: t('Indexing batch size', '索引批量大小'), help: t('1–64 texts per batch for messages and active memories.', '日常消息与活跃记忆每批处理的文本数，范围 1～64。') },
         { path: 'threshold', type: 'number', step: 0.01, label: t('Spontaneous recall threshold', '自动想起阈值') },
         { path: 'searchThreshold', type: 'number', step: 0.01, label: t('Deliberate recall threshold', '主动回忆阈值') },
         { path: 'limit', type: 'int', label: t('Memories per thought', '每次想起的记忆数') },
         { path: 'timeoutMs', type: 'ms', label: t('Timeout (ms)', '超时（毫秒）') },
         { path: 'selfNames', type: 'list', label: t('Names people call them', '别人对 TA 的称呼'), help: t('One per line; ignored during matching so being named does not match every memory.', '每行一个；匹配时会忽略这些称呼，避免消息因为提到 TA 就命中所有记忆。') },
       ]} />
+    <${RerankSettings} form=${form} profiles=${keyed} role="rerank" />
+    <${RerankSettings} form=${form} profiles=${keyed} role="searchRerank" />
     </div><div hidden=${tab !== 'drawing'}>
     <${DrawingAppEndpoint} form=${form} profiles=${keyed} />
     </div>

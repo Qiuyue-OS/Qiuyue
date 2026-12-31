@@ -15,6 +15,8 @@ import type { Config } from '../config.js';
 import { LOCAL_NO_AUTH, localModelBaseUrl } from '../model-config.js';
 import { compatKeysForApi, createModelBackend, supportedThinkingLevels, validateModelConfig, type ModelConfig } from '../model.js';
 import { EmbeddingClient } from '../embedding.js';
+import { ChatRerankClient } from '../recall-rerank.js';
+import { createSearchReranker } from '../search-rerank.js';
 import { hash } from './files.js';
 import { subscriptionEstimate, type PricingConfig } from './workbench.js';
 import { credentialTarget, firstCredentialName, trimCredentialName } from './public/credential-target.js';
@@ -364,6 +366,26 @@ export async function testEmbedding(config: Config['embedding'], credential: Cre
   const started = Date.now();
   const [vector] = await new EmbeddingClient(config, fetch, credential).embed(['连接测试']);
   return { ms: Date.now() - started, dimensions: vector!.length };
+}
+
+/** Exercise the saved protocol and response parser without reading any of the resident's memories. */
+export async function testRerank(config: Config, role: 'rerank' | 'searchRerank', credential: CredentialReader) {
+  const settings = config.embedding[role];
+  if (!config.embedding.enabled || !settings?.enabled) throw new Error('Enable embeddings and the selected reranker first.');
+  if (!credential(settings.apiKeyEnv)) throw new Error(`Missing credential ${settings.apiKeyEnv}.`);
+  const started = Date.now();
+  const query = 'When is rehearsal?';
+  const candidates = ['Rehearsal is at 7 pm.', 'The library is closed.'].map((content, i) => ({
+    memory: { id: i ? 'm:bbbbbbbb' : 'm:aaaaaaaa', title: i ? 'Library' : 'Rehearsal', content,
+      kind: 'experience' as const, importance: 5, fictional: false, subjects: [], conversations: [], sources: [], active: true, createdAt: started },
+    people: [], snippet: content, source: 'lexical' as const,
+  }));
+  if (role === 'rerank') {
+    await new ChatRerankClient(config.embedding.rerank!, fetch, credential).select({ chatContext: query, suppliedPeople: [], candidates, limit: 1, timeZone: config.timeZone });
+  } else {
+    await createSearchReranker(config, credential)!(query, candidates, AbortSignal.timeout(settings.timeoutMs));
+  }
+  return { ms: Date.now() - started };
 }
 
 export interface CatalogVisionProvider {

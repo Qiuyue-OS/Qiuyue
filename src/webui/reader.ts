@@ -1585,7 +1585,7 @@ export class LifeReader {
       const unindexedSamples = index.unindexedCount ? db.prepare(`
         SELECT id, kind, title, created_at FROM memories WHERE active=1
           AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)
-        ORDER BY created_at DESC LIMIT 20`).all(embeddingModel).map(row => ({
+        ORDER BY created_at DESC LIMIT 20`).all(index.model || null).map(row => ({
           id: String(row.id), kind: String(row.kind), title: String(row.title), createdAt: Number(row.created_at),
         })) : [];
       const recentRecallErrors = Number(db.prepare("SELECT count(*) AS n FROM trace WHERE kind='recall_error' AND at>=?")

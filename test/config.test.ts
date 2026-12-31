@@ -438,6 +438,9 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     });
     assert.equal(load(on).embedding.apiKeyEnv, 'MODEL_API_KEY');
     assert.equal(load(on).embedding.rerank?.apiKeyEnv, 'MODEL_API_KEY');
+    assert.equal(load({ ...on, dimensions: 768, indexBatchSize: 1 }).embedding.dimensions, 768);
+    for (const dimensions of [0, -2, '768', 1.5, null]) assert.throws(() => load({ ...on, dimensions }), /embedding\.dimensions/);
+    for (const indexBatchSize of [0, 65, 1.5]) assert.throws(() => load({ ...on, indexBatchSize }), /embedding\.indexBatchSize/);
     assert.throws(() => load({ ...on, apiKeyEnv: '' }), /environment variable/);
     assert.equal(load({ ...on, selfNames: ['秋月'] }).embedding.selfNames[0], '秋月');
     for (const baseUrl of ['', 'ftp://llm.example', 'https://user:pass@llm.example/v1', 'https://llm.example/v1?key=1']) assert.throws(() => load({ ...on, baseUrl }), /embedding.baseUrl/);
@@ -484,6 +487,10 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
       enabled: true, baseUrl: 'https://llm.example/v1', model: 'qwen3.6-flash', apiKeyEnv: 'EMBED_KEY', timeoutMs: 2_000, candidates: 18, disableThinking: true, generateDescriptions: true,
     });
     const rerankOn = { enabled: true, model: 'qwen3.6-flash' };
+    for (const temperature of [-0.1, 2.1, '0', null]) assert.throws(() => load({ ...on, rerank: { ...rerankOn, temperature } }), /rerank\.temperature/);
+    for (const key of ['maxTokens', 'descriptionMaxTokens', 'descriptionTimeoutMs']) {
+      for (const bad of [0, -1, 1.5, '2']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, [key]: bad } }), new RegExp('rerank\\.' + key));
+    }
     assert.throws(() => load({ ...on, rerank: 'yes' }), /embedding.rerank must be an object/);
     for (const baseUrl of ['ftp://llm.example', 'https://user:pass@llm.example/v1', 'https://llm.example/v1?key=1']) assert.throws(() => load({ ...on, rerank: { ...rerankOn, baseUrl } }), /embedding.rerank.baseUrl/);
     assert.throws(() => load({ ...on, rerank: { ...rerankOn, model: ' ' } }), /embedding.rerank.model/);

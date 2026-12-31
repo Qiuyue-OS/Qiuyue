@@ -87,6 +87,11 @@ export interface RecallRerankConfig {
   apiKeyEnv: string;
   timeoutMs: number;
   candidates: number;
+  /** Shared sampling temperature for selection and description backfill. Defaults to zero. */
+  temperature?: number;
+  maxTokens?: number;
+  descriptionMaxTokens?: number;
+  descriptionTimeoutMs?: number;
   disableThinking: boolean;
   /** Override the thinking-disable field (`enable_thinking: false` vs `thinking: { type: "disabled" }`). */
   thinkingFormat?: RerankThinkingFormat;
@@ -140,7 +145,12 @@ export interface Config {
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number; fading: FadingConfig };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
   /** Recall by meaning, through an OpenAI-compatible /embeddings endpoint, optionally refined by a fast Stage-2 reranker. */
-  embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold?: number; stickerLimit?: number; timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig; searchRerank?: SearchRerankConfig };
+  embedding: {
+    enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string;
+    dimensions?: number; indexBatchSize?: number;
+    threshold: number; searchThreshold: number; limit: number; stickerThreshold?: number; stickerLimit?: number;
+    timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig; searchRerank?: SearchRerankConfig;
+  };
 }
 
 const ALLOWED_APP_INSTANCE_KEYS = new Set(['app', 'enabled', 'essential', 'accountId', 'tokenEnv', 'tools', 'settings']);
@@ -738,6 +748,12 @@ export function loadConfig(path: string): Config {
     }
     if (typeof embedding.model !== 'string' || !embedding.model.trim()) throw new Error('embedding.model must not be empty.');
   }
+  if (embedding.dimensions !== undefined && (!Number.isSafeInteger(embedding.dimensions) || embedding.dimensions <= 0)) {
+    throw new Error('embedding.dimensions must be a positive integer.');
+  }
+  if (embedding.indexBatchSize !== undefined && (!Number.isSafeInteger(embedding.indexBatchSize) || embedding.indexBatchSize < 1 || embedding.indexBatchSize > 64)) {
+    throw new Error('embedding.indexBatchSize must be an integer from 1 to 64.');
+  }
   for (const key of ['threshold', 'searchThreshold', 'stickerThreshold'] as const) {
     if (key === 'stickerThreshold' && embedding[key] === undefined) continue;
     if (typeof embedding[key] !== 'number' || !(embedding[key] > 0 && embedding[key] < 1)) {
@@ -810,6 +826,15 @@ export function loadConfig(path: string): Config {
   }
   if (!Number.isSafeInteger(rerank.candidates) || rerank.candidates < 4 || rerank.candidates > 40) {
     throw new Error('embedding.rerank.candidates must be an integer from 4 to 40.');
+  }
+  if (rerank.temperature !== undefined && (!Number.isFinite(rerank.temperature) || rerank.temperature < 0 || rerank.temperature > 2)) {
+    throw new Error('embedding.rerank.temperature must be between 0 and 2.');
+  }
+  for (const key of ['maxTokens', 'descriptionMaxTokens', 'descriptionTimeoutMs'] as const) {
+    const value = rerank[key];
+    if (value !== undefined && (!Number.isSafeInteger(value) || value <= 0)) {
+      throw new Error(`embedding.rerank.${key} must be a positive integer.`);
+    }
   }
   if (rerank.enabled) {
     requireIndependentKey(rerank.apiKeyEnv, 'recall reranking');

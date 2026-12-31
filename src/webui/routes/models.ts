@@ -7,7 +7,7 @@ import { LOCAL_NO_AUTH } from '../../model-config.js';
 import { probeModel } from '../../probe.js';
 import { builtinEvalCases, builtinReviewEvalCases, evalModel, type EvalProgress } from '../../eval.js';
 import { ConflictError } from '../files.js';
-import { allowsSetupEnvironment, catalog, remoteModelList, testEmbedding, testModel, type ProviderProfile } from '../providers.js';
+import { allowsSetupEnvironment, catalog, remoteModelList, testEmbedding, testModel, testRerank, type ProviderProfile } from '../providers.js';
 import { diagnoseError, safeDetail } from '../diagnostics.js';
 import { lookupPricing } from '../pricing-lookup.js';
 import type { AnalyticsWindow } from '../reader.js';
@@ -202,5 +202,15 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
     const rawEmb = isPlainObject(body.embedding) ? body.embedding : {};
     const apiKeyEnv = typeof rawEmb.apiKeyEnv === 'string' && rawEmb.apiKeyEnv.trim() ? rawEmb.apiKeyEnv.trim() : 'MODEL_API_KEY';
     return testEmbedding({ enabled: true, threshold: 0.65, searchThreshold: 0.55, limit: 3, timeoutMs: 15_000, selfNames: [], ...rawEmb, apiKeyEnv }, ctx.files.credentials().get);
+  });
+  routes.on('POST', '/api/test/rerank', ({ body }) => {
+    if (body.role !== 'rerank' && body.role !== 'searchRerank') throw new HttpError(400, 'Choose a reranker.');
+    if (typeof body.configHash !== 'string') throw new HttpError(400, 'A configuration revision is required.');
+    ctx.files.guardConfig(body.configHash);
+    const { config } = ctx.current();
+    if (!config) throw new HttpError(400, 'Fix configuration errors before testing.');
+    const credentials = ctx.files.credentials();
+    requireRevision(credentials, body.secretRevision);
+    return testRerank(config, body.role, credentials.get);
   });
 }

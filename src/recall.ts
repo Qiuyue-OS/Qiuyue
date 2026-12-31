@@ -749,7 +749,7 @@ export class SemanticRecall implements SemanticSource {
   }
   private async embedWaiting() {
     while (this.waiting.size && !this.controller.signal.aborted) {
-      const batch = [...this.waiting].slice(0, BATCH);
+      const batch = [...this.waiting].slice(0, this.config.embedding.indexBatchSize ?? BATCH);
       for (const [id] of batch) { this.waiting.delete(id); this.inFlight.add(id); }
       try {
         try {
@@ -791,12 +791,12 @@ export class SemanticRecall implements SemanticSource {
     this.indexing = this.indexMemories().finally(() => { this.indexing = undefined; if (this.reindex) { this.reindex = false; this.index(); } });
   }
   /** Publish only complete memories. Shutdown or a model change during an await invalidates the work. */
-  private async embedMemory(memory: Memory, lines: string[], model: string, signal: AbortSignal): Promise<boolean> {
+  private async embedMemory(memory: Memory, lines: string[], model: string, signal: AbortSignal, batchSize = this.config.embedding.indexBatchSize ?? BATCH): Promise<boolean> {
     const entries: Line[] = [];
-    for (let start = 0; start < lines.length; start += BATCH) {
+    for (let start = 0; start < lines.length; start += batchSize) {
       signal.throwIfAborted();
       if (model !== this.embedder.model) return false;
-      const batch = lines.slice(start, start + BATCH);
+      const batch = lines.slice(start, start + batchSize);
       const vectors = await this.embedder.embed(batch.map(line => `${memory.title}：${line}`), signal);
       signal.throwIfAborted();
       for (const [i, line] of batch.entries()) entries.push({ line, vector: unit(vectors[i]!) });
@@ -844,7 +844,8 @@ export class SemanticRecall implements SemanticSource {
         if (batches > remaining && remaining < HISTORY_BATCHES) break;
         remaining = Math.max(0, remaining - batches);
         try {
-          if (await this.embedMemory(memory, lines, model, this.controller.signal)) job.indexed++;
+          // Keep historical searches within the fixed four-by-ten disclosure budget.
+          if (await this.embedMemory(memory, lines, model, this.controller.signal, BATCH)) job.indexed++;
         } catch (error) {
           if (this.controller.signal.aborted) return;
           // Keep cached semantic hits and lexical fallback even if one historical item is refused.

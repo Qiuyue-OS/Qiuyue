@@ -6,6 +6,7 @@ import { Store } from '../src/store.js';
 import { handleControl } from '../src/control.js';
 import { EmbeddingClient, SemanticRecall, adaptiveThreshold, contextBoost, memoriesInView, memoryLines, queryText } from '../src/recall.js';
 import type { Embedder } from '../src/embedding.js';
+import { readHealthState } from '../src/health.js';
 import { deferred, event, fixture } from './helpers.js';
 import { topics, embeddingConfig } from './embedding-helpers.js';
 
@@ -171,6 +172,38 @@ test('the recall tool searches by meaning when embedding is on, and records what
     assert.deepEqual({ ...store.recalls(song.id), lastAt: 0 }, { spontaneous: 0, deliberate: 1, lastAt: 0 });
     assert.deepEqual(store.logs().find(log => log.kind === 'memory_recalled')?.data, { how: 'deliberate', memories: [{ id: song.id }] });
   } finally { await recall.stop(); store.close(); }
+});
+
+test('embedding dimensions separate cached vectors without changing the wire model, and health follows the active index', async () => {
+  const store = new Store(':memory:');
+  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  const lines = ['An evening rehearsal in the hall', 'A shelter from the rain next door', 'Two friends came along after work'];
+  remember(store, 'Rehearsal', lines.join('\n'));
+  const calls: number[] = [];
+  const send: typeof fetch = async (_url, init) => {
+    const { model, input, dimensions } = JSON.parse(String(init?.body));
+    assert.equal(model, 'topics');
+    calls.push(input.length);
+    return Response.json({ data: input.map((_: string, index: number) => ({ index, embedding: Array(dimensions ?? 5).fill(1) })) });
+  };
+  try {
+    for (const dimensions of [undefined, 3, 3, 2, undefined]) {
+      const cfg = embeddingConfig({ dimensions, indexBatchSize: 2 });
+      const client = new EmbeddingClient(cfg.embedding, send);
+      const recall = new SemanticRecall(cfg, store, client);
+      const reused = readHealthState(store.db, Date.now(), cfg).index.indexedMemories;
+      calls.length = 0;
+      try {
+        recall.start(); await recall.idle();
+        assert.deepEqual(calls, reused ? [] : [2, 1]);
+        assert.equal(readHealthState(store.db, Date.now(), cfg).index.indexedMemories, 1);
+        assert.equal(store.memoryVectors(client.model)[0]!.vector.length, dimensions ?? 5);
+        if (dimensions === undefined) assert.equal(client.model, 'topics');
+      } finally { await recall.stop(); }
+    }
+    const mismatch = new EmbeddingClient(embeddingConfig({ dimensions: 3 }).embedding, async () => Response.json({ data: [{ embedding: [1, 0] }] }));
+    await assert.rejects(mismatch.embed(['test']), /Expected 3 embedding dimensions, received 2/);
+  } finally { store.close(); }
 });
 
 test('the embeddings client posts the model and texts and returns vectors in input order', async () => {

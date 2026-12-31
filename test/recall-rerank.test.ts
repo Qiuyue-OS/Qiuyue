@@ -210,7 +210,7 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
     candidates: [{ memory, people: [], snippet: memory.content, source: 'lexical' }],
   };
   const config = rerankConfig({ baseUrl: 'https://api.deepseek.com/v1/', model: 'deepseek-flash' }).embedding.rerank!;
-  const seen: { messages: { content: string }[]; thinking?: unknown; enable_thinking?: boolean; allowed_openai_params?: string[] }[] = [];
+  const seen: { messages: { content: string }[]; thinking?: unknown; enable_thinking?: boolean; allowed_openai_params?: string[]; temperature: number; max_tokens: number }[] = [];
   const send: typeof fetch = async (_url, init) => {
     seen.push(JSON.parse(String(init?.body)));
     return Response.json({ choices: [{ message: { content: '["a1b2c3d4"]' } }] });
@@ -244,9 +244,12 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
   const customGateway = new ChatRerankClient({
     ...config, baseUrl: 'https://gateway.example/v1', model: 'fast-model',
     thinkingFormat: 'thinking', allowed_openai_params: ['thinking', 'temperature'],
+    temperature: 0.2, maxTokens: 256, descriptionMaxTokens: 1024,
   }, send);
   await customGateway.select(req);
   await customGateway.describe([{ ...memory, people: [] }]);
+  assert.deepEqual(seen.slice(0, 2).map(body => [body.temperature, body.max_tokens]), [[0, 200], [0, 1800]]);
+  assert.deepEqual(seen.slice(5, 7).map(body => [body.temperature, body.max_tokens]), [[0.2, 256], [0.2, 1024]]);
   for (const body of seen.slice(5, 7)) {
     assert.deepEqual(body.thinking, { type: 'disabled' });
     assert.deepEqual(body.allowed_openai_params, ['thinking', 'temperature']);

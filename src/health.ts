@@ -3,6 +3,7 @@ import { existsSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
 import { HEALTHY, type AttentionHealth } from './attention-health.js';
 import type { Config } from './config.js';
+import { embeddingIndexKey } from './embedding.js';
 import { developmentKinds, type DevelopmentKind } from './domain.js';
 import type { Store } from './store.js';
 import { legacyChatDelivery } from './store/conversations.js';
@@ -202,7 +203,7 @@ function readQueueHealth(db: DatabaseSync, now: number, health: AttentionHealth,
 /** Match the indexer's active set, including development entries. A fresh, unindexed
  * memory is normal. Ignore errors once its vector is present or it leaves the active set. */
 function readIndexHealth(db: DatabaseSync, now: number, config?: Config) {
-  const model = config?.embedding.enabled && config.embedding.model;
+  const model = config?.embedding.enabled && embeddingIndexKey(config.embedding);
   const totalMemories = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=1').get()!.n);
   const indexedMemories = model ? Number(db.prepare(`SELECT count(DISTINCT memory_id) AS n FROM memory_vectors
     JOIN memories m ON m.id=memory_id WHERE model=? AND m.active=1`).get(model)!.n) : 0;
@@ -219,7 +220,7 @@ function readIndexHealth(db: DatabaseSync, now: number, config?: Config) {
     WHERE m.active=1 AND (coalesce(json_extract(t.data,'$.retryable'),0)=0 OR e.recent>=2)
       AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=m.id AND v.model=?)
     ORDER BY t.at DESC`).all(now - failureWindowMs, model, model, model) : [];
-  return { totalMemories, indexedMemories, unindexedCount, failures };
+  return { model, totalMemories, indexedMemories, unindexedCount, failures };
 }
 
 /** Common CLI and WebUI diagnostics. Receipt details are read only on demand. */

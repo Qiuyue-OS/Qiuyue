@@ -1049,6 +1049,47 @@ test('page connection tests and model listings immediately use the same file cre
   } finally { endpoint.closeAllConnections(); await new Promise<void>(done => endpoint.close(() => done())); }
 }));
 
+test('reranker checks use synthetic examples and the saved endpoint, protocol and credential for each role', () => page(async call => {
+  const requests: { url: string; auth: string | undefined; body: any }[] = [];
+  await using endpoint = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    requests.push({ url: request.url!, auth: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString()) });
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify(request.url?.endsWith('/chat/completions') ? { choices: [{ message: { content: '[]' } }] }
+      : { output: { results: [{ index: 1, relevance_score: 0.1 }, { index: 0, relevance_score: 0.9 }] } }));
+  });
+  endpoint.listen(0, '127.0.0.1'); await once(endpoint, 'listening');
+  const baseUrl = `http://127.0.0.1:${(endpoint.address() as AddressInfo).port}/v1`;
+  const { raw, hash } = (await call('/api/config')).body;
+  const { revision } = (await call('/api/secrets')).body;
+  const saved = await call('/api/secrets', { method: 'PUT', body: { name: 'SEARCH_RERANK_TEST_KEY', value: 'search-only', revision } });
+  const secretRevision = saved.body.revision;
+  raw.embedding = { enabled: true, baseUrl, model: 'vector',
+    rerank: { enabled: true, model: 'select', maxTokens: 123, temperature: 0.25 },
+    searchRerank: { enabled: true, url: baseUrl + '/rerank', api: 'dashscope', model: 'rank', apiKeyEnv: 'SEARCH_RERANK_TEST_KEY' } };
+  const updated = await call('/api/config', { method: 'PUT', body: { raw, hash, secretRevision } });
+  assert.equal(updated.status, 200);
+  const probe = (role: string, patch = {}) => call('/api/test/rerank', { method: 'POST',
+    body: { role, configHash: updated.body.hash, secretRevision, url: baseUrl + '/ignored', ...patch } });
+  assert.equal((await probe('rerank', { configHash: hash })).status, 409);
+  assert.equal((await probe('searchRerank', { secretRevision: revision })).status, 409);
+  assert.equal((await probe('other')).status, 400);
+  assert.equal(requests.length, 0);
+  for (const role of ['rerank', 'searchRerank']) {
+    const result = await probe(role);
+    assert.equal(result.status, 200);
+    assert.deepEqual(Object.keys(result.body), ['ms']);
+  }
+  assert.deepEqual(requests.map(r => [r.url, r.auth, r.body.model]), [
+    ['/v1/chat/completions', 'Bearer sk-old-value-1234', 'select'], ['/v1/rerank', 'Bearer search-only', 'rank'],
+  ]);
+  assert.equal(requests[0]!.body.temperature, 0.25);
+  assert.equal(requests[0]!.body.max_tokens, 123);
+  assert.equal(requests[1]!.body.input.documents.length, 2);
+  assert.equal(requests[1]!.body.temperature, undefined);
+}));
+
 test('providers start from enabled configured endpoints (skipping disabled templates) and are checked when saved', () => page(async (call, dir) => {
   // Fresh config.example.json has embedding and drawing disabled, so no phantom api.openai.com provider is seeded.
   const emptySeed = await call('/api/providers');

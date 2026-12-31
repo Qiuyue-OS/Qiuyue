@@ -214,7 +214,7 @@ export class ChatRerankClient implements RecallReranker {
         { role: 'user', content: sanitizeUnicode(user) },
       ],
       max_tokens: maxTokens,
-      temperature: 0,
+      temperature: this.config.temperature ?? 0,
     };
     if (this.config.allowed_openai_params?.length) body.allowed_openai_params = this.config.allowed_openai_params;
     if (this.config.disableThinking) {
@@ -272,7 +272,7 @@ export class ChatRerankClient implements RecallReranker {
       ? `Speaker impressions already in view (do not re-select): ${req.suppliedPeople.join(', ')}\n`
       : '';
     const userPrompt = `${nowLine}Select at most ${req.limit} memories.\n${suppliedNote}=== Chat Context ===\n${req.chatContext}\n\n=== Candidate Memories (${candidateLines.length}) ===\n${candidateLines.join('\n')}`;
-    const { content, inputTokens, cachedTokens } = await this.postChat(RERANK_SYSTEM_PROMPT, userPrompt, 200, this.config.timeoutMs, signal);
+    const { content, inputTokens, cachedTokens } = await this.postChat(RERANK_SYSTEM_PROMPT, userPrompt, this.config.maxTokens ?? 200, this.config.timeoutMs, signal);
     const selectedIds = parseSelectedIds(content, valid, req.limit);
     // An empty or unreadable reply (reasoning that used up the output, a refusal, prose) is a failed call, not "nothing relevant".
     if (!selectedIds) throw new InvalidSelection(`The rerank reply was not a selection: ${content.trim() ? 'invalid format' : 'empty content'}.`);
@@ -295,8 +295,8 @@ export class ChatRerankClient implements RecallReranker {
       const body = safeSlice(item.content.replace(/\s+/g, ' ').trim(), 1200);
       return `[${id8}] kind:${item.kind} people:${people} title:${title}\ncontent:${body}`;
     });
-    const timeoutMs = Math.max(this.config.timeoutMs * 5, 15_000);
-    const { content } = await this.postChat(DESCRIBE_SYSTEM_PROMPT, blocks.join('\n---\n'), 1800, timeoutMs, signal);
+    const timeoutMs = this.config.descriptionTimeoutMs ?? Math.max(this.config.timeoutMs * 5, 15_000);
+    const { content } = await this.postChat(DESCRIBE_SYSTEM_PROMPT, blocks.join('\n---\n'), this.config.descriptionMaxTokens ?? 1800, timeoutMs, signal);
     return parseDescriptionMap(content, valid);
   }
 }

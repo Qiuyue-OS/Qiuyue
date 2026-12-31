@@ -152,6 +152,7 @@ POST /api/replay-drafts operator 401 403 403
 PUT /api/replay-drafts/:id operator 401 403 403
 DELETE /api/replay-drafts/:id operator 401 403 403
 POST /api/test/embedding operator 401 403 403
+POST /api/test/rerank operator 401 403 403
 GET /api/secrets operator 401 403 200
 PUT /api/secrets operator 401 403 403
 DELETE /api/secrets operator 401 403 403

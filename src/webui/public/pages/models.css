@@ -57,10 +57,10 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 .model-editor .field > .row > button { min-height: 38px; }
 .model-editor .field-label, .config-results .field-label { min-height: 26px; font-size: var(--type-label); }
 .model-editor .credential-field input[readonly] { background: var(--panel-2); font-size: var(--type-label); min-height: 38px; }
-.model-editor .advanced-model { margin-top: var(--space-card); padding-top: var(--space-control); border-top: 1px solid var(--line); }
+:is(.model-editor, .recall-editor) .advanced-model { margin-top: var(--space-card); padding-top: var(--space-control); border-top: 1px solid var(--line); }
 .model-editor .model-guide { border-top: 1px solid var(--line); margin: var(--space-card) 0 0; }
 .model-editor .model-guide + .advanced-model { margin-top: 0; padding-top: 0; }
-.model-editor :is(.model-guide, .advanced-model) summary {
+:is(.model-editor, .recall-editor) :is(.model-guide, .advanced-model) summary {
   margin: 0;
   padding-block: var(--space-field);
   font-weight: 550;

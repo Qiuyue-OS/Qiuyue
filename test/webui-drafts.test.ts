@@ -746,6 +746,36 @@ test('turning off drawing can be saved without reauthorizing a conflicting revie
   assert.match(field('.savebar').textContent!, /Review.*REVIEW_KEY.*conflicting endpoints/i);
 });
 
+test('retrieval settings use draft inheritance, independent search credentials and fresh embedding test options', async t => {
+  const embedding = { enabled: true, baseUrl: 'https://embed.example/v1', model: 'vector', dimensions: 512, apiKeyEnv: 'EMB_KEY',
+    rerank: { enabled: true, model: 'chat', baseUrl: 'https://chat.example/v1', apiKeyEnv: 'CHAT_KEY' },
+    searchRerank: { enabled: true, model: 'search', url: 'https://search.example/rerank', apiKeyEnv: 'SEARCH_KEY' } };
+  const sent: any[] = [];
+  const { root, enter, click, field, update } = await editor(t, ModelsPage, async (url, init) => {
+    if (url === '/api/models/resolve') return Response.json({}, { status: 400 });
+    sent.push(JSON.parse(String(init.body)));
+    return Response.json({ dimensions: 3, ms: 4 });
+  }, {}, { ...raw, embedding });
+  const key = (name: string) => `[id="field-embedding.${name}"]`;
+  const test = (name: string) => update(() => field(key(name)).closest('.card')!.querySelector<HTMLButtonElement>('.card-head button:last-child')!.click());
+  await test('searchRerank.enabled');
+  assert.deepEqual(sent.shift(), { role: 'searchRerank', configHash: 'before', secretRevision: 'rev' });
+  for (const name of ['rerank.baseUrl', 'rerank.apiKeyEnv', 'dimensions']) await enter(key(name), '');
+  await enter(key('apiKeyEnv'), 'OTHER_KEY');
+  await enter(key('baseUrl'), 'https://new.example/v1');
+  assert.equal(field(key('rerank.baseUrl')).placeholder, 'https://new.example/v1');
+  assert.equal(field(key('rerank.apiKeyEnv')).placeholder, 'OTHER_KEY');
+  assert.equal(field(key('searchRerank.apiKeyEnv')).value, 'SEARCH_KEY');
+  assert.ok(!root.querySelector(key('searchRerank.temperature')));
+  assert.doesNotMatch(root.textContent!, /Test passed/);
+  await test('dimensions');
+  assert.deepEqual(sent.shift(), { embedding: { model: 'vector', baseUrl: 'https://new.example/v1', apiKeyEnv: 'OTHER_KEY' } });
+  await enter(key('rerank.temperature'), '0');
+  await enter(key('rerank.allowed_openai_params'), 'thinking\ntemperature');
+  await click('.savebar .primary');
+  assert.deepEqual(sent.shift().raw.embedding.rerank, { enabled: true, model: 'chat', temperature: 0, allowed_openai_params: ['thinking', 'temperature'] });
+});
+
 test('the drawing model picker drops a cleared override and lists using the settings name or default', async t => {
   for (const apiKeyEnv of ['NEW_DRAW', undefined]) await t.test(apiKeyEnv ?? 'default', async st => {
     const sent: string[] = [];
