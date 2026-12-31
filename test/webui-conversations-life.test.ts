@@ -476,6 +476,28 @@ test('full /api/conversations pagination, pinned page-1-only, filter-scoped curs
   }
 });
 
+test('pause and a backfilled message leave an existing history cursor usable', async t => {
+  const env = await createEnv();
+  t.after(env.close);
+  const store = new Store(env.dbPath);
+  t.after(() => store.close());
+  const ref = 'local:desk:private:main';
+  const add = (n: number) => insertEvent(store.db, {
+    id: 'e:page-' + n, at: n * 1000, text: 'Message ' + n, conversation: ref, actor: 'local:user:owner',
+    source: { instance: 'local_main', platform: 'local', accountId: 'desk', conversation: ref, own: false },
+  });
+  add(1); add(3);
+  const key = encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main']);
+  const url = '/api/conversations/' + key + '/messages?limit=1';
+  const first = await env.req(url);
+  const more = url + '&before=' + first.json.nextBefore + '&revision=' + first.json.revision;
+  handleControl(store, { args: ['pause'] });
+  assert.equal((await env.req(more)).json.items[0].text, 'Message 1');
+  handleControl(store, { args: ['resume'] });
+  add(2);
+  assert.equal((await env.req(more)).json.items[0].text, 'Message 2');
+});
+
 test('Case 3: zero false-409 on live appends vs deterministic 409/404 on forget, config, DB swap, same-path restore', async () => {
   const env = await createEnv();
   try {

@@ -117,6 +117,24 @@ test('private chat labels show the peer and only distinguish accounts on a multi
   assert.equal(root.querySelector('.thread-head small')?.textContent, 'QQ · Private');
 });
 
+for (const changed of [false, true]) {
+  test('refreshing an expired history cursor ' + (changed ? 'clears drafts on a changed binding' : 'keeps the draft for the same room'), async t => {
+    let revision = list.revision;
+    const { chat, root, type, click } = mount(t, path => {
+      if (path.includes('before=')) {
+        if (changed) revision = 'replacement';
+        return Response.json({ code: 'revision_mismatch' }, { status: 409 });
+      }
+      return Response.json({ ...(path.startsWith('/api/conversations?') ? list : history), revision });
+    });
+    await chat();
+    await type('Still writing');
+    await click('.thread-more');
+    await act(() => setImmediate()); // Refresh the thread after the directory reload.
+    assert.equal(root.querySelector<HTMLTextAreaElement>('.thread-dock textarea')?.value, changed ? '' : 'Still writing');
+  });
+}
+
 test('a transient poll failure retires the previous reads and composer until both new reads confirm the draft target', async t => {
   const stale = deferred<Response>(), directory = deferred<Response>(), thread = deferred<Response>();
   let loading = false;

@@ -241,7 +241,6 @@ function computeRevision(
 ): { revision: string; fp: SqliteDbFingerprint; images: string } {
   const fp = readDbFingerprint(db, dbPath);
   const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
-  const generation = readSetting<number>(db, 'generation', 0);
   const lastForgetTraceId = Number(
     db.prepare("SELECT coalesce(max(id), 0) AS id FROM trace WHERE kind='memory_forgotten'").get()?.id ?? 0,
   );
@@ -254,7 +253,6 @@ function computeRevision(
     fp.schemaVersion,
     forgetSeq,
     lastForgetTraceId,
-    generation,
     instancesSig,
   ]), 24);
   return { revision, fp, images: imageScope(configHash, { dbId: fp.dbId, forgetSeq, lastForgetTraceId }) };
@@ -273,8 +271,8 @@ interface PaginationCursor {
   dbSizeAtIssue: string;
   maxEventRowidAtIssue: number;
   maxActionRowidAtIssue: number;
-  anchorFingerprint: string;
-  prefixCountAtOrBeforeAnchor: number;
+  pinned?: boolean;
+  anchorFingerprint?: string;
 }
 
 function encodeCursor(cursor: PaginationCursor): string {
@@ -296,8 +294,8 @@ function decodeCursor(raw: string, expectedKind: PaginationCursor['kind']): Pagi
       || typeof parsed.dbSizeAtIssue !== 'string'
       || typeof parsed.maxEventRowidAtIssue !== 'number' || !Number.isSafeInteger(parsed.maxEventRowidAtIssue)
       || typeof parsed.maxActionRowidAtIssue !== 'number' || !Number.isSafeInteger(parsed.maxActionRowidAtIssue)
-      || typeof parsed.anchorFingerprint !== 'string'
-      || typeof parsed.prefixCountAtOrBeforeAnchor !== 'number' || !Number.isSafeInteger(parsed.prefixCountAtOrBeforeAnchor)
+      || (expectedKind !== 'conv_list' && typeof parsed.anchorFingerprint !== 'string')
+      || (parsed.pinned !== undefined && typeof parsed.pinned !== 'boolean')
       || (parsed.anchorStream !== undefined && parsed.anchorStream !== 'event' && parsed.anchorStream !== 'action')
       || (parsed.anchorRowid !== undefined && (typeof parsed.anchorRowid !== 'number' || !Number.isSafeInteger(parsed.anchorRowid) || parsed.anchorRowid < 1))
     ) return undefined;
@@ -633,10 +631,6 @@ function latestAvatarEvent(db: DatabaseSync, inst: ConfiguredChatInstance, ref: 
   return avatarEvent(inst, type, id, row);
 }
 
-function convListItemFingerprint(item: ConversationListItem): string {
-  return sha256Short(JSON.stringify([item.key, item.pinned, item.chatType, item.roomId, item.accountId, item.instanceId]), 16);
-}
-
 export function listConversationsReadOnly(
   dbPath: string,
   config: Config | undefined,
@@ -699,7 +693,7 @@ export function listConversationsReadOnly(
         });
       }
     }
-    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
+    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
     if (options.revision && options.revision !== revision) throw new RevisionMismatchError(revision);
     if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
     return { revision, platforms, items: items.slice(0, limit), nextBefore: null, hasMore: items.length > limit };
@@ -897,62 +891,16 @@ export function listConversationsReadOnly(
       return a.key.localeCompare(b.key);
     });
 
-    // Apply cursor slicing strictly AFTER filtering & sorting.
-    // Pinned items are kept ONLY on page 1 (!cursor); never repeated on page 2+.
-    let sliceStart = 0;
-    const eligible = collected;
-    if (cursor) {
-      // For conv_list, keyset-compare against (cursor.at, cursor.id) so even if the anchor room
-      // receives a new live message and jumps to the top of page 1, page 2 resumes cleanly without false-409.
-      const isPinnedAnchor = cursor.anchorFingerprint.startsWith('pinned:');
-      const tailItems = eligible.filter(item =>
-        !item.pinned && (
-          isPinnedAnchor
-            ? true
-            : (item.lastAt ?? -1) < cursor!.at || ((item.lastAt ?? -1) === cursor!.at && item.key.localeCompare(cursor!.id) > 0)
-        ),
-      );
-      if (tailItems.length !== cursor.prefixCountAtOrBeforeAnchor && !isPinnedAnchor) {
-        // Also allow normal upward movement ONLY if strictly fewer items remain? No — shrinking tail detects delete/restore.
-        throw new RevisionMismatchError(revision, 'Conversation list changed behind cursor; reload required.');
-      }
-      if (isPinnedAnchor && tailItems.length < cursor.prefixCountAtOrBeforeAnchor) {
-        throw new RevisionMismatchError(revision, 'Conversation list changed behind cursor; reload required.');
-      }
-      const nextList = tailItems;
-      const pageWithExtra = nextList.slice(0, limit + 1);
-      const hasMore = pageWithExtra.length > limit;
-      const items = pageWithExtra.slice(0, limit);
-      let nextBefore: string | null = null;
-      if (hasMore && items.length > 0) {
-        const last = items[items.length - 1]!;
-        const restCount = nextList.length - items.length;
-        nextBefore = encodeCursor({
-          v: 1,
-          kind: 'conv_list',
-          revision,
-          scope: filterScope,
-          at: last.lastAt ?? -1,
-          id: last.key,
-          dbChangeCounterAtIssue: fp.changeCounter,
-          dbSizeAtIssue: fp.size,
-          maxEventRowidAtIssue: fp.maxEventRowid,
-          maxActionRowidAtIssue: fp.maxActionRowid,
-          anchorFingerprint: convListItemFingerprint(last),
-          prefixCountAtOrBeforeAnchor: restCount,
-        });
-      }
-      return { revision, platforms, items, nextBefore, hasMore };
-    }
-
-    const pageWithExtra = eligible.slice(sliceStart, sliceStart + limit + 1);
-    const hasMore = pageWithExtra.length > limit;
-    const items = pageWithExtra.slice(0, limit);
-
+    // Page from the last sort key. Live messages can move rooms above the cursor.
+    const eligible = cursor ? collected.filter(item => !item.pinned && (
+      cursor.pinned || (item.lastAt ?? -1) < cursor.at
+      || ((item.lastAt ?? -1) === cursor.at && item.key.localeCompare(cursor.id) > 0)
+    )) : collected;
+    const items = eligible.slice(0, limit);
+    const hasMore = eligible.length > limit;
     let nextBefore: string | null = null;
     if (hasMore && items.length > 0) {
       const last = items[items.length - 1]!;
-      const restCount = eligible.slice(sliceStart + items.length).filter(item => !item.pinned).length;
       nextBefore = encodeCursor({
         v: 1,
         kind: 'conv_list',
@@ -964,8 +912,7 @@ export function listConversationsReadOnly(
         dbSizeAtIssue: fp.size,
         maxEventRowidAtIssue: fp.maxEventRowid,
         maxActionRowidAtIssue: fp.maxActionRowid,
-        anchorFingerprint: last.pinned ? `pinned:${convListItemFingerprint(last)}` : convListItemFingerprint(last),
-        prefixCountAtOrBeforeAnchor: restCount,
+        pinned: last.pinned,
       });
     }
 
@@ -1008,7 +955,7 @@ export function readConversationMessagesReadOnly(
   const limit = Math.min(Math.max(1, Math.floor(Number(options.limit) || 40)), 100);
 
   if (!existsSync(dbPath)) {
-    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
+    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
     if (options.revision && options.revision !== revision) throw new RevisionMismatchError(revision);
     if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
     return {
@@ -1066,33 +1013,6 @@ export function readConversationMessagesReadOnly(
       SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
       WHERE id=? AND conversation=?
     `);
-    const countEventsBeforeStmt = db.prepare(`
-      SELECT count(*) AS n FROM events
-      WHERE conversation_ref=? AND kind='message' AND at<?
-    `);
-    const countEventsAtOrBeforeRowidStmt = db.prepare(`
-      SELECT count(*) AS n FROM events
-      WHERE conversation_ref=? AND kind='message'
-        AND (at<? OR (at=? AND rowid<=?))
-    `);
-    const countActionsAtOrBeforeAtStmt = db.prepare(`
-      SELECT count(*) AS n FROM actions
-      WHERE conversation=? AND created_at<=?
-    `);
-    const countActionsAtOrBeforeRowidStmt = db.prepare(`
-      SELECT count(*) AS n FROM actions
-      WHERE conversation=?
-        AND (created_at<? OR (created_at=? AND rowid<=?))
-    `);
-    // Total order descending: (at DESC, streamRank DESC [event=1, action=0], rowid DESC).
-    // Rows strictly older than or equal to anchor (at, stream, rowid):
-    const prefixCountAtOrBefore = (at: number, stream: 'event' | 'action', rowid: number) =>
-      stream === 'event'
-        ? Number(countEventsAtOrBeforeRowidStmt.get(chatRef, at, at, rowid)?.n ?? 0)
-          + Number(countActionsAtOrBeforeAtStmt.get(chatRef, at)?.n ?? 0)
-        : Number(countEventsBeforeStmt.get(chatRef, at)?.n ?? 0)
-          + Number(countActionsAtOrBeforeRowidStmt.get(chatRef, at, at, rowid)?.n ?? 0);
-
     const deliveryStatusOf = (status: string): 'success' | 'failed' | 'unknown' | 'pending' =>
       status === 'success' ? 'success' : status === 'failed' ? 'failed' : status === 'pending' ? 'pending' : 'unknown';
 
@@ -1137,9 +1057,6 @@ export function readConversationMessagesReadOnly(
       }
       if (anchorFp !== cursor.anchorFingerprint) {
         throw new RevisionMismatchError(revision, 'Conversation anchor changed; reload required.');
-      }
-      if (prefixCountAtOrBefore(cursor.at, cursor.anchorStream, cursor.anchorRowid) !== cursor.prefixCountAtOrBeforeAnchor) {
-        throw new RevisionMismatchError(revision, 'Conversation history changed before anchor; reload required.');
       }
     }
 
@@ -1429,7 +1346,6 @@ export function readConversationMessagesReadOnly(
         maxEventRowidAtIssue: fp.maxEventRowid,
         maxActionRowidAtIssue: fp.maxActionRowid,
         anchorFingerprint: oldest.fp,
-        prefixCountAtOrBeforeAnchor: prefixCountAtOrBefore(oldest.item.at, oldest.stream, oldest.rowid),
       });
     }
 
@@ -1797,7 +1713,7 @@ export function readAutonomousLifeFeed(
   const limit = Math.min(Math.max(1, Math.floor(Number(options.limit) || 4)), 50);
 
   if (!existsSync(dbPath)) {
-    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
+    const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
     if (options.revision && options.revision !== revision) throw new RevisionMismatchError(revision);
     if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
     return { revision, items: [], nextBefore: null, hasMore: false, excludedSummary: { unprovenancedLegacyExcluded: true } };
@@ -1989,10 +1905,6 @@ export function readAutonomousLifeFeed(
       if (lifeItemFingerprint(sorted[anchorIdx]!) !== cursor.anchorFingerprint) {
         throw new RevisionMismatchError(revision, 'Life feed anchor changed; reload required.');
       }
-      const prefixCount = sorted.length - anchorIdx;
-      if (prefixCount !== cursor.prefixCountAtOrBeforeAnchor) {
-        throw new RevisionMismatchError(revision, 'Life feed changed before anchor; reload required.');
-      }
       sliceStart = anchorIdx + 1;
     }
 
@@ -2003,7 +1915,6 @@ export function readAutonomousLifeFeed(
     let nextBefore: string | null = null;
     if (hasMore && items.length > 0) {
       const oldest = items[items.length - 1]!;
-      const oldestIdx = sliceStart + items.length - 1;
       nextBefore = encodeCursor({
         v: 1,
         kind: 'life_feed',
@@ -2016,7 +1927,6 @@ export function readAutonomousLifeFeed(
         maxEventRowidAtIssue: fp.maxEventRowid,
         maxActionRowidAtIssue: fp.maxActionRowid,
         anchorFingerprint: lifeItemFingerprint(oldest),
-        prefixCountAtOrBeforeAnchor: sorted.length - oldestIdx,
       });
     }
 

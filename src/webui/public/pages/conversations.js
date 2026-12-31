@@ -469,6 +469,11 @@ function useNarrow() {
   return narrow;
 }
 
+function draftSession(setDirty) {
+  const drafts = new Map();
+  return { drafts, revision: null, setDirty, clear() { drafts.clear(); setDirty(false); } };
+}
+
 // One in-memory draft map for Now and Conversations. No private text,
 // attachments or actor identifiers are persisted in browser storage.
 export function useConversationDrafts(overview, live, denied) {
@@ -477,9 +482,8 @@ export function useConversationDrafts(overview, live, denied) {
   const [dirty, setDirty] = useState(null);
   const session = useMemo(() => {
     const id = Symbol();
-    const drafts = new Map();
     const update = value => setDirty(current => value ? id : current === id ? null : current);
-    return { id, drafts, revision: null, setDirty: update, clear() { drafts.clear(); update(false); } };
+    return { id, ...draftSession(update) };
   }, [valid, overview.config.hash, overview.forgetRevision?.dbId, revision]);
   useUnsavedChanges(dirty === session.id, '', true);
   return session;
@@ -488,21 +492,18 @@ export function useConversationDrafts(overview, live, denied) {
 // Keep only unsent edits and their navigation guard through a failed poll.
 // Unmounting Directory aborts its reads, closes private views and retires
 // the composer. Recovery must read both the directory and the target again.
-function DraftScope({ stale, draftSession, ...props }) {
-  const [dirty, setDirty] = useState(false);
+function DraftScope({ stale, draftSession: session, ...props }) {
   const [reading, setReading] = useState(false);
   const [sending, setSending] = useState(false);
-  const local = useRef({ drafts: new Map(), revision: null, setDirty });
-  const session = draftSession ?? local.current;
   const { drafts } = session;
   // A confirmed departure during an upload or send explicitly discards
   // drafts. Never put the in-flight message back in a fresh composer.
   const pending = useRef(false);
   pending.current = sending || reading;
   useLayoutEffect(() => () => {
-    if (pending.current) draftSession?.clear();
-  }, [draftSession]);
-  useUnsavedChanges((!draftSession && dirty) || sending || reading, sending
+    if (pending.current) session.clear();
+  }, [session]);
+  useUnsavedChanges(sending || reading, sending
     ? t('Delivery is unconfirmed. Leave and discard drafts? Check the conversation before resending.',
       '发送结果待核实。确定离开并放弃草稿？请先核对记录再决定是否重发。')
     : t('Discard unsent drafts and leave conversations?', '离开对话并放弃未发送的草稿？'));
@@ -619,13 +620,17 @@ export function ConversationsPage({ overview, live: snapshot, accessLost, ...pro
 }
 
 function ConversationSession(props) {
+  const [dirty, setDirty] = useState(false);
+  const session = useMemo(() => props.draftSession ?? draftSession(setDirty), [props.draftSession]);
+  useUnsavedChanges(dirty);
   const preferences = useRef({ choice: '', filters: defaults, available: false });
   const [generation, reset] = useState(0);
   const [error, setError] = useState(null);
   const retried = useRef(false);
   const reload = () => { setError(null); reset(n => n + 1); };
   const invalidate = status => {
-    props.draftSession?.clear();
+    // A cursor conflict invalidates the page. Recheck draft ownership against the fresh directory.
+    if (status !== 409) session.clear();
     if (status === 409 && !retried.current) {
       retried.current = true;
       reload();
@@ -636,5 +641,5 @@ function ConversationSession(props) {
   };
   if (error) return html`${!props.preview && html`<${ConversationsHeading} />`}<${ReadNotice} error=${error} retry=${reload} />`;
   return html`<${DraftScope} key=${generation} preferences=${preferences.current}
-    ...${props} invalidate=${invalidate} loaded=${() => { retried.current = false; }} />`;
+    ...${props} draftSession=${session} invalidate=${invalidate} loaded=${() => { retried.current = false; }} />`;
 }
