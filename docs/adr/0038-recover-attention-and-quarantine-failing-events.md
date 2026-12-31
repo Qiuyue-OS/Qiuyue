@@ -1,0 +1,28 @@
+# Recover attention after model failures and quarantine repeatedly failing events
+
+One rejected message used to return to the front of the queue every 30 seconds. With one [primary attention](0002-single-attention-with-continuous-perception.md), it could block every conversation. A bad key consumed calls at the same rate. Only the runtime knows which work can proceed, so it publishes one attention health value to status, task inspection and the live display.
+
+## Waiting for the model
+
+- Authentication, permission and missing-model errors stop automatic requests. An operator can use `resume`. A change to the effective key or main model settings also releases the wait. The daemon checks the same profile, validates the replacement and rebuilds the affected client between thoughts. It compares an in-memory fingerprint of the settings and effective key captured before dispatch. Neither the key nor the fingerprint enters status or the health trace.
+- For a rate or quota limit, honor a future retry time supplied by the provider. Otherwise use the same backoff as network, server, thought timeout and unclassified failures. Start at 30 seconds, double after each failure, add up to 10% jitter and cap the result at 15 minutes. A completed thought resets the sequence. New arrivals keep their place in the queue. Only an administrative resume can end the runtime's wait early.
+- Subscription cooldowns retain their account-specific deadlines. A refusal or signed-out account waits for a usable account. The existing interruption and account-change rules still apply, including any required administrative resume. An operator cannot override a provider cooldown or the daily budget.
+- At the daily call limit, stop dispatch until the next midnight in the configured time zone. The daily count includes reviews and compaction. Report `budget_exhausted` while the budget is spent. Each transition between health states emits one `attention_health` trace with timing, category and count, without message or provider text.
+
+Ordinary backoff and model waits belong to the running process. The event queue, isolation attempts, operator pause and daily call accounting survive a restart.
+
+## Isolating input
+
+A provider refusal of the input (including HTTP 400, 413 or 422, excluding context-window overflow), a thought timeout or an unclassified error counts against the uncommitted events that entered the failed thought. A rejected input can be isolated on the next tick. Timeout and unclassified errors must first wait through backoff. Failures of credentials, quota, connectivity and servers never count against an event.
+
+Each affected event gets a separate thought in arrival order. During this pass new events wait in the queue through the end of the thought. Rest backlogs also take their own turn. An event that fails again on its own becomes a Quarantined Event. This favors a predictable bound and simple restart recovery over partitioning a failed batch into successive groups.
+
+For **N** uncommitted events, isolation schedules **at most N additional first model calls**, one per event. Thus a two-message refusal takes at most three calls including the original when each thought ends in one call. Ordinary tool follow-ups, foreground summaries and provider transport retries keep their existing limits. With a finite `maxTurnsPerRun` of **T**, the isolated thoughts together can spend at most **N × T** charged calls. If that limit is disabled, only the number of isolation attempts is bounded. A separate service outage, operator retry or interrupted in-flight request can require another attempt.
+
+[Completed turns](0024-keep-what-happened-in-the-working-context.md) remain perceived even when a later request fails. Only claims still processing in entered batches count. Queued steering that never entered returns untouched. Isolation never changes an [external action outcome](0008-preserve-unknown-action-outcomes.md) or retries an action.
+
+## Storage and administration
+
+The additive v2 migration gives existing events zero attempts and empty category and quarantine time. It leaves statuses intact. There is no second copy of the message. [Forgetting](0003-separate-runtime-control-from-social-requests.md) follows the original source graph and removes the event with its metadata. Quarantined rows survive retention, remain out of pending and processed counts, and stay out of chat lookups, review and chronicle ranges.
+
+Only the operator can inspect a redacted preview, retry with a fresh attempt count or dismiss. Dismissal keeps the source until normal retention or forgetting, without recording perception. Neither operation changes pause or model waits. [Limited Life sessions](0037-limited-life-access.md) have no access. Before downgrading, resolve quarantined events using the current version. Older runtimes do not provide quarantine controls.

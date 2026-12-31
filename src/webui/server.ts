@@ -25,7 +25,7 @@ import { assertIdleEndpoint, ControlProfileError } from '../control-connection.j
 import { actionPage, callControl, daemonStatus, type ControlRequest } from '../control.js';
 import { checkDatabaseDaemonLease, daemonLeaseHeld } from '../store.js';
 import { databaseGuard, RESTORE_LOCK_SUFFIX, RestoreUnavailable } from '../store/database-lock.js';
-import { actionResolutionConflict, redactActionRecord, redactActionText, redactStatusActions, validateActionResolution } from '../store/conversations.js';
+import { readQuarantinedEvents, actionResolutionConflict, redactActionRecord, redactActionText, redactStatusActions, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
 import { errorText } from '../domain.js';
@@ -1753,6 +1753,37 @@ export class WebUi {
       return lookupPricing(body?.models, raw, this.providers.list(raw), this.files.credentials().get);
     });
     this.on('PUT', '/api/pricing', ({ body }) => this.pricing.save(body));
+    const quarantined = async (args: string[]) => {
+      const secrets = this.allKnownSecrets();
+      let result: ReturnType<typeof readQuarantinedEvents>;
+      try {
+        result = await this.callDaemon({ args: ['events', ...args], operator: 'webui' }) as typeof result;
+      } catch (error) {
+        if (!isDaemonOfflineError(error)) throw error;
+        if (args[0] !== 'quarantined') throw new HttpError(409, ui('Start the daemon to manage quarantined events.', '请先启动常驻进程，再处理已搁置的消息。'));
+        if (!existsSync(this.paths.database)) return { items: [] };
+        const db = new DatabaseSync(this.paths.database, { readOnly: true });
+        try {
+          if (!db.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name='quarantined_at'").get()) return { items: [] };
+          return readQuarantinedEvents(db, secrets);
+        } finally { db.close(); }
+      }
+      // The WebUI also knows private session values that the daemon cannot redact.
+      for (const item of result.items) {
+        item.preview = [...redactActionText(item.preview, secrets)].slice(0, 200).join('');
+        item.kind = redactActionText(item.kind, secrets);
+        if (item.conversation) item.conversation = redactActionText(item.conversation, secrets);
+        if (item.conversationName) item.conversationName = redactActionText(item.conversationName, secrets);
+      }
+      return result;
+    };
+    this.on('GET', '/api/events/quarantined', () => quarantined(['quarantined']));
+    for (const decision of ['retry', 'dismiss']) {
+      this.on('POST', '/api/events/quarantined/' + decision, ({ body }) => {
+        if (typeof body?.id !== 'string' || !body.id.trim()) throw new HttpError(400, ui('Choose a message.', '请选择一条消息。'));
+        return quarantined([decision, body.id]);
+      });
+    }
     this.on('GET', '/api/actions/unknown', async ({ url }) => {
       const page = actionPage(url.searchParams.get('limit') ?? undefined, url.searchParams.get('offset') ?? undefined);
       return await this.liveUnknownActions(page) ?? this.reader.listUnknownActions(page, this.allKnownSecrets());

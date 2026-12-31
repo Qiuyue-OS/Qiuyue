@@ -15,7 +15,7 @@ export interface EnvironmentEvent {
   at: number;
   text: string;
   payload: Record<string, unknown>;
-  status: 'pending' | 'processing' | 'processed';
+  status: 'pending' | 'processing' | 'processed' | 'quarantined' | 'dismissed';
   receivedAt?: number;
   /** Present on platform events; internal life events have no platform source. */
   source?: EventSource;

@@ -215,7 +215,7 @@ export function createTools(config: Config, store: Store, context: () => Thought
       return { id: record.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };
     }, { executionMode: 'parallel' }),
     tool('read_event', 'Read an original experience record in chunks.', Type.Object({ id: string('Event source ID', 100), offset: Type.Optional(Type.Integer({ minimum: 0 })) }), args => {
-      const event = store.event(store.resolve(args.id)); if (!event) throw new Error('The experience does not exist or has been deleted.');
+      const event = store.eventForModel(args.id); if (!event) throw new Error('The experience does not exist or has been deleted.');
       const text = JSON.stringify(event); const offset = args.offset ?? 0;
       if (offset < text.length) context().sources.add(event.id);
       return { id: event.id, text: text.slice(offset, offset + 8000), nextOffset: offset + 8000 < text.length ? offset + 8000 : null };

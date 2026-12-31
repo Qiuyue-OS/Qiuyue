@@ -194,6 +194,10 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE INDEX IF NOT EXISTS trace_person_links ON trace(id) WHERE ${personLinkTraceSql};
   `);
   // Additive columns on existing v2 databases. A null chat_action retains legacy receipt-based classification.
+  const eventCols = db.prepare("PRAGMA table_info('events')").all();
+  if (!eventCols.some(col => col.name === 'failure_attempts')) db.exec('ALTER TABLE events ADD COLUMN failure_attempts INTEGER NOT NULL DEFAULT 0');
+  if (!eventCols.some(col => col.name === 'failure_category')) db.exec('ALTER TABLE events ADD COLUMN failure_category TEXT');
+  if (!eventCols.some(col => col.name === 'quarantined_at')) db.exec('ALTER TABLE events ADD COLUMN quarantined_at INTEGER');
   const actionCols = db.prepare("PRAGMA table_info('actions')").all();
   if (!actionCols.some(col => col.name === 'chat_action')) db.exec('ALTER TABLE actions ADD COLUMN chat_action INTEGER');
   const wakeCols = db.prepare("PRAGMA table_info('wakes')").all() as { name: string }[];

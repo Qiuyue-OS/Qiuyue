@@ -108,7 +108,7 @@ Primary context compaction starts in the background when the context exceeds `co
 
 After compaction, the snapshot lists recent events in time order when space permits. Events still present in observations or seeded exchanges are omitted. The first decision that sees a replacement snapshot or seeded exchange records its sources, even after an overflow retry or restart. Later thoughts do not inherit the whole cached history. Reading a chat record adds the returned rows to that thought's sources. Trimming a new recall candidate preserves earlier lookups, so forgetting still clears dependent activities, plans and pursuits.
 
-The management page's Models section offers all three assignments, inheritance controls, budgets, connection tests, and capability probing. Changes take effect after restart. Changing model settings preserves the primary working context across restarts (handing it off cleanly across different models); only changes to instructions, accounts, or tools begin a fresh working context while retaining memory and continuing state. The Overview's Model usage tab separates primary thinking, review, and each owner's compaction over the last 24 hours. Attempts share the daily call budget; retries count once each. Missing usage and historical purpose information remain unknown, and zero SDK cost is not treated as free service.
+The management page's Models section offers all three assignments, inheritance controls, budgets, connection tests, and capability probing. Changes normally take effect after restart. The runtime can also pick up a corrected main model or key while waiting for model access, as described below. Changing model settings preserves the primary working context across restarts (handing it off cleanly across different models); only changes to instructions, accounts, or tools begin a fresh working context while retaining memory and continuing state. The Overview's Model usage tab separates primary thinking, review, and each owner's compaction over the last 24 hours. Attempts share the daily call budget; retries count once each. Missing usage and historical purpose information remain unknown, and zero SDK cost is not treated as free service.
 
 ## Memory, scheduling, and policies
 
@@ -157,6 +157,16 @@ The example leaves the daily, hourly and timeout limits off (`null`). Each run d
 
 `debounceMs` (default 1200) and `maxDelayMs` (default 4000) control how long chats stay quiet before a thought starts (0 starts at once). Optional `groupDebounceMs` and `groupMaxDelayMs` default to `debounceMs` and `maxDelayMs` when omitted; setting higher values (such as `8000` and `20000`) batches unaddressed group chatter while keeping private chats and directly addressed mentions responsive. `maxPreemptions` (default 2) is how many times in a row a newer message addressed to the digital life may make it decide again; 0 turns that off.
 
+### When thinking stops
+
+Check `health` in `status` or `tasks`. New messages continue to arrive during a wait. `resumesAt` is a Unix timestamp in milliseconds when an automatic retry is scheduled.
+
+- **Model unavailable** (`model_unavailable`) means the model or account needs attention. Check the key, permissions, endpoint and model name. A corrected main model or effective key in the same profile takes effect automatically after an access failure. An environment variable takes precedence over a saved key. Use `resume` to try again with unchanged settings.
+- **Retrying** (`retrying`) follows the provider's deadline or waits about 30 seconds, doubling to at most 15 minutes. Use `resume` to clear a local wait. Subscription cooldowns still apply.
+- **Daily limit reached** (`budget_exhausted`) lasts until midnight in `timeZone`.
+
+After an input refusal, a timeout or an unexplained failure, the runtime tries each affected message on its own. A second failure in isolation puts the message in quarantine so other conversations can continue. `health.quarantined` counts these messages even when attention is `ok`. They survive a restart. Retry returns one to the queue. Dismiss skips it without recording it as perceived. Use the separate forget command to delete its source. See [ADR-0038](adr/0038-recover-attention-and-quarantine-failing-events.md).
+
 ### Conversation policies (`policies`)
 
 Optional `policies` lets the operator constrain thinking and outgoing actions per conversation without muting perception ([ADR-0011](adr/0011-perceive-all-snowluma-push-events.md), [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)):
@@ -188,6 +198,8 @@ Use these commands with `npm start -- <command> --config config.json` after buil
 | `apps reload [ID\|all]` | Hot-reload reloadable app instances between thoughts without restarting the daemon |
 | `apps migrate [--dry-run]` | Offline one-time migration from legacy `adapters`/`plugins`/`extensions` configs to unified `apps` |
 | `status` / `logs` / `health` | Inspect continuing state, live/historical logs (including `embodiment` phase items), or runtime, memory, and app health diagnostics |
+| `events quarantined` | List quarantined events with redacted previews |
+| `events retry <ID>` / `events dismiss <ID>` | Try a quarantined event again or skip it |
 | `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | Inspect active kernel tasks, queues, rest/wake status, and background app jobs, or cancel an active kernel task |
 | `backup [--out <dir>] [--keep <N>]` | Create a Life Snapshot v2 online hot backup (SQLite `VACUUM INTO`, drawings, WAL-safe per-instance `appsDataDirectory`, config, prompts, and static `installedApps` inventory; strictly excluding `credentialsFile`) |
 | `backup inspect <dir>` | Inspect and verify a Life Snapshot (`v1` or `v2`) offline without modifying disk |

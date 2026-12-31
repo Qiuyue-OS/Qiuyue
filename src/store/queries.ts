@@ -74,7 +74,7 @@ export function recordFilter(conversation: string): { target: string; events: st
   requireConversationRef(conversation);
   return {
     target: conversation,
-    events: `conversation_ref=? AND ${nonEphemeralEventSql} AND (kind='message' OR kind LIKE 'notice:%' OR kind LIKE 'request:%') AND coalesce(json_extract(source,'$.attention'),'')!='transport'`,
+    events: `conversation_ref=? AND status NOT IN ('quarantined','dismissed') AND ${nonEphemeralEventSql} AND (kind='message' OR kind LIKE 'notice:%' OR kind LIKE 'request:%') AND coalesce(json_extract(source,'$.attention'),'')!='transport'`,
     actions: "status='success' AND conversation=?",
   };
 }

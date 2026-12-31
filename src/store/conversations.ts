@@ -1,3 +1,4 @@
+import type { FailureCategory } from '../attention-health.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Action, EnvironmentEvent } from '../domain.js';
 import { parsePersonRef, personRef, requireConversationRef, type ConversationType, type PlatformIdentity } from '../identity.js';
@@ -259,6 +260,22 @@ export function redactStatusActions<T extends { actions: Action[] }>(status: T, 
   return { ...status, actions: status.actions.map(action => redactActionRecord(action, secrets)) };
 }
 
+export function readQuarantinedEvents(db: DatabaseSync, secrets: readonly string[]) {
+  const clean = (value: string) => redactActionText(value, secrets);
+  const rows = db.prepare(`SELECT id,at,quarantined_at,failure_attempts,failure_category,conversation_ref,kind,text
+    FROM events WHERE status='quarantined' ORDER BY quarantined_at DESC,rowid DESC`).all();
+  return { items: rows.map(row => {
+    const conversation = row.conversation_ref ? String(row.conversation_ref) : null;
+    const name = conversation && readConversationName(db, conversation);
+    return {
+      id: String(row.id), at: Number(row.at), quarantinedAt: Number(row.quarantined_at),
+      attempts: Number(row.failure_attempts), category: row.failure_category as FailureCategory,
+      conversation: conversation && clean(conversation), conversationName: name ? clean(name) : null,
+      kind: clean(String(row.kind)), preview: [...clean(String(row.text))].slice(0, 200).join(''),
+    };
+  }) };
+}
+
 export function actionPageBounds(limit = 20, offset = 0) {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Action limit must be an integer from 1 to 100.');
   if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Action offset must be a nonnegative integer.');
@@ -328,7 +345,7 @@ export class ConversationStore {
           ROW_NUMBER() OVER (PARTITION BY e.conversation_ref ORDER BY e.at DESC, e.rowid DESC) AS rn
         FROM events e
         LEFT JOIN marks m ON m.conversation = e.conversation_ref
-        WHERE e.kind='message' AND e.conversation_ref IS NOT NULL AND json_extract(e.source,'$.own')=0 AND coalesce(json_extract(e.source,'$.attention'),'')!='transport'${ignoreClause}
+        WHERE e.kind='message' AND e.status NOT IN ('quarantined','dismissed') AND e.conversation_ref IS NOT NULL AND json_extract(e.source,'$.own')=0 AND coalesce(json_extract(e.source,'$.attention'),'')!='transport'${ignoreClause}
           AND e.at >= max(coalesce(m.at, 0), ?)
       )
       SELECT conversation, count(*) AS messages, min(at) AS since
@@ -540,7 +557,7 @@ export class ConversationStore {
   lastExperienced(kinds: string[]): Record<string, number> {
     if (!kinds.length) return {};
     const marks = kinds.map(() => '?').join(',');
-    const rows = this.db.prepare(`SELECT kind, max(at) AS at FROM (SELECT kind, at FROM events WHERE kind IN (${marks}) UNION ALL SELECT kind, created_at AS at FROM actions WHERE status='success' AND kind IN (${marks})) GROUP BY kind`).all(...kinds, ...kinds);
+    const rows = this.db.prepare(`SELECT kind, max(at) AS at FROM (SELECT kind, at FROM events WHERE status NOT IN ('quarantined','dismissed') AND kind IN (${marks}) UNION ALL SELECT kind, created_at AS at FROM actions WHERE status='success' AND kind IN (${marks})) GROUP BY kind`).all(...kinds, ...kinds);
     return Object.fromEntries(rows.map(row => [String(row.kind), Number(row.at)]));
   }
 

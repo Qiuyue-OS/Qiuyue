@@ -1,3 +1,4 @@
+import { classifyError, upstreamStatus } from '../failure-policy.js';
 import { release } from 'node:os';
 import type { Config } from '../config.js';
 import { errorText } from '../domain.js';
@@ -5,38 +6,20 @@ import { maskInlineData } from '../prompt-itemization.js';
 import { redactActionText } from '../store/conversations.js';
 import { readAppVersion } from './desktop.js';
 
+export { classifyError, upstreamStatus };
+
 const hints = {
   auth: { en: 'Check the API key and model permissions.', zh: '请检查 API 密钥和模型访问权限。' },
   quota_or_rate_limit: { en: 'Check available credit and request limits.', zh: '请检查余额、配额和请求频率。' },
   not_found: { en: 'Check the API base URL and model ID.', zh: '请检查接口地址和模型 ID。' },
   network: { en: 'Check the connection, proxy and server address.', zh: '请检查网络连接、代理和服务地址。' },
   server_error: { en: 'The service returned a server error. Check its status.', zh: '服务端出现错误，请检查服务状态。' },
+  rejected: { en: 'Check the input and attachment size.', zh: '请检查消息内容和附件大小。' },
+  timeout: { en: 'Check the model response time and the thinking time limit.', zh: '请检查模型响应速度和思考时限。' },
   unknown: { en: 'Check the error details and model settings.', zh: '请查看错误详情和模型设置。' },
 };
 
 export type ErrorCategory = keyof typeof hints;
-
-// Pi adapters may keep only the error string ("429: …" or "API error (429): …").
-// Do not treat arbitrary service-specific codes in the body as HTTP statuses.
-function upstreamStatus(error: unknown) {
-  const e = error as { status?: number; statusCode?: number; message?: string } | null;
-  const message = e?.message ?? String(error);
-  const status = e?.status ?? e?.statusCode ?? Number(message.match(/(?:^\s*|\bHTTP(?:\/[\d.]+)?\s+|\bstatus(?: code)?[:= ]+|\bAPI error \()([45]\d\d)\b/i)?.[1]);
-  return Number.isInteger(status) && status >= 400 && status < 600 ? status : null;
-}
-
-export function classifyError(error: unknown): ErrorCategory {
-  const status = upstreamStatus(error);
-  if (status === 401 || status === 403) return 'auth';
-  if (status === 402 || status === 429) return 'quota_or_rate_limit';
-  if (status === 404) return 'not_found';
-  if (status !== null) return status >= 500 ? 'server_error' : 'unknown';
-  const e = error as NodeJS.ErrnoException | null;
-  const cause = e?.cause as NodeJS.ErrnoException | undefined;
-  const transport = [e?.name, e?.code, cause?.code, cause?.message, e?.message ?? String(error)].join(' ');
-  if (/\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|UND_ERR_\w+|fetch failed|abort(?:ed|error)?|timeout(?:error)?|timed out)\b/i.test(transport)) return 'network';
-  return 'unknown';
-}
 
 /** Redact before clipping since a credential can span the clipping boundary. */
 export function scrubDiagnosticText(text: string, secrets: readonly string[]) {

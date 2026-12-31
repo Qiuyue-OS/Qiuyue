@@ -1827,7 +1827,7 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, arc
   return active;
 }
 
-// Include all three lifecycle states so SQLite can seek the existing events_pending(status, at) index.
+// Seek the three visible states via events_pending(status, at). Quarantined and dismissed events stay out of the chronicle.
 const chronicleEventRange = "status IN ('pending','processing','processed') AND at>=? AND at<?";
 
 // A single status IN (...) can still sort the entire history. Each equality
@@ -2142,7 +2142,7 @@ function visitRest(db: DatabaseSync, history: ReturnType<typeof lifeHistory> | u
   // The runtime stamps a backlog at its end. Later ones can span this day,
   // earlier ones cannot. A preview shows only the day's actual catch-ups.
   const rows = 'backlogs' in window ? window.backlogs : db.prepare(`SELECT id,at,payload,status FROM events
-    WHERE conversation_ref IS NULL AND kind='rest_backlog' AND at>=? ${history ? '' : 'AND at<?'} ORDER BY at`)
+    WHERE conversation_ref IS NULL AND kind='rest_backlog' AND status IN ('pending','processing','processed') AND at>=? ${history ? '' : 'AND at<?'} ORDER BY at`)
     .iterate(window.start, ...(history ? [] : [window.end]));
   for (const row of rows) {
     const at = Number(row.at);

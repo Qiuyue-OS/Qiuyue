@@ -73,6 +73,7 @@ export interface BehaviorAnomaliesReport {
 }
 
 export interface HealthReport {
+  health: ReturnType<Store['attentionHealth']>;
   billingMode?: 'subscription';
   ok: boolean;
   checkedAt: string;
@@ -354,6 +355,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     ok,
     ...subscription(config.model?.apiKeyEnv),
     checkedAt: new Date(now).toISOString(),
+    health: store.attentionHealth(),
     database: {
       path: config.database,
       bytes,

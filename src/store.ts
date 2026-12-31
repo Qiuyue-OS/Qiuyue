@@ -2,6 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { HEALTHY, type AttentionHealth, type FailureCategory } from './attention-health.js';
+import { ui } from './ui-language.js';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { validateSource, type ConversationType, type PlatformIdentity } from './identity.js';
 import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type PoliciesConfig, type Pursuit, type RestWatch, type Wake } from './domain.js';
@@ -38,7 +40,7 @@ import type { ForgetConfirmation } from './store/forget-graph.js';
 import { databaseIdentity } from './store/drawing-files.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
 import { MemoryStore, type RecallMeta } from './store/memory.js';
-import { ConversationStore, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
+import { ConversationStore, readQuarantinedEvents, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
 import { PersonLinkStore, type PersonLink, type PersonLinkEdge, type PersonLinkProvenance } from './store/person-links.js';
 
 export {
@@ -472,6 +474,11 @@ export class Store {
   }
   private eventsStarting(digits: string): string[] { return this.db.prepare('SELECT id FROM events WHERE id>=? AND id<? LIMIT 2').all(`e:${digits}`, `e:${digits}~`).map(row => String(row.id)); }
   event(eventId: string): EnvironmentEvent | undefined { return readEvent(this.db, eventId); }
+  /** Direct lookups from tools follow the same visibility rule as chat records. */
+  eventForModel(reference: string) {
+    const event = this.event(this.resolve(reference));
+    return event?.status === 'quarantined' || event?.status === 'dismissed' ? undefined : event;
+  }
   /** The event as the store holds it now, or none once forgotten: a claim can predate a forget that rewrote or removed it. */
   current(event: EnvironmentEvent): EnvironmentEvent | undefined {
     return readEvent(this.db, event.id) ?? (this.db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(event.key) ? undefined : event);
@@ -534,7 +541,7 @@ export class Store {
     if (suppressed.length) this.setAside(suppressed);
     return suppressed.length;
   }
-  claim(limit: number, allowLife = true, resting = false, now = Date.now()): { batchId: string; events: EnvironmentEvent[] } | undefined {
+  claim(limit: number, allowLife = true, resting = false, now = Date.now(), steering = false): { batchId: string; events: EnvironmentEvent[]; isolated?: boolean } | undefined {
     return this.transaction(() => {
       const matched = resting ? [...this.watchMatchedIds(now)] : [];
       const where = matched.length
@@ -545,12 +552,40 @@ export class Store {
       if (!claimed.length && !backlogs.length) return;
       const life = (row: Record<string, any>) => row.kind === 'wake' && parse<Record<string, unknown>>(row.payload).wakeKind === 'life';
       const cut = claimed.findIndex(row => life(row) !== life(claimed[0]!));
-      const rows = cut < 0 ? claimed : claimed.slice(0, cut);
-      rows.push(...backlogs);
+      const candidates = (cut < 0 ? claimed : claimed.slice(0, cut)).concat(backlogs);
+      // An uncommitted failed observation gets one isolated pass per event.
+      // Never add another backlog, or steer a suspect into a different thought.
+      const retry = candidates.find(row => Number(row.failure_attempts) > 0);
+      if (retry && steering) return;
+      const rows = retry ? [retry] : candidates;
       const batchId = makeId('b');
       for (const row of rows) this.db.prepare("UPDATE events SET status='processing',batch_id=? WHERE id=?").run(batchId, String(row.id));
       this.notifyEvents(rows.map(row => String(row.id)));
-      return { batchId, events: rows.map(readEventRow) };
+      return { batchId, events: rows.map(readEventRow), ...(retry && { isolated: true }) };
+    });
+  }
+  /** Completed turns have already acknowledged their batches (ADR-0024).
+   * Exclude queued steering that never entered the failed thought. */
+  failObservations(batches: ReadonlySet<string>, category: 'rejected' | 'unknown' | 'timeout', now: number) {
+    this.transaction(() => {
+      const rows = this.db.prepare("SELECT id,failure_attempts FROM events WHERE status='processing' AND batch_id IN (SELECT value FROM json_each(?))").all(json([...batches]));
+      const update = this.db.prepare(`UPDATE events SET failure_attempts=failure_attempts+1, failure_category=?,
+        status=?, quarantined_at=?, batch_id=NULL WHERE id=? AND status='processing'`);
+      for (const row of rows) {
+        const quarantine = rows.length === 1 && Number(row.failure_attempts) > 0;
+        update.run(category, quarantine ? 'quarantined' : 'pending', quarantine ? now : null, row.id!);
+      }
+      this.notifyEvents(rows.map(row => String(row.id)));
+    });
+  }
+  quarantinedEvents(secrets: readonly string[]) { return readQuarantinedEvents(this.db, secrets); }
+  resolveQuarantined(id: string, decision: 'retry' | 'dismiss') {
+    this.transaction(() => {
+      const result = this.db.prepare(`UPDATE events SET status=?, failure_attempts=0, failure_category=NULL,
+        quarantined_at=NULL WHERE id=? AND status='quarantined'`).run(decision === 'retry' ? 'pending' : 'dismissed', id);
+      if (!result.changes) throw new Error(ui('This event is no longer quarantined.', '这条消息已不在搁置列表中。'));
+      this.notifyEvents([id]);
+      this.log('control', { command: 'events.' + decision, eventId: id });
     });
   }
   acknowledge(batchId: string) { this.transaction(() => this.markObserved(batchId)); }
@@ -558,7 +593,7 @@ export class Store {
   private markObserved(batchId: string) {
     const ids = this.batch(batchId);
     const substantive = Number(this.db.prepare(`SELECT count(*) AS n FROM events WHERE status='processing' AND batch_id=? AND ambient_flag=0 AND NOT ${transportEventSql}`).get(batchId)!.n);
-    const count = Number(this.db.prepare("UPDATE events SET status='processed',batch_id=NULL WHERE status='processing' AND batch_id=?").run(batchId).changes);
+    const count = Number(this.db.prepare("UPDATE events SET status='processed',batch_id=NULL,failure_attempts=0,failure_category=NULL WHERE status='processing' AND batch_id=?").run(batchId).changes);
     const previousSubstantive = this.substantiveProcessedCount();
     this.setSetting('processedTotal', this.processedCount() + count);
     this.setSetting('substantiveProcessedTotal', previousSubstantive + substantive);
@@ -620,7 +655,7 @@ export class Store {
         ), unresolved AS (
           SELECT id,source_ids FROM actions WHERE status IN ('pending','unknown')
         )
-        DELETE FROM events WHERE status='processed' AND at<?
+        DELETE FROM events WHERE status IN ('processed','dismissed') AND at<?
           AND NOT EXISTS (SELECT 1 FROM sources WHERE source_id=events.id AND owner_id NOT GLOB 'a:*')
           AND NOT EXISTS (SELECT 1 FROM event_derivations WHERE origin_id=events.id)
           AND id NOT IN (SELECT id FROM remembered)
@@ -797,7 +832,19 @@ export class Store {
   dailyCalls(now = Date.now(), timeZone = this.timeZone) { return this.conversations.dailyCalls(now, timeZone); }
   chargeCall(runId: string, limit: number | null, timeZone = this.timeZone) { return this.conversations.chargeCall(runId, limit, timeZone); }
 
-  status(timeZone = this.timeZone) { return { ...this.settings(), pendingEvents: this.pending(), modelCallsToday: this.dailyCalls(Date.now(), timeZone), actionsThisHour: this.hourlyActions(), memories: this.db.prepare('SELECT count(*) AS n FROM memories').get()!.n, wakes: this.wakes(), pursuits: this.pursuits(), actions: this.actions() }; }
+  private attention: Omit<AttentionHealth, 'quarantined'> = HEALTHY;
+  attentionHealth(): AttentionHealth {
+    const count = this.db.prepare("SELECT count(*) AS n FROM events WHERE status='quarantined'").get()!;
+    return { ...this.attention, quarantined: Number(count.n) };
+  }
+  publishHealth(now: number, state: AttentionHealth['state'], category: FailureCategory | null = null, resumesAt: number | null = null) {
+    const prior = this.attention;
+    if (prior.state === state && prior.resumesAt === resumesAt && prior.category === category) return;
+    this.attention = { state, category, resumesAt, since: state === 'ok' ? null : prior.state === state ? prior.since : now };
+    if (prior.state !== state) this.log('attention_health', this.attentionHealth());
+    else this.notify({ kind: 'state' });
+  }
+  status(timeZone = this.timeZone) { return { ...this.settings(), health: this.attentionHealth(), pendingEvents: this.pending(), modelCallsToday: this.dailyCalls(Date.now(), timeZone), actionsThisHour: this.hourlyActions(), memories: this.db.prepare('SELECT count(*) AS n FROM memories').get()!.n, wakes: this.wakes(), pursuits: this.pursuits(), actions: this.actions() }; }
 
   linkEventSources(ownerId: string, sourceIds: readonly string[]) {
     return this.db.prepare(`INSERT OR IGNORE INTO sources(owner_id, source_id)
