@@ -7,7 +7,7 @@ import { LifeReader } from '../src/webui/reader.js';
 import { inspectHealth } from '../src/health.js';
 import { Store } from '../src/store.js';
 import { callControl, handleControl, requestControl, serveControl } from '../src/control.js';
-import { beginAction, config, event, qqEvent } from './helpers.js';
+import { beginAction, config, event, fixture, qqEvent } from './helpers.js';
 
 test('inspectHealth reports healthy clean state on a fresh store', () => {
   const cfg = config();
@@ -41,7 +41,8 @@ test('health distinguishes receipts and paused queues from a stalled runtime in 
     const now = Date.now();
     const check = (ok: boolean, status: string) => {
       const cli = inspectHealth(cfg, store, { now }), web = reader.health(cfg, now);
-      assert.deepEqual([cli.ok, web.status], [ok, status]);
+      assert.deepEqual([cli.ok, cli.status, web.ok, web.status], [ok, status, ok, status]);
+      assert.deepEqual(cli.issues, web.issues);
       assert.deepEqual(cli.unknownActions, { count: 1 });
       assert.deepEqual(web.unknownActions, cli.unknownActions);
     };
@@ -56,10 +57,99 @@ test('health distinguishes receipts and paused queues from a stalled runtime in 
     store.setSetting('paused', false);
     store.acknowledge(store.claim(1)!.batchId);
     store.writeMemory({ kind: 'habit', title: 'One', content: 'a'.repeat(92), scope: 'global', importance: 6, sources: [source.id] }, false);
-    check(true, 'warn');
+    check(true, 'ok');
     store.writeMemory({ kind: 'habit', title: 'Two', content: 'more', scope: 'global', importance: 6, sources: [source.id] }, false);
-    check(false, 'bad');
+    check(true, 'ok');
+    assert.equal(reader.health(cfg, now).scopeUsage.criticalCount, 1);
+    assert.deepEqual(inspectHealth(cfg, store, { now }).warnings, []);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a burst of new events, older experiences with no recalls and recovered errors are statistics', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-statistics-'));
+  const cfg = config();
+  cfg.database = join(dir, 'life.sqlite');
+  cfg.embedding.enabled = false;
+  const store = new Store(cfg.database);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const now = Date.now();
+  store.transaction(() => {
+    for (let i = 0; i < 28; i++) {
+      const source = event(store);
+      store.writeMemory({ kind: 'experience', title: 'Tea', content: 'Tea', importance: 2, sources: [source.id] }, false);
+    }
+    store.db.prepare('UPDATE memories SET created_at=?').run(now - 30 * 86_400_000);
+    store.log('recall_error', { stage: 'rerank' });
+  });
+  const cli = inspectHealth(cfg, store, { now }), web = new LifeReader(cfg.database).health(cfg, now);
+  assert.deepEqual([cli.status, web.status], ['ok', 'ok']);
+  assert.deepEqual(cli.warnings, []);
+  assert.equal(web.agingExperiences.agingZeroRecallCount, 28);
+  assert.equal(web.pendingEvents.pending, 28);
+  assert.equal(web.embeddingIndex.recentRecallErrors, 1);
+});
+
+test('health measures dispatchable work during rest and notices real queue progress', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-queue-health-'));
+  const cfg = config();
+  cfg.database = join(dir, 'life.sqlite');
+  const store = new Store(cfg.database, true);
+  const reader = new LifeReader(cfg.database);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const now = Date.now();
+  const due = now + 3_600_000;
+  store.schedule('Breakfast', 'life', due, [], true, { keywords: ['tea'] });
+  store.syncRest(now);
+  for (let i = 0; i < 25; i++) event(store, 'Small talk');
+  const check = (when: number, status: string, eligible: number) => {
+    const cli = inspectHealth(cfg, store, { now: when }), web = reader.health(cfg, when);
+    assert.deepEqual([cli.status, web.status], [status, status]);
+    assert.equal(cli.pendingBacklog.held, 25);
+    assert.equal(web.pendingEvents.held, 25);
+    assert.equal(web.pendingEvents.eligible, eligible);
+    assert.equal(web.pendingEvents.restUntil, due);
+    assert.equal(web.pendingEvents.stalled, status === 'bad');
+  };
+  check(now + 600_000, 'ok', 0);
+  event(store, 'Tea time');
+  store.receive(qqEvent({ key: 'direct', at: now, kind: 'message', actorId: 7, text: 'Hi', payload: { message_type: 'private' } }, store))!;
+  check(now + 600_000, 'bad', 2);
+  store.log('observation_dispatched', { mode: 'run' });
+  store.db.prepare("UPDATE trace SET at=? WHERE kind='observation_dispatched'").run(now + 590_000);
+  check(now + 600_000, 'ok', 2);
+  check(now + 900_000, 'bad', 2);
+});
+
+test('repeated scope refusals are a local warning until a write succeeds or space is freed', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-scope-health-'));
+  const path = join(dir, 'life.sqlite');
+  const f = fixture(undefined, new Store(path));
+  const { store, cfg } = f;
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  cfg.database = path;
+  const reader = new LifeReader(path);
+  const input = { kind: 'habit' as const, title: 'Tea', importance: 5, sources: [event(store).id] };
+  const first = store.writeMemory({ ...input, content: 'a'.repeat(cfg.development.scopeChars - 5) }, false);
+  const remember = f.tools.current().find(tool => tool.name === 'remember')!;
+  const reject = () => assert.throws(() => remember.prepareArguments!({ ...input, content: 'Prepare tea' }), /above the limit/);
+  const check = (status: string) => {
+    const cli = inspectHealth(cfg, store), web = reader.health(cfg);
+    assert.equal(cli.status, status);
+    assert.equal(web.status, status);
+    assert.deepEqual(cli.issues, web.issues);
+  };
+  reject();
+  check('ok');
+  reject();
+  check('warn');
+  assert.equal(inspectHealth(cfg, store).issues[0]?.code, 'scope_full');
+  store.writeMemory({ ...input, content: 'Tea' }, false, cfg.development);
+  check('ok');
+  reject();
+  reject();
+  check('warn');
+  store.retireMemory(first.id);
+  check('ok');
 });
 
 test('inspectHealth flags dominant non-send tools and repeated silent notes in working context', () => {
@@ -171,7 +261,7 @@ test('inspectHealth reports DB size, backlog, scopes >= 75% cap, unknown actions
     assert.equal(report.agingZeroRecallMemories.count, 1);
     assert.equal(report.agingZeroRecallMemories.items[0]!.id, oldZero.id);
     assert.equal(report.agingZeroRecallMemories.items[0]!.ageDays, 25);
-    assert.ok(report.warnings.length >= 4);
+    assert.ok(report.warnings.every(w => !/scopeChars|0 recalls/.test(w)));
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
@@ -240,11 +330,36 @@ test('health drops resolved, retired and forgotten embedding rejections while re
       return m.id;
     };
     const id = rejected('still missing');
+    store.transaction(() => { for (let n = 0; n < 201; n++) store.log('recall_error', { stage: 'rerank' }); });
     store.retireMemory(rejected('inactive'));
     store.log('recall_error', { stage: 'memory', memoryId: 'm:removed-in-legacy-db', message: 'refused' });
     store.saveMemoryVectors(rejected('recovered'), 'current', [{ line: 'recovered', vector: new Float32Array([1, 0]) }]);
     assert.deepEqual(inspectHealth(cfg, store).embeddings.rejectedMemoryIds, [id]);
-    assert.deepEqual(new LifeReader(cfg.database).health(cfg).embeddingIndex.rejectedMemories.map(m => m.memoryId), [id]);
+    const reader = new LifeReader(cfg.database);
+    const check = (status: string) => {
+      const cli = inspectHealth(cfg, store), web = reader.health(cfg);
+      assert.deepEqual([cli.status, web.status], [status, status]);
+      assert.deepEqual(cli.issues, web.issues);
+      assert.equal(web.embeddingIndex.unindexedCount, cli.embeddings.unindexedCount);
+      assert.equal(web.embeddingIndex.indexedCount, cli.embeddings.indexedMemories);
+    };
+    check('warn');
+    const index = reader.health(cfg).embeddingIndex;
+    assert.deepEqual(index.rejectedMemories.map(m => m.memoryId), [id]);
+    assert.equal(index.recentRecallErrors, 205);
+    cfg.embedding.enabled = false;
+    check('ok');
+    cfg.embedding.enabled = true;
+    store.saveMemoryVectors(id, 'current', [{ line: 'ok', vector: new Float32Array([1, 0]) }]);
+    const fresh = store.writeMemory({ kind: 'note', title: 'New', content: 'Tea', sources: [event(store).id], importance: 3 }, false);
+    check('ok');
+    const retry = () => store.log('recall_error', { stage: 'memory', model: 'current', retryable: true, memoryId: fresh.id });
+    retry();
+    check('ok');
+    retry();
+    check('warn');
+    store.retireMemory(fresh.id);
+    check('ok');
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

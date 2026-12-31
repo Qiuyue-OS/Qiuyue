@@ -1,14 +1,15 @@
 import { subscription } from './oauth-store.js';
 import { existsSync, statSync } from 'node:fs';
 import type { DatabaseSync } from 'node:sqlite';
+import { HEALTHY, type AttentionHealth } from './attention-health.js';
 import type { Config } from './config.js';
 import { developmentKinds, type DevelopmentKind } from './domain.js';
 import type { Store } from './store.js';
 import { legacyChatDelivery } from './store/conversations.js';
-import { readScopeName, readSetting } from './store/queries.js';
+import { readRestUntil, readScopeName, readSetting, watchMatchedIds } from './store/queries.js';
 import { drawingCleanupPending } from './store/drawing-files.js';
 import { pendingLegacyAppCleanup } from './store/legacy-cleanup.js';
-import { characters, recallableSql, transportEventSql } from './store/schema.js';
+import { characters, claimableSql, recallableSql, restHoldsSql, transportEventSql } from './store/schema.js';
 
 export interface ScopeCapWarning {
   kind: DevelopmentKind;
@@ -19,6 +20,7 @@ export interface ScopeCapWarning {
   capChars: number;
   ratio: number;
   percent: number;
+  refusedWrites: number;
 }
 
 export interface AgingMemoryItem {
@@ -66,10 +68,56 @@ export interface BehaviorAnomaliesReport {
   repeatedSilentNotes: RepeatedSilentNoteAnomaly[];
 }
 
-export interface HealthReport {
+export type HealthIssueCode =
+  | 'database_unavailable' | 'memory_write_failed' | 'queue_stalled' | 'essential_app_failed'
+  | 'app_failed' | 'quarantined' | 'index_failed' | 'scope_full'
+  | Exclude<AttentionHealth['state'], 'ok'>;
+
+export interface HealthAssessment {
+  status: 'ok' | 'warn' | 'bad';
+  ok: boolean;
+  issues: { code: HealthIssueCode; severity: 'bad' | 'warn' }[];
+}
+
+/** Preserve lock, migration and restore errors. Only known storage errors are diagnoses. */
+export function databaseHealthFailure(error: unknown) {
+  const { code, errcode } = (error ?? {}) as NodeJS.ErrnoException & { errcode?: number };
+  // SQLite READONLY, IOERR, CORRUPT, FULL, CANTOPEN, NOTADB (including extended codes).
+  if (!(code === 'ERR_SQLITE_ERROR' && errcode && [8, 10, 11, 13, 14, 26].includes(errcode & 255))
+      && code !== 'EACCES' && code !== 'EIO' && code !== 'ENOSPC') throw error;
+  return {
+    status: 'bad', ok: false, issues: [{ code: 'database_unavailable', severity: 'bad' }],
+    unavailable: true, warnings: ['Cannot access the life database. Check the file, permissions and disk space.'],
+  } as const;
+}
+
+/** Blockers first. The first issue also determines the workbench's primary action. */
+export function assessHealth({ stalled, health, apps, indexFailed, scopeFull, writeFailures = 0 }: {
+  stalled: boolean;
+  health: AttentionHealth;
+  apps?: HealthAppsReport;
+  indexFailed?: boolean;
+  scopeFull?: boolean;
+  writeFailures?: number;
+}): HealthAssessment {
+  const issues: HealthAssessment['issues'] = [];
+  const essentialFailed = apps?.items.some(app => app.essential && app.state === 'failed');
+  if (writeFailures >= 2) issues.push({ code: 'memory_write_failed', severity: 'bad' });
+  if (health.state === 'model_unavailable') issues.push({ code: health.state, severity: 'bad' });
+  if (essentialFailed) issues.push({ code: 'essential_app_failed', severity: 'bad' });
+  if (stalled && health.state === 'ok') issues.push({ code: 'queue_stalled', severity: 'bad' });
+  if (health.state === 'retrying' || health.state === 'budget_exhausted') issues.push({ code: health.state, severity: 'warn' });
+  if (apps?.failed && !essentialFailed) issues.push({ code: 'app_failed', severity: 'warn' });
+  if (health.quarantined) issues.push({ code: 'quarantined', severity: 'warn' });
+  if (indexFailed) issues.push({ code: 'index_failed', severity: 'warn' });
+  if (scopeFull) issues.push({ code: 'scope_full', severity: 'warn' });
+  const status = issues[0]?.severity ?? 'ok';
+  return { status, ok: status !== 'bad', issues };
+}
+
+export interface HealthReport extends HealthAssessment {
   health: ReturnType<Store['attentionHealth']>;
   billingMode?: 'subscription';
-  ok: boolean;
   checkedAt: string;
   database: {
     path: string;
@@ -80,14 +128,7 @@ export interface HealthReport {
     pageSize: number;
     freelistPages: number;
   };
-  pendingBacklog: {
-    total: number;
-    waking: number;
-    ambient: number;
-    processing: number;
-    oldestPendingAt: number | null;
-    oldestPendingAgeMs: number;
-  };
+  pendingBacklog: ReturnType<typeof readQueueHealth>;
   scopesNearCap: ScopeCapWarning[];
   unknownActions: { count: number };
   embeddings: {
@@ -122,27 +163,70 @@ export interface HealthOptions {
 
 export const WARNING_SCOPE_RATIO = 0.75;
 export const CRITICAL_SCOPE_RATIO = 0.95;
+export const scopeUnderPressure = (scope: ScopeCapWarning) => scope.refusedWrites >= 2;
+const failureWindowMs = 3_600_000;
+
+/** Queue depth includes work intentionally held for later. Time only what can wake the Agent. */
+function readQueueHealth(db: DatabaseSync, now: number, health: AttentionHealth, config?: Config) {
+  const paused = readSetting(db, 'paused', false);
+  const restUntil = readRestUntil(db, now);
+  const resting = restUntil === null ? 0 : 1;
+  const matches = JSON.stringify(resting ? [...watchMatchedIds(db, now)] : []);
+  const life = readSetting(db, 'lifeEnabled', false);
+  const row = db.prepare(`WITH queue AS (
+    SELECT status, ambient_flag, coalesce(received_at,at) AS arrival,
+      (${claimableSql}) AND ambient_flag=0 AS eligible,
+      status='pending' AND ?=1 AND (${restHoldsSql}) AND id NOT IN (SELECT value FROM json_each(?)) AS held
+    FROM events WHERE status IN ('pending','processing') AND NOT ${transportEventSql}
+  ) SELECT count(*) FILTER (WHERE status='pending') AS total,
+    count(*) FILTER (WHERE status='pending' AND ambient_flag=0) AS waking,
+    count(*) FILTER (WHERE status='pending' AND ambient_flag=1) AS ambient,
+    count(*) FILTER (WHERE status='processing') AS processing,
+    count(*) FILTER (WHERE held) AS held, count(*) FILTER (WHERE eligible) AS eligible,
+    min(arrival) FILTER (WHERE status='pending') AS oldest,
+    min(arrival) FILTER (WHERE eligible) AS oldestEligible
+    FROM queue`).get(life ? 1 : 0, resting, matches, resting, matches)!;
+  const oldestPendingAt = row.oldest == null ? null : Number(row.oldest);
+  const oldestEligibleAgeMs = row.oldestEligible == null ? 0 : Math.max(0, now - Number(row.oldestEligible));
+  const threshold = Math.max(300_000, config?.limits.maxDelayMs ?? 0, config?.limits.groupMaxDelayMs ?? 0);
+  const stalled = !paused && health.state === 'ok' && oldestEligibleAgeMs >= threshold
+    && !db.prepare("SELECT 1 FROM trace WHERE at>? AND kind='observation_dispatched' LIMIT 1").get(now - threshold);
+  return {
+    total: Number(row.total), waking: Number(row.waking), ambient: Number(row.ambient),
+    processing: Number(row.processing), held: Number(row.held), eligible: Number(row.eligible),
+    oldestPendingAt, oldestPendingAgeMs: oldestPendingAt === null ? 0 : Math.max(0, now - oldestPendingAt),
+    oldestEligibleAgeMs, stalled, paused, restUntil,
+  };
+}
+
+/** Match the indexer's active set, including development entries. A fresh, unindexed
+ * memory is normal. Ignore errors once its vector is present or it leaves the active set. */
+function readIndexHealth(db: DatabaseSync, now: number, config?: Config) {
+  const model = config?.embedding.enabled && config.embedding.model;
+  const totalMemories = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=1').get()!.n);
+  const indexedMemories = model ? Number(db.prepare(`SELECT count(DISTINCT memory_id) AS n FROM memory_vectors
+    JOIN memories m ON m.id=memory_id WHERE model=? AND m.active=1`).get(model)!.n) : 0;
+  const unindexedCount = model ? totalMemories - indexedMemories : 0;
+  const failures = model && unindexedCount ? db.prepare(`
+    WITH errors AS (
+      SELECT json_extract(data,'$.memoryId') AS memory_id, max(id) AS latest,
+        count(*) FILTER (WHERE at>=?) AS recent
+      FROM trace WHERE kind='recall_error' AND json_valid(data) AND json_extract(data,'$.stage')='memory'
+        AND coalesce(json_extract(data,'$.model'),?)=? GROUP BY memory_id
+    )
+    SELECT m.id, m.kind, m.title, t.at, json_extract(t.data,'$.message') AS message
+    FROM errors e JOIN trace t ON t.id=e.latest JOIN memories m ON m.id=e.memory_id
+    WHERE m.active=1 AND (coalesce(json_extract(t.data,'$.retryable'),0)=0 OR e.recent>=2)
+      AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=m.id AND v.model=?)
+    ORDER BY t.at DESC`).all(now - failureWindowMs, model, model, model) : [];
+  return { totalMemories, indexedMemories, unindexedCount, failures };
+}
 
 /** Common CLI and WebUI diagnostics. Receipt details are read only on demand. */
-export function readHealthState(db: DatabaseSync, now: number, capChars: number) {
-  const pendingRow = db.prepare(`SELECT
-    sum(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS total,
-    sum(CASE WHEN status='pending' AND ambient_flag=0 THEN 1 ELSE 0 END) AS waking,
-    sum(CASE WHEN status='pending' AND ambient_flag=1 THEN 1 ELSE 0 END) AS ambient,
-    sum(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing,
-    min(CASE WHEN status='pending' THEN coalesce(received_at, at) END) AS oldest,
-    min(CASE WHEN status='pending' AND ambient_flag=0 THEN coalesce(received_at, at) END) AS oldestWaking
-    FROM events WHERE status IN ('pending', 'processing') AND NOT ${transportEventSql}`).get()!;
-  const oldestPendingAt = pendingRow.oldest == null ? null : Number(pendingRow.oldest);
-  const pendingBacklog = {
-    total: Number(pendingRow.total ?? 0),
-    waking: Number(pendingRow.waking ?? 0),
-    ambient: Number(pendingRow.ambient ?? 0),
-    processing: Number(pendingRow.processing ?? 0),
-    oldestPendingAt,
-    oldestPendingAgeMs: oldestPendingAt === null ? 0 : Math.max(0, now - oldestPendingAt),
-  };
-
+export function readHealthState(db: DatabaseSync, now: number, config?: Config, live?: AttentionHealth) {
+  const health = live ?? { ...HEALTHY, quarantined: Number(db.prepare("SELECT count(*) AS n FROM events WHERE status='quarantined'").get()!.n) };
+  const pendingBacklog = readQueueHealth(db, now, health, config);
+  const capChars = config?.development.scopeChars ?? 2000;
   const devRows = db.prepare(`SELECT kind, scope, content FROM memories WHERE active=1 AND scope IS NOT NULL AND kind IN (${developmentKinds.map(() => '?').join(',')})`).all(...developmentKinds);
   const buckets = new Map<string, { kind: DevelopmentKind; scope: string; entries: number; usedChars: number }>();
   for (const row of devRows) {
@@ -154,6 +238,19 @@ export function readHealthState(db: DatabaseSync, now: number, capChars: number)
     bucket.usedChars += characters(String(row.content));
     buckets.set(key, bucket);
   }
+  // Count consecutive refusals of the same budget. Successful writes reset the streak;
+  // a retirement or a larger limit can also remove the pressure without another write.
+  const refusals = new Map<string, number>();
+  for (const row of db.prepare(`SELECT kind, data FROM trace WHERE at>=?
+      AND kind IN ('memory_scope_full','memory_written') AND json_valid(data) ORDER BY at,id`).iterate(now - failureWindowMs)) {
+    const data = JSON.parse(String(row.data));
+    if (!data?.scope) continue;
+    const key = `${data.kind}\0${data.scope}`;
+    if (row.kind === 'memory_written') refusals.delete(key);
+    else if (data.cap === capChars && (buckets.get(key)?.usedChars ?? 0) >= data.used) {
+      refusals.set(key, (refusals.get(key) ?? 0) + 1);
+    }
+  }
   const scopes: ScopeCapWarning[] = [...buckets.values()]
     .map(bucket => {
       const ratio = capChars > 0 ? bucket.usedChars / capChars : 0;
@@ -163,19 +260,19 @@ export function readHealthState(db: DatabaseSync, now: number, capChars: number)
         scope: bucket.scope,
         ...(scopeName ? { scopeName } : {}),
         entries: bucket.entries,
+        refusedWrites: refusals.get(`${bucket.kind}\0${bucket.scope}`) ?? 0,
         usedChars: bucket.usedChars,
         capChars,
         ratio: Math.round(ratio * 1000) / 1000,
         percent: Math.round(ratio * 1000) / 10,
       };
     })
-    .sort((a, b) => b.ratio - a.ratio || b.usedChars - a.usedChars);
+    .sort((a, b) => Number(scopeUnderPressure(b)) - Number(scopeUnderPressure(a)) || b.ratio - a.ratio || b.usedChars - a.usedChars);
 
-  const stalled = pendingRow.oldestWaking != null && now - Number(pendingRow.oldestWaking) >= 300_000
-    && !readSetting(db, 'paused', false);
+  const scopeFull = scopes.some(scopeUnderPressure);
   const criticalCount = scopes.filter(scope => scope.ratio >= CRITICAL_SCOPE_RATIO).length;
   const unknownActions = { count: Number(db.prepare("SELECT count(*) AS n FROM actions WHERE status='unknown'").get()!.n) };
-  return { pendingBacklog, stalled, scopes, criticalCount, unknownActions };
+  return { health, pendingBacklog, stalled: pendingBacklog.stalled, scopes, criticalCount, scopeFull, unknownActions, index: readIndexHealth(db, now, config) };
 }
 
 /**
@@ -196,24 +293,11 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   const walPath = `${config.database}-wal`;
   const walBytes = hasFile && existsSync(walPath) ? statSync(walPath).size : 0;
 
-  const { pendingBacklog, stalled, scopes, criticalCount, unknownActions } = readHealthState(db, now, config.development.scopeChars);
-  const scopesNearCap = scopes.filter(item => item.ratio >= scopeWarningRatio);
+  const { health, pendingBacklog, stalled, scopes, scopeFull, unknownActions, index } = readHealthState(db, now, config, store.attentionHealth());
+  const scopesNearCap = scopes.filter(item => item.ratio >= scopeWarningRatio || scopeUnderPressure(item));
 
-  const totalMemories = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=1').get()!.n);
-  const embeddingModel = config.embedding.model;
-  let indexedMemories = 0;
-  let unindexedCount = 0;
-  let rejectedMemoryIds: string[] = [];
-  if (config.embedding.enabled && embeddingModel) {
-    indexedMemories = Number(db.prepare('SELECT count(DISTINCT v.memory_id) AS n FROM memory_vectors v JOIN memories m ON m.id=v.memory_id WHERE v.model=? AND m.active=1').get(embeddingModel)!.n);
-    unindexedCount = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=1 AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)').get(embeddingModel)!.n);
-    rejectedMemoryIds = db.prepare(`SELECT DISTINCT json_extract(t.data, '$.memoryId') AS memory_id
-      FROM trace t
-      JOIN memories m ON m.id = json_extract(t.data, '$.memoryId')
-      WHERE t.kind='recall_error' AND json_extract(t.data, '$.stage')='memory' AND m.active=1
-        AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=m.id AND v.model=?)
-      ORDER BY memory_id`).all(embeddingModel).map(row => String(row.memory_id));
-  }
+  const { totalMemories, indexedMemories, unindexedCount, failures } = index;
+  const rejectedMemoryIds = failures.map(row => String(row.id));
 
   const agingCutoff = now - agingDays * 86_400_000;
   const agingWhere = `${recallableSql} AND created_at<=? AND NOT EXISTS (SELECT 1 FROM memory_recalls r WHERE r.memory_id=memories.id AND (r.spontaneous + r.deliberate) > 0)`;
@@ -281,6 +365,10 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   const behaviorAnomalies: BehaviorAnomaliesReport = { dominantNonSendTools, repeatedSilentNotes };
 
   const warnings: string[] = [];
+  if (health.state === 'model_unavailable') warnings.push('The main model is unavailable. Check access and model settings.');
+  if (health.state === 'retrying') warnings.push('The main model is waiting to retry.');
+  if (health.state === 'budget_exhausted') warnings.push('Daily model call limit reached.');
+  if (health.quarantined) warnings.push(`${health.quarantined} quarantined event(s) awaiting review.`);
   if (drawingCleanupPending(db)) {
     warnings.push('Legacy drawing cleanup is pending. Backups are blocked until the original files can be verified and removed.');
   }
@@ -293,23 +381,14 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   for (const note of repeatedSilentNotes) {
     warnings.push(`Working context contains ${note.count} repeated silent notes ("${note.text.slice(0, 60)}").`);
   }
-  for (const scope of scopesNearCap) {
-    warnings.push(`Development scope ${scope.kind}:${scope.scope} is at ${scope.percent}% of scopeChars (${scope.usedChars}/${scope.capChars}).`);
-  }
   if (stalled) {
-    warnings.push(`${pendingBacklog.waking} waking event(s) pending for ${Math.round(pendingBacklog.oldestPendingAgeMs / 60_000)}m.`);
+    warnings.push(`${pendingBacklog.eligible} eligible event(s) pending. Oldest waiting ${Math.round(pendingBacklog.oldestEligibleAgeMs / 60_000)}m.`);
   }
+  if (scopeFull) warnings.push('Repeated memory writes exceeded the same scope budget in the last hour. See scopesNearCap.');
   if (rejectedMemoryIds.length > 0) {
-    warnings.push(`${rejectedMemoryIds.length} memory record(s) rejected by embedding endpoint and still unindexed.`);
-  } else if (unindexedCount > 0) {
-    warnings.push(`${unindexedCount} memory record(s) not yet indexed for embedding model ${embeddingModel}.`);
+    warnings.push(`${rejectedMemoryIds.length} active memory record(s) still unindexed after embedding failures.`);
   }
-  if (Number(agingStats.n) > 0) {
-    warnings.push(`${Number(agingStats.n)} active memory record(s) older than ${agingDays} days have 0 recalls.`);
-  }
-
   let appsReport: HealthAppsReport | undefined;
-  let essentialAppFailed = false;
   if (options.apps !== undefined) {
     const items: HealthAppInstanceSummary[] = options.apps.map(app => ({
       instanceId: app.instanceId,
@@ -328,7 +407,6 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
       if (app.state === 'running') running++;
       if (app.state === 'failed') {
         failed++;
-        if (app.essential) essentialAppFailed = true;
         warnings.push(`App instance ${app.instanceId} (${app.appId})${app.essential ? ' [essential]' : ''} is in failed state${app.error ? `: ${app.error}` : ''}.`);
       }
       if (app.restartRequired) {
@@ -342,13 +420,15 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     appsReport = { total: items.length, running, failed, restartRequired, items };
   }
 
-  const ok = !stalled && criticalCount === 0 && !essentialAppFailed;
-
+  const assessment = assessHealth({ stalled, health, apps: appsReport, writeFailures: store.memoryWriteFailures, scopeFull, indexFailed: failures.length > 0 });
+  if (assessment.issues.some(issue => issue.code === 'memory_write_failed')) {
+    warnings.push('Repeated SQLite errors while saving memories. Check database permissions and free space.');
+  }
   return {
-    ok,
+    ...assessment,
     ...subscription(config.model?.apiKeyEnv),
     checkedAt: new Date(now).toISOString(),
-    health: store.attentionHealth(),
+    health,
     database: {
       path: config.database,
       bytes,
@@ -363,7 +443,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     unknownActions,
     embeddings: {
       enabled: config.embedding.enabled,
-      model: embeddingModel,
+      model: config.embedding.model,
       totalMemories,
       indexedMemories,
       unindexedCount,

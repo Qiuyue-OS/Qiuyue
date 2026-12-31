@@ -21,7 +21,12 @@ export function validatedMemoryTool(tool: AgentTool, store: Store, limits: Devel
         const message = error instanceof Error ? error.message : String(error);
         problems.push(message.split('\n\nReceived arguments:')[0]!);
       }
-      if (args && typeof args === 'object' && !Array.isArray(args)) problems.push(...store.inspectMemoryWrite(args as Partial<MemoryInput>, limits).problems);
+      if (args && typeof args === 'object' && !Array.isArray(args)) {
+        const check = store.inspectMemoryWrite(args as Partial<MemoryInput>, limits);
+        // Rejected tool calls never reach writeMemory. Record the budget, never the proposed text.
+        if (!problems.length && check.capacity) store.log('memory_scope_full', check.capacity);
+        problems.push(...check.problems);
+      }
       if (problems.length) throw new Error(`${problems.join('\n')}\nNothing was saved. Fix all reported fields. Copy source IDs exactly from evidence into sources; keep source IDs and #xxxxxxxx references out of content for every memory kind. Reread missing evidence with read_event, read_chat_record, or read_context. If evidence does not support a claim, omit the claim rather than substituting unrelated sources.`);
       return args as Record<string, unknown>;
     },

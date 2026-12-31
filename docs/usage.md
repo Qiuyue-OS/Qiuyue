@@ -263,6 +263,14 @@ For a model that sends no data, the longest wait per call is one idle interval (
 
 `debounceMs` (default 1200) and `maxDelayMs` (default 4000) control how long chats stay quiet before a thought starts (0 starts at once). Optional `groupDebounceMs` and `groupMaxDelayMs` default to `debounceMs` and `maxDelayMs` when omitted; setting higher values (such as `8000` and `20000`) batches unaddressed group chatter while keeping private chats and directly addressed mentions responsive. `maxPreemptions` (default 2) is how many times in a row a newer message addressed to the digital life may make it decide again; 0 turns that off.
 
+### Reading health diagnostics
+
+The `health` command and **Health & evaluation** share an overall `status` and a list of `issues` ordered by severity. Only `bad` sets `ok` to `false`. The running daemon provides the live verdict. Offline checks cover only what the database can show.
+
+- **Bad** covers database access failures, two consecutive SQLite failures saving memories, an unavailable main model, a failed essential App or a stalled queue. A stall requires an eligible event waiting at least five minutes with no dispatch in that interval. Longer configured batching limits extend this interval. Group chat held during rest does not count. Private messages, direct addresses and watch matches still count. Pauses, retries and daily budget waits suppress stall alerts.
+- **Warn** covers automatic retries, an exhausted daily budget, nonessential App failures, quarantined messages and active memories whose indexing was rejected or repeatedly failed within an hour. Repeated writes over the same scope limit in an hour also trigger a warning until a write succeeds or space is freed.
+- **OK** can still show pending events, unconfirmed actions, near-full scopes, experiences with no recalls and past errors. Their counts alone never trigger warnings.
+
 ### When thinking stops
 
 Check `health` in `status` or `tasks`. New messages continue to arrive during a wait. `resumesAt` is a Unix timestamp in milliseconds when an automatic retry is scheduled.

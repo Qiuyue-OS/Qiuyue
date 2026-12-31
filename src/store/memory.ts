@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isDevelopment, isMemoryKind, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
+import { isDevelopment, isMemoryKind, type DevelopmentKind, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow, readStrength } from './queries.js';
 import { defaultFading, reinforcedStability, retrievability, type FadingConfig, type MemoryStrength } from '../memory-strength.js';
@@ -151,6 +151,7 @@ export class MemoryStore {
   /** Check independent source and size errors together, even when a tool call is missing another required field. Never writes. */
   inspectMemoryWrite(input: Partial<MemoryInput>, limits?: DevelopmentLimits) {
     const sources = new Set<string>(); const problems: string[] = [];
+    let capacity: { kind: DevelopmentKind; scope: string; cap: number; used: number } | undefined;
     if (Array.isArray(input.sources)) for (const ref of new Set(input.sources)) {
       if (typeof ref !== 'string' || !ref.length || ref.length > 100) { problems.push('Each source must be a non-empty event or memory ID of at most 100 characters.'); continue; }
       try {
@@ -175,10 +176,14 @@ export class MemoryStore {
         // Each kind has its own budget in a scope; replacing an entry frees its old content.
         const used = this.db.prepare('SELECT content FROM memories WHERE active=1 AND scope=? AND kind=? AND id IS NOT ?').all(scope, input.kind, typeof input.supersedes === 'string' ? input.supersedes : null).reduce((sum, row) => sum + characters(String(row.content)), 0);
         const length = characters(input.content);
-        if (used + length > cap) problems.push(`Your ${input.kind}s in ${scope} would reach ${used + length} characters, above the limit of ${cap}. You have ${Math.max(0, cap - used)} characters left for this entry${input.supersedes ? ' after excluding the entry it replaces' : ''}. Its content has ${length}. Shorten it, retire stale entries with retire_memory, or merge duplicates with supersedes.`);
+        if (used + length > cap) {
+          // Only count requests that fit an individual entry in an existing scope.
+          if (used && length <= limits.entryChars) capacity = { kind: input.kind, scope, cap, used };
+          problems.push(`Your ${input.kind}s in ${scope} would reach ${used + length} characters, above the limit of ${cap}. You have ${Math.max(0, cap - used)} characters left for this entry${input.supersedes ? ' after excluding the entry it replaces' : ''}. Its content has ${length}. Shorten it, retire stale entries with retire_memory, or merge duplicates with supersedes.`);
+        }
       }
     }
-    return { sources: [...sources], problems };
+    return { sources: [...sources], problems, capacity };
   }
 
   /**
@@ -201,7 +206,8 @@ export class MemoryStore {
       const current = previous && this.currentVersion(previous.id);
       throw new Error(current ? `The memory to revise has already been revised. ${current} Revise that version instead, keeping what it added.` : 'The memory to revise does not exist or has already been revised.');
     }
-    const { sources, problems } = this.inspectMemoryWrite(input, limits);
+    const { sources, problems, capacity } = this.inspectMemoryWrite(input, limits);
+    if (capacity) this.host.log('memory_scope_full', capacity);
     if (problems.length) throw new Error(problems.join('\n'));
     const scope = isDevelopment(input.kind) ? input.scope ?? (input.kind === 'impression' ? undefined : 'global') : undefined;
     let subjects = input.subjects ?? [];

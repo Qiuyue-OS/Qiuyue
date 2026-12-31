@@ -8,7 +8,7 @@ export function currentHealth(overview, live) {
   return (live?.connected && live.status?.health) || overview.status?.health || { state: 'ok', quarantined: 0 };
 }
 
-function attentionIssue(health, account) {
+export function attentionIssue(health, account) {
   const { state, category, resumesAt } = health;
   if (!state || state === 'ok') return null;
   const at = resumesAt ? new Date(resumesAt).toTimeString().slice(0, 5) : '';

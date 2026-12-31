@@ -7,7 +7,8 @@ import type { AddressInfo } from 'node:net';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { loadConfig } from '../src/config.js';
-import { handleControl, serveControl } from '../src/control.js';
+import { callControl, handleControl, requestControl, serveControl } from '../src/control.js';
+import type { HealthReport, HealthAppInstanceSummary } from '../src/health.js';
 import { builtinReviewEvalCases } from '../src/eval.js';
 import { Store } from '../src/store.js';
 import { WebUi } from '../src/webui/server.js';
@@ -344,20 +345,90 @@ test('cost analytics computes 24h/7d/30d series, cache-hit drop warnings, purpos
   assert.ok(usage7dPriced.body.topRequests[0].estimatedCost > 0);
 }));
 
+test('CLI and WebUI report database failure without inventing counts for an unreadable store', () => withWebUi(async ({ call, dir, dbPath }) => {
+  const configPath = join(dir, 'config.json');
+  const config = loadConfig(configPath);
+  new Store(dbPath).close();
+  writeFileSync(dbPath, 'Not a database'.repeat(100));
+  const web = await call('/api/health');
+  const cli = await requestControl(config, { args: ['health'] }, configPath) as HealthReport;
+  for (const report of [cli, web.body]) {
+    assert.equal(report.status, 'bad');
+    assert.equal(report.ok, false);
+    assert.deepEqual(report.issues, [{ code: 'database_unavailable', severity: 'bad' }]);
+    assert.equal(report.unknownActions, undefined);
+  }
+}));
+
+test('CLI and WebUI agree on runtime blockers, scheduled waits and recovery, even without App summaries', () => withWebUi(async ({ call, dir }) => {
+  const configPath = join(dir, 'config.json');
+  const config = loadConfig(configPath);
+  const store = new Store(config.database);
+  let apps: HealthAppInstanceSummary[] | undefined;
+  const server = await serveControl(config.socket, req => handleControl(store, req, undefined, undefined,
+    { config, configPath, ...(apps && { appHealth: () => apps! }) }));
+  try {
+    const check = async (status: string, ...codes: string[]) => {
+      const cli = await callControl(config.socket, { args: ['health'] }) as HealthReport;
+      const web = (await call('/api/health')).body;
+      for (const report of [cli, web]) {
+        assert.equal(report.status, status);
+        assert.equal(report.ok, status !== 'bad');
+        assert.deepEqual(report.issues.map((i: { code: string }) => i.code), codes);
+      }
+      assert.equal(web.pendingEvents.stalled, cli.pendingBacklog.stalled);
+    };
+    const now = Date.now();
+    store.publishHealth(now, 'model_unavailable', 'auth');
+    await check('bad', 'model_unavailable');
+    const source = store.receive({ key: 'wake', kind: 'wake', at: now, text: 'Meeting', payload: {} })!;
+    store.db.prepare('UPDATE events SET received_at=?').run(now - 600_000);
+    store.publishHealth(now, 'retrying', 'network', now + 60_000);
+    await check('warn', 'retrying');
+    store.publishHealth(now, 'budget_exhausted', null, now + 600_000);
+    await check('warn', 'budget_exhausted');
+    store.publishHealth(now, 'ok');
+    await check('bad', 'queue_stalled');
+    for (let i = 0; i < 2; i++) store.failObservations(new Set([store.claim(1)!.batchId]), 'rejected', now);
+    await check('warn', 'quarantined');
+    apps = [{ appId: 'test', instanceId: 'demo', state: 'failed', essential: true, reload: 'hot', restartRequired: false }];
+    await check('bad', 'essential_app_failed', 'quarantined');
+    apps[0]!.essential = false;
+    await check('warn', 'app_failed', 'quarantined');
+    apps[0]!.state = 'running';
+    apps[0]!.restartRequired = true;
+    store.resolveQuarantined(store.quarantinedEvents([]).items[0]!.id, 'dismiss');
+    await check('ok');
+    const write = () => store.writeMemory({ kind: 'note', title: 'Meeting', content: 'Tomorrow', importance: 4, sources: [source.id] }, false);
+    store.db.exec('PRAGMA query_only=1');
+    assert.throws(write, /readonly/);
+    assert.throws(write, /readonly/);
+    await check('bad', 'memory_write_failed');
+    store.db.exec('PRAGMA query_only=0');
+    write();
+    await check('ok');
+  } finally {
+    server.closeClients();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    store.close();
+  }
+}));
+
 test('eval workbench persists sanitized run history, replay drafts export qiuyue-replay JSON, and health inspects SQLite', () => withWebUi(async ({ call, dir, dbPath }) => {
   const seeded = seedRichDatabase(dbPath);
 
   // 1. Health diagnostics (read-only)
   const health = await call('/api/health');
   assert.equal(health.status, 200);
-  assert.equal(health.body.status, health.body.scopeUsage.criticalCount ? 'bad' : 'warn');
+  assert.equal(health.body.status, 'ok');
   assert.ok(health.body.db.bytes > 0);
   assert.equal(health.body.pendingEvents.pending, 1);
   assert.equal(health.body.unknownActions.count, 1);
   assert.equal((await call('/api/actions/unknown')).body.items[0].kind, 'qq_main__send_group_msg');
   assert.ok(health.body.scopeUsage.nearCapCount >= 1, 'Lin impressions exceed 75% of scopeChars=140');
-  assert.equal(health.body.embeddingIndex.rejectedMemories.length, 1);
-  assert.equal(health.body.embeddingIndex.rejectedMemories[0].memoryId, seeded.expOld.id);
+  assert.equal(health.body.embeddingIndex.enabled, false);
+  assert.deepEqual(health.body.embeddingIndex.rejectedMemories, []);
+  assert.equal(health.body.embeddingIndex.recentRecallErrors, 1);
   assert.equal(health.body.agingExperiences.agingZeroRecallCount, 1);
   assert.equal(health.body.agingExperiences.samples[0].id, seeded.expOld.id);
 

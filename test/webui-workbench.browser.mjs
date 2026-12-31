@@ -159,6 +159,31 @@ async function run(width, height, colorScheme) {
     }), 'Passive feedback stays below navigation and lets clicks through');
     await capture('notifications');
 
+    // Reproduce a high-occupancy scope and an old but intentionally held group message.
+    const held = store.receive({ ...event, key: 'night', source: { ...event.source, addressed: false } });
+    store.db.prepare('UPDATE events SET received_at=? WHERE id=?').run(now - 600_000, held.id);
+    store.schedule('Breakfast', 'life', now + 3_600_000, [], true);
+    store.writeMemory({ kind: 'practice', scope: 'global', title: 'Practice', content: 'a'.repeat(config.development.scopeChars),
+      importance: 5, sources: [held.id] }, false);
+    const check = async (tone, reason) => {
+      const response = page.waitForResponse(base + '/api/health');
+      await page.locator('.alert-banner button').getByText('重新检查').click();
+      await response;
+      await page.locator('.alert-banner.' + tone).filter({ hasText: reason }).waitFor();
+    };
+    await check('ok', '休息中');
+    assert.equal(await page.locator('.alert-banner .primary').innerText(), '重新检查');
+    assert.match(await page.locator('.health-panel .stats').innerText(), /95%/);
+    await capture('resting');
+    store.publishHealth(Date.now(), 'model_unavailable', 'auth');
+    await check('error', '模型不可用');
+    assert.equal(await page.locator('.alert-banner .primary').getAttribute('href'), '#/models/credentials');
+    store.publishHealth(Date.now(), 'ok');
+    store.setSetting('lifeEnabled', false);
+    await check('error', '队列');
+    assert.equal(await page.locator('.alert-banner .primary').innerText(), '查看队列');
+    await capture('stalled');
+
     await page.goto(base + '/#/persona/file');
     const versions = page.getByRole('button', { name: '刷新历史版本' });
     await versions.waitFor();

@@ -559,6 +559,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     const result = await requestControl(config, {
       args: controlArgs, yes: values.yes,
     }, configPath, offlineSecrets ? unlock : undefined);
+    // An unreadable database still fails the command even though it now has a structured diagnosis.
+    if (command === 'health' && (result as { unavailable?: boolean }).unavailable) process.exitCode = 1;
     if (command === 'apps' && positionals[1] === 'reload') {
       const reload = result as AppReloadResult;
       if (reload.status === 'failed') process.exitCode = 1;

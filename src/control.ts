@@ -15,7 +15,7 @@ import { inspectOfflineTasks, type KernelAppJobSummary, type KernelTaskTarget, t
 import { errorText } from './domain.js';
 import type { DisplayCursor, Monitor } from './monitor.js';
 import { createBackup } from './backup.js';
-import { inspectHealth, type HealthAppInstanceSummary } from './health.js';
+import { databaseHealthFailure, inspectHealth, type HealthAppInstanceSummary } from './health.js';
 
 export interface ControlRequest { args: string[]; identify?: boolean; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
 export interface ControlContext {
@@ -136,8 +136,9 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   if (command === 'actions') return handleActions(store, request, context);
   if (command === 'health') {
     if (!context?.config) throw new Error('Health inspection requires configuration context.');
-    const appHealth = context.appHealth?.();
-    return inspectHealth(context.config, store, { apps: context.appHealth?.() });
+    const apps = context.appHealth?.();
+    try { return inspectHealth(context.config, store, { apps }); }
+    catch (error) { return databaseHealthFailure(error); }
   }
   if (command === 'tasks') {
     if (sub === undefined || sub === 'list') {
@@ -328,15 +329,18 @@ export async function requestControl(config: Config, request: ControlRequest, co
   // Online replies already use the daemon's redaction secrets. Prompt for a
   // local vault password only when falling back, before taking the lease.
   await beforeOffline?.();
-  const store = new Store(config.database, config.life.enabled, config.timeZone, config.memory.fading);
+  let store: Store | undefined;
   try {
+    store = new Store(config.database, config.life.enabled, config.timeZone, config.memory.fading);
     const release = store.acquireDaemon();
     try {
       retryDrawingCleanup(store.db);
       return handleControl(store, request, undefined, undefined, { config, ...(configPath ? { configPath } : {}) });
     } finally { release(); }
-  }
-  finally { store.close(); }
+  } catch (error) {
+    if (request.args[0] === 'health') return databaseHealthFailure(error);
+    throw error;
+  } finally { store?.close(); }
 }
 
 export function callControl(path: string, request: ControlRequest, profile?: ControlProfile): Promise<unknown> {

@@ -11,7 +11,7 @@ import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { useForgetRevision } from './chronicle.js';
-import { currentHealth } from '../runtime-state.js';
+import { attentionIssue, currentHealth } from '../runtime-state.js';
 
 const categoryTone = cat => ({
   safety: 'bad',
@@ -591,14 +591,14 @@ const taskTargetLabel = target => ({
   compaction: t('Context compaction', '上下文压缩'),
 })[target] ?? target;
 
-const appHealthBadge = state => ({
+const appHealthBadge = (state, essential) => ({
   running: { kind: 'ok', label: t('Running', '运行中') },
-  failed: { kind: 'bad', label: t('Failed', '异常') },
+  failed: { kind: essential ? 'bad' : 'warn', label: t('Failed', '异常') },
   disabled: { kind: '', label: t('Disabled', '已停用') },
   unloaded: { kind: 'warn', label: t('Unloaded', '未加载') },
 })[state] ?? { kind: '', label: state };
 
-function KernelTasksCard({ tasksState, embedded = false }) {
+function KernelTasksCard({ tasksState, pending, embedded = false }) {
   const [confirmTarget, setConfirmTarget] = useState(null);
   const [cancelling, setCancelling] = useState(false);
 
@@ -659,7 +659,7 @@ function KernelTasksCard({ tasksState, embedded = false }) {
 
   const headerActions = html`
       <${Badge} kind=${tasks.running ? 'ok' : ''}>${tasks.running ? t('Kernel live', '内核在线') : t('Offline snapshot', '离线快照')}<//>
-      ${tasks.paused ? html`<${Badge} kind="warn">${t('Paused', '已暂停')}<//>` : null}
+      ${tasks.paused ? html`<${Badge} kind="info">${t('Paused', '已暂停')}<//>` : null}
       ${tasks.maintenance ? html`<${Badge} kind="info">${t('Maintenance', '维护中')}<//>` : null}
       <button class="ghost tiny" disabled=${tasksState.loading} onClick=${tasksState.reload}>${t('Refresh', '刷新')}</button>
     `;
@@ -691,7 +691,7 @@ function KernelTasksCard({ tasksState, embedded = false }) {
       <div class="kernel-meta-box">
         <span class="kernel-meta-label">${t('Rest & next wake', '休息与下次唤醒')}</span>
         <div class="row wrap small kernel-wake">
-          <${Badge} kind=${rest.resting && !rest.temporarilyAwake ? 'warn' : 'ok'}>
+          <${Badge} kind=${rest.resting && !rest.temporarilyAwake ? 'info' : 'ok'}>
             ${rest.temporarilyAwake ? t('Temporarily awake', '暂时醒来') : rest.resting ? t('Resting', '休息中') : t('Awake', '清醒')}
           <//>
           ${rest.resting && !rest.temporarilyAwake && rest.restingSince ? html`<span class="muted">${t('since', '始于')} ${duration(Date.now() - rest.restingSince)}</span>` : null}
@@ -701,7 +701,8 @@ function KernelTasksCard({ tasksState, embedded = false }) {
       <div class="kernel-meta-box">
         <span class="kernel-meta-label">${t('Event queue', '内核事件队列')}</span>
         <div class="row wrap small mono kernel-queue">
-          <span>${t('waking', '唤醒')}: <strong>${number(queue.waking)}</strong></span>
+          <span>${t('Eligible', '可唤醒')} <strong>${number(pending.eligible ?? queue.waking)}</strong></span>
+          ${pending.held ? html`<span>${t('Held for rest', '休息暂存')} <strong>${number(pending.held)}</strong></span>` : null}
           <span>${t('ambient', '环境')}: <strong>${number(queue.ambient)}</strong></span>
           <span>${t('processing', '处理中')}: <strong>${number(queue.processing)}</strong></span>
           ${tasks.retryAfter ? html`<${Badge} kind="warn">${t('retry at', '重试于')} ${time(tasks.retryAfter, false)}<//>` : null}
@@ -946,7 +947,7 @@ const restoreScope = overview => JSON.stringify([
 
 // Restoring replaces the database and remounts diagnostics. Keep just this
 // tab's receipt, bound to the refreshed profile, outside that reset.
-function HealthTab({ overview, refresh, revision, quarantined }) {
+function HealthTab({ overview, refresh, revision, attention }) {
   const [receipt, setReceipt] = useState(null);
   const scope = restoreScope(overview);
   useLayoutEffect(() => {
@@ -960,7 +961,7 @@ function HealthTab({ overview, refresh, revision, quarantined }) {
     setReceipt({ scope: restoreScope(next), targetDatabase, safetyBackupDir });
   };
   return html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)}
-    quarantined=${quarantined} refresh=${refresh}
+    attention=${attention} refresh=${refresh}
     lastRestore=${receipt?.scope === scope ? receipt : null}
     onRestored=${restored} onDismissRestore=${() => setReceipt(null)} />`;
 }
@@ -987,8 +988,33 @@ function HealthChecks({ children }) {
   </section>`;
 }
 
-function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, onRestored, onDismissRestore }) {
-  const state = useAsync(signal => api('/api/health', { signal }));
+// Severity and order come from the same diagnostic report as the CLI.
+function healthNotice(code, data) {
+  switch (code) {
+    case 'model_unavailable':
+    case 'retrying':
+    case 'budget_exhausted':
+      return attentionIssue(data.health, data.billingMode === 'subscription');
+    case 'memory_write_failed':
+      return { label: t('Memories could not be saved. Check disk space and database permissions.', '记忆连续保存失败，请检查磁盘空间和数据库写入权限。') };
+    case 'queue_stalled':
+      return { label: t('Event queue stalled', '事件队列停滞'), target: 'tasks', action: t('Check queue', '查看队列') };
+    case 'essential_app_failed':
+    case 'app_failed':
+      return { label: code === 'essential_app_failed' ? t('An essential app failed', '必需应用运行失败') : t('An app failed', '部分应用运行失败'),
+        target: 'app-health', action: t('Check apps', '检查应用') };
+    case 'quarantined':
+      return { label: t('Quarantined messages need review', '有已搁置的消息待核查'), target: 'quarantine', action: t('View messages', '查看消息') };
+    case 'index_failed':
+      return { label: t('Some memories could not be indexed', '部分记忆建立索引失败'), target: 'index-health', action: t('Check index', '查看索引') };
+    case 'scope_full':
+      return { label: t('Repeated writes exceeded a scope limit', '同一范围的记忆多次写入超限'), target: 'scopes', action: t('Check capacity', '检查容量') };
+  }
+}
+
+function HealthDiagnostics({ daemonRunning, attention, refresh, lastRestore, onRestored, onDismissRestore }) {
+  const { quarantined } = attention;
+  const state = useAsync(signal => api('/api/health', { signal }), [quarantined, attention.state, attention.resumesAt]);
   const messages = useAsync(signal => api(quarantinePath, { signal, sensitive: true }), [quarantined, daemonRunning]);
   const tasksState = useAsync(signal => api('/api/tasks', { signal }));
   const backupsState = useAsync(signal => api('/api/backups', { signal, timeout: 0 }));
@@ -1001,36 +1027,61 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
 
   if (!data) return html`<${Loading} state=${state} />`;
 
-  const hasMessages = (messages.data?.items?.length ?? quarantined) > 0;
-  const status = data.status === 'ok' && (hasMessages || messages.error) ? 'warn' : data.status;
-  const bannerTone = status === 'bad' ? 'error' : status;
-  const bannerTitle = status === 'bad'
-    ? t('Some issues need attention', '有异常需要处理')
-    : status === 'warn'
-      ? t('Review the flagged items below', '请检查下方标记的项目')
-      : t('Database checks passed', '数据库检查正常');
+  const recheckAll = () => Promise.all([state.reload(), tasksState.reload(), backupsState.reload(), messages.reload()]);
+  const snapshots = html`
+    <${LifeSnapshotsCard}
+      backupsState=${backupsState}
+      onBackup=${() => setBackupOpen(true)}
+      daemonRunning=${daemonRunning}
+      onSelectRestore=${setRestoreTarget}
+      lastRestore=${lastRestore?.targetDatabase === data.db?.path ? lastRestore : null}
+      onDismissRestore=${onDismissRestore} />
 
+    ${inspectMemoryId ? html`<${MemoryDetailModal} id=${inspectMemoryId} onClose=${() => setInspectMemoryId(null)} onSelectMemory=${setInspectMemoryId} />` : null}
+    ${backupOpen ? html`<${HotBackupModal} onClose=${() => setBackupOpen(false)} onDone=${res => { setBackupOpen(false); setLastBackup(res); void backupsState.reload(); }} />` : null}
+    ${restoreTarget ? html`<${RestoreSnapshotModal}
+      snapshot=${restoreTarget}
+      daemonRunning=${daemonRunning}
+      onClose=${() => setRestoreTarget(null)}
+      onRestored=${res => { setRestoreTarget(null); void recheckAll(); void onRestored(res); }} />` : null}
+  `;
+  if (data.unavailable) return html`<div class="stack health-panel">
+    <div class="note error alert-banner" role="alert">
+      <${Icon} name="alert" />
+      <div class="spacer"><strong>${t('Cannot access the life database', '无法访问生命数据库')}</strong>
+        <div class="small">${t('Check the database file, access permissions and free disk space.', '请检查数据库文件、访问权限和可用磁盘空间。')}</div>
+      </div>
+      <button class="primary tiny" disabled=${state.loading} onClick=${state.reload}>${t('Re-check', '重新检查')}</button>
+    </div>
+    ${snapshots}
+  </div>`;
+
+  const { status, pendingEvents: queue, apps: appsHealth } = data;
+  const notices = (data.issues ?? []).map(issue => healthNotice(issue.code, data)).filter(Boolean);
+  const primary = notices[0];
+  const bannerTone = status === 'bad' ? 'error' : status;
+  const bannerTitle = primary?.label ?? (status !== 'ok' ? t('Review the checks below', '请查看下方检查项目')
+    : data.live === false ? t('Offline database checks passed', '离线数据库检查正常')
+      : queue.paused ? t('Paused', '已暂停') : t('Running normally', '运行正常'));
+  const summary = [
+    data.live === false && primary && t('Offline checks', '离线检查'),
+    !queue.paused && queue.restUntil && t(`Resting until ${time(queue.restUntil, false)}`, `休息中，预计 ${time(queue.restUntil, false)} 醒来`),
+    queue.held > 0 && t(`${queue.held} events held until wake`, `${queue.held} 条事件等待醒来后处理`),
+    appsHealth && t(`${appsHealth.running} of ${appsHealth.total} apps running`, `${appsHealth.running}/${appsHealth.total} 个应用运行中`),
+  ].filter(Boolean);
   const indexedRatio = data.embeddingIndex.recallableTotal
     ? data.embeddingIndex.indexedCount / data.embeddingIndex.recallableTotal
     : null;
 
-  const recheckAll = () => Promise.all([state.reload(), tasksState.reload(), backupsState.reload(), messages.reload()]);
   const tasks = tasksState.data;
   const hasActiveTask = Boolean(tasks?.thought?.active || tasks?.review?.active || tasks?.compaction?.active || tasks?.appJobs?.some(j => j.running || j.failures > 0));
-  const hasIndexWarn = Boolean(data.embeddingIndex.rejectedMemories.length || (data.embeddingIndex.enabled && data.embeddingIndex.unindexedCount > 0) || data.embeddingIndex.recentRecallErrors > 0);
-  const hasAgingWarn = data.agingExperiences.agingZeroRecallCount > 25;
-  const appsHealth = data.apps;
-  const hasAppIssue = Boolean(appsHealth && (appsHealth.failed > 0 || appsHealth.restartRequired > 0));
-  const hasScopeWarn = data.scopeUsage.nearCapCount > 0;
-  const action = [
-    (hasMessages || messages.error) && ['quarantine', t('View messages', '查看消息')],
-    hasAppIssue && ['app-health', t('Check apps', '检查应用')],
-    hasScopeWarn && ['scopes', t('Check capacity', '检查容量')],
-    (data.pendingEvents.stalled || data.pendingEvents.pending > 20) && ['tasks', t('Check queue', '查看队列')],
-    status !== 'ok' && ['index-health', t('Check memories', '检查记忆')],
-  ].find(Boolean);
+  const flagged = target => notices.some(item => item.target === target);
+  const hasIndexWarn = flagged('index-health');
+  const hasScopeWarn = flagged('scopes');
+  const hasAppIssue = flagged('app-health');
+  const action = primary ?? (!data.issues && (messages.data?.items?.length || messages.error) ? healthNotice('quarantined', data) : null);
   const reveal = event => {
-    const target = event.currentTarget.closest('.health-panel').querySelector('.' + action[0]);
+    const target = event.currentTarget.closest('.health-panel').querySelector('.' + action.target);
     target.open = true;
     target.querySelector('summary').focus({ preventScroll: true });
     target.scrollIntoView?.({ block: 'start' });
@@ -1043,41 +1094,44 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
       <${Icon} name=${status === 'ok' ? 'health' : 'alert'} />
       <div class="spacer">
         <strong>${bannerTitle}</strong>
+        ${notices.slice(1).map(item => html`<div class="small">${item.label}</div>`)}
+        ${summary.length ? html`<div class="small">${summary.join(' · ')}</div>` : null}
         <div class="small muted">${t('Checked', '检查于')} ${fullDate(data.checkedAt)} · ${t(`${data.memorySummary.activeTotal} active / ${data.memorySummary.historicalTotal} historical memories`, `${data.memorySummary.activeTotal} 条生效 / ${data.memorySummary.historicalTotal} 条历史记忆`)}</div>
       </div>
       <div class="row wrap">
-        ${action ? html`<button class="primary tiny" onClick=${reveal}>${action[1]}</button>` : null}
-        <button class=${action ? 'ghost tiny' : 'primary tiny'} disabled=${state.loading || tasksState.loading || backupsState.loading || messages.loading} onClick=${recheckAll}>${t('Re-check', '重新检查')}</button>
+        ${action?.href ? html`<a class="button primary tiny" href=${action.href}>${action.action}</a>`
+          : action?.target ? html`<button class="primary tiny" onClick=${reveal}>${action.action}</button>` : null}
+        <button class=${action?.action ? 'ghost tiny' : 'primary tiny'} disabled=${state.loading || tasksState.loading || backupsState.loading || messages.loading} onClick=${recheckAll}>${t('Re-check', '重新检查')}</button>
       </div>
     </div>
 
     <div class="stats">
       <${StatTile} label=${t('Database footprint', '数据库体积')} value=${formatBytes(data.db.totalBytes)}
         sub=${t(`DB ${formatBytes(data.db.bytes)} · WAL ${formatBytes(data.db.walBytes)}`, `主库 ${formatBytes(data.db.bytes)} · WAL ${formatBytes(data.db.walBytes)}`)} />
-      <${StatTile} label=${t('Pending event backlog', '待处理事件积压')}
-        kind=${data.pendingEvents.stalled ? 'bad' : data.pendingEvents.pending > 20 ? 'warn' : ''}
-        value=${number(data.pendingEvents.pending)}
-        sub=${data.pendingEvents.oldestPendingAgeMs != null
-          ? t(`Oldest waiting ${duration(data.pendingEvents.oldestPendingAgeMs)} · ${data.pendingEvents.processing} in flight`, `最早积压 ${duration(data.pendingEvents.oldestPendingAgeMs)} · ${data.pendingEvents.processing} 处理中`)
-          : t(`${data.pendingEvents.processing} processing · backlog clear`, `${data.pendingEvents.processing} 处理中 · 无积压`)} />
+      <${StatTile} label=${t('Pending events', '待处理事件')}
+        kind=${queue.stalled ? 'bad' : ''}
+        value=${number(queue.pending)}
+        sub=${queue.stalled
+          ? t(`${queue.eligible} eligible · oldest waiting ${duration(queue.oldestEligibleAgeMs)}`, `${queue.eligible} 条可唤醒 · 最早已等 ${duration(queue.oldestEligibleAgeMs)}`)
+          : t(`${queue.eligible} eligible · ${queue.processing} processing`, `${queue.eligible} 条可唤醒 · ${queue.processing} 条处理中`)} />
       <${StatTile} label=${t('Unconfirmed actions', '未确认行动')}
         kind=${data.unknownActions.count > 0 ? '' : 'ok'}
         value=${number(data.unknownActions.count)}
         sub=${data.unknownActions.count > 0 ? t('Verify before repeating', '请先核实外部结果') : t('All confirmed', '无未确认行动')} />
       <${StatTile} label=${t('Scopes near char cap', '接近容量上限的范围')}
-        kind=${data.scopeUsage.criticalCount > 0 ? 'bad' : data.scopeUsage.nearCapCount > 0 ? 'warn' : 'ok'}
+        kind=${hasScopeWarn ? 'warn' : ''}
         value=${`${data.scopeUsage.nearCapCount} / ${data.scopeUsage.totalScopes}`}
-        sub=${t(`Cap: ${number(data.scopeUsage.limit)} chars (${data.scopeUsage.criticalCount} ≥ 90%)`, `上限 ${number(data.scopeUsage.limit)} 字（${data.scopeUsage.criticalCount} 个 ≥ 90%）`)} />
+        sub=${t(`Cap: ${number(data.scopeUsage.limit)} chars (${data.scopeUsage.criticalCount} ≥ 95%)`, `上限 ${number(data.scopeUsage.limit)} 字（${data.scopeUsage.criticalCount} 个 ≥ 95%）`)} />
     </div>
 
     <${HealthChecks}>
-      <${QuarantinedMessages} list=${messages} daemonRunning=${daemonRunning} refresh=${refresh} />
-      <details class="health-fold tasks" open=${hasActiveTask}>
+      <${QuarantinedMessages} list=${messages} daemonRunning=${daemonRunning} refresh=${() => { void state.reload(); void refresh?.(); }} />
+      <details class="health-fold tasks" open=${hasActiveTask || flagged('tasks')}>
         <summary class="health-fold-summary"><${Icon} name="pulse" />
           <strong>${t('Kernel tasks & background jobs', '内核任务与后台作业')}</strong>
           <${Badge} kind=${hasActiveTask ? 'info' : 'ok'}>${hasActiveTask ? t('Active', '运行中') : t('Idle', '空闲')}<//>
         </summary>
-        <div class="health-fold-body"><${KernelTasksCard} tasksState=${tasksState} embedded /></div>
+        <div class="health-fold-body"><${KernelTasksCard} tasksState=${tasksState} pending=${queue} embedded /></div>
       </details>
 
       ${appsHealth ? html`<details class="health-fold app-health" open=${hasAppIssue}>
@@ -1085,8 +1139,8 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
           <strong>${t('App runtime health', '应用运行健康状态')}</strong>
           <span class="row wrap health-tags">
             <${Badge} kind="ok">${appsHealth.running} / ${appsHealth.total} ${t('running', '运行中')}<//>
-            ${appsHealth.failed > 0 ? html`<${Badge} kind="bad">${appsHealth.failed} ${t('failed', '异常')}<//>` : null}
-            ${appsHealth.restartRequired > 0 ? html`<${Badge} kind="warn">${appsHealth.restartRequired} ${t('restart required', '待重启')}<//>` : null}
+            ${appsHealth.failed > 0 ? html`<${Badge} kind=${data.issues?.some(i => i.code === 'essential_app_failed') ? 'bad' : 'warn'}>${appsHealth.failed} ${t('failed', '异常')}<//>` : null}
+            ${appsHealth.restartRequired > 0 ? html`<${Badge} kind="info">${appsHealth.restartRequired} ${t('restart required', '待重启')}<//>` : null}
           </span>
         </summary>
         <div class="health-fold-body"><${Card}>
@@ -1095,15 +1149,15 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
           </div>
           ${appsHealth.items?.length ? html`<div class="compact-list">
             ${appsHealth.items.map(app => {
-              const badge = appHealthBadge(app.state);
+              const badge = appHealthBadge(app.state, app.essential);
               return html`<div key=${app.instanceId} class="compact-list-item">
                 <div class="row between wrap health-instance">
                   <span class="row wrap small health-tags">
                     <strong class="mono">${app.instanceId}</strong>
                     <span class="muted mono">(${app.appId})</span>
                     <${Badge} kind=${badge.kind}>${badge.label}<//>
-                    ${app.restartRequired ? html`<${Badge} kind="warn">${t('restart required', '需重启')}<//>` : null}
-                    ${app.failures > 0 ? html`<${Badge} kind="warn">${t(`${app.failures} failure(s)`, `${app.failures} 次失败`)}<//>` : null}
+                    ${app.restartRequired ? html`<${Badge} kind="info">${t('restart required', '需重启')}<//>` : null}
+                    ${app.failures > 0 ? html`<${Badge} kind="info">${t(`${app.failures} failure(s)`, `${app.failures} 次失败`)}<//>` : null}
                   </span>
                 </div>
                 ${app.error ? html`<div class="small error health-instance-error">${app.error}</div>` : null}
@@ -1131,33 +1185,34 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
             ${data.scopeUsage.scopes.slice(0, 12).map(s => html`<div key=${`${s.kind}:${s.scope}`} class="scope-health-row">
               <div class="row between wrap small">
                 <span class="row wrap">
-                  <${Badge} kind=${s.status === 'bad' ? 'bad' : s.status === 'warn' ? 'warn' : ''}>${memoryKindLabel(s.kind)}<//>
+                  <${Badge} kind=${s.status === 'warn' ? 'warn' : ''}>${memoryKindLabel(s.kind)}<//>
                   <strong>${s.scopeName ?? s.scope}</strong>
+                  ${s.status === 'warn' ? html`<${Badge} kind="warn">${t(`${s.refusedWrites} writes over limit in the last hour`, `近一小时 ${s.refusedWrites} 次写入超限`)}<//>` : null}
                   <span class="muted">(${s.entryCount})</span>
                 </span>
                 <span class="mono">${s.charsUsed} / ${s.limit} (${percent(s.ratio, 0)})</span>
               </div>
-              <div class="meter"><span class=${s.status === 'bad' ? 'bad' : s.status === 'warn' ? 'warn' : ''} style=${`width:${Math.min(100, Math.round(s.ratio * 100))}%`}></span></div>
+              <div class="meter"><span class=${s.status === 'warn' ? 'warn' : ''} style=${`width:${Math.min(100, Math.round(s.ratio * 100))}%`}></span></div>
             </div>`)}
           </div>` : html`<p class="muted small health-empty">${t('No active development scopes recorded.', '尚无活跃的发展作用域。')}</p>`}
         <//></div>
       </details>
 
-      <details class="health-fold index-health" open=${hasIndexWarn || hasAgingWarn}>
+      <details class="health-fold index-health" open=${hasIndexWarn}>
         <summary class="health-fold-summary"><${Icon} name="memories" />
           <strong>${t('Semantic index & aging memories', '语义索引与长期零回忆经历')}</strong>
-          <${Badge} kind=${hasIndexWarn || hasAgingWarn ? 'warn' : 'ok'}>${indexedRatio == null ? t('No memories to index', '暂无可索引的记忆') : percent(indexedRatio, 0) + t(' indexed', ' 已索引')}<//>
+          <${Badge} kind=${hasIndexWarn ? 'warn' : ''}>${!data.embeddingIndex.enabled ? t('Off', '未开启') : indexedRatio == null ? t('No memories to index', '暂无可索引的记忆') : percent(indexedRatio, 0) + t(' indexed', ' 已索引')}<//>
         </summary>
         <div class="stack health-fold-body">
-          <${Card} title=${t('Embedding index & rejected memories', '语义索引与被拒记忆')}
-            actions=${html`<${Badge} kind=${data.embeddingIndex.enabled ? (data.embeddingIndex.unindexedCount ? 'warn' : 'ok') : ''}>${data.embeddingIndex.enabled ? t('On', '已开启') : t('Off', '未开启')}<//>`}>
-            <div class="row between small">
-              <span class="muted">${t('Indexed recallable memories', '已建索引记忆')}${data.embeddingIndex.model ? ` (${data.embeddingIndex.model})` : ''}</span>
+          <${Card} title=${t('Embedding index', '语义索引')}
+            actions=${html`<${Badge} kind=${data.embeddingIndex.enabled ? (hasIndexWarn ? 'warn' : 'ok') : ''}>${data.embeddingIndex.enabled ? t('On', '已开启') : t('Off', '未开启')}<//>`}>
+            ${data.embeddingIndex.enabled ? html`<div class="row between small">
+              <span class="muted">${t('Indexed active memories', '已建索引的生效记忆')}${data.embeddingIndex.model ? ` (${data.embeddingIndex.model})` : ''}</span>
               <span class="mono">${data.embeddingIndex.indexedCount} / ${data.embeddingIndex.recallableTotal} (${percent(indexedRatio, 0)})</span>
             </div>
-            <div class="meter"><span class=${data.embeddingIndex.enabled && data.embeddingIndex.unindexedCount > 0 ? 'warn' : ''} style=${`width:${Math.round(indexedRatio * 100)}%`}></span></div>
+            <div class="meter"><span class=${hasIndexWarn ? 'warn' : ''} style=${`width:${Math.round(indexedRatio * 100)}%`}></span></div>` : null}
             <p class="small muted health-recall">${t(`Recall errors (7d): ${data.embeddingIndex.recentRecallErrors}`, `近 7 天检索错误：${data.embeddingIndex.recentRecallErrors} 次`)}</p>
-            ${data.embeddingIndex.rejectedMemories.length ? html`<h3>${t('Rejected memories', '被拒记忆')}</h3>
+            ${data.embeddingIndex.rejectedMemories.length ? html`<h3>${t('Indexing failures', '索引失败的记忆')}</h3>
               <div class="compact-list">${data.embeddingIndex.rejectedMemories.map(item => html`<div key=${item.memoryId} class="compact-list-item">
                 <div class="row between wrap">
                   <button class="link small" onClick=${() => setInspectMemoryId(item.memoryId)}>${item.title || t('View related memory', '查看关联记忆')}</button>
@@ -1173,7 +1228,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
           <//>
 
           <${Card} title=${t('0-recall aging experiences', '长期零回忆经历')}
-            actions=${html`<${Badge} kind=${hasAgingWarn ? 'warn' : ''}>${data.agingExperiences.agingZeroRecallCount} ${t('aging', '条陈旧')}<//>`}>
+            actions=${html`<${Badge}>${data.agingExperiences.agingZeroRecallCount} ${t('entries', '条')}<//>`}>
             ${data.agingExperiences.samples.length ? html`<div class="compact-list">
               ${data.agingExperiences.samples.slice(0, 10).map(item => html`<div key=${item.id} class="compact-list-item row between wrap">
                 <span class="row wrap">
@@ -1213,21 +1268,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
       ${lastBackup.pruned?.length ? html`<p class="muted small snapshot-pruned">${t(`Rotated & pruned ${lastBackup.pruned.length} older backup(s).`, `已按保留策略清理 ${lastBackup.pruned.length} 份旧备份。`)}</p>` : null}
     <//>` : null}
 
-    <${LifeSnapshotsCard}
-      backupsState=${backupsState}
-      onBackup=${() => setBackupOpen(true)}
-      daemonRunning=${daemonRunning}
-      onSelectRestore=${setRestoreTarget}
-      lastRestore=${lastRestore?.targetDatabase === data.db.path ? lastRestore : null}
-      onDismissRestore=${onDismissRestore} />
-
-    ${inspectMemoryId ? html`<${MemoryDetailModal} id=${inspectMemoryId} onClose=${() => setInspectMemoryId(null)} onSelectMemory=${setInspectMemoryId} />` : null}
-    ${backupOpen ? html`<${HotBackupModal} onClose=${() => setBackupOpen(false)} onDone=${res => { setBackupOpen(false); setLastBackup(res); void backupsState.reload(); }} />` : null}
-    ${restoreTarget ? html`<${RestoreSnapshotModal}
-      snapshot=${restoreTarget}
-      daemonRunning=${daemonRunning}
-      onClose=${() => setRestoreTarget(null)}
-      onRestored=${res => { setRestoreTarget(null); void recheckAll(); void onRestored(res); }} />` : null}
+    ${snapshots}
   </div>`;
 }
 
@@ -1243,7 +1284,7 @@ export function WorkbenchPage({ overview, live, subtab, refresh }) {
       ['replay', t('Replay drafts & export', '回放样本')],
     ]} />
     ${tab === 'health' ? html`<${HealthTab} key=${overview?.configPath} revision=${revision} overview=${overview} refresh=${refresh}
-      quarantined=${currentHealth(overview, live).quarantined} />` : null}
+      attention=${currentHealth(overview, live)} />` : null}
     ${tab === 'eval' ? html`<${EvalWorkbench} overview=${overview} />` : null}
     ${tab === 'replay' ? html`<${ReplayWorkbench} />` : null}
   `;

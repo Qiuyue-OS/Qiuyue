@@ -11,7 +11,8 @@ import {
   validateActionResolution,
 } from '../../store/conversations.js';
 import { readSetting } from '../../store/queries.js';
-import type { HealthAppsReport } from '../../health.js';
+import { readHealth } from '../../attention-health.js';
+import { assessHealth, databaseHealthFailure, type HealthAppsReport } from '../../health.js';
 import type { KernelTaskNextWake, KernelTaskSnapshot, KernelTaskTarget } from '../../runtime.js';
 import { ui } from '../../ui-language.js';
 import type { LifeReader } from '../reader.js';
@@ -202,30 +203,33 @@ export function registerEvents(routes: Routes, ctx: EventsContext) {
   });
   routes.on('GET', '/api/health', async () => {
     const current = ctx.current();
-    const report = ctx.reader().health(current.config);
+    let report: ReturnType<LifeReader['health']>;
+    try { report = ctx.reader().health(current.config); }
+    catch (error) { return databaseHealthFailure(error); }
     try {
       const liveHealth = await ctx.callDaemon({ args: ['health'] });
-      if (isPlainObject(liveHealth) && isHealthAppsReport(liveHealth.apps)) {
-        const apps = liveHealth.apps;
-        const essentialFailed = apps.items.some(item => item.state === 'failed' && item.essential);
-        const status = essentialFailed
-          ? 'bad'
-          : (apps.failed > 0 || apps.restartRequired > 0) && report.status === 'ok'
-            ? 'warn'
-            : report.status;
-        const existingWarnings = Array.isArray((report as { warnings?: unknown }).warnings)
-          ? ((report as { warnings?: unknown }).warnings as unknown[]).filter((item): item is string => typeof item === 'string')
-          : [];
-        const liveWarnings = Array.isArray(liveHealth.warnings)
-          ? liveHealth.warnings.filter((item): item is string => typeof item === 'string')
-          : [];
-        const warnings = [...new Set([...existingWarnings, ...liveWarnings])];
-        return { ...report, status, apps, warnings };
+      if (isPlainObject(liveHealth)) {
+        if (liveHealth.unavailable === true) return liveHealth;
+        const apps = isHealthAppsReport(liveHealth.apps) ? liveHealth.apps : undefined;
+        const health = liveHealth.health ? readHealth(liveHealth.health) : report.health;
+        const warnings = Array.isArray(liveHealth.warnings)
+          ? [...new Set(liveHealth.warnings.filter((item): item is string => typeof item === 'string'))] : [];
+        // A running daemon has the effective configuration and knows when requests are blocked.
+        // Older daemons only supply attention and App snapshots. Ignore their capacity-based ok flag.
+        const assessment = Array.isArray(liveHealth.issues) && typeof liveHealth.status === 'string'
+          ? { status: liveHealth.status, ok: liveHealth.ok, issues: liveHealth.issues }
+          : assessHealth({
+              health, apps, stalled: report.pendingEvents.stalled,
+              scopeFull: report.issues.some(item => item.code === 'scope_full'),
+              indexFailed: report.issues.some(item => item.code === 'index_failed'),
+            });
+        return { ...report, ...assessment, live: true, health, apps, warnings,
+          pendingEvents: { ...report.pendingEvents, stalled: assessment.issues.some(item => item.code === 'queue_stalled') } };
       }
     } catch {
       // Offline or legacy daemon without live app health: keep read-only SQLite health report.
     }
-    return report;
+    return { ...report, live: false };
   });
   routes.on('GET', '/api/tasks', async () => {
     try {

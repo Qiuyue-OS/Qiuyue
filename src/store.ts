@@ -38,7 +38,7 @@ import {
   type Revisit,
   type StoreNotice,
 } from './store/schema.js';
-import { readActionRow, readEvent, readEventRow } from './store/queries.js';
+import { readActionRow, readEvent, readEventRow, readRestUntil, watchMatchedIds } from './store/queries.js';
 import { databaseGuard, lockDatabase } from './store/database-lock.js';
 import { databaseIdentity } from './store/drawing-files.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
@@ -486,36 +486,6 @@ export class Store {
   }
   /** A review's prompt is perceived by the review alone, which has it as its observation (ADR-0012). */
   recent(limit: number): EnvironmentEvent[] { return this.db.prepare(`SELECT * FROM events WHERE status='processed' AND NOT ${transportEventSql} AND kind!='memory_maintenance' ORDER BY at DESC LIMIT ?`).all(limit).reverse().map(readEventRow); }
-  private watchMatchedIds(now = Date.now()): Set<string> {
-    const watchRows = this.db.prepare("SELECT watch FROM wakes WHERE rest=1 AND status='pending' AND due_at>? AND watch IS NOT NULL").all(now);
-    if (!watchRows.length) return new Set();
-    const people = new Set<string>();
-    const conversations = new Set<string>();
-    const keywords: string[] = [];
-    for (const row of watchRows) {
-      let watch: RestWatch;
-      try { watch = parse<RestWatch>(row.watch); } catch { continue; }
-      for (const person of watch.people ?? []) people.add(person);
-      for (const chat of watch.conversations ?? []) conversations.add(chat);
-      for (const keyword of watch.keywords ?? []) {
-        const lower = keyword.toLowerCase();
-        if (lower && !keywords.includes(lower)) keywords.push(lower);
-      }
-    }
-    if (!people.size && !conversations.size && !keywords.length) return new Set();
-    const candidates = this.db.prepare(`SELECT id, text, actor_ref, conversation_ref, ambient_flag, coalesce(json_extract(source,'$.own'),0) AS own FROM events WHERE status='pending' AND ${unaddressedGroupSql}`).all();
-    const matched = new Set<string>();
-    for (const row of candidates) {
-      if (Number(row.own) === 1 || Number(row.ambient_flag) === 1) continue;
-      const actor = row.actor_ref ? String(row.actor_ref) : '';
-      const chat = row.conversation_ref ? String(row.conversation_ref) : '';
-      const text = String(row.text ?? '').toLowerCase();
-      if ((actor && people.has(actor)) || (chat && conversations.has(chat)) || (keywords.length && keywords.some(kw => text.includes(kw)))) {
-        matched.add(String(row.id));
-      }
-    }
-    return matched;
-  }
   /** Persist-only suppression for operator policies (ignoredActors, observe-only, and unaddressed addressed-only chats; ADR-0011/0030). */
   applyPolicies(policies?: PoliciesConfig): number {
     if (!policies) return 0;
@@ -571,7 +541,7 @@ export class Store {
   claim(limit: number, allowLife = true, resting = false, now = Date.now(), steering = false): { batchId: string; events: EnvironmentEvent[]; isolated?: boolean } | undefined {
     return this.transaction(() => {
       if (!resting) this.bundleRecovered(now);
-      const matched = resting ? this.watchMatchedIds(now) : new Set<string>();
+      const matched = resting ? watchMatchedIds(this.db, now) : new Set<string>();
       const claimed = this.db.prepare(`SELECT *, ${resting ? restFollowUpSql : '0'} AS follow_up
         FROM events WHERE ${claimableSql} AND kind NOT IN ('rest_backlog','recovery_backlog') ORDER BY at,rowid LIMIT ?`)
         .all(allowLife ? 1 : 0, resting ? 1 : 0, json([...matched]), limit);
@@ -676,7 +646,7 @@ export class Store {
     });
   }
   pendingTiming(allowLife = true, resting = false, now = Date.now()): PendingTiming {
-    const matched = resting ? json([...this.watchMatchedIds(now)]) : '[]';
+    const matched = resting ? json([...watchMatchedIds(this.db, now)]) : '[]';
     const unaddressedGroup = `${unaddressedGroupSql} AND NOT coalesce(json_extract(source,'$.message.type')='retract',kind LIKE '%recall%')`;
     const row = this.db.prepare(`SELECT min(CASE WHEN ambient_flag THEN NULL ELSE coalesce(received_at,0) END) AS first,
       max(coalesce(received_at,0)) AS last, min(CASE WHEN ambient_flag THEN coalesce(received_at,0) END) AS ambient,
@@ -793,7 +763,7 @@ export class Store {
       }
     });
   }
-  resting(now = Date.now()): boolean { return this.setting<boolean>('lifeEnabled') && this.db.prepare("SELECT 1 FROM wakes WHERE rest=1 AND status='pending' AND due_at>? LIMIT 1").get(now) !== undefined; }
+  resting(now = Date.now()): boolean { return readRestUntil(this.db, now) !== null; }
   /** Track the rest across restarts. Its end releases any chat still held (ADR-0016). */
   syncRest(now: number) {
     const resting = this.resting(now);
@@ -852,7 +822,7 @@ export class Store {
     } else this.db.exec('DELETE FROM rest_attention');
     this.notify({ kind: 'state' });
   }
-  restHeld(now = Date.now(), matched = this.watchMatchedIds(now)): EnvironmentEvent[] {
+  restHeld(now = Date.now(), matched = watchMatchedIds(this.db, now)): EnvironmentEvent[] {
     const held = this.db.prepare(`SELECT * FROM events WHERE status='pending' AND ${restHoldsSql} ORDER BY at,rowid`).all().map(readEventRow);
     return matched.size ? held.filter(event => !matched.has(event.id)) : held;
   }
@@ -883,7 +853,20 @@ export class Store {
   // Memory domain delegates
   memory(memoryId: string): Memory | undefined { return this.memories.memory(memoryId); }
   inspectMemoryWrite(input: Partial<MemoryInput>, limits?: DevelopmentLimits) { return this.memories.inspectMemoryWrite(input, limits); }
-  writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false, use?: MemoryUse): Memory { return this.memories.writeMemory(input, allowFiction, limits, keepDependents, use); }
+  // A failed database write cannot reliably record its own diagnostic in SQLite.
+  private failedMemoryWrites = 0;
+  get memoryWriteFailures() { return this.failedMemoryWrites; }
+  writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false, use?: MemoryUse): Memory {
+    try {
+      const memory = this.memories.writeMemory(input, allowFiction, limits, keepDependents, use);
+      this.failedMemoryWrites = 0;
+      return memory;
+    } catch (error) {
+      // Input validation and scope budgets are independent of storage availability.
+      if ((error as NodeJS.ErrnoException)?.code === 'ERR_SQLITE_ERROR') this.failedMemoryWrites++;
+      throw error;
+    }
+  }
   activeMemories(memoryIds: string[]): Set<string> { return this.memories.activeMemories(memoryIds); }
   revisionReach(memoryId: string): RevisionReach { return this.memories.revisionReach(memoryId); }
   noticeRevisions(revisions: { memory: Memory; reach: RevisionReach }[]) { return this.memories.noticeRevisions(revisions); }

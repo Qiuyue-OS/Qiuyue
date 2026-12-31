@@ -875,8 +875,8 @@ export class SemanticRecall implements SemanticSource {
         await this.embedMemory(memory, memoryLines(memory), this.embedder.model, this.controller.signal);
       } catch (error) {
         if (this.controller.signal.aborted) return;
-        if (this.rejects(error)) { this.rejected.add(memory.id); this.store.log('recall_error', { stage: 'memory', memoryId: memory.id, message: errorText(error) }); continue; }
-        this.fail(error, { stage: 'memory', memoryId: memory.id });
+        if (this.rejects(error)) { this.rejected.add(memory.id); this.store.log('recall_error', { stage: 'memory', memoryId: memory.id, model: this.embedder.model, message: errorText(error) }); continue; }
+        this.fail(error, { stage: 'memory', memoryId: memory.id, model: this.embedder.model, retryable: true });
         this.retryLater();
         return;
       }
@@ -978,7 +978,7 @@ export class SemanticRecall implements SemanticSource {
     if (!saved && !this.store.memoriesWithoutDescription(1, ids).length) return;
     return { saved, refused: false, asked: batch.length };
   }
-  private fail(error: unknown, detail: Record<string, string>) {
+  private fail(error: unknown, detail: Record<string, string | boolean>) {
     if (this.controller.signal.aborted) return;
     // One failure pauses message embedding for a minute, so an outage logs one error rather than one per message.
     this.pausedUntil = Date.now() + 60_000;

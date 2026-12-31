@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { developmentKinds, type Action, type EnvironmentEvent, type Memory } from '../domain.js';
+import { developmentKinds, type Action, type EnvironmentEvent, type Memory, type RestWatch } from '../domain.js';
 import { parseConversationRef, parsePersonRef, requireConversationRef } from '../identity.js';
-import { modelRequestTraceSql, nonEphemeralEventSql, parse } from './schema.js';
+import { modelRequestTraceSql, nonEphemeralEventSql, parse, unaddressedGroupSql } from './schema.js';
 
 type Row = Record<string, any>;
 
@@ -21,6 +21,43 @@ export function readSetting<T>(db: DatabaseSync, key: string, fallback?: T): T |
   const row = db.prepare('SELECT value FROM settings WHERE key=?').get(key);
   if (!row) return fallback;
   return parse<T>(row.value);
+}
+
+export function readRestUntil(db: DatabaseSync, now: number): number | null {
+  if (!readSetting(db, 'lifeEnabled', false)) return null;
+  const wake = db.prepare("SELECT due_at FROM wakes WHERE rest=1 AND status='pending' AND due_at>? ORDER BY due_at LIMIT 1").get(now);
+  return wake ? Number(wake.due_at) : null;
+}
+
+export function watchMatchedIds(db: DatabaseSync, now: number): Set<string> {
+  const watchRows = db.prepare("SELECT watch FROM wakes WHERE rest=1 AND status='pending' AND due_at>? AND watch IS NOT NULL").all(now);
+  if (!watchRows.length) return new Set();
+  const people = new Set<string>();
+  const conversations = new Set<string>();
+  const keywords: string[] = [];
+  for (const row of watchRows) {
+    let watch: RestWatch;
+    try { watch = parse<RestWatch>(row.watch); } catch { continue; }
+    for (const person of watch.people ?? []) people.add(person);
+    for (const chat of watch.conversations ?? []) conversations.add(chat);
+    for (const keyword of watch.keywords ?? []) {
+      const lower = keyword.toLowerCase();
+      if (lower && !keywords.includes(lower)) keywords.push(lower);
+    }
+  }
+  if (!people.size && !conversations.size && !keywords.length) return new Set();
+  const candidates = db.prepare(`SELECT id, text, actor_ref, conversation_ref, ambient_flag, coalesce(json_extract(source,'$.own'),0) AS own FROM events WHERE status='pending' AND ${unaddressedGroupSql}`).all();
+  const matched = new Set<string>();
+  for (const row of candidates) {
+    if (Number(row.own) === 1 || Number(row.ambient_flag) === 1) continue;
+    const actor = row.actor_ref ? String(row.actor_ref) : '';
+    const chat = row.conversation_ref ? String(row.conversation_ref) : '';
+    const text = String(row.text ?? '').toLowerCase();
+    if ((actor && people.has(actor)) || (chat && conversations.has(chat)) || (keywords.length && keywords.some(kw => text.includes(kw)))) {
+      matched.add(String(row.id));
+    }
+  }
+  return matched;
 }
 
 export function readEventRow(row: Row): EnvironmentEvent {

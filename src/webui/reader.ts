@@ -1,4 +1,5 @@
-import { CRITICAL_SCOPE_RATIO, readHealthState, WARNING_SCOPE_RATIO } from '../health.js';
+import { HEALTHY, type AttentionHealth } from '../attention-health.js';
+import { assessHealth, type HealthAssessment, readHealthState, scopeUnderPressure, WARNING_SCOPE_RATIO } from '../health.js';
 import { receiptReader } from '../store/receipts.js';
 import { CHATGPT, subscription } from '../oauth-store.js';
 import { createHash } from 'node:crypto';
@@ -9,7 +10,7 @@ import { databaseGuard, RestoreUnavailable } from '../store/database-lock.js';
 import { inspectChronicleMedia, unrelatedHeader } from './chronicle-media.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
-import { developmentKinds, isDevelopment, isMemoryKind, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type RestWatch, type Wake } from '../domain.js';
+import { isDevelopment, isMemoryKind, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type RestWatch, type Wake } from '../domain.js';
 import { effectiveStability, fadesWithTime, retrievability, recallDetail } from '../memory-strength.js';
 import { chooseImpressions, impressionPriority } from '../memory-visibility.js';
 import { residentDisplayName, type Config } from '../config.js';
@@ -269,18 +270,18 @@ export interface ModelUsageReport {
   };
 }
 
-export interface HealthReport {
+export interface HealthReport extends HealthAssessment {
+  health: AttentionHealth;
   billingMode?: 'subscription';
-  status: 'ok' | 'warn' | 'bad';
   checkedAt: number;
   db: { exists: boolean; path: string; bytes: number; walBytes: number; shmBytes: number; totalBytes: number };
-  pendingEvents: { pending: number; processing: number; oldestPendingAt: number | null; oldestPendingAgeMs: number | null; stalled: boolean };
+  pendingEvents: { pending: number; processing: number; held: number; eligible: number; oldestEligibleAgeMs: number; paused: boolean; restUntil: number | null; oldestPendingAt: number | null; oldestPendingAgeMs: number | null; stalled: boolean };
   scopeUsage: {
     limit: number;
     totalScopes: number;
     nearCapCount: number;
     criticalCount: number;
-    scopes: { scope: string; scopeName?: string; kind: string; charsUsed: number; limit: number; ratio: number; entryCount: number; status: 'ok' | 'warn' | 'bad' }[];
+    scopes: { scope: string; scopeName?: string; kind: string; charsUsed: number; limit: number; ratio: number; entryCount: number; refusedWrites: number; status: 'ok' | 'warn' }[];
   };
   unknownActions: { count: number };
   embeddingIndex: {
@@ -1560,10 +1561,10 @@ export class LifeReader {
     const dbMeta = { exists: existsSync(this.path), path: this.path, bytes, walBytes, shmBytes, totalBytes: bytes + walBytes + shmBytes };
 
     const empty: HealthReport = {
-      status: 'ok',
+      ...assessHealth({ stalled: false, health: HEALTHY }), health: HEALTHY,
       ...subscription(config?.model?.apiKeyEnv), checkedAt: now,
       db: dbMeta,
-      pendingEvents: { pending: 0, processing: 0, oldestPendingAt: null, oldestPendingAgeMs: null, stalled: false },
+      pendingEvents: { pending: 0, processing: 0, held: 0, eligible: 0, oldestEligibleAgeMs: 0, paused: false, restUntil: null, oldestPendingAt: null, oldestPendingAgeMs: null, stalled: false },
       scopeUsage: { limit: scopeLimit, totalScopes: 0, nearCapCount: 0, criticalCount: 0, scopes: [] },
       unknownActions: { count: 0 },
       embeddingIndex: { enabled: embeddingEnabled, model: embeddingModel, recallableTotal: 0, indexedCount: 0, unindexedCount: 0, unindexedSamples: [], rejectedMemories: [], recentRecallErrors: 0 },
@@ -1572,47 +1573,27 @@ export class LifeReader {
     };
 
     return this.read(db => {
-      const { pendingBacklog, stalled, scopes, criticalCount, unknownActions } = readHealthState(db, now, scopeLimit);
+      db.exec('BEGIN');
+      const { health, pendingBacklog, stalled, scopes, criticalCount, scopeFull, unknownActions, index } = readHealthState(db, now, config);
       const nearCapCount = scopes.filter(scope => scope.ratio >= WARNING_SCOPE_RATIO).length;
-      const scopeRows = scopes.slice(0, 40).map(({ entries, usedChars, capChars, ratio, ...scope }) => ({
-        ...scope, entryCount: entries, charsUsed: usedChars, limit: capChars, ratio,
-        status: ratio >= CRITICAL_SCOPE_RATIO ? 'bad' as const : ratio >= WARNING_SCOPE_RATIO ? 'warn' as const : 'ok' as const,
-      }));
+      const scopeRows = scopes.slice(0, 40).map(item => {
+        const { entries, usedChars, capChars, ...scope } = item;
+        return { ...scope, entryCount: entries, charsUsed: usedChars, limit: capChars,
+          status: scopeUnderPressure(item) ? 'warn' as const : 'ok' as const };
+      });
 
-      // Unindexed & rejected memories
-      const recallableRows = db.prepare(`SELECT id, kind, title, created_at FROM memories WHERE active=1 AND kind NOT IN (${developmentKinds.map(() => '?').join(',')}) ORDER BY created_at DESC`).all(...developmentKinds);
-      const indexedSet = new Set(
-        (embeddingModel
-          ? db.prepare('SELECT DISTINCT memory_id FROM memory_vectors WHERE model=?').all(embeddingModel)
-          : db.prepare('SELECT DISTINCT memory_id FROM memory_vectors').all()
-        ).map(row => String(row.memory_id)),
-      );
-      const unindexed = recallableRows.filter(row => !indexedSet.has(String(row.id)));
-      const unindexedSamples = unindexed.slice(0, 20).map(row => ({
-        id: String(row.id), kind: String(row.kind), title: String(row.title), createdAt: Number(row.created_at),
+      const unindexedSamples = index.unindexedCount ? db.prepare(`
+        SELECT id, kind, title, created_at FROM memories WHERE active=1
+          AND NOT EXISTS (SELECT 1 FROM memory_vectors v WHERE v.memory_id=memories.id AND v.model=?)
+        ORDER BY created_at DESC LIMIT 20`).all(embeddingModel).map(row => ({
+          id: String(row.id), kind: String(row.kind), title: String(row.title), createdAt: Number(row.created_at),
+        })) : [];
+      const recentRecallErrors = Number(db.prepare("SELECT count(*) AS n FROM trace WHERE kind='recall_error' AND at>=?")
+        .get(now - 7 * 86_400_000)!.n);
+      const rejectedMemories = index.failures.slice(0, 20).map(row => ({
+        memoryId: String(row.id), kind: String(row.kind), title: String(row.title), at: Number(row.at),
+        message: String(row.message ?? 'Embedding failed').slice(0, 240), active: true,
       }));
-
-      const recallErrorRows = db.prepare("SELECT at, data FROM trace WHERE kind='recall_error' ORDER BY id DESC LIMIT 200").all();
-      const sevenDaysAgo = now - 7 * 86_400_000;
-      let recentRecallErrors = 0;
-      const rejectedById = new Map<string, { memoryId: string; message: string; at: number }>();
-      for (const row of recallErrorRows) {
-        const at = Number(row.at);
-        if (at >= sevenDaysAgo) recentRecallErrors++;
-        const data = safeParse<Record<string, any>>(row.data, {});
-        if (data.stage === 'memory' && typeof data.memoryId === 'string' && !rejectedById.has(data.memoryId)) {
-          rejectedById.set(data.memoryId, { memoryId: data.memoryId, message: String(data.message ?? 'Rejected during embedding').slice(0, 240), at });
-        }
-      }
-      const rejectedMemories: HealthReport['embeddingIndex']['rejectedMemories'] = [];
-      const rejected = db.prepare('SELECT title, kind FROM memories WHERE id=? AND active=1');
-      for (const entry of rejectedById.values()) {
-        if (indexedSet.has(entry.memoryId)) continue;
-        const mem = rejected.get(entry.memoryId);
-        if (!mem) continue;
-        rejectedMemories.push({ ...entry, title: String(mem.title), kind: String(mem.kind), active: true });
-        if (rejectedMemories.length === 20) break;
-      }
 
       // 0-recall aging experiences
       const thresholdDays = 14;
@@ -1640,33 +1621,22 @@ export class LifeReader {
       const activeTotal = Object.values(byKind).reduce((a, b) => a + b, 0);
       const historicalTotal = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=0').get()?.n ?? 0);
 
-      let status: 'ok' | 'warn' | 'bad' = 'ok';
-      if (criticalCount > 0 || stalled) {
-        status = 'bad';
-      } else if (
-        nearCapCount > 0
-        || rejectedMemories.some(r => r.active !== false)
-        || (embeddingEnabled && unindexed.length > 0)
-        || pendingBacklog.total > 20
-        || agingRows.length > 25
-      ) {
-        status = 'warn';
-      }
-
       return {
-        status,
+        ...assessHealth({ stalled, health, scopeFull, indexFailed: index.failures.length > 0 }), health,
         ...subscription(config?.model?.apiKeyEnv), checkedAt: now,
         db: dbMeta,
         pendingEvents: { pending: pendingBacklog.total, processing: pendingBacklog.processing, stalled,
+          held: pendingBacklog.held, eligible: pendingBacklog.eligible, oldestEligibleAgeMs: pendingBacklog.oldestEligibleAgeMs,
+          paused: pendingBacklog.paused, restUntil: pendingBacklog.restUntil,
           oldestPendingAt: pendingBacklog.oldestPendingAt, oldestPendingAgeMs: pendingBacklog.total ? pendingBacklog.oldestPendingAgeMs : null },
         scopeUsage: { limit: scopeLimit, totalScopes: scopes.length, nearCapCount, criticalCount, scopes: scopeRows },
         unknownActions,
         embeddingIndex: {
           enabled: embeddingEnabled,
           model: embeddingModel,
-          recallableTotal: recallableRows.length,
-          indexedCount: recallableRows.length - unindexed.length,
-          unindexedCount: unindexed.length,
+          recallableTotal: index.totalMemories,
+          indexedCount: index.indexedMemories,
+          unindexedCount: index.unindexedCount,
           unindexedSamples,
           rejectedMemories,
           recentRecallErrors,
