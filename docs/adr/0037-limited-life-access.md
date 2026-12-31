@@ -13,6 +13,6 @@ A limited session has an explicit allowlist of page assets and Life operations. 
 ## Consequences
 
 - Pair only a device you control. A paired browser can read the conversation and send as its existing participant. This is unsuitable as an invitation to another person or as a multi-tenant identity system.
-- Only confirmed social sends and explicitly linked, visible sources contribute to a story. Bounded lookups may omit older or unverifiable entries. Shared works can outlive the recent chat window. Rebuilding from retained records avoids an additional persistent copy during forgetting.
+- Only confirmed social sends and explicitly linked, visible sources contribute to a story. Bounded lookups may omit older or unverifiable entries. Shared works can outlive the recent chat window. Rebuilding from retained records keeps each story subject to the current visibility checks.
 - The server exposes coarse presence signals. Each room illustration is decorative. Unshared work, private activity text and tool inputs remain private.
 - The default local binding, the requirement for a trusted tunnel from another machine, and the separate operator workbench remain in place. Connections do not establish a cloud relay or a background mobile push service.

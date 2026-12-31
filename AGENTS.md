@@ -32,4 +32,6 @@ Review findings must identify problems introduced by the change. Distinguish ver
 
 - Runtime control stays in the administrative interface. Ordinary chat messages, including the operator's, remain social requests; preserve pause semantics and operator control of the core persona (ADR-0003).
 - Preserve unknown action outcomes. A timeout, cancellation, or restart does not prove failure; verify the outcome before repeating an external action (ADR-0008).
-- Memory deletion must also handle dependent indexes, summaries, and understanding so deleted content cannot reappear through recall (ADR-0003).
+- Fading affects spontaneous recall and detail. Keep deliberate lookup, continuing state and outstanding commitments available. Automatic presentation alone never reinforces a memory ([ADR-0041](docs/adr/0041-fade-and-reinforce-memories.md)).
+- Preserve history and evidence when weakening, retiring, revising or restoring a memory. Keep retired and superseded entries out of current understanding. Do not introduce permanent forgetting or cascading deletion across Apps. Rediscovery from retained evidence is allowed ([ADR-0042](docs/adr/0042-revise-and-retire-memories-without-erasing-history.md)).
+- Keep storage retention and App-owned deletion independent of memory changes. During migration, honor prior deletions and finish pending cleanup before releasing its snapshot safeguards (ADR-0042).

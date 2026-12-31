@@ -2,7 +2,7 @@
 
 ## Decision
 
-The operator controls the [core persona](0003-separate-runtime-control-from-social-requests.md), including identity, values and initial preferences. The Agent develops its own habits, practices and impressions through experience. It cannot edit the persona. If they conflict, the persona takes precedence. The operator can inspect, correct, revert or forget what the Agent has learned.
+The operator controls the [core persona](0003-separate-runtime-control-from-social-requests.md), including identity, values and initial preferences. The Agent develops its own habits, practices and impressions through experience. It cannot edit the persona. If they conflict, the persona takes precedence. The operator can inspect, weaken, retire, correct or restore what the Agent has learned ([ADR-0042](0042-revise-and-retire-memories-without-erasing-history.md)).
 
 The default social guidance treats the Agent as an ordinary participant. Its relationships, the mood of the conversation and its own wishes guide whether it joins in. Silence is normal. Respect people's expressed boundaries. The operator can set [behavior preferences](0020-a-management-page-apart-from-the-daemon.md). [Conversation policies](0030-conversation-action-policies-and-ignored-actors.md) still constrain what the Agent can do.
 
@@ -12,9 +12,9 @@ The default social guidance treats the Agent as an ordinary participant. Its rel
 - A **practice** describes what people do together. Understanding a group's customs leaves the Agent free to choose which ones to adopt.
 - An **impression** describes a person and their relationship with the Agent. A request from one person belongs here. It cannot establish a rule for everyone.
 
-Habits and impressions require external evidence. The Agent's own messages, notes, previous judgments and the program's reminders cannot establish them on their own. A cited memory carries its original evidence. A group practice needs support from several people. A single tease or mistake cannot establish a lasting pattern. The Agent judges the pattern from the record. The Kernel checks evidence and preserves source links for correction and deletion.
+Habits and impressions require external evidence. The Agent's own messages, notes, previous judgments and the program's reminders cannot establish them on their own. A cited memory carries its original evidence. A group practice needs support from several people. A single tease or mistake cannot establish a lasting pattern. The Agent judges the pattern from the record. The Kernel checks evidence and preserves source links for review and correction.
 
-Each entry covers one thing. Habits and practices apply globally or to a particular conversation. Relevant entries are supplied directly with the current state, including during review. For people with many entries, the most important impressions appear in full and the rest are available by title. This keeps everyday knowledge available across restarts and limits how much a single revision changes. See [ADR-0025](0025-keep-each-habit-and-practice-as-an-entry-that-says-one-thing.md) and [ADR-0026](0026-keep-what-is-known-of-a-person-as-entries-and-list-the-rest-by-title.md).
+Each entry covers one thing. Habits and practices apply globally or to a particular conversation. Relevant entries are supplied directly with the current state, including during review. [Fading](0041-fade-and-reinforce-memories.md) helps determine which impressions appear in full, which supply a cue and which stay out of ordinary conversation. This keeps everyday knowledge available across restarts and limits how much a single revision changes. See [ADR-0025](0025-keep-each-habit-and-practice-as-an-entry-that-says-one-thing.md) and [ADR-0026](0026-keep-what-is-known-of-a-person-as-entries-and-list-the-rest-by-title.md).
 
 ## Review
 

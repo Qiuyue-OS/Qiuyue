@@ -12,6 +12,8 @@ The review's part changes with this. It is told which memories were kept in conv
 
 In a synthetic four-message trial with simulated replies (covering a personal fact, a style remark, a request about voice messages, and a plain greeting), the conversation model replied and called `remember` in the same batch on the three substantive messages while keeping nothing on the greeting, filing the style remark under the person who made it per ADR-0012; default fields remain available because they carry no extra cost when omitted.
 
+Default citations are a starting point for checking a memory against the record. Co-occurrence in one observation gives no independent confirmation and grants no authority to remove another event. A review may find fresh evidence for an understanding. Merely reading or rewording it during review gives no [reinforcement](0041-fade-and-reinforce-memories.md). The Agent may [retire](0042-revise-and-retire-memories-without-erasing-history.md) any kind of memory while preserving its history.
+
 Every `remember` now leaves a `remembered` line in the trace saying whether it came from a conversation or a review and which fields were left to defaults, so the share kept in conversation can be counted before and after a deployment. The conversation model may be weaker than the review's and keep too much; the bounds on entries limit how much, and the review's check is what stands behind their quality.
 
 The instructions and the `remember` tool change, so a deploy starts a new working context.
