@@ -1,6 +1,6 @@
 import { DEEPSEEK, DeepSeekTurnInterrupted } from './deepseek-store.js';
 import { CHATGPT, credentialReady, subscription } from './oauth-store.js';
-import { bindModelSession, SubscriptionPolicy, type BoundModelSession } from './subscription.js';
+import { SubscriptionPolicy } from './subscription.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
@@ -10,19 +10,18 @@ import { ThoughtTimeoutError } from './attention-health.js';
 import { classifyError } from './failure-policy.js';
 import { systemInstructions } from './prompts.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
-import { startsRunAction, toolExecution, type Monitor } from './monitor.js';
-import type { Action, EnvironmentEvent, Memory, Observation } from './domain.js';
-import { eventChat, ambientEvent, ownEvent } from './domain.js';
+import { toolExecution, type Monitor } from './monitor.js';
+import type { Action, EnvironmentEvent, Observation } from './domain.js';
+import { eventChat } from './domain.js';
 import { Store, digest } from './store.js';
-import { containsSensitiveHeaderPattern, legacyChatDelivery, redactActionRecord } from './store/conversations.js';
+import { legacyChatDelivery, redactActionRecord } from './store/conversations.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
 import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
-import { memoriesInView, memoriesInViewAsync, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
-import { recalledEntries, type RecallEntry } from './recall-presentation.js';
+import { memoriesInView, memoriesInViewAsync, type MemoryView, type SemanticRecall } from './recall.js';
 import {
   buildObservationMessage,
   buildRuntimeSnapshot,
@@ -30,61 +29,14 @@ import {
   snapshotForTail,
   runtimeMessage,
   shownRuntimeSnapshot,
-  stableJson,
 } from './brain-observation.js';
-import { ContextCompactor, foldThoughtMessages, isPayloadTooLarge, type ModelRequest } from './brain-compaction.js';
+import { ContextCompactor, foldThoughtMessages, isPayloadTooLarge } from './brain-compaction.js';
+import { ChatHistory } from './brain-loops.js';
+import { recordRequestFinished } from './brain-requests.js';
+import { BrainRun } from './brain-run.js';
+import { ThoughtXray } from './brain-xray.js';
 
-/** Tools whose own execution checks live state for no-op updates (so A -> B -> A remains allowed in one thought). */
-const stateCheckedTools = new Set(['set_activity', 'update_pursuit', 'link_person', 'unlink_person']);
-/** Cross-thought sliding window and silent-only use threshold for blocking runaway non-chat tool loops (ADR-0024). */
-const SNOWBALL_WINDOW = 6;
-const SNOWBALL_THRESHOLD = 4;
 const OMITTED_LOOKUP = 'The provider refused this content, so it was left out. Answer without it or look elsewhere.';
-
-/** A corrected page request can repair the same lookup. Split ID batches
- * repair only the memories actually returned, never an unrelated read. */
-function reviewTargets(store: Store, result: ToolResultMessage, args: Record<string, unknown>): unknown[] {
-  const eventId = () => {
-    if (typeof args.id !== 'string') return args.id;
-    try { return store.resolve(args.id); }
-    catch { return args.id; } // An unknown or ambiguous reference still has its own unresolved lookup.
-  };
-  switch (result.toolName) {
-    case 'read_chat_record': return [[args.conversation, args.person, args.query]];
-    case 'read_event': return [eventId()];
-    case 'read_context':
-    case 'inspect_actions': return [args.id];
-    case 'view_event_image': {
-      const url = typeof args.url === 'string' ? args.url.replaceAll('&amp;', '&') : args.url;
-      // Without a selector only a single image can be opened, at index zero.
-      return [[eventId(), args.index ?? (url == null ? 0 : undefined), url ?? undefined]];
-    }
-    case 'view_event_media': return [[eventId(), args.index ?? 0]];
-    case 'recall': {
-      const ids = [args.id, ...(Array.isArray(args.ids) ? args.ids : [])].filter(id => typeof id === 'string' && id);
-      if (ids.length) return result.isError ? ids : recalledEntries(result).map(entry => entry.id);
-      if (args.scope) return [{ scope: args.scope }];
-      break;
-    }
-  }
-  return [args];
-}
-
-function addInterval(ranges: [number, number][], start: number, end: number) {
-  ranges.push([start, end]);
-  ranges.sort((a, b) => a[0] - b[0]);
-  let write = 0;
-  for (let i = 1; i < ranges.length; i++) {
-    const prev = ranges[write]!, cur = ranges[i]!;
-    if (cur[0] <= prev[1]) prev[1] = Math.max(prev[1], cur[1]);
-    else ranges[++write] = cur;
-  }
-  ranges.length = write + 1;
-}
-
-function coversInterval(ranges: readonly [number, number][], start: number, end: number): boolean {
-  return ranges.some(([a, b]) => a <= start && end <= b);
-}
 
 export interface Brain {
   readonly streaming: boolean;
@@ -191,196 +143,46 @@ function historyRedactor(secrets: readonly string[]) {
   return { matches, serialize, clean };
 }
 
-/** Project the current thought, never the model's output, tool arguments or full runtime snapshot. */
-class ThoughtXray {
-  private readonly startedAt = Date.now();
-  private readonly tools = new Set<string>();
-  private readonly running = new Set<string>();
-  private readonly actions = new Map<string, Action['status']>();
-  private readonly written = new Set<string>();
-  private readonly unsubscribe: () => void;
-  private requestCount = 0;
-  private prepared = false;
-  private forgotten = false;
-  preemptedByEventId?: string;
-
-  constructor(private store: Store, private runId: string, private secrets: RedactionSecrets) {
-    this.unsubscribe = store.subscribe(notice => {
-      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') this.forgotten = true;
-      if (notice.kind === 'trace' && notice.name === 'model_request_started'
-        && (notice.data as ModelRequest).runId === this.runId) this.requestCount++;
-      if (!this.running.size || this.forgotten) return;
-      if (notice.kind === 'action' && (this.actions.has(notice.action.id) || startsRunAction(notice.action, this.runId, this.running))) {
-        this.actions.set(notice.action.id, notice.action.status);
-      }
-      if (notice.kind === 'trace' && notice.name === 'remembered') {
-        const { id, where } = notice.data as { id?: string; where?: string };
-        if (where === 'conversation' && id) this.written.add(id);
-      }
-    });
-  }
-
-  private emit(payload: Record<string, unknown>) {
-    // Like the live display, telemetry cannot change the outcome of an action.
-    try { this.store.log('thought_xray', payload); } catch {}
-  }
-
-  private redact(text: string) {
-    if (containsSensitiveHeaderPattern(text)) return '<REDACTED>';
-    text = redactKnownValues(text, readRedactionSecrets(this.secrets));
-    // A matched line may itself quote headers, JSON or a data URL. Withhold the
-    // entire field instead of guessing where a multi-part credential ends.
-    if (/\b(?:Bearer|Basic)\s+\S+|\bsk-[\w-]+|\b(?:api[_-]?key|(?:access[_-]?|refresh[_-]?)?token|password|secret|authorization|cookie|credential|session[_-]?key|thinking|reasoning)["']?\s*[:=]|<\s*(?:think(?:ing)?|analysis|reasoning)\b/i.test(text)) return '<REDACTED>';
-    return text.replace(/(?:data:[\w+./-]+;base64,|base64:\/\/)[a-z\d+/=]+|[a-z\d+/]{80,}={0,2}/gi, '[media]')
-      .replace(/[\x00-\x1f\x7f]/g, ' ').trim();
-  }
-
-  private summary(text: string) {
-    return [...this.redact(text)].slice(0, 120).join('');
-  }
-
-  prepare(runtime: RuntimeSnapshot, observations: EnvironmentEvent[], scores: ReadonlyMap<string, number>) {
-    if (this.prepared || this.forgotten) return;
-    this.prepared = true;
-    // Keep the JSON below the live display's string limit even in large contexts.
-    const entries = (key: string) => (runtime[key] as (Partial<Memory> & { id: string; matchedLine?: string })[]).slice(0, 12);
-    const title = (item: { id: string; title?: string }) => ({ id: item.id, title: this.summary(item.title ?? this.store.memory(item.id)?.title ?? '') });
-    this.emit({
-      stage: 'prepared', runId: this.runId,
-      observationEventIds: observations.map(event => event.id),
-      conversations: [...new Set(observations.map(eventChat).filter((ref): ref is string => Boolean(ref)).map(ref => this.redact(ref)))],
-      recalled: entries('recalled').map(item => ({
-        ...title(item), kind: item.kind,
-        ...(scores.has(item.id) ? { similarity: scores.get(item.id) } : {}),
-        ...(item.matchedLine ? { matchedLine: this.summary(item.matchedLine) } : {}),
-      })),
-      activeDevelopment: {
-        habits: entries('myHabits').map(title),
-        practices: entries('practices').map(title),
-        impressions: entries('impressions').map(item => ({ ...title(item), scope: this.summary(item.scope ?? '') })),
-      },
-      impressionIndexCount: (runtime.impressionIndex as unknown[]).length,
-      activePursuits: entries('pursuits').map(title),
-    });
-  }
-
-  startTool(id: string, name: string) {
-    this.running.add(id);
-    this.tools.add(this.summary(name));
-  }
-
-  endTool(id: string, details: unknown) {
-    if (!this.running.delete(id)) return;
-    // A reused receipt may not cause a new ledger notification. Keep model
-    // tool-call IDs separate from the ledger IDs used to recognize later updates.
-    const outcome = (details as { outcome?: unknown } | undefined)?.outcome;
-    if (outcome === 'unknown' || outcome === 'pending' || outcome === 'failed' || outcome === 'success') {
-      this.actions.set(`tool:${id}`, outcome);
-    }
-  }
-
-  settle(result: 'done' | 'error' | 'interrupted', turnLimit: boolean) {
-    this.unsubscribe();
-    if (this.forgotten) return;
-    const states = [...this.actions.values()];
-    const outcome = states.some(state => state === 'unknown' || state === 'pending') ? 'unknown'
-      : result !== 'done' ? result : this.preemptedByEventId ? 'preempted'
-      : states.includes('failed') ? 'error' : states.includes('success') ? 'acted' : turnLimit ? 'turn_limit' : 'silent';
-    const memoriesWritten = [...this.written].slice(0, 40).flatMap(id => {
-      const memory = this.store.memory(id);
-      return memory ? [{ id: memory.id, kind: memory.kind, title: this.summary(memory.title) }] : [];
-    });
-    this.emit({
-      stage: 'settled', runId: this.runId, outcome, actionKinds: [...this.tools], memoriesWritten,
-      ...(this.preemptedByEventId ? { preemptedByEventId: this.preemptedByEventId } : {}),
-      durationMs: Math.max(0, Date.now() - this.startedAt), requestCount: this.requestCount,
-    });
-  }
-}
-
 export class PiBrain implements Brain {
+  /** Pi keeps the transcript, loaded tools and provider session between thoughts (ADR-0004). */
   readonly agent: Agent;
-  thought: ThoughtContext = { generation: 0, sources: new Set(), triggers: new Set(), lifeOnly: true };
-  private controller = new AbortController();
-  private seen = new Set<string>();
-  /** The tools the reply being carried out calls. */
-  private batch: string[] = [];
-  private batchNeedsFollowUp = false;
-  /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
-  private repeatedCalls = new Set<string>();
-  /** Last observed advancing cursor for sequential read-only stateful readers, keyed by call signature. */
-  private callCursors = new Map<string, string>();
-  /** Stateful continuation keys already executed in the current assistant batch, blocking same-batch duplicates. */
-  private batchContinuationKeys = new Set<string>();
-  private inFlightCalls = new Set<string>();
-  private inFlightKeys = new Map<string, string>();
-  private failedReviewReads = new Map<string, string>();
-  /** Next contiguous offset, zero for a preview only, null once the whole memory was presented. */
-  private readThrough = new Map<string, number | null>();
-  /** Presented byte-slice ranges of archived recall records read via read_context during a review. */
-  private readContextProgress = new Map<string, { ranges: [number, number][]; applied: Set<number> }>();
-  /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
-  private noopCalls = new Set<string>();
-  /** Tool call IDs in this thought that only looked something up, and those of every other call; a thought of lookups alone leaves none of them (ADR-0024). */
-  private lookupCalls = new Set<string>();
-  private otherCalls = new Set<string>();
-  /** Recent chat-triggered observations' tool summaries for cross-thought snowball loop detection (ADR-0024). */
-  private recentChatThoughts: { actedChat: boolean; tools: Set<string> }[] = [];
-  private thoughtActedChat = false;
-  private thoughtSnowballTools = new Set<string>();
-  /** Tools that tripped the snowball breaker and should be unloaded on compaction if deferred. */
-  private loopingTools = new Set<string>();
-  /** Memories this thought has already been counted as calling to mind. */
-  private broughtToMind = new Set<string>();
-  /** Spontaneous recollections staged for the prepared request; committed only after a turn completes cleanly. */
-  private pendingRecalls = new Map<string, number>();
-  /** Cached Stage-2 reranked recollections for the current observation set so multi-turn tool loops do not re-call the reranker. */
-  private rerankCache?: { key: string; recalled: Recollection[] };
-  private personGroupSplit = false;
-  private turns = 0;
-  private runId = '';
-  private xray?: ThoughtXray;
-  private observations: EnvironmentEvent[] = [];
+  // Idle compaction uses the last observations and sources. The scheduler reads review handoffs after review returns.
+  private state: BrainRun | Pick<BrainRun, 'thought' | 'observations'> = {
+    thought: { generation: 0, sources: new Set(), triggers: new Set(), lifeOnly: true },
+    observations: [],
+  };
+  /** The identity and management generation decide when to replace the entire working context. */
+  private identity: string;
   private contextGeneration = -1;
-  private freshContext = false;
+  private sessionId: string = crypto.randomUUID();
+  /** Measured usage and the last runtime frame are the baseline for the next request, even after a restart. */
+  private readonly meter = new TokenMeter();
   private runtimeSnapshot?: RuntimeSnapshot;
+  // An unlink on the last turn still needs to withdraw detached impressions in the next delta.
+  private personGroupSplit = false;
   // An idle replacement or a rejected request can persist inputs before a decision uses them.
   // Track the actual messages, so a later cut cannot transfer discarded candidates.
-  private pendingInputs = new Set<AgentMessage>();
-  private requestSources = new Set<string>();
+  private readonly pendingInputs = new Set<AgentMessage>();
+  // Rescan the shared archive and cached prefix only when the set of secrets changes.
   private checkedSecrets: readonly string[] = [];
-  private readonly meter = new TokenMeter();
-  private identity: string;
-  private pendingRequest: AgentMessage[] = [];
-  private pendingRoute = '';
-  private compactions: Record<string, unknown>[] = [];
-  private readonly stream: StreamFn;
-  private readonly compactor: ContextCompactor;
-  /** Where the thought is: preparing a model request, waiting on the model, or acting on its answer. */
-  private phase: 'idle' | 'preparing' | 'calling' | 'acting' = 'idle';
-  /** Chats this thought has acted in or was started from (ADR-0002). */
-  private engaged = new Set<string>();
-  /** Chats where an addressed message arrived while tools ran; actions there not yet started are stale. */
-  private stale = new Set<string>();
-  private preempted = false;
-  private skipped = false;
+  /** Silent chat loops span several thoughts and mark tools for later unloading at compaction (ADR-0024). */
+  private readonly history: ChatHistory;
   /** Preemptions since a decision was last carried out as made. */
   private preemptions = 0;
-  private callStartedAt = 0;
-  private activeRequest?: ModelRequest;
-  private subscriptionSession?: BoundModelSession;
+  /** Subscription refusals and an in-progress background summary can outlast the thought that started them. */
   private readonly policy = new SubscriptionPolicy();
-  /** Only ledger outcomes from the current turn's own tool invocations. */
-  private readonly actionCalls = new Set<string>();
-  /** The thought as it stood after its last completed turn, which a later failed call does not undo (ADR-0024). */
-  private completed?: { messages: AgentMessage[]; seen: string[]; sources: string[]; pendingInputs?: number[]; compactions: number; anchor: ContextCheckpoint['anchor']; turns: number };
-  private lastCallId?: string;
-  private sessionId: string = crypto.randomUUID();
-  private lastAssistant?: AssistantMessage;
-  /** Consecutive turns in the active thought whose reply held only unnamed tool calls. */
-  private invalidToolTurns = 0;
-  private invalidToolError?: string;
-  private readonly summaryBackend?: { model: Model<any>; stream: StreamFn };
+  private readonly compactor: ContextCompactor;
+
+  get thought() { return this.state.thought; }
+  set thought(value: ThoughtContext) { this.state.thought = value; }
+
+  private get active() { return this.state instanceof BrainRun ? this.state : undefined; }
+
+  private requireRun() {
+    const run = this.active;
+    if (!run) throw new Error('No active thought or review.');
+    return run;
+  }
 
   constructor(
     private config: Config,
@@ -406,35 +208,35 @@ export class PiBrain implements Brain {
     // Audio, video and documents in the context leave as each model's transport takes them (ADR-0029).
     const loading = (send: StreamFn): StreamFn => withMedia(tools.loading.enabled ? withToolLoader(send, FIND_TOOLS) : send);
     const stream = loading(transport);
-    this.stream = stream;
     const summary = compactionBackend ?? (config.compaction.model ? createModelBackend(use.compaction, credential, { requireVision: false, modelIdleTimeoutMs: config.limits.modelIdleTimeoutMs }) : undefined);
-    this.summaryBackend = summary && { model: summary.model, stream: loading(summary.stream) };
+    const summaryBackend = summary && { model: summary.model, stream: loading(summary.stream) };
     if (!model.input.includes('image')) throw new Error('Select a model that supports image input.');
     tools.perceiveWith(model);
     this.identity = contextIdentity(config, tools);
+    this.history = new ChatHistory(owner, tools);
     this.compactor = new ContextCompactor({
-      config, store, owner, credential, meter: this.meter, stream: this.stream, summaryBackend: this.summaryBackend,
+      config, store, owner, credential, meter: this.meter, stream, summaryBackend,
       getIdentity: () => this.identity,
       getSessionId: () => this.sessionId,
-      getSubscription: () => this.subscriptionSession,
+      getSubscription: () => this.active?.requests.session,
       getThought: () => this.thought,
-      getRunId: () => this.runId,
-      getCompactions: () => this.compactions,
-      canSummarize: () => this.remainingCalls() > 1,
+      getRunId: () => this.requireRun().runId,
+      getCompactions: () => this.requireRun().compactions,
+      canSummarize: () => this.requireRun().requests.remaining > 1,
       setRuntimeSnapshot: (snapshot, message) => { this.runtimeSnapshot = snapshot; this.pendingInputs.add(message); },
       pendingInputs: this.pendingInputs,
-      startRequest: (target, purpose, attempt) => this.startRequest(target, purpose, attempt),
-      finishRequest: (response, aborted) => this.finishRequest(response, aborted),
-      recordRequestFinished: (request, response, aborted) => this.recordRequestFinished(request, response, aborted),
+      startRequest: (target, purpose, attempt) => this.requireRun().requests.start(target, purpose, attempt),
+      finishRequest: (response, aborted) => this.requireRun().requests.finish(response, aborted),
+      recordRequestFinished: (request, response, aborted) => recordRequestFinished(store, request, response, aborted),
       notifyCompacting: () => this.display(monitor => monitor.requestStarted('compacting')),
       runtimeContext: thinking => this.runtimeContext(thinking),
       imageViewer: label => this.tools.plugins.imageViewer(label) ?? stillViewer(label),
       deferredToolNames: () => new Set(this.tools.deferred().map(item => item.name)),
-      blockedLoopTools: () => new Set(this.loopingTools),
+      blockedLoopTools: () => new Set(this.history.loopingTools),
       syncDeclaredTools: (messages, unloaded) => {
         this.tools.loading.restore(getCurrentTools(toModelMessages(messages)).map(tool => tool.name));
         this.agent.state.tools = this.declaredTools();
-        for (const name of unloaded) this.loopingTools.delete(name);
+        for (const name of unloaded) this.history.loopingTools.delete(name);
       },
     });
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
@@ -445,12 +247,13 @@ export class PiBrain implements Brain {
       thinkingBudgets: use.thinking.thinkingBudgets,
       maxRetryDelayMs: use.thinking.maxRetryDelayMs ?? 60_000,
       streamFn: async (target, context, options) => {
-        const session = this.subscriptionSession;
+        const run = this.requireRun();
+        const session = run.requests.session;
         if (session) await session.wait(options?.signal);
         // Snapshot only current-run observations in Pi's prepared input. Queued steering
         // and earlier checkpoints are not new input. Record these IDs only at HTTP dispatch.
-        const batches = session?.deepSeekGeneration ? this.pendingRequest.flatMap(message =>
-          message.role === 'observation' && this.seen.has(message.batchId) ? [message.batchId] : []) : undefined;
+        const batches = session?.deepSeekGeneration ? run.pendingRequest.flatMap(message =>
+          message.role === 'observation' && run.seen.has(message.batchId) ? [message.batchId] : []) : undefined;
         return stream(target, context, {
           ...options,
           ...(session && this.policy.options(session, use.thinking, batches)),
@@ -465,56 +268,43 @@ export class PiBrain implements Brain {
       // What a thought has loaded is declared from its next turn on; Pi writes the change into the transcript.
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
       beforeToolCall: async ({ toolCall, args }, signal) => {
-        if (this.subscriptionSession) await this.subscriptionSession.wait(signal);
-        (isLookup(this.tools, toolCall.name) ? this.lookupCalls : this.otherCalls).add(toolCall.id);
+        const run = this.requireRun();
+        if (run.requests.session) await run.requests.session.wait(signal);
+        (isLookup(this.tools, toolCall.name) ? run.lookupCalls : run.otherCalls).add(toolCall.id);
         return (await this.skipStale(toolCall.name, args))
-          ?? this.skipSnowball(toolCall.id, toolCall.name)
-          ?? this.skipRepeated(toolCall.id, toolCall.name, args);
+          ?? run.loops.before(toolCall.id, toolCall.name, args, run.batch);
       },
       // A batch ends the thought when every call in it does. Something remembered beside a message sent is part of that reply, not a reason to decide again (ADR-0028).
       afterToolCall: async ({ toolCall, args, isError, result }) => {
-        const key = this.inFlightKeys.get(toolCall.id) ?? `${toolCall.name}:${stableJson(args)}`;
-        this.inFlightKeys.delete(toolCall.id);
-        this.inFlightCalls.delete(key);
+        const run = this.requireRun();
+        const key = run.loops.release(toolCall.id, toolCall.name, args);
         if (isError) return;
         const normalized = await normalizeImageBlocks(result.content, this.agent.state.model);
         const contentPatch = normalized.changed ? { content: normalized.content } : undefined;
         // A find_tools that loaded a tool changed what is declared, and its result is where the declaration stands.
-        if (toolCall.name === FIND_TOOLS && (result.details as { loaded?: unknown } | undefined)?.loaded === true) { this.lookupCalls.delete(toolCall.id); this.otherCalls.add(toolCall.id); }
+        if (toolCall.name === FIND_TOOLS && (result.details as { loaded?: unknown } | undefined)?.loaded === true) { run.lookupCalls.delete(toolCall.id); run.otherCalls.add(toolCall.id); }
         if ((result.details as { noop?: unknown } | undefined)?.noop === true) {
-          this.noopCalls.add(toolCall.id);
+          run.loops.noopCalls.add(toolCall.id);
           return { ...contentPatch, terminate: true };
         }
-        if (this.tools.plugins.endsThought(toolCall.name, result.details)) {
-          this.thoughtActedChat = true;
-        } else if (this.isSnowballCandidate(toolCall.name)) {
-          this.thoughtSnowballTools.add(toolCall.name);
-        }
-        if (!this.repeatable(toolCall.name, args, result.details)) {
-          const nextCursor = this.continuationCursor(toolCall.name, args, result);
-          if (nextCursor !== undefined && this.callCursors.get(key) !== nextCursor) {
-            this.callCursors.set(key, nextCursor);
-            this.batchContinuationKeys.add(key);
-          } else {
-            this.repeatedCalls.add(key);
-          }
-        }
-        if (this.tools.plugins.endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && this.batch.some(name => this.tools.plugins.endsThought(name, undefined)))) {
+        run.loops.succeeded(key, toolCall.name, args, result);
+        if (this.tools.plugins.endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && run.batch.some(name => this.tools.plugins.endsThought(name, undefined)))) {
           return { ...contentPatch, terminate: true };
         }
         return contentPatch;
       },
       prepareRequest: async ({ context, model: currentModel }, signal) => {
-        this.pendingRequest = [];
-        const first = this.turns === 0;
+        const run = this.requireRun();
+        run.pendingRequest = [];
+        const first = run.requests.turns === 0;
         // Observations steered in for stale chats have entered by now.
-        this.phase = 'preparing'; this.stale.clear(); this.skipped = false;
+        run.phase = 'preparing'; run.stale.clear(); run.skipped = false;
         this.display(monitor => monitor.preparingRequest());
-        ensureCurrent(store, this.thought, signal);
-        this.pendingRecalls.clear();
+        ensureCurrent(store, run.thought, signal);
+        run.pendingRecalls.clear();
         const memoryView = await this.resolveThinkingMemoryView(signal)
-          ?? memoriesInView(this.config, store, this.recall, this.observations);
-        ensureCurrent(store, this.thought, signal);
+          ?? memoriesInView(this.config, store, this.recall, run.observations);
+        ensureCurrent(store, run.thought, signal);
         const secrets = readRedactionSecrets(this.secrets);
         const route = modelRoute(currentModel);
         this.refreshContextSecrets(context.messages, route, secrets);
@@ -525,12 +315,12 @@ export class PiBrain implements Brain {
         if (sanitized.changed) {
           messages = sanitized.messages;
           this.meter.reset();
-          store.log('invalid_tool_calls_stripped', { runId: this.runId, owner, phase: 'request', removed: sanitized.changed });
+          store.log('invalid_tool_calls_stripped', { runId: run.runId, owner, phase: 'request', removed: sanitized.changed });
         }
         // Replies before the newest observation belong to turns already answered; their actions stay, or what she noted when there were none (ADR-0024).
         const latest = messages.findLastIndex(message => message.role === 'observation');
         const foldEarlier = (list: AgentMessage[]) => {
-          const dropped = foldNoopCalls(list, this.noopCalls);
+          const dropped = foldNoopCalls(list, run.loops.noopCalls);
           const folded = foldReplies(dropped.messages);
           return { messages: folded.messages, changed: dropped.changed + folded.changed };
         };
@@ -550,7 +340,7 @@ export class PiBrain implements Brain {
             this.meter.rebase(messages, before => before.map(msg => foldedOriginals.has(msg) ? foldImages([msg], imageViewer).messages[0]! : msg), route);
             this.trackPendingImages(messages, earlyImages.messages);
             messages = earlyImages.messages;
-            store.log('context_folded', { runId: this.runId, images: earlyImages.changed, ...(earlyImages.media ? { media: earlyImages.media } : {}), early: true });
+            store.log('context_folded', { runId: run.runId, images: earlyImages.changed, ...(earlyImages.media ? { media: earlyImages.media } : {}), early: true });
           }
         }
         const { view, update, visible } = this.runtimeFrame(messages, runtime, budget);
@@ -565,9 +355,9 @@ export class PiBrain implements Brain {
         if (fitted.changed) {
           this.trackPendingImages(messages, fitted.messages);
           messages = fitted.messages;
-          store.log('context_images_resized', { runId: this.runId, owner, beforeBytes: fitted.beforeBytes, afterBytes: fitted.afterBytes, resized: fitted.resized });
+          store.log('context_images_resized', { runId: run.runId, owner, beforeBytes: fitted.beforeBytes, afterBytes: fitted.afterBytes, resized: fitted.resized });
         }
-        ensureCurrent(store, this.thought, signal);
+        ensureCurrent(store, run.thought, signal);
         // Main thoughts use the full budget while idle compaction runs separately.
         // Reviews have no idle period, so still make room on their first request.
         const limit = owner === 'review' && first ? Math.floor(budget * config.compaction.idleRatio) : budget;
@@ -576,47 +366,48 @@ export class PiBrain implements Brain {
         if (shrunk.measured.tokens > budget) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
         const selection = this.runtimeSnapshot !== view ? this.runtimeSnapshot : visible;
         // Re-selected memories already present in the prefix are still relevant to this thought.
-        this.requestSources.clear();
-        for (const item of runtimeEvidence(selection, 'selection')) this.requestSources.add(item.id);
+        run.requestSources.clear();
+        for (const item of runtimeEvidence(selection, 'selection')) run.requestSources.add(item.id);
         for (const message of this.pendingInputs) {
           if (!messages.includes(message)) continue;
           const data = parseRuntimeMessage(message);
-          if (data) for (const item of runtimeEvidence(data, 'presentation')) this.requestSources.add(item.id);
+          if (data) for (const item of runtimeEvidence(data, 'presentation')) run.requestSources.add(item.id);
           if ('seedEventIds' in message && Array.isArray(message.seedEventIds)) {
-            for (const id of message.seedEventIds) this.requestSources.add(id);
+            for (const id of message.seedEventIds) run.requestSources.add(id);
             if ('seedActionIds' in message && Array.isArray(message.seedActionIds)) {
               for (const id of message.seedActionIds) {
-                for (const source of store.actionById(id)?.sources ?? []) this.requestSources.add(source);
+                for (const source of store.actionById(id)?.sources ?? []) run.requestSources.add(source);
               }
             }
           }
           if ('summarySources' in message && Array.isArray(message.summarySources)) {
-            for (const id of message.summarySources) if (typeof id === 'string') this.requestSources.add(id);
+            for (const id of message.summarySources) if (typeof id === 'string') run.requestSources.add(id);
           }
         }
         const recalled = new Set((selection.recalled as { id: string }[]).map(item => item.id));
         for (const { memory, similarity } of memoryView.recalled) {
-          if (recalled.has(memory.id) && !this.broughtToMind.has(memory.id)) this.pendingRecalls.set(memory.id, similarity);
+          if (recalled.has(memory.id) && !run.broughtToMind.has(memory.id)) run.pendingRecalls.set(memory.id, similarity);
         }
-        this.xray?.prepare(selection, this.observations, this.pendingRecalls);
+        run.xray?.prepare(selection, run.observations, run.pendingRecalls);
         // A summary can spend the penultimate call. Use only space left in the prepared request for the reminder.
-        const hint = !this.thought.reviewing && this.remainingCalls() === 1
+        const hint = !run.thought.reviewing && run.requests.remaining === 1
           ? runtimeMessage({ format: 'delta', lastStep: RUNTIME_FRAMES.lastThoughtStep }) : undefined;
         const request = hint && shrunk.measured.tokens + messageTokens(hint) <= budget ? [...messages, hint] : messages;
         const measured = request === messages ? shrunk.measured : this.meter.measure(request, route);
-        store.log('context_budget', { runId: this.runId, owner, ...measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
-        if (this.subscriptionSession) await this.subscriptionSession.wait(signal);
-        ensureCurrent(store, this.thought, signal);
+        store.log('context_budget', { runId: run.runId, owner, ...measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
+        if (run.requests.session) await run.requests.session.wait(signal);
+        ensureCurrent(store, run.thought, signal);
         // A preemption that came during preparation ends the thought before its call; what preparation did is kept.
-        if (this.preempted) this.agent.abort(); else this.startRequest(currentModel, owner === 'main' ? 'thought' : 'review');
+        if (run.preempted) this.agent.abort(); else run.requests.start(currentModel, owner === 'main' ? 'thought' : 'review');
         // Pi keeps its event transcript separately from the prepared request context.
-        this.pendingRequest = messages.slice(); this.pendingRoute = route;
+        run.pendingRequest = messages.slice(); run.pendingRoute = route;
         this.agent.state.messages = messages.slice();
-        this.phase = 'calling'; this.callStartedAt = Date.now();
-        if (!this.preempted) this.display(monitor => monitor.requestStarted());
+        run.phase = 'calling'; run.callStartedAt = Date.now();
+        if (!run.preempted) this.display(monitor => monitor.requestStarted());
         return { context: { ...context, messages: request } };
       },
       finishTurn: ({ message }) => {
+        const run = this.requireRun();
         if (!['error', 'aborted'].includes(message.stopReason)) {
           const toolCalls = message.content.filter(block => block.type === 'toolCall');
           const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
@@ -624,120 +415,103 @@ export class PiBrain implements Brain {
           const hasText = message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
           if (hasInvalid && !hasValid) {
             if (hasText) {
-              this.invalidToolTurns = 0;
+              run.invalidToolTurns = 0;
               return { action: 'end' };
             }
-            this.invalidToolTurns++;
-            const exhausted = this.invalidToolTurns >= 2 || (config.limits.maxTurnsPerRun !== null && this.turns >= config.limits.maxTurnsPerRun);
+            run.invalidToolTurns++;
+            const exhausted = run.invalidToolTurns >= 2 || (config.limits.maxTurnsPerRun !== null && run.requests.turns >= config.limits.maxTurnsPerRun);
             if (exhausted) {
-              this.invalidToolError = 'Model returned malformed tool calls without a tool name.';
+              run.invalidToolError = 'Model returned malformed tool calls without a tool name.';
               return { action: 'end' };
             }
             return undefined;
           }
-          this.invalidToolTurns = 0;
+          run.invalidToolTurns = 0;
         }
-        return this.remainingCalls() === 0 ? { action: 'end' } : undefined;
+        return run.requests.remaining === 0 ? { action: 'end' } : undefined;
       },
     });
     // Pi appends the declaration delta only after this batch. Count earlier
     // loads in the same reply even before they enter the transcript.
     tools.loading.setBudget(() => this.discoveryBudget(false)());
     this.agent.subscribe(async event => {
+      const run = this.requireRun();
       this.display(monitor => monitor.agentEvent(event));
       if (event.type === 'message_start' && event.message.role === 'observation') {
-        if (this.turns > 0 && this.owner === 'main' && !this.thought.lifeOnly) {
-          this.recordChatThought(this.thoughtActedChat, this.thoughtSnowballTools);
-          this.thoughtActedChat = false;
-          this.thoughtSnowballTools.clear();
-        }
-        this.repeatedCalls.clear();
-        this.callCursors.clear();
-        this.batchContinuationKeys.clear();
-        this.seen.add(event.message.batchId);
-        for (const source of event.message.eventIds) this.thought.sources.add(source);
-        for (const source of event.message.recordEventIds ?? []) this.thought.sources.add(source);
-        for (const source of event.message.recordActionSources ?? []) this.thought.sources.add(source);
-        this.thought.triggers = new Set(event.message.eventIds);
-        this.thought.lifeOnly &&= event.message.lifeOnly;
-        store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
+        run.loops.observe(run.requests.turns > 0 && this.owner === 'main' && !run.thought.lifeOnly);
+        run.seen.add(event.message.batchId);
+        for (const source of event.message.eventIds) run.thought.sources.add(source);
+        for (const source of event.message.recordEventIds ?? []) run.thought.sources.add(source);
+        for (const source of event.message.recordActionSources ?? []) run.thought.sources.add(source);
+        run.thought.triggers = new Set(event.message.eventIds);
+        run.thought.lifeOnly &&= event.message.lifeOnly;
+        store.log('observation_entered', { runId: run.runId, batchId: event.message.batchId });
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
-        this.actionCalls.clear();
-        // Pi can abort a prepared batch without calling afterToolCall.
-        this.inFlightCalls.clear();
-        this.inFlightKeys.clear();
-        this.batchContinuationKeys.clear();
+        run.actionCalls.clear();
+        run.loops.startBatch();
         if (!['error', 'aborted'].includes(event.message.stopReason)) {
-          if (this.timeoutError) throw this.timeoutError;
-          if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
+          if (run.timeoutError) throw run.timeoutError;
+          if (run.requests.session) await run.requests.session.wait(run.controller.signal);
         }
-        this.lastAssistant = event.message;
-        this.finishRequest(event.message);
+        run.lastAssistant = event.message;
+        run.requests.finish(event.message);
         if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
           // Commit before any tool runs. Never remove evidence a previous turn explicitly read.
-          for (const source of this.requestSources) this.thought.sources.add(source);
+          for (const source of run.requestSources) run.thought.sources.add(source);
           if (event.message.stopReason !== 'length' && !isContextOverflow(event.message, this.contextTokens)) {
-            this.commitLookups();
+            run.reads.commit(this.pendingInputs, run.pendingRequest, run.controller.signal);
             this.pendingInputs.clear();
-            if (this.thought.reviewMarks?.size) {
-              ensureCurrent(store, this.thought, this.controller.signal);
-              for (const [chat, through] of this.thought.reviewMarks) store.markReviewed(chat, through);
-              this.thought.reviewMarks.clear();
+            if (run.thought.reviewMarks?.size) {
+              ensureCurrent(store, run.thought, run.controller.signal);
+              for (const [chat, through] of run.thought.reviewMarks) store.markReviewed(chat, through);
+              run.thought.reviewMarks.clear();
             }
           }
         }
-        this.phase = 'acting';
-        this.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []);
-        this.batchNeedsFollowUp = false;
-        if (this.batch.includes('recall')) this.thought.recallBudget = this.recallOutputBudget(event.message);
+        run.phase = 'acting';
+        run.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []);
+        run.batchNeedsFollowUp = false;
+        if (run.batch.includes('recall')) run.thought.recallBudget = this.recallOutputBudget(event.message);
       }
       if (event.type === 'tool_execution_end') {
         // Pi ends a batch only if every result terminates it. The transcript omits this flag.
-        if (this.batch.length && event.result?.terminate !== true) this.batchNeedsFollowUp = true;
-        this.xray?.endTool(event.toolCallId, event.result?.details);
+        if (run.batch.length && event.result?.terminate !== true) run.batchNeedsFollowUp = true;
+        run.xray?.endTool(event.toolCallId, event.result?.details);
       }
       if (event.type === 'tool_execution_start') {
         if (isValidToolName(event.toolName)) {
-          this.xray?.startTool(event.toolCallId, event.toolName);
-          const chat = this.tools.plugins.chatTarget(event.toolName, event.args); if (chat) this.engaged.add(chat);
+          run.xray?.startTool(event.toolCallId, event.toolName);
+          const chat = this.tools.plugins.chatTarget(event.toolName, event.args); if (chat) run.engaged.add(chat);
         }
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
         const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
         try {
           // Pi can report an aborted tool as a finished result. A partial batch commits only dispatched actions.
-          if (this.timeoutError) throw this.timeoutError;
-          if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
+          if (run.timeoutError) throw run.timeoutError;
+          if (run.requests.session) await run.requests.session.wait(run.controller.signal);
         }
         catch (error) {
           // Pi has settled the batch, but has not admitted queued steering yet.
           // Preserve only actual actions, never skipped calls or stale model text.
-          const calls = toolCalls.filter(call => this.actionCalls.has(call.id));
+          const calls = toolCalls.filter(call => run.actionCalls.has(call.id));
           if (calls.length) {
-            const receipts = event.toolResults.filter(result => this.actionCalls.has(result.toolCallId));
-            this.stageTurn([...this.pendingRequest, { ...event.message, content: calls }, ...receipts]);
+            const receipts = event.toolResults.filter(result => run.actionCalls.has(result.toolCallId));
+            this.stageTurn([...run.pendingRequest, { ...event.message, content: calls }, ...receipts]);
           }
           throw error;
         }
-        // Pi returns results in call order, even when parallel tools finish out of order.
-        if (this.thought.reviewing) for (const [index, result] of event.toolResults.entries()) {
-          if (!isLookup(this.tools, result.toolName) || this.noopCalls.has(result.toolCallId)) continue;
-          for (const target of reviewTargets(store, result, toolCalls[index]?.arguments ?? {})) {
-            const key = stableJson([result.toolName, target]);
-            if (result.isError) this.failedReviewReads.set(key, result.toolName);
-            else this.failedReviewReads.delete(key);
-          }
-        }
+        if (run.thought.reviewing) run.reads.trackReview(tools, toolCalls, event.toolResults, run.loops.noopCalls);
         const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
         const hasValid = toolCalls.some(block => isValidToolName(block.name));
         const hasText = event.message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
         if (hasInvalid && !hasValid && !hasText) {
-          store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage, invalidToolCalls: true });
+          store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: run.runId, callId: run.requests.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage, invalidToolCalls: true });
           return;
         }
-        if (!this.skipped) this.preemptions = 0;
-        ensureCurrent(store, this.thought);
+        if (!run.skipped) this.preemptions = 0;
+        ensureCurrent(store, run.thought);
         const lookups = event.toolResults.filter(result => result.toolName === FIND_TOOLS && !result.isError);
         const added = lookups.some(result => (result.details as { loaded?: boolean } | undefined)?.loaded);
         if (added) {
@@ -749,8 +523,8 @@ export class PiBrain implements Brain {
             tools.loading.restore(fitNewLoads(lookups, prior, names => room(names) >= 0));
             for (const result of lookups) {
               if ((result.details as { loaded?: boolean } | undefined)?.loaded) continue;
-              this.otherCalls.delete(result.toolCallId);
-              this.lookupCalls.add(result.toolCallId);
+              run.otherCalls.delete(result.toolCallId);
+              run.lookupCalls.add(result.toolCallId);
             }
           }
         }
@@ -758,7 +532,7 @@ export class PiBrain implements Brain {
         // A tool declaration or a receipt is never an expendable lookup (ADR-0008).
         const available = event.toolResults.length ? this.tools.current() : [];
         for (const result of event.toolResults) {
-          if (this.actionCalls.has(result.toolCallId) || this.noopCalls.has(result.toolCallId)) continue;
+          if (run.actionCalls.has(result.toolCallId) || run.loops.noopCalls.has(result.toolCallId)) continue;
           if (result.toolName === FIND_TOOLS && (result.details as { loaded?: boolean } | undefined)?.loaded) continue;
           const tool = available.find(item => item.name === result.toolName) as PluginTool | undefined;
           if (isLookup(this.tools, result.toolName) || tool?.readOnly) this.pendingInputs.add(result);
@@ -767,10 +541,10 @@ export class PiBrain implements Brain {
         const sanitized = hasInvalid ? stripInvalidToolCalls(this.agent.state.messages) : undefined;
         const cleanMessages = sanitized?.changed ? sanitized.messages : this.agent.state.messages;
         const committedMessages = this.withDeclaredToolUpdate(cleanMessages);
-        if (!hasInvalid) this.meter.observe(this.pendingRequest, event.message, this.pendingRoute);
-        store.archiveContext(committedMessages, [...this.thought.sources]);
+        if (!hasInvalid) this.meter.observe(run.pendingRequest, event.message, run.pendingRoute);
+        store.archiveContext(committedMessages, [...run.thought.sources]);
         this.stageTurn(committedMessages, hasInvalid ? undefined : this.meter.anchor);
-        store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: this.runId, callId: this.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
+        store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: run.runId, callId: run.requests.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
   }
@@ -783,55 +557,24 @@ export class PiBrain implements Brain {
   }
 
   /** A preempted thought takes no more steering while it winds down. */
-  get streaming() { return this.agent.state.isStreaming && !this.preempted; }
+  get streaming() { return this.agent.state.isStreaming && !this.active?.preempted; }
   private display(update: (monitor: Monitor) => void) { if (this.monitor) { try { update(this.monitor); } catch {} } }
   cancelCompaction(): boolean { return this.compactor.cancelBackground(); }
   cancelThought(deadline?: { timeoutMs: number }) {
-    this.controller.abort(deadline && new ThoughtTimeoutError(deadline.timeoutMs));
+    this.active?.controller.abort(deadline && new ThoughtTimeoutError(deadline.timeoutMs));
     this.agent.abort();
-  }
-  private get timeoutError(): ThoughtTimeoutError | undefined {
-    const reason = this.controller.signal.reason;
-    return reason instanceof ThoughtTimeoutError ? reason : undefined;
   }
   abort() { this.compactor.cancelBackground(); this.cancelThought(); }
   private instructions() { return systemInstructions(this.config, this.activityPrompts(), this.tools.deferred(), this.tools.plugins.platformNotes()); }
   /** Read-only management preview, using this brain's actual tool permissions. */
   activityPrompts() { return this.tools.plugins.activityPrompts(new Set(this.tools.current().map(tool => tool.name))); }
 
-  private remainingCalls() {
-    return Math.max(0, (this.config.limits.maxTurnsPerRun ?? Infinity) - this.turns);
-  }
   private recordTurnLimit(actedChat = false): boolean {
-    if (this.remainingCalls() > 0 || !this.lastAssistant || this.preempted) return false;
-    if (!this.batchNeedsFollowUp && !this.agent.hasQueuedMessages()) return false;
-    this.store.log('thought_turn_limit', { runId: this.runId, owner: this.owner, calls: this.turns, actedChat });
+    const run = this.requireRun();
+    if (run.requests.remaining > 0 || !run.lastAssistant || run.preempted) return false;
+    if (!run.batchNeedsFollowUp && !this.agent.hasQueuedMessages()) return false;
+    this.store.log('thought_turn_limit', { runId: run.runId, owner: this.owner, calls: run.requests.turns, actedChat });
     return true;
-  }
-  private chargeCall() {
-    if (!this.remainingCalls()) throw new Error('The turn limit for this reasoning run has been reached.');
-    this.turns++;
-    return this.store.chargeCall(this.runId, this.config.limits.modelCallsPerDay, this.config.timeZone);
-  }
-  private startRequest(model: Model<any>, purpose: 'thought' | 'review' | 'compaction', attempt?: number): ModelRequest {
-    const use = modelUse(this.config, this.owner);
-    if (purpose !== 'compaction') this.subscriptionSession?.ready();
-    const billing = subscription((purpose === 'compaction' ? use.compaction : use.thinking).apiKeyEnv);
-    this.activeRequest = { ...billing, callId: this.chargeCall(), runId: this.runId, owner: this.owner, purpose, provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), ...(attempt === undefined ? {} : { attempt }) };
-    this.store.log('model_request_started', this.activeRequest);
-    return this.activeRequest;
-  }
-  private finishRequest(response?: AssistantMessage, aborted = this.controller.signal.aborted) {
-    const request = this.activeRequest;
-    if (!request) return;
-    this.activeRequest = undefined; this.lastCallId = request.callId;
-    this.recordRequestFinished(request, response, aborted);
-  }
-  private recordRequestFinished(request: ModelRequest, response?: AssistantMessage, aborted = false) {
-    const status = response ? response.stopReason === 'aborted' ? 'aborted' : response.stopReason === 'error' ? 'error' : 'success' : aborted ? 'aborted' : 'error';
-    const usage = response?.usage;
-    const known = usage && (status === 'success' || [usage.input, usage.output, usage.cacheRead, usage.cacheWrite].some(value => value > 0));
-    this.store.log('model_request_finished', { ...request, finishedAt: Date.now(), status, stopReason: response?.stopReason, usage: known ? usage : null });
   }
   private budget(model: Model<any>) {
     const { limits } = modelUse(this.config, this.owner);
@@ -872,112 +615,41 @@ export class PiBrain implements Brain {
 
   /** Share room for the next request across the batch. Older large results can be pruned, the new exchange cannot. */
   private recallOutputBudget(response: AssistantMessage) {
+    const run = this.requireRun();
     const { budget } = this.budget(this.agent.state.model);
-    const input = [...this.pendingRequest, response];
+    const input = [...run.pendingRequest, response];
     const usage = response.usage;
-    const used = Math.max(this.meter.measure(input, this.pendingRoute).tokens, usage.input + usage.cacheRead + usage.cacheWrite + usage.output);
+    const used = Math.max(this.meter.measure(input, run.pendingRoute).tokens, usage.input + usage.cacheRead + usage.cacheWrite + usage.output);
     const pruned = pruneToolResults(input, 0);
     const prefix = pruned.changed ? Math.min(used, estimatedContextTokens(pruned.messages)) : used;
     // Leave room for the next runtime delta and the framing of every result.
-    return Math.max(0, Math.floor((budget - prefix - 256) / this.batch.length) - 32);
-  }
-
-  private advanceReadThrough(item: RecallEntry, ids: Set<string>) {
-    this.thought.sources.add(item.id);
-    const through = this.readThrough.get(item.id);
-    if (item.preview) {
-      if (through === undefined) {
-        ids.add(item.id);
-        this.readThrough.set(item.id, 0);
-      }
-      return;
-    }
-    if (through === undefined || (!item.offset && through !== 0)) ids.add(item.id);
-    if (!item.offset || through === item.offset) this.readThrough.set(item.id, item.nextOffset ?? null);
-  }
-
-  private commitLookups() {
-    const pages: { recordId: string; ids: string[] }[] = [];
-    const ids = new Set<string>();
-    const touchedRecords = new Set<string>();
-    const pendingRecalls: ToolResultMessage[] = [];
-    for (const message of this.pendingInputs) {
-      if (message.role !== 'toolResult' || message.isError || !this.pendingRequest.includes(message)) continue;
-      ensureCurrent(this.store, this.thought, this.controller.signal);
-      if (this.thought.reviewing && message.toolName === 'read_context') {
-        const block = message.content[0];
-        if (block?.type !== 'text') continue;
-        let parsed: unknown;
-        try { parsed = JSON.parse(block.text); } catch { continue; }
-        if (!parsed || typeof parsed !== 'object') continue;
-        const { id, text: slice, nextOffset } = parsed as { id?: unknown; text?: unknown; nextOffset?: unknown };
-        if (typeof id !== 'string' || typeof slice !== 'string' || !slice.length) continue;
-        const record = this.store.contextRecord(id);
-        if (!record || record.message.role !== 'toolResult' || record.message.toolName !== 'recall' || record.message.isError) continue;
-        const fullText = JSON.stringify(record.message);
-        const sliceEnd = nextOffset === null ? fullText.length : typeof nextOffset === 'number' && Number.isInteger(nextOffset) ? nextOffset : -1;
-        const sliceStart = sliceEnd - slice.length;
-        if (sliceStart < 0 || sliceEnd > fullText.length || fullText.slice(sliceStart, sliceEnd) !== slice) continue;
-        let state = this.readContextProgress.get(id);
-        if (!state) { state = { ranges: [], applied: new Set() }; this.readContextProgress.set(id, state); }
-        addInterval(state.ranges, sliceStart, sliceEnd);
-        touchedRecords.add(id);
-        continue;
-      }
-      if (message.toolName === 'recall') pendingRecalls.push(message);
-    }
-    for (const id of touchedRecords) {
-      const state = this.readContextProgress.get(id)!;
-      const record = this.store.contextRecord(id);
-      if (!record || record.message.role !== 'toolResult' || record.message.toolName !== 'recall' || record.message.isError) continue;
-      const fullText = JSON.stringify(record.message);
-      let searchFrom = 0;
-      for (const [index, item] of recalledEntries(record.message).entries()) {
-        const encoded = JSON.stringify(JSON.stringify(item)).slice(1, -1);
-        const start = fullText.indexOf(encoded, searchFrom);
-        if (start < 0) continue;
-        const end = start + encoded.length;
-        searchFrom = end;
-        if (item.preview || state.applied.has(index)) continue;
-        if (!coversInterval(state.ranges, start, end)) continue;
-        state.applied.add(index);
-        this.advanceReadThrough(item, ids);
-      }
-    }
-    for (const message of pendingRecalls) {
-      const entries = recalledEntries(message);
-      const shown = entries.map(item => item.id);
-      // The original was archived at tool completion. The preview has its own
-      // record ID and must not inherit unrelated sources from this whole turn.
-      if (entries.some(item => item.preview)) this.store.archiveContext([message], shown);
-      pages.push({ recordId: contextRecordId(message), ids: shown });
-      for (const item of entries) this.advanceReadThrough(item, ids);
-    }
-    if (pages.length || ids.size) this.store.acceptRecallPages(pages, ids, this.thought.reviewing);
+    return Math.max(0, Math.floor((budget - prefix - 256) / run.batch.length) - 32);
   }
 
   private recordPendingRecalls() {
-    if (!this.pendingRecalls.size) return;
-    const fresh = [...this.pendingRecalls.entries()]
-      .filter(([id]) => !this.broughtToMind.has(id))
+    const run = this.requireRun();
+    if (!run.pendingRecalls.size) return;
+    const fresh = [...run.pendingRecalls.entries()]
+      .filter(([id]) => !run.broughtToMind.has(id))
       .map(([id, similarity]) => ({ id, similarity }));
-    this.pendingRecalls.clear();
+    run.pendingRecalls.clear();
     if (!fresh.length) return;
-    for (const item of fresh) this.broughtToMind.add(item.id);
-    this.store.noteRecalled('spontaneous', fresh, { runId: this.runId, ...(this.owner === 'review' ? { reviewing: true } : {}) });
+    for (const item of fresh) run.broughtToMind.add(item.id);
+    this.store.noteRecalled('spontaneous', fresh, { runId: run.runId, ...(this.owner === 'review' ? { reviewing: true } : {}) });
   }
   private async resolveThinkingMemoryView(signal?: AbortSignal) {
+    const run = this.requireRun();
     if (this.owner !== 'main' || !this.recall?.rerankEnabled) return undefined;
-    const key = this.observations.map(event => event.id).join(',');
-    if (this.rerankCache?.key === key) {
-      const active = this.store.activeMemories(this.rerankCache.recalled.map(item => item.memory.id));
-      const recalled = this.rerankCache.recalled.filter(item => active.has(item.memory.id));
-      const { development, listed, personLinks } = memoriesInView(this.config, this.store, undefined, this.observations);
+    const key = run.observations.map(event => event.id).join(',');
+    if (run.rerankCache?.key === key) {
+      const active = this.store.activeMemories(run.rerankCache.recalled.map(item => item.memory.id));
+      const recalled = run.rerankCache.recalled.filter(item => active.has(item.memory.id));
+      const { development, listed, personLinks } = memoriesInView(this.config, this.store, undefined, run.observations);
       const recalledIds = new Set(recalled.map(item => item.memory.id));
       return { recalled, development, personLinks, listed: listed.filter(memory => !recalledIds.has(memory.id)) };
     }
-    const view = await memoriesInViewAsync(this.config, this.store, this.recall, this.observations, Date.now(), signal);
-    this.rerankCache = { key, recalled: view.recalled };
+    const view = await memoriesInViewAsync(this.config, this.store, this.recall, run.observations, Date.now(), signal);
+    run.rerankCache = { key, recalled: view.recalled };
     return view;
   }
   private refreshContextSecrets(messages: AgentMessage[], route: string, secrets: readonly string[]) {
@@ -1028,57 +700,21 @@ export class PiBrain implements Brain {
     return action.chatAction ?? this.tools.plugins.chatAction(action.kind)
       ?? legacyChatDelivery(action.kind, action.conversation, action.status, action.result);
   }
-  private isSnowballCandidate(tool: string): boolean {
-    return this.owner === 'main'
-      && tool !== 'remember'
-      && tool !== 'retire_memory'
-      && !this.tools.plugins.endsThought(tool, undefined)
-      && !isLookup(this.tools, tool);
-  }
-  private recordChatThought(actedChat: boolean, tools: ReadonlySet<string>) {
-    this.recentChatThoughts.push({ actedChat, tools: new Set(tools) });
-    if (this.recentChatThoughts.length > SNOWBALL_WINDOW) {
-      this.recentChatThoughts.splice(0, this.recentChatThoughts.length - SNOWBALL_WINDOW);
-    }
-  }
-  private rebuildChatHistory(messages: readonly AgentMessage[]) {
-    this.recentChatThoughts = [];
-    this.loopingTools.clear();
-    if (this.owner !== 'main') return;
-    let current: { lifeOnly: boolean; actedChat: boolean; tools: Set<string> } | undefined;
-    const flush = () => {
-      if (current && !current.lifeOnly) this.recordChatThought(current.actedChat, current.tools);
-      current = undefined;
-    };
-    for (const message of messages) {
-      if (message.role === 'observation') {
-        flush();
-        current = { lifeOnly: message.lifeOnly, actedChat: false, tools: new Set() };
-      } else if (message.role === 'assistant' && current && !current.lifeOnly) {
-        for (const block of message.content) {
-          if (block.type !== 'toolCall') continue;
-          if (this.tools.plugins.endsThought(block.name, undefined)) current.actedChat = true;
-          else if (this.isSnowballCandidate(block.name)) current.tools.add(block.name);
-        }
-      }
-    }
-    flush();
-  }
   private runtimeContext(thinking = false, memoryView?: MemoryView, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
     const runtime = buildRuntimeSnapshot({
-      config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
+      config: this.config, store: this.store, recall: this.recall, observations: this.state.observations, secrets,
       actionPerKindCap: action => this.isPrimaryChatAction(action) ? undefined : 2,
       ...(thinking ? { shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
     });
     // Recent event previews can quote the same archived reading the fresh trial is testing.
-    if (this.freshContext) runtime.recentEvents = [];
+    if (this.active?.mode === 'fresh') runtime.recentEvents = [];
     return runtime;
   }
   private message(observation: Observation) {
     return buildObservationMessage({
       config: this.config, store: this.store, tools: this.tools, model: this.agent.state.model,
-      contextTokens: this.contextTokens, thought: this.thought, observation, signal: this.controller.signal,
+      contextTokens: this.contextTokens, thought: this.thought, observation, signal: this.requireRun().controller.signal,
     });
   }
 
@@ -1089,9 +725,10 @@ export class PiBrain implements Brain {
       ...tool,
       execute: async (callId, ...args) => {
         // Pi prepares the entire parallel batch before invoking any tool.
-        if (this.subscriptionSession) await this.subscriptionSession.wait(args[1]);
+        const session = this.active?.requests.session;
+        if (session) await session.wait(args[1]);
         if (this.owner !== 'main') return tool.execute(callId, ...args);
-        return toolExecution.run({ runId: this.runId, callId }, () => tool.execute(callId, ...args));
+        return toolExecution.run({ runId: this.active?.runId ?? '', callId }, () => tool.execute(callId, ...args));
       },
     }));
   }
@@ -1103,11 +740,11 @@ export class PiBrain implements Brain {
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.agent.state.messages = [createInitialSystemMessage(this.instructions(), this.tools.declared().map(toToolDeclaration))!];
     this.meter.reset(); this.thought.sources.clear(); this.runtimeSnapshot = undefined; this.pendingInputs.clear();
-    this.recentChatThoughts = []; this.loopingTools.clear();
+    this.history.clear();
   }
   /** Called only while the runtime has stopped dispatch and drained both brains. */
   refreshTools(): boolean {
-    if (this.phase !== 'idle') throw new Error('Cannot replace tools during a thought.');
+    if (this.active && this.active.phase !== 'idle') throw new Error('Cannot replace tools during a thought.');
     const identity = contextIdentity(this.config, this.tools);
     const changed = identity !== this.identity;
     this.identity = identity;
@@ -1192,7 +829,7 @@ export class PiBrain implements Brain {
     }
     this.contextGeneration = checkpoint.generation;
     this.thought.sources = new Set(checkpoint.sources);
-    this.rebuildChatHistory(restoredMessages);
+    this.history.rebuild(restoredMessages);
   }
   /** Load the persisted working context unless this process already holds it for the current management state. */
   private prepare(generation: number) {
@@ -1244,31 +881,33 @@ export class PiBrain implements Brain {
     else { this.resetContext(); this.thought.sources.clear(); this.contextGeneration = -1; }
   }
   private recoverOverflow() {
-    if (!this.remainingCalls()) return;
+    const run = this.requireRun();
+    if (!run.requests.remaining) return;
     const model = this.agent.state.model;
     return this.compactor.recoverOverflow({
-      last: this.lastAssistant,
-      preempted: this.preempted,
-      signal: this.controller.signal,
+      last: run.lastAssistant,
+      preempted: run.preempted,
+      signal: run.controller.signal,
       model,
       budget: this.budget(model),
       messages: this.agent.state.messages,
-      applyShrunk: shrunk => { this.agent.state.messages = shrunk; this.lastAssistant = undefined; },
+      applyShrunk: shrunk => { this.agent.state.messages = shrunk; run.lastAssistant = undefined; },
       continueRun: async () => {
         await this.agent.continue();
-        return !this.agent.state.errorMessage && !this.preempted && !this.controller.signal.aborted;
+        return !this.agent.state.errorMessage && !run.preempted && !run.controller.signal.aborted;
       },
     });
   }
 
   /** Continue Pi's prepared exchange, never the calls that produced its results. */
   private async recoverRequest(rollback?: ContextCheckpoint) {
+    const run = this.requireRun();
     await this.recoverOverflow();
     for (let retries = 0; ; retries++) {
-      const last = this.lastAssistant;
+      const last = run.lastAssistant;
       if (last?.stopReason !== 'error' || isPayloadTooLarge(last) || isContextOverflow(last, this.contextTokens)
         || classifyError(last.errorMessage) !== 'rejected') return;
-      const refused = this.pendingRequest.filter((m): m is ToolResultMessage => m.role === 'toolResult' && this.pendingInputs.has(m));
+      const refused = run.pendingRequest.filter((m): m is ToolResultMessage => m.role === 'toolResult' && this.pendingInputs.has(m));
       if (!refused.length) return;
 
       // Pruning or resizing can give the live request a different object from the
@@ -1278,327 +917,210 @@ export class PiBrain implements Brain {
         if (message.role !== 'toolResult' || !this.pendingInputs.has(message) || !ids.has(message.toolCallId)) return message;
         return { ...message, details: undefined, content: [{ type: 'text', text: OMITTED_LOOKUP }] };
       };
-      this.agent.state.messages = this.pendingRequest.map(omit);
+      this.agent.state.messages = run.pendingRequest.map(omit);
       // Even the last refusal must leave a safe checkpoint. The original was
       // archived at turn completion, with its sources for forgetting.
-      if (!this.completed && rollback) this.completed = { ...rollback, anchor: rollback.anchor, seen: [], compactions: 0, turns: 0 };
-      if (this.completed) {
-        this.completed.messages = this.completed.messages.map(omit);
-        this.completed.pendingInputs = this.pendingIndexes(this.completed.messages);
+      if (!run.completed && rollback) run.completed = { ...rollback, anchor: rollback.anchor, seen: [], compactions: 0, turns: 0 };
+      if (run.completed) {
+        run.completed.messages = run.completed.messages.map(omit);
+        run.completed.pendingInputs = this.pendingIndexes(run.completed.messages);
       }
-      if (refused.some(m => m.toolName === 'read_chat_record')) this.thought.reviewMarks?.clear();
-      if (retries >= 2 || !this.remainingCalls() || this.preempted || this.controller.signal.aborted) return;
+      if (refused.some(m => m.toolName === 'read_chat_record')) run.thought.reviewMarks?.clear();
+      if (retries >= 2 || !run.requests.remaining || run.preempted || run.controller.signal.aborted) return;
       this.store.log('lookup_content_omitted', {
-        runId: this.runId, owner: this.owner, tools: [...new Set(refused.map(m => m.toolName))], results: refused.length,
+        runId: run.runId, owner: this.owner, tools: [...new Set(refused.map(m => m.toolName))], results: refused.length,
         images: refused.reduce((n, m) => n + m.content.filter(block => block.type === 'image').length, 0),
       });
-      this.controller.signal.throwIfAborted();
-      this.lastAssistant = undefined;
+      run.controller.signal.throwIfAborted();
+      run.lastAssistant = undefined;
       this.agent.state.tools = this.declaredTools();
       await this.agent.continue();
     }
   }
 
+  private beginRun(generation: number, observation: Observation, mode: BrainRun['mode']) {
+    const { config, store, owner, tools, history } = this;
+    const run = new BrainRun({ config, store, owner, tools, history }, generation, observation, mode);
+    this.state = run;
+    return run;
+  }
+
+  private endRun(run: BrainRun) {
+    // Keep the public handoff for tools, idle compaction and the review scheduler, without a bound account or call budget.
+    delete run.thought.checkTool;
+    delete run.thought.recallBudget;
+    this.agent.clearAllQueues();
+    this.state = { thought: run.thought, observations: run.observations };
+  }
+
+  private personLinksChanged(split: boolean) {
+    this.personGroupSplit ||= split;
+    const run = this.active;
+    if (run) {
+      run.rerankCache = undefined;
+      run.loops.invalidateRecall();
+    }
+  }
+
+  private async prompt(observation: Observation, rollback?: ContextCheckpoint) {
+    const run = this.requireRun();
+    const session = run.requests.session;
+    const message = await this.message(observation);
+    run.controller.signal.throwIfAborted();
+    await this.agent.prompt(message);
+    if (session) await session.wait(run.controller.signal);
+    await this.recoverRequest(rollback);
+    if (session) await session.wait(run.controller.signal);
+  }
+
   async run(observation: Observation, options?: { freshContext: true }) {
     const generation = this.store.settings().generation;
     this.prepare(generation);
-    const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
-    if (options?.freshContext) { this.resetContext(); this.freshContext = true; }
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.callCursors.clear(); this.batchContinuationKeys.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
-    this.engaged = new Set(observation.events.filter(event => !ownEvent(event) && !ambientEvent(event)).map(eventChat).filter((chat): chat is string => chat !== undefined));
-    this.stale.clear(); this.preempted = false;
-    this.controller = new AbortController();
-    // A thought cites what it had in view, not everything the working context has held since it began (ADR-0017).
-    this.thought = {
-      generation, sources: new Set(), triggers: new Set(), lifeOnly: true,
-      onPersonLinksChanged: split => {
-        this.rerankCache = undefined;
-        this.personGroupSplit ||= split;
-        for (const key of this.repeatedCalls) if (key.startsWith('recall:')) this.repeatedCalls.delete(key);
-      },
-    };
-    this.readThrough.clear();
-    this.readContextProgress.clear();
-    if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.secrets);
-    this.display(monitor => monitor.startRun(this.runId, observation));
+    const rollback = this.checkpoint();
+    if (options?.freshContext) this.resetContext();
+    const run = this.beginRun(generation, observation, options?.freshContext ? 'fresh' : 'thought');
+    run.thought.onPersonLinksChanged = this.personLinksChanged.bind(this);
+    if (this.owner === 'main') run.xray = new ThoughtXray(this.store, run.runId, this.secrets);
+    this.display(monitor => monitor.startRun(run.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
     let turnLimit = false;
     // Unlike the loop breaker, the trace covers the whole run, including actions before a steered observation.
     let actedChat = false;
     let unsubscribe: (() => void) | undefined;
     try {
-      this.subscriptionSession = bindModelSession(this.credential, modelUse(this.config, this.owner).thinking.apiKeyEnv);
-      if (this.subscriptionSession) this.thought.checkTool = this.subscriptionSession.check;
+      const session = run.requests.bind(this.credential);
+      if (session) run.thought.checkTool = session.check;
       unsubscribe = this.store.subscribe(notice => {
         if (notice.kind !== 'action' || !['success', 'unknown'].includes(notice.action.status)) return;
         const tool = toolExecution.getStore();
-        if (tool?.runId !== this.runId) return;
-        this.actionCalls.add(tool.callId);
+        if (tool?.runId !== run.runId) return;
+        run.actionCalls.add(tool.callId);
         if (notice.action.status === 'success' && this.isPrimaryChatAction(notice.action)) actedChat = true;
       });
-      const message = await this.message(observation);
-      this.controller.signal.throwIfAborted();
-      await this.agent.prompt(message);
-      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
-      await this.recoverRequest(rollback);
-      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
+      await this.prompt(observation, rollback);
       // A preempted thought ends without its unfinished call and is saved like any other (ADR-0002).
-      if (this.preempted) this.agent.state.messages = this.agent.state.messages.filter(item => !(item.role === 'assistant' && item.stopReason === 'aborted'));
+      if (run.preempted) this.agent.state.messages = this.agent.state.messages.filter(item => !(item.role === 'assistant' && item.stopReason === 'aborted'));
       else if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
-      else if (this.invalidToolError) throw new Error(this.invalidToolError);
-      this.controller.signal.throwIfAborted();
-      ensureCurrent(this.store, this.thought);
-      if (!this.preempted && this.owner === 'main' && !this.thought.lifeOnly) {
-        this.recordChatThought(this.thoughtActedChat, this.thoughtSnowballTools);
+      else if (run.invalidToolError) throw new Error(run.invalidToolError);
+      run.controller.signal.throwIfAborted();
+      ensureCurrent(this.store, run.thought);
+      if (!run.preempted && this.owner === 'main' && !run.thought.lifeOnly) {
+        run.loops.recordChatThought();
       }
       // Commit any final-turn tool declarations before folding, background compaction, and checkpointing.
       this.agent.state.messages = this.withDeclaredToolUpdate(this.agent.state.messages);
       this.agent.state.tools = this.declaredTools();
       turnLimit = this.recordTurnLimit(actedChat);
       // The next thought decides again, so a preempted one leaves what it was looking at for it to fold.
-      this.fold(!this.preempted, !this.preempted && !turnLimit);
+      this.fold(!run.preempted, !run.preempted && !turnLimit);
       if (this.compactor.hasReadySummary) this.agent.state.messages = this.compactor.applyBackground(this.agent.state.messages, this.runtimeContext(), undefined, this.budget(this.agent.state.model).budget);
-      this.store.saveContext(this.checkpoint(), [...this.seen], this.compactions);
-      this.seen.clear();
+      this.store.saveContext(this.checkpoint(), [...run.seen], run.compactions);
     }
     catch (error) {
-      const timeout = this.timeoutError;
-      outcome = this.controller.signal.aborted && !timeout ? 'interrupted' : 'error';
+      const timeout = run.timeoutError;
+      outcome = run.controller.signal.aborted && !timeout ? 'interrupted' : 'error';
       // An operator's stop discards the thought (ADR-0002); a failed call undoes nothing the thought already did (ADR-0024).
       const committed = outcome === 'interrupted' ? undefined : this.keepCompleted(generation);
       if (!committed) this.revert(rollback, generation);
-      const session = this.subscriptionSession;
+      const session = run.requests.session;
       if (session && !session.session) {
         const pending = [...session.sentBatches].filter(id => !committed?.has(id));
         if (pending.length) {
-          try { session.check(); } catch { throw new DeepSeekTurnInterrupted(this.runId, pending); }
+          try { session.check(); } catch { throw new DeepSeekTurnInterrupted(run.runId, pending); }
         }
       }
       throw timeout ?? error;
     }
     finally {
-      this.freshContext = false;
       unsubscribe?.();
-      this.actionCalls.clear();
-      delete this.thought.checkTool;
-      this.subscriptionSession = undefined;
-      delete this.thought.recallBudget;
-      this.pendingRecalls.clear(); this.rerankCache = undefined;
-      this.finishRequest(undefined, this.preempted || this.controller.signal.aborted);
-      this.display(monitor => monitor.endRun(this.preempted ? 'interrupted' : outcome));
-      this.inFlightCalls.clear();
-      this.inFlightKeys.clear();
-      this.batchContinuationKeys.clear();
-      this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false;
-      this.xray?.settle(outcome, turnLimit);
-      this.xray = undefined;
-    }
-  }
-
-  private requireCompletedReview() {
-    const last = this.lastAssistant;
-    if (!last || last.stopReason !== 'stop' || last.content.some(block => block.type === 'toolCall') || isContextOverflow(last, this.contextTokens)) {
-      throw new Error('Review stopped before a complete decision consumed the final results.');
-    }
-    if (this.failedReviewReads.size) throw new Error(`Unresolved review lookups: ${[...new Set(this.failedReviewReads.values())].join(', ')}`);
-    for (const event of this.observations) {
-      const ids = event.payload.revisit;
-      if (Array.isArray(ids) && ids.some(id => this.readThrough.get(id) !== null)) throw new Error('Review stopped with unread memories.');
+      run.requests.finish(undefined, run.preempted || run.controller.signal.aborted);
+      this.display(monitor => monitor.endRun(run.preempted ? 'interrupted' : outcome));
+      this.endRun(run);
+      run.xray?.settle(outcome, turnLimit);
     }
   }
 
   /** A memory review runs apart from the conversations, in a working context of its own that starts from runtime state and ends with it; nothing steers into it (ADR-0012). */
   async review(observation: Observation) {
     const generation = this.store.settings().generation;
-    this.resetContext(); this.compactions = []; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
-    this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.callCursors.clear(); this.batchContinuationKeys.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
-    this.engaged = new Set(); this.stale.clear(); this.preempted = false;
-    this.controller = new AbortController();
-    this.failedReviewReads.clear();
-    this.readThrough.clear();
-    this.readContextProgress.clear();
-    this.thought = { generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true, reviewMarks: new Map(), ...(observation.events.some(event => Array.isArray(event.payload.revisit)) ? { revisiting: true } : {}) };
-    this.store.log('review_started', { runId: this.runId, eventIds: observation.events.map(event => event.id) });
+    this.resetContext();
+    const run = this.beginRun(generation, observation, 'review');
+    this.store.log('review_started', { runId: run.runId, eventIds: observation.events.map(event => event.id) });
     try {
-      this.subscriptionSession = bindModelSession(this.credential, modelUse(this.config, this.owner).thinking.apiKeyEnv);
-      if (this.subscriptionSession) this.thought.checkTool = this.subscriptionSession.check;
-      const message = await this.message(observation);
-      this.controller.signal.throwIfAborted();
-      await this.agent.prompt(message);
-      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
-      await this.recoverRequest();
-      if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
+      const session = run.requests.bind(this.credential);
+      if (session) run.thought.checkTool = session.check;
+      await this.prompt(observation);
       if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
-      if (this.invalidToolError) throw new Error(this.invalidToolError);
-      this.controller.signal.throwIfAborted();
-      ensureCurrent(this.store, this.thought);
+      if (run.invalidToolError) throw new Error(run.invalidToolError);
+      run.controller.signal.throwIfAborted();
+      ensureCurrent(this.store, run.thought);
       this.recordTurnLimit();
-      this.requireCompletedReview();
-      this.store.log('review_finished', { runId: this.runId, calls: this.turns });
+      run.reads.requireCompletedReview(run.lastAssistant, this.contextTokens, run.observations);
+      this.store.log('review_finished', { runId: run.runId, calls: run.requests.turns });
     }
-    catch (error) { throw this.timeoutError ?? error; }
+    catch (error) { throw run.timeoutError ?? error; }
     finally {
-      delete this.thought.checkTool;
-      this.subscriptionSession = undefined;
-      delete this.thought.recallBudget;
-      this.pendingRecalls.clear();
-      this.finishRequest();
-      for (const compacted of this.compactions) this.store.log('context_compacted', compacted);
-      this.inFlightCalls.clear();
-      this.inFlightKeys.clear();
-      this.batchContinuationKeys.clear();
-      this.agent.clearAllQueues(); this.phase = 'idle'; this.resetContext();
+      run.requests.finish();
+      for (const compacted of run.compactions) this.store.log('context_compacted', compacted);
+      this.endRun(run);
+      this.resetContext();
     }
   }
 
-  /** A message to the digital life in a chat this thought is engaged in: anything in a private chat, or a mention of or reply to it in a group. */
-  private addressed(event: EnvironmentEvent): boolean {
-    const chat = eventChat(event);
-    return event.kind === 'message' && chat !== undefined && this.engaged.has(chat) && event.source?.addressed === true;
-  }
-  /** A recall notice targeting a message this thought is currently deciding on (ADR-0002). */
-  private isRecallOfObserved(event: EnvironmentEvent): boolean {
-    if (!event.kind.includes('recall')) return false;
-    const chat = eventChat(event);
-    // A steered message can already be in view before the first action engages its conversation.
-    if (!chat) return false;
-    const targetId = event.payload.message_id ?? event.source?.messageId;
-    if (targetId === undefined || targetId === null) return false;
-    const target = String(targetId);
-    return this.observations.some(observed =>
-      observed.kind === 'message'
-      && eventChat(observed) === chat
-      && String(observed.source?.messageId ?? observed.payload.message_id ?? '') === target,
-    );
-  }
-  /** Block a non-chat tool that has snowballed across consecutive silent chat turns without sending any chat action (ADR-0024). */
-  private skipSnowball(callId: string, tool: string): BeforeToolCallResult | undefined {
-    if (this.owner !== 'main' || this.thought.lifeOnly || !this.isSnowballCandidate(tool)) return;
-    if (this.thoughtActedChat || this.batch.some(name => this.tools.plugins.endsThought(name, undefined))) return;
-    const recentSilentUses = this.recentChatThoughts.filter(entry => !entry.actedChat && entry.tools.has(tool)).length;
-    if (recentSilentUses < SNOWBALL_THRESHOLD) return;
-    this.noopCalls.add(callId);
-    this.loopingTools.add(tool);
-    this.store.log('tool_loop_detected', { runId: this.runId, tool, recentSilentUses, window: SNOWBALL_WINDOW });
-    return {
-      block: true,
-      reason: RUNTIME_FRAMES.snowballBlockReason(tool),
-      terminate: true,
-    };
-  }
   /** Stop a thought whose model is deciding without a newer addressed message; a call already answered is left to its tools. */
   private preempt(event: EnvironmentEvent, counted = false): boolean {
-    if (this.phase !== 'preparing' && this.phase !== 'calling') return false;
+    const run = this.requireRun();
+    if (run.phase !== 'preparing' && run.phase !== 'calling') return false;
     if (!counted) { if (this.preemptions >= this.config.limits.maxPreemptions) return false; this.preemptions++; }
-    this.preempted = true;
-    if (this.xray) this.xray.preemptedByEventId = event.id;
-    this.store.log('thought_preempted', { runId: this.runId, phase: this.phase, eventId: event.id, ...(this.phase === 'calling' ? { callMs: Date.now() - this.callStartedAt } : {}) });
-    if (this.phase === 'calling') this.agent.abort();
+    run.preempted = true;
+    if (run.xray) run.xray.preemptedByEventId = event.id;
+    this.store.log('thought_preempted', { runId: run.runId, phase: run.phase, eventId: event.id, ...(run.phase === 'calling' ? { callMs: Date.now() - run.callStartedAt } : {}) });
+    if (run.phase === 'calling') this.agent.abort();
     return true;
   }
   /** A message, sticker, reaction, or poke not yet sent when an addressed message arrived in its chat is skipped, so the model decides again. */
   private async skipStale(tool: string, args: unknown): Promise<BeforeToolCallResult | undefined> {
+    const run = this.requireRun();
     const chat = this.tools.plugins.chatTarget(tool, args, true);
-    if (!chat || !this.stale.has(chat)) return;
-    if (!this.skipped) {
+    if (!chat || !run.stale.has(chat)) return;
+    if (!run.skipped) {
       if (this.preemptions >= this.config.limits.maxPreemptions) return;
-      this.skipped = true; this.preemptions++;
-      this.store.log('thought_preempted', { runId: this.runId, phase: 'acting', chat });
+      run.skipped = true; this.preemptions++;
+      this.store.log('thought_preempted', { runId: run.runId, phase: 'acting', chat });
     }
     return { block: true, reason: RUNTIME_FRAMES.staleBlockReason(chat) };
   }
-  private repeatable(tool: string, args: unknown, details?: unknown): boolean {
-    return stateCheckedTools.has(tool) || this.tools.plugins.endsThought(tool, details)
-      || (details as { repeatable?: unknown } | undefined)?.repeatable === true
-      || (tool === 'read_chat_record' && !!this.thought.reviewing && !(args as { from?: unknown } | undefined)?.from);
-  }
-  /** Extract an advancing cursor from a sequential read-only stateful reader so same-args continuation can proceed across turns without loosening write or same-batch dedup. */
-  private continuationCursor(toolName: string, args: unknown, result: { content: unknown; details?: unknown }): string | undefined {
-    const tool = this.tools.current().find(item => item.name === toolName) as PluginTool | undefined;
-    if (!tool || tool.readOnly !== true || tool.executionMode === 'parallel') return undefined;
-    const explicit = (result.details as { continuationCursor?: unknown } | undefined)?.continuationCursor;
-    if (explicit !== undefined) {
-      return typeof explicit === 'string' && explicit.length > 0 ? `explicit:${explicit}` : undefined;
-    }
-    const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
-    if (!props || !Object.prototype.hasOwnProperty.call(props, 'restart')) return undefined;
-    if (args && typeof args === 'object') {
-      const a = args as Record<string, unknown>;
-      if (a.restart === true || a.offset !== undefined || a.page !== undefined || a.cursor !== undefined) return undefined;
-    }
-    const content = Array.isArray(result.content) ? result.content : [];
-    const block = content.find((item): item is { type: 'text'; text: string } =>
-      Boolean(item) && typeof item === 'object' && (item as { type?: unknown }).type === 'text' && typeof (item as { text?: unknown }).text === 'string');
-    if (!block) return undefined;
-    let parsed: unknown;
-    try { parsed = JSON.parse(block.text); } catch { return undefined; }
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    const outer = parsed as Record<string, unknown>;
-    const payload = outer.result && typeof outer.result === 'object' ? (outer.result as Record<string, unknown>) : outer;
-    if (Object.prototype.hasOwnProperty.call(payload, 'nextCursor')) {
-      if (payload.nextCursor === null || payload.nextCursor === undefined) return undefined;
-      if (payload.partReadingComplete === true && payload.reachedLastPart === true) return undefined;
-      if (Object.prototype.hasOwnProperty.call(payload, 'subtitles') && payload.subtitles && typeof payload.subtitles === 'object') {
-        const subs = payload.subtitles as { status?: unknown; lines?: unknown };
-        if (subs.status !== 'available') return undefined;
-        if (Array.isArray(subs.lines) && subs.lines.length === 0) return undefined;
-      }
-      return `cursor:${stableJson(payload.nextCursor)}`;
-    }
-    if (Object.prototype.hasOwnProperty.call(payload, 'nextOffset')) {
-      if (payload.nextOffset === null || payload.nextOffset === undefined || payload.complete === true) return undefined;
-      if (typeof payload.offset === 'number' && typeof payload.nextOffset === 'number' && payload.nextOffset <= payload.offset) return undefined;
-      return `offset:${String(payload.nextOffset)}`;
-    }
-    if (payload.captions && typeof payload.captions === 'object') {
-      const captions = payload.captions as { status?: unknown; complete?: unknown; offset?: unknown; nextOffset?: unknown };
-      if (captions.status !== 'available' || captions.complete === true || typeof captions.nextOffset !== 'number') return undefined;
-      if (typeof captions.offset === 'number' && captions.nextOffset <= captions.offset) return undefined;
-      return `captions:${captions.nextOffset}`;
-    }
-    return undefined;
-  }
-  /** Pi prepares every parallel call before starting any of them. Reserve now, remember only successes (ADR-0024). */
-  private skipRepeated(callId: string, tool: string, args: unknown): BeforeToolCallResult | undefined {
-    if (this.repeatable(tool, args)) return;
-    const key = `${tool}:${stableJson(args)}`;
-    if (!this.repeatedCalls.has(key) && !this.inFlightCalls.has(key) && !this.batchContinuationKeys.has(key)) {
-      this.inFlightCalls.add(key);
-      this.inFlightKeys.set(callId, key);
-      return;
-    }
-    this.noopCalls.add(callId);
-    return { block: true, reason: RUNTIME_FRAMES.repeatedBlockReason, terminate: true };
-  }
   /** `ended`: the thought came to its own end, so lookups that led to nothing else leave with it. */
   private fold(everything = true, ended = false) {
-    const acted = [...this.otherCalls].some(id => !this.noopCalls.has(id));
-    const options = { everything, noopCalls: this.noopCalls, ...(ended && !acted ? { lookupCalls: this.lookupCalls } : {}), imageViewer: (label: string) => this.tools.plugins.imageViewer(label) ?? stillViewer(label) };
+    const run = this.requireRun();
+    const acted = [...run.otherCalls].some(id => !run.loops.noopCalls.has(id));
+    const options = { everything, noopCalls: run.loops.noopCalls, ...(ended && !acted ? { lookupCalls: run.lookupCalls } : {}), imageViewer: (label: string) => this.tools.plugins.imageViewer(label) ?? stillViewer(label) };
     const result = foldThoughtMessages(this.agent.state.messages, options);
     if (!result.changed) return;
-    this.store.archiveContext(this.agent.state.messages, [...this.thought.sources]);
+    this.store.archiveContext(this.agent.state.messages, [...run.thought.sources]);
     this.meter.rebase(this.agent.state.messages, list => foldThoughtMessages(list, options).messages, modelRoute(this.agent.state.model));
     this.agent.state.messages = result.messages;
-    this.store.log('context_folded', { runId: this.runId, ...result.counts });
+    this.store.log('context_folded', { runId: run.runId, ...result.counts });
   }
   private stageTurn(messages: AgentMessage[], anchor?: ContextCheckpoint['anchor']) {
-    this.completed = {
-      messages: messages.slice(), seen: [...this.seen], sources: [...this.thought.sources],
-      pendingInputs: this.pendingIndexes(messages), compactions: this.compactions.length,
-      anchor, turns: (this.completed?.turns ?? 0) + 1,
+    const run = this.requireRun();
+    run.completed = {
+      messages: messages.slice(), seen: [...run.seen], sources: [...run.thought.sources],
+      pendingInputs: this.pendingIndexes(messages), compactions: run.compactions.length,
+      anchor, turns: (run.completed?.turns ?? 0) + 1,
     };
   }
   /** Save a failed thought as it stood after its last completed turn (ADR-0024). */
   private keepCompleted(generation: number): Set<string> | undefined {
-    const completed = this.completed;
+    const run = this.requireRun();
+    const completed = run.completed;
     if (!completed || this.store.settings().generation !== generation) return;
     try {
       this.restore({ identity: this.identity, generation, messages: completed.messages, sources: completed.sources, pendingInputs: completed.pendingInputs, anchor: completed.anchor });
-      ensureCurrent(this.store, this.thought);
+      ensureCurrent(this.store, run.thought);
       if (completed.turns) this.fold();
-      this.store.saveContext(this.checkpoint(), completed.seen, this.compactions.slice(0, completed.compactions));
-      if (completed.turns) this.store.log('thought_turns_kept', { runId: this.runId, turns: completed.turns, batches: completed.seen.length });
-      this.seen.clear();
+      this.store.saveContext(this.checkpoint(), completed.seen, run.compactions.slice(0, completed.compactions));
+      if (completed.turns) this.store.log('thought_turns_kept', { runId: run.runId, turns: completed.turns, batches: completed.seen.length });
       return new Set(completed.seen);
     } catch { return undefined; }
   }
@@ -1613,7 +1135,7 @@ export class PiBrain implements Brain {
   /** Start one summary of an idle snapshot. It keeps running while new thoughts append to the live context. */
   consolidate(): Promise<void> {
     return this.compactor.consolidate({
-      isBusy: () => this.phase !== 'idle' || this.agent.state.isStreaming,
+      isBusy: () => (this.active?.phase ?? 'idle') !== 'idle' || this.agent.state.isStreaming,
       prepare: generation => this.prepare(generation),
       getModel: () => this.agent.state.model,
       getMessages: () => this.agent.state.messages,
@@ -1622,21 +1144,21 @@ export class PiBrain implements Brain {
     });
   }
   async steer(observation: Observation): Promise<boolean> {
-    const runId = this.runId;
-    if (!this.streaming) return false;
-    const interrupting = observation.events.filter(event => this.addressed(event) || this.isRecallOfObserved(event));
+    const run = this.active;
+    if (!run || !this.streaming) return false;
+    const interrupting = observation.events.filter(event => run.addressed(event) || run.isRecallOfObserved(event));
     // Declined here, the observation returns to pending and starts the next thought.
     if (interrupting.length && this.preempt(interrupting[0]!)) return false;
     const before = this.preemptions;
-    const stale = () => { if (this.preemptions < this.config.limits.maxPreemptions) for (const event of interrupting) this.stale.add(eventChat(event)!); };
+    const stale = () => { if (this.preemptions < this.config.limits.maxPreemptions) for (const event of interrupting) run.stale.add(eventChat(event)!); };
     stale();
     const message = await this.message(observation);
     // The run may have ended, or another begun, while images were downloading.
-    if (!this.streaming || this.runId !== runId) return false;
+    if (!this.streaming || this.active !== run) return false;
     // The tools may also have finished meanwhile and the model begun deciding again without this message, which is not yet in its view.
     if (interrupting.length && this.preempt(interrupting[0]!, this.preemptions > before)) return false;
     stale();
-    this.observations.push(...observation.events);
+    run.observations.push(...observation.events);
     this.display(monitor => monitor.observation(observation));
     this.agent.steer(message); return true;
   }
