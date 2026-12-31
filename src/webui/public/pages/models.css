@@ -1,3 +1,14 @@
+.model-tabs .tabs { border-bottom: 0; scrollbar-width: none; }
+.model-tabs .tabs button {
+  border: 0;
+  border-radius: var(--radius-control);
+  padding-block: var(--space-control);
+}
+.model-tabs .tabs button.active { background: var(--accent-soft); }
+@media (max-width: 540px) {
+  .model-tabs .tabs button { flex: 1 0 auto; padding-inline: var(--space-tight); }
+}
+
 .model-editor .card-head { align-items: center; padding-bottom: var(--space-row); border-bottom: 1px solid var(--line); }
 .model-editor .card-head h2 { font-size: var(--type-lead); }
 

@@ -539,7 +539,7 @@ export function confirmAction(message, label = t('Confirm', '确认'), danger = 
   });
 }
 
-export function Tabs({ tabs, value, onChange }) {
+export function Tabs({ tabs, value, onChange, ariaLabel = t('Sections', '页面分区') }) {
   const strip = useRef(null);
   // Reveal a deep-linked section without moving the whole page vertically.
   useEffect(() => {
@@ -556,7 +556,7 @@ export function Tabs({ tabs, value, onChange }) {
     if (next < 0) return;
     event.preventDefault(); onChange(tabs[next][0]); event.currentTarget.children[next]?.focus();
   };
-  return html`<div ref=${strip} class="tabs" role="tablist" aria-label=${t('Sections', '页面分区')} onKeyDown=${move}>${tabs.map(([id, label, count]) => html`<button key=${id} role="tab" tabIndex=${value === id ? 0 : -1} aria-selected=${value === id} class=${value === id ? 'active' : ''} onClick=${() => onChange(id)}><span>${label}</span>${count !== undefined && count !== null ? html`<span class="tab-count">${count}</span>` : null}</button>`)}</div>`;
+  return html`<div ref=${strip} class="tabs" role="tablist" aria-label=${ariaLabel} onKeyDown=${move}>${tabs.map(([id, label, count]) => html`<button key=${id} role="tab" tabIndex=${value === id ? 0 : -1} aria-selected=${value === id} class=${value === id ? 'active' : ''} onClick=${() => onChange(id)}><span>${label}</span>${count !== undefined && count !== null ? html`<span class="tab-count">${count}</span>` : null}</button>`)}</div>`;
 }
 export function Loading({ state }) {
   if (state?.loading === false && state.data === null && !state.error) {

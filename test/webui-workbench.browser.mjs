@@ -69,7 +69,8 @@ async function run(width, height, colorScheme) {
   const capture = async name => {
     const id = [width, colorScheme, name].join('-');
     assert.equal(await page.locator('html').getAttribute('data-theme'), colorScheme);
-    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, id);
+    // The desktop shell reserves a scrollbar gutter inside the viewport.
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.offsetWidth), 0, id);
     if (proof) await page.screenshot({ path: join(proof, id + '.png'), fullPage: name === 'analytics', animations: 'disabled' });
     const violations = process.env.AXE_PATH ? await page.evaluate(async () => {
       const result = await window.axe.run(document);
@@ -235,9 +236,11 @@ async function run(width, height, colorScheme) {
     await page.goto(base + '/#/models/main');
     await resolved;
     await page.locator('.toast').first().waitFor({ state: 'hidden' });
+    const sections = page.getByRole('tablist', { name: '页面分区' });
     const tabs = page.locator('.model-tabs');
-    assert.equal(await tabs.getByRole('tab').count(), 7);
-    assert.equal(await tabs.locator('button.icon:enabled').count(), width < 500 ? 1 : 0);
+    assert.deepEqual(await sections.locator('[role=tab] > span:first-child').allTextContents(), ['模型配置', '供应商', '凭据']);
+    assert.deepEqual(await tabs.getByRole('tab').allTextContents(), ['主模型', '记忆复盘', '上下文压缩', '向量检索', '画图模型']);
+    assert.ok(await tabs.locator('.tabs').evaluate(el => el.scrollWidth <= el.clientWidth));
     await capture('models');
     const model = page.locator('#model-models-id');
     const picker = page.locator('#model-models-id + .choice-open');
@@ -266,7 +269,7 @@ async function run(width, height, colorScheme) {
         return document.activeElement === el && rect.left >= bar.left - 1 && rect.right <= bar.right + 1;
       }), title);
       if (key === 'End' && width === 1440) {
-        await page.setViewportSize({ width: 390, height: 844 });
+        await page.setViewportSize({ width: 320, height: 844 });
         await tabs.locator('button.icon:enabled').waitFor();
         await page.waitForFunction(() => {
           const bar = document.querySelector('.model-tabs .tabs');
@@ -277,11 +280,31 @@ async function run(width, height, colorScheme) {
       }
     }
     if (width < 500) {
+      await page.setViewportSize({ width: 320, height });
       await tabs.getByRole('button', { name: '向右滚动标签' }).click();
       await tabs.locator('button.icon:enabled').first().waitFor();
       assert.ok(await tabs.locator('.tabs').evaluate(el => el.scrollLeft > 0));
       await tabs.getByRole('button', { name: '向左滚动标签' }).click();
+      await page.setViewportSize({ width, height });
+      await tabs.locator('button.icon').first().waitFor({ state: 'detached' });
     }
+
+    await tabs.getByRole('tab', { name: '记忆复盘' }).click();
+    const windowSize = page.locator('[id="field-review.limits.contextTokens"]');
+    await windowSize.waitFor();
+    await capture('models-review');
+    await windowSize.fill('64000');
+    await sections.getByRole('tab', { name: '模型配置' }).press('ArrowRight');
+    await page.getByRole('button', { name: '添加供应商' }).waitFor();
+    assert.equal(await tabs.count(), 0);
+    await sections.getByRole('tab', { name: '凭据' }).click();
+    await page.getByRole('button', { name: '添加凭据' }).waitFor();
+    assert.equal(await tabs.count(), 0);
+    await sections.getByRole('tab', { name: '模型配置' }).click();
+    await page.waitForURL(base + '/#/models/review');
+    await tabs.getByRole('tab', { name: '记忆复盘', selected: true }).waitFor();
+    assert.equal(await windowSize.inputValue(), '64000');
+    await page.locator('.savebar').getByRole('button', { name: '放弃' }).click();
 
     await page.goto(base + '/#/analytics');
     const checkAxes = async () => {

@@ -885,11 +885,9 @@ function DrawingAppEndpoint({ form, profiles }) {
   <//>`;
 }
 
-const VALID_MODEL_TABS = ['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials'];
-
 // Tabs handles selection, deep links and the arrow/Home/End keys. These
 // controls expose overflow even on devices with invisible scrollbars.
-function ModelTabs({ value, onChange, tabs }) {
+function ModelRoleTabs({ value, onChange, tabs }) {
   const row = useRef(null);
   const [overflow, setOverflow] = useState(false);
   const [start, setStart] = useState(true);
@@ -923,7 +921,7 @@ function ModelTabs({ value, onChange, tabs }) {
   return html`<div class="model-tabs" ref=${row}>
     ${overflow && html`<button type="button" class="icon ghost" disabled=${start} onClick=${() => scroll(-1)}
       aria-label=${t('Scroll tabs left', '向左滚动标签')}><${Icon} name="previous" /></button>`}
-    <${Tabs} value=${value} onChange=${onChange} tabs=${tabs} />
+    <${Tabs} ariaLabel=${t('Model roles', '模型用途')} value=${value} onChange=${onChange} tabs=${tabs} />
     ${overflow && html`<button type="button" class="icon ghost" disabled=${end} onClick=${() => scroll(1)}
       aria-label=${t('Scroll tabs right', '向右滚动标签')}><${Icon} name="next" /></button>`}
   </div>`;
@@ -952,7 +950,15 @@ export function ModelsPage(props) {
 }
 
 function ConfiguredModels({ subtab, refresh, overview, stale }) {
-  const [tab, setTab] = useSection('models', subtab, VALID_MODEL_TABS);
+  const roles = [
+    ['main', t('Primary', '主模型')], ['review', t('Review', '记忆复盘')], ['compaction', t('Compaction', '上下文压缩')],
+    ['embedding', t('Embeddings', '向量检索')], ['drawing', t('Drawing', '画图模型')],
+  ];
+  const [tab, setTab] = useSection('models', subtab, [...roles.map(([id]) => id), 'providers', 'credentials']);
+  // Keep existing deep links and return to the same role after managing shared settings.
+  const section = tab === 'providers' || tab === 'credentials' ? tab : 'models';
+  const lastRole = useRef('main');
+  useEffect(() => { if (section === 'models') lastRole.current = tab; }, [section, tab]);
   const profiles = useAsync(signal => api('/api/providers', { signal }), [], { retainOnError: true });
   const form = useConfigDraft(profiles);
   const { secrets, revisionReview } = form;
@@ -1060,11 +1066,11 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const reviewTargets = assignments ? [{ label: t('Review', '复盘'), model: assignments.review.thinking, source: assignments.review.thinkingSource }] : [];
   const summaryTargets = assignments ? ['main', 'review'].map(owner => ({ label: owner === 'main' ? t('Primary context', '主思考上下文') : t('Review context', '复盘上下文'), model: { ...assignments[owner].compaction, thinkingLevel: assignments[owner].compactionThinkingLevel }, source: assignments[owner].compactionSource })) : [];
   return html`
-    <${ModelTabs} value=${tab} onChange=${setTab} tabs=${[
-      ['main', t('Primary', '主模型')], ['credentials', t('Credentials', '凭据'), secrets.data.entries.length],
-      ['providers', t('Providers', '供应商')], ['review', t('Review', '记忆复盘')], ['compaction', t('Compaction', '上下文压缩')],
-      ['embedding', t('Embeddings', '向量检索')], ['drawing', t('Drawing', '画图模型')],
+    <${Tabs} value=${section} onChange=${next => setTab(next === 'models' ? lastRole.current : next)} tabs=${[
+      ['models', t('Models', '模型配置')], ['providers', t('Providers', '供应商')],
+      ['credentials', t('Credentials', '凭据'), secrets.data.entries.length],
     ]} />
+    ${section === 'models' && html`<${ModelRoleTabs} value=${tab} onChange=${setTab} tabs=${roles} />`}
     ${[profiles, secrets].map(state => state.error ? html`<${Loading} state=${state} />` : null)}
     ${inheritsPlan ? html`<${ChatGPTPanel} session=${session} />` : null}
     ${!showingDeepSeek ? html`<${DeepSeekPanel} session=${deepSeek} />` : null}

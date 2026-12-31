@@ -82,11 +82,12 @@ const tabs = {
   overview: { now: 'Status', logs: 'Logs & trace' },
   memories: { diary: 'Diary timeline', people: 'People & impressions', habits: 'Habits & practices', all: 'All memories' },
   apps: { active: 'My apps', catalog: 'Add Apps' },
-  models: { main: 'Primary', credentials: 'Credentials', providers: 'Providers', review: 'Review', compaction: 'Compaction', embedding: 'Embeddings', drawing: 'Drawing' },
+  models: { main: 'Models', providers: 'Providers', credentials: 'Credentials' },
   persona: { file: 'Core persona', prompt: 'Behavior' },
   analytics: { trends: 'Usage & cache trends', pricing: 'Pricing rates' },
   workbench: { health: 'Health diagnostics', eval: 'Evaluation & history', replay: 'Replay drafts & export' },
 };
+const modelRoles = { review: 'Review', compaction: 'Compaction', embedding: 'Embeddings', drawing: 'Drawing' };
 const configSections = {
   identity: 'Identity & language', life: 'Autonomous life', policies: 'Conversation policies', desktop: 'Desktop',
   limits: 'Pace and limits', budgets: 'Context & memory budgets', fading: 'Memory fading', webui: 'WebUI & apps runtime', files: 'File paths',
@@ -104,6 +105,7 @@ async function visitAll() {
   let dailyFrame;
   const routes = [
     ...Object.keys(headings), ...Object.entries(tabs).flatMap(([id, choices]) => Object.keys(choices).map(tab => id + '/' + tab)),
+    ...Object.keys(modelRoles).map(role => 'models/' + role),
     ...Object.keys(configSections).map(section => 'config/' + section), 'config/locale', 'config/raw',
     ...Object.keys(promptViews).map(view => 'persona/prompt/' + view),
     'conversations/local', 'conversations/thread', 'chronicle/2026-05-10', 'participation/local/desk',
@@ -121,6 +123,12 @@ async function visitAll() {
       const strip = page.getByRole('tablist').first();
       await strip.getByRole('tab', { name: selectedTab, selected: true }).waitFor();
       assert.equal(await strip.locator('[aria-selected=true]').count(), 1, route);
+    }
+    if (id === 'models') {
+      const roles = page.getByRole('tablist', { name: 'Model roles' });
+      if (selectedTab === 'Models') {
+        await roles.getByRole('tab', { name: modelRoles[tab] ?? 'Primary', selected: true }).waitFor();
+      } else assert.equal(await roles.count(), 0, route);
     }
     if (id === 'config' && tab !== 'raw') {
       assert.equal(await page.locator('.toc [aria-pressed=true]').innerText(), configSections[tab] ?? configSections.identity, route);
