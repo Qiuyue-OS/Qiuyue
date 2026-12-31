@@ -243,7 +243,8 @@ export class LifeRuntime {
           const { batchId } = notice.data as { batchId: string };
           entered.add(batchId);
         });
-        const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => this.brain.abort(), this.config.limits.runTimeoutMs);
+        const { runTimeoutMs } = this.config.limits;
+        const timeout = runTimeoutMs === null ? undefined : setTimeout(() => this.brain.cancelThought({ timeoutMs: runTimeoutMs }), runTimeoutMs);
         this.work = this.brain.run(observation).then(() => {
           this.failures = 0;
         }).catch(error => {
@@ -434,7 +435,8 @@ export class LifeRuntime {
   private review(reviewer: Brain, event: EnvironmentEvent, kind: 'review' | 'revisit', finished?: () => void) {
     const reviewState = { kind, startedAt: Date.now(), cancelled: false };
     this.activeReview = reviewState;
-    const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => reviewer.abort(), this.config.limits.runTimeoutMs);
+    const { runTimeoutMs } = this.config.limits;
+    const timeout = runTimeoutMs === null ? undefined : setTimeout(() => reviewer.cancelThought({ timeoutMs: runTimeoutMs }), runTimeoutMs);
     this.reviewing = reviewer.review({ batchId: `review:${event.id}`, events: [event] }).then(() => {
       if (reviewState.cancelled) throw new Error('Review cancelled.');
       finished?.();
