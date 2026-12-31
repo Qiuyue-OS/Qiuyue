@@ -237,7 +237,7 @@ test('resolution rejects ambiguous and incompatible reasons, invalid evidence an
     const action = unknown(store, 'open');
     const resolve = (overrides: Partial<typeof verified>) => store.resolveUnknownAction({ actionId: action.id, ...verified, ...overrides });
     for (const reasonCode of ['timeout', 'not_found', 'retryable', 'partial_effect', rejected.reasonCode, 'toString']) assert.throws(() => resolve({ reasonCode }), /reason/i);
-    for (const evidence of ['', '   ', '🌙'.repeat(1001)]) assert.throws(() => resolve({ evidence }), /evidence/i);
+    assert.throws(() => resolve({ evidence: '🌙'.repeat(1001) }), /evidence/i);
     for (const operator of ['', ' ', 'a'.repeat(65)]) assert.throws(() => resolve({ operator }), /operator/i);
     for (const status of ['pending', 'unknown', 'toString']) assert.throws(() => resolve({ status }), /status/i);
     assert.throws(() => resolve({ status: 'failed' }), /reason/i);
@@ -576,6 +576,10 @@ test('the offline CLI lists, inspects and resolves under the lease, and restrict
   const page = JSON.parse(await cli('actions', 'unknown', '--limit', '1', '--offset', '1'));
   assert.equal(page.total, 2);
   assert.deepEqual(page.items.map((item: any) => item.id), [first.id]);
+  const next = JSON.parse(await cli('actions', 'unknown')).items[0].id;
+  const decision = JSON.parse(await cli('actions', 'resolve', next, '--status', 'failed'));
+  assert.equal(decision.resolution.reasonCode, 'confirmed_no_remote_effect');
+  assert.equal(JSON.parse(await cli('actions', 'show', next)).resolutions[0].evidence, '');
   assert.doesNotMatch(JSON.stringify(page), /private-credential-value/);
   assert.doesNotMatch(await cli('actions', 'show', first.id), /private-credential-value/);
   const result = JSON.parse(await cli('actions', 'resolve', first.id, '--status', 'success', '--reason', verified.reasonCode, '--evidence', verified.evidence));
@@ -764,6 +768,18 @@ test('WebUI cleans escaped and clipped old receipts and pasted evidence for an u
     assert.match(String(row.evidence), /We found a cookie and a token\..*\[redacted\]/);
     assert.doesNotMatch(JSON.stringify(row), /private-/);
   }
+});
+
+test('a verified result needs only its status and retains the original receipt', async t => {
+  const { store, request, start } = await webFixture(t);
+  const action = unknown(store, 'status-only');
+  await start();
+  const path = '/api/actions/' + encodeURIComponent(action.id);
+  assert.equal((await request(path + '/resolve', { status: 'success' })).status, 200);
+  const detail = (await request(path)).body;
+  assert.equal(detail.action.result.originalResult.message, 'Connection lost');
+  assert.equal(detail.resolutions[0].reasonCode, 'confirmed_remote_effect');
+  assert.equal(detail.resolutions[0].evidence, '');
 });
 
 test('WebUI reads only, rejects offline writes, and forwards verified resolution exactly once through the daemon while paused', async t => {

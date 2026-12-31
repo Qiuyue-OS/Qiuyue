@@ -690,26 +690,18 @@ function KernelTasksCard({ tasksState, embedded = false }) {
 function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
   const path = `/api/actions/${encodeURIComponent(id)}`;
   const detail = useAsync(signal => api(path, { signal }), [id]);
-  const [reasonCode, setReasonCode] = useState('');
-  const [evidence, setEvidence] = useState('');
+  const [status, setStatus] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const decisions = [
-    ['confirmed_remote_effect', 'success', t('Remote effect confirmed', '已确认远端生效')],
-    ['duplicate_already_applied', 'success', t('Duplicate request, already applied', '重复请求，先前已生效')],
-    ['confirmed_no_remote_effect', 'failed', t('No effect now or later', '已确认未生效且不会延迟生效')],
-    ['rejected_by_remote_before_effect', 'failed', t('Remote rejected before any effect', '远端已在生效前拒绝请求')],
-  ];
-  const status = decisions.find(([code]) => code === reasonCode)?.[1];
   const action = detail.data?.action;
   const unresolved = action?.status === 'unknown';
-  const canSave = unresolved && daemonRunning && !saving && !detail.loading && status && evidence.trim() && [...evidence].length <= 1000;
+  const canSave = unresolved && daemonRunning && !saving && !detail.loading && status;
   const resolve = async () => {
     if (!canSave) return;
     setSaving(true); setError('');
     try {
-      await api(path + '/resolve', { method: 'POST', body: { status, reasonCode, evidence: evidence.trim() } });
-      setEvidence(''); setReasonCode('');
+      await api(path + '/resolve', { method: 'POST', body: { status } });
+      setStatus('');
       toast(t('Resolution recorded. No request was resent.', '已记录核实结果，未重发请求。'), 'ok');
     } catch (err) {
       setError(err.message);
@@ -742,30 +734,18 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
         <strong>${t('Resolution audit', '结案审计')}</strong>
         <div class="small mono">${entry.beforeStatus} → ${entry.afterStatus} · ${entry.reasonCode}</div>
         <div class="small muted">${fullDate(entry.resolvedAt)} · ${entry.operator} · ${entry.id}</div>
-        <div class="small pre receipt-text">${entry.evidence}</div>
+        ${entry.evidence ? html`<div class="small pre receipt-text">${entry.evidence}</div>` : null}
       </div>`)}
       ${unresolved ? html`<div>
-        <div class="note warn receipt-warning">${t(
-          'Verify on the target platform. If the result is uncertain or pending, leave it unresolved. Recording a result does not resend the request.',
-          '请先在目标平台核实结果。结果不明或可能延迟生效时，请保留未确认状态。结案不会重发请求。'
-        )}</div>
-        ${!daemonRunning ? html`<p class="small muted">${t('Start the daemon or use CLI actions resolve offline.', '请启动常驻进程，或使用 CLI 的 actions resolve 命令离线结案。')}</p>` : null}
-        <div class="fields">
-          <div class="field wide">
-            <div class="field-label"><label for="action-reason">${t('Verified outcome and reason', '核实结果与原因')}</label></div>
-            <select id="action-reason" value=${reasonCode} disabled=${saving || !daemonRunning} onChange=${e => setReasonCode(e.currentTarget.value)}>
-              <option value="">${t('Select only after verification…', '核实后请选择…')}</option>
-              ${decisions.map(([code, outcome, label]) => html`<option key=${code} value=${code}>${outcome} · ${label}</option>`)}
-            </select>
-            ${reasonCode ? html`<div class="field-help mono">${reasonCode}</div>` : null}
-          </div>
-          <div class="field wide">
-            <div class="field-label"><label for="action-evidence">${t('Evidence reference', '证据引用')}</label><span>${[...evidence].length} / 1000</span></div>
-            <textarea id="action-evidence" rows="3" value=${evidence} disabled=${saving || !daemonRunning}
-              placeholder=${t('Remote log or verification ticket ID. Omit credentials and private message text.', '请填写远端日志或人工核验编号，勿粘贴凭据或私聊正文。')}
-              onInput=${e => setEvidence(e.currentTarget.value)}></textarea>
-          </div>
-        </div>
+        <p class="small muted">${daemonRunning
+          ? t('Record a verified result without resending. Leave it open if unsure.', '只记录已核实的结果，不会重发。尚未确认时可以保留原状。')
+          : t('Start the daemon or use actions resolve offline.', '请启动常驻进程，或使用 actions resolve 离线记录结果。')}</p>
+        <label for="action-status">${t('Verified outcome', '核实结果')}</label>
+        <select id="action-status" value=${status} disabled=${saving || !daemonRunning} onChange=${e => setStatus(e.currentTarget.value)}>
+          <option value="">${t('Unconfirmed', '未确认')}</option>
+          <option value="success">${t('Confirmed applied', '已确认生效')}</option>
+          <option value="failed">${t('Confirmed no effect', '已确认未生效')}</option>
+        </select>
       </div>` : null}
     </div>`}
   <//>`;

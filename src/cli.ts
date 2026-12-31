@@ -132,8 +132,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   const isModelEval = positionals[0] === 'models' && subcommand === 'eval';
   if (values.help && positionals[0] === 'actions' && positionals[1] === 'resolve') {
     print(ui(
-      `Usage: actions resolve <ID> --status <success|failed> --reason <code> --evidence <reference>\n\n  Verify externally first. This never resends a request.\n  success requires confirmed_remote_effect or duplicate_already_applied\n  failed requires confirmed_no_remote_effect or rejected_by_remote_before_effect\n  Never use failed for partial effects or possible delayed execution.`,
-      `用法：actions resolve <ID> --status <success|failed> --reason <原因码> --evidence <证据引用>\n\n  仅限外部核实后结案，不会自动重发请求。\n  success 需用 confirmed_remote_effect 或 duplicate_already_applied\n  failed 需用 confirmed_no_remote_effect 或 rejected_by_remote_before_effect\n  部分生效或可能延迟生效时，严禁标为 failed。`,
+      `Usage: actions resolve <ID> --status <success|failed> [--reason <code>] [--evidence <reference>]\n\n  Record a verified outcome without resending. Leave uncertain actions open.\n  Optional reasons for success: confirmed_remote_effect, duplicate_already_applied\n  Optional reasons for failure: confirmed_no_remote_effect, rejected_by_remote_before_effect`,
+      `用法：actions resolve <ID> --status <success|failed> [--reason <原因码>] [--evidence <备注>]\n\n  只记录已核实的结果，不会重发。尚未确认时可以保留原状。\n  成功可选原因码为 confirmed_remote_effect、duplicate_already_applied\n  失败可选原因码为 confirmed_no_remote_effect、rejected_by_remote_before_effect`,
     ));
     return;
   }

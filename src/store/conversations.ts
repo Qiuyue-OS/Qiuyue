@@ -38,8 +38,8 @@ export interface UnknownActionQuery { limit?: number; offset?: number; kind?: st
 export interface ActionResolutionInput {
   actionId: string;
   status: string;
-  reasonCode: string;
-  evidence: string;
+  reasonCode?: string;
+  evidence?: string;
   operator?: string;
 }
 export const actionResolutionConflict = 'Action does not exist or is no longer unknown. Only unknown actions can be resolved.';
@@ -49,11 +49,12 @@ const resolutionReasons = {
 };
 
 export function validateActionResolution(input: ActionResolutionInput) {
-  const { actionId, status, reasonCode, evidence, operator = 'cli' } = input;
+  const { actionId, status, evidence = '', operator = 'cli' } = input;
   if (typeof actionId !== 'string' || !actionId.trim()) throw new Error('An action ID is required.');
   if (status !== 'success' && status !== 'failed') throw new Error('Resolution status must be success or failed.');
+  const { reasonCode = resolutionReasons[status][0]! } = input;
   if (!resolutionReasons[status].includes(reasonCode)) throw new Error('Invalid reason code for this outcome. Choose ' + resolutionReasons[status].join(' or ') + '.');
-  if (typeof evidence !== 'string' || !evidence.trim() || characters(evidence) > 1000) throw new Error('Verification evidence must be 1–1000 characters.');
+  if (typeof evidence !== 'string' || characters(evidence) > 1000) throw new Error('Verification evidence must be a string of up to 1000 characters.');
   if (typeof operator !== 'string' || !operator.trim() || characters(operator) > 64) throw new Error('Operator must be 1–64 characters.');
   return { actionId, status, reasonCode, evidence: evidence.trim(), operator: operator.trim() } as const;
 }

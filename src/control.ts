@@ -67,7 +67,7 @@ function controlSecrets(context?: ControlContext) {
 
 function handleActions(store: Store, request: ControlRequest, context?: ControlContext) {
   const [, sub, ...rest] = request.args;
-  const usage = 'Usage: actions unknown [--limit N] [--offset N] | actions show <id> | actions resolve <id> --status <success|failed> --reason <code> --evidence <reference>';
+  const usage = 'Usage: actions unknown [--limit N] [--offset N] | actions show <id> | actions resolve <id> --status <success|failed> [--reason <code>] [--evidence <reference>]';
   const actionId = sub === 'unknown' ? undefined : rest.shift();
   const allowed = sub === 'unknown' ? ['--limit', '--offset'] : sub === 'resolve' ? ['--status', '--reason', '--evidence'] : [];
   const options = new Map<string, string>();
@@ -80,9 +80,9 @@ function handleActions(store: Store, request: ControlRequest, context?: ControlC
   if (sub === 'unknown') return store.listUnknownActions(actionPage(options.get('--limit'), options.get('--offset')), secrets);
   if (!actionId) throw new Error(usage);
   if (sub === 'show') return store.inspectActionRedacted(actionId, secrets) ?? null;
-  if (sub !== 'resolve' || options.size !== 3) throw new Error(usage);
+  if (sub !== 'resolve' || !options.has('--status')) throw new Error(usage);
   return store.resolveUnknownAction({
-    actionId, status: options.get('--status')!, reasonCode: options.get('--reason')!, evidence: options.get('--evidence')!,
+    actionId, status: options.get('--status')!, reasonCode: options.get('--reason'), evidence: options.get('--evidence'),
     operator: request.operator === 'webui' ? 'webui' : 'cli',
   }, secrets);
 }

@@ -204,6 +204,5 @@
   border-radius: var(--radius-control);
   margin: var(--space-control) 0 0;
 }
-.receipt-warning { margin-bottom: var(--space-row); }
 .receipt-summary { margin-top: var(--space-tight); }
 .receipt-lookup { margin-top: var(--space-field); }
