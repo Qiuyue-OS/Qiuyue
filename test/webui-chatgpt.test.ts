@@ -393,7 +393,7 @@ test('wizard isolates unsaved API keys, uses display labels in order and saves t
   const key = mount.querySelector<HTMLInputElement>('#wizard-api-key')!;
   await update(() => { key.value = 'fixture-key'; key.dispatchEvent(new window.Event('input')); });
   await click('Sign in with ChatGPT');
-  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
   assert.deepEqual([...mount.querySelectorAll('.plan-models option')].slice(1).map(option => option.textContent), ['First choice', 'Second choice']);
   await click('API Key');
   assert.ok(mount.querySelector<HTMLInputElement>('#wizard-api-key')!.value === 'fixture-key');
@@ -435,7 +435,7 @@ test('primary shortcuts use the catalog default and preview ChatGPT from a non-O
     requireVision: true, useEnvironment: true, configHash: 'h', secretRevision: 's',
   });
   await click('Sign in with ChatGPT');
-  if (document.querySelector('[role="dialog"]')) await click('Got it');
+  assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
   assert.equal(mount.querySelectorAll('.chatgpt-panel').length, 1);
   assert.ok(mount.querySelector('.plan-models option[value="a-known"]'));
   await click('API Key');
@@ -453,7 +453,6 @@ test('model editor retains the API draft and discards test results that cross ac
   });
   await show(html`<${ModelsPage} />`);
   await click('Sign in with ChatGPT');
-  if (document.querySelector('[role="dialog"]')) await click('Got it');
   await select('#model-models-id', 'z-new');
   await click('Probe capabilities');
   assert.match(mount.textContent!, /Capability probe passed/);
@@ -591,7 +590,6 @@ test('initial setup can log out an inactive account by ID without reading a sibl
     }
   });
   await show(html`<${ModelsPage} overview=${{ onboarding: { configExists: false } }} />`);
-  if (document.querySelector('[role="dialog"]')) await click('Got it');
   await select('.plan-actions select', 'b');
   await click('Sign out');
   assert.deepEqual(calls.filter(c => c.path === root + 'logout').map(c => c.body), [{ accountId: 'b' }]);
@@ -710,7 +708,7 @@ test('leaving the OpenAI method invalidates a late start even when another role 
 });
 
 test('a plan draft or pending restart cannot masquerade as the running model roles', async t => {
-  const { show, click, mount, update, select } = dom(t, path => {
+  const { show, mount, update, select } = dom(t, path => {
     if (path === '/api/config') {
       const raw = { model: { provider: 'openai', id: 'a-known', apiKeyEnv: CHATGPT },
         review: { model: { provider: 'openai', id: 'a-known', apiKeyEnv: 'REVIEW_KEY' } } };
@@ -723,7 +721,6 @@ test('a plan draft or pending restart cannot masquerade as the running model rol
   const label = () => mount.querySelector('.plan-roles')!.textContent!;
   await page();
   await update(() => {});
-  if (document.querySelector('[role="dialog"]')) await click('Got it');
   assert.match(label(), /Using ChatGPT plan for Primary, Primary compaction/);
   assert.doesNotMatch(label(), /Review/);
   await page({ ...state, daemon: { ...state.daemon, changed: ['config'] } });
@@ -751,7 +748,6 @@ for (const when of ['before', 'during', 'waiting']) test('pending registration d
   await show(html`<${ModelsPage} />`);
   await click('Sign in with ChatGPT');
   await update(() => {});
-  if (document.querySelector('[role="dialog"]')) await click('Got it');
   if (when === 'before') status.registrationPending = false;
   await click('Restart pending sign-in');
   if (when === 'waiting') {
@@ -778,7 +774,6 @@ for (const [id, transition] of [['a', 'revoking'], ['a', 'signed_out'], ['b', 's
     await show(html`<${ModelsPage} />`);
     await click('Sign in with ChatGPT');
     await update(() => {});
-    if (document.querySelector('[role="dialog"]')) await click('Got it');
     if (id === 'b') await select('.plan-actions select', id);
     await click(id === 'a' ? 'Sign in again' : 'Switch account');
     await click('Paste return');
@@ -857,7 +852,6 @@ for (const resolution of ['Undo', 'Apply']) test('pending desktop proxy blocks p
   const overview = { lang: 'en', desktop: { desktop: true, proxy: { mode: 'system' } }, onboarding: { configExists: true, modelReady: false } };
   await show(html`<${OnboardingWizard} overview=${overview} />`);
   await click('Sign in with ChatGPT');
-  if (document.querySelector('[role="dialog"]')) await click('Got it');
   await select('#wizard-model-id', 'z-new');
   await select('#wizard-proxy', 'direct');
   const counts = () => [modelTest, '/api/onboarding/model', '/api/desktop/settings'].map(path => calls.filter(c => c.path === path).length);
@@ -899,7 +893,6 @@ for (const plan of [false, true]) for (const failed of [false, true]) {
     const overview = { lang: 'en', desktop: { desktop: true, proxy: { mode: 'system' } }, onboarding: { configExists: true, modelReady: false } };
     await show(html`<${OnboardingWizard} overview=${overview} />`);
     await update(() => {});
-    if (document.querySelector('[role="dialog"]')) await click('Got it');
     await select('#wizard-model-id', 'z-new');
     const key = mount.querySelector<HTMLInputElement>('#wizard-api-key');
     if (!plan) await update(() => { key!.value = 'fixture-key'; key!.dispatchEvent(new window.Event('input')); });
@@ -941,7 +934,6 @@ for (const mode of ['key', 'plan', 'account']) for (const first of ['probe', 'te
     if (mode !== 'key') {
       await click('Sign in with ChatGPT');
       await update(() => {});
-      if (document.querySelector('[role="dialog"]')) await click('Got it');
       await select('#model-models-id', 'a-known');
     }
     await click(first === 'test' ? 'Send a test request' : 'Probe capabilities');

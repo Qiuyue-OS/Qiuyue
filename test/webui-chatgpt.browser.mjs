@@ -76,7 +76,7 @@ async function run(lang, width, theme, partial = false) {
     assert.equal(state.theme, theme);
     assert.ok(!unsafe.test(state.text), 'Private data in UI or browser storage');
     if (output && (lang === 'zh' && (width < 600) === (theme === 'dark') || lang === 'en' && (width < 600) !== (theme === 'dark'))) {
-      await page.screenshot({ path: join(output, [lang, width, theme, name].join('-') + '.png'), fullPage: name !== 'notice', animations: 'disabled' });
+      await page.screenshot({ path: join(output, [lang, width, theme, name].join('-') + '.png'), fullPage: true, animations: 'disabled' });
     }
   };
   let scenario;
@@ -184,7 +184,7 @@ async function run(lang, width, theme, partial = false) {
     await start.waitFor();
     await checkText(start, 'models continue');
     await capture('models-login');
-    // Exercise the once-only notice from both entry points under both system preferences.
+    // First sign-in should leave the model picker available in either entry point.
     const inSetup = width === 375;
     if (inSetup) {
       await page.goto(base + '/');
@@ -205,19 +205,9 @@ async function run(lang, width, theme, partial = false) {
     });
     const refresh = btn('Refresh status', '刷新状态');
     await refresh.press('Enter');
-    const modal = page.getByRole('dialog');
-    await modal.waitFor();
-    assert.equal(await modal.getAttribute('aria-modal'), 'true');
-    for (const selector of ['h2', 'p', 'button.link', 'button.primary']) {
-      await checkText(modal.locator(selector), (inSetup ? 'setup' : 'models') + ' notice ' + selector);
-    }
-    await modal.locator('.modal-foot button.primary').focus();
-    await page.keyboard.press('Tab');
-    assert.ok(await modal.locator('header button').evaluate(node => node === document.activeElement));
-    await capture('notice');
-    await page.keyboard.press('Escape');
-    await page.getByRole('dialog').waitFor({ state: 'hidden' });
-    assert.ok(await page.locator('.plan-status').evaluate(element => element === document.activeElement));
+    await page.locator('.plan-models select:enabled').waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await page.locator('.chatgpt-panel').getByRole('button', { name: pick('Manage ChatGPT usage', '管理 ChatGPT 用量') }).waitFor();
     if (inSetup) {
       await page.goto(base + '/#/models');
       await page.reload();

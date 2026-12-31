@@ -1,4 +1,4 @@
-import { html, Modal, money, t, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
+import { html, money, t, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { openExternalUrl } from './desktop-bridge.js';
 import { planError } from './chatgpt-session.js';
 
@@ -40,28 +40,6 @@ export function PlanModels({ session, id, value, onChange, disabled, catalog, re
       })}
     </select>
   </div>`;
-}
-
-const welcomeKey = 'qiuyue_chatgpt_plan_explained';
-let explained = false;
-function Welcome({ enabled, focus }) {
-  const [show, setShow] = useState(false);
-  useLayoutEffect(() => {
-    if (!enabled || explained) return;
-    explained = true;
-    try {
-      if (localStorage.getItem(welcomeKey)) return;
-      localStorage.setItem(welcomeKey, '1');
-    } catch { /* still once across both entry points in this page */ }
-    focus.current?.focus?.({ preventScroll: true });
-    setShow(true);
-  }, [enabled]);
-  const close = () => setShow(false);
-  return show && enabled ? html`<${Modal} title=${t('Your ChatGPT plan is available', '已可使用 ChatGPT 订阅')} onClose=${close}
-    footer=${html`<button type="button" class="primary" onClick=${close}>${t('Got it', '知道了')}</button>`}>
-    <p>${t('Models you choose with ChatGPT use your plan. Manage usage in ChatGPT settings.', '选择订阅模型后，相关请求会使用订阅额度。可在 ChatGPT 设置中管理用量。')}</p>
-    <${UsageLink} />
-  <//>` : null;
 }
 
 function ManualPaste({ session, attemptId }) {
@@ -132,7 +110,6 @@ export function PlanStatus({ session, onRepair }) {
 
 export function ChatGPTPanel({ session, disabled, onRepair }) {
   const [choice, choose] = useState(null);
-  const focus = useRef(null);
   const { status, busy, waiting, attemptId, checking = [], fault } = session?.view ?? {};
   const accounts = status?.accounts ?? [];
   const current = accounts.find(a => a.accountId === status?.accountId);
@@ -149,7 +126,7 @@ export function ChatGPTPanel({ session, disabled, onRepair }) {
   const start = () => action(!selected && status.registrationPending ? 'restart' : 'start', selected ? { accountId: selected.accountId, ...(selected.status === 'plan_disabled' ? { reconsent: true } : {}) } : {});
   return html`<section class="chatgpt-panel" aria-label=${t('ChatGPT account', 'ChatGPT 账号')}>
     <div class="row wrap between">
-      <span class="plan-status" role="status" tabIndex="-1" ref=${focus}>
+      <span class="plan-status" role="status" tabIndex="-1">
         ${status ? html`<strong>${state}</strong>${current ? html`<span>${t('Current', '当前')} · ${accountName(current, accounts)}</span>` : null}`
           : fault ? 'ChatGPT' : t('Checking ChatGPT…', '正在查询 ChatGPT…')}
       </span>
@@ -186,6 +163,5 @@ export function ChatGPTPanel({ session, disabled, onRepair }) {
       ${session.view.canPaste ? html`<${ManualPaste} session=${session} attemptId=${attemptId} />` : null}
     </div>` : null}
     ${waiting || busy && session.view.starting ? html`<button type="button" class="ghost tiny" onClick=${() => session.cancel(attemptId)}>${t('Stop waiting here', '停止本页等待')}</button>` : null}
-    <${Welcome} enabled=${status?.status === 'ok' && status.planEnabled && !waiting} focus=${focus} />
   </section>`;
 }
