@@ -74,7 +74,6 @@ test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from
   const mainSrc = readFileSync(join(publicDir, 'main.js'), 'utf8');
   assert.match(mainSrc, /Qiuyue OS/);
   assert.match(mainSrc, /秋月 OS/);
-  assert.match(mainSrc, /DIGITAL LIFE OS/);
   assert.match(mainSrc, /setIdentityName/);
 
   const feedSrc = readFileSync(join(publicDir, 'feed-model.js'), 'utf8');

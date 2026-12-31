@@ -22,7 +22,7 @@
   height: calc(100dvh - var(--nav-height));
   display: flex;
   flex-direction: column;
-  padding: var(--space-card) var(--space-row) var(--space-group);
+  padding: var(--space-group) var(--space-row);
   color: var(--side-text);
   background: var(--side-bg);
   border-right: 1px solid var(--side-line);
@@ -96,7 +96,7 @@ button.nav-trigger { display: none; }
 .nav-dialog .modal .card-head button { color: inherit; }
 .mobile-navigation nav a { min-height: 44px; }
 @media (max-height: 820px) {
-  .side .nav-label { margin-top: var(--space-compact); }
+  .side .nav-group + .nav-group .nav-label { margin-top: var(--space-compact); }
   .side nav a { padding-block: var(--space-inline); }
   .side-foot { padding-top: var(--space-control); }
 }

@@ -372,10 +372,6 @@ export function App({ initial }) {
       </header>
     <div class=${admin ? 'shell' : 'daily-shell'}>
       ${admin && html`<aside class="side">
-        <a class="brand" href="#/overview">
-          <span class="brand-moon" aria-hidden="true"></span>
-          <span>${t('Qiuyue OS', '秋月 OS')}<small>DIGITAL LIFE OS</small></span>
-        </a>
         <${Navigation} ...${navigation} />
       </aside>`}
       <main class="content" id="panel-content">

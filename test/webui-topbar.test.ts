@@ -500,6 +500,15 @@ test('topbar hides pending-restart badge when no files changed since daemon star
   assert.equal(root.querySelector('.topbar .restart-badge'), null);
 });
 
+test('the management sidebar starts with navigation and has one Overview link', async t => {
+  const { root } = await mountShell(t);
+  const side = root.querySelector('.side');
+  assert.ok(side);
+  assert.ok(side.firstElementChild?.matches('nav'));
+  assert.equal(side.querySelectorAll('a[href="#/overview"]').length, 1);
+  assert.equal(side.querySelector('nav a')?.textContent?.trim(), '运行总览');
+});
+
 test('topbar always shows identity name and true runtime state across overview subtabs and other pages', async t => {
   const pausedOverview = makeOverview({
     lang: 'zh',
