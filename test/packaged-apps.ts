@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -6,6 +6,7 @@ import { APPS, packageApp } from '../packages/build.mjs';
 import type { AppHost } from '../src/app-host.js';
 import type { AppInstanceEntryConfig, AppsRuntimeConfig } from '../src/app-manager.js';
 import type { MockQqClientLike, MockQqClientFactoryOptions } from './mock-qq-app.js';
+import { packageCatalogText } from './package-catalog.js';
 
 export const PACKAGED_APP_IDS: readonly string[] = APPS;
 
@@ -39,10 +40,7 @@ export function installStaticPackageApp(appsDirectory: string, id: string): stri
   const targetDir = join(appsDirectory, id);
   mkdirSync(targetDir, { recursive: true });
   copyFileSync(join(sourceDir, 'app.json'), join(targetDir, 'app.json'));
-  const catalogPath = join(sourceDir, 'catalog.json');
-  if (existsSync(catalogPath)) {
-    copyFileSync(catalogPath, join(targetDir, 'catalog.json'));
-  }
+  writeFileSync(join(targetDir, 'catalog.json'), packageCatalogText(id));
   writeFileSync(
     join(targetDir, 'index.mjs'),
     `throw new Error('Static ${id} test fixture index.mjs must not be executed offline');\n`,

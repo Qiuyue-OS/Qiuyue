@@ -21,6 +21,7 @@ import {
 import { AppRegistry } from '../src/app-registry.js';
 import { loadExternalAppModule } from '../src/app-loader.js';
 import { packageApp } from '../packages/build.mjs';
+import { installAppPackage } from '../src/app-pkg.js';
 import { installApp } from '../scripts/install-app.mjs';
 import { AppHost } from '../src/app-host.js';
 import { AppManager, type AppsRuntimeConfig } from '../src/app-manager.js';
@@ -42,6 +43,7 @@ import {
   DISCORD_OPERATIONS,
   loadDiscordStaticCatalog,
 } from '../packages/discord/index.js';
+import { loadQqBotStaticCatalog } from '../packages/qq-bot/index.js';
 import { config as makeBaseConfig, toPublishedInboundEvent } from './helpers.js';
 
 const DISCORD_MAIN_ID = '1234567890123456789';
@@ -340,7 +342,6 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   assert.deepEqual(dcCatalog.actions.map(a => a.name), DISCORD_OPERATIONS.map(op => op.name));
   assert.deepEqual(dcCatalog.frequent, DISCORD_FREQUENT_OPERATIONS);
   assert.ok(dcCatalog.actions.every(a => typeof a.category === 'string' && a.category.length > 0));
-  assert.equal(loadAppCatalogFromFile(fileURLToPath(new URL('../packages/discord/catalog.json', import.meta.url))).actions.length, 44);
   assert.equal(loadDiscordStaticCatalog().actions.length, 44);
   assert.equal(loadTelegramStaticCatalog().actions.length, 187);
 
@@ -414,6 +415,10 @@ test('packageApp builds discord, telegram, and qq-bot as external SDK v3 bundles
       assert.ok(existsSync(join(outDir, 'LICENSE')), 'telegram/LICENSE must be preserved in packaged output');
     }
   }
+
+  // These two have no catalog.json in source: the build writes the one their catalog.ts defines.
+  assert.deepEqual(loadAppCatalogFromFile(join(appsDir, 'discord', 'catalog.json')), loadDiscordStaticCatalog());
+  assert.deepEqual(loadAppCatalogFromFile(join(appsDir, 'qq-bot', 'catalog.json')), loadQqBotStaticCatalog());
 
   const registry = new AppRegistry({ appsDirectory: appsDir });
   assert.deepEqual(registry.diagnostics(), []);
@@ -500,6 +505,29 @@ test('installApp safely installs and overwrites in place, cleans stale files, pr
   symlinkSync(realDir, linkTarget, 'dir');
   assert.equal(lstatSync(linkTarget).isSymbolicLink(), true);
   await assert.rejects(() => installApp('discord', { appsDir, outputDir: join(dir, 'output', 'discord') }), /symlink/i);
+});
+
+test('installing a package source directory that has no catalog.json goes through the package build', async t => {
+  const dir = makeTempDir('qiuyue-install-source-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // A prebuilt copy, as a desktop bundle carries one, must not stand in for the source that was named.
+  const source = fileURLToPath(new URL('../packages/qq-bot', import.meta.url));
+  const manifest = JSON.parse(readFileSync(join(source, 'app.json'), 'utf8'));
+  const prebuilt = join(dir, 'bundled', 'qq-bot');
+  mkdirSync(prebuilt, { recursive: true });
+  writeFileSync(join(prebuilt, 'app.json'), JSON.stringify({ ...manifest, version: '0.0.1' }));
+  writeFileSync(join(prebuilt, 'catalog.json'), JSON.stringify(loadQqBotStaticCatalog()));
+  writeFileSync(join(prebuilt, 'index.mjs'), 'export default {};\n');
+
+  const result = await installAppPackage(source, {
+    appsDir: join(dir, 'apps'),
+    outputDir: join(dir, 'output'),
+    bundledAppsDir: join(dir, 'bundled'),
+  });
+  assert.deepEqual(result.source, { kind: 'builtin-package', ref: 'qq-bot' });
+  assert.equal(result.manifest.version, manifest.version);
+  assert.deepEqual(loadAppCatalogFromFile(join(result.targetDir, 'catalog.json')), loadQqBotStaticCatalog());
 });
 
 test('installApp refuses a target that is not an earlier install of the App, or that is the build it copies from', async t => {

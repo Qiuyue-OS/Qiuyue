@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import {
   validateAppCatalog,
   type AppCatalogAction,
@@ -971,14 +970,15 @@ export const discordCatalogActions: AppCatalogAction[] = DISCORD_OPERATIONS.map(
 
 let cachedCatalog: AppCatalogFile | undefined;
 
-/**
- * Offline-safe static catalog loader (ADR-0020).
- * Reads `catalog.json` relative to `import.meta.url` and validates against `AppCatalogFile`.
- */
+/** The static catalog (ADR-0020). `packages/build.mjs` writes the default export into the built App as `catalog.json`. */
 export function loadDiscordStaticCatalog(): AppCatalogFile {
-  if (!cachedCatalog) {
-    const rawText = readFileSync(new URL('./catalog.json', import.meta.url), 'utf8');
-    cachedCatalog = validateAppCatalog(JSON.parse(rawText), 'discord/catalog.json');
-  }
+  // The JSON round trip gives what `catalog.json` holds: no `undefined` members and no schema object shared by operations.
+  cachedCatalog ??= validateAppCatalog(JSON.parse(JSON.stringify({
+    source: DISCORD_CATALOG_SOURCE,
+    frequent: DISCORD_FREQUENT_OPERATIONS,
+    actions: discordCatalogActions,
+  })), 'discord/catalog.json');
   return structuredClone(cachedCatalog);
 }
+
+export default loadDiscordStaticCatalog;

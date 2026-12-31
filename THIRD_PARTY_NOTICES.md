@@ -10,7 +10,7 @@ Third-party community or source-available apps (such as a standalone `qiuyue-app
 
 ## QQ Bot catalog
 
-[`packages/qq-bot/catalog.json`](packages/qq-bot/catalog.json) describes Tencent Official QQ Bot OpenAPI operations (Group, C2C, and Guild REST APIs) under the repository's [MIT license](LICENSE), authored directly from public QQ Bot API documentation without vendoring upstream SDK code.
+[`packages/qq-bot/catalog.ts`](packages/qq-bot/catalog.ts), built into the App as `catalog.json`, describes Tencent Official QQ Bot OpenAPI operations (Group, C2C, and Guild REST APIs) under the repository's [MIT license](LICENSE), authored directly from public QQ Bot API documentation without vendoring upstream SDK code.
 
 ## Telegram catalog
 
@@ -18,7 +18,7 @@ Third-party community or source-available apps (such as a standalone `qiuyue-app
 
 ## Discord catalog
 
-[`packages/discord/catalog.json`](packages/discord/catalog.json) describes Discord REST API v10 operations under the repository's [MIT license](LICENSE), referencing Discord's public REST API v10 specification without vendoring upstream SDK code.
+[`packages/discord/catalog.ts`](packages/discord/catalog.ts), built into the App as `catalog.json`, describes Discord REST API v10 operations under the repository's [MIT license](LICENSE), referencing Discord's public REST API v10 specification without vendoring upstream SDK code.
 
 ## Web content extraction
 

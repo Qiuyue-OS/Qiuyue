@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { validateAppManifest } from '../src/app-manifest.js';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
 import { installPackagedApp } from './packaged-apps.js';
+import { packageCatalogText } from './package-catalog.js';
 import { runCli } from '../src/cli.js';
 import { Monitor } from '../src/monitor.js';
 import { WebUi } from '../src/webui/server.js';
@@ -37,7 +38,7 @@ function installStaticPkg(dir: string, appId: string, poison = true) {
   const dest = join(dir, 'apps', appId);
   mkdirSync(dest, { recursive: true });
   copyFileSync(join(packagesDir, appId, 'app.json'), join(dest, 'app.json'));
-  copyFileSync(join(packagesDir, appId, 'catalog.json'), join(dest, 'catalog.json'));
+  writeFileSync(join(dest, 'catalog.json'), packageCatalogText(appId));
   if (poison) {
     writeFileSync(
       join(dest, 'index.mjs'),

@@ -57,8 +57,26 @@ export function listPackageApps({ includeIsolated = true } = {}) {
     });
 }
 
+const BUNDLE_OPTIONS = Object.freeze({
+  bundle: true,
+  platform: 'node',
+  format: 'esm',
+  target: 'node24',
+  external: ['node:*'],
+  write: false,
+});
+
+/** `catalog.json` for a package that defines it in `catalog.ts`, whose default export returns the catalog. */
+async function generateCatalog(entry) {
+  const result = await build({ ...BUNDLE_OPTIONS, entryPoints: [entry] });
+  const code = Buffer.from(result.outputFiles[0].text).toString('base64');
+  const { default: catalog } = await import(`data:text/javascript;base64,${code}`);
+  return `${JSON.stringify(catalog(), null, 2)}\n`;
+}
+
 /**
  * Bundle an external SDK v3 App package (`index.mjs`, validated `app.json`, optional `catalog.json` and `LICENSE`).
+ * `catalog.json` is the file in the package directory, or else is generated from its `catalog.ts`.
  * Packages that provide their own `packages/<id>/build.mjs` (for isolated external runtime dependencies) are delegated to directly.
  */
 export async function packageApp(id, targetDir, options = {}) {
@@ -88,9 +106,11 @@ export async function packageApp(id, targetDir, options = {}) {
 
   const catalogName = manifest.catalogFile ?? 'catalog.json';
   const catalogPath = join(sourceDir, catalogName);
+  const catalogSource = join(sourceDir, 'catalog.ts');
   let catalogText;
-  if (existsSync(catalogPath)) {
-    catalogText = readFileSync(catalogPath, 'utf8');
+  if (existsSync(catalogPath)) catalogText = readFileSync(catalogPath, 'utf8');
+  else if (existsSync(catalogSource)) catalogText = await generateCatalog(catalogSource);
+  if (catalogText !== undefined) {
     validateAppCatalog(JSON.parse(catalogText), `packages/${id}/${catalogName}`);
   } else if (manifest.catalogFile) {
     throw new Error(`packages/${id}/app.json declares catalogFile "${manifest.catalogFile}", which does not exist.`);
@@ -99,15 +119,7 @@ export async function packageApp(id, targetDir, options = {}) {
   const licensePath = join(sourceDir, 'LICENSE');
   const licenseText = existsSync(licensePath) ? readFileSync(licensePath, 'utf8') : undefined;
 
-  const result = await build({
-    entryPoints: [join(sourceDir, 'index.ts')],
-    bundle: true,
-    platform: 'node',
-    format: 'esm',
-    target: 'node24',
-    external: ['node:*'],
-    write: false,
-  });
+  const result = await build({ ...BUNDLE_OPTIONS, entryPoints: [join(sourceDir, 'index.ts')] });
 
   const files = {
     'index.mjs': result.outputFiles[0].text,

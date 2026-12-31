@@ -42,6 +42,7 @@ import { Store } from '../src/store.js';
 import { handleControl, serveControl } from '../src/control.js';
 import { createMockQqRegistration, installStaticMockQqApp } from './mock-qq-app.js';
 import { deferred } from './helpers.js';
+import { packageCatalogText } from './package-catalog.js';
 
 const token = 'apps-phase5-test-token-0123456789';
 const packagesDir = fileURLToPath(new URL('../packages/', import.meta.url));
@@ -138,7 +139,7 @@ function installExternalPackage(dir: string, appId: string, poison = true) {
   const dest = join(dir, 'apps', appId);
   mkdirSync(dest, { recursive: true });
   copyFileSync(join(packagesDir, appId, 'app.json'), join(dest, 'app.json'));
-  copyFileSync(join(packagesDir, appId, 'catalog.json'), join(dest, 'catalog.json'));
+  writeFileSync(join(dest, 'catalog.json'), packageCatalogText(appId));
   if (poison) {
     writeFileSync(
       join(dest, 'index.mjs'),

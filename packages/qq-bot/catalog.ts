@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import {
   sanitizeToolSchema,
   validateAppCatalog,
@@ -1246,18 +1245,15 @@ export function qqBotCatalogActions(): AppCatalogAction[] {
 
 let cachedCatalog: AppCatalogFile | undefined;
 
+/** The static catalog (ADR-0020). `packages/build.mjs` writes the default export into the built App as `catalog.json`. */
 export function loadQqBotStaticCatalog(): AppCatalogFile {
-  if (cachedCatalog) return cachedCatalog;
-  try {
-    const raw = JSON.parse(readFileSync(new URL('./catalog.json', import.meta.url), 'utf8'));
-    cachedCatalog = validateAppCatalog(raw, 'qq-bot/catalog.json');
-    return cachedCatalog;
-  } catch {
-    cachedCatalog = {
-      source: QQ_BOT_CATALOG_SOURCE,
-      frequent: [...QQ_BOT_FREQUENT_OPERATIONS],
-      actions: qqBotCatalogActions(),
-    };
-    return cachedCatalog;
-  }
+  // The JSON round trip gives what `catalog.json` holds: no `undefined` members and no schema object shared by operations.
+  cachedCatalog ??= validateAppCatalog(JSON.parse(JSON.stringify({
+    source: QQ_BOT_CATALOG_SOURCE,
+    frequent: QQ_BOT_FREQUENT_OPERATIONS,
+    actions: qqBotCatalogActions(),
+  })), 'qq-bot/catalog.json');
+  return cachedCatalog;
 }
+
+export default loadQqBotStaticCatalog;

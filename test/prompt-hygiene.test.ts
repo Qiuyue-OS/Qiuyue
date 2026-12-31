@@ -15,6 +15,7 @@ import { createTools } from '../src/tools.js';
 import { fauxAssistantMessage } from '@earendil-works/pi-ai';
 import { config, event, fixture } from './helpers.js';
 import { PACKAGED_APP_IDS } from './packaged-apps.js';
+import { packageCatalogText } from './package-catalog.js';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const CJK_RE = /[\u4e00-\u9fff]/;
@@ -119,7 +120,6 @@ async function createAllRuntimeInstances(rootDir: string, store: Store) {
   const packageInstances: {
     id: string;
     instanceId: string;
-    catalogPath: string;
     instance: ReturnType<typeof createAppInstanceSync>;
   }[] = [];
 
@@ -160,7 +160,6 @@ async function createAllRuntimeInstances(rootDir: string, store: Store) {
     packageInstances.push({
       id: pkgId,
       instanceId,
-      catalogPath: join(pkgDir, 'catalog.json'),
       instance,
     });
   }
@@ -192,7 +191,7 @@ test('prompt template registry is complete, stays pure English without legacy/pe
 test('static catalogs, calendar cues and chat legends stay in English without stale terms', () => {
   for (const id of PACKAGED_APP_IDS) {
     const file = `packages/${id}/catalog.json`;
-    const content = readFileSync(join(REPO_ROOT, file), 'utf8');
+    const content = packageCatalogText(id);
     assertNoCjk(file, content);
     assertNoForbiddenTerms(file, content);
   }
@@ -260,7 +259,7 @@ test('all built-in apps and all 11 official packages expose pure English, legacy
 
   // 1. Single-source-of-truth parity between each package's static catalog.json and live runtime declarations.
   for (const pkg of packageInstances) {
-    const rawCatalog = JSON.parse(readFileSync(pkg.catalogPath, 'utf8'));
+    const rawCatalog = JSON.parse(packageCatalogText(pkg.id));
     const validated = validateAppCatalog(rawCatalog, `packages/${pkg.id}/catalog.json`);
     const declarations = pkg.instance.toolDeclarations();
     const expectedNames = validated.actions.map(action => action.name).sort();

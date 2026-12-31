@@ -82,9 +82,9 @@ npm run app:install -- <id...> [--dir /path/to/apps]
 | 应用 ID | 平台与传输方式 | 重载 / 关键 | 账号与默认凭据 | 接口目录与依赖 | 指南 |
 | --- | --- | --- | --- | --- | --- |
 | `local-chat` | 本地社交对话（CLI 与 WebUI `manage('send')` / `manage('view')`） | `hot` / `false` | `local`（`^[a-zA-Z0-9_-]{1,32}$`），`tokenOptional: true`（无需外部凭据） | 2 个原生操作（`send_message`、`list_messages`，MIT）与只读 WebUI `messages` 视图；无运行时 npm 依赖 | [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md) |
-| `discord` | Discord Gateway v10 与 REST API v10（Node 内置 `fetch` / `WebSocket`） | `restart` / `true` | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | 44 个原生 REST 操作（`packages/discord/catalog.json`，MIT）；无运行时 npm 依赖 | [`packages/discord/README.zh.md`](../packages/discord/README.zh.md) |
+| `discord` | Discord Gateway v10 与 REST API v10（Node 内置 `fetch` / `WebSocket`） | `restart` / `true` | `discord`（`^[1-9][0-9]{16,20}$`），`DISCORD_BOT_TOKEN` | 44 个原生 REST 操作（`packages/discord/catalog.ts`，MIT）；无运行时 npm 依赖 | [`packages/discord/README.zh.md`](../packages/discord/README.zh.md) |
 | `telegram` | Telegram Bot API HTTP、multipart 上传与可选长轮询 | `restart` / `true` | `telegram`（`^[1-9][0-9]{0,19}$`），`TELEGRAM_BOT_TOKEN` | `@grammyjs/types` 5.0.0 的全部 187 个 `ApiMethods`（`packages/telegram/catalog.json`，MIT；通过 `npm run sync:telegram` 重新生成）；无运行时 npm 依赖 | [`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md) |
-| `qq-bot` | 腾讯官方 QQ 机器人 OpenAPI v2（WebSocket 长连接或 Ed25519 Webhook 回调，兼容第三方 QQ Bot 网关） | `restart` / `true` | `qqbot`（`^[0-9]{5,20}$`），`QQ_BOT_SECRET` | 覆盖 QQ 群聊、单聊 C2C 与频道的 60 个原生 REST 操作（`packages/qq-bot/catalog.json`，MIT）；无运行时 npm 依赖 | [`packages/qq-bot/README.zh.md`](../packages/qq-bot/README.zh.md) |
+| `qq-bot` | 腾讯官方 QQ 机器人 OpenAPI v2（WebSocket 长连接或 Ed25519 Webhook 回调，兼容第三方 QQ Bot 网关） | `restart` / `true` | `qqbot`（`^[0-9]{5,20}$`），`QQ_BOT_SECRET` | 覆盖 QQ 群聊、单聊 C2C 与频道的 60 个原生 REST 操作（`packages/qq-bot/catalog.ts`，MIT）；无运行时 npm 依赖 | [`packages/qq-bot/README.zh.md`](../packages/qq-bot/README.zh.md) |
 
 - **`local-chat`** 无需外部聊天账号，支持本地私聊和群聊（`local:<accountId>:<private|group>:<roomId>`）。通过 CLI（`apps manage <id> send`）或 WebUI 发送的消息属于普通**社交请求**（[ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)）。支持 `drawing:<uuid>` 和 `voice:<uuid>` 媒体引用及跨应用能力分享。
 - **`discord`：** 启动时通过 `GET /users/@me` 与 Gateway `READY` 双重核验机器人身份。预先声明 16 个高频操作，其余操作通过 `find_tools` 按需加载（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。支持 `files: ["drawing:<uuid>"]` / `voice:<uuid>` multipart 上传及 Discord CDN 图片、音频、视频与 PDF 感知。
@@ -125,7 +125,7 @@ npm run build:apps
 npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 ```
 
-`packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`，使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。
+`packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`（源码中没有该 JSON 文件的包由 `catalog.ts` 生成），使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。
 
 发布前，先构建内核和全部官方应用，再执行 `npm run check:app-upgrades`（会在临时目录中自动构建最近可达的 `v*` 发布标签作为基线；也可用 `--base-ref <ref>` 指定基线，或用 `node scripts/check-app-upgrades.mjs /path/to/previous/output/apps` 直接传入预构建目录）。该检查在临时目录安装旧版，比较所有随包文件（含共用代码），显式拒绝浅克隆或自比较空跑，并验证新版版本号、离线升级与锁文件完整性。有变化的官方应用包需要更高的版本号才能出现在桌面端更新列表中。
 

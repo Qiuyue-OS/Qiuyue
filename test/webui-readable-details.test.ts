@@ -10,6 +10,7 @@ import { actionLabel } from '../src/webui/public/action-labels.js';
 import { distinctNames, presentItem } from '../src/webui/public/feed-model.js';
 import { computeOverallReplyStatus } from '../src/webui/public/reply-status.js';
 import { MemoryActions, MemoryActionModal, MemoryDetailModal, scopeLabel, sourceKindLabel } from '../src/webui/public/memory-modals.js';
+import { packageCatalogText } from './package-catalog.js';
 
 function mount(t: TestContext) {
   const { window, document } = parseHTML('<html><body><main></main></body></html>');
@@ -47,7 +48,7 @@ test('all frequent official tools match the right instance, with identical neutr
   for (const lang of ['en', 'zh']) {
     setLang(lang);
     for (const { appId, instanceId } of instanceMeta) {
-      const catalog = JSON.parse(readFileSync(new URL('../packages/' + appId + '/catalog.json', import.meta.url), 'utf8'));
+      const catalog = JSON.parse(packageCatalogText(appId));
       for (const op of catalog.frequent) {
         const name = instanceId + '__' + op;
         const label = actionLabel(name, instanceMeta);

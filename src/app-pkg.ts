@@ -210,7 +210,7 @@ interface ParsedGitSource {
 }
 
 type ResolvedSource =
-  | { readonly kind: 'builtin-package'; readonly id: string; readonly ref: string }
+  | { readonly kind: 'builtin-package'; readonly id: string; readonly ref: string; readonly fromCheckout?: true }
   | { readonly kind: 'local'; readonly path: string; readonly ref: string }
   | { readonly kind: 'archive'; readonly path: string; readonly ref: string }
   | { readonly kind: 'git'; readonly git: ParsedGitSource; readonly ref: string };
@@ -775,6 +775,16 @@ function resolvePackageSource(source: string, repoRoot: string, explicitBundledD
     || /^[A-Za-z]:/.test(trimmed);
   if (isExplicitPath) {
     const localPath = resolve(trimmed);
+    // A checkout package that defines its catalog in `catalog.ts` is complete only after the package build.
+    const id = basename(localPath);
+    if (
+      existsSync(join(localPath, 'catalog.ts'))
+      && !existsSync(join(localPath, 'catalog.json'))
+      // `relative`, not `===`: Windows paths may differ in drive-letter or folder casing.
+      && relative(realLocation(join(repoRoot, 'packages', id)), realLocation(localPath)) === ''
+    ) {
+      return { kind: 'builtin-package', id, ref: id, fromCheckout: true };
+    }
     return { kind: 'local', path: localPath, ref: localPath };
   }
 
@@ -1273,6 +1283,7 @@ async function installFromBuiltinPackage(
   appsDir: string,
   repoRoot: string,
   options: InstallAppPackageOptions,
+  fromCheckout = false,
 ): Promise<InstallAppPackageResult> {
   if (BUILTIN_APP_ID_SET.has(id)) {
     throw new Error(`Refusing to install external app "${id}": it shadows a built-in system app.`);
@@ -1281,7 +1292,8 @@ async function installFromBuiltinPackage(
     throw new Error(`Refusing to install app "${id}": expected app ID "${options.expectedId}".`);
   }
 
-  const bundledDir = bundledAppsDirForRoot(repoRoot, options.bundledAppsDir);
+  // A source directory named by path is built as it stands, never replaced by a prebuilt copy.
+  const bundledDir = fromCheckout ? undefined : bundledAppsDirForRoot(repoRoot, options.bundledAppsDir);
   if (bundledDir) {
     const prebuiltDir = join(bundledDir, id);
     if (
@@ -1377,7 +1389,7 @@ export async function installAppPackage(
 
   switch (resolved.kind) {
     case 'builtin-package':
-      return installFromBuiltinPackage(resolved.id, appsDir, repoRoot, options);
+      return installFromBuiltinPackage(resolved.id, appsDir, repoRoot, options, resolved.fromCheckout);
     case 'local':
       return installFromVerifiedDirectory(
         resolved.path,

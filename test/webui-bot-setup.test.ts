@@ -13,6 +13,7 @@ import { scan } from '../packages/qq-bot/account-setup.js';
 import { hash } from '../src/webui/files.js';
 import { deferCleanup } from './cleanup.js';
 import { deferred } from './helpers.js';
+import { packageCatalogText } from './package-catalog.js';
 import { startTestWebUi } from './webui-server.js';
 
 const qr = '/qq-bot/qr';
@@ -35,9 +36,8 @@ async function setup(t: TestContext) {
   const apps = join(dir, 'apps');
   const bundle = join(dir, 'bundled', 'qq-bot');
   mkdirSync(bundle, { recursive: true });
-  for (const name of ['app.json', 'catalog.json']) {
-    copyFileSync(new URL('../packages/qq-bot/' + name, import.meta.url), join(bundle, name));
-  }
+  copyFileSync(new URL('../packages/qq-bot/app.json', import.meta.url), join(bundle, 'app.json'));
+  writeFileSync(join(bundle, 'catalog.json'), packageCatalogText('qq-bot'));
   writeFileSync(join(bundle, 'index.mjs'), 'throw Error("WebUI must not execute App code");');
   copyFileSync(new URL('../config.example.json', import.meta.url), config);
   writeFileSync(join(dir, 'persona.md'), 'Test persona');
