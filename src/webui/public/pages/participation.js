@@ -2,7 +2,7 @@ import { Choice } from '../choice.js';
 import { distinctNames, getIdentityName } from '../feed-model.js';
 import { Icon } from '../icons.js';
 import {
-  api, confirmAction, ContextNote, html, Loading, Modal, t,
+  api, confirmAction, ContextNote, html, Loading, Modal, PageTitle, t,
   useAsync, useConfigDraft, useMemo, useOperation, useRef, useState,
 } from '../lib.js';
 import { useUnsavedChanges } from '../navigation.js';
@@ -322,7 +322,7 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
 }
 
 export function ParticipationPage({ sections, ...props }) {
-  return html`<h1 id="participation-title" tabindex="-1">${t('Group participation', '在群里，怎么参与？')}</h1>
+  return html`<${PageTitle} id="participation-title">${t('Group participation', '在群里，怎么参与？')}<//>
     ${sections}
     <${ParticipationSettings} ...${props} />`;
 }

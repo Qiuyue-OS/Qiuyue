@@ -1,6 +1,6 @@
 import { Choice } from '../choice.js';
 import { useId } from 'preact/hooks';
-import { api, html, Modal, t, time, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
+import { api, html, Modal, PageTitle, t, time, useLayoutEffect, useMediaQuery, useMemo, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { openExternalUrl } from '../desktop-bridge.js';
 import { numberedFields, TechnicalDetails } from '../technical-details.js';
@@ -104,7 +104,7 @@ function keepHeadingClosed(event) {
 }
 
 function ConversationsHeading() {
-  return html`<h1 tabindex="-1">${t('Conversations', '对话')}</h1>`;
+  return html`<${PageTitle}>${t('Conversations', '对话')}<//>`;
 }
 
 function ConversationList({ showHeading, filters, update, platforms, rows, selected, select, data, drafts, identity, locked,
@@ -459,17 +459,6 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
   </section>`;
 }
 
-function useNarrow() {
-  const [query] = useState(() => globalThis.matchMedia?.('(max-width: 760px)'));
-  const [narrow, set] = useState(Boolean(query?.matches));
-  useLayoutEffect(() => {
-    const resize = () => set(query.matches);
-    query?.addEventListener?.('change', resize);
-    return () => query?.removeEventListener?.('change', resize);
-  }, [query]);
-  return narrow;
-}
-
 function draftSession(setDirty) {
   const drafts = new Map();
   return { drafts, revision: null, setDirty, clear() { drafts.clear(); setDirty(false); } };
@@ -534,7 +523,7 @@ function Directory({ preview, discussion, onPerson, overview, live, refresh, sub
   const roomNumbers = useRef(new Map()).current;
   const listRef = useRef(null);
   const platforms = useRef([]);
-  const narrow = useNarrow();
+  const narrow = useMediaQuery('(max-width: 760px)');
   const direct = preview || subtab === 'local';
   const mobileThread = narrow && (subtab === 'thread' || direct);
   const identity = overview.identityName || t('Digital Life', '数字生命');

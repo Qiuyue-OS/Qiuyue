@@ -167,6 +167,18 @@ async function visitAll() {
   await page.context().close();
 }
 
+async function checkTitleMenu(page) {
+  assert.equal(await page.locator('.topbar .nav-trigger, .topbar nav').count(), 0);
+  const trigger = await page.locator('main h1 .nav-trigger').boundingBox();
+  const menu = await page.locator('main .primary-nav').boundingBox();
+  const bar = await page.locator('.topbar').boundingBox();
+  assert.ok(trigger && menu && bar);
+  assert.ok(trigger.y >= bar.y + bar.height);
+  assert.ok(Math.abs(menu.x - trigger.x) < 2, 'menu starts at the left edge of the title');
+  assert.ok(menu.y >= trigger.y + trigger.height && menu.y - trigger.y - trigger.height < 12, 'menu opens under the title');
+  assert.ok(menu.x + menu.width <= page.viewportSize().width);
+}
+
 async function keyboard(lang, mobile) {
   const page = await open(mobile ? 390 : 1440, mobile ? 844 : 900, 'light', lang);
   const text = (en, zh) => lang === 'zh' ? zh : en;
@@ -214,14 +226,15 @@ async function keyboard(lang, mobile) {
     assert.equal(await page.locator('.side').count(), 0);
     const header = await page.locator('.topbar').evaluate(node => {
       const rect = selector => node.querySelector(selector).getBoundingClientRect();
-      const slot = rect('.nav-slot');
+      const slot = node.querySelector('.nav-slot')?.getBoundingClientRect();
       return {
         height: node.offsetHeight,
-        fits: rect('.identity-name').width > 0 && rect('.resident-state').right <= slot.left
-          && slot.right <= rect('.topbar-right').left && rect('.topbar-right').right <= node.getBoundingClientRect().right,
+        fits: rect('.identity-name').width > 0 && rect('.resident-state').right <= (slot ?? rect('.topbar-right')).left
+          && (!slot || slot.right <= rect('.topbar-right').left) && rect('.topbar-right').right <= node.getBoundingClientRect().right,
       };
     });
     assert.deepEqual(header, { height: mobile ? 58 : 64, fits: true }, lang + ' ' + page.viewportSize().width);
+    if (mobile) await checkTitleMenu(page);
     const size = await nav.evaluate(node => ({
       height: node.clientHeight, content: node.scrollHeight,
       last: node.querySelector('a[href="#/workbench"]').getBoundingClientRect().bottom,
@@ -246,7 +259,7 @@ async function keyboard(lang, mobile) {
   const heading = text('Group participation', '在群里，怎么参与？');
   const config = text('Configuration', '运行配置');
   await go(page.locator('.app-card a[href="#/devices"]'), 'devices', text('Linked browsers', '浏览器配对'));
-  await go(page.locator('.chat-devices a[href="#/apps"]').first(), 'apps', text('Apps & accounts', '应用与账号'));
+  await go(page.locator('.chat-devices .page-head-actions a[href="#/apps"]'), 'apps', text('Apps & accounts', '应用与账号'));
   const picker = page.locator('.participation-target select');
   const choices = () => picker.evaluate(select => [...select.options].map(option => option.value).filter(Boolean));
   await go(page.locator('.app-card').getByRole('link', { name: participation }), 'participation/local/desk', heading);
@@ -256,7 +269,7 @@ async function keyboard(lang, mobile) {
   await go(page.locator('.config-results').getByRole('link', { name: participation }), 'participation', heading);
   assert.deepEqual(await choices(), ['local:main:group:book', 'local:other:group:music']);
   if (mobile) {
-    await tabTo(trigger, true);
+    await tabTo(trigger);
     await keys.press('Enter');
   }
   await go(nav.getByRole('link', { name: config, exact: true }), 'config', config, !mobile);
@@ -311,11 +324,12 @@ async function modesAndFocus() {
   await page.setViewportSize({ width: 390, height: 844 });
   const trigger = page.locator('.nav-trigger');
   await trigger.click();
-  await page.mouse.click(8, 100); // Outside the centered dropdown.
+  await page.mouse.click(8, 170); // Outside the title dropdown.
   assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
   await toggle.click();
   await page.waitForURL(base + '/#/memories/people');
   await trigger.click();
+  await checkTitleMenu(page);
   assert.equal(await page.locator('.primary-nav').getByRole('link').count(), 5);
   await daily.locator('[href="#/memories"]').click();
   await page.waitForURL(base + '/#/memories');
@@ -324,9 +338,16 @@ async function modesAndFocus() {
   await daily.locator('[href="#/memories"]').click();
   assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
   await trigger.click();
+  await daily.locator('[href="#/conversations"]').click();
+  await page.locator('.conversation-filters h1 .nav-trigger').click();
+  await checkTitleMenu(page);
   await page.setViewportSize({ width: 1181, height: 844 });
-  await page.locator('.nav-trigger[aria-expanded=false]').waitFor({ state: 'attached' });
+  await page.locator('.topbar .daily-nav').waitFor();
+  assert.equal(await trigger.count(), 0);
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('.nav-trigger[aria-expanded=false]').waitFor();
+  await page.goto(base + '/#/gallery');
+  await page.locator('main h1:focus').waitFor();
   await page.goto(base + '/#/conversations/local');
   await page.locator('.thread-head h1:focus').waitFor();
   await page.reload();

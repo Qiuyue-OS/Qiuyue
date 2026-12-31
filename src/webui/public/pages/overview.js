@@ -8,7 +8,7 @@ import { CHATGPT } from '../setup-models.js';
 import { BACKUPS_ROUTE } from '../setup-flow.js';
 import { runtimeState } from '../runtime-state.js';
 import { useSection } from '../navigation.js';
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, FieldLabel, getLang, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useOperation, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, FieldLabel, getLang, html, Loading, money, number, PageTitle, Tabs, t, time, toast, Toggle, useAsync, useOperation, useState } from '../lib.js';
 import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
@@ -416,7 +416,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
 
   return html`
     <header class="overview-head">
-      <h1 tabindex="-1">${t('Overview', '运行总览')}</h1>
+      <${PageTitle}>${t('Overview', '运行总览')}<//>
       <${Tabs} value=${tab} onChange=${setTab} tabs=${[
         ['now', t('Status', '运行状态')],
         ['logs', t('Logs & trace', '日志与追踪')],

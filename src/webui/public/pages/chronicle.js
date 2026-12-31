@@ -1,7 +1,7 @@
 import { Recap } from '../life/cards.js';
 import { ShareCard } from '../life/share.js';
 import { instanceLabel } from '../action-labels.js';
-import { api, Badge, EmptyState, html, Loading, Modal, t, Toggle, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
+import { api, Badge, EmptyState, html, Loading, Modal, PageTitle, t, Toggle, useEffect, useLayoutEffect, useMemo, useRef, useState } from '../lib.js';
 import { openExternalUrl } from '../desktop-bridge.js';
 import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
@@ -366,7 +366,7 @@ export function ChroniclePage({ sections, subtab, detail, live, overview }) {
   const [filter, setFilter] = useState(detail ? 'writing' : 'all');
   const [newest, setNewest] = useState(false);
   // Discard both reads and the inspectors immediately, retaining only view preferences.
-  return html`<h1 tabindex="-1">${t('Life chronicle', '生活记录')}</h1>
+  return html`<${PageTitle}>${t('Life chronicle', '生活记录')}<//>
     ${sections}
     <${ChronicleView} instanceMeta=${overview?.instanceMeta} key=${revision} ...${{ subtab, detail, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
 }

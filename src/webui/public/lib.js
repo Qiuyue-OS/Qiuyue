@@ -1,5 +1,5 @@
-import { render, toChildArray } from 'preact';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { createContext, render, toChildArray } from 'preact';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { html } from 'htm/preact';
 export { html, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState };
 
@@ -335,8 +335,29 @@ export function Toggle({ value, onChange, disabled, label, id, accessibleName })
   </span>`;
 }
 export function Badge({ kind = '', children, title }) { return html`<span title=${title} class=${`badge ${kind}`.trim()}>${children}</span>`; }
+
+export function useMediaQuery(condition) {
+  const query = useMemo(() => globalThis.matchMedia?.(condition), [condition]);
+  const [matches, setMatches] = useState(Boolean(query?.matches));
+  useLayoutEffect(() => {
+    const resize = () => setMatches(Boolean(query?.matches));
+    resize();
+    query?.addEventListener?.('change', resize);
+    return () => query?.removeEventListener?.('change', resize);
+  }, [query]);
+  return matches;
+}
+
+// The workbench can turn a page's existing heading into its navigation control.
+// Standalone pages and the configuration repair screen keep a plain heading.
+export const PageTitleContext = createContext(null);
+export function PageTitle({ id, children, compact }) {
+  const renderTitle = useContext(PageTitleContext);
+  return renderTitle ? renderTitle(compact ?? children, id) : html`<h1 id=${id} tabindex="-1">${children}</h1>`;
+}
+
 export function PageHeader({ title, description, children }) {
-  return html`<header class="page-head"><div class="page-head-copy"><h1 tabindex="-1">${title}</h1>${description ? html`<p class="page-description">${description}</p>` : null}</div><div class="row wrap page-head-actions">${children}</div></header>`;
+  return html`<header class="page-head"><div class="page-head-copy"><${PageTitle}>${title}<//>${description ? html`<p class="page-description">${description}</p>` : null}</div><div class="row wrap page-head-actions">${children}</div></header>`;
 }
 export function StatTile({ label, value, sub, kind = '', badge, meter }) {
   return html`<div class=${`stat ${kind}`.trim()}>

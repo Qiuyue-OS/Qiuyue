@@ -1,4 +1,4 @@
-import { Badge, html, t, Tabs, useEffect, useMemo, useRef, useState } from '../lib.js';
+import { Badge, html, PageTitle, t, Tabs, useEffect, useMemo, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { Moments, momentCategories, useMoments } from '../moments.js';
 import { ReadNotice } from '../projection.js';
@@ -172,11 +172,11 @@ export function NowPage(props) {
     && Number(item.id?.split(':')[1]) > (overview.forgetRevision?.lastForgetTraceId ?? 0));
   const status = !stale && !ahead ? overview.status : null;
   const activity = status && state.ready && !state.paused && (state.current.activity ?? status.activity);
-  if (accessLost || !overview.config.valid) return html`<${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />
+  if (accessLost || !overview.config.valid) return html`<${PageTitle}>${t('Now', '此刻')}<//><${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />
     <a href="#/overview">${t('Open management', '打开管理')}</a>`;
   return html`<div class="now-page">
     <section class="now-activity">
-      <header><h1 tabindex="-1">${t('Life chronicle', '生活记录')}</h1>
+      <header><${PageTitle} compact=${t('Now', '此刻')}>${t('Life chronicle', '生活记录')}<//>
         <${Link} to=${day ? '#/chronicle/' + day : '#/chronicle'}>${t('Browse by date', '按日回看')}<//>
       </header>
       ${activity && html`<div class="now-current"><${Icon} name="pulse" /><bdi>${activity}</bdi></div>`}

@@ -80,7 +80,7 @@
   html:has(.workspace) { scrollbar-gutter: stable; }
 }
 .nav-slot, .primary-nav { display: grid; align-self: stretch; }
-button.nav-trigger, .nav-links .nav-short, .nav-links .ui-icon { display: none; }
+.nav-links .nav-short, .nav-links .ui-icon { display: none; }
 .nav-links {
   grid-area: 1 / 1;
   display: flex;

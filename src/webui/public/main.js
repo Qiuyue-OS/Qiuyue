@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { useErrorBoundary, useLayoutEffect } from 'preact/hooks';
 import { canLeavePage, PageSections } from './navigation.js';
-import { api, Badge, failed, getLang, html, setLang, t, toast, Toasts, useCallback, useEffect, useRef, useState } from './lib.js';
+import { api, Badge, failed, getLang, html, PageTitle, PageTitleContext, setLang, t, toast, Toasts, useCallback, useEffect, useMediaQuery, useRef, useState } from './lib.js';
 import { runtimeState } from './runtime-state.js';
 import { changedFilesLabel, pendingRestartTitle, ServiceActionModal, useServiceAction } from './service-actions.js';
 import { Appearance } from './appearance.js';
@@ -67,12 +67,27 @@ function ResidentIdentity({ name, showIcon, dbId, state, admin }) {
   </div>`;
 }
 
-function Navigation({ route, admin }) {
+function Navigation({ route, admin, select }) {
+  // Keep the two rows in the same grid cell for the transition. Only the active
+  // one participates in keyboard navigation and the accessibility tree.
+  const links = (pages, name, active) => html`<div class=${'nav-links ' + name}
+    inert=${!active} aria-hidden=${active ? undefined : 'true'}>
+    ${pages.map(page => html`<a key=${page.id} href=${'#/' + page.id} onClick=${select}
+      aria-current=${page.id === route.entryId ? 'page' : undefined} aria-label=${page.label()} title=${page.label()}>
+      <${Icon} name=${page.icon} /><span class="nav-full">${page.label()}</span>
+      ${page.compact && page.group !== 'daily' && getLang() === 'en' && html`<span class="nav-short">${page.compact()}</span>`}
+    </a>`)}
+  </div>`;
+  return html`<nav id="primary-nav" class="primary-nav" aria-label=${admin ? t('Management', '管理') : daily.label()}>
+    ${links(dailyPages, 'daily-nav', !admin)}
+    ${links(managementPages, 'management-nav', admin)}
+  </nav>`;
+}
+
+function TitleNavigation({ route, admin, title, id }) {
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   const trigger = useRef(null);
-  const current = admin ? managementPages.find(page => page.id === route.entryId) : route.page;
-  const label = current.compact?.() ?? current.label();
 
   useLayoutEffect(() => { setOpen(false); }, [route]);
   useLayoutEffect(() => {
@@ -84,14 +99,10 @@ function Navigation({ route, admin }) {
         trigger.current?.focus();
       }
     };
-    const resized = () => setOpen(false);
-    const compact = matchMedia('(max-width: 980px)');
-    compact.addEventListener('change', resized);
     document.addEventListener('pointerdown', outside);
     document.addEventListener('focusin', outside);
     document.addEventListener('keydown', escape);
     return () => {
-      compact.removeEventListener('change', resized);
       document.removeEventListener('pointerdown', outside);
       document.removeEventListener('focusin', outside);
       document.removeEventListener('keydown', escape);
@@ -104,25 +115,12 @@ function Navigation({ route, admin }) {
     // In-page changes and the current link don't move focus to a new heading.
     if (event.currentTarget.hash === '#/' + route.page.id) trigger.current?.focus();
   };
-  // Keep the two rows in the same grid cell for the transition. Only the active
-  // one participates in keyboard navigation and the accessibility tree.
-  const links = (pages, name, active) => html`<div class=${'nav-links ' + name}
-    inert=${!active} aria-hidden=${active ? undefined : 'true'}>
-    ${pages.map(page => html`<a key=${page.id} href=${'#/' + page.id} onClick=${select}
-      aria-current=${page.id === route.entryId ? 'page' : undefined} aria-label=${page.label()} title=${page.label()}>
-      <${Icon} name=${page.icon} /><span class="nav-full">${page.label()}</span>
-      ${page.compact && page.group !== 'daily' && getLang() === 'en' && html`<span class="nav-short">${page.compact()}</span>`}
-    </a>`)}
-  </div>`;
-  return html`<div class="nav-slot" ref=${root}>
-    <button class="ghost nav-trigger" ref=${trigger} type="button" aria-expanded=${open} aria-controls="primary-nav"
-      aria-label=${t(`${current.label()}, navigation`, `${current.label()}，切换页面`)} onClick=${() => setOpen(!open)}>
-      <span key=${admin ? 'admin' : 'daily'}>${label}</span><${Icon} name="next" />
-    </button>
-    <nav id="primary-nav" class="primary-nav" aria-label=${admin ? t('Management', '管理') : daily.label()}>
-      ${links(dailyPages, 'daily-nav', !admin)}
-      ${links(managementPages, 'management-nav', admin)}
-    </nav>
+  return html`<div class="title-nav" ref=${root}>
+    <h1 id=${id} tabindex="-1">
+      <button class="nav-trigger" ref=${trigger} type="button" aria-expanded=${open} aria-controls="primary-nav"
+        onClick=${() => setOpen(!open)}>${title}<${Icon} name="next" /></button>
+    </h1>
+    <${Navigation} route=${route} admin=${admin} select=${select} />
   </div>`;
 }
 
@@ -220,7 +218,7 @@ function PageBoundary({ children }) {
   const [error, retry] = useErrorBoundary();
   if (!error) return children;
   return html`<section class="card error-card" role="alert">
-    <h1 tabindex="-1">${t('This page could not be displayed', '此页暂时无法显示')}</h1>
+    <${PageTitle}>${t('This page could not be displayed', '此页暂时无法显示')}<//>
     <p>${error.message}</p>
     <button onClick=${retry}>${t('Retry', '重试')}</button>
     <a class="button ghost" href="#/overview">${t('Overview', '返回总览')}</a>
@@ -231,6 +229,7 @@ export function App({ initial }) {
   const [route, setRoute] = useState(readRoute);
   const current = route.page;
   const lastDaily = useRef('#/now');
+  const compactNav = useMediaQuery('(max-width: 980px)');
   const { overview, error, refresh } = useOverview(initial);
   const accessLost = error?.status === 401 || error?.status === 403;
   const [wizardActive, setWizardActive] = useState(() => shouldOpenSetup(initial, location.hash));
@@ -369,6 +368,9 @@ export function App({ initial }) {
   };
 
   const admin = current.group !== 'daily';
+  const renderTitle = compactNav
+    ? (title, id) => html`<${TitleNavigation} route=${route} admin=${admin} title=${title} id=${id} />`
+    : null;
   const switchLabel = admin ? t('Back to daily life', '返回日常') : t('Manage', '管理');
   const repairLabel = t('Check config', '修复配置');
   return html`<div class=${current.id === 'conversations' ? 'workspace conversation-workspace' : 'workspace'}>
@@ -381,7 +383,7 @@ export function App({ initial }) {
             <span class="live-notice-text">${state.liveNotice.label}</span>
           </span>` : null}
         </div>
-        <${Navigation} route=${route} admin=${admin} />
+        ${!compactNav && html`<div class="nav-slot"><${Navigation} route=${route} admin=${admin} /></div>`}
         <div class="row topbar-right">
           ${daily.items.filter(page => page.utility).map(page => html`<a key=${page.id} href=${'#/' + page.id}
             class="area-link" aria-current=${current.id === page.id ? 'page' : undefined} aria-label=${page.label()}>
@@ -417,23 +419,25 @@ export function App({ initial }) {
           </div>
         ` : null}
         ${connection}
-        <${PageBoundary} key=${current.id}>
-        <${Page}
-          key=${current.id === 'library' ? overview.config.hash : current.id}
-          stale=${Boolean(error)}
-          accessLost=${accessLost}
-          onSetup=${overview.onboarding ? () => setWizardActive(true) : undefined}
-          draftSession=${draftSession}
-          onPerson=${showPerson}
-          initialPerson=${person.current?.session === draftSession.id ? person.current.ref : undefined}
-          sections=${html`<${PageSections} route=${route} />`}
-          detail=${route.detail}
-          overview=${overview}
-          live=${live}
-          refresh=${refresh}
-          subtab=${route.subtab}
-          onOpenLocalChat=${openLocalChat}
-        />
+        <${PageTitleContext.Provider} value=${renderTitle}>
+          <${PageBoundary} key=${current.id}>
+            <${Page}
+              key=${current.id === 'library' ? overview.config.hash : current.id}
+              stale=${Boolean(error)}
+              accessLost=${accessLost}
+              onSetup=${overview.onboarding ? () => setWizardActive(true) : undefined}
+              draftSession=${draftSession}
+              onPerson=${showPerson}
+              initialPerson=${person.current?.session === draftSession.id ? person.current.ref : undefined}
+              sections=${html`<${PageSections} route=${route} />`}
+              detail=${route.detail}
+              overview=${overview}
+              live=${live}
+              refresh=${refresh}
+              subtab=${route.subtab}
+              onOpenLocalChat=${openLocalChat}
+            />
+          <//>
         <//>
       </main>
       ${admin && html`<${ManagementFooter} desktop=${desktop} />`}

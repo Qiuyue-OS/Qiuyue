@@ -72,10 +72,12 @@ async function mountShell(
   {
     hash = '#/overview',
     initial = makeOverview(),
+    narrow = false,
     onFetch,
   }: {
     hash?: string;
     initial?: OverviewFixture;
+    narrow?: boolean;
     onFetch?: (url: string, init?: RequestInit) => Response | Promise<Response>;
   } = {},
 ) {
@@ -111,7 +113,7 @@ async function mountShell(
     },
     navigator: { language: initial.lang },
     EventSource: FakeEventSource,
-    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+    matchMedia: (query: string) => ({ matches: narrow && query === '(max-width: 980px)', addEventListener() {}, removeEventListener() {} }),
     addEventListener(type: string, fn: () => void) {
       if (type === 'hashchange') hashListeners.add(fn);
       else window.addEventListener(type, fn);
@@ -131,6 +133,11 @@ async function mountShell(
     const url = String(input);
     if (onFetch) return await onFetch(url, init);
     if (url === '/api/overview') return Response.json(initial);
+    if (url.startsWith('/api/chronicle/days?')) return Response.json([]);
+    if (url.startsWith('/api/chronicle?')) return Response.json({
+      summary: { day: '2026-05-10', timeZone: 'UTC', identityName: initial.identityName, activePursuits: [], stats: {} },
+      items: [],
+    });
     if (url.startsWith('/api/conversations?')) return Response.json({ revision: 'r', platforms: [], items: [conversation] });
     if (url.startsWith('/api/conversations/desk/messages?')) return Response.json({ revision: 'r', conversation, items: [] });
     if (url === '/api/apps') {
@@ -546,7 +553,8 @@ test('the same topbar switches modes, preserves the last daily location and high
   const active = () => root.querySelector('.primary-nav [aria-current]')?.getAttribute('href');
   const nav = root.querySelector('.primary-nav');
   assert.ok(nav);
-  assert.equal(root.querySelector('.side'), null);
+  assert.equal(root.querySelector('.side, .nav-trigger'), null);
+  assert.ok(root.querySelector('.topbar .primary-nav'));
   assert.equal(mode(), '#/now');
   assert.equal(active(), '#/overview');
   assert.equal(nav.querySelectorAll('.management-nav a').length, 7);
@@ -720,21 +728,26 @@ test('SSE disconnect while running keeps Running primary state, and error/loadin
   assert.equal(root.querySelector('.topbar .live-notice'), null);
 });
 
-test('daily and management menus share a disclosure without a separate Local Chat shortcut', async t => {
-  const { root, document, navigate, emitLive, clickElement } = await mountShell(t);
+test('narrow layouts open both menus from the page heading, never from the top bar', async t => {
+  const { root, document, navigate, emitLive, clickElement } = await mountShell(t, { narrow: true });
   await emitLive({ type: 'snapshot', connected: true, status: { ready: true }, items: [] });
   const check = (nav: Element) => {
     assert.ok(!nav.querySelector('.top-chat, [aria-label="本地对话"], [href="#/conversations/local"]'));
     assert.doesNotMatch(nav.textContent ?? '', /本地对话/);
   };
-  for (const hash of ['#/chronicle', '#/overview', '#/apps']) {
+  for (const [hash, title] of [
+    ['#/now', '此刻'], ['#/conversations', '对话'], ['#/chronicle', '生活记录'], ['#/overview', '运行总览'], ['#/apps', '应用与账号'],
+  ] as const) {
     await navigate(hash);
-    const trigger = root.querySelector('.nav-trigger')!;
+    assert.equal(root.querySelector('.topbar .nav-trigger, .topbar .primary-nav'), null);
+    assert.equal(root.querySelectorAll('main h1').length, 1);
+    const trigger = root.querySelector('main h1 .nav-trigger')!;
+    assert.equal(trigger.textContent?.trim(), title);
     const menu = document.getElementById(trigger.getAttribute('aria-controls')!)!;
     assert.equal(trigger.getAttribute('aria-expanded'), 'false');
     await clickElement(trigger, 'open mobile navigation');
     assert.equal(trigger.getAttribute('aria-expanded'), 'true');
-    assert.equal(!!menu.querySelector('.nav-links:not([aria-hidden]) [href="#/conversations"]'), hash === '#/chronicle');
+    assert.equal(!!menu.querySelector('.nav-links:not([aria-hidden]) [href="#/conversations"]'), !['#/overview', '#/apps'].includes(hash));
     check(root.querySelector('.topbar')!);
   }
 });

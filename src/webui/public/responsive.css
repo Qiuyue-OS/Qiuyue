@@ -26,28 +26,35 @@
   .workspace { --nav-height: 58px; }
   .resident-icon { width: 36px; height: 36px; }
   .resident-state .identity-name { font-size: var(--type-lead); }
-  .nav-slot { align-items: center; }
-  button.nav-trigger {
-    display: inline-flex;
-    gap: var(--space-tight);
+  .topbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .title-nav { position: relative; width: fit-content; max-width: 100%; flex: none; }
+  .title-nav button.nav-trigger {
+    gap: var(--space-control);
     min-height: 40px;
-    padding: var(--space-tight) var(--space-control);
-    font-size: var(--type-body);
-    font-weight: 600;
-    color: var(--accent);
-    white-space: nowrap;
+    padding: 0 var(--space-tight) 0 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    color: inherit;
+    font: inherit;
+    letter-spacing: inherit;
+    text-align: start;
   }
-  .nav-trigger .ui-icon { width: 14px; height: 14px; transform: rotate(90deg); transition: transform var(--motion-control) ease; }
-  .nav-trigger[aria-expanded=true] .ui-icon { transform: rotate(-90deg); }
-  .nav-trigger span { animation: nav-enter var(--motion-hover) ease-out; }
-  .primary-nav {
+  .title-nav .nav-trigger:is(:hover, [aria-expanded=true]) { color: var(--accent); }
+  .nav-trigger .ui-icon {
+    color: var(--muted);
+    transform: rotate(90deg);
+    transition: transform var(--motion-control) ease;
+  }
+  .nav-trigger[aria-expanded=true] .ui-icon { color: inherit; transform: rotate(-90deg); }
+  .title-nav .primary-nav {
     display: none;
     position: absolute;
+    z-index: 10;
     top: calc(100% + var(--space-tight));
-    left: 50%;
-    transform: translateX(-50%);
-    width: min(248px, calc(100% - var(--space-page)));
-    max-height: calc(100dvh - var(--nav-height) - var(--space-group));
+    left: 0;
+    width: min(248px, calc(100vw - var(--space-region)));
+    max-height: max(96px, calc(100dvh - var(--nav-height) - 128px));
     overflow: auto;
     overscroll-behavior: contain;
     padding: var(--space-compact);
@@ -56,7 +63,7 @@
     background: var(--panel);
     box-shadow: var(--shadow-modal);
   }
-  .nav-trigger[aria-expanded=true] + .primary-nav { display: block; }
+  .title-nav:has(.nav-trigger[aria-expanded=true]) .primary-nav { display: block; }
   .nav-links[aria-hidden], .nav-links a[aria-current]::after { display: none; }
   .nav-links { width: 100%; flex-direction: column; gap: var(--space-hairline); animation: nav-enter var(--motion-control) ease-out; }
   .nav-links .ui-icon { display: block; }
@@ -174,7 +181,6 @@
 
 @media (max-width: 540px) {
   .topbar:has(.restart-badge, .repair-link, .live-notice) .resident-icon { display: none; }
-  button.nav-trigger { padding-inline: var(--space-tight); }
   .overview-head .tabs button { padding-inline: var(--space-button); }
 }
 @media (max-width: 420px) {
@@ -185,7 +191,5 @@
 }
 @media (max-width: 360px) {
   .topbar .resident-icon { display: none; }
-  .topbar:has(.restart-badge, .repair-link) .nav-trigger span { max-width: 3em; overflow: hidden; text-overflow: ellipsis; }
   .topbar-right { gap: var(--space-hairline); }
-  button.nav-trigger { font-size: var(--type-label); }
 }
