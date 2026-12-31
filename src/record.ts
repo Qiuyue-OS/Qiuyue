@@ -75,7 +75,7 @@ class GenericChatRecordSession implements ChatRecordSession {
       }
     }
     const limit = this.ctx.observed?.limit ?? RECORD_LINE_LIMIT;
-    const messageId = (event: EnvironmentEvent) => (this.ctx.observed || this.ctx.showMessageIds) && event.kind === 'message' && event.source?.messageId
+    const messageId = (event: EnvironmentEvent) => this.ctx.observed && event.kind === 'message' && event.source?.messageId
       ? ` [message_id ${event.source.messageId}]` : '';
     const items = [
       ...events.map(event => ({
@@ -105,6 +105,28 @@ export interface RecordEvidence {
   actionSources: Set<string>;
 }
 
+// Match only the start of a formatter's item. Quotes and folded reactions can contain other references.
+const recordHeader = /^(?:\d{4}-\d{2}-\d{2} )?(?:(\d{2}:\d{2}(?::\d{2})?) )?(#[0-9a-f]{8}(?=\s|$)|a:[0-9a-f-]+|me:)/i;
+
+/** Keep an App's compact record layout while making the held messages quotable (ADR-0016). */
+function restMessageIds(lines: string[], events: EnvironmentEvent[]): string[] {
+  const ids = new Map<string, string | undefined>();
+  for (const event of events) {
+    const ref = eventRef(event.id);
+    // A short reference shared by two rows cannot safely identify a message.
+    ids.set(ref, !ids.has(ref) && event.kind === 'message' ? event.source?.messageId : undefined);
+  }
+  return lines.map(line => {
+    const header = recordHeader.exec(line);
+    if (!header) return line;
+    const id = ids.get(header[2]!.toLowerCase());
+    if (!id) return line;
+    const rest = line.slice(header[0].length);
+    if (/^[ \t]+\[message_id [^\]\r\n]+\]/.test(rest)) return line;
+    return `${header[0]} [message_id ${id}]${rest}`;
+  });
+}
+
 // Cite the selected records, not every event in the conversation. Most formatters
 // emit one chronological line per item, with optional standalone date separators.
 // An App may merge reactions or suppress echoes. In that case only trust record
@@ -132,7 +154,7 @@ function citeRecord(
   const refs = new Set<string>();
   const captions: { clock: string; index: number }[] = [];
   for (const { line, index } of body) {
-    const header = /^(?:\d{4}-\d{2}-\d{2} )?(?:(\d{2}:\d{2}:\d{2}) )?(#[0-9a-f]{8}|a:[0-9a-f-]+|me:)\s*/i.exec(line);
+    const header = recordHeader.exec(line);
     if (header?.[2] === 'me:' && header[1]) captions.push({ clock: header[1], index });
     else if (header && index >= omitted) refs.add(header[2]!);
   }
@@ -163,8 +185,7 @@ export class ChatRecord {
   ) {
     this.timeZone = timeZone;
     const identity = requireConversationRef(conversation);
-    const context: ChatRecordContext = { store, conversation, identity, faces, actionCaption, timeZone,
-      observed: mode === 'rest' ? undefined : mode, showMessageIds: mode === 'rest' };
+    const context: ChatRecordContext = { store, conversation, identity, faces, observed: mode === 'rest' ? undefined : mode, actionCaption, timeZone };
     const formatters = extraFormatters.length ? [...extraFormatters, ...builtinRecordFormatters] : builtinRecordFormatters;
     const formatter = formatters.find(item => item.platform === identity.platform && (item.matches?.(identity) ?? true));
     this.session = formatter ? formatter.create(context) : new GenericChatRecordSession(context);
@@ -196,7 +217,8 @@ export class ChatRecord {
   /** Everything from one time through another, as it happened. Beyond budget tokens, the earliest lines are left out and counted. */
   span(from: number, until: number, budget: number, evidence?: RecordEvidence): { text: string; omitted: number } {
     const { events, actions } = this.store.conversationRecord(this.conversation, from, Number.MAX_SAFE_INTEGER, until);
-    const { lines } = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
+    const page = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
+    const lines = this.mode === 'rest' ? restMessageIds(page.lines, events) : page.lines;
     const header = `${this.session.title()}, from ${recordTime(from, this.timeZone)} through ${recordTime(until, this.timeZone)}:`;
     const overflow = (count: number) => RUNTIME_FRAMES.restOverflowNote(count, recordTime(from, this.timeZone));
     let omitted = 0; let tokens = lines.reduce((sum, line) => sum + textTokens(line) + 1, 0);

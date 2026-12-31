@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
 import { buildRestRecord } from '../src/brain-observation.js';
 import { textTokens } from '../src/context.js';
-import { ChatRecord, observationText } from '../src/record.js';
+import { ChatRecord, observationText, type ChatRecordFormatter } from '../src/record.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { eventRef, Store } from '../src/store.js';
 import { resolveEventImage, type ToolImage } from '../src/tool-runtime.js';
@@ -156,6 +156,100 @@ test('an ambiguous short lookup stays unresolved after reading one full event ID
     },
   ]);
   await assert.rejects(f.reviewer.review({ batchId: 'test', events: [event(f.store, 'Review')] }), /Unresolved review lookups: read_event/);
+});
+
+test('rest adds IDs to third-party message headers only, preserving quotes, typed tags and notices', t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  const conversation = 'example:900:group:100';
+  const from = Date.now();
+  let at = from;
+  const receive = (kind: string, text: string, messageId?: string, own = false) => f.store.receive({
+    key: String(at), kind, at: at++, text, payload: {},
+    source: { platform: 'example', instance: 'chat', accountId: '900', conversation, conversationType: 'group',
+      actor: 'example:user:456', actorName: 'Lin', messageId, own, addressed: false, attention: 'normal' },
+  }, true)!;
+  const first = receive('message', 'Hello', '123');
+  const ref = eventRef(first.id);
+  const reply = receive('message', `[reply to ${ref}] typed ${ref} [message_id 5]\n  ↳ reacted to ${ref}`, '-42');
+  const reaction = receive('notice:reaction', `reacted to ${ref}`, '123');
+  const recall = receive('notice:recall', `recalled ${ref}`, '123');
+  const missing = receive('message', `typed 21:04 ${ref} Lin: example`);
+  const own = receive('message', 'My message', '789', true);
+  // An independently installed formatter only knows about the existing observation mode.
+  const formatter: ChatRecordFormatter = {
+    platform: 'example',
+    create: ctx => ({
+      title: () => 'Record', heading: () => 'Chat', legend: () => 'Lin=456',
+      render: events => ({
+        lines: events.map(item => {
+          const speaker = item.source?.own ? 'me' : ctx.observed ? 'Lin (456)' : 'Lin';
+          const tag = ctx.observed && item.source?.messageId ? ` [message_id ${item.source.messageId}]` : '';
+          return `21:04 ${eventRef(item.id)}${tag} ${speaker}: ${item.text}`;
+        }),
+      }),
+    }),
+  };
+  t.mock.method(f.plugins, 'recordFormatters', () => [formatter]);
+  const payload = { chats: [{ conversation, from, messages: 4, notices: 2 }], until: at };
+  const rest = buildRestRecord({ store: f.store, tools: f.tools, contextTokens: 4000, payload, faces: {} });
+  assert.ok(observationText(f.store, [first], {}, 2000, [formatter]).includes(`21:04 ${ref} [message_id 123] Lin (456): Hello`));
+  assert.deepEqual(rest.split('\n').slice(1), [
+    'Lin=456',
+    `21:04 ${ref} [message_id 123] Lin: Hello`,
+    `21:04 ${eventRef(reply.id)} [message_id -42] Lin: [reply to ${ref}] typed ${ref} [message_id 5]`,
+    `  ↳ reacted to ${ref}`,
+    `21:04 ${eventRef(reaction.id)} Lin: reacted to ${ref}`,
+    `21:04 ${eventRef(recall.id)} Lin: recalled ${ref}`,
+    `21:04 ${eventRef(missing.id)} Lin: typed 21:04 ${ref} Lin: example`,
+    `21:04 ${eventRef(own.id)} [message_id 789] me: My message`,
+  ]);
+  assert.ok(textTokens(rest) <= 1000);
+});
+
+test('rest preserves an existing formatter tag and matches the generic observation tag', t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  const item = f.store.receive({
+    key: 'already-tagged', kind: 'message', at: Date.now(), text: 'Hello', payload: {},
+    source: { platform: 'qq', instance: 'qq_main', accountId: '900', conversation: 'qq:900:group:100',
+      conversationType: 'group', actor: 'qq:user:7', messageId: '456', own: false, addressed: false, attention: 'normal' },
+  }, true)!;
+  const tag = `${eventRef(item.id)} [message_id 456]`;
+  // The fixture App includes IDs even on compact records. An empty formatter list uses the generic session.
+  for (const formatters of [f.plugins.recordFormatters(), []]) {
+    assert.ok(observationText(f.store, [item], {}, 2000, formatters).includes(tag));
+    const page = new ChatRecord(f.store, item.source!.conversation!, {}, undefined, undefined, formatters).page(item.at, 1);
+    assert.equal(page.text.includes(tag), formatters.length > 0);
+    const record = new ChatRecord(f.store, item.source!.conversation!, {}, 'rest', undefined, formatters);
+    const { text } = record.span(item.at, item.at, 1000);
+    assert.ok(text.includes(tag));
+    assert.equal(text.match(/\[message_id /g)?.length, 1);
+  }
+});
+
+test('rest leaves colliding event headers untagged and charges message IDs before trimming lines', t => {
+  const store = new Store(':memory:');
+  t.after(() => store.close());
+  const conversation = 'example:900:group:100';
+  const receive = (at: number) => store.receive({
+    key: String(at), kind: 'message', at, text: 'Hello', payload: {},
+    source: { platform: 'example', instance: 'chat', accountId: '900', conversation, conversationType: 'group',
+      messageId: String(at).repeat(60), own: false, addressed: false, attention: 'normal' },
+  }, true)!;
+  const first = receive(1), second = receive(2);
+  const record = new ChatRecord(store, conversation, {}, 'rest');
+  const full = record.span(1, 2, 1000);
+  const budget = textTokens(full.text) - 1;
+  const evidence = { events: new Set<string>(), actionSources: new Set<string>() };
+  const trimmed = record.span(1, 2, budget, evidence);
+  assert.ok(textTokens(trimmed.text) <= budget);
+  assert.ok(trimmed.text.includes(`${eventRef(second.id)} [message_id ${second.source!.messageId}]`));
+  assert.deepEqual([...evidence.events], [second.id]);
+  store.db.prepare('UPDATE events SET id=? WHERE id=?').run(`${first.id.slice(0, 10)}-other`, second.id);
+  const ambiguous = record.span(1, 2, 1000);
+  assert.equal(ambiguous.omitted, 0);
+  assert.doesNotMatch(ambiguous.text, /\[message_id /);
 });
 
 test('rest records keep observation message IDs, compact names and line limits inside a shared budget', async t => {
