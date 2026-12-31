@@ -5,7 +5,7 @@ import { errorText, ownEvent } from './domain.js';
 import type { RecallMeta, Store } from './store.js';
 import type { PersonLinkEdge } from './store/person-links.js';
 import { closestLine, unit, type Embedder, type Line, type SemanticSource } from './embedding.js';
-import { safeSlice, snippetAround, type RecallReranker, type RerankCandidate } from './recall-rerank.js';
+import { rerankErrorMessage, safeSlice, snippetAround, type RecallReranker, type RerankCandidate } from './recall-rerank.js';
 export { EmbeddingClient, type Embedder } from './embedding.js';
 export { ChatRerankClient, type RecallReranker } from './recall-rerank.js';
 
@@ -322,6 +322,7 @@ export class SemanticRecall implements SemanticSource {
     const candidates = this.stage1Candidates(messageEvents, suppliedIds, cfg.candidates, now);
     if (!candidates.length) return [];
     const chatContext = this.buildRerankChatContext(messageEvents);
+    const started = performance.now();
     try {
       const result = await reranker.select({
         chatContext,
@@ -331,6 +332,7 @@ export class SemanticRecall implements SemanticSource {
         now,
         timeZone: this.config.timeZone,
       }, signal);
+      signal?.throwIfAborted();
       this.rerankFailures = 0;
       const active = this.store.activeMemories(result.selectedIds);
       const byId = new Map(candidates.map(item => [item.memory.id, item]));
@@ -341,12 +343,15 @@ export class SemanticRecall implements SemanticSource {
         out.push({ memory: picked.memory, line: picked.snippet, similarity: picked.similarity ?? 0 });
         if (out.length >= this.config.embedding.limit) break;
       }
+      this.store.log('recall_reranked', { candidates: candidates.length, selected: result.selectedIds.length, latencyMs: result.latencyMs });
       return out;
     } catch (error) {
       if (signal?.aborted) throw error;
       this.rerankFailures++;
       if (!this.rejects(error) && this.rerankFailures >= 2) this.rerankPausedUntil = Date.now() + 30_000;
-      this.store.log('recall_error', { stage: 'rerank', message: errorText(error) });
+      this.store.log('recall_error', {
+        stage: 'rerank', candidates: candidates.length, latencyMs: Math.round(performance.now() - started), message: rerankErrorMessage(error),
+      });
       return this.recall(events, now);
     }
   }
