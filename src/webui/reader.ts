@@ -34,7 +34,7 @@ import {
 import { modelRequestTraceSql, nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
 import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, roundUsageCost, subscriptionEstimate, type PricingConfig } from './workbench.js';
-import type { RuntimeError } from './diagnostics.js';
+import { classifyError, isRecallStage, type RuntimeError } from './diagnostics.js';
 
 export type AnalyticsWindow = '24h' | '7d' | '30d';
 
@@ -1235,30 +1235,57 @@ export class LifeReader {
     }, empty);
   }
 
-  recentErrors(config?: Config): RuntimeError[] {
+  recentErrors(config?: Config, view: 'history' | 'overview' = 'history'): RuntimeError[] {
     return this.read(db => {
-      // Bound work on busy installations, even when all recent runs succeeded.
+      // Read newest first. A successful rerank (even an empty selection) clears only
+      // that step. memory_recalled can also come from the fallback.
       const rows = db.prepare(`SELECT at, kind, data FROM trace WHERE id > (SELECT max(id) - 256 FROM trace)
-        AND kind IN ('thought_error','runtime_error','review_stopped','consolidation_stopped','recall_error',
-          'chatgpt_quota_cooldown','chatgpt_unavailable')
-        ORDER BY id DESC LIMIT 6`).all();
-      return rows.flatMap<RuntimeError>(row => {
-        const data = safeParse<{ reason?: string; message?: string; retryAfter?: number }>(row.data, {});
-        if (data.reason === 'task_cancelled') return [];
+        AND kind IN ('thought_error','runtime_error','review_stopped','review_finished','consolidation_stopped','context_compacted','recall_error',
+          'chatgpt_quota_cooldown','chatgpt_unavailable','recall_reranked','search_reranked')
+        ORDER BY id DESC`).iterate();
+      const recovered = new Set<string>();
+      const seen = new Set<string>();
+      const errors: RuntimeError[] = [];
+      for (const row of rows) {
         const source = String(row.kind);
+        if (source === 'recall_reranked') { recovered.add('rerank'); continue; }
+        if (source === 'search_reranked') { recovered.add('search_rerank'); continue; }
+        if (source === 'review_finished') { recovered.add('review'); continue; }
+        if (source === 'context_compacted') {
+          // context_summary_completed can also describe a failed request or a review.
+          const result = safeParse<{ owner?: string; setAside?: string }>(row.data, {});
+          if (result?.owner === 'main' && !result.setAside) recovered.add('compaction');
+          continue;
+        }
+        const data = safeParse<{ reason?: string; message?: string; retryAfter?: number; stage?: string; latencyMs?: number }>(row.data, {});
+        if (!data || data.reason === 'task_cancelled') continue;
         const at = Number(row.at);
+        let error: RuntimeError;
         if (source === 'chatgpt_quota_cooldown' || source === 'chatgpt_unavailable') {
           const quotaExceeded = source === 'chatgpt_quota_cooldown';
-          return [{ at, source, target: 'main', billingMode: 'subscription', quotaExceeded, retryAt: data.retryAfter,
-            message: quotaExceeded ? 'Subscription quota exhausted.' : 'Subscription unavailable.' }];
+          error = { at, source, target: 'main', billingMode: 'subscription', quotaExceeded, retryAt: data.retryAfter,
+            message: quotaExceeded ? 'Subscription quota exhausted.' : 'Subscription unavailable.' };
+        } else {
+          if (typeof data.message !== 'string') continue;
+          const target = source === 'thought_error' ? 'main' : source === 'review_stopped' ? 'review'
+            : source === 'consolidation_stopped' ? 'compaction' : source === 'recall_error' ? 'recall' : 'runtime';
+          const model = target === 'main' ? config?.model : target === 'review' ? config?.review?.model ?? config?.model
+            : target === 'compaction' ? config?.compaction.model ?? config?.model : undefined;
+          const stage = target === 'recall' && isRecallStage(data.stage) ? data.stage : undefined;
+          if (view === 'overview' && recovered.has(stage ?? target)) continue;
+          const latencyMs = stage && typeof data.latencyMs === 'number' && Number.isSafeInteger(data.latencyMs) && data.latencyMs >= 0
+            ? data.latencyMs : undefined;
+          error = { at, source, target, stage, latencyMs, message: data.message, billingMode: model ? model.apiKeyEnv === CHATGPT ? 'subscription' : 'api' : undefined };
         }
-        if (typeof data.message !== 'string') return [];
-        const target = source === 'thought_error' ? 'main' : source === 'review_stopped' ? 'review'
-          : source === 'consolidation_stopped' ? 'compaction' : source === 'recall_error' ? 'recall' : 'runtime';
-        const model = target === 'main' ? config?.model : target === 'review' ? config?.review?.model ?? config?.model
-          : target === 'compaction' ? config?.compaction.model ?? config?.model : undefined;
-        return [{ at, source, target, message: data.message, billingMode: model ? model.apiKeyEnv === CHATGPT ? 'subscription' : 'api' : undefined }];
-      }).slice(0, 5);
+        if (view === 'overview') {
+          const key = [source, error.stage, classifyError(error.message)].join('/');
+          if (seen.has(key)) continue;
+          seen.add(key);
+        }
+        errors.push(error);
+        if (errors.length === 5) break;
+      }
+      return errors;
     }, []);
   }
 

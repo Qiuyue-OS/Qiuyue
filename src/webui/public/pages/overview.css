@@ -75,6 +75,7 @@
 .model-issue .row { gap: var(--space-tight) var(--space-field); }
 .model-issue .row > a { margin-left: auto; font-weight: 600; }
 .model-issue details { margin-top: var(--space-tight); }
+.model-issue .issue-time { display: inline-block; margin-inline-start: var(--space-control); font-variant-numeric: tabular-nums; }
 .model-check { overflow-wrap: anywhere; }
 .quick-status .card-head, .schedule .card-head { align-items: center; margin-bottom: var(--space-field); }
 .quick-status dl { margin: 0; }

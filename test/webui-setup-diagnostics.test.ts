@@ -203,6 +203,19 @@ test('HTTP and transport diagnostics classify input refusals and preserve unknow
   assert.doesNotMatch(JSON.stringify(info), /raw-access|private-model|user@example|hidden/);
 });
 
+test('WebUI names the timed-out check without changing the runtime failure category', () => {
+  for (const [target, label] of [['model', '模型测试'], ['models', '获取模型列表']] as const) {
+    const failure = diagnoseError('The operation was aborted due to timeout', [], { target });
+    assert.equal(failure.category, 'network');
+    assert.match(failure.hint.zh, new RegExp(label + '超时'));
+    assert.doesNotMatch(failure.hint.zh, /代理/);
+    assert.match(diagnoseError('ECONNREFUSED', [], { target }).hint.zh, /网络连接/);
+  }
+  assert.match(diagnoseError('fetch failed', [], { target: 'review' }).hint.zh, /记忆复盘.*连接/);
+  assert.match(diagnoseError('HTTP 400', [], { target: 'main' }).hint.zh, /主模型请求被拒绝/);
+  assert.match(diagnoseError('TimeoutError', [], { target: 'service' }).hint.zh, /守护进程.*超时/);
+});
+
 test('custom keyless discovery, one real Pi tool and image request, save and startup readiness never use an API key', async t => {
   const { call, path, credentials } = await setup(t, true);
   const hits: { url: string; auth?: string; body: string }[] = [];
@@ -348,6 +361,93 @@ test('budget splits mixed calls on the same model at configured midnight, preser
   });
   assert.equal(reader.budget(config, normalizePricing({ currency: 'CNY', models: {} }), now).subscriptionEquivalentToday, null);
   assert.equal(reader.budget(config, normalizePricing({ currency: 'USD', models: {} }), now).subscriptionEquivalentToday, 0.00000046);
+});
+
+test('overview identifies the automatic memory rerank timeout and its fallback', async t => {
+  const { call, store } = await setup(t);
+  store.log('recall_error', { stage: 'rerank', message: 'The operation was aborted due to timeout' });
+  const [issue] = (await call('/api/overview')).body.runtimeErrors;
+  assert.match(issue.hint.zh, /记忆重排超时.*回退.*向量召回/);
+  assert.match(issue.hint.en, /memory reranking timed out.*vector recall/i);
+  assert.equal(issue.stage, 'rerank');
+  assert.equal(issue.safeDetail, 'The operation was aborted due to timeout');
+});
+
+test('overview distinguishes recall steps, only claims known fallbacks and never echoes arbitrary stages', async t => {
+  const { call, store } = await setup(t);
+  for (const [stage, label] of Object.entries({
+    rerank: '自动记忆重排', search_rerank: '记忆搜索重排', search: '记忆语义搜索', describe: '记忆描述补全',
+    message: '消息向量化', memory: '记忆向量化', historical: '历史记忆索引', gallery: '画廊索引',
+  })) {
+    store.log('recall_error', { stage, latencyMs: 3521, message: 'TimeoutError' });
+    const [issue] = (await call('/api/overview')).body.runtimeErrors;
+    assert.equal(issue.stage, stage);
+    assert.ok(issue.hint.zh.startsWith(label + '超时'), issue.hint.zh);
+    assert.equal(issue.latencyMs, 3521);
+    if (stage === 'search_rerank') assert.match(issue.hint.zh, /原排序/);
+    else if (stage === 'search') assert.match(issue.hint.zh, /关键词/);
+    else if (stage !== 'rerank') assert.doesNotMatch(issue.hint.zh, /回退|原排序/);
+  }
+  store.log('recall_error', { stage: 'rerank', message: 'The rerank request failed: HTTP 503.' });
+  const [failed] = (await call('/api/overview')).body.runtimeErrors;
+  assert.match(failed.hint.zh, /自动记忆重排.*503.*向量召回/);
+  assert.doesNotMatch(failed.hint.zh, /超时/);
+  store.log('recall_error', { stage: 'private-stage', message: 'fetch failed', latencyMs: 'private-value' });
+  const [other] = (await call('/api/overview')).body.runtimeErrors;
+  assert.match(other.hint.zh, /记忆召回/);
+  assert.doesNotMatch(JSON.stringify(other), /private-|向量召回/);
+});
+
+test('overview clears only the recovered step and preserves other errors through a burst of timeouts', async t => {
+  const { call, store } = await setup(t);
+  const stages = async () => (await call('/api/overview')).body.runtimeErrors.map((issue: any) => issue.stage);
+  const fail = (stage: string) => store.log('recall_error', { stage, message: 'TimeoutError' });
+  fail('describe');
+  fail('search_rerank');
+  for (let i = 0; i < 8; i++) fail('rerank');
+  store.log('memory_recalled', { how: 'spontaneous' });
+  assert.deepEqual(await stages(), ['rerank', 'search_rerank', 'describe']);
+  store.log('recall_reranked', { candidates: 4, selected: 0, latencyMs: 500 });
+  assert.deepEqual(await stages(), ['search_rerank', 'describe']);
+  fail('rerank');
+  store.log('search_reranked', { candidates: 2, firstChanged: false, latencyMs: 100 });
+  assert.deepEqual(await stages(), ['rerank', 'describe']);
+  store.log('recall_reranked', { candidates: 4, selected: 1, latencyMs: 300 });
+  assert.deepEqual(await stages(), ['describe']);
+  const history = (await call('/api/diagnostics/bundle')).body.recentErrors;
+  assert.equal(history.length, 5);
+  assert.doesNotMatch(JSON.stringify(history), /stage|latencyMs|TimeoutError/);
+});
+
+test('overview names the affected operation even when the underlying errors match', async t => {
+  const { call, store } = await setup(t);
+  for (const kind of ['thought_error', 'review_stopped', 'consolidation_stopped', 'runtime_error']) {
+    store.log(kind, { message: 'The operation was aborted due to timeout' });
+  }
+  const errors = (await call('/api/overview')).body.runtimeErrors;
+  assert.deepEqual(errors.map((issue: any) => issue.hint.zh),
+    ['运行时操作超时。', '上下文压缩超时。', '记忆复盘超时。', '主模型请求超时。']);
+  assert.match(errors[1].hint.en, /Context compaction timed out/);
+  store.log('review_stopped', { message: 'HTTP 401 ' + secret });
+  const [auth] = (await call('/api/overview')).body.runtimeErrors;
+  assert.match(auth.hint.zh, /记忆复盘.*401/);
+  assert.doesNotMatch(JSON.stringify(auth), /private-model/);
+  store.log('chatgpt_unavailable', { billingMode: 'subscription' });
+  assert.match((await call('/api/overview')).body.runtimeErrors[0].hint.zh, /ChatGPT 订阅.*不可用/);
+});
+
+test('overview keeps independent operations separate when a summary or a review finishes', async t => {
+  const { call, store } = await setup(t);
+  const targets = async () => (await call('/api/overview')).body.runtimeErrors.map((issue: any) => issue.target);
+  store.log('review_stopped', { message: 'HTTP 503' });
+  store.log('consolidation_stopped', { message: 'HTTP 503' });
+  store.log('context_summary_completed', { owner: 'main', stopReason: 'error' });
+  store.log('context_compacted', { owner: 'review' });
+  store.log('context_compacted', { owner: 'main', setAside: 'No summary' });
+  store.log('review_finished', { calls: 2 });
+  assert.deepEqual(await targets(), ['compaction']);
+  store.log('context_compacted', { owner: 'main' });
+  assert.deepEqual(await targets(), []);
 });
 
 test('operator diagnostics export only selected IDs and categories, without service messages or identity data', async t => {

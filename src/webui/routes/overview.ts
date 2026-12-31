@@ -25,8 +25,8 @@ type OverviewContext = Pick<Services,
 };
 
 export function registerOverview(routes: Routes, ctx: OverviewContext) {
-  function readRuntimeErrors(service: unknown, config?: Config) {
-    const errors = ctx.reader().recentErrors(config);
+  function readRuntimeErrors(service: unknown, config: Config | undefined, view: 'history' | 'overview') {
+    const errors = ctx.reader().recentErrors(config, view);
     if (isPlainObject(service)) {
       const message = service.lastError ?? service.error;
       if (typeof message === 'string' && message) errors.unshift({ at: null, source: 'service', target: 'service', message });
@@ -115,7 +115,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       const current = ctx.current();
       const daemon = await ctx.probeDaemon();
       const service = await ctx.resolveServiceBackend(current.raw)?.state();
-      return diagnosticBundle(current.config, daemon, readRuntimeErrors(service, current.config), ctx.allKnownSecrets(current),
+      return diagnosticBundle(current.config, daemon, readRuntimeErrors(service, current.config, 'history'), ctx.allKnownSecrets(current),
         ctx.mirror().connected ? ctx.mirror().status?.model : undefined);
     } catch {
       // File and database errors may contain home directories or configuration excerpts.
@@ -133,7 +133,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     const credentials = ctx.files.credentials();
     const changed = changedSince(startedAt, { config: ctx.files.configPath, persona: personaFile, prompt: ctx.files.activePromptPath(raw), credentials: credentials.paths.file });
     const service = serviceBackend ? await serviceBackend.state() : null;
-    const errors = readRuntimeErrors(service, config);
+    const errors = readRuntimeErrors(service, config, 'overview');
     const secrets = errors.length ? ctx.allKnownSecrets({ raw, config }, credentials) : [];
     const runtimeErrors = errors.map(({ at, source, message, ...context }) => ({ at, source, ...diagnoseError(message, secrets, context) }));
     const budget = ctx.reader().budget(config, ctx.pricing().read());

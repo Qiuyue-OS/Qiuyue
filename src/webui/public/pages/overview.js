@@ -10,7 +10,7 @@ import { BACKUPS_ROUTE } from '../setup-flow.js';
 import { runtimeState } from '../runtime-state.js';
 import { MoonScene } from '../moon-scene.js';
 import { useSection } from '../navigation.js';
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, getLang, html, Loading, money, number, Tabs, t, time, toast, Toggle, useAsync, useEffect, useOperation, useState } from '../lib.js';
 import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
 import { Moments } from '../moments.js';
@@ -224,33 +224,35 @@ function OnboardingCard({ overview, refresh, onSetup, onDismiss, ready, stale })
 // successful thought clears main-model failures, not unrelated role failures.
 function activeIssues(overview, live, { health, issue: attention }) {
   const lastRun = live.status?.lastRun ?? overview.status?.lastRun;
-  const recovered = { main: lastRun?.state === 'done' ? lastRun.at : 0, review: 0, compaction: 0 };
+  let recoveredAt = lastRun?.state === 'done' ? lastRun.at : 0;
   for (const item of live.items) {
-    if (item.type === 'run' && item.state === 'done') recovered.main = Math.max(recovered.main, item.at + (item.durationMs ?? 0));
-    if (item.type !== 'system') continue;
-    if (item.title === 'review_finished') recovered.review = Math.max(recovered.review, item.at);
-    if (item.title === 'context_summary_completed') recovered.compaction = Math.max(recovered.compaction, item.at);
+    if (item.type === 'run' && item.state === 'done') recoveredAt = Math.max(recoveredAt, item.at + (item.durationMs ?? 0));
   }
   const seen = new Set();
-  return (overview.runtimeErrors ?? []).filter(issue => {
+  let mainFailure;
+  const issues = (overview.runtimeErrors ?? []).filter(issue => {
     if (issue.target === 'service' && overview.daemon.running) return false;
     // The same failed thought can leave both a trace and a health notice.
     // Keep independent app, recall and background model errors visible.
-    if (issue.target === 'main' || issue.target === 'runtime') {
+    if (issue.target === 'main') {
+      if (issue.at && issue.at < recoveredAt) return false;
       const category = issue.category ?? issue.errorCategory;
-      if (attention && category === health.category) return false;
+      if (attention && category === health.category) {
+        mainFailure ??= issue;
+        return false;
+      }
       if (issue.source === 'chatgpt_unavailable' && ['auth', 'quota_or_rate_limit'].includes(health.category)) return false;
-      if (health.quarantined && issue.target === 'main' && ['rejected', 'timeout', 'unknown'].includes(category)) return false;
+      if (health.quarantined && ['rejected', 'timeout', 'unknown'].includes(category)) return false;
     }
-    if (issue.at && issue.at < recovered[issue.target]) return false;
-    const key = [issue.target, issue.category, issue.billingMode].join('/');
+    const key = [issue.source, issue.target, issue.stage, issue.category, issue.billingMode].join('/');
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
+  return { issues, mainFailure };
 }
 
-function Attention({ overview, hiddenSetup, issues, state }) {
+function Attention({ overview, hiddenSetup, issues, mainFailure, state }) {
   const group = useId();
   const { config, daemon, status, context, service, onboarding } = overview;
   const unknown = (status?.actions ?? []).filter(action => action.status === 'unknown').length;
@@ -262,7 +264,12 @@ function Attention({ overview, hiddenSetup, issues, state }) {
   if (!issue && !count && !issues.length && !invalid && !unknown && !credentials.length && !changed && (daemon.running || !service?.lastError)) return null;
   return html`<section class="attention-list" aria-label=${t('Needs attention', '需要处理')}>
     ${issue ? html`<div class=${`attention-item ${issue.tone}`}>
-      <${Icon} name="alert" /><span>${issue.label}</span><a href=${issue.href}>${issue.action}</a>
+      <${Icon} name="alert" />
+      ${mainFailure?.safeDetail && mainFailure.hint?.[getLang()]
+        ? html`<${TechnicalDetails} fields=${[]} group=${group} summary=${mainFailure.hint[getLang()] + ' ' + issue.label}>
+            <div class="mono">${time(mainFailure.at)} · ${mainFailure.safeDetail}</div><//>`
+        : html`<span>${issue.label}</span>`}
+      <a href=${issue.href}>${issue.action}</a>
     </div>` : null}
     ${count > 0 ? html`<div class="attention-item warn">
       <${Icon} name="chat" /><span>${t(`${count} quarantined message${count === 1 ? '' : 's'}`, `有 ${count} 条消息已搁置`)}</span>
@@ -272,9 +279,12 @@ function Attention({ overview, hiddenSetup, issues, state }) {
       <${Icon} name="alert" /><span>${config.error || t('Configuration is unavailable.', '配置不可用。')}</span>
       <a href="#/config/raw">${t('Repair', '修复配置')}</a>
     </div>` : null}
-    ${issues.map(issue => html`<div class="attention-item bad" key=${[issue.target, issue.category, issue.at].join('/')}>
-      <${Icon} name="alert" /><${ModelIssue} issue=${issue} desktop=${overview.desktop?.desktop} recordGroup=${group} />
-    </div>`)}
+    ${issues.map(issue => {
+      const fallback = ['rerank', 'search_rerank', 'search'].includes(issue.stage);
+      return html`<div class=${'attention-item ' + (fallback ? 'warn' : 'bad')} key=${[issue.source, issue.stage, issue.category, issue.at].join('/')}>
+        <${Icon} name="alert" /><${ModelIssue} issue=${issue} desktop=${overview.desktop?.desktop} recordGroup=${group} />
+      </div>`;
+    })}
     ${!daemon.running && service?.lastError && !issues.some(issue => issue.target === 'service') ? html`<div class="attention-item bad">
       <${Icon} name="alert" /><${TechnicalDetails} group=${group} summary=${t('The service stopped unexpectedly', '服务上次没有正常启动或退出')} fields=${[]}>
         <p class="mono">${service.lastError}</p><//><a href="#/overview/logs">${t('View logs', '查看日志')}</a>
@@ -432,8 +442,8 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     (onboarding.ready && !onboarding.hasEvents)));
   const showOnboarding = needsSetup && !hideOnboarding;
   const replyStatus = computeOverallReplyStatus({ overview, live });
-  const issues = activeIssues(overview, live, state);
-  const hasReplyIssue = state.health.quarantined || issues.some(issue => issue.target === 'main' || issue.target === 'runtime');
+  const { issues, mainFailure } = activeIssues(overview, live, state);
+  const hasReplyIssue = mainFailure || state.health.quarantined || issues.some(issue => issue.target === 'main' || issue.target === 'runtime');
   const showReplyStrip = ready && !(replyStatus.kind === 'error' && hasReplyIssue)
     && ['error', 'received', 'silent', 'turn_limit', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
   const busy = current.busy;
@@ -468,7 +478,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     <div hidden=${tab !== 'now'} class="stack overview-now">
       ${showOnboarding ? html`<${OnboardingCard} overview=${overview} refresh=${refresh} onSetup=${onSetup}
         ready=${ready} stale=${stale} onDismiss=${() => setHideOnboarding(true)} />` : null}
-      <${Attention} key=${revision} issues=${issues} state=${state} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
+      <${Attention} key=${revision} issues=${issues} mainFailure=${mainFailure} state=${state} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 
       <section class="overview-summary">

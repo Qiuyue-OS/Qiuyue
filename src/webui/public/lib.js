@@ -53,7 +53,7 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       const error = new Error((!sensitive && data?.error) || `HTTP ${response.status}`);
       // Only the management status controls login and revision conflicts.
       // Never carry arbitrary OAuth response fields into the UI.
-      for (const key of ['category', 'errorCategory', 'upstreamStatus', 'target', 'billingMode', 'retryAt',
+      for (const key of ['category', 'errorCategory', 'upstreamStatus', 'requestTimedOut', 'target', 'billingMode', 'retryAt',
         'quotaExceeded', 'hint', 'safeDetail', 'rawDetail', 'latencyMs', 'authOk', 'vision', 'toolCalling']) {
         if (data?.[key] !== undefined) error[key] = data[key];
       }

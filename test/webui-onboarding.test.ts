@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
-import { api, html, Toasts } from '../src/webui/public/lib.js';
+import { api, html, setLang, time, Toasts } from '../src/webui/public/lib.js';
 import { AppViewModal } from '../src/webui/public/pages/apps.js';
 import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { wakeLabel } from '../src/webui/public/feed-model.js';
@@ -178,6 +178,53 @@ test('each runtime issue has one repair path, keeps details closed and clears af
     await show(html`<${Overview} overview=${state} live=${recovered} />`);
     assert.equal(root.querySelector('.model-issue'), null);
   }
+});
+
+test('overview shows each timed-out step, when it happened and the fallback before opening details', async t => {
+  const { root, show } = mount(t);
+  const at = new Date(2026, 11, 31, 21, 54, 39).getTime();
+  const failure = { category: 'network', source: 'recall_error', target: 'recall', requestTimedOut: true,
+    at, safeDetail: 'The operation was aborted due to timeout' };
+  const automatic = { ...failure, stage: 'rerank', latencyMs: 3529,
+    hint: { zh: '自动记忆重排超时，本轮已回退到向量召回。' } };
+  const search = { ...failure, stage: 'search_rerank', hint: { zh: '记忆搜索重排超时，本次搜索已保留原排序。' } };
+  const state = { ...overview, desktop: { desktop: true }, runtimeErrors: [automatic, automatic, search] };
+  setLang('zh');
+  try {
+    await show(html`<${Overview} overview=${state} live=${live} />`);
+    const steps = root.querySelectorAll('.attention-item .model-issue');
+    assert.equal(steps.length, 2);
+    assert.equal(root.querySelectorAll('.attention-item.bad').length, 0);
+    assert.match(steps[0]!.textContent!, /自动记忆重排超时.*向量召回/);
+    assert.ok(steps[0]!.textContent!.includes(time(at)));
+    assert.match(steps[0]!.textContent!, /3529 毫秒/);
+    assert.match(steps[1]!.textContent!, /记忆搜索重排超时.*原排序/);
+    assert.doesNotMatch(steps[1]!.textContent!, /毫秒/);
+    assert.doesNotMatch(root.textContent!, /检查代理|aborted due to timeout/);
+    assert.ok(steps[0]!.querySelector('a[href="#/overview/logs"]'));
+    const details = steps[0]!.querySelector('details')!;
+    await act(() => { details.open = true; details.dispatchEvent(new window.Event('toggle')); });
+    assert.match(steps[0]!.textContent!, /aborted due to timeout/);
+  } finally { setLang('en'); }
+});
+
+test('an active model wait keeps the timeout explanation and an unrelated runtime error', async t => {
+  const { root, show } = mount(t);
+  const at = Date.now();
+  const health = { state: 'retrying', category: 'network', since: at, resumesAt: at + 30_000, quarantined: 0 };
+  const state = { ...overview, runtimeErrors: [
+    { source: 'thought_error', target: 'main', category: 'network', at, requestTimedOut: true,
+      hint: { en: 'Main model request timed out.' }, safeDetail: 'TimeoutError' },
+    { source: 'runtime_error', target: 'runtime', category: 'network', at,
+      hint: { en: 'Runtime operation failed.' }, safeDetail: 'fetch failed' },
+  ] };
+  await show(html`<${Overview} overview=${state} live=${{ ...live, status: { health } }} />`);
+  const notices = root.querySelectorAll('.attention-item');
+  assert.equal(notices.length, 2);
+  assert.match(notices[0]!.textContent!, /Main model request timed out/);
+  assert.match(notices[0]!.textContent!, /retrying at/);
+  assert.match(notices[1]!.textContent!, /Runtime operation failed/);
+  assert.ok(notices[1]!.querySelector('a[href="#/overview/logs"]'));
 });
 
 test('quick tools copy only the bundle, offer manual fallback and post one default backup', async t => {

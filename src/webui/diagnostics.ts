@@ -64,22 +64,90 @@ export function safeTraceData(data: string, secrets: readonly string[]) {
   }
 }
 
+const operations = {
+  model: { en: 'Model test', zh: '模型测试' },
+  models: { en: 'Model list request', zh: '获取模型列表' },
+  main: { en: 'Main model request', zh: '主模型请求' },
+  review: { en: 'Memory review', zh: '记忆复盘' },
+  compaction: { en: 'Context compaction', zh: '上下文压缩' },
+  runtime: { en: 'Runtime operation', zh: '运行时操作' },
+  service: { en: 'Daemon service', zh: '守护进程' },
+  recall: { en: 'Memory recall', zh: '记忆召回' },
+};
+
+const recallSteps = {
+  rerank: { en: 'Automatic memory reranking', zh: '自动记忆重排' },
+  search_rerank: { en: 'Memory search reranking', zh: '记忆搜索重排' },
+  search: { en: 'Semantic memory search', zh: '记忆语义搜索' },
+  describe: { en: 'Memory description backfill', zh: '记忆描述补全' },
+  message: { en: 'Message embedding', zh: '消息向量化' },
+  memory: { en: 'Memory embedding', zh: '记忆向量化' },
+  historical: { en: 'Historical memory indexing', zh: '历史记忆索引' },
+  gallery: { en: 'Gallery indexing', zh: '画廊索引' },
+};
+type RecallStage = keyof typeof recallSteps;
+
+export function isRecallStage(value: unknown): value is RecallStage {
+  return typeof value === 'string' && Object.hasOwn(recallSteps, value);
+}
+
+const fallbacks: Partial<Record<RecallStage, { en: string; zh: string }>> = {
+  rerank: { en: 'This turn used vector recall instead.', zh: '本轮已回退到向量召回。' },
+  search_rerank: { en: 'Search kept the original order.', zh: '本次搜索已保留原排序。' },
+  search: { en: 'Search used keywords instead.', zh: '本次已回退到关键词搜索。' },
+};
+
 interface ErrorContext {
-  target: string;
+  target: keyof typeof operations;
+  stage?: RecallStage;
+  latencyMs?: number;
   billingMode?: 'api' | 'subscription';
   retryAt?: number;
   quotaExceeded?: boolean;
+}
+
+const failures = {
+  auth: { en: 'was denied access', zh: '未获授权' },
+  quota_or_rate_limit: { en: 'hit a quota or rate limit', zh: '触发额度或频率限制' },
+  not_found: { en: 'could not find the requested resource', zh: '未找到请求的资源' },
+  rejected: { en: 'was rejected', zh: '被拒绝' },
+  server_error: { en: 'received a server error', zh: '遇到服务端错误' },
+  network: { en: 'could not complete the connection', zh: '连接失败' },
+  timeout: { en: 'timed out', zh: '超时' },
+  unknown: { en: 'failed', zh: '失败' },
+};
+
+function issueHint(context: ErrorContext, category: ErrorCategory, timedOut: boolean, status: number | null) {
+  const { target, stage, quotaExceeded, billingMode } = context;
+  if ((target === 'model' || target === 'models') && !timedOut) return hints[category];
+  if (target === 'main' && quotaExceeded !== undefined) return quotaExceeded
+    ? { en: 'ChatGPT plan limit reached.', zh: '已达到 ChatGPT 订阅限额。' }
+    : { en: 'ChatGPT subscription unavailable.', zh: 'ChatGPT 订阅暂时不可用。' };
+  if (target === 'main' && category === 'timeout') return { en: 'The main thought exceeded its time limit.', zh: '主思考超出时间限制。' };
+  const step = stage ? recallSteps[stage] : operations[target];
+  const fallback = stage && fallbacks[stage];
+  const reason = failures[timedOut ? 'timeout' : category];
+  const plan = billingMode === 'subscription' && category === 'auth';
+  return {
+    en: step.en + ' ' + reason.en + (status ? ` (HTTP ${status})` : '') + '.' + (fallback ? ' ' + fallback.en : '')
+      + (plan ? ' Check your ChatGPT sign-in.' : ''),
+    zh: step.zh + reason.zh + (status ? `（HTTP ${status}）` : '') + (fallback ? '，' + fallback.zh : '。')
+      + (plan ? '请检查 ChatGPT 登录状态。' : ''),
+  };
 }
 
 export function diagnoseError(error: unknown, secrets: readonly string[], context: ErrorContext) {
   const errorCategory = classifyError(error);
   const rawDetail = safeDetail(errorText(error), secrets);
   const retryAt = context.retryAt ?? (error as { retryAt?: number })?.retryAt;
+  const requestTimedOut = errorCategory === 'network' && /\b(?:timeout(?:error)?|timed out|ETIMEDOUT|UND_ERR_\w+_TIMEOUT)\b/i.test(rawDetail);
+  const status = upstreamStatus(error);
+  const hint = issueHint(context, errorCategory, requestTimedOut, status);
   return {
-    errorCategory, category: errorCategory, upstreamStatus: upstreamStatus(error),
-    target: context.target, billingMode: context.billingMode ?? null,
+    errorCategory, category: errorCategory, upstreamStatus: status, requestTimedOut,
+    target: context.target, stage: context.stage, latencyMs: context.latencyMs, billingMode: context.billingMode ?? null,
     retryAt: Number.isSafeInteger(retryAt) ? retryAt : null, quotaExceeded: context.quotaExceeded ?? null,
-    hint: hints[errorCategory], rawDetail, safeDetail: rawDetail,
+    hint, rawDetail, safeDetail: rawDetail,
   };
 }
 

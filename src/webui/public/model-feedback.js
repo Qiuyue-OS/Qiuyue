@@ -37,35 +37,36 @@ export function ModelIssue({ issue, desktop, onFix, onNavigate, recordGroup }) {
     link = '#/models/credentials';
     label = t('Review credentials', '查看凭据');
     fix = null;
+  } else if (category === 'server_error' || issue.target === 'service' || issue.target === 'runtime'
+    || (category !== 'auth' && ['rerank', 'search_rerank', 'describe'].includes(issue.stage))) {
+    link = '#/overview/logs';
+    label = t('View logs', '查看日志');
+    fix = null;
   } else if (category === 'auth') {
     fix = 'auth';
     if (plan) {
-      hint = t('Check your ChatGPT sign-in and model access.', '请检查 ChatGPT 登录状态和模型权限。');
+      if (!recordGroup) hint = t('Check your ChatGPT sign-in and model access.', '请检查 ChatGPT 登录状态和模型权限。');
       label = t('Check sign-in', '检查登录');
     } else {
       link = '#/models/credentials';
       label = t('Check key', '检查密钥');
     }
-  } else if (category === 'rejected' && recordGroup) {
-    hint = t('Check the model settings.', '请检查模型设置。');
   } else if (category === 'quota_or_rate_limit') {
-    if (plan) hint = issue.quotaExceeded
+    if (plan && !recordGroup) hint = issue.quotaExceeded
       ? t('ChatGPT plan limit reached.', '已达到 ChatGPT 订阅限额。')
       : t('ChatGPT requests are temporarily limited.', 'ChatGPT 请求暂时受限。');
     link = '#/analytics';
     label = t('View usage', '查看用量');
     fix = null;
-  } else if (category === 'server_error' || issue.target === 'service') {
-    link = '#/overview/logs';
-    label = t('View logs', '查看日志');
-    fix = null;
-  } else if (category === 'network' && desktop) {
+  } else if (category === 'network' && desktop && !issue.requestTimedOut) {
     link = '#/config/desktop';
     label = t('Check proxy', '检查代理');
     fix = 'proxy';
   }
   const summary = html`<span>${hint}${issue.retryAt > Date.now()
-    ? ' ' + t(`Try again after ${time(issue.retryAt)}.`, `可在 ${time(issue.retryAt)} 后重试。`) : ''}</span>`;
+    ? ' ' + t(`Try again after ${time(issue.retryAt)}.`, `可在 ${time(issue.retryAt)} 后重试。`) : ''}
+    ${recordGroup && issue.at ? html`<span class="issue-time muted small">${time(issue.at)}${Number.isFinite(issue.latencyMs)
+      ? ' · ' + t(`${issue.latencyMs} ms`, `${issue.latencyMs} 毫秒`) : ''}</span>` : null}</span>`;
   return html`<div class="model-issue">
     <div class="row wrap">${recordGroup && issue.safeDetail
       ? html`<${TechnicalDetails} group=${recordGroup} summary=${summary} fields=${[]}><div class="mono">${issue.safeDetail}</div><//>`
