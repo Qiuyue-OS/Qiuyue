@@ -26,7 +26,7 @@ function readRoute() {
 }
 
 const [daily, ...management] = groups;
-const dailyPages = daily.items.filter(page => !page.utility);
+const dailyPages = daily.items.filter(page => !page.utilityHref);
 const managementPages = management.flatMap(group => group.items);
 
 function ResidentIcon({ name }) {
@@ -262,7 +262,7 @@ export function App({ initial }) {
       const next = readRoute();
       const target = location.hash;
       const switchingView = current.id === 'apps' && route.subtab !== next.subtab
-        && [route.subtab, next.subtab].some(tab => tab?.startsWith('view:'));
+        && [route.subtab, next.subtab].some(tab => tab === 'library' || tab?.startsWith('view:'));
       const switchingGroup = current.id === 'participation' && (next.subtab !== route.subtab || next.detail !== route.detail);
       if (current !== next.page || switchingView || switchingGroup) {
         const leave = await canLeavePage();
@@ -385,8 +385,8 @@ export function App({ initial }) {
         </div>
         ${!compactNav && html`<div class="nav-slot"><${Navigation} route=${route} admin=${admin} /></div>`}
         <div class="row topbar-right">
-          ${daily.items.filter(page => page.utility).map(page => html`<a key=${page.id} href=${'#/' + page.id}
-            class="area-link" aria-current=${current.id === page.id ? 'page' : undefined} aria-label=${page.label()}>
+          ${daily.items.filter(page => page.utilityHref).map(page => html`<a key=${page.id} href=${page.utilityHref}
+            class="area-link" aria-current=${route.entryId === page.id ? 'page' : undefined} aria-label=${page.label()}>
             <${Icon} name=${page.icon} /><span>${page.label()}</span></a>`)}
           <a href=${admin ? lastDaily.current : '#/overview'} class="area-link mode-switch"
             data-mode=${admin ? 'daily' : 'manage'} aria-label=${switchLabel} title=${switchLabel}>
@@ -422,7 +422,6 @@ export function App({ initial }) {
         <${PageTitleContext.Provider} value=${renderTitle}>
           <${PageBoundary} key=${current.id}>
             <${Page}
-              key=${current.id === 'library' ? overview.config.hash : current.id}
               stale=${Boolean(error)}
               accessLost=${accessLost}
               onSetup=${overview.onboarding ? () => setWizardActive(true) : undefined}

@@ -204,7 +204,7 @@ function OnboardingCard({ overview, refresh, onSetup, onDismiss, ready, stale })
         : action === 'model' ? html`<a class="button primary" href="#/models">${t('Configure model', '配置模型')}</a>`
         : action === 'chat' ? html`${!onboarding.localChatError ? html`<button class="primary" disabled=${locked} onClick=${setupLocalChat}>
           ${busyAction ? t('Setting up…', '配置中…') : onboarding.localChatInstalled ? t('Enable local-chat', '启用本地对话') : t('Install & enable', '安装并启用本地对话')}</button>` : null}
-          <a class="button ghost" href="#/apps/catalog">${t('More apps', '其他应用')}</a>` : null}
+          <a class="button ghost" href="#/apps/catalog">${t('App marketplace', '应用市场')}</a>` : null}
         <button type="button" class="ghost tiny" disabled=${Boolean(busyAction)} onClick=${onDismiss}>${t('Hide', '收起')}</button>
       </div>
     </div>

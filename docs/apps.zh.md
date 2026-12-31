@@ -721,10 +721,12 @@ npm start -- validate --config config.json
 
 ## 管理网页（WebUI）
 
-独立于主进程的管理界面（`npm start -- webui --config config.json`）通过统一的**「应用与账号」（Apps）**页面管理全部预装系统应用与已安装应用包：
+独立于主进程的管理界面（`npm start -- webui --config config.json`）在顶栏的**应用**中提供「快捷打开」「应用与账号」和「应用市场」。
 
 - **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`GET /api/apps/:instanceId/view/:viewId/media/:mediaId`（经 `view.mediaCommand` 宿主校验并支持 Range 的只读音频流式接口，同时在单一兼容边界内保留旧版 `/api/apps/:instanceId/voice/:voiceId` 音频链接）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
-- 在**当前应用**列表中查看运行状态、账号、待生效修改和错误。可按聊天、线上生活、创作、工具、工作区、具身、感知和桥接筛选，也可搜索名称或账号。打开**配置**查看声明的能力、权限和自动生成的表单。支持热重载的应用可以单独或一起重载。
+- **快捷打开**列出可直接打开的运行中应用。选择默认的本地对话即可进入**对话**。
+- **应用市场**列出系统应用、已安装的应用包和可安装的官方应用。可按分类浏览、搜索名称、添加实例或安装外部应用包。
+- 在**应用与账号**列表中查看运行状态、账号、待生效修改和错误。可按聊天、线上生活、创作、工具、工作区、具身、感知和桥接筛选，也可搜索名称或账号。打开**配置**查看声明的能力、权限和自动生成的表单。支持热重载的应用可以单独或一起重载。
 - **应用视图**支持搜索和刷新。声明了静态 `views` 的运行中实例可展示 `list`、`cards`、`grid` 或 `audio` 视图。
 - 在**对话 → 新建本地群聊**中输入群名，点击**创建群聊**。有多个本地账号时可以先选择账号。群聊会直接在当前页面打开，在输入框上方切换发言人或勾选「@TA（点名）」。建群只保存房间信息，发送第一条消息后才开始交流。若已安装旧版，请先更新并重载 `local-chat` 至 1.1.0 或更高版本。点击本地私聊标题可临时修改自己的昵称。切换会话时各自保留草稿。发送结果未确认时先核对记录再决定是否重发。
 - **「+ 添加实例」向导：** 选择任意多实例应用（`local-chat`、`qq-bot`、`telegram`、`discord`、`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`、`mcp-bridge` 或自定义外部应用），填写实例 ID、可选 `accountId` 与 `tokenEnv`，并根据 `app.json` 的 `configSchema` 动态填写设置。

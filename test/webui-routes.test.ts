@@ -107,6 +107,7 @@ GET /api/apps/:instanceId/view/:viewId operator 401 403 404
 GET /api/apps/:instanceId/read operator 401 403 404
 GET /api/apps/:instanceId/voice/:voiceId operator 401 403 404
 POST /api/apps/:instanceId/local-chat operator 401 403 403
+POST /api/apps/:instanceId/local-chat/groups operator 401 403 403
 GET /api/adapters/:driver/catalog operator 401 403 404
 GET /api/gallery operator 401 403 200
 GET /api/gallery/:id operator 401 403 404
@@ -242,7 +243,10 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
     [method, path, access].join(' ');
   assert.deepEqual(app.listRoutes().map(label).sort(), routes.map(label).sort());
 
-  for (const path of ['/app/workbench.css', '/app/pages/apps.css', '/app/shell.css', '/app/routes.js']) {
+  for (const path of [
+    '/app/workbench.css', '/app/shell.css', '/app/routes.js', '/app/pages/apps.css',
+    '/app/pages/apps.js', '/app/pages/participation.js', '/app/pages/chat-devices.js',
+  ]) {
     assert.equal((await client(origin + path)).status, 401, path);
     assert.equal((await client(origin + path, { headers: { Cookie: cookie } })).status, 401, path);
   }

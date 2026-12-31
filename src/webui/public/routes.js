@@ -5,7 +5,7 @@ import { ConversationsPage } from './pages/conversations.js';
 import { ChroniclePage } from './pages/chronicle.js';
 import { GalleryPage } from './pages/gallery.js';
 import { MemoriesPage } from './pages/memories.js';
-import { AppsPage, AppLibrary } from './pages/apps.js';
+import { AppsPage } from './pages/apps.js';
 import { ParticipationPage } from './pages/participation.js';
 import { ModelsPage } from './pages/models.js';
 import { PersonaPage } from './pages/persona.js';
@@ -20,14 +20,13 @@ const pages = [
   { id: 'chronicle', group: 'daily', label: () => t('Life chronicle', '生活记录'), compact: () => t('Chronicle', '生活记录'), icon: 'chronicle', Page: ChroniclePage },
   { id: 'gallery', group: 'daily', label: () => t('Gallery', '作品'), icon: 'gallery', Page: GalleryPage },
   { id: 'memories', group: 'daily', label: () => t('Memories', '记忆'), icon: 'memories', Page: MemoriesPage },
-  { id: 'library', group: 'daily', utility: true, label: () => t('Apps', '应用'), icon: 'apps', Page: AppLibrary },
+  { id: 'apps', group: 'daily', utilityHref: '#/apps/library', label: () => t('Apps', '应用'), icon: 'apps', Page: AppsPage, alias: 'plugins' },
   { id: 'overview', group: 'system', label: () => t('Overview', '运行总览'), icon: 'overview', Page: Overview },
-  { id: 'apps', group: 'manage', label: () => t('Apps & accounts', '应用与账号'), compact: () => t('Accounts', '应用与账号'), icon: 'apps', Page: AppsPage, alias: 'plugins' },
   { id: 'models', group: 'manage', label: () => t('Models & keys', '模型与凭据'), compact: () => t('Models', '模型与凭据'), icon: 'models', Page: ModelsPage },
   { id: 'persona', group: 'manage', label: () => t('Persona & prompt', '人格与提示词'), compact: () => t('Persona', '人格与提示词'), icon: 'persona', Page: PersonaPage, alias: 'prompt', aliasTab: 'prompt' },
   { id: 'config', group: 'manage', label: () => t('Configuration', '运行配置'), compact: () => t('Settings', '运行配置'), icon: 'config', Page: ConfigPage },
-  { id: 'devices', group: 'manage', parent: 'apps', standalone: true, label: () => t('Linked browsers', '浏览器配对'), icon: 'access', Page: ChatDevicesPage },
-  { id: 'participation', group: 'manage', parent: 'config', standalone: true, label: () => t('Group participation', '群聊参与'), icon: 'participation', Page: ParticipationPage },
+  { id: 'devices', group: 'daily', parent: 'apps', standalone: true, label: () => t('Linked browsers', '浏览器配对'), icon: 'access', Page: ChatDevicesPage },
+  { id: 'participation', group: 'daily', parent: 'apps', standalone: true, label: () => t('Group participation', '群聊参与'), icon: 'participation', Page: ParticipationPage },
   { id: 'analytics', group: 'maintenance', label: () => t('Usage & cost', '用量与费用'), compact: () => t('Usage', '用量与费用'), icon: 'analytics', Page: AnalyticsPage },
   { id: 'workbench', group: 'maintenance', label: () => t('Health & evaluation', '诊断与评测'), compact: () => t('Health', '诊断与评测'), icon: 'workbench', Page: WorkbenchPage },
 ];
@@ -43,6 +42,7 @@ export const groups = [
 export function parseRoute(hash) {
   const path = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
   const moved = path[0] === 'overview' && path[1] === 'timeline' ? ['now', 'timeline']
+    : path[0] === 'library' ? ['apps', 'library']
     : path[0] === 'persona' && path[1] === 'development' ? ['memories', 'habits'] : null;
   const [head = 'overview', ...rest] = moved ?? path;
   const page = pages.find(item => item.id === head || item.alias === head) ?? pages.find(item => item.id === 'overview');

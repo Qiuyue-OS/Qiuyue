@@ -300,9 +300,11 @@ async function run(width, lang, colorScheme) {
       await capture(day);
     }
     assert.ok(!reads.some(path => path.startsWith('/api/chronicle/days')));
-    await page.locator('.area-link[href="#/library"]').click();
+    await page.locator('.area-link[href="#/apps/library"]').click();
     await page.locator('.app-library a[href="#/conversations/local"]').waitFor();
     assert.equal(await page.locator('.app-library > *').count(), 1);
+    assert.equal(await page.locator('.apps-head [aria-selected=true]').innerText(), txt('Quick launch', '快捷打开'));
+    assert.ok(!reads.includes('/api/apps/packages') && !reads.includes('/api/secrets'));
     assert.equal(await page.locator('a[href="/life"]').count(), 0);
     assert.equal(await page.locator('.side').count(), 0);
     quiet = true;

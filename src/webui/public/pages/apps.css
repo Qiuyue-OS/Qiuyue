@@ -1,11 +1,25 @@
 /* ==========================================================================
-   Apps & Accounts
+   Apps
    ========================================================================== */
+.apps-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-field) var(--space-section);
+}
+.apps-head .tabs { min-width: 0; }
+.apps-head > a { margin-inline-start: auto; }
+@media (max-width: 760px) {
+  .apps-head { flex-wrap: wrap; gap: var(--space-control); }
+  .apps-head > a.button, .apps-summary .page-head-actions button { padding-inline: var(--space-control); }
+  .apps-head .tabs { order: 1; flex: 1 0 100%; }
+  .apps-head .tabs button { flex: 1; padding-inline: var(--space-compact); white-space: normal; }
+}
 .apps-filters { display: flex; gap: var(--space-field); align-items: center; justify-content: space-between; }
 .apps-filters .kind-pill { min-height: 32px; padding-inline: var(--space-field); font-size: var(--type-caption); }
 .apps-filters .search-field { flex: 0 1 254px; }
 .apps-filters .search-field input { min-height: 0; padding-block: var(--space-inline); }
 .apps-filters .app-category { display: none; }
+.apps-empty-actions { justify-content: center; }
 .apps-grid { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
 .app-card {
   display: grid;

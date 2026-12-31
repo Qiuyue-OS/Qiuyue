@@ -9,9 +9,9 @@ import { groups, parseRoute } from '../src/webui/public/routes.js';
 
 test('Now and Memory are daily pages, people stay within Memory, legacy links still resolve', () => {
   assert.deepEqual(groups.map(group => group.items.map(item => item.id)), [
-    ['now', 'conversations', 'chronicle', 'gallery', 'memories', 'library'],
+    ['now', 'conversations', 'chronicle', 'gallery', 'memories', 'apps'],
     ['overview'],
-    ['apps', 'models', 'persona', 'config'],
+    ['models', 'persona', 'config'],
     ['analytics', 'workbench'],
   ]);
   const people = parseRoute('#/memories/people');
@@ -20,6 +20,10 @@ test('Now and Memory are daily pages, people stay within Memory, legacy links st
   assert.deepEqual(parseRoute('#/config').sections.map(item => item.id), ['config']);
   assert.deepEqual(parseRoute('#/access'), parseRoute(''));
   assert.equal(parseRoute('#/devices').entryId, 'apps');
+  assert.equal(parseRoute('#/devices').page?.group, 'daily');
+  assert.equal(parseRoute('#/apps').page?.utilityHref, '#/apps/library');
+  assert.deepEqual(parseRoute('#/library'), { ...parseRoute('#/apps/library'), replace: '#/apps/library' });
+  assert.deepEqual(parseRoute('#/plugins/catalog'), { ...parseRoute('#/apps/catalog'), replace: '#/apps/catalog' });
   assert.deepEqual(parseRoute('#/devices').sections, []);
   assert.deepEqual(parseRoute('#/overview/timeline'), { ...parseRoute('#/now/timeline'), replace: '#/now/timeline' });
   assert.deepEqual(parseRoute('#/persona/development'), { ...parseRoute('#/memories/habits'), replace: '#/memories/habits' });
@@ -28,7 +32,7 @@ test('Now and Memory are daily pages, people stay within Memory, legacy links st
   assert.deepEqual(parseRoute('#/unknown'), parseRoute(''));
 });
 
-test('group participation is a configuration detail reachable by global and scoped links', () => {
+test('group participation is an Apps detail reachable by global and scoped links', () => {
   assert.deepEqual(parseRoute('#/apps').sections.map(item => item.id), ['apps']);
   for (const [path, platform, instance] of [
     ['#/participation', '', ''],
@@ -38,7 +42,8 @@ test('group participation is a configuration detail reachable by global and scop
     const route = parseRoute(path);
     assert.ok(route.page);
     assert.equal(route.page.id, 'participation');
-    assert.equal(route.entryId, 'config');
+    assert.equal(route.entryId, 'apps');
+    assert.equal(route.page.group, 'daily');
     assert.deepEqual(route.sections, []);
     assert.equal(route.replace, undefined);
     assert.equal(route.subtab, platform);

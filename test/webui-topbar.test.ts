@@ -550,14 +550,14 @@ test('topbar hides pending-restart badge when no files changed since daemon star
 test('the same topbar switches modes, preserves the last daily location and highlights parent entries', async t => {
   const { root, navigate, refresh } = await mountShell(t);
   const mode = () => root.querySelector('.mode-switch')!.getAttribute('href');
-  const active = () => root.querySelector('.primary-nav [aria-current]')?.getAttribute('href');
+  const active = () => root.querySelector('.topbar [aria-current]')?.getAttribute('href');
   const nav = root.querySelector('.primary-nav');
   assert.ok(nav);
   assert.equal(root.querySelector('.side, .nav-trigger'), null);
   assert.ok(root.querySelector('.topbar .primary-nav'));
   assert.equal(mode(), '#/now');
   assert.equal(active(), '#/overview');
-  assert.equal(nav.querySelectorAll('.management-nav a').length, 7);
+  assert.equal(nav.querySelectorAll('.management-nav a').length, 6);
   assert.equal(nav.querySelectorAll('.daily-nav[aria-hidden=true] a').length, 5);
   assert.ok(root.querySelector('.management-footer [href="#/overview/logs"]'));
   await navigate('#/chronicle/2026-05-10');
@@ -566,12 +566,17 @@ test('the same topbar switches modes, preserves the last daily location and high
   assert.ok(nav.querySelector('.management-nav[aria-hidden=true]'));
   assert.equal(root.querySelector('.management-footer'), null);
   await navigate('#/overview');
-  await navigate('#/devices');
-  assert.equal(active(), '#/apps');
-  await navigate('#/participation');
-  assert.equal(active(), '#/config');
   await refresh();
   assert.equal(mode(), '#/chronicle/2026-05-10');
+  assert.equal(nav.querySelector('.management-nav a[href^="#/apps"]'), null);
+  for (const hash of ['#/library', '#/apps', '#/apps/catalog', '#/devices', '#/participation/local/desk']) {
+    await navigate(hash);
+    assert.equal(active(), '#/apps/library', hash);
+    assert.equal(mode(), '#/overview', hash);
+    assert.equal(root.querySelector('.management-footer'), null);
+  }
+  await navigate('#/overview');
+  assert.equal(mode(), '#/participation/local/desk');
   assert.equal(root.querySelector('.primary-nav'), nav);
 });
 
@@ -736,7 +741,7 @@ test('narrow layouts open both menus from the page heading, never from the top b
     assert.doesNotMatch(nav.textContent ?? '', /本地对话/);
   };
   for (const [hash, title] of [
-    ['#/now', '此刻'], ['#/conversations', '对话'], ['#/chronicle', '生活记录'], ['#/overview', '运行总览'], ['#/apps', '应用与账号'],
+    ['#/now', '此刻'], ['#/conversations', '对话'], ['#/chronicle', '生活记录'], ['#/overview', '运行总览'], ['#/apps/library', '应用'], ['#/apps', '应用'], ['#/apps/catalog', '应用'],
   ] as const) {
     await navigate(hash);
     assert.equal(root.querySelector('.topbar .nav-trigger, .topbar .primary-nav'), null);
@@ -747,7 +752,7 @@ test('narrow layouts open both menus from the page heading, never from the top b
     assert.equal(trigger.getAttribute('aria-expanded'), 'false');
     await clickElement(trigger, 'open mobile navigation');
     assert.equal(trigger.getAttribute('aria-expanded'), 'true');
-    assert.equal(!!menu.querySelector('.nav-links:not([aria-hidden]) [href="#/conversations"]'), !['#/overview', '#/apps'].includes(hash));
+    assert.equal(!!menu.querySelector('.nav-links:not([aria-hidden]) [href="#/conversations"]'), hash !== '#/overview');
     check(root.querySelector('.topbar')!);
   }
 });

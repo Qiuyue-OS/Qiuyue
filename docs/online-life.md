@@ -31,7 +31,7 @@ cp -R output/apps/voice-tts/. apps/voice-tts/
 
 Each bundle in `output/apps/<id>/` contains `index.mjs`, `app.json`, and `catalog.json` with no runtime dependency on `src/` or sibling packages. Existing installations upgrading from legacy configs should run `apps migrate` first ([offline migration](apps.md#offline-migration)) and rebuild both the main project and external apps. Subsequent updates to Life & Media Apps only require re-running `npm run app:install -- <id>` (or replacing `apps/<id>/`) and triggering a hot reload—no daemon recompile or restart is needed.
 
-On the management page under **Apps**, click **+ Add Instance**, choose **Bilibili**, **Xiaohongshu**, **RSS**, **YouTube**, **Music & Lyrics**, or **Voice TTS**, enter an instance ID (such as `bili_main`, `bili_alt`, `xhs_main`, `rss_main`, `yt_main`, `music_main`, or `voice_main`), credential name if needed, and settings, save, and click **Reload**. You can also configure instances directly under `apps` in `config.json` (multiple accounts or endpoints can run side by side):
+Under **Apps → Apps & accounts**, click **+ Add instance**, choose **Bilibili**, **Xiaohongshu**, **RSS**, **YouTube**, **Music & Lyrics**, or **Voice TTS**, enter an instance ID (such as `bili_main`, `bili_alt`, `xhs_main`, `rss_main`, `yt_main`, `music_main`, or `voice_main`), credential name if needed, and settings, save, and click **Hot-reload**. You can also configure instances directly under `apps` in `config.json` (multiple accounts or endpoints can run side by side):
 
 ```json
 {

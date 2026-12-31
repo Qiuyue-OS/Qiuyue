@@ -40,6 +40,7 @@ export function InstanceList({
       inst.name,
       inst.description,
       inst.category,
+      inst.account?.alias,
       inst.account?.platform,
       inst.account?.accountId,
       inst.tokenEnv,
@@ -120,6 +121,8 @@ export function InstanceList({
     })}
   </div>` : html`<${EmptyState} icon=${html`<${Icon} name="apps" />`}
     title=${t('No app instances match', '没有匹配的应用实例')}
-    description=${t('Adjust the filter or switch to Add Apps to enable one.', '调整筛选条件，或切换到「添加应用」启用新应用。')}
-    action=${html`<button class="primary" onClick=${clearFilters}>${t('Clear filters', '清除筛选')}</button>`} />`;
+    action=${html`<div class="row wrap apps-empty-actions">
+      ${(needle || category !== 'all') && html`<button onClick=${clearFilters}>${t('Clear filters', '清除筛选')}</button>`}
+      <a class="button primary" href="#/apps/catalog">${t('Browse marketplace', '浏览应用市场')}</a>
+    </div>`} />`;
 }

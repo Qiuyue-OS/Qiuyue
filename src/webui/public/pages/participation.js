@@ -322,7 +322,10 @@ function GroupEditor({ form, overview, stale, refresh, groups, prefix, recentFai
 }
 
 export function ParticipationPage({ sections, ...props }) {
-  return html`<${PageTitle} id="participation-title">${t('Group participation', '在群里，怎么参与？')}<//>
+  return html`<header class="row between wrap">
+      <${PageTitle} id="participation-title">${t('Group participation', '在群里，怎么参与？')}<//>
+      <a class="button ghost" href="#/apps">${t('Apps & accounts', '应用与账号')}</a>
+    </header>
     ${sections}
     <${ParticipationSettings} ...${props} />`;
 }

@@ -71,17 +71,18 @@ async function open(width, height, colorScheme, lang = 'en') {
   return page;
 }
 
-const parents = { participation: 'config', devices: 'apps' };
+const appsEntry = '#/apps/library';
+const highlighted = id => ['apps', 'devices', 'participation'].includes(id) ? appsEntry : '#/' + id;
 const headings = {
-  now: 'Life chronicle', library: 'Apps', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
-  gallery: 'Gallery', apps: 'Apps & accounts', participation: 'Group participation', models: 'Models & credentials',
+  now: 'Life chronicle', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
+  gallery: 'Gallery', apps: 'Apps', participation: 'Group participation', models: 'Models & credentials',
   persona: 'Persona & prompt', config: 'Configuration', devices: 'Linked browsers', analytics: 'Usage & cost', workbench: 'Health & evaluation',
 };
 const tabs = {
   now: { recent: 'Recent', today: 'Today', yesterday: 'Yesterday', timeline: 'All activity' },
   overview: { now: 'Status', logs: 'Logs & trace' },
   memories: { diary: 'Diary timeline', people: 'People & impressions', habits: 'Habits & practices', all: 'All memories' },
-  apps: { active: 'My apps', catalog: 'Add Apps' },
+  apps: { active: 'Apps & accounts', catalog: 'App marketplace', library: 'Quick launch' },
   models: { main: 'Models', providers: 'Providers', credentials: 'Credentials' },
   persona: { file: 'Core persona', prompt: 'Behavior' },
   analytics: { trends: 'Usage & cache trends', pricing: 'Pricing rates' },
@@ -109,10 +110,11 @@ async function visitAll() {
     ...Object.keys(configSections).map(section => 'config/' + section), 'config/locale', 'config/raw',
     ...Object.keys(promptViews).map(view => 'persona/prompt/' + view),
     'conversations/local', 'conversations/thread', 'chronicle/2026-05-10', 'participation/local/desk',
-    'apps/view:desk', 'prompt', 'plugins', 'plugins/catalog', 'plugins/view:desk', 'unknown', 'persona/unknown',
+    'library', 'apps/view:desk', 'prompt', 'plugins', 'plugins/catalog', 'plugins/view:desk', 'unknown', 'persona/unknown',
   ];
   for (const route of routes) {
-    const [id, tab, detail] = route.replace(/^prompt$/, 'persona/prompt').replace(/^plugins/, 'apps').replace(/^unknown$/, 'overview').split('/');
+    const canonical = route.replace(/^library$/, 'apps/library').replace(/^plugins/, 'apps');
+    const [id, tab, detail] = canonical.replace(/^prompt$/, 'persona/prompt').replace(/^unknown$/, 'overview').split('/');
     const expected = contentOnly && id === 'chronicle' ? 'A day with Robin' : headings[id];
     await page.goto(base + '/#/' + route);
     await page.getByRole('heading', { level: 1, name: expected, exact: true }).waitFor();
@@ -139,7 +141,7 @@ async function visitAll() {
     if (id === 'chronicle' && tab) await page.locator('.chron-picker summary').filter({ hasText: tab }).waitFor();
     if (id === 'conversations' && tab === 'local') await page.locator('.conversation-row[aria-pressed=true] .pinned').waitFor();
     if (tab === 'view:desk') await page.getByRole('dialog').waitFor();
-    assert.equal(new URL(page.url()).hash, '#/' + route.replace(/^plugins/, 'apps'), route);
+    assert.equal(new URL(page.url()).hash, '#/' + canonical, route);
     if (!contentOnly) {
       if (route === 'workbench') await assertIconAligned(page.locator('.health-panel .alert-banner'));
       if (route === 'chronicle') {
@@ -164,8 +166,8 @@ async function visitAll() {
           assert.deepEqual([body.x, body.width], [x, width], 'Chronicle content aligns with its heading');
         }
       }
-      const active = page.locator(id === 'library' ? '.area-link[aria-current=page]' : daily ? '.daily-nav [aria-current=page]' : '.management-nav a[aria-current=page]');
-      assert.equal(await active.getAttribute('href'), '#/' + (parents[id] ?? id), route);
+      const active = page.locator('.topbar [aria-current=page]');
+      assert.equal(await active.getAttribute('href'), highlighted(id), route);
       await checkSections(page, id);
       await page.waitForFunction(title => document.title.startsWith(title + ' · '), id === 'models' ? 'Models & keys' : id === 'now' ? 'Now' : expected);
     }
@@ -209,7 +211,7 @@ async function keyboard(lang, mobile) {
     await page.locator('main h1[tabindex="-1"]:focus').waitFor();
     assert.equal(await page.locator('main h1').innerText(), name);
     assert.equal(await page.evaluate(() => scrollY), 0);
-    assert.equal(await page.locator('.management-nav [aria-current=page]').getAttribute('href'), '#/' + (parents[id] ?? id));
+    assert.equal(await page.locator('.topbar .area-link[aria-current=page], .primary-nav [aria-current=page]').getAttribute('href'), highlighted(id));
     await checkSections(page, id);
   };
   assert.equal(await page.locator('h1:focus').count(), 0, 'first load');
@@ -230,7 +232,8 @@ async function keyboard(lang, mobile) {
     });
   }
   const verifySize = async () => {
-    assert.equal(await nav.getByRole('link').count(), 7);
+    assert.equal(await nav.getByRole('link').count(), 6);
+    assert.equal(await nav.locator('a[href^="#/apps"]').count(), 0);
     assert.equal(await page.locator('.side').count(), 0);
     const header = await page.locator('.topbar').evaluate(node => {
       const rect = selector => node.querySelector(selector).getBoundingClientRect();
@@ -256,9 +259,23 @@ async function keyboard(lang, mobile) {
     await page.setViewportSize({ width, height: 768 });
     await verifySize();
   }
-  await go(nav.getByRole('link', { name: text('Apps & accounts', '应用与账号') }), 'apps', text('Apps & accounts', '应用与账号'));
-  await page.locator('.apps-filters').waitFor();
+  const apps = text('Apps', '应用');
+  await go(page.locator(`.area-link[href="${appsEntry}"]`), 'apps/library', apps, true);
+  await page.locator('.empty-box').waitFor();
   assert.equal(await page.locator('main h1:focus').count(), 1, 'async loading preserves focus');
+  const tabs = page.locator('.apps-head .tabs');
+  await tabTo(tabs.getByRole('tab', { name: text('Quick launch', '快捷打开'), selected: true }));
+  await keys.press('ArrowRight');
+  await page.waitForURL(base + '/#/apps');
+  await page.locator('.apps-filters').waitFor();
+  await keys.press('ArrowRight');
+  await page.waitForURL(base + '/#/apps/catalog');
+  await tabs.getByRole('tab', { name: text('App marketplace', '应用市场'), selected: true }).waitFor();
+  await page.locator('.app-template-card').first().waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await keys.press('ArrowLeft');
+  await page.waitForURL(base + '/#/apps');
+  await tabs.locator('[aria-selected=true]:focus').waitFor();
   if (mobile) {
     assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
     assert.equal(await page.evaluate(() => window.returnedToMenu), false);
@@ -267,7 +284,7 @@ async function keyboard(lang, mobile) {
   const heading = text('Group participation', '在群里，怎么参与？');
   const config = text('Configuration', '运行配置');
   await go(page.locator('.app-card a[href="#/devices"]'), 'devices', text('Linked browsers', '浏览器配对'));
-  await go(page.locator('.chat-devices .page-head-actions a[href="#/apps"]'), 'apps', text('Apps & accounts', '应用与账号'));
+  await go(page.locator('.chat-devices .page-head-actions a[href="#/apps"]'), 'apps', apps);
   const picker = page.locator('.participation-target select');
   const choices = () => picker.evaluate(select => [...select.options].map(option => option.value).filter(Boolean));
   await go(page.locator('.app-card').getByRole('link', { name: participation }), 'participation/local/desk', heading);
@@ -276,6 +293,7 @@ async function keyboard(lang, mobile) {
   await go(page.locator('.participation-disclosure a'), 'config/policies', config);
   await go(page.locator('.config-results').getByRole('link', { name: participation }), 'participation', heading);
   assert.deepEqual(await choices(), ['local:main:group:book', 'local:other:group:music']);
+  await go(page.locator('.mode-switch'), 'overview', text('Overview', '运行总览'), true);
   if (mobile) {
     await tabTo(trigger);
     await keys.press('Enter');
@@ -320,8 +338,8 @@ async function modesAndFocus() {
   await page.locator('.overview-head').waitFor();
   assert.ok(await daily.evaluate(nav => nav.inert));
   assert.equal(await management.evaluate(nav => nav.getAnimations().length), 0);
-  await management.locator('[href="#/apps"]').click();
-  await page.locator('.apps-filters').waitFor();
+  await management.locator('[href="#/models"]').click();
+  await page.locator('[aria-label="Model roles"]').waitFor();
   await toggle.click();
   await page.waitForURL(base + '/#/memories/people');
   await page.locator('.theme-trigger').click();
@@ -399,7 +417,7 @@ async function drafts() {
   const testDraft = async (path, field, link) => {
     const url = base + '/#/' + path;
     assert.equal(page.url(), url);
-    const active = page.locator('.management-nav [aria-current=page]');
+    const active = page.locator('.topbar [aria-current=page]');
     const highlight = await active.getAttribute('href');
     const draft = 'unsaved-value';
     await field.fill(draft);
@@ -418,7 +436,16 @@ async function drafts() {
     assert.equal(await confirm.count(), 0);
     console.log(path, 'cancelled with draft, then discarded once');
   };
-  await page.goto(base + '/#/apps');
+  await page.locator(`.area-link[href="${appsEntry}"]`).click();
+  await page.getByRole('tab', { name: 'Apps & accounts' }).click();
+  const search = page.getByRole('searchbox', { name: 'Search apps or accounts' });
+  await search.fill('unmatched account');
+  await page.locator('.empty-box a[href="#/apps/catalog"]').click();
+  await page.locator('.app-template-card').first().waitFor();
+  assert.equal(await page.getByRole('searchbox', { name: 'Search apps', exact: true }).inputValue(), '');
+  await page.goBack();
+  await page.locator('.app-card').first().waitFor();
+  assert.equal(await search.inputValue(), '');
   const dialog = page.getByRole('dialog');
   await page.getByRole('button', { name: 'Add instance', exact: true }).click();
   await dialog.locator('.app-picker-tile').filter({ hasText: 'snowluma' }).click();
@@ -434,7 +461,13 @@ async function drafts() {
   await dialog.getByRole('button', { name: 'Cancel' }).click();
 
   await page.locator('.app-card').filter({ hasText: 'Local Chat' }).getByText('Configure', { exact: true }).click();
-  await testDraft('apps', dialog.getByRole('textbox', { name: 'Default Room ID' }), dialog.getByRole('link', { name: 'Group participation' }));
+  const room = dialog.getByRole('textbox', { name: 'Default Room ID' });
+  await room.fill('draft-room');
+  await page.goBack();
+  await page.locator('.confirm-choice').getByRole('button', { name: 'Cancel' }).click();
+  await page.waitForURL(base + '/#/apps');
+  assert.equal(await room.inputValue(), 'draft-room');
+  await testDraft('apps', room, dialog.getByRole('link', { name: 'Group participation' }));
   const picker = page.locator('.participation-target select');
   const manual = page.getByLabel('Exact conversation reference');
   await picker.focus();
@@ -445,9 +478,10 @@ async function drafts() {
     return select.getBoundingClientRect().bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
   });
   assert.ok((await manual.boundingBox()).y > outlineBottom, 'Manual input must clear the conversation picker’s focus outline');
-  await testDraft('participation/local/desk', manual, page.locator('.management-nav a[href="#/apps"]'));
+  await testDraft('participation/local/desk', manual, page.locator('header a[href="#/apps"]'));
   await page.goto(base + '/#/config');
-  await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator('.management-nav a[href="#/apps"]'));
+  await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator(`.area-link[href="${appsEntry}"]`));
+  await page.getByRole('tab', { name: 'Apps & accounts' }).click();
   await page.locator('.app-card a[href="#/devices"]').click();
   await page.waitForURL(base + '/#/devices');
   await testDraft('devices', page.getByLabel('Device name', { exact: true }), page.locator('.chat-devices a[href="#/apps"]'));

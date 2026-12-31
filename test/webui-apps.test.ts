@@ -1007,9 +1007,11 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       assert.ok(htmlText.includes('telegram_main'), `${lang}: telegram_main card rendered`);
       assert.ok(htmlText.includes('discord_main'), `${lang}: discord_main card rendered`);
       assert.ok(htmlText.includes('bili_main'), `${lang}: external bili_main card rendered`);
-      assert.ok(htmlText.includes(lang === 'zh' ? '应用与账号' : 'Apps &amp; accounts'), `${lang}: page heading`);
+      assert.equal(root.querySelector('h1')?.textContent, lang === 'zh' ? '应用' : 'Apps');
+      assert.equal(root.querySelector('.apps-head [aria-selected=true]')?.textContent, lang === 'zh' ? '应用与账号' : 'Apps & accounts');
+      assert.ok(root.querySelector('.apps-head a[href="#/participation"]'));
       assert.ok(htmlText.includes(lang === 'zh' ? '线上生活' : 'Social'), `${lang}: social category filter`);
-      assert.ok(htmlText.includes(lang === 'zh' ? '添加应用' : 'Add Apps'), `${lang}: unified catalog tab`);
+      assert.ok(htmlText.includes(lang === 'zh' ? '应用市场' : 'App marketplace'), `${lang}: unified catalog tab`);
       assert.equal(root.querySelectorAll('.page-sections').length, 0, 'Apps opens directly on its own tabs');
       assert.ok(root.querySelector('.app-card a[href="#/participation/telegram/telegram_main"]'), 'disabled chat accounts can configure rules');
       assert.equal(root.querySelector('.app-card a[href*="bili_main"]'), null);
@@ -2068,8 +2070,8 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     assert.doesNotMatch(banner.textContent!, /edited/);
     assert.match(root.querySelector('.app-pkg-integrity')!.textContent!, /edited/);
 
-    // Switch to "Add Apps" catalog tab -> verify per-package Upgrade & Uninstall buttons
-    const catalogTab = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('Add Apps'))!;
+    // Switch to the marketplace -> verify per-package Upgrade & Uninstall buttons
+    const catalogTab = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent?.includes('App marketplace'))!;
     await act(async () => { catalogTab.click(); await setImmediate(); });
     await waitUntil(() => Boolean(root.querySelector('.apps-template-grid')), 'catalog grid rendered', root);
 

@@ -4,10 +4,10 @@ import { useSection } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { useCurrentLive } from './chronicle.js';
 import {
-  api, failed, html, Loading, PageHeader, Tabs, t, toast, useAsync, useEffect, useRef, useState,
+  api, EmptyState, failed, html, Loading, PageTitle, Tabs, t, toast, useAsync, useEffect, useRef, useState,
 } from '../lib.js';
 import {
-  CATEGORIES, categoryCounts, categoryLabel, localizeApp, localizeManifest, notifyAppReload,
+  CATEGORIES, categoryCounts, categoryIcon, categoryLabel, localizeApp, localizeManifest, notifyAppReload,
 } from './apps/shared.js';
 import { dialogModule, PermissionsModal } from './apps/dialog.js';
 import { InstanceList } from './apps/list.js';
@@ -33,24 +33,50 @@ export function AppViewModal(props) {
   return html`<${AppView} key=${props.instance.instanceId} ...${props} live=${live} revision=${revision} />`;
 }
 
-// Daily navigation opens content. Package management, credentials and
-// configuration remain in Apps & accounts, at its original address.
-export function AppLibrary({ overview, live, stale, accessLost, refresh }) {
+export function AppsPage({ subtab, ...props } = {}) {
+  // Existing #/apps links open accounts. The top bar links directly to Quick launch.
+  const [tab, select] = useSection('apps', subtab, ['active', 'catalog', 'library']);
+  return html`
+    <header class="apps-head">
+      <${PageTitle}>${t('Apps', '应用')}<//>
+      <${Tabs} value=${tab} onChange=${select} tabs=${[
+        ['library', t('Quick launch', '快捷打开')],
+        ['active', t('Apps & accounts', '应用与账号')],
+        ['catalog', t('App marketplace', '应用市场')],
+      ]} />
+      <a class="button ghost" href="#/participation"><${Icon} name="people" />${t('Group participation', '群聊参与')}</a>
+    </header>
+    ${tab === 'library'
+      ? html`<${AppLibrary} key=${props.overview.config.hash} ...${props} />`
+      : html`<${AppManagement} ...${props} activeTab=${tab} subtab=${subtab} />`}
+  `;
+}
+
+// Opening a running app needs neither the package inventory nor credential metadata.
+function AppLibrary({ overview, live, stale, accessLost, refresh }) {
   const apps = useAsync(signal => api('/api/apps', { signal }), [overview.config.hash, overview.daemon.running]);
   const [selected, select] = useState('');
-  const available = (apps.data?.instances ?? []).filter(app => apps.data.daemonRunning
+  if (accessLost) return null;
+  if (!apps.data) return html`<${Loading} state=${apps} />`;
+  const available = (apps.data.instances ?? []).filter(app => apps.data.daemonRunning
     && app.state === 'running' && !app.removedFromConfig && app.views?.length);
+  if (!available.length) return html`<${EmptyState}
+    icon=${html`<${Icon} name="apps" />`}
+    title=${t('No apps to open yet', '暂无可打开的应用')}
+    description=${apps.data.daemonRunning
+      ? t('Running apps with a view appear here.', '运行中且支持查看内容的应用会显示在这里。')
+      : t('Start the service to open apps.', '启动服务后即可打开应用。')}
+    action=${apps.data.daemonRunning
+      ? html`<a class="button primary" href="#/apps/catalog">${t('Browse marketplace', '浏览应用市场')}</a>`
+      : html`<a class="button primary" href="#/overview">${t('Go to Overview', '前往运行总览')}</a>`} />`;
   const primary = overview.onboarding?.localChatInstances?.find(instance => instance.enabled);
   const current = available.find(app => app.instanceId === selected);
   const counts = new Map();
   for (const app of available) counts.set(app.appId, (counts.get(app.appId) ?? 0) + 1);
   const tile = (icon, name, caption) => html`<${Icon} name=${icon} /><span><strong>${name}</strong>
     <small>${caption}</small></span><${Icon} name="next" />`;
-  return html`<${PageHeader} title=${t('Apps', '应用')}>
-    <a class="button ghost" href="#/apps"><${Icon} name="config" />${t('Apps & accounts', '应用与账号')}</a>
-  <//>
-  <div class="app-library">
-    ${!accessLost && available.map(app => {
+  return html`<div class="app-library">
+    ${available.map(app => {
       const name = localizeApp(app.appId, app.name, app.description, app.management).name;
       const caption = app.account?.alias || (counts.get(app.appId) > 1
         ? app.instanceId : app.views.map(view => t(view.title, view.titleZh || view.title)).filter(Boolean).join(' · '));
@@ -58,20 +84,17 @@ export function AppLibrary({ overview, live, stale, accessLost, refresh }) {
         return html`<a key=${app.instanceId} href="#/conversations/local">${tile('chat', name, caption)}</a>`;
       }
       return html`<button key=${app.instanceId} type="button" onClick=${() => select(app.instanceId)}>
-        ${tile('apps', name, caption)}</button>`;
+        ${tile(categoryIcon(app.category), name, caption)}</button>`;
     })}
   </div>
-  ${apps.data && !available.length && html`<p class="muted">${t('No apps with available views.', '暂无可打开的应用。')}</p>`}
-  ${!apps.data && html`<${Loading} state=${apps} />`}
-  ${current && !accessLost && html`<${AppViewModal} instance=${current} overview=${overview}
+  ${current && html`<${AppViewModal} instance=${current} overview=${overview}
     refresh=${refresh} live=${live} stale=${stale} onClose=${() => select('')} />`}`;
 }
 
-export function AppsPage({ sections, overview, live, refresh, subtab, stale, accessLost } = {}) {
+function AppManagement({ activeTab, overview, live, refresh, subtab, stale, accessLost }) {
   const info = useAsync(signal => api('/api/apps', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
-  const [activeTab, setActiveTab] = useSection('apps', subtab, ['active', 'catalog']);
   const [category, setCategory] = useState('all');
   const [search, setSearch] = useState('');
   const [reloadingTarget, setReloadingTarget] = useState(null);
@@ -87,6 +110,12 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
   const openedSubtabRef = useRef('');
 
   const modalOpen = Boolean(editing || addingAppId !== null || scan || permInstance || viewingInstance || deleting);
+
+  // History and tab clicks should reset filters in the same way.
+  useLayoutEffect(() => {
+    setCategory('all');
+    setSearch('');
+  }, [activeTab]);
 
   // History can switch Apps subtabs without unmounting this page.
   useLayoutEffect(() => {
@@ -134,10 +163,9 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
     templates, info, packages, refresh, reloadAllData,
     blocked: togglingId || reloadingTarget || info.error,
   });
-  const { unifiedCatalog, writePending, updates, setPkgError } = catalog;
+  const { unifiedCatalog, writePending, updates } = catalog;
 
-  const title = t('Apps & accounts', '应用与账号');
-  if (!info.data) return html`<${PageHeader} title=${title} />${sections}<${Loading} state=${info} />`;
+  if (!info.data) return html`<${Loading} state=${info} />`;
 
   const data = info.data;
   const instances = (data.instances ?? []).map(inst => {
@@ -238,16 +266,18 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
   };
 
   const activeCategoryCounts = categoryCounts(activeTab === 'active' ? instances : unifiedCatalog);
+  const searchLabel = activeTab === 'active' ? t('Search apps or accounts', '搜索应用或账号') : t('Search apps', '搜索应用');
 
   return html`
-    <${PageHeader} title=${title}
-      description=${t(`${enabled} enabled · ${disabled} off`, `已启用 ${enabled} 个，已停用 ${disabled} 个`)}>
-      ${data.daemonRunning ? html`<button disabled=${!canHotReload || writePending} onClick=${() => handleReload('all')}>
-        <${Icon} name="refresh" />${reloadingTarget === 'all' ? t('Reloading…', '重载中…') : t('Hot-reload all', '全部热重载')}
-      </button>` : null}
-      <button class="primary" disabled=${writePending} onClick=${() => setAddingAppId('')}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>
-    <//>
-    ${sections}
+    ${activeTab === 'active' && html`<div class="page-head apps-summary">
+      <span class="muted small">${t(`${enabled} enabled · ${disabled} off`, `已启用 ${enabled} 个，已停用 ${disabled} 个`)}</span>
+      <div class="row wrap page-head-actions">
+        ${data.daemonRunning ? html`<button disabled=${!canHotReload || writePending} onClick=${() => handleReload('all')}>
+          <${Icon} name="refresh" />${reloadingTarget === 'all' ? t('Reloading…', '重载中…') : t('Hot-reload all', '全部热重载')}
+        </button>` : null}
+        <button class="primary" disabled=${writePending} onClick=${() => setAddingAppId('')}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>
+      </div>
+    </div>`}
     ${info.error ? html`<${Loading} state=${info} />` : null}
     ${secrets.error ? html`<${Loading} state=${secrets} />` : null}
 
@@ -270,11 +300,6 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
     ${diagnostics.map(diag => html`<p key=${`${diag.origin}:${diag.id}`} class="note error"><strong>${t('App discovery issue', '应用发现异常')} (${diag.id}):</strong> ${diag.error}</p>`)}
     <${PackageNotices} catalog=${catalog} />
 
-    <${Tabs} value=${activeTab} onChange=${next => { setActiveTab(next); setCategory('all'); setPkgError(''); }} tabs=${[
-      ['active', t('My apps', '当前应用'), instances.length],
-      ['catalog', t('Add Apps', '添加应用'), unifiedCatalog.length],
-    ]} />
-
     <div class="apps-filters">
       <div class="kind-pills" role="group" aria-label=${t('Filter apps by category', '按分类筛选应用')}>
         ${CATEGORIES.filter(cat => activeCategoryCounts[cat] || cat === 'all' || category === cat).map(cat => html`
@@ -287,7 +312,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
       <//>
       <div class="search-field">
         <${Icon} name="search" />
-        <input type="search" aria-label=${t('Search apps', '搜索应用或账号')} placeholder=${t('Search apps…', '搜索应用或账号…')}
+        <input type="search" aria-label=${searchLabel} placeholder=${searchLabel + '…'}
           value=${search} onInput=${event => setSearch(event.currentTarget.value)} />
       </div>
     </div>
@@ -374,7 +399,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
         setViewingInstance(null);
         if (subtab?.startsWith('view:')) {
           openedSubtabRef.current = '';
-          setActiveTab('active');
+          location.hash = '#/apps';
         }
       }} />` : null}
 

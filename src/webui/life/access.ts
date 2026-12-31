@@ -130,7 +130,7 @@ export function connectPage(failed: boolean, language?: string) {
 <body class="login-page life-connect"><main class="login-main"><section class="login-panel">
 <div class="brand"><span class="brand-moon" aria-hidden="true"></span> Qiuyue OS</div>
 <h1>${text('Connect to private chat', '连接私聊')}</h1>
-<p class="login-intro">${text('Get a one-time code from Apps & accounts → Local Chat → Link browser on your trusted device.', '在自己的管理工作台打开「应用与账号 → 本地对话 → 浏览器配对」，获取一次性连接码。')}</p>
+<p class="login-intro">${text('Get a one-time code from Apps → Apps & accounts → Local Chat → Link browser on your trusted device.', '在自己的管理工作台打开「应用 → 应用与账号 → 本地对话 → 浏览器配对」，获取一次性连接码。')}</p>
 <form action="/chat/connect" method="post" class="login-form">
 <label for="pair-code">${text('One-time code', '一次性连接码')}</label>
 <input name="code" type="password" id="pair-code" required maxlength="64" autocomplete="one-time-code" spellcheck="false" autocapitalize="none">

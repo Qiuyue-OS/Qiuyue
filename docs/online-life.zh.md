@@ -31,7 +31,7 @@ cp -R output/apps/voice-tts/. apps/voice-tts/
 
 产物位于 `output/apps/<id>/`，每个目录包含 `index.mjs`、`app.json` 与 `catalog.json`，不依赖源码目录或其他应用。从旧版配置升级的用户请先按[停机迁移说明](apps.zh.md#offline-migration)执行 `apps migrate` 并重编主程序与外部应用。此后安装或更新这些应用包只需重新运行 `npm run app:install -- <id>`（或替换 `apps/<id>/`）并热重载，不必改动或重编译主程序。
 
-在管理网页「应用与账号（Apps）」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**RSS**、**YouTube**、**音乐与歌词** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`rss_main`、`yt_main`、`music_main`、`voice_main`）、所需的凭据名与设置，保存后点击对应实例的「重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
+在管理网页的「应用 → 应用与账号」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**RSS**、**YouTube**、**音乐与歌词** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`rss_main`、`yt_main`、`music_main`、`voice_main`）、所需的凭据名与设置，保存后点击对应实例的「热重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
 
 ```json
 {
