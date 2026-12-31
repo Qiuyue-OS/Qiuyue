@@ -33,6 +33,9 @@ impl Status {
                     Presence::Stopped => tr(zh, "未启动", "Stopped"),
                     Presence::Paused => tr(zh, "已暂停", "Paused"),
                     Presence::Thinking => tr(zh, "正在思考", "Thinking"),
+                    Presence::ModelUnavailable => tr(zh, "模型不可用", "Model unavailable"),
+                    Presence::BudgetExhausted => tr(zh, "今日额度已用完", "Daily budget exhausted"),
+                    Presence::Retrying => tr(zh, "模型暂时不可用", "Model temporarily unavailable"),
                     Presence::Reviewing => tr(zh, "正在整理回忆", "Revisiting memories"),
                     Presence::Resting => tr(zh, "正在休息", "Resting"),
                     Presence::Autonomous => tr(zh, "自主生活中", "Autonomous life"),
@@ -485,6 +488,9 @@ mod tests {
     fn bilingual_presence_and_polling_use_only_the_resident_and_current_phase() {
         for (presence, zh, en) in [
             (Presence::Thinking, "正在思考", "Thinking"),
+            (Presence::ModelUnavailable, "模型不可用", "Model unavailable"),
+            (Presence::BudgetExhausted, "今日额度已用完", "Daily budget exhausted"),
+            (Presence::Retrying, "模型暂时不可用", "Model temporarily unavailable"),
             (Presence::Resting, "正在休息", "Resting"),
             (Presence::Autonomous, "自主生活中", "Autonomous life"),
             (Presence::Paused, "已暂停", "Paused"),

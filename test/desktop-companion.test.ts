@@ -90,6 +90,33 @@ test('mini chat never presents main-window controls or requests native permissio
   assert.deepEqual(calls, []);
 });
 
+test('Mini Chat keeps the shell language when Life returns its default before setup', async t => {
+  const { window, document, ipc, calls } = mount(t, true);
+  Object.assign(ipc, { metadata: { currentWindow: { label: 'mini' } } });
+  Object.assign(window, { __QIUYUE_MINI_LANGUAGE__: 'zh' });
+  const root = document.getElementById('life')!;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'location');
+  Object.defineProperty(globalThis, 'location', { configurable: true, value: { hash: '#/chat' } });
+  t.mock.method(globalThis, 'fetch', async (path: string) => {
+    if (path === '/api/life') return Response.json({
+      revision: 'before-setup', name: 'River', lang: 'en', phase: 'offline', operator: true,
+      configured: false, messages: [], stories: [],
+    });
+    throw new TypeError('offline');
+  });
+  try {
+    await act(async () => { await import('../src/webui/public/life/main.js'); await setImmediate(); });
+    await act(() => setImmediate());
+    assert.equal(document.documentElement.lang, 'zh-CN');
+    assert.match(root.textContent!, /尚未设置本地对话/);
+    assert.deepEqual(calls, []);
+  } finally {
+    render(null, root);
+    if (previous) Object.defineProperty(globalThis, 'location', previous);
+    else Reflect.deleteProperty(globalThis, 'location');
+  }
+});
+
 test('only the desktop operator can change native window state, Escape and chat restore the full window', async t => {
   const { show, calls, chats, click, element, dom } = mount(t, true);
   await show({ operator: false });

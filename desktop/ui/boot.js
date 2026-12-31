@@ -1,4 +1,5 @@
-const zh = navigator.language?.toLowerCase().startsWith('zh');
+const language = window.location?.hash;
+const zh = language === '#zh' || (language !== '#en' && navigator.language?.toLowerCase().startsWith('zh'));
 const t = (en, cn) => zh ? cn : en;
 const byId = id => document.getElementById(id);
 const boot = byId('boot'), title = byId('title'), statusLine = byId('status');
@@ -8,7 +9,7 @@ const progress = byId('progress'), logs = byId('logs');
 const logsLabel = t('Open logs folder', '打开日志文件夹');
 const copyLabel = t('Copy diagnostics', '复制诊断信息');
 document.documentElement.lang = t('en', 'zh-CN');
-byId('product').textContent = t('Qiuyue OS', '秋月 OS');
+byId('product').textContent = document.title = t('Qiuyue OS', '秋月 OS');
 byId('details-summary').textContent = t('Technical details', '技术详情');
 retry.textContent = t('Retry startup', '重新启动');
 logs.textContent = logsLabel;

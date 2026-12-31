@@ -217,7 +217,7 @@ function LifePage() {
     // Revalidate access before reloading portraits or private cards on return.
     const live = subscription.current = followLife(next => {
       if (returning.current && !document.hidden) { returning.current = false; setVisit(value => value + 1); }
-      setLang(next.lang);
+      setLang(miniLanguage ?? next.lang);
       document.title = next.name + t(' · Life', ' · 生活');
       setData(next);
       setState(document.hidden ? 'loading' : 'ready');
@@ -241,5 +241,6 @@ function LifePage() {
   </div>`}`;
 }
 
-setLang(navigator.language?.startsWith('zh') ? 'zh' : 'en');
+const miniLanguage = window.__QIUYUE_MINI_LANGUAGE__;
+setLang(miniLanguage ?? (navigator.language?.startsWith('zh') ? 'zh' : 'en'));
 render(html`<${LifePage} />`, document.getElementById('life'));

@@ -14,6 +14,46 @@ const boot = readFileSync(new URL('../desktop/ui/index.html', import.meta.url), 
 const bootScript = boot.match(/<script>([\s\S]*?)<\/script>/)?.[1]
   ?? readFileSync(new URL('../desktop/ui/boot.js', import.meta.url), 'utf8');
 
+test('the bundled splash CSP covers only its local assets and Tauri IPC', () => {
+  const config = JSON.parse(readFileSync(new URL('../desktop/src-tauri/tauri.conf.json', import.meta.url), 'utf8'));
+  assert.equal(config.build.frontendDist, '../ui');
+  assert.deepEqual(config.app.security.csp, {
+    'default-src': "'none'",
+    'script-src': "'self'",
+    'style-src': "'self'",
+    'connect-src': 'ipc: http://ipc.localhost',
+    'worker-src': "'none'",
+    'base-uri': "'none'",
+    'form-action': "'none'",
+    'frame-ancestors': "'none'",
+  });
+  const { document } = parseHTML(boot);
+  assert.deepEqual([...document.querySelectorAll('script, link, [src], [href]')].map(el =>
+    [el.localName, el.getAttribute('src') ?? el.getAttribute('href'), el.textContent]), [
+    ['link', './boot.css', ''], ['script', './boot.js', ''],
+  ]);
+  assert.equal(document.querySelector('link')?.getAttribute('rel'), 'stylesheet');
+  assert.equal(document.querySelector('style, [style], [srcset], iframe, object, embed'), null);
+  assert.doesNotMatch(boot, /\son\w+\s*=/i);
+  const css = readFileSync(new URL('../desktop/ui/boot.css', import.meta.url), 'utf8');
+  assert.doesNotMatch(css, /@import|url\s*\(/i);
+  assert.doesNotMatch(bootScript, /\b(?:fetch|import|WebSocket|EventSource|Worker)\s*\(/);
+});
+
+test('the splash uses the shell language before its first IPC reply even when the browser disagrees', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [hash, language, lang, heading] of [
+    ['#zh', 'en-US', 'zh-CN', '正在启动秋月 OS'],
+    ['#en', 'zh-CN', 'en', 'Starting Qiuyue OS'],
+  ]) {
+    const { document } = parseHTML(boot);
+    runInNewContext(bootScript, { window: { location: { hash } }, document, navigator: { language }, setTimeout, clearTimeout });
+    assert.equal(document.documentElement.lang, lang);
+    assert.equal(document.title, lang === 'en' ? 'Qiuyue OS' : '秋月 OS');
+    assert.equal(document.getElementById('title')!.textContent, heading);
+  }
+});
+
 for (const result of ['denied', 'success', 'late rejection', 'late success']) {
   test(`diagnostic copy (${result}) cannot overwrite a new boot attempt`, async t => {
     t.mock.timers.enable({ apis: ['setTimeout'] });

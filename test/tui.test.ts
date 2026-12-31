@@ -243,6 +243,61 @@ test('activity line keeps idle and stale state visible, and expands telemetry on
   } finally { monitor.close(); store.close(); }
 });
 
+for (const language of ['en', 'zh']) {
+  test(`TUI footer shows attention warnings, local resume time and independent quarantined counts in ${language}`, async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'life-tui-health-'));
+    const cfg = join(dir, 'config.json'), path = join(dir, 'control.sock');
+    writeFileSync(cfg, JSON.stringify({ uiLanguage: language }));
+    loadUiLanguage(cfg);
+    const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+    const server = await serveControl(path, request => handleControl(store, request), monitor);
+    const terminal = new TestTerminal();
+    terminal.columns = 80;
+    const session = createTui(path, terminal);
+    const footer = () => session.tui.getScreenLines().slice(-2).map(plainText).join(' ');
+    const zh = language === 'zh';
+    const resumesAt = new Date(2030, 1, 2, 13, 14, 15).getTime();
+    try {
+      await waitFor(() => session.model.connected, 'TUI connection');
+      for (const [state, en, cn, resume] of [
+        ['model_unavailable', 'Model unavailable', '模型不可用', null],
+        ['budget_exhausted', 'Daily budget exhausted', '今日额度已用完', resumesAt],
+        ['retrying', 'Model temporarily unavailable', '模型暂时不可用', resumesAt],
+      ] as const) {
+        store.publishHealth(Date.now(), state, null, resume);
+        monitor.flush();
+        await waitFor(() => footer().includes(zh ? cn : en), state);
+        assert.equal(footer().includes('13:14:15'), resume !== null);
+        assert.doesNotMatch(footer(), /quarantined|搁置|Invalid Date/);
+        assert.ok(!session.tui.getScreenLines().some(line => plainText(line).includes(zh ? '空闲' : 'Idle')));
+      }
+      for (let i = 0; i < 2; i++) {
+        event(store, `candidate ${i}`);
+        for (let attempt = 0; attempt < 2; attempt++) {
+          store.failObservations(new Set([store.claim(1)!.batchId]), 'rejected', Date.now());
+        }
+      }
+      monitor.flush();
+      const count = zh ? '已搁置 2 条消息' : '2 messages quarantined';
+      await waitFor(() => footer().includes(count), count);
+      assert.match(footer(), /13:14:15/);
+      terminal.size(36, 20);
+      await waitFor(() => session.tui.getScreenLines().every(line => visibleWidth(line) <= 36), 'narrow footer');
+      const wrapped = session.tui.getScreenLines().slice(-5).map(plainText).join(' ').replace(/\s+/gu, ' ');
+      assert.ok(wrapped.includes(count) && wrapped.includes('13:14:15'), wrapped);
+      terminal.size(80, 26);
+      await waitFor(() => footer().includes(count) && footer().includes('13:14:15'), 'full footer');
+      store.publishHealth(Date.now(), 'ok');
+      monitor.flush();
+      await waitFor(() => !footer().includes('13:14:15'), 'recovery');
+      assert.ok(footer().includes(count));
+    } finally {
+      session.close(); monitor.close(); server.closeClients(); await new Promise<void>(resolve => server.close(() => resolve()));
+      store.close(); rmSync(dir, { recursive: true, force: true }); loadUiLanguage(cfg);
+    }
+  });
+}
+
 test('interactive TUI scrolls, follows output, confirms controls and detaches without stopping the daemon', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-tui-')); const path = join(dir, 'control.sock');
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
