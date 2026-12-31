@@ -41,7 +41,6 @@ export interface DiscordGatewayOptions {
   onDispatch: (eventName: string, data: any, seq: number | null) => void;
   onReconnect?: (resumed: boolean) => void;
   onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
-  WebSocketImpl?: typeof WebSocket;
   connectTimeoutMs?: number;
   reconnectBaseDelayMs?: number;
 }
@@ -102,11 +101,7 @@ export class DiscordGatewayClient {
     if (this.awaitingAck) {
       this.options.onLog?.('warn', 'Discord gateway heartbeat ACK missed; reconnecting.');
       this.clearHeartbeat();
-      try {
-        this.socket?.close(4000, 'Heartbeat timeout');
-      } catch {
-        /* ignore */
-      }
+      this.socket?.close(4000, 'Heartbeat timeout');
       return;
     }
     this.awaitingAck = true;
@@ -153,11 +148,10 @@ export class DiscordGatewayClient {
       return;
     }
     this.clearHeartbeat();
-    const WsCtor = this.options.WebSocketImpl ?? globalThis.WebSocket;
     const url = this.sessionId && this.resumeUrl ? this.resumeUrl : this.configuredUrl;
     let ws: WebSocket;
     try {
-      ws = new WsCtor(url);
+      ws = new WebSocket(url);
     } catch {
       const error = new Error('Failed to open Discord gateway WebSocket.');
       if (!this.readyResolved) onFail?.(error);
@@ -216,11 +210,7 @@ export class DiscordGatewayClient {
         case 7: {
           // RECONNECT
           this.clearHeartbeat();
-          try {
-            ws.close(4000, 'Server requested reconnect');
-          } catch {
-            /* ignore */
-          }
+          ws.close(4000, 'Server requested reconnect');
           break;
         }
         case 9: {
@@ -232,11 +222,7 @@ export class DiscordGatewayClient {
             this.seq = null;
           }
           this.clearHeartbeat();
-          try {
-            ws.close(4000, 'Invalid session');
-          } catch {
-            /* ignore */
-          }
+          ws.close(4000, 'Invalid session');
           break;
         }
         case 0: {
@@ -248,11 +234,7 @@ export class DiscordGatewayClient {
             if (botId !== this.options.accountId) {
               this.closed = true;
               this.clearHeartbeat();
-              try {
-                ws.close(1000, 'Account mismatch');
-              } catch {
-                /* ignore */
-              }
+              ws.close(1000, 'Account mismatch');
               const message = `Discord Gateway READY user (${botId || 'unknown'}) does not match configured accountId (${this.options.accountId}).`;
               this.options.onLog?.('error', message);
               onFail?.(new Error(message));
@@ -374,11 +356,7 @@ export class DiscordGatewayClient {
     const ws = this.socket;
     this.socket = undefined;
     if (ws && (ws.readyState === 0 || ws.readyState === 1)) {
-      try {
-        ws.close(1000, 'App shutdown');
-      } catch {
-        /* ignore */
-      }
+      ws.close(1000, 'App shutdown');
     }
   }
 }

@@ -1050,18 +1050,12 @@ test('Dual Discord bots (discord_main + discord_alt) and telegram_main coexist w
     },
   });
 
-  const tokenEnvMap: Record<string, string> = {
-    discord_main: 'DISCORD_MAIN_TOKEN',
-    discord_alt: 'DISCORD_ALT_TOKEN',
-  };
-
   const registry = new AppRegistry({
     builtins: [
       { manifest: drawingApp, definition: drawingApp },
       createTelegramRegistration({ fetcher: tgFetcher }),
       createDiscordRegistration({
         reconnectBaseDelayMs: 25,
-        tokenEnvFor: id => tokenEnvMap[id],
       }),
     ],
   });

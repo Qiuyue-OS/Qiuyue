@@ -4,6 +4,7 @@ import { fauxAssistantMessage as answer, fauxToolCall as call, toToolDeclaration
 import { defineApp } from '../src/app-sdk.js';
 import { createWebReaderApp } from '../src/apps/web-reader/index.js';
 import { registerOnlineReading, type Reading } from '../packages/online-reading/index.js';
+import readingCatalog from '../packages/bilibili/catalog.json' with { type: 'json' };
 import { deferred, event, fixture, makeTestAppInstance } from './helpers.js';
 
 test('Pi releases failed lookups and records only one copy after duplicate parallel calls', async () => {
@@ -448,7 +449,7 @@ test('F-07: online-reading cursor continuation allows genuine progress and block
         },
         async favorite() { return { confirmed: true, saved: true }; },
         async like() { return { confirmed: true, liked: true }; },
-      }, { activity: 'Read items' });
+      }, { catalog: readingCatalog, activity: 'Read items' });
 
       // YouTube-style captions reader
       ctx.tool({

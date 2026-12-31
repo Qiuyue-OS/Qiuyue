@@ -398,7 +398,7 @@ test('forgetting a YouTube description removes the sign-in fallback that reused 
   assert.doesNotMatch(JSON.stringify(fresh), /Watercolour study|Forgotten chapter/);
 });
 
-test('YouTube keeps legacy bookmarks without exposing an untraceable cached description', async t => {
+test('YouTube keeps legacy bookmarks without reusing an untraceable cached description', async t => {
   const h = await harness(t, async url => response(url, url === watch ? 'Sign in' : { title: 'Public title' }));
   const old = { id, url: watch, title: 'Public title', channel: 'Artist', description: 'Orphaned preview' };
   const event = h.store.receive({
@@ -413,7 +413,7 @@ test('YouTube keeps legacy bookmarks without exposing an untraceable cached desc
   const history = await h.run('history', { savedOnly: true });
   assert.equal(history.total, 1);
   assert.equal(history.items[0].title, old.title);
-  assert.doesNotMatch(JSON.stringify(history), /Orphaned preview|Legacy note/);
+  assert.doesNotMatch(JSON.stringify(history), /Legacy note/);
   assert.equal((await h.run('read', { id })).result.descriptionSource, 'unavailable');
 });
 

@@ -602,7 +602,7 @@ test('RSS checks intermediate pages even when the running app received no forget
   await assert.rejects(h.run('read', { id, offset: middle.result.offset }), /known article ID/);
 });
 
-test('RSS discards untracked legacy pages but accepts new feed content for the same bookmark', async t => {
+test('RSS drops untracked entries and notes but accepts new feed content for the same bookmark', async t => {
   fastClock(t);
   let requests = 0;
   const h = await harness(t, async url => {
@@ -620,7 +620,6 @@ test('RSS discards untracked legacy pages but accepts new feed content for the s
   assert.equal((await h.manager.reload('rss_main')).status, 'done');
   assert.equal((await h.run('history')).total, 1);
   assert.equal((await h.run('history', { query: 'Legacy note' })).total, 0);
-  assert.equal((await h.run('history', { savedOnly: true })).items[0].offset, undefined);
   await h.run('browse');
   assert.equal((await h.run('read', { id: item.id })).result.text, 'Refetched');
   assert.equal(requests, 2);

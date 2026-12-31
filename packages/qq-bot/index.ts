@@ -16,10 +16,8 @@ import {
   type UserChatTarget,
 } from '../../src/app-sdk.js';
 import {
-  DEFAULT_QQ_BOT_TOKEN_URL,
   QqBotTokenManager,
   resolveQqBotApiBaseUrl,
-  validateHttpUrl,
   type QqBotAuthMode,
 } from './auth.js';
 import {
@@ -81,71 +79,12 @@ export { QqBotWebhookServer } from './webhook.js';
 
 export interface QqBotAppDeps {
   readonly fetcher?: typeof fetch;
-  readonly WebSocketImpl?: typeof WebSocket;
   readonly connectTimeoutMs?: number;
   readonly reconnectBaseDelayMs?: number;
   readonly now?: () => number;
-  readonly tokenEnv?: string;
-  readonly tokenEnvFor?: (instanceId: string) => string | undefined;
-  readonly maxWebhookTimestampSkewSeconds?: number;
 }
 
-export const QQ_BOT_DEFAULT_INTENTS =
-  (1 << 0) // GUILDS
-  | (1 << 1) // GUILD_MEMBERS
-  | (1 << 10) // GUILD_MESSAGE_REACTIONS
-  | (1 << 12) // DIRECT_MESSAGE
-  | (1 << 25) // GROUP_AND_C2C_EVENT
-  | (1 << 30); // PUBLIC_GUILD_MESSAGES
-
-export const QQ_BOT_MANIFEST: AppManifest = {
-  id: 'qq-bot',
-  apiVersion: 3,
-  name: 'QQ Bot',
-  version: manifest.version,
-  management: manifest.management,
-  chatPresentation: manifest.chatPresentation,
-  description: 'Connect a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.',
-  category: 'chat',
-  apiVersionLabel: QQ_BOT_API_VERSION,
-  contextVersion: '1',
-  catalogFile: 'catalog.json',
-  defaultInstancePrefix: 'qqbot',
-  defaultEnabled: false,
-  traits: {
-    multiInstance: true,
-    reload: 'restart',
-    essential: true,
-    account: {
-      platform: 'qqbot',
-      accountIdPattern: '^[0-9]{5,20}$',
-      required: true,
-      defaultTokenEnv: 'QQ_BOT_SECRET',
-      tokenFormat: 'non-empty',
-    },
-  },
-  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
-  defaults: {
-    receive: 'websocket',
-    sandbox: false,
-    authMode: 'oauth2',
-    apiBaseUrl: '',
-    tokenUrl: DEFAULT_QQ_BOT_TOKEN_URL,
-    gatewayUrl: '',
-    intents: QQ_BOT_DEFAULT_INTENTS,
-    webhookHost: '127.0.0.1',
-    webhookPort: 8090,
-    webhookPath: '/webhook',
-    webhookRequireSignedValidation: false,
-    allowProactive: true,
-    passiveWindowMs: 300_000,
-    allowGuildIds: [],
-    maxFileBytes: 20_000_000,
-    silkEncoder: [],
-    nonSilkVoiceFallback: 'file',
-  },
-  configSchema: manifest.configSchema,
-};
+export const QQ_BOT_MANIFEST = manifest as AppManifest;
 
 const MAX_TRACKED_MSG_SEQS = 1000;
 const MAX_TRACKED_PASSIVE_CONVERSATIONS = 200;
@@ -201,14 +140,6 @@ function summarizeIncomingMessage(data: any, botIds: readonly string[]): string 
   return [content, ...extras].filter(Boolean).join(' ') || '[message]';
 }
 
-function resolveTokenEnv(ctx: AppContext, deps?: QqBotAppDeps): string {
-  const ctxTokenEnv = (ctx as { tokenEnv?: string }).tokenEnv;
-  return ctxTokenEnv
-    ?? deps?.tokenEnvFor?.(ctx.instanceId)
-    ?? deps?.tokenEnv
-    ?? QQ_BOT_MANIFEST.traits!.account!.defaultTokenEnv!;
-}
-
 function messageMentionsBot(data: any, botIds: readonly string[]): boolean {
   if (data?.mention_everyone === true) return true;
   if (!Array.isArray(data?.mentions)) return false;
@@ -260,55 +191,30 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
   return defineApp({
     ...QQ_BOT_MANIFEST,
     setup(ctx: AppContext) {
-      const account = ctx.account;
-      if (!account || account.platform !== 'qqbot' || !account.accountId) {
-        throw new Error(`QQ Bot app instance "${ctx.instanceId}" requires a bound qqbot accountId (AppID).`);
-      }
-      const accountId = account.accountId;
+      const accountId = ctx.account!.accountId;
       const now = deps?.now ?? (() => Date.now());
 
+      // The host has checked these against configSchema; what the schema cannot express is checked here.
       const receive: 'websocket' | 'webhook' = ctx.settings.receive === 'webhook' ? 'webhook' : 'websocket';
       const sandbox = ctx.settings.sandbox === true;
-      const authMode: QqBotAuthMode = ctx.settings.authMode === 'static'
-        ? 'static'
-        : ctx.settings.authMode === 'bot'
-          ? 'bot'
-          : 'oauth2';
+      const authMode = ctx.settings.authMode as QqBotAuthMode;
       const apiBaseUrl = resolveQqBotApiBaseUrl(ctx.settings.apiBaseUrl, sandbox);
-      const tokenUrl = typeof ctx.settings.tokenUrl === 'string' && ctx.settings.tokenUrl.trim()
-        ? validateHttpUrl(ctx.settings.tokenUrl.trim(), 'qq-bot.tokenUrl')
-        : DEFAULT_QQ_BOT_TOKEN_URL;
+      const tokenUrl = String(ctx.settings.tokenUrl).trim();
       const explicitGatewayUrl = typeof ctx.settings.gatewayUrl === 'string' && ctx.settings.gatewayUrl.trim()
         ? validateQqBotGatewayUrl(ctx.settings.gatewayUrl.trim())
         : undefined;
-      const intents = typeof ctx.settings.intents === 'number' && Number.isSafeInteger(ctx.settings.intents) && ctx.settings.intents >= 0
-        ? ctx.settings.intents
-        : QQ_BOT_DEFAULT_INTENTS;
+      const intents = ctx.settings.intents as number;
       const webhookHost = typeof ctx.settings.webhookHost === 'string' && ctx.settings.webhookHost.trim()
         ? ctx.settings.webhookHost.trim()
         : '127.0.0.1';
-      const webhookPort = typeof ctx.settings.webhookPort === 'number' && Number.isSafeInteger(ctx.settings.webhookPort)
-        ? ctx.settings.webhookPort
-        : 8090;
-      const webhookPath = typeof ctx.settings.webhookPath === 'string' && ctx.settings.webhookPath.startsWith('/')
-        ? ctx.settings.webhookPath
-        : '/webhook';
+      const webhookPort = ctx.settings.webhookPort as number;
+      const webhookPath = ctx.settings.webhookPath as string;
       const webhookRequireSignedValidation = ctx.settings.webhookRequireSignedValidation === true;
       const allowProactive = ctx.settings.allowProactive !== false;
-      const passiveWindowMs = typeof ctx.settings.passiveWindowMs === 'number' && Number.isFinite(ctx.settings.passiveWindowMs) && ctx.settings.passiveWindowMs >= 1000
-        ? Math.floor(ctx.settings.passiveWindowMs)
-        : 300_000;
-      const allowGuilds = new Set(
-        Array.isArray(ctx.settings.allowGuildIds)
-          ? ctx.settings.allowGuildIds.map((id: unknown) => String(id).trim()).filter(Boolean)
-          : [],
-      );
-      const maxFileBytes = typeof ctx.settings.maxFileBytes === 'number' && Number.isSafeInteger(ctx.settings.maxFileBytes) && ctx.settings.maxFileBytes > 0
-        ? ctx.settings.maxFileBytes
-        : 20_000_000;
-      const silkEncoder = Array.isArray(ctx.settings.silkEncoder)
-        ? ctx.settings.silkEncoder.filter((item: unknown): item is string => typeof item === 'string' && item.trim().length > 0)
-        : [];
+      const passiveWindowMs = ctx.settings.passiveWindowMs as number;
+      const allowGuilds = new Set(ctx.settings.allowGuildIds as string[]);
+      const maxFileBytes = ctx.settings.maxFileBytes as number;
+      const silkEncoder = (ctx.settings.silkEncoder as string[]).filter(item => item.trim());
       const nonSilkVoiceFallback: 'file' | 'error' = ctx.settings.nonSilkVoiceFallback === 'error' ? 'error' : 'file';
 
       const staticCatalog = loadQqBotStaticCatalog();
@@ -335,9 +241,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
               if (obj.msgSeq && typeof obj.msgSeq === 'object' && !Array.isArray(obj.msgSeq)) {
                 const defaultExpiry = now() + passiveWindowMs;
                 for (const [key, val] of Object.entries(obj.msgSeq as Record<string, unknown>)) {
-                  if (typeof val === 'number' && Number.isSafeInteger(val) && val > 0) {
-                    normalizedSeq[key] = { seq: val, expiresAt: defaultExpiry };
-                  } else if (val && typeof val === 'object' && !Array.isArray(val)) {
+                  if (val && typeof val === 'object' && !Array.isArray(val)) {
                     const rec = val as Record<string, unknown>;
                     if (typeof rec.seq === 'number' && Number.isSafeInteger(rec.seq) && rec.seq > 0) {
                       const expiresAt = typeof rec.expiresAt === 'number' && Number.isFinite(rec.expiresAt)
@@ -1192,7 +1096,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       }), { readOnly: true });
 
       ctx.onStart(async () => {
-        const tokenEnv = resolveTokenEnv(ctx, deps);
+        const tokenEnv = ctx.tokenEnv!;
         const secret = ctx.credential(tokenEnv);
         if (!secret) {
           throw new Error(`QQ Bot instance "${ctx.instanceId}" is missing credential "${tokenEnv}".`);
@@ -1214,11 +1118,6 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
           maxFileBytes,
           silkEncoder,
           nonSilkVoiceFallback,
-          authorizeUpload: uploadOp => {
-            if (!permitsOperation(ctx.permissions, uploadOp)) {
-              throw new ActionNotDispatchedError(`Operation "${uploadOp}" is not permitted on "${ctx.instanceId}".`);
-            }
-          },
         });
 
         // Verify credential exchange / connectivity before opening event receiver.
@@ -1243,7 +1142,6 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
             requireSignedValidation: webhookRequireSignedValidation,
             onDispatch: handleDispatch,
             onLog: (level, message) => ctx.log(level, message),
-            maxTimestampSkewSeconds: deps?.maxWebhookTimestampSkewSeconds,
             nowSeconds: () => Math.floor(now() / 1000),
           });
           const bound = await webhookServer.start(ctx.signal);
@@ -1288,7 +1186,6 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
               }
             },
             onLog: (level, message) => ctx.log(level, message),
-            WebSocketImpl: deps?.WebSocketImpl,
             connectTimeoutMs: deps?.connectTimeoutMs,
             reconnectBaseDelayMs: deps?.reconnectBaseDelayMs,
           });

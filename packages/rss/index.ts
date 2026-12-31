@@ -411,13 +411,6 @@ export function setup(ctx: AppContext) {
         delete item.noteSourceIds;
         changed = true;
       }
-      if ((item.body || item.readRevision) && item.sourceId && !item.sliceSourceIds) {
-        // A legacy body cannot prove that all its middle pages still exist.
-        delete item.body;
-        delete item.offset;
-        delete item.readRevision;
-        changed = true;
-      }
     }
     if (changed) save(retained);
     return retained;

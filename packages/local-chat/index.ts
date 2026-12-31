@@ -41,7 +41,6 @@ import {
   type ChatRecordPage,
   type ChatRecordSession,
   type DisplayImageUrlResolver,
-  type DisplayProjector,
   type EnvironmentEvent,
   type UserChatTarget,
 } from '../../src/app-sdk.js';
@@ -55,10 +54,7 @@ export const LOCAL_CHAT_STALE_ACTIONS = ['send_message'];
 export const LOCAL_CHAT_ENDS_THOUGHT_ACTIONS = ['send_message'];
 
 export const MAX_MESSAGE_TEXT_LENGTH = 4000;
-export const DEFAULT_LOCAL_ROOM = 'main';
-export const DEFAULT_SENDER_ID = 'owner';
 export const DEFAULT_SENDER_NAME = 'User';
-export const DEFAULT_MAX_HISTORY = 200;
 
 const ROOM_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
 const SENDER_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -147,25 +143,21 @@ export function loadLocalChatStaticCatalog(): AppCatalogFile {
   return validateAppCatalog(catalogJson, 'packages/local-chat/catalog.json');
 }
 
+/** The host has checked these against `configSchema` and filled in the manifest defaults. */
 function resolveSettings(raw: Readonly<Record<string, unknown>>): LocalChatSettings {
-  const defaultRoom =
-    typeof raw.defaultRoom === 'string' && ROOM_ID_PATTERN.test(raw.defaultRoom.trim())
-      ? raw.defaultRoom.trim()
-      : DEFAULT_LOCAL_ROOM;
-  const defaultSenderId =
-    typeof raw.defaultSenderId === 'string' && SENDER_ID_PATTERN.test(raw.defaultSenderId.trim())
-      ? raw.defaultSenderId.trim()
-      : DEFAULT_SENDER_ID;
+  // The schema allows a blank name and counts code points, so this fallback is still reachable.
   const defaultSenderName =
     typeof raw.defaultSenderName === 'string' && raw.defaultSenderName.trim() && raw.defaultSenderName.trim().length <= 64
       ? raw.defaultSenderName.trim()
       : DEFAULT_SENDER_NAME;
-  const maxHistory =
-    typeof raw.maxHistory === 'number' && Number.isSafeInteger(raw.maxHistory) && raw.maxHistory >= 1 && raw.maxHistory <= 5000
-      ? raw.maxHistory
-      : DEFAULT_MAX_HISTORY;
   const identityName = typeof raw.identityName === 'string' ? raw.identityName.trim() : '';
-  return { defaultRoom, defaultSenderId, defaultSenderName, maxHistory, ...(identityName ? { identityName } : {}) };
+  return {
+    defaultRoom: raw.defaultRoom as string,
+    defaultSenderId: raw.defaultSenderId as string,
+    defaultSenderName,
+    maxHistory: raw.maxHistory as number,
+    ...(identityName ? { identityName } : {}),
+  };
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -198,14 +190,7 @@ function inferMediaRef(filename: string | undefined, mimeType: string | undefine
   return undefined;
 }
 
-function normalizeMediaItems(raw: unknown): LocalChatMediaItem[] {
-  if (raw === undefined) return [];
-  if (!Array.isArray(raw)) {
-    throw new ActionNotDispatchedError('media must be an array of media references.');
-  }
-  if (raw.length > 10) {
-    throw new ActionNotDispatchedError('At most 10 media items may be sent in one message.');
-  }
+function normalizeMediaItems(raw: readonly unknown[] = []): LocalChatMediaItem[] {
   const items: LocalChatMediaItem[] = [];
   for (const entry of raw) {
     if (typeof entry === 'string') {
@@ -518,24 +503,6 @@ function projectLocalChatActionParts(
   }
   return source ? { source } : undefined;
 }
-
-/** High-level SDK v3 Local Chat display projector (operation-oriented). */
-export const localChatDisplay: AppDisplayProjector = {
-  platform: 'local',
-  event: projectLocalChatEvent,
-  action: (operation, args, _result, imageUrl) => projectLocalChatActionParts(operation, args, imageUrl),
-};
-
-/** Platform-level display projector for offline/historical Local Chat records. */
-export const localChatDisplayProjector: DisplayProjector = {
-  platform: 'local',
-  projectEvent: projectLocalChatEvent,
-  projectAction(action, imageUrl) {
-    if (!action.conversation?.startsWith('local:')) return undefined;
-    const operation = actionOperation(action);
-    return projectLocalChatActionParts(operation, action.args, imageUrl, action.conversation);
-  },
-};
 
 /** Instance-scoped SDK v3 display projector preserving canonical `action.conversation`. */
 export function createLocalChatDisplayProjector(instanceId: string): AppDisplayProjector {
@@ -944,14 +911,6 @@ export function createLocalChatApp(): AppDefinition {
         ctx.storage.set('messages', trimmed);
       };
 
-      const resolveRoomIdForTool = (raw: unknown): string => {
-        if (raw === undefined) return settings.defaultRoom;
-        if (typeof raw !== 'string' || !ROOM_ID_PATTERN.test(raw.trim())) {
-          throw new ActionNotDispatchedError('room_id must match /^[a-zA-Z0-9_-]{1,64}$/.');
-        }
-        return raw.trim();
-      };
-
       ctx.resources?.fields(['media.*', 'media.*.ref']);
       ctx.messages?.(localChatMessages);
       ctx.catalog({
@@ -984,16 +943,14 @@ export function createLocalChatApp(): AppDefinition {
         execute: async (operation, args, signal) => {
           signal.throwIfAborted();
           if (operation === 'send_message') {
-            const roomId = resolveRoomIdForTool(args.room_id);
+            const roomId = (args.room_id as string | undefined) ?? settings.defaultRoom;
             const roomType = resolveRoomType(roomId, args.room_type);
-            const rawText = args.text === undefined ? '' : args.text;
-            if (typeof rawText !== 'string') {
-              throw new ActionNotDispatchedError('text must be a string.');
-            }
+            // The host validates tool arguments against the catalog. Its lengths count code points, these UTF-16 units.
+            const rawText = (args.text as string | undefined) ?? '';
             if (rawText.length > MAX_MESSAGE_TEXT_LENGTH) {
               throw new ActionNotDispatchedError(`text must be at most ${MAX_MESSAGE_TEXT_LENGTH} characters.`);
             }
-            const media = normalizeMediaItems(args.media);
+            const media = normalizeMediaItems(args.media as unknown[] | undefined);
             if (!rawText.trim() && media.length === 0) {
               throw new ActionNotDispatchedError('send_message requires non-empty text or at least one media item.');
             }
@@ -1042,12 +999,9 @@ export function createLocalChatApp(): AppDefinition {
           }
 
           if (operation === 'list_messages') {
-            const roomId = resolveRoomIdForTool(args.room_id);
+            const roomId = (args.room_id as string | undefined) ?? settings.defaultRoom;
             const roomType = resolveRoomType(roomId, args.room_type);
-            const limit = args.limit === undefined ? 50 : args.limit;
-            if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
-              throw new ActionNotDispatchedError('limit must be an integer between 1 and 200.');
-            }
+            const limit = (args.limit as number | undefined) ?? 50;
             const conversation = conversationRef(account, roomType, roomId);
             const all = readMessages().filter(item => item.roomId === roomId);
             const slice = all.slice(-limit);

@@ -423,17 +423,6 @@ export function setup(ctx: AppContext) {
         delete item.noteSourceIds;
         changed = true;
       }
-      if (item.previewSources) continue;
-      // Older reads could have copied a preview without recording its origin.
-      if (!item.sourceId && item.discoveryId) item.previewSources = previewSources(item, item.discoveryId);
-      else {
-        const result = item.sourceId ? ctx.history.event(item.sourceId)?.payload.result as Json : undefined;
-        item.previewSources = {};
-        if (result?.descriptionSource === 'watch' && text(result.description, 400) === item.description) {
-          item.previewSources.description = item.sourceId;
-        } else item.description = '';
-      }
-      changed = true;
     }
     if (changed) save(retained);
     return retained;

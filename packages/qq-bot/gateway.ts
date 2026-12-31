@@ -26,12 +26,11 @@ export interface QqBotGatewayOptions {
   readonly resolveGatewayUrl: (signal?: AbortSignal) => Promise<string>;
   readonly tokenManager: QqBotTokenManager;
   readonly intents: number;
-  readonly onDispatch: (eventName: string, data: any, seq: number | null, eventId?: string) => void | Promise<void>;
+  readonly onDispatch: (eventName: string, data: any, seq: number | null, eventId?: string) => void;
   readonly onReconnect?: (resumed: boolean) => void;
   readonly onStateChange?: (connected: boolean) => void;
   readonly onFatalClose?: (code: number, message: string) => void;
   readonly onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
-  readonly WebSocketImpl?: typeof WebSocket;
   readonly connectTimeoutMs?: number;
   readonly reconnectBaseDelayMs?: number;
 }
@@ -106,11 +105,7 @@ export class QqBotGatewayClient {
     if (this.awaitingAck) {
       this.safeLog('warn', 'QQ Bot gateway heartbeat ACK missed; reconnecting.');
       this.clearHeartbeat();
-      try {
-        this.socket?.close(4000, 'Heartbeat timeout');
-      } catch {
-        /* ignore */
-      }
+      this.socket?.close(4000, 'Heartbeat timeout');
       return;
     }
     this.awaitingAck = true;
@@ -179,10 +174,9 @@ export class QqBotGatewayClient {
       return;
     }
 
-    const WsCtor = this.options.WebSocketImpl ?? globalThis.WebSocket;
     let ws: WebSocket;
     try {
-      ws = new WsCtor(url);
+      ws = new WebSocket(url);
     } catch {
       const error = new Error('Failed to open QQ Bot gateway WebSocket.');
       if (!this.readyResolved) onFail?.(error);
@@ -198,11 +192,7 @@ export class QqBotGatewayClient {
       this.clearHeartbeat();
       this.socket = undefined;
       this.options.onStateChange?.(false);
-      try {
-        ws.close(4000, 'Handshake timeout');
-      } catch {
-        /* ignore */
-      }
+      ws.close(4000, 'Handshake timeout');
       const message = `QQ Bot gateway handshake timed out after ${handshakeTimeoutMs}ms before READY/RESUMED.`;
       if (!this.readyResolved) {
         onFail?.(new Error(message));
@@ -214,8 +204,6 @@ export class QqBotGatewayClient {
     this.handshakeTimer.unref?.();
 
     let socketAborted = false;
-    let dispatchChain: Promise<void> = Promise.resolve();
-    let pendingAsyncDispatches = 0;
 
     const abortForDispatchFailure = (eventName: string, error: unknown) => {
       if (socketAborted) return;
@@ -230,11 +218,7 @@ export class QqBotGatewayClient {
         } catch {
           /* ignore */
         }
-        try {
-          ws.close(4000, 'Dispatch failed');
-        } catch {
-          /* ignore */
-        }
+        ws.close(4000, 'Dispatch failed');
         this.safeLog(
           'error',
           `QQ Bot gateway dispatch failed for ${eventName}: ${err.message}; reconnecting to resume from seq ${this.seq ?? 'null'}.`,
@@ -252,58 +236,19 @@ export class QqBotGatewayClient {
       }
     };
 
-    const advanceSeqIfActive = (candidateSeq: number | null) => {
+    const invokeDispatch = (eventName: string, data: any, candidateSeq: number | null, eventId?: string) => {
       if (socketAborted || this.socket !== ws || this.closed) return;
+      try {
+        this.options.onDispatch(eventName, data, candidateSeq, eventId);
+      } catch (error) {
+        abortForDispatchFailure(eventName, error);
+        return;
+      }
+      // Only an accepted event moves the resume point, and not if dispatching it closed the socket.
+      if (this.socket !== ws || this.closed) return;
       if (candidateSeq !== null && (this.seq === null || candidateSeq > this.seq)) {
         this.seq = candidateSeq;
       }
-    };
-
-    const invokeDispatch = (eventName: string, data: any, candidateSeq: number | null, eventId?: string) => {
-      if (socketAborted || this.socket !== ws || this.closed) return;
-
-      const runOne = () => {
-        if (socketAborted || this.socket !== ws || this.closed) return;
-        try {
-          const result = this.options.onDispatch(eventName, data, candidateSeq, eventId);
-          if (result && typeof (result as PromiseLike<void>).then === 'function') {
-            pendingAsyncDispatches++;
-            const p = Promise.resolve(result).then(
-              () => {
-                advanceSeqIfActive(candidateSeq);
-              },
-              error => {
-                abortForDispatchFailure(eventName, error);
-              },
-            ).finally(() => {
-              pendingAsyncDispatches--;
-            });
-            dispatchChain = p;
-            return;
-          }
-          advanceSeqIfActive(candidateSeq);
-        } catch (error) {
-          abortForDispatchFailure(eventName, error);
-        }
-      };
-
-      if (pendingAsyncDispatches > 0) {
-        pendingAsyncDispatches++;
-        dispatchChain = dispatchChain.then(async () => {
-          if (socketAborted || this.socket !== ws || this.closed) return;
-          try {
-            await this.options.onDispatch(eventName, data, candidateSeq, eventId);
-            advanceSeqIfActive(candidateSeq);
-          } catch (error) {
-            abortForDispatchFailure(eventName, error);
-          }
-        }).finally(() => {
-          pendingAsyncDispatches--;
-        });
-        return;
-      }
-
-      runOne();
     };
 
     const handleFrame = (raw: string) => {
@@ -361,11 +306,7 @@ export class QqBotGatewayClient {
           // RECONNECT
           this.clearHeartbeat();
           this.clearHandshakeTimer();
-          try {
-            ws.close(4000, 'Server requested reconnect');
-          } catch {
-            /* ignore */
-          }
+          ws.close(4000, 'Server requested reconnect');
           break;
         }
         case 9: {
@@ -377,11 +318,7 @@ export class QqBotGatewayClient {
           }
           this.clearHeartbeat();
           this.clearHandshakeTimer();
-          try {
-            ws.close(4000, 'Invalid session');
-          } catch {
-            /* ignore */
-          }
+          ws.close(4000, 'Invalid session');
           break;
         }
         case 0: {
@@ -541,12 +478,6 @@ export class QqBotGatewayClient {
     }
     const ws = this.socket;
     this.socket = undefined;
-    if (ws) {
-      try {
-        ws.close(1000, 'Shutdown');
-      } catch {
-        /* ignore */
-      }
-    }
+    ws?.close(1000, 'Shutdown');
   }
 }

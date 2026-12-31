@@ -3,7 +3,8 @@ import type { AddressInfo } from 'node:net';
 import { signWebhookValidation, verifyWebhookSignature } from './auth.js';
 
 const MAX_WEBHOOK_BODY_BYTES = 2_000_000;
-const DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS = 300;
+/** Maximum allowed clock skew for X-Signature-Timestamp and Op 13 event_ts. */
+const MAX_TIMESTAMP_SKEW_SECONDS = 300;
 // Strict domain separation for Op 13 URL validation:
 // Op 0 callbacks are always JSON objects (`{...}`). Restricting `plain_token` to opaque token characters
 // (strictly excluding `{`, `}`, `"`, `:`, whitespace) and `event_ts` to ASCII digits mathematically prevents
@@ -18,8 +19,6 @@ export interface QqBotWebhookOptions {
   readonly secret: string;
   readonly onDispatch: (eventName: string, data: any, seq: number | null, eventId?: string) => void | Promise<void>;
   readonly onLog?: (level: 'info' | 'warn' | 'error', message: string) => void;
-  /** Maximum allowed clock skew for X-Signature-Timestamp / Op 13 event_ts in seconds (0 disables replay check). Default 300. */
-  readonly maxTimestampSkewSeconds?: number;
   /** Require valid Ed25519 signature headers on Op 13 URL validation challenges too (default false for standard Tencent enrollment). */
   readonly requireSignedValidation?: boolean;
   readonly nowSeconds?: () => number;
@@ -61,12 +60,10 @@ export class QqBotWebhookServer {
   private boundPort?: number;
   private closed = false;
   private readonly expectedPath: string;
-  private readonly maxSkewSeconds: number;
   private readonly nowSeconds: () => number;
 
   constructor(private readonly options: QqBotWebhookOptions) {
     this.expectedPath = options.path.startsWith('/') ? options.path : `/${options.path}`;
-    this.maxSkewSeconds = options.maxTimestampSkewSeconds ?? DEFAULT_MAX_TIMESTAMP_SKEW_SECONDS;
     this.nowSeconds = options.nowSeconds ?? (() => Math.floor(Date.now() / 1000));
   }
 
@@ -115,11 +112,10 @@ export class QqBotWebhookServer {
 
     const isFreshTimestamp = (rawTs: string): boolean => {
       if (!/^\d{9,13}$/.test(rawTs)) return false;
-      if (this.maxSkewSeconds <= 0) return true;
       const numeric = Number(rawTs);
       if (!Number.isFinite(numeric)) return false;
       const seconds = rawTs.length >= 13 ? Math.floor(numeric / 1000) : numeric;
-      return Math.abs(this.nowSeconds() - seconds) <= this.maxSkewSeconds;
+      return Math.abs(this.nowSeconds() - seconds) <= MAX_TIMESTAMP_SKEW_SECONDS;
     };
 
     // OpCode 13: Tencent URL validation challenge.

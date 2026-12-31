@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { ActionNotDispatchedError, NativeApiError } from '../../src/app-sdk.js';
 import { validateHttpUrl, type QqBotTokenManager } from './auth.js';
@@ -202,13 +202,6 @@ export function assertNoConflictingDestinationFields(
   }
 }
 
-export interface EncodedQqBotMedia {
-  readonly __qqBotMedia?: true;
-  readonly dataBase64: string;
-  readonly mimeType?: string;
-  readonly filename?: string;
-}
-
 export interface LoadedUploadMedia {
   readonly bytes: Buffer;
   readonly mimeType: string;
@@ -328,7 +321,6 @@ export interface QqBotRestClientOptions {
   readonly maxFileBytes?: number;
   readonly silkEncoder?: readonly string[];
   readonly nonSilkVoiceFallback?: 'file' | 'error';
-  readonly authorizeUpload?: (uploadOp: 'uploadGroupMedia' | 'uploadC2CMedia') => void;
 }
 
 export class QqBotRestClient {
@@ -351,74 +343,35 @@ export class QqBotRestClient {
    * Deliberately NEVER reads arbitrary local filesystem paths from model-facing parameters.
    */
   loadMediaInput(input: unknown, opts?: { allowBareBase64?: boolean }): LoadedUploadMedia {
-    if (input instanceof Uint8Array) {
-      const bytes = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
-      if (!bytes.length || bytes.length > this.maxFileBytes) {
-        throw new ActionNotDispatchedError('Upload media is empty or exceeds maxFileBytes.');
-      }
+    if (typeof input !== 'string') {
+      throw new ActionNotDispatchedError(
+        'QQ Bot media input must be a host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>) or inline base64 data.',
+      );
+    }
+    const trimmed = input.trim();
+    if (!trimmed) throw new ActionNotDispatchedError('QQ Bot media input cannot be empty.');
+    if (trimmed.startsWith('base64://')) {
+      const bytes = decodeStrictBase64(trimmed.slice('base64://'.length), this.maxFileBytes);
       const mimeType = inferMimeFromBytes(bytes);
       return { bytes, mimeType, filename: defaultFilenameForMime(mimeType) };
     }
-
-    if (typeof input === 'string') {
-      const trimmed = input.trim();
-      if (!trimmed) throw new ActionNotDispatchedError('QQ Bot media input cannot be empty.');
-      if (trimmed.startsWith('base64://')) {
-        const bytes = decodeStrictBase64(trimmed.slice('base64://'.length), this.maxFileBytes);
-        const mimeType = inferMimeFromBytes(bytes);
-        return { bytes, mimeType, filename: defaultFilenameForMime(mimeType) };
+    if (/^data:/i.test(trimmed)) {
+      const dataUri = /^data:([^;,]+)?(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
+      if (!dataUri) {
+        throw new ActionNotDispatchedError('Invalid data URI for QQ Bot media upload (expected data:<mime>;base64,...).');
       }
-      if (/^data:/i.test(trimmed)) {
-        const dataUri = /^data:([^;,]+)?(?:;[^,]*)?;base64,([A-Za-z0-9+/=\s]+)$/i.exec(trimmed);
-        if (!dataUri) {
-          throw new ActionNotDispatchedError('Invalid data URI for QQ Bot media upload (expected data:<mime>;base64,...).');
-        }
-        const bytes = decodeStrictBase64(dataUri[2]!, this.maxFileBytes);
-        const rawMime = dataUri[1]?.trim().toLowerCase();
-        const mimeType = rawMime && rawMime !== 'application/octet-stream' ? rawMime : inferMimeFromBytes(bytes);
-        return { bytes, mimeType, filename: defaultFilenameForMime(mimeType) };
-      }
-      if (opts?.allowBareBase64 && !/^(?:file|https?):\/\//i.test(trimmed)) {
-        const bytes = decodeStrictBase64(trimmed, this.maxFileBytes);
-        const mimeType = inferMimeFromBytes(bytes);
-        return { bytes, mimeType, filename: defaultFilenameForMime(mimeType) };
-      }
-      throw new ActionNotDispatchedError(
-        'QQ Bot media input must be a host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>) or an inline data:<mime>;base64,... URI; arbitrary local file paths are not allowed.',
-      );
+      const bytes = decodeStrictBase64(dataUri[2]!, this.maxFileBytes);
+      const rawMime = dataUri[1]?.trim().toLowerCase();
+      const mimeType = rawMime && rawMime !== 'application/octet-stream' ? rawMime : inferMimeFromBytes(bytes);
+      return { bytes, mimeType, filename: defaultFilenameForMime(mimeType) };
     }
-
-    if (input && typeof input === 'object' && !Array.isArray(input)) {
-      const record = input as Record<string, unknown>;
-      const hintedMime = typeof record.mimeType === 'string' && record.mimeType.trim()
-        ? record.mimeType.trim()
-        : typeof record.contentType === 'string' && record.contentType.trim()
-          ? record.contentType.trim()
-          : undefined;
-
-      if (record.data instanceof Uint8Array) {
-        const bytes = Buffer.from(record.data.buffer, record.data.byteOffset, record.data.byteLength);
-        if (!bytes.length || bytes.length > this.maxFileBytes) {
-          throw new ActionNotDispatchedError('Upload media is empty or exceeds maxFileBytes.');
-        }
-        const mimeType = hintedMime ?? inferMimeFromBytes(bytes);
-        const filename = typeof record.filename === 'string' && record.filename.trim()
-          ? basename(record.filename.trim())
-          : defaultFilenameForMime(mimeType);
-        return { bytes, mimeType, filename };
-      }
-      if (typeof record.dataBase64 === 'string') {
-        const bytes = decodeStrictBase64(record.dataBase64, this.maxFileBytes);
-        const mimeType = hintedMime ?? inferMimeFromBytes(bytes);
-        const filename = typeof record.filename === 'string' && record.filename.trim()
-          ? basename(record.filename.trim())
-          : defaultFilenameForMime(mimeType);
-        return { bytes, mimeType, filename };
-      }
+    if (opts?.allowBareBase64 && !/^(?:file|https?):\/\//i.test(trimmed)) {
+      const bytes = decodeStrictBase64(trimmed, this.maxFileBytes);
+      const mimeType = inferMimeFromBytes(bytes);
+      return { bytes, mimeType, filename: defaultFilenameForMime(mimeType) };
     }
-
     throw new ActionNotDispatchedError(
-      'QQ Bot media input must be a host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>) or inline base64 data.',
+      'QQ Bot media input must be a host-resolved media reference (e.g. drawing:<uuid>, voice:<uuid>) or an inline data:<mime>;base64,... URI; arbitrary local file paths are not allowed.',
     );
   }
 
@@ -467,7 +420,7 @@ export class QqBotRestClient {
       const [cmd, ...rawArgs] = this.silkEncoder;
       const workDir = await mkdtemp(join(tmpdir(), 'qiuyue-qqbot-silk-'));
       try {
-        const inputPath = join(workDir, loaded.filename || 'input.bin');
+        const inputPath = join(workDir, loaded.filename);
         const outputPath = join(workDir, 'output.silk');
         await writeFile(inputPath, loaded.bytes);
         const args = rawArgs.map(arg => arg.replaceAll('{input}', inputPath).replaceAll('{output}', outputPath));
@@ -536,34 +489,7 @@ export class QqBotRestClient {
     if (!spec) throw new ActionNotDispatchedError(`Unknown QQ Bot REST operation: ${operation}.`);
     assertNoConflictingDestinationFields(spec, args);
 
-    // Fallback two-step upload if caller invokes client.call directly with media_ref.
-    if (spec.groupOrC2CMessage && args.media_ref !== undefined && args.media === undefined) {
-      const uploadOp = spec.groupOrC2CMessage === 'group' ? 'uploadGroupMedia' : 'uploadC2CMedia';
-      this.options.authorizeUpload?.(uploadOp);
-      const targetKey = spec.groupOrC2CMessage === 'group' ? 'group_openid' : 'openid';
-      const uploadArgs = this.buildMediaRefUploadArgs(
-        spec.groupOrC2CMessage,
-        args[targetKey],
-        args.media_ref,
-        args.media_file_type,
-      );
-      const uploaded = await this.call(uploadOp, uploadArgs, signal);
-      const fileInfo = typeof uploaded?.file_info === 'string' && uploaded.file_info.trim()
-        ? uploaded.file_info.trim()
-        : undefined;
-      if (!fileInfo) {
-        throw new NativeApiError(
-          { message: 'QQ Bot media upload completed without file_info; outcome is unknown.' },
-          'QQ Bot media upload completed without file_info; outcome is unknown.',
-          'unknown',
-        );
-      }
-      const nextArgs: Record<string, unknown> = { ...args, msg_type: 7, media: { file_info: fileInfo } };
-      delete nextArgs.media_ref;
-      delete nextArgs.media_file_type;
-      return this.call(operation, nextArgs, signal);
-    }
-
+    // The catalog execute hook turns media_ref into an uploaded `media` before calling; it is never sent upstream.
     const workingArgs: Record<string, unknown> = { ...args };
     delete workingArgs.media_ref;
     delete workingArgs.media_file_type;

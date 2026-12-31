@@ -21,9 +21,9 @@ import {
   DISCORD_STALE_ACTIONS,
   loadDiscordStaticCatalog,
 } from './catalog.js';
-import { DiscordRestClient, safeDiscordCdnUrl, validateApiBaseUrl } from './client.js';
+import { DiscordRestClient, safeDiscordCdnUrl } from './client.js';
 import { createDiscordDisplayProjector, discordDisplay, discordDisplayProjector } from './display.js';
-import { DiscordGatewayClient, validateGatewayUrl } from './gateway.js';
+import { DiscordGatewayClient } from './gateway.js';
 import { discordChatRecordFormatter } from './record.js';
 import { discordAttachmentId, localDiscordReply, matchesDiscordQuote } from './message.js';
 
@@ -53,89 +53,11 @@ export interface DiscordSettings {
 
 export interface DiscordAppDeps {
   readonly fetcher?: typeof fetch;
-  readonly WebSocketImpl?: typeof WebSocket;
   readonly connectTimeoutMs?: number;
   readonly reconnectBaseDelayMs?: number;
-  /** Optional default token env override (used when AppContext.tokenEnv is absent in standalone tests). */
-  readonly tokenEnv?: string;
-  /** Optional per-instance token env resolver (used when AppContext.tokenEnv is absent in standalone tests). */
-  readonly tokenEnvFor?: (instanceId: string) => string | undefined;
 }
 
-export const DISCORD_MANIFEST: AppManifest = {
-  id: 'discord',
-  apiVersion: 3,
-  name: 'Discord',
-  version: manifest.version,
-  management: manifest.management,
-  chatPresentation: manifest.chatPresentation,
-  description: 'Connect a Discord Bot via Gateway v10 and REST API v10.',
-  category: 'chat',
-  apiVersionLabel: DISCORD_API_VERSION,
-  contextVersion: '1',
-  catalogFile: 'catalog.json',
-  defaultEnabled: false,
-  traits: {
-    multiInstance: true,
-    reload: 'restart',
-    essential: true,
-    account: {
-      platform: 'discord',
-      accountIdPattern: '^[1-9][0-9]{16,20}$',
-      required: true,
-      defaultTokenEnv: 'DISCORD_BOT_TOKEN',
-      tokenFormat: 'non-empty',
-    },
-  },
-  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
-  defaults: {
-    apiBaseUrl: 'https://discord.com/api/v10',
-    gatewayUrl: 'wss://gateway.discord.gg/?v=10&encoding=json',
-    intents: 65025,
-    allowGuildIds: [],
-    maxFileBytes: 25_000_000,
-  },
-  configSchema: {
-    type: 'object',
-    additionalProperties: false,
-    properties: {
-      apiBaseUrl: {
-        type: 'string',
-        minLength: 1,
-        format: 'http-url',
-        title: 'API Base URL',
-        description: 'Discord REST API v10 base URL (defaults to https://discord.com/api/v10).',
-      },
-      gatewayUrl: {
-        type: 'string',
-        minLength: 1,
-        format: 'ws-url-with-query',
-        title: 'Gateway URL',
-        description: 'Discord Gateway v10 WebSocket URL (defaults to wss://gateway.discord.gg/?v=10&encoding=json).',
-      },
-      intents: {
-        type: 'integer',
-        minimum: 0,
-        maximum: 131071,
-        title: 'Gateway Intents',
-        description: 'Gateway intents bitmask (default 65025: GUILDS + messages/reactions/typing + MESSAGE_CONTENT).',
-      },
-      allowGuildIds: {
-        type: 'array',
-        items: { type: 'string', pattern: '^\\d{1,20}$' },
-        title: 'Allowed Guild IDs',
-        description: 'Optional list of guild Snowflake IDs to observe; empty allows all guilds (DMs are always allowed).',
-      },
-      maxFileBytes: {
-        type: 'integer',
-        minimum: 1,
-        maximum: 104_857_600,
-        title: 'Max File Bytes',
-        description: 'Maximum upload size in bytes for a single attachment.',
-      },
-    },
-  },
-};
+export const DISCORD_MANIFEST = manifest as AppManifest;
 
 interface CachedChannel {
   type: 'private' | 'group' | 'channel' | 'thread';
@@ -193,45 +115,18 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function resolveTokenEnv(ctx: AppContext, deps?: DiscordAppDeps): string {
-  const ctxTokenEnv = (ctx as { tokenEnv?: string }).tokenEnv;
-  return ctxTokenEnv
-    ?? deps?.tokenEnvFor?.(ctx.instanceId)
-    ?? deps?.tokenEnv
-    ?? DISCORD_MANIFEST.traits!.account!.defaultTokenEnv!;
-}
-
 export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
   return defineApp({
     ...DISCORD_MANIFEST,
     setup(ctx: AppContext) {
-      const account = ctx.account;
-      if (!account || account.platform !== 'discord' || !account.accountId) {
-        throw new Error(`Discord app instance "${ctx.instanceId}" requires a bound discord accountId (Snowflake).`);
-      }
-      const accountId = account.accountId;
+      const accountId = ctx.account!.accountId;
 
-      const rawApiBaseUrl = typeof ctx.settings.apiBaseUrl === 'string' && ctx.settings.apiBaseUrl.trim()
-        ? ctx.settings.apiBaseUrl.trim()
-        : String(DISCORD_MANIFEST.defaults!.apiBaseUrl);
-      const rawGatewayUrl = typeof ctx.settings.gatewayUrl === 'string' && ctx.settings.gatewayUrl.trim()
-        ? ctx.settings.gatewayUrl.trim()
-        : String(DISCORD_MANIFEST.defaults!.gatewayUrl);
-      const apiBaseUrl = validateApiBaseUrl(rawApiBaseUrl);
-      const gatewayUrl = validateGatewayUrl(rawGatewayUrl);
-      const intents =
-        typeof ctx.settings.intents === 'number' && Number.isSafeInteger(ctx.settings.intents) && ctx.settings.intents >= 0
-          ? ctx.settings.intents
-          : Number(DISCORD_MANIFEST.defaults!.intents);
-      const allowGuilds = new Set(
-        Array.isArray(ctx.settings.allowGuildIds)
-          ? ctx.settings.allowGuildIds.map((id: unknown) => String(id).trim()).filter(Boolean)
-          : [],
-      );
-      const maxFileBytes =
-        typeof ctx.settings.maxFileBytes === 'number' && Number.isSafeInteger(ctx.settings.maxFileBytes) && ctx.settings.maxFileBytes > 0
-          ? ctx.settings.maxFileBytes
-          : Number(DISCORD_MANIFEST.defaults!.maxFileBytes);
+      // The host has checked these against configSchema; the REST and gateway clients normalize the URLs.
+      const apiBaseUrl = String(ctx.settings.apiBaseUrl).trim();
+      const gatewayUrl = String(ctx.settings.gatewayUrl).trim();
+      const intents = ctx.settings.intents as number;
+      const allowGuilds = new Set(ctx.settings.allowGuildIds as string[]);
+      const maxFileBytes = ctx.settings.maxFileBytes as number;
 
       const staticCatalog = loadDiscordStaticCatalog();
       let client: DiscordRestClient | undefined;
@@ -675,7 +570,7 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
       });
 
       ctx.onStart(async () => {
-        const tokenEnv = resolveTokenEnv(ctx, deps);
+        const tokenEnv = ctx.tokenEnv!;
         const token = (ctx.credential(tokenEnv) ?? '').trim();
         if (!token) throw new Error(`Missing Discord bot token credential ${tokenEnv}.`);
         const restClient = new DiscordRestClient(apiBaseUrl, token, deps?.fetcher ?? fetch, maxFileBytes);
@@ -705,17 +600,12 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
             }
           },
           onLog: (level, message) => ctx.log(level, message),
-          WebSocketImpl: deps?.WebSocketImpl,
           connectTimeoutMs: deps?.connectTimeoutMs,
           reconnectBaseDelayMs: deps?.reconnectBaseDelayMs,
         });
         gateway = gw;
         await gw.start(ctx.signal);
         ready = true;
-        // Persist any channels cached during READY/GUILD_CREATE before ready became true.
-        for (const [id, info] of channelCache) {
-          writeState(`channel:${id}`, info);
-        }
         ctx.publish({
           key: `connection:${Date.now()}`,
           kind: 'perception_gap',

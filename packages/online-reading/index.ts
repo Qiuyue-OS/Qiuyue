@@ -388,16 +388,13 @@ export function registerOnlineReading(
   ctx: AppContext,
   reader: OnlineReader,
   descriptions: {
-    catalog?: Parameters<typeof catalogOperation>[0];
-    browse?: string;
-    read?: string;
+    catalog: Parameters<typeof catalogOperation>[0];
     activity: string;
     browseGuidance?: string;
     extraTools?: readonly string[];
   },
 ) {
   const history = new ReadingHistory(ctx.storage);
-  const platform = ctx.appId;
   const readingKind = `app:${ctx.instanceId}:reading`;
   const toolRef = (op: string) => `${ctx.instanceId}__${op}`;
   if (reader.video) {
@@ -415,16 +412,8 @@ export function registerOnlineReading(
     tools: ['browse', 'read', 'history', 'keep', 'like', ...(descriptions.extraTools ?? [])],
     instructions: `Follow your own interests without manufacturing topics.${browseHint} Previews are not full reading; open an item with ${toolRef('read')} before relying on or sharing it. ${toolRef('history')} is local navigation state (not live account state or new evidence). ${toolRef('like')} and ${toolRef('keep')} update the logged-in account and do not enter memory—use remember with sourceId and URL to keep a good find. Updates are checked on demand, not pushed.`,
   });
-  const browseSpec = descriptions.catalog
-    ? catalogOperation(descriptions.catalog, 'browse')
-    : {
-        name: 'browse',
-        readOnly: true,
-        description: `${descriptions.browse ?? `Browse ${platform}.`} Results are previews, not read experiences. Open an item with ${toolRef('read')}.`,
-        parameters: { type: 'object', properties: { query: { type: 'string', minLength: 1, maxLength: 200 }, page: { type: 'integer', minimum: 1, maximum: 100 } }, additionalProperties: false },
-      };
   ctx.tool({
-    ...browseSpec,
+    ...catalogOperation(descriptions.catalog, 'browse'),
     experienceKind: 'discovery',
     async execute({ query, page = 1 }, call) {
       const result = await reader.browse(query, page, call.signal); call.signal.throwIfAborted();
@@ -432,16 +421,8 @@ export function registerOnlineReading(
       history.discover(result.items); return recorded;
     },
   });
-  const readSpec = descriptions.catalog
-    ? catalogOperation(descriptions.catalog, 'read')
-    : {
-        name: 'read',
-        readOnly: true,
-        description: `${descriptions.read ?? `Read an item on ${platform}.`} Omitting restart resumes the saved reading cursor; restart:true starts again.`,
-        parameters: { type: 'object', properties: { input: { type: 'string', minLength: 1, maxLength: 2000, description: 'An item ID or platform URL' }, restart: { type: 'boolean' } }, required: ['input'], additionalProperties: false },
-      };
   ctx.tool({
-    ...readSpec,
+    ...catalogOperation(descriptions.catalog, 'read'),
     experienceKind: 'reading',
     async execute({ input, restart = false }, call) {
       const reading = await reader.read(input, history.get(input), restart, call.signal); call.signal.throwIfAborted();
@@ -455,29 +436,12 @@ export function registerOnlineReading(
       return result;
     },
   });
-  const historySpec = descriptions.catalog
-    ? catalogOperation(descriptions.catalog, 'history')
-    : {
-        name: 'history',
-        readOnly: true,
-        review: true,
-        description: `Browse your ${platform} local reading history or cached favorites (navigation state, not live account listing or new evidence).`,
-        parameters: { type: 'object', properties: { savedOnly: { type: 'boolean' }, offset: { type: 'integer', minimum: 0 } }, additionalProperties: false },
-      };
   ctx.tool({
-    ...historySpec,
+    ...catalogOperation(descriptions.catalog, 'history'),
     execute: ({ savedOnly = false, offset = 0 }) => history.list(savedOnly, offset),
   });
-  const likeSpec = descriptions.catalog
-    ? catalogOperation(descriptions.catalog, 'like')
-    : {
-        name: 'like',
-        readOnly: false,
-        description: `Like (liked:true) or unlike (liked:false) a discovered ${platform} item on your logged-in account.`,
-        parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, liked: { type: 'boolean' } }, required: ['id', 'liked'], additionalProperties: false },
-      };
   ctx.tool({
-    ...likeSpec,
+    ...catalogOperation(descriptions.catalog, 'like'),
     async execute({ id, liked }, call) {
       const item = history.get(id);
       if (!item) throw new Error('Read or discover this item before liking it.');
@@ -487,16 +451,8 @@ export function registerOnlineReading(
       return { ...receipt, localUpdated: true, local: history.like(id, liked) };
     },
   });
-  const keepSpec = descriptions.catalog
-    ? catalogOperation(descriptions.catalog, 'keep')
-    : {
-        name: 'keep',
-        readOnly: false,
-        description: `Favorite (saved:true) or unfavorite (saved:false) a discovered ${platform} item on your logged-in account (note stays local).`,
-        parameters: { type: 'object', properties: { id: { type: 'string', minLength: 1, maxLength: 100 }, saved: { type: 'boolean' }, note: { type: 'string', maxLength: 1000 } }, required: ['id', 'saved'], additionalProperties: false },
-      };
   ctx.tool({
-    ...keepSpec,
+    ...catalogOperation(descriptions.catalog, 'keep'),
     async execute({ id, saved, note }, call) {
       const item = history.get(id);
       if (!item) throw new Error('Read or discover this item before favoriting it.');

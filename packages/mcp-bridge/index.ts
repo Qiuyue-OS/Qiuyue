@@ -95,7 +95,6 @@ export interface McpBridgeViewData extends AppDeclarativeViewData {
 export type HostLookup = (hostname: string, options: { all: true }) => Promise<{ address: string; family: number }[]>;
 
 export interface McpBridgeServiceOptions {
-  fetcher?: typeof fetch;
   lookupHost?: HostLookup;
 }
 
@@ -740,43 +739,20 @@ function unwrapJsonRpcResponse(response: JsonRpcResponse, expectedId: number, se
   return response.result;
 }
 
+/** Trim and de-duplicate. The host has already checked types, ranges and required fields against `configSchema`. */
 function normalizeSettings(raw: Readonly<Record<string, unknown>>): McpBridgeSettings {
-  const transport: McpTransportKind = raw.transport === 'stdio' ? 'stdio' : 'http';
-  const strArray = (value: unknown): string[] =>
-    Array.isArray(value)
-      ? [...new Set(value.filter((item): item is string => typeof item === 'string').map(item => item.trim()).filter(Boolean))]
-      : [];
-  const rawArgs = Array.isArray(raw.args)
-    ? raw.args.filter((item): item is string => typeof item === 'string')
-    : [];
-  const timeoutMs =
-    typeof raw.timeoutMs === 'number' && Number.isSafeInteger(raw.timeoutMs) && raw.timeoutMs >= 1000 && raw.timeoutMs <= 300_000
-      ? raw.timeoutMs
-      : 30_000;
-  const requestsPerDay =
-    typeof raw.requestsPerDay === 'number' && Number.isSafeInteger(raw.requestsPerDay) && raw.requestsPerDay >= 1 && raw.requestsPerDay <= 10_000
-      ? raw.requestsPerDay
-      : 200;
-
-  const apiKeyEnv = typeof raw.apiKeyEnv === 'string' && raw.apiKeyEnv.trim() ? raw.apiKeyEnv.trim() : undefined;
-
+  const settings = raw as unknown as McpBridgeSettings;
+  const names = (list: readonly string[]) => [...new Set(list.map(item => item.trim()).filter(Boolean))];
   return {
-    transport,
-    endpoint: typeof raw.endpoint === 'string' ? raw.endpoint.trim() : '',
-    allowLocalEndpoint: raw.allowLocalEndpoint === true,
-    command: typeof raw.command === 'string' ? raw.command.trim() : '',
-    args: rawArgs,
-    allowTools: strArray(raw.allowTools),
-    denyTools: strArray(raw.denyTools),
-    readOnlyTools: strArray(raw.readOnlyTools),
-    ...(raw.allowedResourceUriPrefixes !== undefined
-      ? { allowedResourceUriPrefixes: strArray(raw.allowedResourceUriPrefixes) }
+    ...settings,
+    endpoint: settings.endpoint.trim(),
+    command: settings.command.trim(),
+    allowTools: names(settings.allowTools),
+    denyTools: names(settings.denyTools),
+    readOnlyTools: names(settings.readOnlyTools),
+    ...(settings.allowedResourceUriPrefixes !== undefined
+      ? { allowedResourceUriPrefixes: names(settings.allowedResourceUriPrefixes) }
       : {}),
-    trustReadOnlyHint: raw.trustReadOnlyHint === true,
-    passCredentialEnvToStdio: raw.passCredentialEnvToStdio === true,
-    timeoutMs,
-    requestsPerDay,
-    ...(apiKeyEnv !== undefined ? { apiKeyEnv } : {}),
   };
 }
 
@@ -970,92 +946,6 @@ function wrapIncomingMessage(req: ClientRequest, res: IncomingMessage): HttpRpcR
   };
 }
 
-function wrapFetchResponse(response: Response): HttpRpcResponse {
-  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
-  const close = async () => {
-    if (reader) {
-      const active = reader;
-      reader = undefined;
-      await active.cancel().catch(() => {});
-      try {
-        active.releaseLock();
-      } catch {
-        // Reader lock already released.
-      }
-    } else {
-      await response.body?.cancel().catch(() => {});
-    }
-  };
-
-  const consume = async <T>(
-    signal: AbortSignal,
-    maxBytes: number,
-    onChunk: (chunk: Uint8Array) => T | undefined,
-    onEnd: () => T,
-  ): Promise<T> => {
-    if (signal.aborted) {
-      await close();
-      throw new Error('MCP HTTP response stream timed out or aborted.');
-    }
-    if (!response.body) {
-      return onEnd();
-    }
-    reader = response.body.getReader();
-    let total = 0;
-    let abortReject: ((err: Error) => void) | undefined;
-    const onAbort = () => {
-      void close();
-      abortReject?.(new Error('MCP HTTP response stream timed out or aborted.'));
-    };
-    const abortPromise = new Promise<never>((_resolve, reject) => {
-      abortReject = reject;
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
-    abortPromise.catch(() => {});
-    try {
-      while (true) {
-        if (signal.aborted) {
-          throw new Error('MCP HTTP response stream timed out or aborted.');
-        }
-        const next = await Promise.race([reader.read(), abortPromise]);
-        if (next.done) break;
-        total += next.value.byteLength;
-        if (total > maxBytes) {
-          throw new Error(`MCP HTTP response exceeded the ${maxBytes} byte safety limit.`);
-        }
-        const matched = onChunk(next.value);
-        if (matched !== undefined) return matched;
-      }
-      return onEnd();
-    } finally {
-      signal.removeEventListener('abort', onAbort);
-      await close();
-    }
-  };
-
-  return {
-    status: response.status,
-    header: name => response.headers.get(name) ?? undefined,
-    readText: (maxBytes, signal) => {
-      const chunks: Uint8Array[] = [];
-      return consume(
-        signal,
-        maxBytes,
-        chunk => {
-          chunks.push(chunk);
-          return undefined;
-        },
-        () => Buffer.concat(chunks).toString('utf8'),
-      );
-    },
-    readSse: (expectedId, maxBytes, signal) => {
-      const parser = new SseJsonRpcParser(expectedId);
-      return consume(signal, maxBytes, chunk => parser.push(chunk), () => parser.finish());
-    },
-    close,
-  };
-}
-
 /** Zero-dependency MCP Streamable HTTP JSON-RPC 2.0 transport with pinned-IP SSRF, redirect, size, and timeout guards. */
 class McpHttpTransport implements McpRpcTransport {
   private nextId = 1;
@@ -1067,7 +957,6 @@ class McpHttpTransport implements McpRpcTransport {
     private readonly ctx: AppContext,
     private readonly settings: McpBridgeSettings,
     private readonly credentialEnv: string | undefined,
-    private readonly fetcher: typeof fetch | undefined = undefined,
     private readonly lookupHost: HostLookup = lookup,
   ) {}
 
@@ -1151,18 +1040,7 @@ class McpHttpTransport implements McpRpcTransport {
 
     let response: HttpRpcResponse;
     try {
-      if (this.fetcher) {
-        const fetched = await this.fetcher(target.url.href, {
-          method: 'POST',
-          redirect: 'manual',
-          headers,
-          body: bodyText,
-          signal: timeoutSignal,
-        });
-        response = wrapFetchResponse(fetched);
-      } else {
-        response = await this.sendPinnedHttpRequest(target, headers, Buffer.from(bodyText, 'utf8'), timeoutSignal);
-      }
+      response = await this.sendPinnedHttpRequest(target, headers, Buffer.from(bodyText, 'utf8'), timeoutSignal);
     } catch (error) {
       const msg = scrubSecret(errorText(error), secret);
       throw new Error(`MCP HTTP request failed after dispatch: ${msg}`);
@@ -2137,28 +2015,26 @@ export class McpBridgeService {
   private readonly allowSet: ReadonlySet<string>;
   private readonly denySet: ReadonlySet<string>;
   private readonly readOnlySet: ReadonlySet<string>;
-  private readonly quota: AppQuota | undefined;
+  private readonly quota: AppQuota;
   private readonly lookupHost: HostLookup | undefined;
   private readonly client: McpClient;
 
   constructor(
     private readonly ctx: AppContext,
-    rawSettings: Readonly<Record<string, unknown>> | McpBridgeSettings = ctx.settings,
     options: McpBridgeServiceOptions = {},
   ) {
-    this.settings = normalizeSettings(rawSettings as Readonly<Record<string, unknown>>);
+    this.settings = normalizeSettings(ctx.settings);
     this.credentialEnv = resolveMcpCredentialEnv(ctx, this.settings.apiKeyEnv);
     this.allowSet = new Set(this.settings.allowTools);
     this.denySet = new Set(this.settings.denyTools);
     this.readOnlySet = new Set(this.settings.readOnlyTools);
     this.lookupHost = options.lookupHost;
-    this.quota = typeof ctx.quota === 'function'
-      ? ctx.quota('mcp_requests', { limit: this.settings.requestsPerDay, windowMs: DAY_WINDOW_MS })
-      : undefined;
+    // Optional in the SDK type, but every host that ships this package provides it.
+    this.quota = ctx.quota!('mcp_requests', { limit: this.settings.requestsPerDay, windowMs: DAY_WINDOW_MS });
 
     const transport: McpRpcTransport = this.settings.transport === 'stdio'
       ? new McpStdioTransport(ctx, this.settings, this.credentialEnv)
-      : new McpHttpTransport(ctx, this.settings, this.credentialEnv, options.fetcher, options.lookupHost);
+      : new McpHttpTransport(ctx, this.settings, this.credentialEnv, options.lookupHost);
     this.client = new McpClient(transport, () => this.readSecret());
   }
 
@@ -2329,44 +2205,14 @@ export class McpBridgeService {
   }
 
   private consumeQuota(): AppQuotaStatus {
-    const now = Date.now();
-    if (this.quota) {
-      const status = this.quota.consume(now);
-      if (!status.allowed) {
-        const retrySec = Math.max(1, Math.ceil(status.retryAfterMs / 1000));
-        throw new ActionNotDispatchedError(
-          `MCP request quota (${status.used}/${status.limit} per 24h) exhausted; retry after ${retrySec}s.`,
-        );
-      }
-      return status;
-    }
-
-    // Fallback rolling 24h quota if host context does not provide ctx.quota.
-    const raw = this.ctx.storage.get<{ timestamps?: number[] }>('quota_fallback:mcp_requests');
-    const timestamps = Array.isArray(raw?.timestamps)
-      ? raw.timestamps.filter((ts): ts is number => typeof ts === 'number' && ts > now - DAY_WINDOW_MS)
-      : [];
-    if (timestamps.length >= this.settings.requestsPerDay) {
-      const resetAt = timestamps[0]! + DAY_WINDOW_MS;
-      const retrySec = Math.max(1, Math.ceil(Math.max(1, resetAt - now) / 1000));
+    const status = this.quota.consume(Date.now());
+    if (!status.allowed) {
+      const retrySec = Math.max(1, Math.ceil(status.retryAfterMs / 1000));
       throw new ActionNotDispatchedError(
-        `MCP request quota (${timestamps.length}/${this.settings.requestsPerDay} per 24h) exhausted; retry after ${retrySec}s.`,
+        `MCP request quota (${status.used}/${status.limit} per 24h) exhausted; retry after ${retrySec}s.`,
       );
     }
-    timestamps.push(now);
-    this.ctx.storage.set('quota_fallback:mcp_requests', { timestamps });
-    return {
-      name: 'mcp_requests',
-      allowed: true,
-      retryAfterMs: 0,
-      used: timestamps.length,
-      limit: this.settings.requestsPerDay,
-      remaining: Math.max(0, this.settings.requestsPerDay - timestamps.length),
-      windowMs: DAY_WINDOW_MS,
-      resetAt: timestamps[0]! + DAY_WINDOW_MS,
-      lastAt: now,
-      cooldownUntil: null,
-    };
+    return status;
   }
 
   private async preflightTransport(signal: AbortSignal): Promise<void> {
@@ -2818,15 +2664,12 @@ export class McpBridgeService {
 }
 
 export function setup(ctx: AppContext, options?: McpBridgeServiceOptions) {
-  const settings = normalizeSettings(ctx.settings);
-  if (settings.endpoint) {
-    parseMcpEndpointUrl(settings.endpoint);
-  }
+  const service = new McpBridgeService(ctx, options);
+  const { settings } = service;
   if (settings.command) {
     validateStdioCommandConfig(settings.command, settings.args);
   }
 
-  const service = new McpBridgeService(ctx, settings, options);
   const toolRef = (op: string) => `${ctx.instanceId}__${op}`;
 
   ctx.tool({

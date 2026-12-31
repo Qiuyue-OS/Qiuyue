@@ -15,7 +15,7 @@ import {
   type UserChatTarget,
 } from '../../src/app-sdk.js';
 import { loadTelegramStaticCatalog, TELEGRAM_CATALOG_VERSION } from './catalog.js';
-import { documentKind, TelegramClient, validateTelegramApiUrl } from './client.js';
+import { documentKind, TelegramClient } from './client.js';
 import { createTelegramDisplayProjector, telegramDisplayProjector, telegramOutgoingMessage } from './display.js';
 import { telegramChatRecordFormatter } from './record.js';
 import { matchesTelegramQuote, telegramMessageOf, telegramPicture, telegramReply } from './message.js';
@@ -34,48 +34,12 @@ export interface TelegramSettings {
 
 export interface TelegramAppDeps {
   readonly fetcher?: typeof fetch;
-  /** Optional default token env override (used when AppContext.tokenEnv is absent in standalone tests). */
-  readonly tokenEnv?: string;
-  /** Optional per-instance token env resolver (used when AppContext.tokenEnv is absent in standalone tests). */
-  readonly tokenEnvFor?: (instanceId: string) => string | undefined;
   readonly pollIdleDelayMs?: number;
   readonly pollErrorDelayMs?: number;
   readonly webhookWaitDelayMs?: number;
 }
 
-export const TELEGRAM_MANIFEST: AppManifest = {
-  id: 'telegram',
-  apiVersion: 3,
-  name: 'Telegram',
-  version: manifest.version,
-  management: manifest.management,
-  chatPresentation: manifest.chatPresentation,
-  description: 'Connect a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).',
-  category: 'chat',
-  apiVersionLabel: `@grammyjs/types ${TELEGRAM_CATALOG_VERSION}`,
-  catalogFile: 'catalog.json',
-  defaultEnabled: false,
-  traits: {
-    multiInstance: true,
-    reload: 'restart',
-    essential: true,
-    account: {
-      platform: 'telegram',
-      // Matches legacy src/config.ts decimal positive bot IDs (including short fixture IDs up to 20-digit 64-bit IDs).
-      accountIdPattern: '^[1-9][0-9]{0,19}$',
-      required: true,
-      defaultTokenEnv: 'TELEGRAM_BOT_TOKEN',
-      tokenFormat: 'id-token',
-    },
-  },
-  provides: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'],
-  defaults: {
-    url: 'https://api.telegram.org',
-    receive: 'polling',
-    maxFileBytes: 50_000_000,
-  },
-  configSchema: manifest.configSchema,
-};
+export const TELEGRAM_MANIFEST = manifest as AppManifest;
 
 export const TELEGRAM_SOCIAL_ACTIONS: string[] = [
   'sendMessage',
@@ -102,37 +66,19 @@ export const TELEGRAM_SOCIAL_ACTIONS: string[] = [
   'setMessageReaction',
 ];
 
-function resolveTokenEnv(ctx: AppContext, deps?: TelegramAppDeps): string {
-  const ctxTokenEnv = (ctx as { tokenEnv?: string }).tokenEnv;
-  return ctxTokenEnv
-    ?? deps?.tokenEnvFor?.(ctx.instanceId)
-    ?? deps?.tokenEnv
-    ?? TELEGRAM_MANIFEST.traits!.account!.defaultTokenEnv!;
-}
-
 export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
   return defineApp({
     ...TELEGRAM_MANIFEST,
     setup(ctx: AppContext) {
-      const account = ctx.account;
-      if (!account || account.platform !== 'telegram' || !account.accountId) {
-        throw new Error(`Telegram app instance "${ctx.instanceId}" requires a bound telegram accountId.`);
-      }
-      const accountId = account.accountId;
+      const accountId = ctx.account!.accountId;
 
-      const rawUrl = typeof ctx.settings.url === 'string' && ctx.settings.url.trim()
-        ? ctx.settings.url.trim()
-        : String(TELEGRAM_MANIFEST.defaults!.url);
-      const apiBaseUrl = validateTelegramApiUrl(rawUrl);
+      const apiBaseUrl = String(ctx.settings.url).trim();
       const receive: 'polling' | 'manual' = ctx.settings.receive === 'manual' ? 'manual' : 'polling';
       const maxFileBytes =
         typeof ctx.settings.maxFileBytes === 'number' && Number.isSafeInteger(ctx.settings.maxFileBytes) && ctx.settings.maxFileBytes > 0
           ? ctx.settings.maxFileBytes
           : Number(TELEGRAM_MANIFEST.defaults!.maxFileBytes);
-      const pollTimeoutSeconds =
-        typeof ctx.settings.pollTimeoutSeconds === 'number' && Number.isSafeInteger(ctx.settings.pollTimeoutSeconds) && ctx.settings.pollTimeoutSeconds >= 0
-          ? ctx.settings.pollTimeoutSeconds
-          : 30;
+      const pollTimeoutSeconds = (ctx.settings.pollTimeoutSeconds as number | undefined) ?? 30;
 
       const catalog = loadTelegramStaticCatalog();
       const allowedUpdates = (
@@ -550,7 +496,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
       });
 
       ctx.onStart(async () => {
-        const tokenEnv = resolveTokenEnv(ctx, deps);
+        const tokenEnv = ctx.tokenEnv!;
         const token = (ctx.credential(tokenEnv) ?? '').trim();
         if (!/^[0-9]+:[A-Za-z0-9_-]+$/.test(token)) {
           throw new Error(`Missing or invalid credential ${tokenEnv}.`);

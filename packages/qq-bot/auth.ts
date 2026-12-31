@@ -138,9 +138,6 @@ export class QqBotTokenManager {
   /** Format the `Authorization` header value (`QQBot <token>` for OAuth2/static or `Bot <appId>.<token>` for legacy bot auth). */
   async authorizationHeader(signal?: AbortSignal, forceRefresh = false): Promise<string> {
     if (this.authMode === 'bot') {
-      if (!this.options.secret) {
-        throw new ActionNotDispatchedError('QQ Bot secret is not configured.');
-      }
       return `Bot ${this.options.appId}.${this.options.secret}`;
     }
     const token = await this.getAccessToken(signal, forceRefresh);
@@ -148,9 +145,6 @@ export class QqBotTokenManager {
   }
 
   async getAccessToken(signal?: AbortSignal, forceRefresh = false): Promise<string> {
-    if (!this.options.secret) {
-      throw new ActionNotDispatchedError('QQ Bot secret is not configured.');
-    }
     if (this.authMode !== 'oauth2') {
       return this.options.secret;
     }

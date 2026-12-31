@@ -2237,7 +2237,7 @@ test('local-chat keeps untracked messages on an empty stub ctx.history and promo
     appId: 'local-chat',
     instanceId: 'local_stub',
     account: { platform: 'local', accountId: 'stub' },
-    settings: { defaultRoom: 'main' },
+    settings: { ...LOCAL_CHAT_MANIFEST.defaults },
     permissions: { allow: '*', deny: [] },
     directory: '/tmp',
     dataDirectory: '/tmp',
