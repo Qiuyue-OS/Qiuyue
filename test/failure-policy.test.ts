@@ -12,9 +12,7 @@ import { callControl, handleControl } from '../src/control.js';
 import { classifyError, contentRefusal, providerRetryAt } from '../src/failure-policy.js';
 import { Monitor, type DisplayPacket } from '../src/monitor.js';
 import { LifeRuntime, inspectOfflineTasks } from '../src/runtime.js';
-import { Store, digest } from '../src/store.js';
-import { stableJson } from '../src/brain-observation.js';
-import { Credentials } from '../src/credentials.js';
+import { Store } from '../src/store.js';
 import { ManagedDaemon } from '../src/webui/daemon.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
@@ -496,8 +494,8 @@ function failedService(t: TestContext, error: Error = new Error('400: unsupporte
   cfg.credentialsFile = join(dir, 'credentials.json');
   cfg.model.apiKeyEnv = 'SYNTHETIC_SERVICE_KEY';
   cfg.limits.batchSize = 1;
-  const key = (value: string, other = '') => writeFileSync(cfg.credentialsFile, JSON.stringify({
-    version: 1, credentials: { SYNTHETIC_SERVICE_KEY: value, OTHER: other }, changes: [],
+  const key = (value: string) => writeFileSync(cfg.credentialsFile, JSON.stringify({
+    version: 1, credentials: { SYNTHETIC_SERVICE_KEY: value }, changes: [],
   }));
   key('secret-1');
   let store = new Store(db), broken = true;
@@ -506,11 +504,6 @@ function failedService(t: TestContext, error: Error = new Error('400: unsupporte
   const brain = stub(async observation => {
     const text = observation.events[0]!.text;
     calls.push(text);
-    if (text === 'preempted') {
-      store.log('thought_preempted', { phase: 'calling' });
-      store.acknowledge(observation.batchId);
-      return;
-    }
     if (broken || text.startsWith('bad')) throw error;
     answers.push(text);
     store.acknowledge(observation.batchId);
@@ -569,104 +562,36 @@ test('two different isolated refusals throttle the queue, yet a good fourth mess
   for (const id of [first, second]) assert.equal(f.store.event(id)?.status, 'quarantined');
 });
 
-for (const cause of ['rejected', 'unknown', 'timeout'] as const) {
-  test('only the current ' + cause + ' streak returns after resume and success, even across restart', async t => {
-    const f = failedService(t, cause === 'timeout' ? new ThoughtTimeoutError(100) : new Error(cause === 'unknown' ? 'broken' : 'HTTP 400'));
-    const old = await f.fail('bad previous');
+for (const error of [new Error('HTTP 400'), new ThoughtTimeoutError(100), new Error('unclassified')]) {
+  test('resume clears the wait without replaying quarantined messages after ' + error.message, async t => {
+    const f = failedService(t, error);
+    const first = await f.fail('first');
+    const second = await f.fail('second');
+    const last = await f.fail('third');
+    const count = f.calls.length;
+    assert.deepEqual(f.store.failureStreak()?.ids, [first, second]);
     f.repair();
-    event(f.store, 'boundary'); await f.next();
-    const first = await f.fail('bad oldest');
-    const dismissed = await f.fail('bad dismissed');
-    const forgotten = await f.fail('bad forgotten');
-    const second = await f.fail('bad newest');
-    f.store.resolveQuarantined(dismissed, 'dismiss'); legacyV04(f.store).forget(forgotten);
-    assert.equal(f.store.attentionHealth().category, cause);
-    await f.restart();
-    event(f.store, 'preempted');
-    event(f.store, 'probe');
-    f.resume();
-    assert.equal(f.store.attentionHealth().quarantined, 3, 'an intervention alone cannot confirm recovery');
-    await f.next();
-    assert.equal(f.store.attentionHealth().quarantined, 3, 'a preemption cannot confirm recovery');
-    await f.next();
-    assert.deepEqual(f.answers, ['boundary', 'probe']);
-    assert.equal(f.store.attentionHealth().quarantined, 1);
-    assert.equal(f.store.event(old)?.status, 'quarantined');
-    assert.equal(f.store.event(dismissed)?.status, 'dismissed');
-    assert.equal(f.store.event(forgotten), undefined);
-    for (const id of [first, second]) {
-      assert.equal(f.store.event(id)?.status, 'pending');
-      assert.equal(attempts(f.store, id), 0);
-    }
-    assert.equal(f.store.pending(), 2);
-    assert.equal(f.store.claim(1)?.events[0]?.id, first);
-    assert.equal(f.store.claim(1)?.events[0]?.id, second);
-  });
-}
-
-for (const change of ['key', 'model', 'resume']) for (const restart of [false, true]) {
-  test('a general refusal recovers an otherwise empty queue after ' + change + ', restart=' + restart, async t => {
-    const f = failedService(t);
-    const messages = ['first', 'second', 'third', 'fourth'];
-    for (const message of messages) await f.fail(message);
-    assert.equal(f.store.attentionHealth().quarantined, 4);
-    f.key('secret-1', 'unrelated');
+    f.key('fixed');
     await f.tick();
-    assert.equal(f.calls.length, 9);
-    f.repair();
-    const repair = () => {
-      if (change === 'model') f.cfg.model.id = 'new-model';
-      if (change === 'key') f.key('secret-2');
-    };
-    if (restart) {
-      await f.restart(repair);
-      if (change === 'resume') assert.equal(f.calls.length, 9, 'an unrelated file edit cannot release the wait');
-    } else repair();
-    if (change === 'resume') f.resume();
-    for (let i = 0; i < 5; i++) await f.tick();
-    assert.deepEqual(f.answers, messages);
-    assert.equal(f.calls.length, 13);
-    assert.equal(f.store.pending(), 0);
-    assert.deepEqual(f.store.attentionHealth(), HEALTHY);
+    await f.restart(() => { f.cfg.model.id = 'different'; });
+    assert.equal(f.store.attentionHealth().state, 'retrying');
+    f.resume();
+    await f.tick();
+    assert.equal(f.calls.length, count);
+    assert.equal(f.store.failureStreak(), null);
+    assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 3 });
+    f.store.resolveQuarantined(second, 'dismiss');
+    f.store.resolveQuarantined(last, 'retry');
+    await f.tick();
+    event(f.store, 'new');
+    await f.tick();
+    assert.deepEqual(f.answers, ['third', 'new']);
+    assert.equal(f.store.event(first)?.status, 'quarantined');
+    assert.equal(f.store.event(second)?.status, 'dismissed');
   });
 }
 
-test('unrelated saved credentials and a plain restart cannot confirm recovery', async t => {
-  const f = failedService(t);
-  await f.fail('message-1');
-  await f.fail('message-2');
-  const values = JSON.stringify(f.store.db.prepare('SELECT * FROM settings').all());
-  for (const value of ['message-1', 'message-2', 'secret-1', digest('secret-1'), digest([stableJson(f.cfg.model), 'secret-1'])]) {
-    assert.ok(!values.includes(value));
-  }
-  const save = (name: string, value: string) => {
-    const keys = new Credentials({ file: f.cfg.credentialsFile });
-    keys.set(name, value, keys.revision);
-  };
-  f.repair();
-  await f.restart(() => save('OTHER', 'unrelated'));
-  assert.equal(f.calls.length, 5);
-  assert.equal(f.store.attentionHealth().state, 'retrying');
-  await f.restart(() => save(f.cfg.model.apiKeyEnv, 'secret-2'));
-  await f.tick(); await f.tick();
-  assert.deepEqual(f.answers, ['message-1', 'message-2']);
-});
-
-test('a still-refused probe stays quarantined when a later thought succeeds', async t => {
-  const f = failedService(t);
-  const persistent = await f.fail('bad input');
-  const interrupted = await f.fail('ordinary');
-  f.repair(); f.resume();
-  await f.next(); await f.next();
-  assert.equal(f.store.event(persistent)?.status, 'quarantined');
-  event(f.store, 'probe'); await f.next();
-  assert.equal(f.store.event(persistent)?.status, 'quarantined');
-  assert.equal(f.store.event(interrupted)?.status, 'pending');
-  await f.next();
-  assert.deepEqual(f.answers, ['probe', 'ordinary']);
-});
-
-test('an offline resume records a repair for the next successful thought', async t => {
+test('an offline resume clears persisted backoff without probing with an old message', async t => {
   const f = failedService(t);
   await f.fail('first'); await f.fail('second');
   const file = String(f.store.db.prepare('PRAGMA database_list').get()?.file);
@@ -676,6 +601,19 @@ test('an offline resume records a repair for the next successful thought', async
     try { handleControl(offline, { args: ['resume'] }); }
     finally { offline.close(); }
   });
-  await f.tick();
-  assert.deepEqual(f.answers, ['first', 'second']);
+  assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 2 });
+  event(f.store, 'new'); await f.tick();
+  assert.deepEqual(f.answers, ['new']);
+});
+
+test('an old recovery list cannot replay quarantined messages on startup or a later success', async t => {
+  const f = failedService(t);
+  const first = await f.fail('first'), second = await f.fail('second');
+  f.store.setSetting('failureStreak', { ids: [first, second], restore: [first, second], modelSettings: 'older' });
+  f.repair(); await f.restart();
+  assert.equal(f.store.pending(), 0);
+  event(f.store, 'new'); await f.tick();
+  assert.equal(f.store.pending(), 0);
+  assert.deepEqual(f.answers, ['new']);
+  assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 2 });
 });

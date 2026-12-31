@@ -51,6 +51,7 @@ export class BrainRun {
   readonly engaged = new Set<string>();
   /** Chats where an addressed message arrived while tools ran; actions there not yet started are stale. */
   readonly stale = new Set<string>();
+  summarizing = false;
   preempted = false;
   skipped = false;
   callStartedAt = 0;

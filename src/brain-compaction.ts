@@ -451,14 +451,12 @@ export class ContextCompactor {
     const sameRoute = modelRoute(model) === modelRoute(ownerModel);
     const compactionMergeUsers = shouldMergeConsecutiveUsers(use.compaction, model);
     const effectiveCompactionLevel = initialThinkingLevel(model, use.compactionThinkingLevel);
-    // Admission can fail before model_request_started identifies the caller.
-    const unavailable = (error: unknown) => {
-      if (!background) store.log('context_summary_unavailable', { runId, owner });
-      return new SummaryRequestFailure(SUMMARY_FAILURE + errorText(error), error);
-    };
+    const unavailable = (error: unknown) => new SummaryRequestFailure(SUMMARY_FAILURE + errorText(error), error);
     let bound: { session?: BoundModelSession } | undefined;
     const bind = () => {
       if (bound) return bound.session;
+      // Include admission failures before a foreground summary can start its request.
+      if (!background) this.host.notifyCompacting();
       try {
         const session = bindModelSession(this.host.credential, use.compaction.apiKeyEnv, background ? undefined : this.host.getSubscription());
         if (background) background.session = session;
@@ -485,7 +483,6 @@ export class ContextCompactor {
         // A foreground summary must leave at least one call for the actual decision.
         if (!this.host.canSummarize()) throw new Error('The compaction call limit has been reached.');
         requestInfo = this.host.startRequest(model, 'compaction', attempt);
-        this.host.notifyCompacting();
       }
       const finish = (response?: AssistantMessage) => background ? this.host.recordRequestFinished(requestInfo, response, signal?.aborted) : this.host.finishRequest(response, signal?.aborted);
       let response: AssistantMessage;

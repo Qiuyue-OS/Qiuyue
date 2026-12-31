@@ -223,14 +223,11 @@ export function checkDatabaseDaemonLease(file: string, options: { readOnly?: boo
   if (!wal) throw new Error(`${busy(pid)} Cannot verify an idle legacy daemon outside WAL mode.`);
 }
 
-/** Only IDs and scheduling metadata survive a restart. No credential value or digest. */
+/** Only the first two distinct quarantines are needed to detect a shared failure. */
 export interface FailureStreak {
   ids: string[];
   contextTrial?: 'tried' | 'filtered';
-  modelSettings: string;
-  credentialEdit?: string;
   retry?: { category: FailureCategory; until: number; failures: number };
-  restore?: string[];
 }
 export const isolationThreshold = 2;
 
@@ -391,6 +388,16 @@ export class Store {
       this.setSetting('activityVersion', makeId('activity'));
       this.db.prepare("DELETE FROM sources WHERE owner_id='state:activity'").run();
       for (const source of sources) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run('state:activity', source);
+    });
+  }
+  /** The same state transition applies with and without a running daemon. */
+  applyControl(command: string, value?: boolean) {
+    this.transaction(() => {
+      if (command === 'pause' || command === 'resume') this.setSetting('paused', command === 'pause');
+      else if (command === 'life' && typeof value === 'boolean') this.setSetting('lifeEnabled', value);
+      else throw new Error('Unknown control command.');
+      if (command === 'resume') this.setSetting('failureStreak', null);
+      this.bumpGeneration(true);
     });
   }
   settings(): LifeSettings { return { paused: this.setting('paused'), lifeEnabled: this.setting('lifeEnabled'), generation: this.setting('generation'), activity: this.setting('activity') }; }
@@ -637,40 +644,35 @@ export class Store {
     return this.db.isTransaction ? write() : this.transaction(write);
   }
   failureStreak() { return this.setting<FailureStreak | null>('failureStreak', null); }
-  /** An operator repair needs one successful thought for confirmation. If the
-   * queue has drained, try only the oldest surviving member as that thought. */
-  requestFailureRecovery(source?: Pick<FailureStreak, 'modelSettings' | 'credentialEdit'>) {
+  beginContextTrial(id: string) {
     const streak = this.failureStreak();
-    if (!streak || streak.ids.length < isolationThreshold) return;
-    const write = () => {
-      if (!this.pending()) this.requeueQuarantined(streak.ids, 1);
-      if (source) Object.assign(streak, source);
-      streak.restore = [...streak.ids];
-      delete streak.retry;
-      this.setSetting('failureStreak', streak);
-    };
-    return this.db.isTransaction ? write() : this.transaction(write);
+    if (!streak || streak.contextTrial || streak.ids.length !== isolationThreshold - 1
+      || streak.ids.includes(id) || this.event(id)?.status !== 'processing') return false;
+    this.setSetting('failureStreak', { ...streak, contextTrial: 'tried' });
+    return true;
   }
-  completeFailureStreak(streak: FailureStreak) {
+  /** A successful clean-context trial implicates the earlier context. Retry only its first affected event. */
+  finishFailureStreak(fresh: boolean) {
+    const streak = this.failureStreak();
+    if (!streak) return;
     this.transaction(() => {
-      if (streak.restore?.length) this.requeueQuarantined(streak.restore, -1);
+      if (fresh) {
+        this.moveQuarantined(streak.ids[0]!, 'retry');
+        this.log('working_context_reset', { category: 'rejected', events: 2 });
+      }
       this.setSetting('failureStreak', null);
     });
   }
-  private requeueQuarantined(ids: readonly string[], limit: number) {
-    // Prior dismissal or an explicit retry takes precedence over automatic recovery.
-    const changed = this.db.prepare(`UPDATE events SET status='pending',failure_attempts=0,failure_category=NULL,quarantined_at=NULL
-      WHERE id IN (SELECT id FROM events WHERE status='quarantined' AND id IN (SELECT value FROM json_each(?))
-        ORDER BY at,rowid LIMIT ?) RETURNING id`).all(json(ids), limit);
-    this.notifyEvents(changed.map(row => String(row.id)));
+  private moveQuarantined(id: string, decision: 'retry' | 'dismiss') {
+    const result = this.db.prepare(`UPDATE events SET status=?, failure_attempts=0, failure_category=NULL,
+      quarantined_at=NULL WHERE id=? AND status='quarantined'`).run(decision === 'retry' ? 'pending' : 'dismissed', id);
+    if (result.changes) this.notifyEvents([id]);
+    return result.changes;
   }
   quarantinedEvents(secrets: readonly string[]) { return readQuarantinedEvents(this.db, secrets); }
   resolveQuarantined(id: string, decision: 'retry' | 'dismiss') {
     this.transaction(() => {
-      const result = this.db.prepare(`UPDATE events SET status=?, failure_attempts=0, failure_category=NULL,
-        quarantined_at=NULL WHERE id=? AND status='quarantined'`).run(decision === 'retry' ? 'pending' : 'dismissed', id);
-      if (!result.changes) throw new Error(ui('This event is no longer quarantined.', '这条消息已不在搁置列表中。'));
-      this.notifyEvents([id]);
+      if (!this.moveQuarantined(id, decision)) throw new Error(ui('This event is no longer quarantined.', '这条消息已不在搁置列表中。'));
       this.log('control', { command: 'events.' + decision, eventId: id });
     });
   }

@@ -38,11 +38,20 @@ import { historyDue } from './native-compaction.js';
 
 const OMITTED_LOOKUP = 'The provider refused this content, so it was left out. Answer without it or look elsewhere.';
 
+// The scheduler owns one attempt, including its optional clean-context pass.
+// Only batches that reached this thought can be isolated after a failure.
+export interface ThoughtAttempt {
+  entered: Set<string>;
+  freshContext?: boolean;
+  preempted?: boolean;
+  summarizing?: boolean;
+}
+
 export interface Brain {
   readonly streaming: boolean;
   subscriptionRefusal?(purpose: 'thinking' | 'compaction'): string | undefined;
   readonly thought: ThoughtContext;
-  run(observation: Observation, options?: { freshContext: true }): Promise<void>;
+  run(observation: Observation, attempt?: ThoughtAttempt): Promise<void>;
   review(observation: Observation): Promise<void>;
   steer(observation: Observation): Promise<boolean>;
   consolidate(): Promise<void>;
@@ -226,7 +235,10 @@ export class PiBrain implements Brain {
       startRequest: (target, purpose, attempt) => this.requireRun().requests.start(target, purpose, attempt),
       finishRequest: (response, aborted) => this.requireRun().requests.finish(response, aborted),
       recordRequestFinished: (request, response, aborted) => recordRequestFinished(store, request, response, aborted),
-      notifyCompacting: () => this.display(monitor => monitor.requestStarted('compacting')),
+      notifyCompacting: () => {
+        this.requireRun().summarizing = true;
+        this.display(monitor => monitor.requestStarted('compacting'));
+      },
       runtimeContext: thinking => this.runtimeContext(thinking),
       imageViewer: label => this.tools.plugins.imageViewer(label) ?? stillViewer(label),
       deferredToolNames: () => new Set(this.tools.deferred().map(item => item.name)),
@@ -404,6 +416,7 @@ export class PiBrain implements Brain {
         // Pi keeps its event transcript separately from the prepared request context.
         run.pendingRequest = messages.slice(); run.pendingRoute = route;
         this.agent.state.messages = messages.slice();
+        run.summarizing = false;
         run.phase = 'calling'; run.callStartedAt = Date.now();
         if (!run.preempted) this.display(monitor => monitor.requestStarted());
         return { context: { ...context, messages: request } };
@@ -1003,12 +1016,12 @@ export class PiBrain implements Brain {
     if (session) await session.wait(run.controller.signal);
   }
 
-  async run(observation: Observation, options?: { freshContext: true }) {
+  async run(observation: Observation, attempt?: ThoughtAttempt) {
     const generation = this.store.settings().generation;
     this.prepare(generation);
     const rollback = this.checkpoint();
-    if (options?.freshContext) this.resetContext();
-    const run = this.beginRun(generation, observation, options?.freshContext ? 'fresh' : 'thought');
+    if (attempt?.freshContext) this.resetContext();
+    const run = this.beginRun(generation, observation, attempt?.freshContext ? 'fresh' : 'thought');
     run.thought.onPersonLinksChanged = this.personLinksChanged.bind(this);
     if (this.owner === 'main') run.xray = new ThoughtXray(this.store, run.runId, this.secrets);
     this.display(monitor => monitor.startRun(run.runId, observation));
@@ -1059,6 +1072,11 @@ export class PiBrain implements Brain {
       throw timeout ?? error;
     }
     finally {
+      if (attempt) {
+        for (const id of run.seen) attempt.entered.add(id);
+        attempt.summarizing = run.summarizing;
+        attempt.preempted = run.preempted;
+      }
       unsubscribe?.();
       run.requests.finish(undefined, run.preempted || run.controller.signal.aborted);
       this.display(monitor => monitor.endRun(run.preempted ? 'interrupted' : outcome));

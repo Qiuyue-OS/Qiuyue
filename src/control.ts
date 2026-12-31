@@ -163,11 +163,7 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   if (command === 'pause' || command === 'resume' || command === 'life') {
     if (command === 'life' && !['on', 'off'].includes(sub ?? '')) throw new Error('Usage: life on|off');
     if (runtime) return redactStatusActions(runtime.control(command, sub === 'on'), () => controlSecrets(context));
-    store.transaction(() => {
-      store.setSetting(command === 'life' ? 'lifeEnabled' : 'paused', command === 'life' ? sub === 'on' : command === 'pause');
-      if (command === 'resume') store.requestFailureRecovery();
-      store.bumpGeneration(true);
-    });
+    store.applyControl(command, sub === 'on');
     return redactStatusActions(store.status(context?.config?.timeZone), () => controlSecrets(context));
   }
   if (command === 'memory') {

@@ -8,10 +8,10 @@ import type { AttentionHealth, FailureCategory } from './attention-health.js';
 import { stableJson } from './brain-observation.js';
 import { classifyError, contentRefusal, providerRetryAt, retryDelay, summaryDiagnostic } from './failure-policy.js';
 import { dayStartMs } from './record-format.js';
-import type { Brain } from './brain.js';
-import { Store, digest, isolationThreshold, type FailureStreak, type PendingTiming } from './store.js';
+import type { Brain, ThoughtAttempt } from './brain.js';
+import { Store, digest, isolationThreshold, type PendingTiming } from './store.js';
 import { RuntimePresence } from './store/runtime-presence.js';
-import { errorText, OPENING_LIFE_WAKES, type EnvironmentEvent, type Wake } from './domain.js';
+import { errorText, OPENING_LIFE_WAKES, type EnvironmentEvent, type Observation, type Wake } from './domain.js';
 import { recordTime } from './record.js';
 import { waitFor } from './async.js';
 import { RUNTIME_FRAMES, renderReviewTaskPrompt, renderRevisitTaskPrompt } from './prompts/runtime-frames.js';
@@ -145,13 +145,12 @@ export class LifeRuntime {
   private consolidating?: Promise<void>;
   private consolidationGeneration = -1;
   private consolidated = false;
-  private activeThought?: { startedAt: number; cancelled: boolean; isolated?: boolean };
+  private activeThought?: ThoughtAttempt & { startedAt: number; cancelled: boolean; isolated?: boolean };
   private activeReview?: { kind: 'review' | 'revisit'; startedAt: number; cancelled: boolean };
   private activeCompaction?: { startedAt: number; cancelled: boolean };
   private settledAt = 0;
   private ticking = false;
   private failures = 0;
-  private streakIdentity?: string;
   private wait?: { category: FailureCategory; until: number } | { category: 'auth' | 'not_found'; identity: string };
   private checkedModel?: { revision: string; model: Config['model'] };
   private stopped = false;
@@ -174,16 +173,10 @@ export class LifeRuntime {
     if (this.started) throw new Error('The runtime has already started.');
     this.started = true;
     this.store.recover();
-    const streak = this.store.failureStreak();
-    if (streak && streak.ids.length >= isolationThreshold) {
-      this.streakIdentity = this.modelIdentity();
-      const source = this.failureSource();
-      if (source.modelSettings !== streak.modelSettings || (source.credentialEdit && source.credentialEdit !== streak.credentialEdit)) {
-        this.store.requestFailureRecovery(source);
-      } else if (streak.retry) {
-        this.failures = streak.retry.failures;
-        this.wait = streak.retry;
-      }
+    const retry = this.store.failureStreak()?.retry;
+    if (retry) {
+      this.failures = retry.failures;
+      this.wait = retry;
     }
     // Lists kept from before entries said one thing each are split once, before any thought reads them (ADR-0025).
     this.store.splitDevelopment(this.config.development.entryChars);
@@ -216,8 +209,7 @@ export class LifeRuntime {
       this.store.applyPolicies(this.config.policies);
       // After due wakes are queued, so the wake a rest was for ends it.
       const resting = this.store.syncRest(now);
-      const identity = this.wait && 'identity' in this.wait ? this.wait.identity : this.streakIdentity;
-      if (identity) this.checkModelChange(identity);
+      if (this.wait && 'identity' in this.wait) this.checkModelChange(this.wait.identity);
       if (this.wait && 'until' in this.wait && now >= this.wait.until) this.wait = undefined;
       const blocked = this.updateHealth(now);
       if (this.wait || blocked === 'budget') return;
@@ -249,145 +241,105 @@ export class LifeRuntime {
           this.store.log('runtime_error', { message: errorText(error) }); this.store.releaseBatch(observation.batchId);
         });
       } else {
-        const thoughtState = { startedAt: Date.now(), cancelled: false, isolated: observation.isolated };
-        this.activeThought = thoughtState;
-        const identity = this.modelIdentity();
-        const entered = new Set([observation.batchId]);
-        let preempted = false;
-        let runId: string | undefined;
-        let summarizing = false;
-        // Steering can be queued or still downloading when a call fails. Only count batches that entered.
-        const unsubscribe = this.store.subscribe(notice => {
-          if (notice.kind !== 'trace') return;
-          if (notice.name === 'thought_preempted') preempted = true;
-          if (notice.name === 'model_request_started' || notice.name === 'context_summary_unavailable') {
-            // A background summary or review can start alongside this thought.
-            const request = notice.data as { runId: string; purpose?: string };
-            if (request.runId === runId) summarizing = notice.name === 'context_summary_unavailable' || request.purpose === 'compaction';
-          }
-          if (notice.name !== 'observation_entered') return;
-          const { batchId, runId: enteredRun } = notice.data as { batchId: string; runId: string };
-          if (batchId === observation.batchId) runId = enteredRun;
-          if (runId !== enteredRun) return;
-          entered.add(batchId);
-        });
-        const { runTimeoutMs } = this.config.limits;
-        const timeout = runTimeoutMs === null ? undefined : setTimeout(() => this.brain.cancelThought({ timeoutMs: runTimeoutMs }), runTimeoutMs);
-        let fresh = false;
-        this.work = this.brain.run(observation).catch(error => {
-          // Only the isolated, still-unperceived event about to cross the
-          // threshold can test a clean context. Keep its claim and deadline.
-          if (!observation.isolated || summarizing || preempted || thoughtState.cancelled || this.stopped
-            || classifyError(error) !== 'rejected' || this.store.settings().generation !== settings.generation
-            || this.budgetSpent(Date.now()) || this.brain.subscriptionRefusal?.('thinking')) throw error;
-          const streak = this.store.failureStreak();
-          const id = observation.events[0]!.id;
-          if (!streak || streak.contextTrial || streak.ids.length !== isolationThreshold - 1
-            || streak.ids.includes(id) || this.store.event(id)?.status !== 'processing') throw error;
-          this.store.setSetting('failureStreak', { ...streak, contextTrial: 'tried' });
-          fresh = true;
-          return this.brain.run(observation, { freshContext: true });
-        }).then(() => {
-          // A preempted call can resolve normally without a response from the provider.
-          if (preempted || thoughtState.cancelled || this.stopped || this.store.settings().generation !== settings.generation) return;
-          this.failures = 0;
-          this.streakIdentity = undefined;
-          const streak = this.store.failureStreak();
-          if (fresh && streak) {
-            // The trial itself is already perceived. Only earlier quarantines need requeueing.
-            streak.restore = streak.ids;
-            this.store.log('working_context_reset', { category: 'rejected', events: streak.ids.length + 1 });
-          }
-          if (streak) this.store.completeFailureStreak(streak);
-        }, error => {
-          // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
-          const now = this.store.settings();
-          // Do not let the ordinary ADR-0024 retry silently bill another account. The
-          // existing durable pause keeps input pending across restarts until operator resume.
-          if (error instanceof DeepSeekTurnInterrupted && now.generation === settings.generation) {
-            this.store.transaction(() => {
-              this.store.setSetting('paused', true);
-              this.store.bumpGeneration(true);
-              this.store.log('thought_interrupted', {
-                reason: 'deepseek_account_changed', runId: error.runId, batchId: error.batchIds[0], batchIds: error.batchIds, message: error.message,
-              });
-            });
-            this.abort();
-            return;
-          }
-          if (this.stopped || error instanceof SubscriptionChanged || thoughtState.cancelled || now.paused || now.generation !== settings.generation) {
-            this.store.log('thought_interrupted', { message: errorText(error), ...(thoughtState.cancelled ? { reason: 'task_cancelled' } : {}) });
-            return;
-          }
-          const pause = this.subscriptionPause(this.config.model.apiKeyEnv);
-          if (pause) {
-            this.store.log(pause.quota ? 'chatgpt_quota_cooldown' : 'chatgpt_unavailable', {
-              billingMode: 'subscription', retryAfter: pause.until, usageUrl: USAGE_URL,
-            });
-            return;
-          }
-          this.store.log('thought_error', { message: errorText(error) });
-          if (this.brain.subscriptionRefusal?.('thinking')) return;
-          if (errorText(error).includes('The daily model call budget has been exhausted.') && this.budgetSpent(Date.now())) return;
-          const diagnostic = summarizing ? summaryDiagnostic(error) : error;
-          const category = classifyError(diagnostic);
-          const failedAt = Date.now();
-          if (category === 'auth' || category === 'not_found') {
-            this.wait = { category, identity };
-            return;
-          }
-          // A summary failure says nothing about the waiting observations.
-          // Leave their claims for releaseClaims and wait on the provider.
-          if (!summarizing && (category === 'rejected' || category === 'unknown' || category === 'timeout')) {
-            this.recordInputFailure(entered, category, failedAt, identity, fresh, category === 'rejected' && contentRefusal(error));
-            return;
-          }
-          this.failures++;
-          const retryAt = category === 'quota_or_rate_limit' ? providerRetryAt(diagnostic, failedAt) : undefined;
-          this.wait = { category, until: retryAt ?? failedAt + retryDelay(this.failures, this.random) };
-        }).finally(() => {
-          unsubscribe();
-          if (timeout !== undefined) clearTimeout(timeout);
-          this.store.releaseClaims(); this.work = undefined;
-          if (this.activeThought === thoughtState) this.activeThought = undefined;
-          this.settledAt = Date.now(); this.consolidated = false;
-          this.updateHealth(this.settledAt);
-        });
+        this.startThought(observation, settings.generation);
       }
     } catch (error) { this.store.log('runtime_error', { message: errorText(error) }); }
     finally { this.ticking = false; }
   }
-  /** Configuration excludes credentials. Across restarts compare only model
-   * settings and non-secret edit times, never the in-memory credential digest. */
-  private failureSource(credentials = this.recovery?.credentials): Pick<FailureStreak, 'modelSettings' | 'credentialEdit'> {
-    const { model, credentialsFile } = this.config;
-    let credentialEdit: string | undefined;
-    try { credentialEdit = (credentials ?? new Credentials({ file: credentialsFile })).editTime(model.apiKeyEnv); }
-    catch { /* An unreadable file cannot supply evidence of a repair. */ }
-    return { modelSettings: digest(stableJson(model)), credentialEdit };
+  private startThought(observation: Observation & { isolated?: boolean }, generation: number) {
+    const attempt: NonNullable<typeof this.activeThought> = {
+      startedAt: Date.now(), cancelled: false, isolated: observation.isolated, entered: new Set([observation.batchId]),
+    };
+    this.activeThought = attempt;
+    const identity = this.modelIdentity();
+    const { runTimeoutMs } = this.config.limits;
+    const timeout = runTimeoutMs === null ? undefined : setTimeout(() => this.brain.cancelThought({ timeoutMs: runTimeoutMs }), runTimeoutMs);
+    this.work = this.brain.run(observation, attempt).catch(error => {
+      // The clean-context pass shares the original claim and deadline.
+      if (!observation.isolated || attempt.summarizing || attempt.preempted || attempt.cancelled || this.stopped
+        || classifyError(error) !== 'rejected' || this.store.settings().generation !== generation
+        || this.budgetSpent(Date.now()) || this.brain.subscriptionRefusal?.('thinking')
+        || !this.store.beginContextTrial(observation.events[0]!.id)) throw error;
+      attempt.freshContext = true;
+      return this.brain.run(observation, attempt);
+    }).then(() => {
+      if (attempt.preempted || attempt.cancelled || this.stopped || this.store.settings().generation !== generation) return;
+      this.failures = 0;
+      this.store.finishFailureStreak(!!attempt.freshContext);
+    }, error => {
+      // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
+      const now = this.store.settings();
+      // Do not let the ordinary ADR-0024 retry silently bill another account. The
+      // existing durable pause keeps input pending across restarts until operator resume.
+      if (error instanceof DeepSeekTurnInterrupted && now.generation === generation) {
+        this.store.transaction(() => {
+          this.store.setSetting('paused', true);
+          this.store.bumpGeneration(true);
+          this.store.log('thought_interrupted', {
+            reason: 'deepseek_account_changed', runId: error.runId, batchId: error.batchIds[0], batchIds: error.batchIds, message: error.message,
+          });
+        });
+        this.abort();
+        return;
+      }
+      if (this.stopped || error instanceof SubscriptionChanged || attempt.cancelled || now.paused || now.generation !== generation) {
+        this.store.log('thought_interrupted', { message: errorText(error), ...(attempt.cancelled ? { reason: 'task_cancelled' } : {}) });
+        return;
+      }
+      const pause = this.subscriptionPause(this.config.model.apiKeyEnv);
+      if (pause) {
+        this.store.log(pause.quota ? 'chatgpt_quota_cooldown' : 'chatgpt_unavailable', {
+          billingMode: 'subscription', retryAfter: pause.until, usageUrl: USAGE_URL,
+        });
+        return;
+      }
+      this.store.log('thought_error', { message: errorText(error) });
+      if (this.brain.subscriptionRefusal?.('thinking')) return;
+      if (errorText(error).includes('The daily model call budget has been exhausted.') && this.budgetSpent(Date.now())) return;
+      const diagnostic = attempt.summarizing ? summaryDiagnostic(error) : error;
+      const category = classifyError(diagnostic);
+      const failedAt = Date.now();
+      if (category === 'auth' || category === 'not_found') {
+        this.wait = { category, identity };
+        return;
+      }
+      // A summary failure says nothing about the waiting observations.
+      // Leave their claims for releaseClaims and wait on the provider.
+      if (!attempt.summarizing && (category === 'rejected' || category === 'unknown' || category === 'timeout')) {
+        this.recordInputFailure(attempt, category, failedAt, category === 'rejected' && contentRefusal(error));
+        return;
+      }
+      const retryAt = category === 'quota_or_rate_limit' ? providerRetryAt(diagnostic, failedAt) : undefined;
+      this.backoff(category, failedAt, retryAt);
+    }).finally(() => {
+      if (timeout !== undefined) clearTimeout(timeout);
+      this.store.releaseClaims(); this.work = undefined;
+      if (this.activeThought === attempt) this.activeThought = undefined;
+      this.settledAt = Date.now(); this.consolidated = false;
+      this.updateHealth(this.settledAt);
+    });
   }
-  private recordInputFailure(entered: Set<string>, category: 'rejected' | 'unknown' | 'timeout', now: number, identity: string, fresh: boolean, filtered: boolean) {
-    // Commit the isolated outcome, its membership and the next wait together.
+  private backoff(category: FailureCategory, now: number, retryAt?: number) {
+    const failures = ++this.failures;
+    const wait = { category, until: retryAt ?? now + retryDelay(failures, this.random), failures };
+    this.wait = wait;
+    return wait;
+  }
+  private recordInputFailure(attempt: ThoughtAttempt, category: 'rejected' | 'unknown' | 'timeout', now: number, filtered: boolean) {
     this.store.transaction(() => {
-      const id = this.store.failObservations(entered, category, now);
-      let streak = this.store.failureStreak();
-      if (id) {
-        streak ??= { ids: [], ...this.failureSource() };
-        if (!streak.ids.includes(id)) streak.ids.push(id);
-        // A probe that failed again under the repaired settings is already accounted for.
-        if (streak.restore) streak.restore = streak.restore.filter(prior => prior !== id);
-      }
-      const general = streak && streak.ids.length >= isolationThreshold ? streak : undefined;
-      if (general) this.streakIdentity = identity;
-      if (general && fresh && filtered) general.contextTrial = 'filtered';
-      if (general?.contextTrial === 'filtered' && filtered) {
-        delete general.retry;
+      const id = this.store.failObservations(attempt.entered, category, now);
+      const streak = this.store.failureStreak() ?? { ids: [] };
+      if (id && streak.ids.length < isolationThreshold && !streak.ids.includes(id)) streak.ids.push(id);
+      const shared = streak.ids.length >= isolationThreshold;
+      if (shared && attempt.freshContext && filtered) streak.contextTrial = 'filtered';
+      if (filtered && streak.contextTrial === 'filtered') {
+        delete streak.retry;
         this.failures = 0;
-      } else if (general || category !== 'rejected') {
-        this.wait = { category, until: now + retryDelay(++this.failures, this.random) };
-        if (general) general.retry = { ...this.wait, failures: this.failures };
+      } else if (shared || category !== 'rejected') {
+        const retry = this.backoff(category, now);
+        if (shared) streak.retry = retry;
       }
-      if (streak) this.store.setSetting('failureStreak', streak);
+      if (streak.ids.length) this.store.setSetting('failureStreak', streak);
     });
   }
   /** Compare only the active model and its effective credential, never unrelated file edits.
@@ -417,16 +369,7 @@ export class LifeRuntime {
       if (!model) return;
       const credentials = new Credentials(paths);
       const currentIdentity = this.modelIdentity(model, credentials);
-      if (currentIdentity === identity) {
-        // A file rewrite observed live with exactly the same key cannot later
-        // count as a repair just because the daemon was restarted.
-        if (this.streakIdentity) {
-          const streak = this.store.failureStreak();
-          const credentialEdit = credentials.editTime(model.apiKeyEnv);
-          if (streak && credentialEdit !== streak.credentialEdit) this.store.setSetting('failureStreak', { ...streak, credentialEdit });
-        }
-        return;
-      }
+      if (currentIdentity === identity) return;
       if (this.recovery) {
         const next = this.recovery.rebuild({ ...this.config, model }, credentials);
         if (!next) return;
@@ -436,12 +379,7 @@ export class LifeRuntime {
         this.recovery.credentials = credentials;
       }
       this.wait = undefined;
-      if (this.streakIdentity) {
-        this.streakIdentity = currentIdentity;
-        this.failures = 0;
-        this.store.requestFailureRecovery(this.failureSource(credentials));
-      }
-      return true;
+      this.failures = 0;
     } catch { /* A partially written configuration or credential cannot release the wait. */ }
   }
   private budgetSpent(now: number) {
@@ -670,17 +608,10 @@ export class LifeRuntime {
     this.presence.observe(this.store, Date.now(), false);
   }
   control(command: string, value?: boolean) {
-    this.store.transaction(() => {
-      if (command === 'pause' || command === 'resume') this.store.setSetting('paused', command === 'pause');
-      else if (command === 'life' && typeof value === 'boolean') this.store.setSetting('lifeEnabled', value);
-      else throw new Error('Unknown control command.');
-      this.store.bumpGeneration(true);
-    });
+    this.store.applyControl(command, value);
     this.abort();
     if (command === 'resume') {
-      const identity = this.wait && 'identity' in this.wait ? this.wait.identity : this.streakIdentity;
-      const changed = identity && this.checkModelChange(identity);
-      if (this.streakIdentity && !changed) this.store.requestFailureRecovery(this.failureSource());
+      if (this.wait && 'identity' in this.wait) this.checkModelChange(this.wait.identity);
       this.wait = undefined;
       this.failures = 0;
       this.updateHealth(Date.now());

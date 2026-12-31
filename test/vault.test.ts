@@ -100,7 +100,7 @@ test('encrypt both stores, rotate grants and keys, preserve redaction and compar
   });
   const changed = f.read();
   assert.equal(changed.get('OFFLINE_TEST'), 'synthetic-new-key');
-  assert.ok(changed.editTime('OFFLINE_TEST'));
+  assert.ok(changed.list(['OFFLINE_TEST']).find(entry => entry.name === 'OFFLINE_TEST')?.set);
   for (const value of [key, grant, refresh, 'synthetic-new-key', 'synthetic-new-grant', 'rotated-oauth']) assert.ok(secrets(changed).includes(value));
   privateFiles([f.header, f.file, f.oauth], 'synthetic-new-key', 'synthetic-new-grant', 'rotated-oauth');
   await assert.rejects(enableVault(f.config, 'password', password), /original provider/);
