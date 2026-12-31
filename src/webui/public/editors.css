@@ -13,7 +13,6 @@ ul.plain { display: flex; flex-direction: column; gap: var(--space-field); }
 .filters > .tabs { min-width: 0; max-width: 100%; }
 .filters > input[type=search] { max-width: 280px; }
 
-.editor-layout { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: var(--space-card); align-items: start; }
 .editor-surface { padding: 0; overflow: hidden; }
 .editor-surface > .card-head { background: var(--panel-2); border-bottom: 1px solid var(--line); padding: var(--space-row) var(--space-card); margin: 0; }
 .editor-surface textarea.editor { border: 0; border-radius: 0; padding: var(--space-card) var(--space-block); box-shadow: none; }

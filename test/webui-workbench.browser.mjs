@@ -1,5 +1,5 @@
 // Run with tsx, PLAYWRIGHT_MODULE and CHROMIUM_PATH. Optional PROOF_DIR and AXE_PATH.
-// Real control, live stream and WebUI. Only the store's activity and model failures are synthetic.
+// Real control, live stream and WebUI with synthetic activity, model failures and saved eval reports.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -16,6 +16,11 @@ const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-c
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 const proof = process.env.PROOF_DIR;
 if (proof) mkdirSync(proof, { recursive: true });
+
+async function assertStacked(first, second) {
+  const a = await first.boundingBox(), b = await second.boundingBox();
+  assert.ok(a && b && b.y >= a.y + a.height && Math.abs(a.width - b.width) < 1, JSON.stringify({ a, b }));
+}
 
 async function run(width, height, colorScheme) {
   const dir = mkdtempSync(join(tmpdir(), 'workbench-'));
@@ -123,6 +128,8 @@ async function run(width, height, colorScheme) {
     await toggleAll.click();
     await checks.locator('.receipts .receipt-lookup').waitFor();
     assert.equal(await checks.locator('.health-fold:not([open])').count(), 0);
+    const indexSections = checks.locator('.index-health .health-fold-body > .card');
+    await assertStacked(indexSections.first(), indexSections.last());
     assert.equal(await toggleAll.innerText(), '全部收起');
     const tasks = checks.locator('.tasks > summary');
     await tasks.press('Space');
@@ -142,6 +149,37 @@ async function run(width, height, colorScheme) {
     await page.locator('.confirm-choice .danger').click();
     await row.waitFor({ state: 'detached' });
     assert.equal(store.event(event.id).status, 'dismissed');
+
+    await page.goto(base + '/#/persona/file');
+    const versions = page.getByRole('button', { name: '刷新历史版本' });
+    await versions.waitFor();
+    await assertStacked(page.locator('.editor-surface'), page.locator('.card').filter({ has: versions }));
+
+    // One short history entry must not leave an empty column next to a long report.
+    const results = Array.from({ length: 28 }, (_, i) => ({
+      id: 'silence_case_' + i, category: 'restraint', passed: i !== 4, ms: 2500,
+      ...(i === 4 ? { failure: 'Expected silence.', replies: ['Hello!'] } : { notes: ['Left the conversation uninterrupted.'] }),
+    }));
+    const report = { provider: 'openai', id: 'fixture', billingMode: 'subscription', ms: 88000,
+      total: 28, passed: 27, failed: 1, score: 27 / 28, ok: false, results };
+    ui.evalHistory.record('main', report);
+    await page.goto(base + '/#/workbench/eval');
+    const runs = page.locator('.eval-run-list');
+    const details = page.locator('.eval-results-list');
+    await details.locator('.eval-reply').waitFor();
+    await assertStacked(runs, details);
+    assert.equal(await details.locator('.eval-res-item').count(), 28);
+    await capture('eval');
+    for (let i = 0; i < 10; i++) ui.evalHistory.record('main', { ...report, id: 'model-' + i });
+    await page.locator('.card').filter({ has: runs }).getByText('刷新').click();
+    await runs.getByText('openai/model-9', { exact: false }).waitFor();
+    assert.ok(await runs.evaluate(el => el.scrollHeight > el.clientHeight && el.clientHeight < innerHeight / 2));
+    await runs.getByText('对比', { exact: true }).last().click();
+    await page.locator('.eval-comparison').waitFor();
+    await capture('eval-compare');
+    await page.getByText('退出对比').click();
+    await runs.getByText('openai/model-0').click();
+    await page.locator('.card').filter({ has: details }).locator('.card-subtitle', { hasText: 'openai/model-0' }).waitFor();
 
     const resolved = page.waitForResponse(base + '/api/models/resolve');
     await page.goto(base + '/#/models/main');

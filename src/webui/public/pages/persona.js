@@ -37,27 +37,21 @@ function PersonaFile({ identityName, refresh }) {
       ? t('Portrait updated.', '头像已更新。')
       : t('Persona saved. Restart to use it.', '人格已保存，重启后生效。'), 'ok');
   });
-  return html`<div class="editor-layout">
-    <div class="stack">
-      <${Card} class="editor-surface" title=${html`<span class="mono">${file.data.path}</span>`}
-        actions=${dirty ? html`<${Badge} kind="warn">${t('Modified', '已修改')}<//>` : html`<${Badge} kind="ok">${t('Synced', '已同步')}<//>`}>
-        <${Portrait} saved=${file.data} draft=${portrait} name=${identityName} clear=${() => setPortrait(null)} />
-        <${PersonaPacks} identityName=${identityName} dirty=${dirty} hash=${file.data.hash} onLoad=${load} />
-        <textarea class="editor" aria-label=${t('Core persona editor', '核心人格编辑器')} spellcheck="false" value=${value} onInput=${event => setText(event.currentTarget.value)}></textarea>
-        <div class="editor-status"><span>Markdown · UTF-8</span><span class="mono">${t(`${[...value].length} characters`, `${[...value].length} 字`)}</span></div>
-        <div class="editor-actions"><span class="muted small spacer">${dirty ? t('Unsaved changes', '有未保存的修改') : t('No unsaved changes', '没有未保存的修改')}</span>
-          <button class="ghost" disabled=${!dirty} onClick=${() => load(null, undefined)}>${t('Discard', '放弃')}</button>
-          <button class="primary" disabled=${!dirty || !value.trim()} onClick=${() => setReview(true)}>${t('Review and save…', '检查并保存…')}</button>
-        </div>
-      <//>
-      ${result ? html`<${ContextNote} context=${result.context} />` : null}
-    </div>
-    <aside class="stack">
-      <${Card} title=${t('Core persona', '核心人格')}>
-        <p class="muted small persona-note">${t('You control the core persona. Habits and impressions are saved separately.', '核心人格由你设定。TA 养成的习惯和印象单独保存。')}</p>
-      <//>
-      <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
-    </aside>
+  return html`<div class="stack">
+    <${Card} class="editor-surface persona-editor" title=${html`<span class="mono">${file.data.path}</span>`}
+      subtitle=${t('You control the core persona. Habits and impressions are saved separately.', '核心人格由你设定。TA 养成的习惯和印象单独保存。')}
+      actions=${dirty ? html`<${Badge} kind="warn">${t('Modified', '已修改')}<//>` : html`<${Badge} kind="ok">${t('Synced', '已同步')}<//>`}>
+      <${Portrait} saved=${file.data} draft=${portrait} name=${identityName} clear=${() => setPortrait(null)} />
+      <${PersonaPacks} identityName=${identityName} dirty=${dirty} hash=${file.data.hash} onLoad=${load} />
+      <textarea class="editor" aria-label=${t('Core persona editor', '核心人格编辑器')} spellcheck="false" value=${value} onInput=${event => setText(event.currentTarget.value)}></textarea>
+      <div class="editor-status"><span>Markdown · UTF-8</span><span class="mono">${t(`${[...value].length} characters`, `${[...value].length} 字`)}</span></div>
+      <div class="editor-actions"><span class="muted small spacer">${dirty ? t('Unsaved changes', '有未保存的修改') : t('No unsaved changes', '没有未保存的修改')}</span>
+        <button class="ghost" disabled=${!dirty} onClick=${() => load(null, undefined)}>${t('Discard', '放弃')}</button>
+        <button class="primary" disabled=${!dirty || !value.trim()} onClick=${() => setReview(true)}>${t('Review and save…', '检查并保存…')}</button>
+      </div>
+    <//>
+    ${result ? html`<${ContextNote} context=${result.context} />` : null}
+    <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
     ${review ? html`<${Modal} busy=${change.busy} wide title=${t('Save core persona', '保存核心人格')} onClose=${change.close}
       footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="primary" disabled=${change.blocked} onClick=${save}>${t('Save', '保存')}</button>`}>
       ${value !== file.data.text && html`<p class="note warn">${t('The next start begins a fresh working context. Memories, development, and continuing state are kept.', '下次启动时工作上下文会重新开始。记忆、发展和持续状态都保留。')}</p>`}

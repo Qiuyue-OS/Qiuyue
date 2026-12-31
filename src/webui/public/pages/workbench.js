@@ -200,7 +200,7 @@ function EvalWorkbench({ overview }) {
       `}
     <//>
 
-    <div class="grid2 eval-history-grid">
+    <div class="stack">
       <${Card} title=${t('Saved run history', '历史评测记录')} actions=${html`<button class="ghost tiny" onClick=${historyState.reload}>${t('Refresh', '刷新')}</button>`}>
         ${!historyState.data ? html`<${Loading} state=${historyState} />` : !entries.length ? html`
           <${EmptyState} compact icon=${html`<${Icon} name="eval" />`}
@@ -210,35 +210,28 @@ function EvalWorkbench({ overview }) {
               const isSelected = active?.runId === entry.runId;
               const isBaseline = baseline?.runId === entry.runId;
               return html`<div key=${entry.runId} class=${`eval-run-item ${isSelected ? 'active' : ''}`}>
-                <div class="row between wrap">
-                  <button type="button" class="link" onClick=${() => setActiveId(entry.runId)}>
-                    <strong>${entry.provider}/${entry.modelId}${evalBilling(entry)}</strong>
-                  </button>
-                  <span class="row">
-                    <${Badge} kind=${entry.ok ? 'ok' : entry.score >= 0.7 ? 'warn' : 'bad'}>${entry.passed}/${entry.total} · ${percent(entry.score, 0)}<//>
-                  </span>
-                </div>
-                <div class="row between wrap muted small eval-run-meta">
-                  <span class="mono">${fullDate(entry.at)} · ${entry.role} · ${duration(entry.ms)}</span>
-                  <span class="row">
-                    ${!isSelected ? html`<button type="button" class=${`ghost tiny ${isBaseline ? 'active-chip' : ''}`} onClick=${() => setCompareId(isBaseline ? null : entry.runId)}>
-                      ${isBaseline ? t('Comparing ✓', '对比中 ✓') : t('Compare', '对比')}
-                    </button>` : null}
-                    <button type="button" class="ghost tiny danger" onClick=${() => removeRun(entry.runId)}>${t('Delete', '删除')}</button>
-                  </span>
+                <button type="button" class="link" aria-pressed=${isSelected} onClick=${() => setActiveId(entry.runId)}>
+                  <strong>${entry.provider}/${entry.modelId}${evalBilling(entry)}</strong>
+                </button>
+                <span class="mono muted">${fullDate(entry.at)} · ${entry.role} · ${duration(entry.ms)}</span>
+                <${Badge} kind=${entry.ok ? 'ok' : entry.score >= 0.7 ? 'warn' : 'bad'}>${entry.passed}/${entry.total} · ${percent(entry.score, 0)}<//>
+                <div class="row">
+                  ${!isSelected ? html`<button type="button" class=${`ghost tiny ${isBaseline ? 'active-chip' : ''}`} onClick=${() => setCompareId(isBaseline ? null : entry.runId)}>
+                    ${isBaseline ? t('Comparing ✓', '对比中 ✓') : t('Compare', '对比')}
+                  </button>` : null}
+                  <button type="button" class="ghost tiny danger" onClick=${() => removeRun(entry.runId)}>${t('Delete', '删除')}</button>
                 </div>
               </div>`;
             })}
           </div>`}
       <//>
 
-      <${Card} title=${baseline && active ? t('Side-by-side comparison', '双次评测对比') : active ? t('Run details', '评测明细') : t('Report details', '报告详情')}
-        subtitle=${baseline && active
+      ${active ? html`<${Card} title=${baseline ? t('Side-by-side comparison', '双次评测对比') : t('Run details', '评测明细')}
+        subtitle=${baseline
           ? html`<span class="mono">${baseline.provider}/${baseline.modelId}${evalBilling(baseline)} (${percent(baseline.score, 0)}) → ${active.provider}/${active.modelId}${evalBilling(active)} (${percent(active.score, 0)})</span>`
-          : active ? html`<span class="mono">${active.provider}/${active.modelId}${evalBilling(active)} · ${active.role} · ${fullDate(active.at)}</span>` : null}
+          : html`<span class="mono">${active.provider}/${active.modelId}${evalBilling(active)} · ${active.role} · ${fullDate(active.at)}</span>`}
         actions=${baseline ? html`<button class="ghost tiny" onClick=${() => setCompareId(null)}>${t('Exit diff', '退出对比')}</button>` : null}>
-        ${!active ? html`<p class="muted small">${t('Select a report to see results, tool calls and replies.', '选择评测记录，查看各项结果、工具调用和回复。')}</p>`
-          : baseline ? html`<div class="table-wrap eval-comparison"><table class="table small">
+        ${baseline ? html`<div class="table-wrap eval-comparison"><table class="table small">
             <thead><tr>
               <th>${t('Case', '用例')}</th>
               <th>${t('Baseline', '基线')}</th>
@@ -253,21 +246,21 @@ function EvalWorkbench({ overview }) {
             </tr>`)}</tbody>
           </table></div>` : html`<div class="eval-results-list">
             ${active.results.map(res => html`<div key=${res.id} class=${`eval-res-item ${res.passed ? 'pass' : 'fail'}`}>
-              <div class="row between wrap">
+              <div class="eval-res-head">
                 <span class="row wrap">
                   <${Badge} kind=${res.passed ? 'ok' : 'bad'}>${res.passed ? t('PASS', '通过') : t('FAIL', '失败')}<//>
                   <strong class="mono small">${res.id}</strong>
                   <${Badge} kind=${categoryTone(res.category)}>${res.category}<//>
                 </span>
                 <span class="muted small mono">${res.ms} ms</span>
+                ${res.notes?.length ? html`<div class="small muted eval-notes">${res.notes.join(' · ')}</div>` : null}
               </div>
               ${res.failure ? html`<p class="note error small eval-failure">${res.failure}</p>` : null}
-              ${res.notes?.length ? html`<div class="small muted eval-detail">${res.notes.join(' · ')}</div>` : null}
               ${res.toolCalls?.length ? html`<div class="small mono muted eval-detail">${t('Tools:', '调用工具：')} ${res.toolCalls.join(', ')}</div>` : null}
               ${res.replies?.length ? html`<div class="small pre eval-reply">${res.replies.join('\n---\n')}</div>` : null}
             </div>`)}
           </div>`}
-      <//>
+      <//>` : null}
     </div>
   </div>`;
 }
@@ -1117,7 +1110,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
           <strong>${t('Semantic index & aging memories', '语义索引与长期零回忆经历')}</strong>
           <${Badge} kind=${hasIndexWarn || hasAgingWarn ? 'warn' : 'ok'}>${indexedRatio == null ? t('No memories to index', '暂无可索引的记忆') : percent(indexedRatio, 0) + t(' indexed', ' 已索引')}<//>
         </summary>
-        <div class="grid2 health-fold-body">
+        <div class="stack health-fold-body">
           <${Card} title=${t('Embedding index & rejected memories', '语义索引与被拒记忆')}
             actions=${html`<${Badge} kind=${data.embeddingIndex.enabled ? (data.embeddingIndex.unindexedCount ? 'warn' : 'ok') : ''}>${data.embeddingIndex.enabled ? t('On', '已开启') : t('Off', '未开启')}<//>`}>
             <div class="row between small">

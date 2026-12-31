@@ -1,6 +1,11 @@
 .persona-portrait { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-field); padding: var(--space-item); overflow-wrap: anywhere; }
 .persona-portrait :is(img, span) { display: grid; place-items: center; width: 64px; height: 64px; object-fit: cover; border-radius: var(--radius-round); background: var(--portrait-fill); color: var(--brand-accent); font: 600 var(--type-title) serif; }
 .persona-portrait strong { min-width: 0; }
+.persona-editor textarea.editor {
+  field-sizing: content;
+  min-height: 200px;
+  max-height: max(440px, 60dvh);
+}
 .pack-tools { border-bottom: 1px solid var(--line); padding: var(--space-control) var(--space-item); }
 .pack-tools button.ghost { padding: var(--space-compact) var(--space-item); }
 .pack-choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: var(--space-item); }
@@ -27,5 +32,4 @@
 .dev footer { flex-wrap: wrap; }
 .folded { max-height: 15em; overflow: hidden; mask-image: linear-gradient(to bottom, black 68%, transparent); }
 
-.persona-note { margin: 0; }
 .persona-people { margin-left: auto; }

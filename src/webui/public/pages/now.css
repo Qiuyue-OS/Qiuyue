@@ -15,6 +15,15 @@
   padding: 0 0 var(--space-page) var(--now-space);
   border-left: 1px solid var(--line);
 }
+@media (min-width: 681px) {
+  .now-side {
+    --side-top: calc(var(--nav-height) + var(--space-section));
+    position: sticky;
+    top: var(--side-top);
+    max-height: calc(100dvh - var(--side-top));
+    overflow-y: auto;
+  }
+}
 .now-current {
   display: flex; align-items: baseline; gap: var(--space-control); color: var(--muted);
   margin-top: var(--space-control); overflow-wrap: anywhere;

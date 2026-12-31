@@ -10,7 +10,6 @@
   .side { padding-inline: var(--space-item); }
   .content { padding: var(--space-section) var(--space-section) var(--space-region); }
   .topbar { --topbar-pad-x: 24px; }
-  .editor-layout { grid-template-columns: minmax(0, 1fr) 236px; }
   .people-split { grid-template-columns: 268px minmax(0, 1fr); }
   .diary-day-group { grid-template-columns: 152px minmax(0, 1fr); gap: var(--space-group); }
   .apps-template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -38,7 +37,7 @@
   .pricing-rates td:first-child, .pricing-rates td:last-child { grid-column: 1 / -1; }
   .pricing-rates td[data-label]::before { content: attr(data-label); display: block; color: var(--muted); margin-bottom: var(--space-tight); }
   .pricing-rates .price-input { min-width: 0; max-width: none; }
-  .editor-layout, .grid2, .eval-history-grid, .people-split, .diary-day-group { grid-template-columns: 1fr; }
+  .grid2, .people-split, .diary-day-group { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .purpose-grid, .eval-case-grid, .kernel-task-grid, .kernel-meta-strip { grid-template-columns: 1fr; }
   .people-list-panel { position: static; max-height: 360px; }
