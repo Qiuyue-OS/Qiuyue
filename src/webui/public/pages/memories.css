@@ -1,6 +1,7 @@
 /* ==========================================================================
    Memories, Diary Timeline, People Directory & Provenance
    ========================================================================== */
+.folded { max-height: 15em; overflow: hidden; mask-image: linear-gradient(to bottom, black 68%, transparent); }
 .diary-timeline {
   display: flex;
   flex-direction: column;
@@ -241,6 +242,35 @@
   background: var(--panel-2);
   padding: var(--space-hairline) var(--space-control);
   border-radius: var(--radius-tag);
+}
+
+/* Habits & practices */
+.habit-filters .choice { flex: 0 1 260px; }
+.habit-filters .search-field { margin-left: auto; max-width: 340px; }
+.habit-group { padding-block: var(--space-panel) var(--space-control); }
+.habit-group .card-head { margin-bottom: var(--space-tight); }
+.habit-group h2 .ui-icon { color: var(--accent); }
+.habit-group h2 .small { font-weight: 400; }
+.habit-entry + .habit-entry { border-top: 1px solid var(--line); }
+.habit-entry > summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-compact) var(--space-item);
+  margin: 0;
+  padding-block: var(--space-row);
+  color: var(--text);
+  font-size: var(--type-label);
+}
+.habit-entry .scope-tag { max-width: 100%; }
+.habit-body { padding-bottom: var(--space-row); overflow-wrap: anywhere; }
+.habit-actions { margin-left: auto; gap: var(--space-tight); }
+.habit-body .markdown { max-width: 76ch; }
+.habit-body .markdown > :first-child { margin-top: 0; }
+@media (max-width: 680px) {
+  .habit-actions { margin-left: 0; }
+  .habit-filters .choice { flex: 1 1 60%; }
+  .habit-filters .search-field { flex: 1 1 75%; min-width: 0; max-width: none; }
 }
 
 /* Provenance Modal */

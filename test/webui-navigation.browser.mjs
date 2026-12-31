@@ -80,10 +80,10 @@ const headings = {
 const tabs = {
   now: { recent: 'Recent', today: 'Today', yesterday: 'Yesterday', timeline: 'All activity' },
   overview: { now: 'Status', logs: 'Logs & trace' },
-  memories: { diary: 'Diary timeline', people: 'People & impressions', all: 'All memories' },
+  memories: { diary: 'Diary timeline', people: 'People & impressions', habits: 'Habits & practices', all: 'All memories' },
   apps: { active: 'My apps', catalog: 'Add Apps' },
   models: { main: 'Primary', credentials: 'Credentials', providers: 'Providers', review: 'Review', compaction: 'Compaction', embedding: 'Embeddings', drawing: 'Drawing' },
-  persona: { file: 'Core persona', prompt: 'Behavior', development: 'Self-development' },
+  persona: { file: 'Core persona', prompt: 'Behavior' },
   analytics: { trends: 'Usage & cache trends', pricing: 'Pricing rates' },
   workbench: { health: 'Health diagnostics', eval: 'Evaluation & history', replay: 'Replay drafts & export' },
 };

@@ -1,10 +1,6 @@
-import { distinctNames } from '../feed-model.js';
-import { useForgetRevision } from './chronicle.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
-import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, Tabs, t, time, toast, useAsync, useMemo, useState } from '../lib.js';
-import { Markdown } from '../markdown.js';
+import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, Tabs, t, toast, useAsync, useState } from '../lib.js';
 import { History, useFileReview } from '../history.js';
-import { MemoryActionModal, MemoryActions, MemoryDetailModal, memoryKindLabel, memoryKindTone, scopeLabel } from '../memory-modals.js';
 import { PromptWorkspace } from './prompt.js';
 import { Portrait, savePersona } from '../persona-portrait.js';
 import { PersonaPacks } from './persona-packs.js';
@@ -54,7 +50,7 @@ function PersonaFile({ identityName, refresh }) {
     <${History} kind="persona" current=${value} onLoad=${setText} saved=${file.data.hash} />
     ${review ? html`<${Modal} busy=${change.busy} wide title=${t('Save core persona', '保存核心人格')} onClose=${change.close}
       footer=${html`<button class="ghost" disabled=${change.busy} onClick=${change.close}>${t('Cancel', '取消')}</button><button class="primary" disabled=${change.blocked} onClick=${save}>${t('Save', '保存')}</button>`}>
-      ${value !== file.data.text && html`<p class="note warn">${t('The next start begins a fresh working context. Memories, development, and continuing state are kept.', '下次启动时工作上下文会重新开始。记忆、发展和持续状态都保留。')}</p>`}
+      ${value !== file.data.text && html`<p class="note warn">${t('The next start begins a fresh working context. Memories and continuing state are kept.', '下次启动时工作上下文会重新开始。记忆和持续状态都会保留。')}</p>`}
       ${portrait && html`<${Portrait} draft=${portrait} name=${t('New portrait', '新头像')} />`}
       ${portrait === null && file.data.avatarUrl && html`<p>${t('The current portrait will be removed.', '保存后将清除当前头像。')}</p>`}
       ${value !== file.data.text && html`<${DiffView} before=${file.data.text} after=${value} />`}
@@ -63,67 +59,16 @@ function PersonaFile({ identityName, refresh }) {
   </div>`;
 }
 
-function Folded({ text }) {
-  const [open, setOpen] = useState(false);
-  const long = text.length > 600 || text.split('\n').length > 12;
-  return html`<${Markdown} text=${text} class=${long && !open ? 'folded' : ''} />${long ? html`<button class="link small" aria-expanded=${open} onClick=${() => setOpen(!open)}>${open ? t('Fold', '收起') : t(`Show all ${[...text].length} characters`, `展开全部 ${[...text].length} 字`)}</button>` : null}`;
-}
-
-function Development({ revision, refresh }) {
-  const list = useAsync(signal => api('/api/development', { signal }), [revision]);
-  const [kind, setKind] = useState('');
-  const [query, setQuery] = useState('');
-  const [inspectId, setInspectId] = useState(null);
-  const [dialog, setDialog] = useState(null);
-  const entries = list.data ?? [];
-  const scopeName = distinctNames(entries.map(entry => [entry.scope, scopeLabel(entry)]));
-  const shown = useMemo(() => {
-    const needle = query.trim().toLowerCase();
-    return entries.filter(entry => (!kind || entry.kind === kind) && (!needle || `${entry.title}\n${entry.content}\n${entry.scope}\n${entry.scopeName ?? ''}`.toLowerCase().includes(needle)));
-  }, [entries, kind, query]);
-  if (!list.data) return html`<${Loading} state=${list} />`;
-  const openAction = (type, entry) => {
-    setInspectId(null);
-    setDialog({ type, entry });
-  };
-  const close = () => setDialog(null);
-  const done = () => {
-    setDialog(null);
-    list.reload();
-    refresh?.();
-  };
-  return html`<div class="stack">
-    <div class="row wrap filters">
-      <${Tabs} value=${kind} onChange=${setKind} tabs=${[['', t('All', '全部'), entries.length], ...['habit', 'practice', 'impression'].map(item => [item, memoryKindLabel(item), entries.filter(entry => entry.kind === item).length])]} />
-      <input type="search" placeholder=${t('Search', '搜索')} value=${query} onInput=${event => setQuery(event.currentTarget.value)} />
-      <button class="ghost" onClick=${list.reload}>${t('Refresh', '刷新')}</button>
-      <a class="link small persona-people" href="#/memories/people">${t('People & memories ↗', '查看记忆与人物 ↗')}</a>
-    </div>
-    ${shown.length ? html`<div class="dev-list">${shown.map(entry => html`<article class="dev" key=${entry.id}>
-      <header><${Badge} kind=${memoryKindTone(entry.kind)}>${memoryKindLabel(entry.kind)}<//> <strong>${entry.title}</strong> <span class="scope-tag">${scopeName(entry.scope, scopeLabel(entry))}</span></header>
-      <${Folded} text=${entry.content} />
-      <footer class="row wrap"><span class="muted small mono">${time(entry.createdAt)} · ${t('imp', '重要度')} ${entry.importance} · ${t(`${entry.sources.length} ${entry.sources.length === 1 ? 'source' : 'sources'}`, `${entry.sources.length} 条依据`)}</span>
-        <span class="spacer"></span>
-        <button class="ghost tiny" onClick=${() => setInspectId(entry.id)}>${t('Provenance', '溯源')}</button>
-        <${MemoryActions} entry=${entry} onAction=${openAction} /></footer>
-    </article>`)}</div>` : html`<${Card}><p class="muted small persona-note">${t('Nothing matches this filter.', '当前筛选下没有内容。')}</p><//>`}
-    ${inspectId ? html`<${MemoryDetailModal} revision=${revision} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}
-    ${dialog && html`<${MemoryActionModal} ...${dialog} onClose=${close} onDone=${done} />`}
-  </div>`;
-}
-
 export function PersonaPage({ subtab, detail, live, overview, refresh }) {
-  const revision = useForgetRevision(overview, live);
-  const key = JSON.stringify([revision, overview?.configPath, overview?.config?.hash]);
-  const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt', 'development']);
+  const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt']);
   return html`
-    <${PageHeader} title=${t('Persona & prompt', '人格与提示词')} />
+    <${PageHeader} title=${t('Persona & prompt', '人格与提示词')}>
+      <a class="link small" href="#/memories/habits">${t('View learned habits', '查看养成的习惯')} →</a>
+    <//>
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['file', t('Core persona', '核心人格')],
       ['prompt', t('Behavior', '行为偏好')],
-      ['development', t('Self-development', '自主成长')],
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} refresh=${refresh} identityName=${overview?.identityName} /></div>
-    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>
-    <div hidden=${tab !== 'development'}><${Development} key=${key} revision=${overview?.memoryRevision} refresh=${refresh} /></div>`;
+    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>`;
 }

@@ -20,7 +20,7 @@ async function run(width, height, lang, columns) {
   const configPath = join(dir, 'config.json');
   writeFileSync(join(dir, 'persona.md'), 'Synthetic fixture');
   writeFileSync(configPath, JSON.stringify({
-    uiLanguage: lang, database: 'data/life.sqlite', socket: 'data/control.sock', personaFile: 'persona.md',
+    uiLanguage: lang, timeZone: 'Pacific/Kiritimati', database: 'data/life.sqlite', socket: 'data/control.sock', personaFile: 'persona.md',
     appsDirectory: 'apps', appsDataDirectory: 'data/apps', credentialsFile: 'credentials.json',
     model: { provider: 'openai', id: 'gpt-4o-mini', apiKeyEnv: 'MODEL_API_KEY' },
     apps: { gallery: false, drawing: false },
@@ -37,13 +37,13 @@ async function run(width, height, lang, columns) {
   const app = new WebUi(configPath, token, WebUi.paths(configPath));
   const server = await app.listen('127.0.0.1', 0);
   const base = 'http://127.0.0.1:' + server.address().port;
-  const context = await browser.newContext({ viewport: { width, height }, hasTouch: true, isMobile: width === 375 });
+  const context = await browser.newContext({ timezoneId: 'Pacific/Honolulu', viewport: { width, height }, hasTouch: true, isMobile: width === 375 });
   const page = await context.newPage();
   page.setDefaultTimeout(6000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const dialog = page.getByRole('dialog');
-  const card = title => page.locator('.mem-card, .dev, .diary-card').filter({ hasText: title });
+  const card = title => page.locator('.mem-card, .habit-entry, .diary-card').filter({ hasText: title });
   const button = (container, name) => container.getByRole('button', { name, exact: true });
   const confirm = async () => {
     const save = dialog.locator('.modal-foot .primary');
@@ -83,7 +83,76 @@ async function run(width, height, lang, columns) {
     await button(page, txt('Historical', '历史')).click();
     await row.waitFor();
     assert.equal(await button(row, txt('Restore', '恢复')).count(), 0);
+
+    const actor = 'telegram:user:42';
+    const chatEvents = [];
+    for (let i = 0; i < 9; i++) {
+      chatEvents.push(store.receive({
+        key: randomUUID(), kind: 'message', at: Date.now() - i * 60000, text: txt(`Message ${i}`, `消息 ${i}`), payload: {},
+        source: { platform: 'telegram', accountId: '1', instance: 'tg', conversation: i === 1 ? 'telegram:1:group:3' : 'telegram:1:group:2', conversationType: 'group',
+          conversationName: txt('Garden', '花园'), actor, actorName: txt('Lin', '小林'), own: false, addressed: false, attention: 'normal' },
+      }, true));
+    }
+    // Identically named chats must still filter by canonical scope. The browser and
+    // profile are a calendar day apart, even around midnight.
+    const room = 'conversation:telegram:1:group:2';
+    const prior = store.writeMemory({ kind: 'habit', title: txt('Short replies', '接话一句就够'),
+      content: txt('Reply to every line.', '每句都回。'), importance: 5, sources: [chatEvents[0].id] }, false);
+    const current = store.writeMemory({ ...prior, content: txt('Pick one line.', '只挑一句。'), supersedes: prior.id }, false);
+    const local = store.writeMemory({ kind: 'practice', scope: room, title: txt('Seeds', '种子'),
+      content: txt('Swap seeds.', '交换种子。'), importance: 5, sources: [chatEvents[0].id] }, false);
+    const other = store.writeMemory({ kind: 'practice', scope: 'conversation:telegram:1:group:3', title: txt('Tea', '茶会'),
+      content: txt('Bring tea.', '自带茶水。'), importance: 5, sources: [chatEvents[1].id] }, false);
+    const impression = store.writeMemory({ kind: 'impression', scope: 'person:' + actor, title: txt('Herbs', '香草'),
+      content: txt('Grows herbs.', '爱种香草。'), importance: 5, sources: [chatEvents[0].id] }, false);
+    const reads = [];
+    page.on('request', req => { if (req.url().startsWith(base + '/api/development')) reads.push(req.url()); });
+    await page.goto(base + '/#/persona');
+    await page.locator('.persona-editor').waitFor();
+    assert.equal(await page.getByRole('tab').count(), 2);
+    assert.deepEqual(reads, []);
+    const habits = page.locator('.habit-entry');
+    const loaded = page.waitForResponse(res => res.url().startsWith(base + '/api/development'));
+    await page.locator('a[href="#/memories/habits"]').click();
+    assert.deepEqual((await (await loaded).json()).map(e => e.id).sort(), [current, practice, local, other].map(e => e.id).sort());
+    await card(current.title).waitFor();
+    assert.equal(await habits.count(), 4);
+    assert.equal(await card(impression.title).count(), 0);
+    assert.equal(await page.locator('.habit-entry[open]').count(), 0);
+    const picker = page.locator('.habit-filters select');
+    assert.equal(new Set(await picker.locator('option').allTextContents()).size, 4);
+    await picker.selectOption('global');
+    assert.equal(await habits.count(), 2);
+    await picker.selectOption(room);
+    await card(local.title).waitFor();
+    assert.equal(await habits.count(), 3);
+    assert.equal(await card(other.title).count(), 0);
+    const search = page.locator('.habit-filters input[type=search]');
+    await search.fill(current.content);
+    assert.equal(await habits.count(), 1);
+    await search.fill('');
+    await card(current.title).locator('summary').click();
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await button(card(current.title), txt('Provenance & diffs', '溯源与版本')).click();
+    await dialog.locator('.version-diff').waitFor();
+    await page.keyboard.press('Escape');
+    await card(current.title).locator('a[href^="#/chronicle/"]').click();
+    const change = page.locator('.chron-growth:focus');
+    await change.waitFor();
+    assert.ok((await change.locator('.chron-before').innerText()).includes(prior.content));
+    assert.ok((await change.locator('.chron-prose').innerText()).includes(current.content));
+    await change.locator('a[href^="#/memories/habits/"]').click();
+    await card(current.title).locator('.habit-body').waitFor();
+    await search.fill('no such habit');
+    await page.locator('.empty-box').waitFor();
+    await search.fill(current.title);
+    await card(current.title).waitFor();
+    assert.ok(await search.evaluate(el => document.activeElement === el));
+    await search.fill('');
+
     await page.goto(base + '/#/persona/development');
+    await page.waitForURL(base + '/#/memories/habits');
+    await card(practice.title).locator('summary').click();
     await button(card(practice.title), txt('Retire', '停用')).click();
     await confirm();
     await card(practice.title).waitFor({ state: 'hidden' });
@@ -92,14 +161,6 @@ async function run(width, height, lang, columns) {
     assert.deepEqual(commands, ['weaken', 'retire', 'restore', 'correct', 'retire']);
 
     // A short related-memory list must not leave an empty column beside a long conversation.
-    const actor = 'telegram:user:42';
-    for (let i = 0; i < 9; i++) {
-      store.receive({
-        key: randomUUID(), kind: 'message', at: Date.now() - i * 60000, text: txt(`Message ${i}`, `消息 ${i}`), payload: {},
-        source: { platform: 'telegram', accountId: '1', instance: 'tg', conversation: 'telegram:1:group:2', conversationType: 'group',
-          conversationName: txt('Garden', '花园'), actor, actorName: txt('Lin', '小林'), own: false, addressed: false, attention: 'normal' },
-      }, true);
-    }
     store.writeMemory({ kind: 'experience', title: note.title, content: note.title, importance: 5, subjects: [actor], sources: [source.id] }, false);
     await page.goto(base + '/#/memories/people');
     const activity = page.locator('.people-detail-panel .card:has(.person-message)');

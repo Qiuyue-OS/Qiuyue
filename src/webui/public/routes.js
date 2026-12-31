@@ -41,9 +41,10 @@ export const groups = [
 ].map(group => ({ ...group, items: pages.filter(page => page.group === group.id && !page.parent) }));
 
 export function parseRoute(hash) {
-  const [requested = 'overview', ...rest] = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  const movedTimeline = requested === 'overview' && rest[0] === 'timeline';
-  const head = movedTimeline ? 'now' : requested;
+  const path = hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const moved = path[0] === 'overview' && path[1] === 'timeline' ? ['now', 'timeline']
+    : path[0] === 'persona' && path[1] === 'development' ? ['memories', 'habits'] : null;
+  const [head = 'overview', ...rest] = moved ?? path;
   const page = pages.find(item => item.id === head || item.alias === head) ?? pages.find(item => item.id === 'overview');
   const entryId = page.parent ?? page.id;
   // Standalone editors highlight their parent in the sidebar without joining its section links.
@@ -51,6 +52,6 @@ export function parseRoute(hash) {
   // Keep #/prompt as written, and preserve the suffix when canonicalizing #/plugins.
   const alias = page.alias === head;
   const [subtab = '', detail = ''] = alias && page.aliasTab ? [page.aliasTab] : rest;
-  const replace = movedTimeline ? '#/now/timeline' : alias && !page.aliasTab ? '#/' + [page.id, ...rest].join('/') : undefined;
+  const replace = moved || (alias && !page.aliasTab) ? '#/' + [page.id, ...rest].join('/') : undefined;
   return { page, entryId, sections, subtab, detail, replace };
 }

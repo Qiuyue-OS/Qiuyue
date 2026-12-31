@@ -23,13 +23,3 @@
 .pack-meta img { object-fit: cover; border-radius: var(--radius-field); }
 .pack-notes { margin-top: var(--space-small); max-height: 9em; overflow: auto; white-space: pre-wrap; }
 .pack-draft { height: clamp(180px, 32vh, 430px); margin-top: var(--space-compact); line-height: 1.65; font-size: var(--type-label); }
-
-.dev-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius-card); padding: 0 var(--space-block); background: var(--panel); box-shadow: var(--shadow-card); }
-.dev { padding: var(--space-card) 0; border-bottom: 1px solid var(--line); min-width: 0; }
-.dev:last-child { border: 0; }
-.dev header { display: flex; gap: var(--space-button); align-items: baseline; flex-wrap: wrap; }
-.dev p { font-size: var(--type-label); }
-.dev footer { flex-wrap: wrap; }
-.folded { max-height: 15em; overflow: hidden; mask-image: linear-gradient(to bottom, black 68%, transparent); }
-
-.persona-people { margin-left: auto; }

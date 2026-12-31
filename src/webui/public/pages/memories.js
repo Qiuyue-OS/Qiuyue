@@ -2,10 +2,10 @@ import { Choice } from '../choice.js';
 import { ShareCard } from '../life/share.js';
 import { distinctNames } from '../feed-model.js';
 import { TechnicalField } from '../technical-details.js';
-import { useForgetRevision } from './chronicle.js';
+import { calendar, useForgetRevision } from './chronicle.js';
 import { useSection } from '../navigation.js';
 import {
-  ago, api, Badge, Card, confirmAction, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useState,
+  ago, api, Badge, Card, confirmAction, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useRef, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { Markdown } from '../markdown.js';
@@ -398,6 +398,86 @@ function PeopleDirectory({ initialPerson, onInspect, onAction, onCaptureReplay, 
   </div>`;
 }
 
+function HabitEntry({ entry, scope, clock, onInspect, onAction, target }) {
+  const [open, setOpen] = useState(false);
+  const count = entry.sources.length;
+  return html`<details class="habit-entry" ref=${target} onToggle=${event => setOpen(event.currentTarget.open)}>
+    <summary>
+      <strong>${entry.title || t('Untitled memory', '未命名记忆')}</strong>
+      <span class="scope-tag">${scope}</span>
+    </summary>
+    ${open && html`<div class="habit-body">
+      <${Markdown} text=${entry.content} />
+      <div class="row wrap small muted">
+        <a href=${`#/chronicle/${clock.day(entry.createdAt)}/${encodeURIComponent(entry.id)}`}>${t('View in life chronicle', '查看当时的生活记录')} →</a>
+        <span>${clock.moment(entry.createdAt)} · ${t('Importance', '重要度')} ${entry.importance} · ${t(plural(count, 'source', 'sources'), `${count} 条依据`)}</span>
+        <div class="row wrap habit-actions">
+          <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance & diffs', '溯源与版本')}</button>
+          <${MemoryActions} entry=${entry} onAction=${onAction} />
+        </div>
+      </div>
+    </div>`}
+  </details>`;
+}
+
+function HabitsAndPractices({ identityName, timeZone, detail, onInspect, onAction, version }) {
+  const state = useAsync(signal => api('/api/development?includeImpressions=false', { signal }), [version]);
+  const [query, setQuery] = useState('');
+  const [chosenScope, setChosenScope] = useState('');
+  const clock = useMemo(() => calendar(timeZone), [timeZone]);
+  const target = useRef(null);
+  // Focus once on return from the chronicle. Filtering must keep focus in the search box.
+  useEffect(() => {
+    if (!target.current) return;
+    target.current.open = true;
+    target.current.querySelector('summary').focus();
+  }, [detail, Boolean(state.data)]);
+  if (!state.data) return html`<${Loading} state=${state} />`;
+  const entries = state.data;
+  const scopes = new Map(entries.map(entry => [entry.scope, scopeLabel(entry)]));
+  const scope = chosenScope === 'global' || scopes.has(chosenScope) ? chosenScope : '';
+  const name = distinctNames(scopes);
+  const rooms = [...scopes].filter(([ref]) => ref !== 'global').map(([ref, label]) => [ref, name(ref, label)])
+    .sort((a, b) => a[1].localeCompare(b[1]));
+  const needle = query.trim().toLowerCase();
+  const visible = entries.filter(entry =>
+    (!scope || entry.scope === 'global' || entry.scope === scope) &&
+    (!needle || [entry.title, entry.content, entry.scope, scopes.get(entry.scope)].join('\n').toLowerCase().includes(needle)));
+  const groups = [
+    ['habit', 'spark', t(`${identityName}’s habits`, `${identityName}的习惯`)],
+    ['practice', 'people', t('Shared practices', '大家的惯例')],
+  ];
+  const search = t('Search habits or practices', '搜索习惯或惯例');
+  return html`<div class="stack">
+    <div class="row wrap habit-filters">
+      <span class="small muted">${t('Scope', '查看范围')}</span>
+      <${Choice} mode="search" compact aria-label=${t('Scope', '查看范围')} value=${scope}
+        onChange=${event => setChosenScope(event.currentTarget.value)}>
+        <option value="">${t('All scopes', '全部范围')}</option>
+        <option value="global">${t('Global only', '仅全局')}</option>
+        ${rooms.map(([ref, label]) => html`<option key=${ref} value=${ref}>${label}</option>`)}
+      <//>
+      <div class="search-field">
+        <${Icon} name="search" />
+        <input type="search" aria-label=${search} placeholder=${search} value=${query}
+          onInput=${event => setQuery(event.currentTarget.value)} />
+      </div>
+      <button class="ghost icon" aria-label=${t('Refresh', '刷新')} disabled=${state.loading} onClick=${state.reload}><${Icon} name="refresh" /></button>
+    </div>
+    ${groups.map(([kind, icon, heading]) => {
+      const group = visible.filter(entry => entry.kind === kind);
+      return group.length ? html`<${Card} key=${kind} class="habit-group" title=${html`<span class="row"><${Icon} name=${icon} />${heading} <span class="muted small">${group.length}</span></span>`}>
+        ${group.map(entry => html`<${HabitEntry} key=${entry.id} entry=${entry} clock=${clock}
+          scope=${name(entry.scope, scopes.get(entry.scope))} target=${detail === encodeURIComponent(entry.id) ? target : null}
+          onInspect=${onInspect} onAction=${onAction} />`)}
+      <//>` : null;
+    })}
+    ${!visible.length && html`<${Card}><${EmptyState} icon=${html`<${Icon} name="spark" />`}
+      title=${entries.length ? t('No matching habits or practices', '没有符合条件的习惯或惯例') : t('No habits or practices yet', '还没有养成习惯或记下惯例')}
+      action=${entries.length ? html`<button onClick=${() => { setQuery(''); setChosenScope(''); }}>${t('Clear filters', '清除筛选')}</button>` : null} /><//>`}
+  </div>`;
+}
+
 function AllMemoriesExplorer({ onInspect, onAction, version }) {
   const [queryInput, setQueryInput] = useState('');
   const [query, setQuery] = useState('');
@@ -507,8 +587,8 @@ export function MemoriesPage(props) {
   return html`<${MemoriesView} key=${key} ...${props} />`;
 }
 
-function MemoriesView({ overview, subtab, refresh, initialPerson }) {
-  const [tab, setTab] = useSection('memories', subtab, ['diary', 'people', 'all']);
+function MemoriesView({ overview, subtab, detail, refresh, initialPerson }) {
+  const [tab, setTab] = useSection('memories', subtab, ['diary', 'people', 'habits', 'all']);
   const [localVersion, setVersion] = useState(0);
   const version = JSON.stringify([overview?.memoryRevision, localVersion]);
   const [inspectId, setInspectId] = useState(null);
@@ -533,10 +613,12 @@ function MemoriesView({ overview, subtab, refresh, initialPerson }) {
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['diary', t('Diary timeline', '日记时间轴')],
       ['people', t('People & impressions', '人物与印象')],
+      ['habits', t('Habits & practices', '习惯与惯例')],
       ['all', t('All memories', '全部记忆')],
     ]} />
     ${tab === 'diary' ? html`<${DiaryTimeline} onInspect=${setInspectId} onAction=${openAction} version=${version} identityName=${identityName} />` : null}
     ${tab === 'people' ? html`<${PeopleDirectory} initialPerson=${initialPerson} onInspect=${setInspectId} onAction=${openAction} onCaptureReplay=${setReplaySeed} onChanged=${bump} daemonRunning=${Boolean(overview?.daemon?.running)} version=${version} identityName=${identityName} />` : null}
+    ${tab === 'habits' ? html`<${HabitsAndPractices} identityName=${identityName} timeZone=${overview?.timeZone} detail=${detail} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
     ${tab === 'all' ? html`<${AllMemoriesExplorer} onInspect=${setInspectId} onAction=${openAction} version=${version} />` : null}
 
     ${inspectId ? html`<${MemoryDetailModal} revision=${version} id=${inspectId} onClose=${() => setInspectId(null)} onSelectMemory=${setInspectId} onAction=${openAction} />` : null}

@@ -8,7 +8,8 @@ type MemoryContext = Pick<Services, 'current' | 'reader' | 'control'> & {
 };
 
 export function registerMemory(routes: Routes, ctx: MemoryContext) {
-  routes.on('GET', '/api/development', () => ctx.reader().development());
+  routes.on('GET', '/api/development', ({ url }) =>
+    ctx.reader().development(url.searchParams.get('includeImpressions') === 'false' ? ['habit', 'practice'] : undefined));
   routes.on('GET', '/api/memories', ({ url }) => {
     const activeRaw = url.searchParams.get('active');
     const active = activeRaw === 'inactive' || activeRaw === 'all' ? activeRaw : 'active';

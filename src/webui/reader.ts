@@ -692,8 +692,8 @@ export class LifeReader {
     return this.read(db => readDaemonActivity(db, now, alive), { reviewing: undefined, lastTrace: undefined, callStarting: false });
   }
   /** The digital life's own development in use, by kind and scope (ADR-0012). */
-  development(): (Memory & { scopeName?: string })[] {
-    return this.read(db => readDevelopmentMemories(db), []);
+  development(kinds?: readonly DevelopmentKind[]): (Memory & { scopeName?: string })[] {
+    return this.read(db => readDevelopmentMemories(db, kinds), []);
   }
   /** A memory with full provenance: older versions it replaced, newer versions that replaced it, dependents citing it, and recall stats. */
   memory(memoryId: string, secrets: readonly string[] = []) {

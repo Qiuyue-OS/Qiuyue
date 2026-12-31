@@ -207,6 +207,13 @@ test('memories explorer, provenance chains, diary timeline, and people aggregati
   assert.equal(fictionOnly.body.items.length, 1);
   assert.equal(fictionOnly.body.items[0].id, seeded.noteFiction.id);
 
+  // The habits tab skips personal impressions. Older clients still get all three kinds by default.
+  const development = await call('/api/development');
+  assert.ok(development.body.some((entry: { kind: string }) => entry.kind === 'impression'));
+  const habits = await call('/api/development?includeImpressions=false');
+  assert.equal(habits.body.length, 1);
+  assert.equal(habits.body[0].kind, 'habit');
+
   // 2. Full provenance chain inspection
   const detailV2 = await call(`/api/memory/${encodeURIComponent(seeded.noteV2.id)}`);
   assert.equal(detailV2.status, 200);

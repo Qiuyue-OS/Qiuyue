@@ -164,8 +164,8 @@ export function readScopeName(db: DatabaseSync, scope: string): string | undefin
 }
 
 /** Active development memories with resolved human-readable scope names (ADR-0012). */
-export function readDevelopmentMemories(db: DatabaseSync): (Memory & { scopeName?: string })[] {
-  return db.prepare(`SELECT * FROM memories WHERE active=1 AND kind IN (${developmentKinds.map(() => '?').join(',')}) ORDER BY kind, scope, created_at DESC`).all(...developmentKinds).map(row => {
+export function readDevelopmentMemories(db: DatabaseSync, kinds = developmentKinds): (Memory & { scopeName?: string })[] {
+  return db.prepare(`SELECT * FROM memories WHERE active=1 AND kind IN (${kinds.map(() => '?').join(',')}) ORDER BY kind, scope, created_at DESC`).all(...kinds).map(row => {
     const memory = readMemoryRow(db, row);
     return { ...memory, ...(memory.scope ? { scopeName: readScopeName(db, memory.scope) } : {}) };
   });

@@ -202,7 +202,7 @@ function GrowthEntry({ item, onInspect, clock }) {
   return html`<div>
     <h3>${item.title} <span class="small muted">${changes[item.change]}</span></h3>
     ${item.previous ? html`<div class="chron-before">${t('Before', '原先')} · ${item.previous}</div>` : null}
-    <p class="chron-prose">${item.content}</p>
+    <p class="chron-prose">${item.previous ? t('Revised to · ', '改为 · ') : ''}${item.content}</p>
     ${item.sourcePreviews.length ? html`<details class="chron-more">
       <summary>${t('External evidence', '外部证据')} · ${item.sourcePreviews.length}</summary>
       ${item.sourcePreviews.map(source => html`<blockquote key=${source.id}>
@@ -254,7 +254,7 @@ function EntryBody({ instanceMeta, item, onInspect, onPreviewDrawing, clock }) {
   }
 }
 
-function Timeline({ instanceMeta, items, clock }) {
+function Timeline({ instanceMeta, items, clock, target }) {
   const [inspect, setInspect] = useState(null);
   const [previewDrawing, setPreviewDrawing] = useState(null);
   const labels = { rest: t('Rest', '休息'), life_wake: t('Life wake', '生活唤醒'), online: t('Online activity', '线上探索'),
@@ -269,6 +269,7 @@ function Timeline({ instanceMeta, items, clock }) {
       <article>
         <header><strong>${item.kind === 'growth' ? memoryKindLabel(item.memoryKind) : labels[item.kind]}</strong><${Origin} item=${item} /></header>
         <${EntryBody} instanceMeta=${instanceMeta} item=${item} onInspect=${setInspect} onPreviewDrawing=${setPreviewDrawing} clock=${clock} />
+        ${item === target && html`<a class="small" href=${`#/memories/habits/${encodeURIComponent(item.memoryId)}`}>${t('Back to habits & practices', '返回习惯与惯例')} →</a>`}
       </article>
     </li>`)}
   </ol>
@@ -359,15 +360,15 @@ export function useCurrentLive(overview, snapshot) {
   return { revision, live };
 }
 
-export function ChroniclePage({ sections, subtab, live, overview }) {
+export function ChroniclePage({ sections, subtab, detail, live, overview }) {
   const revision = useForgetRevision(overview, live);
   const [includeFiction, setIncludeFiction] = useState(true);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState(detail ? 'writing' : 'all');
   const [newest, setNewest] = useState(false);
   // Discard both reads and the inspectors immediately, retaining only view preferences.
   return html`<h1 tabindex="-1">${t('Life chronicle', '生活记录')}</h1>
     ${sections}
-    <${ChronicleView} instanceMeta=${overview?.instanceMeta} key=${revision} ...${{ subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
+    <${ChronicleView} instanceMeta=${overview?.instanceMeta} key=${revision} ...${{ subtab, detail, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }} />`;
 }
 
 // The first callback runs before paint. Give the committed view a frame before
@@ -479,7 +480,7 @@ function useDays(refresh, waiting) {
   return { ...days, reload: () => setResult({}) };
 }
 
-function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
+function ChronicleView({ instanceMeta, subtab, detail, includeFiction, setIncludeFiction, filter, setFilter, newest, setNewest }) {
   const [exporting, setExporting] = useState(false);
   const [revision, setRevision] = useState(0);
   const refresh = () => setRevision(value => value + 1);
@@ -499,6 +500,16 @@ function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction
   const clock = useMemo(() => report ? calendar(report.summary.timeZone, day) : null, [day, report?.summary.timeZone]);
   const items = report?.items.filter(item => !(partial && item.kind === 'rest') && (filter === 'all' || category(item.kind) === filter)) ?? [];
   if (newest) items.reverse();
+  // Link to the write itself, not a later retirement or restoration of the same memory.
+  const target = detail && items.find(item => item.kind === 'growth' && item.memoryKind !== 'impression' && encodeURIComponent(item.id) === detail);
+  const focused = useRef(null);
+  useLayoutEffect(() => {
+    if (!detail) focused.current = null;
+    if (target && focused.current !== detail) {
+      focused.current = detail;
+      document.getElementById(`chron-entry-${items.indexOf(target)}`)?.focus();
+    }
+  }, [detail, target]);
   return html`<div class="chronicle">
     <div class="chron-toolbar">
       <${DateNavigator} day=${day} today=${report?.today} days=${days} loading=${state.loading} onReload=${refresh}
@@ -522,7 +533,7 @@ function ChronicleView({ instanceMeta, subtab, includeFiction, setIncludeFiction
           <button class="tiny ghost" onClick=${() => setNewest(value => !value)}>${newest ? t('↓ Newest first', '↓ 从晚到早') : t('↑ Oldest first', '↑ 从早到晚')}</button>
         </div>
         ${partial ? null : html`<${HourStrip} items=${items} clock=${clock} />`}
-        <${Timeline} instanceMeta=${instanceMeta} items=${items} clock=${clock} />
+        <${Timeline} instanceMeta=${instanceMeta} items=${items} clock=${clock} target=${target} />
       ` : partial ? null : report.items.length || !includeFiction ? html`
         <${EmptyState} icon=${html`<${Icon} name="search" />`} title=${t('No entries match these filters', '当前筛选下没有记录')}
           action=${html`<button onClick=${() => { setFilter('all'); setIncludeFiction(true); }}>${t('Show everything', '查看全部')}</button>`} />
