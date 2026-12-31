@@ -317,8 +317,17 @@ async function drafts() {
   await page.locator('.app-card').filter({ hasText: 'Local Chat' }).getByText('Configure', { exact: true }).click();
   const dialog = page.getByRole('dialog');
   await testDraft('apps', dialog.getByRole('textbox', { name: 'Default Room ID' }), dialog.getByRole('link', { name: 'Group participation' }));
-  await page.locator('.participation-target select').selectOption('');
-  await testDraft('participation/local/desk', page.getByLabel('Exact conversation reference'), page.locator('.page-sections a[href="#/apps"]'));
+  const picker = page.locator('.participation-target select');
+  const manual = page.getByLabel('Exact conversation reference');
+  await picker.focus();
+  await picker.selectOption('');
+  await manual.waitFor();
+  const outlineBottom = await picker.evaluate(select => {
+    const style = getComputedStyle(select);
+    return select.getBoundingClientRect().bottom + parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+  });
+  assert.ok((await manual.boundingBox()).y > outlineBottom, 'Manual input must clear the conversation picker’s focus outline');
+  await testDraft('participation/local/desk', manual, page.locator('.page-sections a[href="#/apps"]'));
   await page.goto(base + '/#/config');
   await testDraft('config', page.getByLabel('Display name', { exact: true }), page.locator('.page-sections a[href="#/access"]'));
   await testDraft('access', page.getByLabel('Device name', { exact: true }), page.locator('.page-sections a[href="#/config"]'));

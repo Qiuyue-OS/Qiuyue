@@ -38,6 +38,7 @@
   text-overflow: ellipsis;
   min-height: 44px;
 }
+.participation-target select + input { margin-top: var(--space-field); }
 .participation-target input::placeholder { color: var(--pencil); }
 .participation .participation-target input[aria-invalid=true] { border-color: var(--participation-invalid); }
 .participation-target :is(code, small, div), .participation-rule, .participation-status {
