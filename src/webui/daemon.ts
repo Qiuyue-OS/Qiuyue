@@ -8,6 +8,7 @@ import { callControl } from '../control.js';
 import { followDisplay } from '../display-client.js';
 import type { DisplayChange, DisplayItem, DisplayStatus } from '../monitor.js';
 import { errorText } from '../domain.js';
+import { isFamilyTimeoutOption } from '../network-defaults.js';
 import { sameConfigPath } from '../platform-io.js';
 import { alive } from './process.js';
 import type { LifeReader } from './reader.js';
@@ -145,6 +146,11 @@ function forwardableExecArgv(raw: readonly string[]): string[] {
   for (let i = 0; i < raw.length; i++) {
     const arg = raw[i]!;
     if (arg === '--use-env-proxy' || arg.startsWith('--inspect')) continue;
+    if (isFamilyTimeoutOption(arg)) {
+      result.push(arg);
+      if (!arg.includes('=') && raw[i + 1]) result.push(raw[++i]!);
+      continue;
+    }
     // The managed child runs in the profile directory, outside this
     // checkout. Resolve the source loader here before changing cwd.
     if (arg === '--import=tsx' || (arg === '--import' && raw[i + 1] === 'tsx')) {
