@@ -141,17 +141,16 @@ function Pursuits({ pursuits = [], clock }) {
   const [expanded, setExpanded] = useState(false);
   if (!pursuits.length) return null;
   return html`<section class="now-pursuits">
-    <header><h2>${t('In progress', '持续在做的事')}</h2></header>
-    ${(expanded ? pursuits : pursuits.slice(0, 3)).map(item => html`<div key=${item.id} class="now-project">
-      <${Icon} name="bookmark" /><div>
-        <div class="row wrap"><strong dir="auto">${item.title}</strong>
-          ${item.fictional && html`<${Badge} kind="warn">${t('Fiction', '虚构')}<//>`}
-          ${Number.isFinite(item.updatedAt) && html`<a class="small" href=${'#/chronicle/' + clock.day(item.updatedAt)}>
-            ${t('Updated', '更新于')} ${clock.moment(item.updatedAt)}</a>`}
-        </div>
-        <p dir="auto">${item.progress}</p>
-      </div>
-    </div>`)}
+    <h2><${Icon} name="bookmark" />${t('In progress', '持续在做的事')}</h2>
+    ${(expanded ? pursuits : pursuits.slice(0, 3)).map(item => html`<details key=${item.id} class="now-project">
+      <summary>
+        <bdi>${item.title}</bdi>
+        ${item.fictional && html`<${Badge} kind="warn">${t('Fiction', '虚构')}<//>`}
+      </summary>
+      <p dir="auto">${item.progress}</p>
+      ${Number.isFinite(item.updatedAt) && html`<a class="small" href=${'#/chronicle/' + clock.day(item.updatedAt)}>
+        ${t('Updated', '更新于')} ${clock.moment(item.updatedAt)}</a>`}
+    </details>`)}
     <${More} count=${pursuits.length - 3} expanded=${expanded} toggle=${() => setExpanded(!expanded)} />
   </section>`;
 }
@@ -181,6 +180,7 @@ export function NowPage(props) {
         <${Link} to=${day ? '#/chronicle/' + day : '#/chronicle'}>${t('Browse by date', '按日回看')}<//>
       </header>
       ${activity && html`<div class="now-current"><${Icon} name="pulse" /><bdi>${activity}</bdi></div>`}
+      ${status && html`<${Pursuits} pursuits=${status.pursuits} clock=${clock} />`}
       <${Tabs} value=${tab} onChange=${setTab} tabs=${[
         ['recent', t('Recent', '最近动态')], ['today', t('Today', '今天')],
         ['yesterday', t('Yesterday', '昨天')], ['timeline', t('All activity', '全部动态')],
@@ -201,6 +201,5 @@ export function NowPage(props) {
       </section>
       ${status && html`<${Upcoming} wakes=${status.wakes} clock=${clock} today=${today} />`}
     </div>
-    ${status && html`<${Pursuits} pursuits=${status.pursuits} clock=${clock} />`}
   </div>`;
 }

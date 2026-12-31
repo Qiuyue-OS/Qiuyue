@@ -318,7 +318,8 @@ test('Now orders plans by profile date, preserves tied commitments and hides out
   assert.doesNotMatch(root.textContent!, /Earlier activity|Removed|Progress 3/);
   assert.deepEqual([...root.querySelectorAll('.now-plan time')].map(node => node.textContent), ['23:57', '00:00', '00:00', '00:01']);
   assert.match(root.querySelector('.now-upcoming')!.textContent!, /Queued.*Early plan.*Tomorrow.*2027-01-01.*First promise.*Second promise.*Rest/s);
-  assert.match(root.querySelector('.now-project')!.textContent!, /Fiction/);
+  assert.ok(root.querySelector('.now-activity .now-pursuits ~ .tabs'));
+  assert.match(root.querySelector('.now-project summary')!.textContent!, /Project 0.*Fiction/s);
   assert.ok(root.querySelector('.now-project a[href="#/chronicle/2026-12-31"]'));
   await click('.now-pursuits .now-more');
   assert.match(root.textContent!, /Progress 3/);
@@ -356,6 +357,7 @@ test('only the verified life projection can populate either feed, including on e
   const display = (tab: string) => show(html`<${NowPage} overview=${profile} live=${snapshot} subtab=${tab} />`);
   await display('recent');
   assert.match(root.textContent!, /Autonomous reading/);
+  assert.equal(root.querySelector('.now-pursuits'), null);
   assert.doesNotMatch(root.textContent!, /Incoming chat|Recent actions/);
   await display('timeline');
   await click('.autonomous-feed button.ghost');
