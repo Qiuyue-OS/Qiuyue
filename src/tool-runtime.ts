@@ -1,5 +1,4 @@
 import type { MessageDispatch } from './store/messages.js';
-import type { QuerySources } from './app-sdk.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { callTimer, waitFor } from './async.js';
@@ -7,10 +6,10 @@ import { ui } from './ui-language.js';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { TSchema } from 'typebox';
 import type { Config } from './config.js';
-import type { Action, EnvironmentEvent, Memory } from './domain.js';
+import type { EnvironmentEvent, Memory } from './domain.js';
 import { Store, type RevisionReach } from './store.js';
-import { ActionNotDispatchedError, definitelyFailed, nativeErrorResult, nativeToolName, type NativeActionDefinition } from './platform.js';
-import type { AppActivitySummary, EventMedia, MediaLocation } from './app-sdk.js';
+import { ActionNotDispatchedError, definitelyFailed, nativeErrorResult, type NativeActionDefinition } from './platform.js';
+import type { AppActionResult, AppActivitySummary, EventMedia, MediaLocation, QuerySources } from './app-sdk.js';
 import { fetchImage, publicFetch, publicTarget } from './web.js';
 import { mediaModality, mediaSeconds, mediaTokens, pdfPages, type ContentBlock, type MediaContent, type MediaModality } from './media.js';
 import { linkMediaUses } from './app-resources.js';
@@ -24,12 +23,6 @@ function activitySummary({ kind, title, firstPage }: AppActivitySummary): AppAct
     throw new Error('Invalid App activity summary.');
   }
   return { kind, title: title.trim().replace(/\s+/g, ' ').slice(0, 240), ...(firstPage === undefined ? {} : { firstPage }) };
-}
-
-export interface AdapterInfo {
-  readonly instance: string;
-  readonly platform: string;
-  readonly accountId: string;
 }
 
 export interface PluginTool extends AgentTool {
@@ -224,12 +217,9 @@ export async function watchEventMedia(limits: MediaLimits, source: ToolMedia, op
 export interface ToolExtensions {
   mediaFields?(tool: string): ReadonlySet<string> | undefined;
   resolveMedia(value: unknown, actionName?: string, uses?: Set<string>): unknown;
-  decorate(original: AgentTool, runtime: ToolRuntime): AgentTool;
   nativeDefinition(name: string): NativeActionDefinition;
   nativeAllowed(name: string): boolean;
-  hasNativeAllowed(name: string): boolean;
   nativeExecute(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> | undefined;
-  adapters(): readonly AdapterInfo[];
   chatTarget(tool: string, args: unknown, staleOnly?: boolean): string | undefined;
   chatAction?(tool: string): boolean | undefined;
   messageAction?(tool: string, args: Record<string, unknown>): MessageDispatch | undefined;
@@ -238,12 +228,9 @@ export interface ToolExtensions {
 }
 const emptyExtensions: ToolExtensions = {
   resolveMedia: value => value,
-  decorate: original => original,
   nativeDefinition: name => { throw new Error(`Unknown native interface: ${name}`); },
   nativeAllowed: name => { throw new Error(`Unknown native interface: ${name}`); },
-  hasNativeAllowed: () => false,
   nativeExecute: () => undefined,
-  adapters: () => [],
   chatTarget: () => undefined,
   images: () => [],
   media: () => [],
@@ -349,31 +336,65 @@ export function ensureCurrent(store: Store, context: ThoughtContext, signal?: Ab
   if (settings.paused || context.generation !== settings.generation) throw new Error('The run is paused or management state changed; a new reasoning run is required.');
   if (context.lifeOnly && !settings.lifeEnabled) throw new Error('Autonomous life is disabled.');
 }
-export const errorResult = nativeErrorResult;
-/** What a tool learns of its action: the receipt, not the ledger row, whose source list alone can run to tens of kilobytes. */
-const receipt = ({ id, status, result }: Action) => ({ id, status, result });
 /** What a tool answers with. Pi's result type knows text and images; audio, video and documents pass through its loop as they are (ADR-0029). */
 export type ToolResult = Omit<AgentToolResult<any>, 'content'> & { content: ContentBlock[] };
 export const jsonResult = (result: unknown): AgentToolResult<any> => ({ content: [{ type: 'text', text: JSON.stringify(result) }], details: {} });
 
+interface ActionRequest {
+  kind: string;
+  args: Record<string, unknown>;
+  key?: string;
+  conversation?: string;
+  chatAction?: boolean;
+  message?: MessageDispatch;
+  mediaFields?: ReadonlySet<string>;
+}
+
+export interface ToolAction {
+  readonly id: string;
+  /** Set immediately before control passes to code that may perform a write. */
+  dispatchedOperation?: string;
+  conversation?: string;
+  /** A wrapper may return its own result while the provider owns the message IDs. */
+  binding?: (result: unknown) => MessageDispatch;
+}
+
 // One deadline follows the model's call through nested operations. Parallel calls never share receipts.
-interface TrackedAction { dispatched: () => boolean; settledByTimeout: boolean }
-interface AppToolCall { actions?: Map<string, TrackedAction> }
+interface TrackedAction extends ToolAction { settledByTimeout?: boolean }
+interface AppToolCall { actions?: TrackedAction[] }
 const appCall = new AsyncLocalStorage<AppToolCall>();
 
-/** Only a timeout that settled this row can suppress a late unknown. Definite results still reach the ledger. */
-export function trackToolAction(store: Store, id: string, dispatched: () => boolean) {
-  const action = { dispatched, settledByTimeout: false };
-  appCall.getStore()?.actions?.set(id, action);
-  return (status: Action['status'], result: unknown, conversation?: string, message?: MessageDispatch) => {
-    if (action.settledByTimeout && status === 'unknown') return;
-    store.finishAction(id, status, result, conversation, message);
-  };
+/** One ledger entry, dispatch state and deadline for every external write (ADR-0008). */
+export async function runToolAction(
+  store: Store, thought: ThoughtContext | undefined, hourlyLimit: number | null,
+  request: ActionRequest, perform: (action: ToolAction) => Promise<unknown>,
+): Promise<AppActionResult> {
+  const { kind, args, conversation, chatAction, message, mediaFields } = request;
+  const key = request.key ?? `${kind}:${crypto.randomUUID()}`;
+  const { action, fresh } = store.beginAction(key, kind, args, [...thought?.sources ?? []], [...thought?.triggers ?? []],
+    hourlyLimit, conversation, chatAction, message, mediaFields);
+  if (fresh) {
+    const attempt: TrackedAction = { id: action.id, conversation };
+    appCall.getStore()?.actions?.push(attempt);
+    try {
+      const result = await perform(attempt);
+      store.finishAction(action.id, 'success', result, attempt.conversation, attempt.binding?.(result) ?? message);
+    } catch (error) {
+      const failed = attempt.dispatchedOperation === undefined || definitelyFailed(error, attempt.dispatchedOperation);
+      // A late definite result can settle the row. Keep an existing timeout over another unknown.
+      if (failed || !attempt.settledByTimeout) {
+        store.finishAction(action.id, failed ? 'failed' : 'unknown', nativeErrorResult(error));
+      }
+    }
+  }
+  // Return the committed receipt, without the ledger's source graph or deduplication key.
+  const { id, status, result } = fresh ? store.actionById(action.id)! : action;
+  return { outcome: { id, status, result }, reused: !fresh };
 }
 
 /** Shared execution rules for built-in and plugin tools. Plugins never create their own action receipts. */
 export class ToolRuntime {
-  constructor(readonly config: Config, readonly store: Store, readonly context: () => ThoughtContext, private extensions: ToolExtensions = emptyExtensions, private namespace?: string) {}
+  constructor(readonly config: Config, readonly store: Store, readonly context: () => ThoughtContext, private readonly extensions: ToolExtensions = emptyExtensions) {}
   async executeAppTool(tool: PluginTool, ...[id, args, parent, update]: Parameters<AgentTool['execute']>) {
     const ms = this.config.limits.toolTimeoutMs;
     if (ms == null) {
@@ -382,7 +403,7 @@ export class ToolRuntime {
     }
     const controller = new AbortController();
     const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
-    const actions = new Map<string, TrackedAction>();
+    const actions: TrackedAction[] = [];
     const scope: AppToolCall = { actions };
     const timer = callTimer(ms, () => controller.abort(new Error(ui(
       `The app tool timed out after ${ms} ms.`, `应用工具等待 ${ms} 毫秒后超时。`,
@@ -394,10 +415,11 @@ export class ToolRuntime {
     } catch (error) {
       if (tool.readOnly || !controller.signal.aborted) throw error;
       // Let immediate abort handlers report a definite outcome before taking the receipt snapshot.
-      if (actions.size) await nextTurn();
+      if (actions.length) await nextTurn();
       const unsent = ui('No external action was dispatched.', '没有发出对外操作。');
       const outcomes = [];
-      for (const [actionId, tracked] of actions) {
+      for (const tracked of actions) {
+        const actionId = tracked.id;
         const action = this.store.actionById(actionId);
         if (!action) continue;
         if (action.status !== 'pending') {
@@ -405,7 +427,7 @@ export class ToolRuntime {
           outcomes.push({ id: actionId, status: action.status });
           continue;
         }
-        const sent = tracked.dispatched();
+        const sent = tracked.dispatchedOperation !== undefined;
         const status = sent ? 'unknown' : 'failed';
         const note = sent ? ui('Outcome unknown. Verify before retrying.', '结果未知，请先核实再重试。') : unsent;
         const result = { message: `${error instanceof Error ? error.message : error} ${note}` };
@@ -426,32 +448,17 @@ export class ToolRuntime {
       scope.actions = undefined;
     }
   }
-  scoped(instance: string) { return new ToolRuntime(this.config, this.store, this.context, this.extensions, instance); }
-  private name(name: string) { return this.namespace ? nativeToolName(this.namespace, name) : name; }
   private dispatch(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
-    const result = this.extensions.nativeExecute(this.name(name), args, signal);
+    const result = this.extensions.nativeExecute(name, args, signal);
     if (!result) throw new ActionNotDispatchedError(`Unknown native interface: ${name}`);
     return result;
   }
-  adapters() { return this.extensions.adapters(); }
-  resolveMedia(value: unknown, actionName?: string): unknown { return this.extensions.resolveMedia(value, actionName ? this.name(actionName) : undefined); }
   resolveEventImage(args: { id: string; index?: number; url?: string }, loadUrl?: typeof fetchImage): ResolvedEventImage { return resolveEventImage(this.store, this.extensions, args, loadUrl); }
   resolveEventMedia(args: { id: string; index?: number }) { return resolveEventMedia(this.store, this.extensions, args); }
-  decorate(tool: AgentTool): AgentTool {
-    const decorated = this.extensions.decorate({ ...tool, name: this.name(tool.name) }, this);
-    return { ...decorated, name: tool.name };
-  }
   check(signal?: AbortSignal) {
     const thought = this.context();
     ensureCurrent(this.store, thought, signal);
     thought.checkTool?.();
-  }
-  allowed(name: string) { return this.extensions.nativeAllowed(this.name(name)); }
-  hasAllowed(name: string) { return this.extensions.hasNativeAllowed(this.name(name)); }
-  definition(name: string) {
-    const definition = this.extensions.nativeDefinition(this.name(name));
-    if (!definition) throw new Error(`Unknown native interface: ${name}`);
-    return definition;
   }
   tool(
     name: string,
@@ -560,35 +567,27 @@ export class ToolRuntime {
   }
   async query(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     this.check(signal);
-    if (!this.allowed(name)) throw new Error('The operator has not enabled this native interface.');
+    if (!this.extensions.nativeAllowed(name)) throw new Error('The operator has not enabled this native interface.');
     const result = await this.dispatch(name, args, signal);
     this.check(signal);
     return result;
   }
-  /** Preparation may read through query; only dispatch can perform the recorded external action. */
-  async action(name: string, args: Record<string, unknown>, perform: (dispatch: (name: string, args: Record<string, unknown>) => Promise<unknown>) => Promise<unknown>, signal?: AbortSignal, failure = errorResult, conversation?: string) {
+  async action(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     this.check(signal);
-    const target = () => conversation ?? this.extensions.chatTarget?.(this.name(name), args);
-    const message = this.extensions.messageAction?.(this.name(name), args);
-    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, target(), this.extensions.chatAction?.(this.name(name)), message, this.extensions.mediaFields?.(this.name(name)));
-    if (attempt.fresh) {
-      let dispatched: string | undefined;
-      const finish = trackToolAction(this.store, attempt.action.id, () => dispatched !== undefined);
-      try {
-        const result = await perform(async (action, parameters) => {
-          this.check(signal);
-          if (!this.allowed(action)) throw new Error('The operator has not enabled this native interface.');
-          const uses = new Set<string>();
-          const resolved = this.extensions.resolveMedia(parameters, this.name(action), uses) as Record<string, unknown>;
-          linkMediaUses(this.store, attempt.action.id, uses);
-          dispatched = this.definition(action).name;
-          return this.dispatch(action, resolved, signal);
-        });
-        finish('success', result, target(), message);
-      } catch (error) {
-        finish(dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown', failure(error));
-      }
-    }
-    return { outcome: receipt(this.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
+    const target = () => this.extensions.chatTarget?.(name, args);
+    return runToolAction(this.store, this.context(), this.config.limits.actionsPerHour, {
+      kind: name, args, conversation: target(), chatAction: this.extensions.chatAction?.(name),
+      message: this.extensions.messageAction?.(name, args), mediaFields: this.extensions.mediaFields?.(name),
+    }, async action => {
+      this.check(signal);
+      if (!this.extensions.nativeAllowed(name)) throw new Error('The operator has not enabled this native interface.');
+      const uses = new Set<string>();
+      const resolved = this.extensions.resolveMedia(args, name, uses) as Record<string, unknown>;
+      linkMediaUses(this.store, action.id, uses);
+      action.dispatchedOperation = this.extensions.nativeDefinition(name).name;
+      const result = await this.dispatch(name, resolved, signal);
+      action.conversation = target();
+      return result;
+    });
   }
 }

@@ -1156,10 +1156,10 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
                 throw Object.assign(new Error('Local cooldown refused before send'), { dispatched: false });
               }
               if (sendBehavior === 'native-failed-cross-realm') {
-                // Simulate a foreign esbuild bundle NativeApiError with definitelyFailed() === true
+                // The sender classifies the dispatched operation even when the caller records a different kind.
                 throw Object.assign(new Error('HTTP 400 invalid group'), {
                   response: { code: 400, reason: 'invalid_group' },
-                  definitelyFailed: () => true,
+                  definitelyFailed: (operation: string) => operation === 'send_group_msg',
                 });
               }
               if (sendBehavior === 'native-unknown-cross-realm') {

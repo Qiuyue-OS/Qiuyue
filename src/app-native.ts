@@ -350,12 +350,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
               throw new ActionNotDispatchedError(`Blocked by operator conversation policy: ${target} is observe-only.`);
             }
           }
-          const result = await runtime.action(
-            entry.toolName,
-            validated,
-            dispatch => dispatch(entry.toolName, validated),
-            signal,
-          );
+          const result = await runtime.action(entry.toolName, validated, signal);
           return { content: [{ type: 'text', text: JSON.stringify(result) }], details: { outcome: result.outcome.status } };
         }),
         available: () => allowed(entry.toolName),

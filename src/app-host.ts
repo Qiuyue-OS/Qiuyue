@@ -22,13 +22,7 @@ import type { CredentialReader } from './credentials.js';
 import type { DisplayProjector } from './display-message.js';
 import { conversationPolicyMode, errorText, type PoliciesConfig, type Action, type EnvironmentEvent, type MemoryKind } from './domain.js';
 import { conversationRef, parseConversationRef, personRef } from './identity.js';
-import {
-  ActionNotDispatchedError,
-  definitelyFailed,
-  isActionNotDispatched,
-  nativeErrorResult,
-  type NativeActionDefinition,
-} from './platform.js';
+import { ActionNotDispatchedError, type NativeActionDefinition } from './platform.js';
 import type { SemanticSource } from './embedding.js';
 import type { ActivityPrompt } from './prompts.js';
 import { DEFAULT_TIME_ZONE, type ChatRecordFormatter } from './record-format.js';
@@ -38,8 +32,8 @@ import {
   hostMedia,
   isEventMedia,
   jsonResult,
-  trackToolAction,
-  type AdapterInfo,
+  runToolAction,
+  type ToolAction,
   type PluginTool,
   type ThoughtContext,
   type ToolExtensions,
@@ -68,7 +62,6 @@ import type {
   AppJobInfo,
   AppManageOptions,
   AppMediaAsset,
-  AppNativeCatalog,
   AppPermissions,
   AppPublishEvent,
   AppQuota,
@@ -97,7 +90,7 @@ import { legacyAppCursor } from './app-legacy-cursor.js';
 import { bindNativeCatalog, type BoundNativeCatalog } from './app-native.js';
 
 export type { ActivityPrompt } from './prompts.js';
-export type { AdapterInfo, PluginTool } from './tool-runtime.js';
+export type { PluginTool } from './tool-runtime.js';
 export type { AppCapabilityProviderInfo, AppInstanceHealth, AppJobInfo } from './app-sdk.js';
 
 export interface OnlineActivity extends AppActivity {
@@ -108,30 +101,14 @@ export interface OnlineActivity extends AppActivity {
 export type MediaEncoder = (media: ResolvedMedia) => unknown;
 export const encodeBase64Uri: MediaEncoder = media => `base64://${media.data.toString('base64')}`;
 
-// A sharing tool can rename its action or transform the returned value. Bind
-// message IDs to the sending account's native response, never the wrapper's id.
-class Delivery {
-  conversation?: string;
-  private message?: MessageDispatch;
-  private response?: unknown;
-
-  capture(target: { resolvedConversation(): string | undefined; message?: MessageDispatch }, response: unknown) {
-    if (target.message) {
-      this.conversation = target.resolvedConversation();
-      this.message = target.message;
-      this.response = response;
-    }
-    return response;
-  }
-
-  binding(result: unknown) {
-    const message = this.message;
-    if (!message || this.response === result) return message;
-    return { ...message, receipt: () => {
-      const receipt = message.receipt?.(structuredClone(this.response));
-      return { ids: receipt?.ids, quotes: wrappedQuotes(receipt?.quotes, this.response, result) };
-    } };
-  }
+// A sharing tool can transform the returned value. Bind message IDs and quotes to
+// the sending account's native response, never the wrapper's id.
+function wrappedMessage(message: MessageDispatch, response: unknown, result: unknown): MessageDispatch {
+  if (response === result) return message;
+  return { ...message, receipt: () => {
+    const receipt = message.receipt?.(structuredClone(response));
+    return { ids: receipt?.ids, quotes: wrappedQuotes(receipt?.quotes, response, result) };
+  } };
 }
 
 const LOCAL_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -257,8 +234,6 @@ export interface CreateAppInstanceOptions {
   readonly fetchUrl?: typeof publicFetch;
   readonly onCleanup?: () => void;
 }
-
-const receipt = ({ id, status, result }: Action) => ({ id, status, result });
 
 function adaptDisplayProjector(
   projector: AppDisplayProjector,
@@ -981,29 +956,17 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       if (policies && [target, actionOptions.conversation].some(ref => ref && conversationPolicyMode(policies, ref) === 'observe-only')) {
         throw new ActionNotDispatchedError('Outgoing action blocked by observe-only conversation policy.');
       }
-      const conversation = target ?? actionOptions.conversation;
-      const thought = scope?.runtime.context();
-      const key = actionOptions.key ?? `${kind}:${crypto.randomUUID()}`;
-      const message = messageAction(operation, args);
-      const attempt = store.beginAction(key, kind, args, [...thought?.sources ?? []], [...thought?.triggers ?? []],
-        scope ? scope.runtime.config.limits.actionsPerHour : actionsPerHour, conversation, chatAction(kind) || undefined, message, resources.slots.size ? resources.slots : undefined);
-      if (attempt.fresh) {
-        let dispatched = false;
-        const finish = trackToolAction(store, attempt.action.id, () => dispatched);
-        const callSignal = AbortSignal.any([controller.signal, ...scope ? [scope.signal] : [], ...actionOptions.signal ? [actionOptions.signal] : []]);
-        try {
-          callSignal.throwIfAborted();
-          dispatched = true;
-          const result = await dispatch(callSignal);
-          finish('success', result, conversation, message);
-        } catch (error) {
-          const status = !dispatched || isActionNotDispatched(error) || definitelyFailed(error, operation)
-            ? 'failed'
-            : 'unknown';
-          finish(status, nativeErrorResult(error), conversation);
-        }
-      }
-      return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
+      const limit = scope ? scope.runtime.config.limits.actionsPerHour : actionsPerHour;
+      return runToolAction(store, scope?.runtime.context(), limit, {
+        kind, args, key: actionOptions.key, conversation: target ?? actionOptions.conversation,
+        chatAction: chatAction(kind) || undefined, message: messageAction(operation, args),
+        mediaFields: resources.slots.size ? resources.slots : undefined,
+      }, action => {
+        const signal = AbortSignal.any([controller.signal, ...scope ? [scope.signal] : [], ...actionOptions.signal ? [actionOptions.signal] : []]);
+        signal.throwIfAborted();
+        action.dispatchedOperation = operation;
+        return dispatch(signal);
+      });
     },
     tool: tool => {
       assertStaged();
@@ -1627,32 +1590,15 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       action: async (kind, parameters, dispatch): Promise<AppActionResult> => {
         write();
         const actionKind = `app:${instanceId}:${kind}`;
-        const message = messageAction(kind, parameters);
-        const target = entry.tool.chatTarget ? resolveUserTarget(entry.tool.chatTarget(args, inspector)) : undefined;
-        const attempt = store.beginAction(
-          `${actionKind}:${crypto.randomUUID()}`,
-          actionKind,
-          parameters,
-          [...thought.sources],
-          [...thought.triggers],
-          runtime.config.limits.actionsPerHour,
-          target,
-          chatAction(entry.toolName), message, resources.slots.size ? resources.slots : undefined,
-        );
-        if (attempt.fresh) {
-          let dispatched = false;
-          const finish = trackToolAction(store, attempt.action.id, () => dispatched);
-          try {
-            check();
-            dispatched = true;
-            const result = await dispatch(combined);
-            finish('success', result, target, message);
-          } catch (error) {
-            const status = !dispatched || definitelyFailed(error, actionKind) ? 'failed' : 'unknown';
-            finish(status, nativeErrorResult(error), target);
-          }
-        }
-        return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
+        return runToolAction(store, thought, runtime.config.limits.actionsPerHour, {
+          kind: actionKind, args: parameters, message: messageAction(kind, parameters),
+          conversation: resolveUserTarget(entry.tool.chatTarget?.(args, inspector)),
+          chatAction: chatAction(entry.toolName), mediaFields: resources.slots.size ? resources.slots : undefined,
+        }, action => {
+          check();
+          action.dispatchedOperation = actionKind;
+          return dispatch(combined);
+        });
       },
       apps: {
         list: filter => {
@@ -1695,42 +1641,18 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           const conversation = resolveUserTarget(target);
           const actionKind = `app:${instanceId}:${kind}`;
           const sourceIds = citeActionSources(performOptions?.sourceIds);
-          const attempt = store.beginAction(
-            `${actionKind}:${crypto.randomUUID()}`,
-            actionKind,
-            parameters,
-            [...thought.sources],
-            [...thought.triggers],
-            runtime.config.limits.actionsPerHour,
-            conversation,
-            chatAction(entry.toolName),
-          );
-          if (attempt.fresh) {
-            let dispatched: string | undefined;
-            const delivery = new Delivery();
-            const finish = trackToolAction(store, attempt.action.id, () => dispatched !== undefined);
-            try {
-              if (sourceIds.length) store.linkEventSources(attempt.action.id, sourceIds);
-              const result = await run(async (targetInstanceId, operation, actionArgs) => {
-                check();
-                if (dispatched !== undefined) {
-                  throw new Error('apps.perform may dispatch at most one operation per recorded action.');
-                }
-                const resolved = hostRef!.prepareDispatch(targetInstanceId, operation, actionArgs, runtime);
-                resolved.markMediaUses(attempt.action.id);
-                if (resolved.message || hostRef!.chatAction(resolved.toolName)) {
-                  store.markChatDispatch(attempt.action.id, resolved.message, resolved.conversation, actionArgs);
-                }
-                dispatched = operation;
-                return delivery.capture(resolved, await resolved.run(combined));
-              }, combined);
-              finish('success', result, delivery.conversation ?? conversation, delivery.binding(result));
-            } catch (error) {
-              const status = dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown';
-              finish(status, nativeErrorResult(error), dispatched ? undefined : conversation);
-            }
-          }
-          return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
+          return runToolAction(store, thought, runtime.config.limits.actionsPerHour, {
+            kind: actionKind, args: parameters, conversation, chatAction: chatAction(entry.toolName),
+          }, action => {
+            if (sourceIds.length) store.linkEventSources(action.id, sourceIds);
+            return run(async (targetInstanceId, operation, actionArgs) => {
+              check();
+              if (action.dispatchedOperation !== undefined) {
+                throw new Error('apps.perform may dispatch at most one operation per recorded action.');
+              }
+              return hostRef!.prepareDispatch(targetInstanceId, operation, actionArgs, runtime).run(action, combined, 'wrapped');
+            }, combined);
+          });
         },
         invokeCapability: async (targetInstanceId, capability, parameters, invokeOptions): Promise<AppActionResult> => {
           write();
@@ -2499,73 +2421,51 @@ export class AppHost implements ToolExtensions {
     const provider = this.get(instanceId);
     const declared = provider?.enabled() && provider.hasCapability(capability) && provider.capabilityAllowed(capability)
       ? provider.messageAction?.(capability, recordedArgs) : undefined;
-    const attempt = runtime.store.beginAction(
-      `${actionKind}:${crypto.randomUUID()}`,
-      actionKind,
-      recordedArgs,
-      [...thought.sources],
-      [...thought.triggers],
-      runtime.config.limits.actionsPerHour,
-      targetConversation,
-      ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'].includes(capability), declared,
-    );
-    if (attempt.fresh) {
-      let entered = false;
-      let dispatchedOp: string | undefined;
-      const delivery = new Delivery();
-      const finish = trackToolAction(runtime.store, attempt.action.id, () => entered);
-      try {
-        runtime.check(signal);
-        if (meta.sourceIds?.length) runtime.store.linkEventSources(attempt.action.id, meta.sourceIds);
-        const targetInstance = this.get(instanceId);
-        if (!targetInstance || !targetInstance.enabled()) {
-          throw new ActionNotDispatchedError(`App instance "${instanceId}" is unavailable or disabled.`);
-        }
-        if (!targetInstance.hasCapability(capability)) {
-          throw new ActionNotDispatchedError(`App instance "${instanceId}" does not provide capability "${capability}".`);
-        }
-        if (!targetInstance.capabilityAllowed(capability)) {
-          throw new ActionNotDispatchedError(`The operator has not enabled capability "${capability}" on "${instanceId}".`);
-        }
-        const conversation = targetConversation ?? this.capabilityConversation(instanceId, capability, args);
-        if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
-          throw new ActionNotDispatchedError(
-            `Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`,
-          );
-        }
-        const capSignal = AbortSignal.any([targetInstance.signal, signal]);
-        const capCall: AppCapabilityCall = {
-          signal: capSignal,
-          callerInstanceId: meta.callerInstanceId,
-          callerAppId: meta.callerAppId,
-          allowed: operation => targetInstance.operationAllowed(operation),
-          query: (operation, params) => this.queryOperation(instanceId, operation, params, runtime, capSignal),
-          dispatch: async (operation, params) => {
-            runtime.check(capSignal);
-            const prepared = this.prepareDispatch(instanceId, operation, params, runtime);
-            prepared.markMediaUses(attempt.action.id);
-            if (prepared.message || this.chatAction(prepared.toolName)) {
-              runtime.store.markChatDispatch(attempt.action.id, prepared.message, prepared.conversation, params);
-            }
-            dispatchedOp = operation;
-            return delivery.capture(prepared, await prepared.run(capSignal));
-          },
-          resolveMedia: value => {
-            const uses = new Set<string>();
-            const resolved = this.resolveMedia(value, undefined, uses);
-            linkMediaUses(runtime.store, attempt.action.id, uses);
-            return resolved;
-          },
-        };
-        entered = true;
-        const result = await targetInstance.executeCapability(capability, args, capCall);
-        finish('success', result, delivery.conversation ?? conversation, delivery.binding(result) ?? declared);
-      } catch (error) {
-        const status = !entered || definitelyFailed(error, dispatchedOp ?? capability) ? 'failed' : 'unknown';
-        finish(status, nativeErrorResult(error), dispatchedOp ? undefined : targetConversation);
+    return runToolAction(runtime.store, thought, runtime.config.limits.actionsPerHour, {
+      kind: actionKind, args: recordedArgs, conversation: targetConversation, message: declared,
+      chatAction: ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'].includes(capability),
+    }, action => {
+      runtime.check(signal);
+      if (meta.sourceIds?.length) runtime.store.linkEventSources(action.id, meta.sourceIds);
+      const targetInstance = this.get(instanceId);
+      if (!targetInstance || !targetInstance.enabled()) {
+        throw new ActionNotDispatchedError(`App instance "${instanceId}" is unavailable or disabled.`);
       }
-    }
-    return { outcome: receipt(runtime.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
+      if (!targetInstance.hasCapability(capability)) {
+        throw new ActionNotDispatchedError(`App instance "${instanceId}" does not provide capability "${capability}".`);
+      }
+      if (!targetInstance.capabilityAllowed(capability)) {
+        throw new ActionNotDispatchedError(`The operator has not enabled capability "${capability}" on "${instanceId}".`);
+      }
+      const conversation = targetConversation ?? this.capabilityConversation(instanceId, capability, args);
+      if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
+        throw new ActionNotDispatchedError(
+          `Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`,
+        );
+      }
+      const capSignal = AbortSignal.any([targetInstance.signal, signal]);
+      const capCall: AppCapabilityCall = {
+        signal: capSignal,
+        callerInstanceId: meta.callerInstanceId,
+        callerAppId: meta.callerAppId,
+        allowed: operation => targetInstance.operationAllowed(operation),
+        query: (operation, params) => this.queryOperation(instanceId, operation, params, runtime, capSignal),
+        dispatch: async (operation, params) => {
+          runtime.check(capSignal);
+          return this.prepareDispatch(instanceId, operation, params, runtime).run(action, capSignal, 'wrapped');
+        },
+        resolveMedia: value => {
+          const uses = new Set<string>();
+          const resolved = this.resolveMedia(value, undefined, uses);
+          linkMediaUses(runtime.store, action.id, uses);
+          return resolved;
+        },
+      };
+      // A capability can write directly or through dispatch, which selects the native classifier.
+      action.dispatchedOperation = capability;
+      action.conversation = conversation;
+      return targetInstance.executeCapability(capability, args, capCall);
+    });
   }
 
   /** Execute a read-only cross-instance query via `call.apps.query(...)`. */
@@ -2617,7 +2517,7 @@ export class AppHost implements ToolExtensions {
     operation: string,
     args: Record<string, unknown>,
     runtime: ToolRuntime,
-  ): { toolName: string; conversation?: string; resolvedConversation(): string | undefined; message?: MessageDispatch; markMediaUses(id: string): void; run: (signal: AbortSignal) => Promise<unknown> } {
+  ) {
     const instance = this.get(instanceId);
     if (!instance || !instance.enabled()) {
       throw new ActionNotDispatchedError(`App instance "${instanceId}" is unavailable or disabled.`);
@@ -2639,26 +2539,27 @@ export class AppHost implements ToolExtensions {
     const message = instance.messageAction?.(operation, args);
     const conversation = instance.chatTarget(toolName, args, runtime.config.policies);
     bindMessage(message, conversation);
-    if (!instance.operationReadOnly(operation)) {
-      if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
-        throw new ActionNotDispatchedError(`Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`);
-      }
+    if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
+      throw new ActionNotDispatchedError(`Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`);
     }
     const uses = new Set<string>();
     const resolvedArgs = this.resolveMedia(args, toolName, uses) as Record<string, unknown>;
-    const markMediaUses = (id: string) => linkMediaUses(runtime.store, id, uses);
-    // The platform may only learn a room's canonical ID when the first send
-    // returns. The policy check above still applies before any network write.
-    const resolvedConversation = () => instance.chatTarget(toolName, args) ?? conversation;
-    if (instance.nativeDefinition(toolName)) {
-      return {
-        toolName, markMediaUses, conversation, resolvedConversation, message,
-        run: signal => instance.nativeExecute(toolName, resolvedArgs, signal),
-      };
-    }
+    const native = instance.nativeDefinition(toolName);
     return {
-      toolName, markMediaUses, conversation, resolvedConversation, message,
-      run: signal => instance.executeCustomOperation(operation, resolvedArgs, runtime, signal, false),
+      run: async (action: ToolAction, signal: AbortSignal, mode: 'direct' | 'wrapped') => {
+        linkMediaUses(runtime.store, action.id, uses);
+        if (mode === 'wrapped' && (message || this.chatAction(toolName))) {
+          runtime.store.markChatDispatch(action.id, message, conversation, args);
+        }
+        action.dispatchedOperation = operation;
+        const response = await (native
+          ? instance.nativeExecute(toolName, resolvedArgs, signal)
+          : instance.executeCustomOperation(operation, resolvedArgs, runtime, signal, false));
+        // Some platforms only resolve the canonical room ID when the send returns.
+        if (mode === 'direct' || message) action.conversation = instance.chatTarget(toolName, args) ?? conversation ?? action.conversation;
+        if (mode === 'wrapped' && message) action.binding = result => wrappedMessage(message, response, result);
+        return response;
+      },
     };
   }
 
@@ -2678,34 +2579,14 @@ export class AppHost implements ToolExtensions {
       );
     }
     const actionKind = targetInstance?.operationToolName(operation) ?? `${instanceId}__${operation}`;
-    const targetConversation = targetInstance?.chatTarget(actionKind, args);
-    const message = targetInstance?.messageAction?.(operation, args);
-    const attempt = runtime.store.beginAction(
-      `${actionKind}:${crypto.randomUUID()}`,
-      actionKind,
-      args,
-      [...thought.sources],
-      [...thought.triggers],
-      runtime.config.limits.actionsPerHour,
-      targetConversation,
-      targetInstance?.chatAction?.(actionKind), message, targetInstance?.mediaFields?.(actionKind),
-    );
-    if (attempt.fresh) {
-      let dispatched: string | undefined;
-      const finish = trackToolAction(runtime.store, attempt.action.id, () => dispatched !== undefined);
-      try {
-        runtime.check(signal);
-        const prepared = this.prepareDispatch(instanceId, operation, args, runtime);
-        prepared.markMediaUses(attempt.action.id);
-        dispatched = operation;
-        const result = await prepared.run(signal);
-        finish('success', result, prepared.resolvedConversation() ?? targetConversation, message);
-      } catch (error) {
-        const status = dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown';
-        finish(status, nativeErrorResult(error), targetConversation);
-      }
-    }
-    return { outcome: receipt(runtime.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
+    return runToolAction(runtime.store, thought, runtime.config.limits.actionsPerHour, {
+      kind: actionKind, args, conversation: targetInstance?.chatTarget(actionKind, args),
+      chatAction: targetInstance?.chatAction?.(actionKind), message: targetInstance?.messageAction?.(operation, args),
+      mediaFields: targetInstance?.mediaFields?.(actionKind),
+    }, action => {
+      runtime.check(signal);
+      return this.prepareDispatch(instanceId, operation, args, runtime).run(action, signal, 'direct');
+    });
   }
 
   // --- ToolExtensions implementation ---
@@ -2735,15 +2616,6 @@ export class AppHost implements ToolExtensions {
     throw new Error(`Unknown native interface: ${name}`);
   }
 
-  hasNativeAllowed(name: string): boolean {
-    for (const instance of this.instances) {
-      if (instance.nativeDefinition(name)) {
-        return instance.enabled() && instance.nativeAllowed(name);
-      }
-    }
-    return false;
-  }
-
   nativeExecute(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> | undefined {
     for (const instance of this.instances) {
       if (instance.nativeDefinition(name)) {
@@ -2754,16 +2626,6 @@ export class AppHost implements ToolExtensions {
       }
     }
     return undefined;
-  }
-
-  adapters(): readonly AdapterInfo[] {
-    return this.instances
-      .filter(item => item.enabled() && item.account)
-      .map(item => ({
-        instance: item.instanceId,
-        platform: item.account!.platform,
-        accountId: item.account!.accountId,
-      }));
   }
 
   bind(runtime: ToolRuntime): (builtins: AgentTool[], following?: AgentTool[]) => AgentTool[] {
