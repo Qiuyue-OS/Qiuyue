@@ -97,18 +97,24 @@
 }
 .app-modal-section h3 { margin: 0 0 var(--space-item); }
 .app-schema-group {
+  min-width: 0;
   margin: var(--space-field) 0 0;
   padding: var(--space-row) var(--space-group);
   border-radius: var(--radius-field);
   border: 1px solid var(--line);
   background: var(--panel-2);
 }
-.app-schema-group legend {
-  padding: 0 var(--space-compact);
-  font-size: var(--type-caption);
+.app-schema-group > legend {
+  /* A floated legend sits inside the fieldset padding instead of cutting the border. */
+  float: inline-start;
+  width: 100%;
+  padding: 0 0 var(--space-compact);
+  overflow-wrap: anywhere;
+  font-size: var(--type-label);
   font-weight: 600;
   color: var(--text);
 }
+.app-schema-group > legend + * { clear: both; }
 .app-schema-group .fields { margin-top: var(--space-compact); }
 .app-schema-group .field.field-bool:last-child { border-bottom: 0; padding-bottom: 0; }
 

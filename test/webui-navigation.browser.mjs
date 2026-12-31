@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { loadConfig } from '../src/config.ts';
 import { Store } from '../src/store.ts';
 import { WebUi } from '../src/webui/server.ts';
+import { installStaticMockQqApp } from './mock-qq-app.ts';
 import { installStaticPackageApp } from './packaged-apps.ts';
 import { assertIconAligned } from './webui-icon-alignment.mjs';
 
@@ -15,6 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), 'nav-'));
 const configPath = join(dir, 'config.json');
 const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url)));
 installStaticPackageApp(join(dir, 'apps'), 'local-chat');
+installStaticMockQqApp(join(dir, 'apps'));
 raw.apps = { desk: { app: 'local-chat', accountId: 'main', enabled: true } };
 raw.socket = 's';
 raw.identity.name = 'Robin';
@@ -314,8 +316,19 @@ async function drafts() {
     console.log(path, 'cancelled with draft, then discarded once');
   };
   await page.goto(base + '/#/apps');
-  await page.locator('.app-card').filter({ hasText: 'Local Chat' }).getByText('Configure', { exact: true }).click();
   const dialog = page.getByRole('dialog');
+  await page.getByRole('button', { name: 'Add instance', exact: true }).click();
+  await dialog.locator('.app-picker-tile').filter({ hasText: 'snowluma' }).click();
+  const features = dialog.getByRole('group', { name: 'QQ Companion Features' });
+  const { inset, gap } = await features.evaluate(group => {
+    const title = group.querySelector('legend').getBoundingClientRect();
+    const firstField = group.querySelector('.field').getBoundingClientRect();
+    return { inset: title.top - group.getBoundingClientRect().top, gap: firstField.top - title.bottom };
+  });
+  assert.ok(inset > 0 && gap > 0, 'Settings group title must clear the top border and the first field');
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+
+  await page.locator('.app-card').filter({ hasText: 'Local Chat' }).getByText('Configure', { exact: true }).click();
   await testDraft('apps', dialog.getByRole('textbox', { name: 'Default Room ID' }), dialog.getByRole('link', { name: 'Group participation' }));
   const picker = page.locator('.participation-target select');
   const manual = page.getByLabel('Exact conversation reference');
