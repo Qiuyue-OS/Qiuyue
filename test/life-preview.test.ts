@@ -4,12 +4,43 @@ import { setImmediate } from 'node:timers/promises';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
+import { HEALTHY } from '../src/attention-health.js';
+import type { DisplayStatus, EmbodimentPhase } from '../src/monitor.js';
 import { lifeActivity, lifePhase } from '../src/webui/life/preview.js';
 import { LifeAccess, lifeCookie, lifetime } from '../src/webui/life/access.js';
 import { awaitingLifeStartup, openLifeAtLaunch } from '../src/webui/public/setup-flow.js';
 import { followLife, lifeRoute, sendMessage } from '../src/webui/public/life/client.js';
 import type { LivePacket } from '../src/webui/daemon.js';
 import { deferCleanup } from './cleanup.js';
+
+test('Life combines every embodiment phase with attention health, including older daemons', () => {
+  const phases: EmbodimentPhase[] = ['idle', 'thinking', 'acting', 'resting', 'paused', 'reviewing'];
+  for (const state of [undefined, 'ok', 'retrying', 'budget_exhausted', 'model_unavailable'] as const) {
+    const status: DisplayStatus = {
+      model: 'private', connection: '', phase: '', paused: false, lifeEnabled: true,
+      pendingEvents: 1, modelCallsToday: 2, actionsThisHour: 3, activity: '', contextLimit: 100,
+      ...(state && { health: { ...HEALTHY, state, quarantined: 4 } }),
+    };
+    const packet = { type: 'snapshot' as const, connected: true, message: '', status, items: [] };
+    const waiting = state && state !== 'ok';
+    assert.equal(lifePhase(packet), waiting ? 'unavailable' : 'idle');
+    assert.equal(lifePhase({ ...packet, status: { ...status, busy: { stage: 'waiting', since: 1 } } }), 'thinking');
+    const acting = { ...packet, status: { ...status, busy: { stage: 'tool' as const, tool: 'read_webpage', since: 1 } } };
+    assert.equal(lifePhase(acting), 'acting');
+    assert.equal(lifeActivity(acting, false), 'reading');
+    for (const phase of phases) {
+      const data: LivePacket = { ...packet, items: [{
+        id: 'embodiment:state', type: 'system', at: 0, title: '', text: '',
+        embodiment: { phase, paused: phase === 'paused', resting: phase === 'resting', lifeEnabled: true, at: 0, activity: 'private' },
+      }] };
+      const expected = waiting && (phase === 'idle' || phase === 'reviewing') ? 'unavailable' : phase;
+      assert.equal(lifePhase(data), expected, `${phase} with ${state ?? 'no health field'}`);
+      assert.equal(lifePhase({ ...data, status: { ...status, paused: true } }), 'paused');
+      assert.equal(lifePhase({ ...data, connected: false }), 'offline');
+      if (expected === 'unavailable') assert.equal(lifeActivity(data, true), undefined);
+    }
+  }
+});
 
 test('Life publishes a phase, never the activity of another conversation, and disconnect supersedes rest', () => {
   const data: LivePacket = {
@@ -81,7 +112,10 @@ for (const mode of ['desktop', 'offline', 'paired', 'unclassified', 'browser']) 
       __TAURI_INTERNALS__: { invoke: async () => false },
     });
     const limited = mode === 'paired' || mode === 'unclassified';
-    const globals = { document, window, location: { hash: limited ? '#/week' : '' }, navigator: { language: 'en' } };
+    const globals = {
+      document, window, location: { hash: limited ? '#/week' : '' }, navigator: { language: 'en' },
+      addEventListener: window.addEventListener.bind(window), removeEventListener: window.removeEventListener.bind(window),
+    };
     for (const [key, value] of Object.entries(globals)) {
       const previous = Object.getOwnPropertyDescriptor(globalThis, key);
       Object.defineProperty(globalThis, key, { configurable: true, value });
@@ -95,7 +129,8 @@ for (const mode of ['desktop', 'offline', 'paired', 'unclassified', 'browser']) 
     t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
       requests.push(init.method + ' ' + path);
       if (path === '/api/life') return Response.json({
-        revision: 'initial', name: 'River', lang: 'en', phase: 'idle', operator: mode === 'unclassified' ? undefined : !limited,
+        revision: 'initial', name: 'River', lang: 'en', phase: mode === 'paired' ? 'unavailable' : 'idle',
+        operator: mode === 'unclassified' ? undefined : !limited,
         configured: true, messages: [], stories: [],
       });
       if (path === '/api/desktop/updates' && mode !== 'offline') return Response.json({ updateAvailable: true });
@@ -115,6 +150,17 @@ for (const mode of ['desktop', 'offline', 'paired', 'unclassified', 'browser']) 
     const management = root.querySelector('.life-tools a[href="/#/overview"]');
     assert.equal(Boolean(management), !limited);
     assert.equal(management?.getAttribute('data-update') === 'true', mode === 'desktop');
+    if (mode === 'paired') {
+      assert.equal(root.querySelector('.life-intro h1')?.textContent, 'Temporarily unable to respond');
+      Object.assign(window, { confirm: async () => false });
+      const button = root.querySelector<HTMLButtonElement>('[aria-label="Disconnect this browser"]')!;
+      await act(() => button.click());
+      const cancel = document.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot [data-autofocus]');
+      assert.equal(cancel?.textContent, 'Cancel');
+      await act(() => cancel!.click());
+      assert.equal(document.querySelector('.confirm-choice'), null);
+      assert.deepEqual(requests, ['GET /api/life']);
+    }
   });
 }
 

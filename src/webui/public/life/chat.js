@@ -1,5 +1,5 @@
 import { html, t, useEffect, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
-import { phaseLabel } from './companion.js';
+import { phaseLabel, presence } from './companion.js';
 import { useUnsavedChanges } from '../navigation.js';
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
@@ -222,7 +222,17 @@ function chatFocus(messages, stories, id, storyId) {
   return { focus, older: !recent, picture };
 }
 
-export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSend, notice, onSend, openStory, avatarUrl, welcome, summary }) {
+function chatStatus(data) {
+  switch (presence(data)) {
+    case 'unavailable': return t('Temporarily unable to respond. Your message is saved and will be processed later.', '暂时无法回应，消息已保存，稍后会继续处理');
+    case 'thinking': return t('Thinking…', '正在想…');
+    case 'acting': case 'drawing': case 'reading': case 'searching': return phaseLabel(data) + '…';
+    default: return null;
+  }
+}
+
+export function LifeChat({ name, messages, stories, phase, activity, focusId, focusStoryId, canSend, notice, onSend, openStory, avatarUrl, welcome, summary }) {
+  const status = messages.at(-1)?.from === 'me' ? chatStatus({ phase, activity }) : null;
   // Keep only the selection in state. Refreshes may remove an image or its provenance.
   const [view, setView] = useState(null);
   // A retained story can outlast the recent chat window. Show just the
@@ -261,8 +271,10 @@ export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSe
   };
   useLayoutEffect(() => {
     if (last?.from === 'me') following.current = true;
-    if (following.current) log.current.scrollTop = log.current.scrollHeight;
   }, [last?.id]);
+  useLayoutEffect(() => {
+    if (following.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [last?.id, status]);
   useLayoutEffect(() => {
     const el = log.current;
     let anchor = target.current;
@@ -297,19 +309,22 @@ export function LifeChat({ name, messages, stories, focusId, focusStoryId, canSe
       <h2>${icon('lock')}<span>${heading}</span></h2>
       ${summary}
       ${focusId && !focus && html`<div role="status">${t('This message is unavailable.', '这条消息暂时无法查看。')}</div>`}
-      <div class="life-chat-log" hidden=${welcome && !messages.length} ref=${log} role="log" aria-label=${t('Messages', '聊天记录')} tabIndex="0" onScroll=${track}>
+      <div class="life-chat-log" hidden=${welcome && !messages.length} ref=${log} tabIndex="0" onScroll=${track}>
         ${!welcome && !messages.length && html`<div class="life-chat-empty">
           <${Avatar} name=${name} avatarUrl=${avatarUrl} />${t('No messages yet.', '还没有消息。')}
         </div>`}
-        ${messages.map((item, i) => html`<div key=${item.id} ref=${item === message ? target : null}
-          class=${fold && item === previous ? 'life-chat-quoted' : undefined}>
-          ${older && i === 1 && html`<div class="life-chat-break">${t('Recent messages', '以下是最近的消息')}</div>`}
-          ${source && item === message && html`<${Source} name=${name} source=${source}
-            onClick=${image => fold ? show(source.id, image) : openStory(story.id)} />`}
-          <${Message} message=${item} previous=${(fold && item === message) || (older && i === 1) ? null : messages[i - 1]}
-            name=${name} avatarUrl=${avatarUrl} show=${show}
-            selected=${item === message ? media : null} story=${byId.get(item.id)} openStory=${openStory} />
-        </div>`)}
+        <div role="log" aria-label=${t('Messages', '聊天记录')}>
+          ${messages.map((item, i) => html`<div key=${item.id} ref=${item === message ? target : null}
+            class=${fold && item === previous ? 'life-chat-quoted' : undefined}>
+            ${older && i === 1 && html`<div class="life-chat-break">${t('Recent messages', '以下是最近的消息')}</div>`}
+            ${source && item === message && html`<${Source} name=${name} source=${source}
+              onClick=${image => fold ? show(source.id, image) : openStory(story.id)} />`}
+            <${Message} message=${item} previous=${(fold && item === message) || (older && i === 1) ? null : messages[i - 1]}
+              name=${name} avatarUrl=${avatarUrl} show=${show}
+              selected=${item === message ? media : null} story=${byId.get(item.id)} openStory=${openStory} />
+          </div>`)}
+        </div>
+        <div class="life-chat-status" aria-live="polite" aria-atomic="true">${status}</div>
       </div>
       ${story && html`<${StoryLink} story=${story} openStory=${openStory} />`}
       <${Composer} canSend=${canSend} notice=${notice} onSend=${onSend} welcome=${welcome} />

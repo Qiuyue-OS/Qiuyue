@@ -47,7 +47,7 @@ function claimAlerts() {
 }
 
 export function presence({ phase, activity }) {
-  return ['offline', 'paused', 'resting'].includes(phase) ? phase : activity || phase;
+  return ['offline', 'paused', 'resting', 'unavailable'].includes(phase) ? phase : activity || phase;
 }
 
 export function phaseLabel(data) {
@@ -56,6 +56,7 @@ export function phaseLabel(data) {
     case 'reading': return t('Reading', '正在阅读');
     case 'searching': return t('Looking something up', '正在查资料');
     case 'offline': return t('Offline', '暂时未连接');
+    case 'unavailable': return t('Temporarily unable to respond', '暂时无法回应');
     case 'paused': return t('Paused', '已暂停运行');
     case 'resting': return t('Resting', '正在休息');
     case 'thinking': return t('Thinking', '正在想事情');

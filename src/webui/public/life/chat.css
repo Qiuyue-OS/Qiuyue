@@ -132,7 +132,7 @@
   align-items: start;
   padding-top: 1.1em;
 }
-.life-chat .life-chat-log > div:first-child .life-chat-message { padding-top: 0; }
+.life-chat [role=log] > div:first-child .life-chat-message { padding-top: 0; }
 .life-chat .life-chat-message.grouped { padding-top: .65em; }
 .life-chat .life-chat-break {
   margin-top: 1.25em;
@@ -224,7 +224,8 @@
 }
 
 .life-chat .life-chat-compose { display: grid; gap: 10px; max-height: 47%; overflow: auto; padding: 3px; }
-.life-chat :is([role=status], [role=alert]) { color: var(--chat-muted); font-size: .84em; text-align: center; }
+.life-chat :is(.life-chat-status, [role=status], [role=alert]) { color: var(--chat-muted); font-size: .84em; text-align: center; }
+.life-chat-status:not(:empty) { padding-top: 1.2em; text-wrap: balance; }
 .life-chat [role=alert] { color: #ffbbb5; }
 .life-chat .life-chat-input {
   display: flex;
