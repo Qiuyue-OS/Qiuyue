@@ -1,3 +1,4 @@
+import type { ChatContent } from './chat-presentation.js';
 import type { AppPublishEvent } from './types.js';
 
 /** All references are to messages in the enclosing canonical conversation.
@@ -36,6 +37,8 @@ export interface MessageReceipt {
 }
 
 export interface MessageAction {
+  /** Display content of a send, independent of outcome and receipt IDs. */
+  content?: ChatContent;
   effect: 'send' | 'edit' | 'reaction' | 'retract' | 'other';
   /** Message changed by an edit, including edits that return only a boolean. */
   targetId?: string;
@@ -47,7 +50,7 @@ export interface MessageAction {
 
 /** Optional, instance-local normalization at the point where native data enters the host. */
 export interface AppMessages {
-  event?(event: AppPublishEvent): MessageContext | undefined;
+  event?(event: AppPublishEvent): AppPublishEvent['message'];
   action?(operation: string, args: Record<string, unknown>): MessageAction | undefined;
 }
 

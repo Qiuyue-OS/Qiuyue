@@ -83,13 +83,11 @@ export {
   chatAttachments,
   chatSegmentContent,
   chatSegmentQuotes,
-  type ChatCard,
   chatImageOnly,
-  chatAvatarTarget,
   chatSendContent,
-  type AppChatPresentation,
   type ChatAttachment,
-} from './chat-presentation.js';
+} from './legacy-chat-presentation.js';
+export { chatAvatarTarget, type AppChatPresentation, type ChatCard, type ChatContent, type ChatInline } from './chat-presentation.js';
 
 export {
   displayImageUrl,

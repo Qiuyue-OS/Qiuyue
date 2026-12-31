@@ -1,3 +1,4 @@
+import { qqBotContent, qqBotSendContent } from './display.js';
 import type { AppMessages, MessageQuote } from '../../src/app-sdk.js';
 
 function quotes(body: any, path: string[], self: readonly string[]) {
@@ -19,13 +20,17 @@ function quotes(body: any, path: string[], self: readonly string[]) {
 export function qqBotMessages(botIds: () => readonly string[]): AppMessages {
   return {
     event(event) {
-      if (event.kind === 'message' && event.conversation) return { type: 'message', quotes: quotes(event.payload?.d, ['d'], botIds()) };
+      if (event.kind !== 'message' || !event.conversation) return;
+      const ids = botIds();
+      const content = qqBotContent(event.payload?.d, ids);
+      if (!content.body.length && !content.attachments.length && !content.cards.length) content.body = [event.text];
+      return { type: 'message', quotes: quotes(event.payload?.d, ['d'], ids), content };
     },
     action(operation, args) {
       if (operation === 'createReaction') return { effect: 'reaction' };
       if (!['sendGroupMessage', 'sendC2CMessage', 'sendChannelMessage', 'sendDirectMessage'].includes(operation)) return;
       return {
-        effect: 'send', quotes: quotes(args, [], botIds()),
+        effect: 'send', quotes: quotes(args, [], botIds()), content: qqBotSendContent(args),
         receipt(value) {
           const body = value as Record<string, any>;
           return { ids: typeof body?.id === 'string' ? [body.id] : [], quotes: quotes(body, [], botIds()) };

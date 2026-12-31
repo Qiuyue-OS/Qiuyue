@@ -768,7 +768,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             }
           : {}),
       },
-    });
+    }, false, event.kind === 'message' ? projection?.content : undefined);
   };
 
   const resources = appResources({

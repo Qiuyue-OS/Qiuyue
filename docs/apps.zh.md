@@ -205,7 +205,9 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 
 ### 聊天记录展示
 
-声明账号特征的聊天应用可在 `app.json` 中配置 [`chatPresentation`](../sdk/app-sdk/src/chat-presentation.ts)。即使守护进程离线，WebUI 也能按声明展示已保留的消息和确认发送的内容。升级应用后，结构相同的旧记录也会生效。其他应用可以省略此字段。
+聊天应用在 [`ctx.messages`](app-messages.md) 的 `event` 和 `action` 中返回 [`content`](../sdk/app-sdk/src/chat-presentation.ts)。应用在收发时解析平台格式。WebUI 从本地记录读取结果，守护进程离线时也可以显示正文、引用和卡片。平台新增一种卡片时，只需修改应用里的解析代码。
+
+在 `app.json` 中声明静态身份规则和允许的图片、链接来源。
 
 ```json
 {
@@ -217,57 +219,20 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
       "group": "https://cdn.example.org/rooms/{id}"
     },
     "privatePeer": { "nameFields": ["author.name"] },
-    "attachments": {
-      "path": "files",
-      "mimeField": "type",
-      "filenameField": "name",
-      "urlField": "src"
-    }
+    "linkHosts": ["posts.example.org"]
   }
 }
 ```
 
 - 当私聊会话 ID 就是对方的用户 ID 时，声明 `privatePeer`。可用 `groupNicknameField` 指定平台昵称字段，从同账号、同实例下此人在群里的消息补全昵称。该字段应独立于群名片。
 - `avatars.userField` 和 `avatars.groupField` 从事件载荷读取明确提供的头像地址。模板按应用自己的 ID 体系构造地址。平台没有可靠映射时，省略相应模板。
-- `attachments` 读取含 MIME 类型的附件。若消息由多个带类型的片段组成，可用 `segments` 指定图片、文字和画作字段。字段路径由点号分隔。`sentDrawingFields` 选择发送参数中的画廊引用。只有发送成功且有消息 ID 时才能预览已发画作。
 - `imageHosts` 逐项列出允许的公网 HTTPS 主机。若同时声明 `permissions.network`，实际可用范围取两者交集。WebUI 校验重定向和图片字节，每张图片最多下载 5 MiB，向管理者提供带签名的同源预览路径。原始链接过期时显示占位。
-
-如果应用使用带类型的消息段，可在 `chatPresentation` 中声明引用和分享卡片。以下示例同时适用于收到的事件和发送参数中的 `blocks` 数组。
-
-```json
-{
-  "segments": {
-    "path": "blocks",
-    "kindField": "type",
-    "textKind": "text",
-    "textField": "body",
-    "inline": [
-      { "kind": "tag", "as": "mention", "idField": "user.id", "nameField": "user.name", "everyoneId": "all", "marker": "<user:{id}>" },
-      { "kind": "emote", "as": "face", "idField": "code", "symbols": { "wave": "👋" }, "marker": "<emoji:{id}>" },
-      { "kind": "clip", "as": "video", "marker": "<video>" }
-    ],
-    "reply": { "kind": "reference", "idField": "key", "marker": "<reply:{id}>" },
-    "card": {
-      "kind": "embed",
-      "dataField": "data",
-      "marker": "<post>",
-      "titleFields": ["post.title", "summary"],
-      "sourceFields": ["author.name"],
-      "descriptionFields": ["post.caption"],
-      "imageFields": ["post.cover"],
-      "urlFields": ["post.permalink"],
-      "linkHosts": ["posts.example.org"]
-    }
-  }
-}
-```
-
-- `inline` 将平台消息段映射为提及（`mention`）、表情（`face`）、语音（`record`）、视频（`video`）、文件（`file`）或合并转发（`forward`）。收到的消息只有在对应位置与 `marker` 匹配时才会替换占位符，手打的相同文字会保留。发送的消息直接按消息段顺序展示。
-- 提及和表情须提供 `idField`，可用 `nameField` 指定名称字段。用 `everyoneId` 表示全体成员，`symbols` 提供离线可用的表情符号。缺少被提及者的昵称时，WebUI 可用同一会话、同一应用实例中的发言人名称补全。
-- `reply.idField` 指向同一会话内的字符串或整数消息 ID。WebUI 从保留的原消息中提取摘要或图片。只有应用在存储文本中生成占位符时才需要设置 `marker`，引用占位符可以包含 `{id}`。
-- `card.dataField` 指向对象或长度不超过 65,536 个字符的 JSON 对象字符串。省略时直接读取消息段。每组路径按顺序选择首个有效字段。卡片需要标题。每条消息最多解析四个卡片段，解析失败时保留原文。
-- 若图片地址会失效，可在 `segments.refreshCommand` 声明只读命令（例如 `read_image_url`）。原地址返回 HTTP 400、401、403、404 或 410 时，WebUI 通过守护进程向同一应用实例传入 `{ eventId, index }`。应用按历史事件核对会话及第 `index` 张图片（从 0 开始），确认后返回 `{ url }`，否则返回 `null`。WebUI 仍校验图片来源和保留状态，只重试一次，不保存新地址。
+- 若图片地址会失效，可在 `chatPresentation.refreshCommand` 声明只读命令（例如 `read_image_url`）。原地址返回 HTTP 400、401、403、404 或 410 时，WebUI 通过守护进程向同一应用实例传入 `{ eventId, index }`。应用按历史事件核对会话及 `content.attachments` 中下标为 `index` 的图片（从 0 开始），确认后返回 `{ url }`，否则返回 `null`。WebUI 仍校验图片来源和保留状态，只重试一次，不保存新地址。
 - 收到的卡片封面沿用聊天图片的 `imageHosts` 规则。点击卡片时，只能打开主机与 `linkHosts` 精确匹配、没有凭据、自定义端口、查询串和片段的 HTTPS 链接。没有可用链接时仍展示卡片内容。
+
+#### 旧记录兼容
+
+已有应用可以保留原来的 `segments`、`attachments` 和 `sentDrawingFields`，供没有保存 `content` 的记录使用。应用升级不会重写历史。新记录优先使用保存的内容，哪怕 `body` 为空，也不会重新解析平台占位符。头像和联网权限始终按当前声明判断。旧版[字段选择规则](../sdk/app-sdk/src/legacy-chat-presentation.ts) 仅用于兼容，新增平台格式请在应用内解析。
 
 ### 声明式特征（`traits`）
 

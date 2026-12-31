@@ -40,6 +40,27 @@ ctx.messages?.({
 - Each projected ID remains subject to the ledger outcome. Unknown results can be shown as unverified and never authorize an automatic retry. A successful audited resolution can confirm an existing receipt. The App still supplies its target before sending for policy enforcement. A service that learns a canonical room ID on first send should update its cache before returning.
 - Use `ctx.history.latestMessageId?.(room)` for the latest message ID and `ctx.history.hasSentMessage(id, room)` for scoped confirmation. The older `latestConversationMessage` retains its numeric result for lossless decimal integers. Account-wide lookup remains available for older callers.
 
+## Display a retained message
+
+Use [`ChatContent`](../sdk/app-sdk/src/chat-presentation.ts) for rich history. Parse the platform format in the App and share that parser with the live display. For example, a post with a tagged speaker and a photo can return this value from its `event` hook.
+
+```ts
+return {
+  type: 'message',
+  quotes: [{ messageId: parentId }],
+  content: {
+    body: [{ kind: 'mention', id: speakerId }, ' here is the photo'],
+    attachments: [{ kind: 'image', target: photoUrl }],
+    cards: [{ title: 'Park guide', url: publicLink, target: coverUrl }],
+  },
+}
+```
+
+- Strings in `body` are literal. Supply inline objects for mentions, emoji and other typed parts. Use an empty array for a photo without a caption. Keep copies of the parent out of `content`. WebUI resolves the first quote within the same conversation and instance.
+- The host accepts up to 160 body parts and 64,000 text characters, four cards and ten incoming attachments. Only images and card covers can have private HTTPS fetch targets. Never include media bytes or credentials. [Static host permissions](apps.md#chat-history-presentation) apply on every read, including refreshed URLs.
+- A send can supply `content` alongside `effect: 'send'` and `receipt`. Use `drawings` for up to ten gallery references. A drawing preview requires a successful send with a message ID. A saved caption cannot establish delivery.
+- The host keeps display data separate from model input, semantic search and receipts. Only the running App projects new messages. WebUI reads earlier records through their existing rules and never executes a package to backfill history.
+
 ## Record sources when presenting history
 
 For a native query with `recordResult: false`, supply `querySources(operation, args, result)` returning `{ eventIds, sent: [{ conversation, messageId }] }`. The host checks retained events against the caller and looks up confirmed sends in the account's canonical conversation. For queries that create a snapshot, keep using `messageReferences` per item.

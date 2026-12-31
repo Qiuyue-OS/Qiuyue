@@ -20,8 +20,10 @@ export function eventMessageId(source: Record<string, unknown>, payload: Record<
 export function conversationReceipts(db: DatabaseSync, conversation: string, instance: string) {
   const confirmed = new Set<string>();
   const reader = receiptReader(db);
+  // SELECT * also works against databases predating the optional chat_content columns.
+  const sentContent = db.prepare("SELECT * FROM actions WHERE id=? AND coalesce(json_extract(result,'$.redacted'),0)=0");
   const latestEvent = db.prepare(`
-    SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+    SELECT rowid, * FROM events
     WHERE conversation_ref=:conversation AND kind='message'
       AND coalesce(nullif(json_extract(source,'$.instance'),''),:instance)=:instance
       AND coalesce(nullif(json_extract(source,'$.messageId'),''), json_extract(payload,'$.message_id')) IN (:text, :numeric)
@@ -44,7 +46,8 @@ export function conversationReceipts(db: DatabaseSync, conversation: string, ins
       const sent = find(id, 'success');
       if (event && (!sent || Number(event.at) >= Number(sent.created_at))) return { event };
       const row = sent ?? find(id, 'unknown');
-      if (row) return { args: row.args, needsVerification: !sent };
+      const action = row && sentContent.get(row.id!);
+      if (action) return { args: action.args, chat_content: action.chat_content, needsVerification: !sent };
     },
   };
 }

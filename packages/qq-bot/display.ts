@@ -5,21 +5,39 @@ import {
   type AppDisplayProjector,
   type AppEvent,
   type AppEventDisplayProjection,
+  type ChatContent,
   type DisplayImageUrlResolver,
   type DisplayProjector,
 } from '../../src/app-sdk.js';
 import { safeQqBotAttachmentUrl, stripLeadingBotMention } from './client.js';
 
-function attachmentPart(attachment: any, apiBaseUrl?: string): AppDisplayMessagePart {
-  const type = typeof attachment?.content_type === 'string' ? attachment.content_type.toLowerCase() : '';
-  const name = typeof attachment?.filename === 'string' && attachment.filename ? attachment.filename : 'attachment';
-  const safeUrl = safeQqBotAttachmentUrl(attachment?.url, apiBaseUrl);
-  if (type.startsWith('image/')) return { kind: 'image', text: name, ...(safeUrl ? { url: safeUrl } : {}) };
-  if (type.startsWith('video/')) return { kind: 'video', text: name };
-  if (type.startsWith('audio/') || name.toLowerCase().endsWith('.silk') || name.toLowerCase().endsWith('.amr')) {
-    return { kind: 'record', text: name };
+export function qqBotContent(data: any, botIds: readonly string[], apiBaseUrl?: string) {
+  const text = typeof data?.content === 'string' ? stripLeadingBotMention(data.content, botIds) : '';
+  const attachments: { kind: 'image' | 'video' | 'audio' | 'file'; filename: string; mimeType: string; target?: string }[] = [];
+  if (Array.isArray(data?.attachments)) {
+    for (const item of data.attachments.slice(0, 10)) {
+      const mimeType = typeof item?.content_type === 'string' ? item.content_type.split(';')[0].trim().toLowerCase() : '';
+      const filename = typeof item?.filename === 'string' && item.filename ? item.filename : 'attachment';
+      const kind = mimeType.startsWith('image/') ? 'image' : mimeType.startsWith('video/') ? 'video'
+        : mimeType.startsWith('audio/') || /\.(silk|amr)$/i.test(filename) ? 'audio' : 'file';
+      attachments.push({ kind, filename, mimeType, target: kind === 'image' ? safeQqBotAttachmentUrl(item?.url, apiBaseUrl) : undefined });
+    }
   }
-  return { kind: 'file', text: name };
+  const cards = [];
+  if (Array.isArray(data?.embeds)) {
+    for (const embed of data.embeds.slice(0, 5)) {
+      const title = [embed?.title, embed?.prompt].filter(value => typeof value === 'string' && value).join(' — ');
+      if (title) cards.push({ title });
+    }
+  }
+  return { body: text ? [text] : [], attachments, cards } satisfies ChatContent;
+}
+
+export function qqBotSendContent(args: Record<string, unknown>): ChatContent {
+  const markdown = args.markdown as { content?: unknown } | undefined;
+  const body = [args.content, markdown?.content].filter((value): value is string => typeof value === 'string' && !!value.trim());
+  const drawings = [args.media_ref, args.file_image, args.image].filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('drawing:'));
+  return { body: body.length ? [body.join('\n')] : [], drawings };
 }
 
 function projectQqBotEvent(
@@ -40,22 +58,15 @@ function projectQqBotEvent(
     if (typeof data.message_reference?.message_id === 'string') {
       parts.push({ kind: 'reply', text: data.message_reference.message_id });
     }
-    if (typeof data.content === 'string') {
-      const botIds = [event.source.accountId ?? '', ...(getBotIds?.() ?? [])].filter(Boolean);
-      const text = stripLeadingBotMention(data.content, botIds);
-      if (text) {
-        parts.push({ kind: 'text', text: text.slice(0, 8000) });
-      }
+    const content = qqBotContent(data, [event.source.accountId ?? '', ...(getBotIds?.() ?? [])], apiBaseUrl);
+    for (const text of content.body) {
+      parts.push({ kind: 'text', text: text.slice(0, 8000) });
     }
-    if (Array.isArray(data.attachments)) {
-      for (const att of data.attachments.slice(0, 10)) parts.push(attachmentPart(att, apiBaseUrl));
+    for (const { kind, filename, target } of content.attachments) {
+      parts.push({ kind: kind === 'audio' ? 'record' : kind,
+        text: filename, ...(target && { url: target }) });
     }
-    if (Array.isArray(data.embeds)) {
-      for (const embed of data.embeds.slice(0, 5)) {
-        const label = [embed?.title, embed?.prompt].filter(Boolean).join(' — ');
-        if (label) parts.push({ kind: 'card', text: String(label).slice(0, 400) });
-      }
-    }
+    for (const card of content.cards) parts.push({ kind: 'card', text: card.title.slice(0, 400) });
     if (!parts.length && event.text) parts.push({ kind: 'text', text: event.text.slice(0, 8000) });
     return {
       sender,

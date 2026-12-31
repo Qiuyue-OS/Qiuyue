@@ -1,3 +1,5 @@
+import type { ChatContent } from './app-sdk.js';
+import { encodeChatContent } from './chat-content.js';
 import type { MessageDispatch } from './store/messages.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
@@ -448,7 +450,7 @@ export class Store {
       for (const compacted of compactions) this.log('context_compacted', compacted);
     });
   }
-  receive(input: Omit<EnvironmentEvent, 'id' | 'status' | 'receivedAt'>, processed = false): EnvironmentEvent | undefined {
+  receive(input: Omit<EnvironmentEvent, 'id' | 'status' | 'receivedAt'>, processed = false, content?: ChatContent): EnvironmentEvent | undefined {
     if ('groupId' in input || 'actorId' in input) throw new Error('Use canonical event.source identifiers.');
     if (input.source) validateSource(input.source);
     if ((input.kind === 'message' || input.kind.startsWith('notice:') || input.kind.startsWith('request:')) && !input.source) throw new Error('Platform events require a canonical source.');
@@ -457,9 +459,10 @@ export class Store {
     // Honor deletion markers written by earlier releases, including embedded copies (ADR-0042).
     const kept = admitted(this.db, input);
     if (!kept) return;
+    const display = kept === input ? encodeChatContent(content, 'incoming') : null;
     input = kept;
     const eventId = makeId('e'); const receivedAt = Date.now();
-    const result = this.db.prepare('INSERT OR IGNORE INTO events(id,source_key,kind,at,text,payload,status,received_at,addressed,source,conversation_ref,actor_ref,ambient_flag) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)').run(eventId, input.key, input.kind, input.at, input.text, json(input.payload), processed ? 'processed' : 'pending', receivedAt, Number(input.source?.addressed ?? false), input.source ? json(input.source) : null, input.source?.conversation ?? null, input.source?.actor ?? null, Number(input.source?.attention === 'ambient'));
+    const result = this.db.prepare('INSERT OR IGNORE INTO events(id,source_key,kind,at,text,payload,status,received_at,addressed,source,conversation_ref,actor_ref,ambient_flag,chat_content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(eventId, input.key, input.kind, input.at, input.text, json(input.payload), processed ? 'processed' : 'pending', receivedAt, Number(input.source?.addressed ?? false), input.source ? json(input.source) : null, input.source?.conversation ?? null, input.source?.actor ?? null, Number(input.source?.attention === 'ambient'), display);
     if (!result.changes) return;
     const event: EnvironmentEvent = { ...input, id: eventId, status: processed ? 'processed' : 'pending', receivedAt };
     this.notify({ kind: 'environment', event }); return event;

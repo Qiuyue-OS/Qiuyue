@@ -1,3 +1,4 @@
+import { encodeChatContent } from '../chat-content.js';
 import { bindMessage, projectReceipt, readActionMessage, wrappedQuotes, writeActionMessage, type MessageDispatch } from './messages.js';
 import { receiptReader } from './receipts.js';
 import { stripForgotten } from './quotes.js';
@@ -576,9 +577,10 @@ export class ConversationStore {
       }
       const media = mediaFields ? [...declaredMedia(kept, mediaFields)] : drawingMedia(kept);
       this.db.prepare(`INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,
-        created_at,conversation,chat_action,media_refs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+        created_at,conversation,chat_action,media_refs,chat_content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null,
-          chatAction === undefined ? null : Number(chatAction), mediaFields ? json(media) : null);
+          chatAction === undefined ? null : Number(chatAction), mediaFields ? json(media) : null,
+          meta?.effect === 'send' && !stripped ? encodeChatContent(message?.content, 'outgoing') : null);
       for (const work of media) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(actionId, work);
       for (const trigger of triggers) this.db.prepare('INSERT OR IGNORE INTO action_triggers VALUES (?,?)').run(actionId, trigger);
       const action = readActionRow(this.db.prepare('SELECT * FROM actions WHERE id=?').get(actionId)!);
@@ -602,8 +604,9 @@ export class ConversationStore {
       const stripped = stripForgotten(this.db, conversation, metadata.instance, args, metadata.quotes);
       if (stripped) metadata.quotes = stripped.remaining;
       writeActionMessage(this.db, actionId, metadata);
-      this.db.prepare('UPDATE actions SET chat_action=?,conversation=?,args=? WHERE id=?')
-        .run(Number(metadata.effect !== 'other'), conversation ?? null, stripped ? json(stripped.kept) : row.args!, actionId);
+      this.db.prepare('UPDATE actions SET chat_action=?,conversation=?,args=?,chat_content=? WHERE id=?')
+        .run(Number(metadata.effect !== 'other'), conversation ?? null, stripped ? json(stripped.kept) : row.args!,
+          metadata.effect === 'send' && !stripped ? encodeChatContent(binding.content, 'outgoing') : null, actionId);
     });
   }
 

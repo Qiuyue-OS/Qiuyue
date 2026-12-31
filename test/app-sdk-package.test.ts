@@ -229,6 +229,8 @@ test('chat presentation validates static selectors, avatar templates and image o
   assert.equal(sdk.chatImageOnly(parsed, '<pic> hello', photos), false);
   assert.deepEqual(sdk.chatSendContent(parsed, { post }), { caption: 'hello', drawings: ['drawing:fixture'] });
   for (const chatPresentation of [
+    { linkHosts: ['*.example.org'] },
+    { refreshCommand: 'send_image' },
     { ...rules, imageHosts: ['*.example.org'] },
     { ...rules, avatars: { user: 'https://{id}.example.org/file' } },
     { ...rules, segments: { ...rules.segments, refreshCommand: 'send_image' } },

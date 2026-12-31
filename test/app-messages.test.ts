@@ -281,3 +281,46 @@ test('a projected ID cannot turn an unknown outcome into a send or permit a repe
     assert.equal(conversationReceipts(store.db, chat, ctx.instanceId).isEcho('unverified'), true);
   } finally { await f.close(); }
 });
+
+test('App message content stays separate from the model, receipts and delivery evidence', async () => {
+  const secret = 'https://images.example.org/1?sig=private';
+  const f = await fixture(':memory:', {
+    event: () => ({ type: 'message', content: { body: ['literal [image]'], attachments: [{ kind: 'image', target: secret }] } }),
+    action: () => ({ effect: 'send', content: { body: ['outgoing display'] }, receipt: () => ({ ids: ['sent'] }) }),
+  });
+  try {
+    const { ctx, store } = f;
+    ctx.publishBacklog!([{ key: 'm', at: 1000, kind: 'message', messageId: '1', text: 'for the model', conversation: room }]);
+    const event = ctx.history.messageById(room, '1')!;
+    assert.equal(event.text, 'for the model');
+    assert.doesNotMatch(JSON.stringify(event), /private|literal/);
+    const eventContent = () => store.db.prepare('SELECT chat_content FROM events WHERE id=?').get(event.id)!.chat_content;
+    assert.equal(JSON.parse(String(eventContent())).attachments[0].target, secret);
+    ctx.publish({ key: 'm', kind: 'message', messageId: '1', text: 'duplicate', conversation: room,
+      message: { type: 'message', content: { body: ['replacement'] } } });
+    assert.equal(JSON.parse(String(eventContent())).body[0], 'literal [image]');
+    const send = await ctx.recordAction('publish', { title: 'original' }, async () => ({ ok: true }), { conversation: chat });
+    const action = store.actionById(send.outcome.id)!;
+    const actionContent = () => store.db.prepare('SELECT chat_content FROM actions WHERE id=?').get(action.id)!.chat_content;
+    assert.equal(JSON.parse(String(actionContent())).body[0], 'outgoing display');
+    assert.doesNotMatch(JSON.stringify(action), /outgoing display/);
+    assert.equal(ctx.history.hasSentMessage('sent', room), true);
+    store.db.prepare('UPDATE events SET payload=? WHERE id=?').run(JSON.stringify({ scrubbed: true }), event.id);
+    store.db.prepare('UPDATE actions SET result=? WHERE id=?').run(JSON.stringify({ redacted: true }), action.id);
+    assert.equal(eventContent(), null);
+    assert.equal(actionContent(), null);
+  } finally { await f.close(); }
+});
+
+test('official QQ Bot supplies typed attachments, embeds and sends directly from the App', () => {
+  const app = qqBotMessages(() => ['123']);
+  const event = app.event!({ key: 'sample', conversation: room, kind: 'message', text: 'transport summary',
+    payload: { d: { content: '<@!123> [image: literal]', message_reference: { message_id: 'parent' },
+      embeds: [{ title: 'Park' }], attachments: [{ content_type: 'image/png', url: 'gchat.qpic.cn/pic', filename: 'pic' }] } } });
+  assert.deepEqual(event?.content?.body, ['[image: literal]']);
+  assert.equal(event?.content?.cards?.[0]?.title, 'Park');
+  assert.equal(event?.content?.attachments?.[0]?.target, 'https://gchat.qpic.cn/pic');
+  assert.equal(event?.quotes?.[0]?.messageId, 'parent');
+  const send = app.action!('sendGroupMessage', { markdown: { content: 'note' }, media_ref: 'drawing:abc' });
+  assert.deepEqual(send?.content, { body: ['note'], drawings: ['drawing:abc'] });
+});

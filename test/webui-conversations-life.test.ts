@@ -2226,7 +2226,7 @@ test('declared segments render retained replies, cards, and scoped image preview
   } finally { await env.close(); }
 });
 
-test('expired segment images refresh once through the bound read-only App, with host and deletion checks', async () => {
+for (const projected of [false, true]) test(`expired ${projected ? 'projected' : 'segment'} images refresh once through the bound read-only App, with host and deletion checks`, async () => {
   const stored = 'https://gchat.qpic.cn/pic?sig=old';
   const fresh = 'https://gchat.qpic.cn/pic?sig=fresh';
   let returned = fresh;
@@ -2251,12 +2251,17 @@ test('expired segment images refresh once through the bound read-only App, with 
     enableQq(env);
     const path = join(env.dir, 'apps', 'snowluma', 'app.json');
     const app = JSON.parse(readFileSync(path, 'utf8'));
-    app.chatPresentation.segments.refreshCommand = 'read_preview';
+    if (projected) {
+      delete app.chatPresentation.segments;
+      app.chatPresentation.refreshCommand = 'read_preview';
+    } else app.chatPresentation.segments.refreshCommand = 'read_preview';
     writeFileSync(path, JSON.stringify(app));
     const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
     insertEvent(db, { id: 'e:stale', at: 100, conversation, actor: personRef('qq', '34567'), text: '[image]',
       source: { instance: 'qq_main', conversation, own: false },
-      payload: { message: [{ type: 'image', data: { url: stored } }] } });
+      payload: projected ? {} : { message: [{ type: 'image', data: { url: stored } }] } });
+    if (projected) db.prepare("UPDATE events SET chat_content=? WHERE id='e:stale'")
+      .run(JSON.stringify({ body: [], attachments: [{ kind: 'image', target: stored }] }));
     const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
     const res = await env.req('/api/conversations/' + key + '/messages');
     const url = res.json.items[0].media[0].url;
@@ -2349,5 +2354,124 @@ test('inline mentions and faces use scoped names across sends, snippets and quot
     assert.equal(mixed.media.length, 1);
     assert.deepEqual(mixed.parts.map((v: any) => v.kind), ['mention', 'text', 'face']);
     assert.doesNotMatch(JSON.stringify([first.json, second.json]), /PRIVATE|sk-synthetic-secret-value-999|Other room|Other account/);
+  } finally { await env.close(); }
+});
+
+test('offline history reads App content without selectors and rechecks current permissions on every preview', async () => {
+  const fetched: string[] = [];
+  const env = await createEnv({ async fetchConversationImage(url, options) {
+    options.checkUrl!(new URL(url));
+    fetched.push(url);
+    return { url, data: Buffer.from('GIF89a'), type: 'image/gif' };
+  } });
+  try {
+    const dir = join(env.dir, 'apps', 'sample');
+    mkdirSync(dir);
+    const account = { platform: 'sample', accountId: 'desk' };
+    const instance = 'sample_main';
+    const manifest = { id: 'sample', apiVersion: 3, category: 'chat',
+      traits: { multiInstance: true, account: { platform: 'sample', required: true, tokenOptional: true } },
+      permissions: { network: ['images.example.org'] },
+      chatPresentation: { label: 'Sample', linkHosts: ['share.example.org'], imageHosts: ['images.example.org', 'blocked.example.org'] },
+    };
+    const save = () => writeFileSync(join(dir, 'app.json'), JSON.stringify(manifest));
+    save();
+    writeFileSync(join(dir, 'index.mjs'), 'throw new Error("offline reads cannot execute this package")');
+    env.writeConfig(cfg => { cfg.apps[instance] = { app: 'sample', enabled: true, accountId: 'desk' }; });
+    const conversation = conversationRef(account, 'group', 'club');
+    const source = { ...account, conversation, conversationType: 'group' as const, instance, actor: personRef('sample', 'person'), actorName: 'Kai',
+      own: false, addressed: false, attention: 'normal' as const };
+    const photo = 'https://images.example.org/photo?sig=HIDDEN';
+    const thumb = 'https://images.example.org/cover?sig=HIDDEN';
+    const store = new Store(env.dbPath);
+    try {
+      store.receive({ key: 'a', kind: 'message', at: 1, text: 'TRANSPORT', payload: { raw: 'PRIVATE' },
+        source: { ...source, messageId: 'photo', message: { type: 'message' } } }, false, {
+        body: [], attachments: [{ kind: 'image', target: photo }],
+      });
+      const binding = { effect: 'send' as const, account, instance, quotes: [{ messageId: 'photo' }],
+        content: { body: ['[image]', { kind: 'mention' as const, id: 'person' }, 'hi'] }, receipt: () => ({ ids: ['sent'] }) };
+      const { action } = store.beginAction('send', 'publish', { text: 'TRANSPORT' }, [], [], null, conversation, true, binding);
+      store.finishAction(action.id, 'success', {}, conversation, binding);
+      store.receive({ key: 'b', kind: 'message', at: action.createdAt + 20, text: 'TRANSPORT', payload: { raw: 'PRIVATE' },
+        source: { ...source, messageId: 'share', message: { type: 'message', quotes: [{ messageId: 'sent' }] } } }, false, {
+        body: [], cards: [{ title: 'Hill', source: 'sk-synthetic-secret-value-999', url: 'https://share.example.org/ok', target: thumb },
+          { title: 'Bad', url: 'https://share.example.org/path?sig=HIDDEN', target: 'https://blocked.example.org/1' }],
+        attachments: [{ kind: 'image', target: 'https://blocked.example.org/2' }],
+      });
+    } finally { store.close(); }
+
+    const [room] = (await env.req('/api/conversations?platform=sample')).json.items;
+    assert.equal(room.snippet.text, 'Hill');
+    const url = '/api/conversations/' + room.key + '/messages?limit=1';
+    const first = (await env.req(url)).json;
+    const share = first.items[0];
+    assert.equal(share.replyTo.text, '[image]@Kai hi');
+    assert.equal(share.cards[0].url, 'https://share.example.org/ok');
+    assert.equal(share.cards[1].url, undefined);
+    assert.equal(share.cards[1].imageUrl, undefined);
+    assert.equal(share.media[0].available, false);
+    const second = (await env.req(url + '&before=' + first.nextBefore)).json;
+    const send = second.items[0];
+    assert.equal(send.text, share.replyTo.text);
+    assert.equal(send.replyTo.imageOnly, true);
+    const third = (await env.req(url + '&before=' + second.nextBefore)).json;
+    assert.equal(third.items[0].media[0].url, send.replyTo.imageUrl);
+    assert.doesNotMatch(JSON.stringify([room, first, second, third]), /HIDDEN|PRIVATE|TRANSPORT|sk-synthetic-secret-value-999/);
+    assert.deepEqual(fetched, []);
+    for (const path of [share.cards[0].imageUrl, send.replyTo.imageUrl]) assert.equal((await env.req(path)).status, 200);
+    assert.deepEqual(fetched, [thumb, photo]);
+    manifest.permissions.network = [];
+    manifest.chatPresentation.linkHosts = ['other.example.org'];
+    save();
+    for (const path of [share.cards[0].imageUrl, send.replyTo.imageUrl]) assert.equal((await env.req(path)).status, 404);
+    const revoked = (await env.req(url)).json.items[0];
+    assert.equal(revoked.cards[0].url, undefined);
+    assert.equal(revoked.cards[0].imageUrl, undefined);
+    assert.equal(revoked.cards[0].title, 'Hill');
+    assert.equal(fetched.length, 2);
+  } finally { await env.close(); }
+});
+
+test('an offline pre-projection database opens before upgrade and keeps legacy and new rows together', async () => {
+  const env = await createEnv({ async fetchConversationImage(url, options) {
+    options.checkUrl!(new URL(url));
+    return { url, data: Buffer.from('GIF89a'), type: 'image/gif' };
+  } });
+  try {
+    enableQq(env);
+    const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
+    const db = new DatabaseSync(env.dbPath);
+    try {
+      db.exec(`DROP TRIGGER invalidate_event_content;
+        DROP TRIGGER invalidate_action_content;
+        ALTER TABLE events DROP COLUMN chat_content;
+        ALTER TABLE actions DROP COLUMN chat_content;`);
+      insertEvent(db, { id: 'e:old', at: 10, conversation, text: '[image]',
+        source: { instance: 'qq_main', own: false, messageId: '42' },
+        payload: { message: [{ type: 'image', data: { url: 'https://gchat.qpic.cn/photo' } }] } });
+      insertAction(db, { id: 'a:old', at: 11, conversation, kind: 'qq_main__send_group_msg',
+        status: 'success', args: { message: 'Old reply' }, result: { message_id: 43 } });
+    } finally { db.close(); }
+    const [room] = (await env.req('/api/conversations?platform=qq')).json.items;
+    assert.equal(room.snippet.text, 'Old reply');
+    const url = '/api/conversations/' + room.key + '/messages';
+    const before = (await env.req(url)).json.items;
+    assert.equal((await env.req(before[0].media[0].url)).status, 200);
+    const store = new Store(env.dbPath);
+    try {
+      assert.equal(store.db.prepare("SELECT chat_content FROM events WHERE id='e:old'").get()!.chat_content, null);
+      store.receive({ key: 'new', kind: 'message', at: 20, text: 'TRANSPORT', payload: { message: [
+        { type: 'image', data: { url: 'https://gchat.qpic.cn/not-a-preview' } },
+      ] }, source: { platform: 'qq', accountId: '12345', conversation, conversationType: 'group',
+        instance: 'qq_main', messageId: '44', own: false, addressed: false, attention: 'normal',
+        message: { type: 'message', quotes: [{ messageId: '42' }] } } }, false, { body: ['New reply'] });
+    } finally { store.close(); }
+    const after = (await env.req(url)).json.items;
+    assert.equal(after.length, 3);
+    assert.equal(after[1].text, 'Old reply');
+    assert.equal(after[2].text, 'New reply');
+    assert.deepEqual(after[2].media, []);
+    assert.equal(after[2].replyTo.imageUrl, after[0].media[0].url);
   } finally { await env.close(); }
 });

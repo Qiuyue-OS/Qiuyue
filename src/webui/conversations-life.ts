@@ -1,6 +1,6 @@
 import { receiptReader } from '../store/receipts.js';
 import { legacyReply, legacyAttachments } from './legacy-presentation.js';
-import type { MessageContext } from '../app-sdk.js';
+import type { ChatContent, ChatInline, MessageContext } from '../app-sdk.js';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -16,7 +16,7 @@ import { conversationReceipts, eventMessageId } from './conversation-receipts.js
 import { LOCAL_VOICE_REF_RE } from './app-media.js';
 import { readingTitle } from './app-activity.js';
 import { cardText } from './life/share-text.js';
-import { chatAttachments, chatImageOnly, chatSegmentContent, chatSendContent } from '../app-sdk.js';
+import { readChatContent } from './chat-content.js';
 import { cardPreview, chatMedia, imageScope, peerAvatar, roomAvatar, effectivePresentation } from './conversation-images.js';
 import type { ConfiguredChatInstance, ConversationCapabilities, ConversationKeyTuple, SafeMediaDescriptor } from './conversation-types.js';
 
@@ -352,27 +352,14 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
       capabilities: isLocal
         ? { canSend: true, canUpload: true, canXray: true }
         : { canSend: false, canUpload: false, canXray: false,
-          canPreviewDrawings: !!(presentation?.segments?.drawingField || presentation?.sentDrawingFields?.length) },
+          canPreviewDrawings: !!presentation },
     });
   }
   return result.sort((a, b) => a.instanceId.localeCompare(b.instanceId));
 }
 
-function extractActionText(args: Record<string, unknown>, caption: string): string {
-  for (const field of ['text', 'content', 'caption', 'message']) {
-    const v = args[field];
-    if (typeof v === 'string' && v.trim()) return v;
-  }
-  if (caption) return caption;
-  if (typeof args.url === 'string' && args.url.trim()) {
-    return typeof args.title === 'string' && args.title.trim() ? `${args.title.trim()}\n${args.url.trim()}` : args.url.trim();
-  }
-  return '';
-}
-
-type InlineToken = ReturnType<typeof chatSegmentContent>['inline'][number];
 interface ConversationPart {
-  kind: 'text' | InlineToken['kind'];
+  kind: 'text' | ChatInline['kind'];
   text: string;
   id?: string;
   symbol?: string;
@@ -400,7 +387,7 @@ function conversationProjector(db: DatabaseSync, chatRef: string, inst: Configur
     return name;
   }
 
-  function describe(token: InlineToken): ConversationPart {
+  function describe(token: ChatInline): ConversationPart {
     const { kind } = token;
     const id = token.id && scrubText(token.id, secrets) === token.id ? token.id : undefined;
     if (kind === 'mention') {
@@ -425,18 +412,14 @@ function conversationProjector(db: DatabaseSync, chatRef: string, inst: Configur
     }[kind] };
   }
 
-  function caption(text: string, inline: InlineToken[]): { text: string; parts?: ConversationPart[] } {
+  function caption(body: ChatContent['body']): { text: string; parts?: ConversationPart[] } {
+    const text = body.filter(part => typeof part === 'string').join('');
     const safe = scrubText(text, secrets);
-    // Never reintroduce raw fragments when redaction or truncation changes offsets.
-    if (!inline.length || safe !== text) return { text: safe };
-    const parts: ConversationPart[] = [];
-    let at = 0;
-    for (const token of inline) {
-      if (token.offset > at) parts.push({ kind: 'text', text: text.slice(at, token.offset) });
-      parts.push(describe(token));
-      at = token.offset;
-    }
-    if (at < text.length) parts.push({ kind: 'text', text: text.slice(at) });
+    // Check the combined text before and after adding inline labels. Never
+    // reintroduce fragments of a secret split across two parts.
+    if (safe !== text || body.every(part => typeof part === 'string')) return { text: safe };
+    const parts: ConversationPart[] = body.map(part =>
+      typeof part === 'string' ? { kind: 'text', text: part } : describe(part));
     const joined = parts.map((part, i) => {
       const next = parts[i + 1];
       return part.kind === 'mention' && next && /^\S/.test(next.text) ? part.text + ' ' : part.text;
@@ -447,10 +430,10 @@ function conversationProjector(db: DatabaseSync, chatRef: string, inst: Configur
 
   // Only project display fields. Never send a serialized card or its signed
   // source image to the client, including in snippets and quoted excerpts.
-  return (data: Record<string, unknown>, body?: string, preview?: (i: number, target: string) => string) => {
-    const content = chatSegmentContent(presentation, data, body);
-    const text = body === undefined ? extractActionText(data, content.text) : content.text;
-    const projected = caption(text, text === content.text ? content.inline : []);
+  return (row: { chat_content?: unknown }, data: Record<string, unknown>, body?: string, preview?: (i: number, target: string) => string) => {
+    const content = readChatContent(presentation, row.chat_content, data, body);
+    const { attachments, drawings, imageOnly } = content;
+    const projected = caption(content.body);
     const cards = content.cards.map((card, index): ConversationCard => ({
       title: scrubText(card.title, secrets, 200),
       source: scrubText(card.source, secrets, 80) || undefined,
@@ -458,15 +441,10 @@ function conversationProjector(db: DatabaseSync, chatRef: string, inst: Configur
       url: card.url && scrubText(card.url, secrets) === card.url ? card.url : undefined,
       imageUrl: card.target && preview?.(index, card.target),
     }));
-    const attachments = presentation && body !== undefined ? chatAttachments(presentation, data) : [];
-    // Segment markers have already been removed at their exact positions.
-    // Anything left beside those images (even a literal marker) is a caption.
-    const imageOnly = presentation && !(projected.text.trim() && attachments.some(a => a.segment))
-      && chatImageOnly(presentation, projected.text, attachments);
     const summary = projected.text || cards[0]?.title || '';
     // A later message can give an old mention a name without changing the anchor.
-    const anchor = content.inline.length ? JSON.stringify([text, content.inline]) : summary;
-    return { ...projected, replyId: content.replyId, cards, attachments, imageOnly, summary, anchor };
+    const anchor = content.body.some(part => typeof part !== 'string') ? JSON.stringify(content.body) : summary;
+    return { ...projected, replyId: content.replyId, cards, attachments, drawings, imageOnly, summary, anchor };
   };
 }
 
@@ -718,13 +696,13 @@ export function listConversationsReadOnly(
     }
 
     const latestEventStmt = db.prepare(`
-      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+      SELECT rowid, * FROM events
       WHERE conversation_ref=? AND kind='message'
       ORDER BY at DESC, rowid DESC LIMIT 4
     `);
     const ledger = receiptReader(db);
     const latestActionStmt = db.prepare(`
-      SELECT id, created_at, kind, status, args, result, chat_action FROM actions
+      SELECT * FROM actions
       WHERE conversation=?
       ORDER BY created_at DESC, rowid DESC LIMIT 4
     `);
@@ -807,11 +785,10 @@ export function listConversationsReadOnly(
             rawStatus === 'success' ? 'success'
             : rawStatus === 'failed' ? 'failed'
             : rawStatus === 'pending' ? 'pending' : 'unknown';
-          const text = deliveryState === 'unknown'
-            ? null
-            : result?.redacted ? null : project(args).summary.slice(0, 160) || null;
-          const sentImage = inst.presentation && deliveryState === 'success' && !!ledger.ids(latestAct).length
-            && chatSendContent(inst.presentation, args).drawings.length > 0;
+          const content = result?.redacted ? undefined : project(latestAct, args);
+          const text = deliveryState === 'unknown' ? null : content?.summary.slice(0, 160) || null;
+          const sentImage = !!inst.presentation && deliveryState === 'success' && !!content?.drawings.length
+            && !!ledger.ids(latestAct).length;
           snippet = {
             text,
             imageOnly: sentImage && !text,
@@ -833,8 +810,8 @@ export function listConversationsReadOnly(
             ? evSource.actorName.trim()
             : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
-          const content = project(evPayload, String(latestEv.text ?? ''));
-          const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
+          const content = project(latestEv, evPayload, String(latestEv.text ?? ''));
+          const hasMedia = (latestEv.chat_content == null && Array.isArray(evPayload.images) && evPayload.images.length > 0)
             || content.attachments.length > 0
             || (evSource.message ? !!evSource.message.attachments?.length : legacyAttachments(inst.platform, evPayload).length > 0);
           snippet = {
@@ -1005,12 +982,12 @@ export function readConversationMessagesReadOnly(
     };
 
     const anchorEventStmt = db.prepare(`
-      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+      SELECT rowid, * FROM events
       WHERE id=? AND conversation_ref=? AND kind='message'
     `);
     const receipts = conversationReceipts(db, chatRef, instanceId);
     const anchorActionStmt = db.prepare(`
-      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
+      SELECT rowid, * FROM actions
       WHERE id=? AND conversation=?
     `);
     const deliveryStatusOf = (status: string): 'success' | 'failed' | 'unknown' | 'pending' =>
@@ -1027,7 +1004,7 @@ export function readConversationMessagesReadOnly(
         if (row && receipts.isSend(row, instanceId)) {
           const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-          const text = result?.redacted ? '' : project(args).anchor;
+          const text = result?.redacted ? '' : project(row, args).anchor;
           anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
@@ -1047,7 +1024,7 @@ export function readConversationMessagesReadOnly(
             id: String(row.id),
             at: Number(row.at),
             speakerRole: rawEventRole(evSource, actorRef),
-            text: project(safeParse(row.payload, {}), String(row.text ?? '')).anchor,
+            text: project(row, safeParse(row.payload, {}), String(row.text ?? '')).anchor,
             deliveryStatus: null,
           });
         }
@@ -1067,34 +1044,34 @@ export function readConversationMessagesReadOnly(
 
     const batchSize = Math.min(Math.max(limit + 8, 32), 128);
     const evStartStmt = db.prepare(`
-      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+      SELECT rowid, * FROM events
       WHERE conversation_ref=? AND kind='message'
       ORDER BY at DESC, rowid DESC LIMIT ?
     `);
     const evNextStmt = db.prepare(`
-      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+      SELECT rowid, * FROM events
       WHERE conversation_ref=? AND kind='message'
         AND (at<? OR (at=? AND rowid<?))
       ORDER BY at DESC, rowid DESC LIMIT ?
     `);
     const evBeforeAtStmt = db.prepare(`
-      SELECT rowid, id, at, text, actor_ref, source, payload FROM events
+      SELECT rowid, * FROM events
       WHERE conversation_ref=? AND kind='message' AND at<?
       ORDER BY at DESC, rowid DESC LIMIT ?
     `);
     const actStartStmt = db.prepare(`
-      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
+      SELECT rowid, * FROM actions
       WHERE conversation=?
       ORDER BY created_at DESC, rowid DESC LIMIT ?
     `);
     const actNextStmt = db.prepare(`
-      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
+      SELECT rowid, * FROM actions
       WHERE conversation=?
         AND (created_at<? OR (created_at=? AND rowid<?))
       ORDER BY created_at DESC, rowid DESC LIMIT ?
     `);
     const actAtOrBeforeAtStmt = db.prepare(`
-      SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
+      SELECT rowid, * FROM actions
       WHERE conversation=? AND created_at<=?
       ORDER BY created_at DESC, rowid DESC LIMIT ?
     `);
@@ -1204,11 +1181,13 @@ export function readConversationMessagesReadOnly(
         ? source.actorName.trim()
         : actorRef ? resolveActorName(actorRef) : undefined;
       const speakerName = name ? scrubText(name, secrets, 80) : null;
-      const content = project(payload, String(row.text ?? ''),
+      const content = project(row, payload, String(row.text ?? ''),
         presentation && ((i, target) => cardPreview(images, rawKey, presentation, Number(row.rowid), String(row.id), i, target)));
       const { attachments } = content;
-      const media: SafeMediaDescriptor[] = presentation && attachments.length
-        ? chatMedia(images, rawKey, presentation, Number(row.rowid), String(row.id), attachments)
+      const media: SafeMediaDescriptor[] = attachments.length
+        ? chatMedia(images, rawKey, presentation ?? {}, Number(row.rowid), String(row.id), attachments.map(a => ({
+          ...a, filename: scrubText(a.filename, secrets, 256) || undefined, mimeType: scrubText(a.mimeType, secrets, 128) || undefined,
+        })))
         : source.message ? ((source.message as MessageContext).attachments ?? []).map(({ kind, filename, mimeType }) => ({
           kind, filename: filename ? scrubText(filename, secrets, 256) : null, mimeType: mimeType ? scrubText(mimeType, secrets, 128) : null,
           available: false, reason: 'external_media_unavailable',
@@ -1240,7 +1219,7 @@ export function readConversationMessagesReadOnly(
         }
       } else if (source) {
         const args = safeParse<Record<string, any>>(source.args, {});
-        quote.text = project(args).summary.slice(0, 120);
+        quote.text = project(source, args).summary.slice(0, 120);
         if (source.needsVerification && quote.text) quote.needsVerification = true;
       }
       quoteCache.set(id, quote);
@@ -1257,12 +1236,12 @@ export function readConversationMessagesReadOnly(
         const message = receipts.metadata(entry.id);
         const status = String(row.status);
         const deliveryStatus = deliveryStatusOf(status);
-        const content = project(result?.redacted ? {} : args);
+        const content = result?.redacted ? project({}, {}) : project(row, args);
         const { text, cards, replyId } = content;
         const media = inst.platform === 'local'
           ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
           : inst.presentation && status === 'success' && msgId
-          ? chatSendContent(inst.presentation, args).drawings.flatMap(ref => drawingPreview(gallery, ref))
+          ? content.drawings.flatMap(ref => drawingPreview(gallery, ref))
           : [];
         const reply = message?.quotes?.[0]?.messageId ?? replyId;
         const replyInfo = result?.redacted ? undefined : reply ? { id: reply, sameChat: true }

@@ -236,6 +236,17 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
   const actionCols = db.prepare("PRAGMA table_info('actions')").all();
   if (!actionCols.some(col => col.name === 'media_refs')) db.exec('ALTER TABLE actions ADD COLUMN media_refs TEXT');
   if (!actionCols.some(col => col.name === 'chat_action')) db.exec('ALTER TABLE actions ADD COLUMN chat_action INTEGER');
+  // Keep private display targets out of event sources, model history and the action ledger payload.
+  if (!eventCols.some(col => col.name === 'chat_content')) db.exec('ALTER TABLE events ADD COLUMN chat_content TEXT');
+  if (!actionCols.some(col => col.name === 'chat_content')) db.exec('ALTER TABLE actions ADD COLUMN chat_content TEXT');
+  db.exec(`
+    CREATE TRIGGER IF NOT EXISTS invalidate_event_content AFTER UPDATE OF payload,text ON events
+    WHEN new.chat_content IS NOT NULL AND (old.payload IS NOT new.payload OR old.text IS NOT new.text)
+    BEGIN UPDATE events SET chat_content=NULL WHERE id=new.id; END;
+    CREATE TRIGGER IF NOT EXISTS invalidate_action_content AFTER UPDATE OF args,result ON actions
+    WHEN new.chat_content IS NOT NULL AND (old.args IS NOT new.args OR json_extract(new.result,'$.redacted')=1)
+    BEGIN UPDATE actions SET chat_content=NULL WHERE id=new.id; END;
+  `);
   const wakeCols = db.prepare("PRAGMA table_info('wakes')").all() as { name: string }[];
   if (!wakeCols.some(col => col.name === 'watch')) db.exec('ALTER TABLE wakes ADD COLUMN watch TEXT');
   const memoryCols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];

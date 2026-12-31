@@ -1,15 +1,21 @@
 import { createHmac, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { chatAttachments, chatAvatarTarget, chatSegmentContent, type AppChatPresentation, type AppManifest, type ChatAttachment, type ConversationType } from '../app-sdk.js';
+import { readChatContent } from './chat-content.js';
+import { chatAvatarTarget, type AppChatPresentation, type AppManifest, type ChatContent, type ConversationType } from '../app-sdk.js';
 import { matchesNetworkPermission } from '../app-manifest.js';
 import { conversationRef, parsePersonRef } from '../identity.js';
 import type { ConfiguredChatInstance, ConversationKeyTuple, SafeMediaDescriptor } from './conversation-types.js';
 
-export function effectivePresentation(manifest: AppManifest) {
+export function effectivePresentation(manifest: AppManifest): AppChatPresentation | undefined {
   const p = manifest.chatPresentation;
   const allowed = manifest.permissions?.network;
-  if (!p || !allowed) return p;
-  return { ...p, imageHosts: p.imageHosts?.filter(host => matchesNetworkPermission(host, allowed)) };
+  if (!p) return;
+  return {
+    ...p,
+    imageHosts: allowed ? p.imageHosts?.filter(host => matchesNetworkPermission(host, allowed)) : p.imageHosts,
+    linkHosts: p.linkHosts ?? p.segments?.card?.linkHosts,
+    refreshCommand: p.refreshCommand ?? p.segments?.refreshCommand,
+  };
 }
 
 // A preview belongs to one projected room and one retained history. Never copy
@@ -50,7 +56,7 @@ export function peerAvatar(scope: string, key: string, inst: ConfiguredChatInsta
   if (actor && actor.platform === inst.platform) return avatar(scope, key, inst, type, 'user', actor.id, event);
 }
 
-export function chatMedia(scope: string, key: string, p: AppChatPresentation, rowid: number, eventId: string, attachments: ChatAttachment[]): SafeMediaDescriptor[] {
+export function chatMedia(scope: string, key: string, p: AppChatPresentation, rowid: number, eventId: string, attachments: NonNullable<ChatContent['attachments']>): SafeMediaDescriptor[] {
   return attachments.map(({ kind, target, filename, mimeType }, index) => target
     ? { kind, available: true, url: imagePath(scope, key, p, `event-${rowid}-${index}`, target, eventId) }
     : { kind, filename, mimeType, available: false, reason: 'external_media_unavailable' });
@@ -77,7 +83,7 @@ export function conversationImageTarget(dbPath: string, scope: string, key: stri
     const db = new DatabaseSync(dbPath, { readOnly: true });
     try {
       const chat = conversationRef({ platform, accountId }, type, roomId);
-      const row = db.prepare(`SELECT id, payload, actor_ref FROM events WHERE rowid=? AND kind='message' AND conversation_ref=?
+      const row = db.prepare(`SELECT * FROM events WHERE rowid=? AND kind='message' AND conversation_ref=?
         AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=?`).get(Number(rowid ?? id), chat, instance, instance);
       if (!row) return;
       eventId = String(row.id);
@@ -85,12 +91,14 @@ export function conversationImageTarget(dbPath: string, scope: string, key: stri
       if (role === 'group' || role === 'user') {
         const actor = parsePersonRef(String(row.actor_ref));
         target = chatAvatarTarget(presentation, role, accountId, role === 'group' ? roomId : actor?.id ?? '', type, payload);
-      } else if (ref!.startsWith('card-')) {
-        target = chatSegmentContent(presentation, payload, '').cards[Number(index)]?.target;
       } else {
-        const attachment = chatAttachments(presentation, payload)[Number(index)];
-        target = attachment?.target;
-        if (attachment?.segment && presentation.segments?.refreshCommand) refresh = { eventId, index: Number(index) };
+        const content = readChatContent(presentation, row.chat_content, payload, String(row.text ?? ''));
+        if (ref!.startsWith('card-')) target = content.cards[Number(index)]?.target;
+        else {
+          const attachment = content.attachments[Number(index)];
+          target = attachment?.target;
+          if (attachment?.refreshable && presentation.refreshCommand) refresh = { eventId, index: Number(index) };
+        }
       }
     } finally {
       db.close();

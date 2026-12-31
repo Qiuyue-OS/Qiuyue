@@ -205,7 +205,9 @@ Rules enforced on `app.json`:
 
 ### Chat history presentation
 
-A chat App with an account trait can declare [`chatPresentation`](../sdk/app-sdk/src/chat-presentation.ts) in `app.json`. WebUI applies these rules to retained events and confirmed sends even while the daemon is offline. Installing an updated manifest also covers earlier records with the same fields. Other Apps can omit this field.
+Chat Apps return [`content`](../sdk/app-sdk/src/chat-presentation.ts) from the `event` and `action` hooks of [`ctx.messages`](app-messages.md). The App interprets its native format at ingestion and dispatch. WebUI reads the saved result even while the daemon is offline. A new native card format only needs a change to the App's parser.
+
+Declare identity rules and permitted hosts in `app.json`.
 
 ```json
 {
@@ -217,57 +219,20 @@ A chat App with an account trait can declare [`chatPresentation`](../sdk/app-sdk
       "group": "https://cdn.example.org/rooms/{id}"
     },
     "privatePeer": { "nameFields": ["author.name"] },
-    "attachments": {
-      "path": "files",
-      "mimeField": "type",
-      "filenameField": "name",
-      "urlField": "src"
-    }
+    "linkHosts": ["posts.example.org"]
   }
 }
 ```
 
 - Declare `privatePeer` when a private room ID identifies the other person. `groupNicknameField` can supply a platform nickname from that person's group messages within the same account and instance. Choose a field independent of group aliases.
 - `avatars.userField` and `avatars.groupField` select explicit URLs from event payloads. Templates use the App's own ID namespace. Omit a template when the platform supplies no reliable mapping.
-- `attachments` reads MIME-typed files. For typed message arrays, `segments` selects picture, caption and drawing fields. Paths are dot-separated property names. `sentDrawingFields` selects gallery references in send arguments. A gallery preview requires a successful send with a message ID.
 - Use exact public HTTPS hosts in `imageHosts`. If present, `permissions.network` narrows this list. WebUI checks redirects and image bytes, limits downloads to 5 MiB per image and exposes only signed same-origin preview paths to the operator. Expired URLs fall back to a placeholder.
-
-Declare replies and shared cards under `chatPresentation` when the App uses typed message segments. For example, the following rules apply to a `blocks` array in both incoming events and send arguments.
-
-```json
-{
-  "segments": {
-    "path": "blocks",
-    "kindField": "type",
-    "textKind": "text",
-    "textField": "body",
-    "inline": [
-      { "kind": "tag", "as": "mention", "idField": "user.id", "nameField": "user.name", "everyoneId": "all", "marker": "<user:{id}>" },
-      { "kind": "emote", "as": "face", "idField": "code", "symbols": { "wave": "👋" }, "marker": "<emoji:{id}>" },
-      { "kind": "clip", "as": "video", "marker": "<video>" }
-    ],
-    "reply": { "kind": "reference", "idField": "key", "marker": "<reply:{id}>" },
-    "card": {
-      "kind": "embed",
-      "dataField": "data",
-      "marker": "<post>",
-      "titleFields": ["post.title", "summary"],
-      "sourceFields": ["author.name"],
-      "descriptionFields": ["post.caption"],
-      "imageFields": ["post.cover"],
-      "urlFields": ["post.permalink"],
-      "linkHosts": ["posts.example.org"]
-    }
-  }
-}
-```
-
-- `inline` maps a native segment kind to `mention`, `face`, `record`, `video`, `file` or `forward`. Incoming markers must match the segment at its position in the saved text. A typed caption containing the same characters stays intact. Sends use the segment order directly.
-- Mentions and emoji require `idField` and can supply `nameField`. Use `everyoneId` for a group mention and `symbols` for offline emoji equivalents. When a mention lacks a name, WebUI can use the speaker name from that conversation and App instance.
-- `reply.idField` selects a string or integer message ID within the same conversation. WebUI looks up the retained original and shows an excerpt or image. Use `marker` only for placeholders the App adds to the stored text. A reply marker can include `{id}`.
-- `card.dataField` selects an object or a JSON-encoded object of up to 65,536 characters. Omit it to read the segment itself. Each list of paths gives alternatives in priority order. A card needs a title. WebUI examines up to four card segments per message and keeps the original text when parsing fails.
-- For expiring image URLs, set `segments.refreshCommand` to a read-only command such as `read_image_url`. After HTTP 400, 401, 403, 404 or 410, WebUI asks the daemon to pass `{ eventId, index }` to the bound App Instance. Check the retained event, conversation and zero-based image index before returning `{ url }`. Return `null` if the image cannot be verified. WebUI rechecks the source and event, retries once and does not persist the new URL.
+- For expiring image URLs, set `chatPresentation.refreshCommand` to a read-only command such as `read_image_url`. After HTTP 400, 401, 403, 404 or 410, WebUI asks the daemon to pass `{ eventId, index }` to the bound App Instance. Check the retained event, conversation and zero-based index in `content.attachments` before returning `{ url }`. Return `null` if the image cannot be verified. WebUI rechecks the source and event, retries once and does not persist the new URL.
 - Received covers use the same `imageHosts` rules as chat images. Only HTTPS links on exact `linkHosts` without credentials, custom ports, query strings or fragments open on click. A card without an eligible link still shows its content.
+
+#### Older records
+
+Existing Apps can retain `segments`, `attachments` and `sentDrawingFields` for rows without saved content. An upgrade leaves history in place. Saved content takes precedence even when `body` is empty. Avatars and network permissions always use the current manifest. Keep the [legacy selectors](../sdk/app-sdk/src/legacy-chat-presentation.ts) for compatibility and parse new formats inside the App.
 
 ### Declarative traits
 

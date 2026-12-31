@@ -7,7 +7,7 @@ import type {
   DisplayMessagePart,
   EventDisplayProjection,
 } from './display.js';
-import type { AppChatPresentation } from './chat-presentation.js';
+import type { AppChatPresentation, ChatContent } from './chat-presentation.js';
 import type { ConversationType, EventSource } from './identity.js';
 import type { ChatRecordFormatter } from './record.js';
 
@@ -289,7 +289,7 @@ export interface AppEvent {
  * - Omit `origin` on an account-bound instance to publish a canonical platform event (`message`, `notice:*`, `request:*`, etc.).
  */
 export interface AppPublishEvent {
-  message?: MessageContext;
+  message?: MessageContext & { content?: ChatContent };
   key: string;
   kind: string;
   at?: number;

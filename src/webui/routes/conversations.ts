@@ -91,7 +91,7 @@ export function registerConversations(routes: Routes, ctx: ConversationsContext)
       const { data } = await download(target).catch(async error => {
         // Only the running App can renew a platform URL. Pass an authenticated
         // event reference, never a caller-supplied platform ID or URL.
-        const command = presentation.segments?.refreshCommand;
+        const command = presentation.refreshCommand;
         if (!command || !refresh || !(error instanceof Error) || !/^HTTP (400|401|403|404|410)$/.test(error.message)
           || resolveImage().target !== target) throw missing;
         const refreshed = await ctx.callDaemon({ args: [

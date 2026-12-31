@@ -1,4 +1,5 @@
 /** Read old retained payloads offline when the writer did not store a normalized projection. */
+import { chatAttachments, chatImageOnly, chatSegmentContent, chatSendContent, type AppChatPresentation, type ChatInline } from '../app-sdk.js';
 import type { SafeMediaDescriptor } from './conversation-types.js';
 
 export function legacyReply(
@@ -69,4 +70,36 @@ export function legacyAttachments(platform: string, payload: Record<string, any>
     }
   }
   return media;
+}
+
+function extractActionText(args: Record<string, unknown>, caption: string): string {
+  for (const field of ['text', 'content', 'caption', 'message']) {
+    const v = args[field];
+    if (typeof v === 'string' && v.trim()) return v;
+  }
+  if (caption) return caption;
+  if (typeof args.url === 'string' && args.url.trim()) {
+    return typeof args.title === 'string' && args.title.trim() ? `${args.title.trim()}\n${args.url.trim()}` : args.url.trim();
+  }
+  return '';
+}
+
+export function legacyContent(p: AppChatPresentation | undefined, data: Record<string, unknown>, body?: string) {
+  const content = chatSegmentContent(p, data, body);
+  const text = body === undefined ? extractActionText(data, content.text) : content.text;
+  const inline = text === content.text ? content.inline : [];
+  const attachments = p && body !== undefined ? chatAttachments(p, data) : [];
+  const drawings = p && body === undefined ? chatSendContent(p, data).drawings : [];
+  const imageOnly = !!p && !inline.length && !(text.trim() && attachments.some(a => a.segment))
+    && chatImageOnly(p, text, attachments);
+  const parts: (string | ChatInline)[] = [];
+  let at = 0;
+  for (const { offset, ...token } of inline) {
+    if (offset > at) parts.push(text.slice(at, offset));
+    parts.push(token);
+    at = offset;
+  }
+  if (at < text.length) parts.push(text.slice(at));
+  return { body: parts, cards: content.cards, replyId: content.replyId, drawings, imageOnly,
+    attachments: attachments.map(({ segment, ...item }) => ({ ...item, refreshable: !!segment })) };
 }
