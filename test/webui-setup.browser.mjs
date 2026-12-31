@@ -208,7 +208,10 @@ async function run(lang, width, theme, local) {
     assert.equal(await button('Local models', '本地模型').getAttribute('aria-pressed'), 'true');
     await custom.click();
     assert.equal(await button('Local models', '本地模型').getAttribute('aria-pressed'), 'true');
-    await manual.click();
+    for (const source of [manual, button('Online services', '其他在线服务'), button('Local models', '本地模型'), plan, deepseek, custom, manual]) {
+      await source.click();
+      assert.ok(await page.locator('.savebar').isHidden());
+    }
     const credentialHint = page.locator('#model-models-key option:checked');
     assert.equal(await credentialHint.innerText(), pick('Enter the base URL first', '请先填写接口地址'));
     await page.locator('[id="field-model.baseUrl"]').fill('https://gateway.example/v1');

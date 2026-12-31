@@ -341,6 +341,8 @@ async function run(browser, lang, width, theme) {
     await wait('Sign-in successful.', '登录成功。');
     await wait('8.20', '8.20');
     assert.equal(state.saves.length, 2);
+    assert.ok(await page.locator('.savebar').isHidden());
+    await button('Use this model', '使用此模型').click();
     await save();
     assert.deepEqual(state.saves.at(-1).raw, { model: oauthModel, uiLanguage: lang, review: { model: other }, embedding: { enabled: false } });
     const tab = async (en, zh) => {

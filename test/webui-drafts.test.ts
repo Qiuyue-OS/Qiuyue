@@ -282,6 +282,61 @@ test('reviewing old config cannot authorize newer edits or erase edits made afte
   ]);
 });
 
+test('browsing model sources leaves the draft and its credential bindings alone', async t => {
+  const model = { ...raw.model, baseUrl: 'https://gateway.example/v1', contextWindow: 65536 };
+  const initial = { ...raw, model, review: { model: { ...model, baseUrl: 'https://other.example/v1' } } };
+  const profile = { ...model, id: 'saved', name: model.provider };
+  const { root, field, click, enter } = await editor(t, ModelsPage, async () => Response.json({}), {}, initial, [profile]);
+  const browse = (source: string) => click(`.model-choice button[value="${source}"]`);
+  for (const source of ['catalog', 'local', 'plan', 'endpoints']) {
+    await browse(source);
+    assert.equal(root.querySelector('.savebar')?.textContent, undefined, source);
+    assert.ok(await canLeavePage());
+  }
+  assert.equal(field('[id="field-model.baseUrl"]').value, model.baseUrl);
+  assert.equal(field('#model-models-key').value, model.apiKeyEnv);
+  await enter('#model-models-id', 'edited');
+  assert.match(field('.savebar').textContent!, /conflicting endpoints/);
+  await browse('local');
+  await browse('custom');
+  assert.equal(field('#model-models-id').value, 'edited');
+  assert.equal(field('[id="field-model.contextWindow"]').value, '65536');
+  await browse('plan');
+  await click('.savebar .ghost');
+  assert.equal(field('#model-models-id').value, model.id);
+  assert.ok(!root.querySelector('.savebar'));
+});
+
+test('the first advanced field edit adopts the previewed model for review', async t => {
+  const checked: unknown[] = [];
+  const { root, click, field, enter, update } = await editor(t, ModelsPage, async (url, init) => {
+    if (url === '/api/config/check') checked.push(JSON.parse(String(init.body)).raw.model);
+    return Response.json({});
+  });
+  await click('.endpoint-choices button[value="local"]');
+  const address = field('#model-models-base');
+  await update(() => address.dispatchEvent(new window.Event('blur')));
+  assert.ok(!root.querySelector('.savebar'));
+  await enter('[id="field-model.contextWindow"]', '64000');
+  assert.ok(root.querySelector('.savebar'));
+  await enter('#model-models-id', 'local-vision');
+  await click('.savebar .primary');
+  assert.deepEqual(checked, [{
+    provider: 'ollama-local', api: 'openai-completions', baseUrl: 'http://127.0.0.1:11434/v1',
+    id: 'local-vision', apiKeyEnv: 'QIUYUE_LOCAL_NO_AUTH', input: ['text', 'image'], contextWindow: 64000, maxTokens: 8192,
+  }]);
+});
+
+test('leaving an untouched local address does not rewrite it when switching sources', async t => {
+  const model = { ...raw.model, provider: 'ollama-local', baseUrl: 'http://127.0.0.1:11434/', apiKeyEnv: 'QIUYUE_LOCAL_NO_AUTH' };
+  const { root, field, click, update } = await editor(t, ModelsPage, async () => Response.json({}), {}, { ...raw, model });
+  await update(() => field('#model-models-base').dispatchEvent(new window.Event('blur')));
+  await click('.endpoint-choices button[value="custom"]');
+  await click('.endpoint-choices button[value="local"]');
+  assert.equal(field('#model-models-base').value, model.baseUrl);
+  assert.ok(!root.querySelector('.savebar'));
+});
+
 test('leaving keyless local mode cannot pair the old URL or a new draft with a different saved credential', async t => {
   const api = 'openai-completions';
   const a = 'http://127.0.0.1:11434/v1', b = 'http://127.0.0.1:9050/v1';

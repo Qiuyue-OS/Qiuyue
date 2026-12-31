@@ -300,6 +300,8 @@ async function run(lang, width) {
     await test(one).click();
     await one.locator('.model-check').waitFor();
     assert.equal(counts.aCalls, 1);
+    assert.ok(await one.locator('.savebar').isHidden());
+    await btn(one, 'Use this model', '使用此模型').click();
     await review(one).click();
     await confirm(one).waitFor();
     const prior = await get('/api/config');

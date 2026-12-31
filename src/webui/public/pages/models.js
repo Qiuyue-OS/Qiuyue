@@ -9,7 +9,7 @@ import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSe
 import { credentialTarget } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
-import { api, Badge, Card, confirmAction, ConfigField, failed, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
+import { api, Badge, Card, confirmAction, ConfigField, failed, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, setPath, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
 const gemini = api => api === 'google-generative-ai' || api === 'google-interactions';
@@ -25,6 +25,18 @@ const safeSame = (profile, section) => { try { return sameEndpoint(profile, sect
 const modelPaths = ['model', 'review.model', 'compaction.model'];
 const isLocalModel = model => model?.api === 'openai-completions'
   && (model.apiKeyEnv === LOCAL_NO_AUTH || localServers.some(item => item.provider === model.provider));
+
+function modelSource(model) {
+  if (isPlan(model)) return 'plan';
+  if (model.provider === 'deepseek' && !model.api && isDeepSeekOAuth(model)) return 'deepseek';
+  if (isLocalModel(model)) return 'local';
+  return model.api ? 'custom' : 'catalog';
+}
+
+function localModel(item, requireVision) {
+  return { provider: item.provider, api: 'openai-completions', baseUrl: item.baseUrl,
+    id: '', apiKeyEnv: LOCAL_NO_AUTH, input: requireVision ? ['text', 'image'] : ['text'], contextWindow: 128000, maxTokens: 8192 };
+}
 
 // An omitted apiKeyEnv would fall back to MODEL_API_KEY when the draft is
 // resolved. Keep a cleared binding explicitly empty until the operator picks one.
@@ -300,18 +312,21 @@ function planRoleLabel(form) {
 }
 
 function ModelEditor({ form, profiles, path = 'model', title = t('Primary model', '主模型'), help = t('For everyday conversation and thinking. Choose a model that supports images.', '负责日常对话与思考，需要支持看图。'), requireVision = true, resolvedUse, compatKeysByApi }) {
-  const model = form.get(path) ?? {};
+  const draft = form.get(path) ?? {};
+  const preview = form.activePath === path ? form.preview : null;
+  const model = preview ?? draft;
+  if (preview) resolvedUse = undefined;
   const listId = `${path.replaceAll('.', '-')}-models`;
+  const source = modelSource(model);
   const custom = Boolean(model.api);
-  const subscription = isPlan(model);
+  const plan = source === 'plan';
+  const subscription = plan && !preview;
   const main = path === 'model';
-  const plan = subscription || form.preview === path;
   const keyless = model.apiKeyEnv === LOCAL_NO_AUTH;
   const server = localServers.find(item => item.provider === model.provider);
   const builtinDeepSeek = !custom && model.provider === 'deepseek';
-  const oauth = builtinDeepSeek && isDeepSeekOAuth(model);
-  const local = !plan && isLocalModel(model);
-  const source = plan ? 'plan' : oauth ? 'deepseek' : local ? 'local' : custom ? 'custom' : 'catalog';
+  const oauth = source === 'deepseek';
+  const local = source === 'local';
   const discovery = form.discovery;
   const localList = useLocalModels(local && keyless && form.activePath === path, discovery, model.baseUrl, model.provider,
     form.hash, form.credentialRevision, form.revisionReview);
@@ -328,34 +343,42 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     ? { ...await api(`/api/catalog?provider=${encodeURIComponent(catalogProvider)}`), provider: catalogProvider }
     : null, [catalogProvider]);
   const entries = catalog.data?.provider === catalogProvider ? catalog.data?.models : undefined;
-  const setModel = next => form.set(path, next);
-  const rememberApiDraft = () => {
-    if (!subscription && !oauth) priorApi.current = { hash: form.hash, model };
+  const draftSource = modelSource(draft);
+  const isEndpoint = draftSource !== 'plan' && draftSource !== 'deepseek';
+  const apiDraft = isEndpoint ? draft : priorApi.current?.hash === form.hash ? priorApi.current.model : null;
+  const setModel = next => {
+    if (isEndpoint && (isPlan(next) || isDeepSeekOAuth(next))) priorApi.current = { hash: form.hash, model: draft };
+    form.set(path, next);
   };
-  const chooseLocal = item => {
-    setModel({ provider: item.provider, api: 'openai-completions', baseUrl: item.baseUrl,
-      id: '', apiKeyEnv: LOCAL_NO_AUTH, input: requireVision ? ['text', 'image'] : ['text'], contextWindow: 128000, maxTokens: 8192 });
-  };
+  const chooseLocal = item => setModel(localModel(item, requireVision));
   const changeKey = keyed => {
     const next = { ...model, apiKeyEnv: keyed ? (server ?? localServers[2]).apiKeyEnv : LOCAL_NO_AUTH };
     if (keyed && !form.canCheck(next)) next.apiKeyEnv = '';
     setModel(next);
   };
-  // A preview leaves the underlying draft intact. Once an account model is
-  // chosen, only restore an endpoint from the same configuration revision.
-  const apiDraft = !subscription && !oauth ? model
-    : priorApi.current?.hash === form.hash ? priorApi.current.model : null;
   const useProviderKey = provider => {
-    form.previewPlan(null);
     const saved = apiDraft?.provider === provider && !apiDraft.api ? apiDraft : null;
     if (provider === 'deepseek') {
       setModel({ ...(saved ?? { provider, apiKeyEnv: DEEPSEEK_KEY }), id: model.id });
-    } else if (saved !== model) {
+    } else {
       setModel(saved ?? { provider, id: '', apiKeyEnv: 'OPENAI_API_KEY' });
     }
   };
-  const localAddress = value => setModel(editRoute(model, { baseUrl: value }));
-  const routeForm = { ...form, set(field, value) {
+  const localAddress = value => {
+    if (value !== model.baseUrl) setModel(editRoute(model, { baseUrl: value }));
+  };
+  // ConfigField must display and edit the visible model, including when the
+  // first change is an advanced field. Never borrow defaults from another route.
+  const fields = preview ? {
+    ...form, effective: {}, buffers: {},
+    get: field => getPath(model, field.slice(path.length + 1)),
+    set: (field, value) => setModel(setPath(model, field.slice(path.length + 1), value)),
+    buffer(field, entry) {
+      if (entry?.error) setModel(model);
+      if (entry) form.buffer(field, entry);
+    },
+  } : form;
+  const routeForm = { ...fields, set(field, value) {
     const key = field.slice(path.length + 1);
     if (key === 'apiKeyEnv') setModel({ ...model, apiKeyEnv: value ?? '' });
     else setModel(editRoute(model, { [key]: value }));
@@ -370,39 +393,30 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     } else if (action === 'proxy') location.hash = '#/config/desktop';
     else document.getElementById(listId + (local ? '-base' : '-id'))?.focus();
   };
-  const selectPlanModel = id => {
-    rememberApiDraft();
-    form.previewPlan(null);
-    setModel(planModel(id, entries, model, requireVision));
-  };
+  const selectPlanModel = id => setModel(planModel(id, entries, model, requireVision));
   const canCheck = form.canCheck(model);
   const unavailable = plan ? !subscription || !form.available(model.id)
     : !canCheck || oauth && !model.id || (local && (!model.id?.trim() || !localBase(model.baseUrl)));
   const selectSource = next => {
-    if (next === 'plan') return form.previewPlan(path);
-    form.previewPlan(null);
+    if (next === draftSource || (next === 'endpoints' && isEndpoint)) return form.previewSource(null);
+    if (next === 'plan') return form.previewSource({ provider: 'openai', id: '', apiKeyEnv: CHATGPT });
     if (next === 'deepseek') {
-      if (oauth) return;
-      rememberApiDraft();
       const candidates = catalogProvider === 'deepseek' ? entries : null;
       const selected = candidates?.find(item => item.id === model.id && (!requireVision || item.input.includes('image')));
       const preferred = candidates?.find(item => item.input.includes('image'));
-      return setModel(deepSeekModel(selected?.id || deepseek?.defaultModel || preferred?.id || (builtinDeepSeek ? model.id : '')));
+      return form.previewSource(deepSeekModel(selected?.id || deepseek?.defaultModel || preferred?.id || (builtinDeepSeek ? model.id : '')));
     }
-    if (next === 'endpoints' && apiDraft) {
-      if (apiDraft !== model) setModel(apiDraft);
-      return;
-    }
-    if (next === 'local') return chooseLocal(localServers[0]);
-    if (next === 'custom' || next === 'endpoints') return setModel({
+    if (next === 'endpoints' && apiDraft) return form.previewSource(apiDraft);
+    if (next === 'local') return form.previewSource(localModel(localServers[0], requireVision));
+    if (next === 'custom' || next === 'endpoints') return form.previewSource({
       ...(next === 'endpoints' || local ? { provider: 'custom', id: '' } : model),
       api: 'openai-completions', baseUrl: '', apiKeyEnv: '',
       input: requireVision ? ['text', 'image'] : ['text'],
       contextWindow: model.contextWindow ?? 131072, maxTokens: model.maxTokens ?? 32768,
     });
-    if (local) return setModel({ provider: 'openai', id: '', apiKeyEnv: 'OPENAI_API_KEY' });
+    if (local) return form.previewSource({ provider: 'openai', id: '', apiKeyEnv: 'OPENAI_API_KEY' });
     const { api: _a, baseModel: _bm, input: _i, contextWindow: _c, maxTokens: _m, reasoning: _r, compat: _p, baseUrl: _b, ...rest } = model;
-    setModel({ ...rest, apiKeyEnv: form.visionProviders?.find(entry => entry.id === model.provider)?.apiKeyEnv ?? '' });
+    form.previewSource({ ...rest, apiKeyEnv: form.visionProviders?.find(entry => entry.id === model.provider)?.apiKeyEnv ?? '' });
   };
   const pick = profile => {
     const { compat: _old, ...rest } = model;
@@ -431,6 +445,9 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   };
   const input = model.input ?? [];
   const selectedCatalog = !custom ? entries?.find(item => item.id === model.id) : undefined;
+  // The picker cannot dispatch a change for an already selected default.
+  const canAdopt = preview && model.id && (oauth || model === apiDraft
+    || selectedCatalog && (!requireVision || selectedCatalog.input.includes('image')));
   const supportedLevels = resolvedUse?.supportedThinkingLevels ?? selectedCatalog?.supportedThinkingLevels;
   const supportedSet = supportedLevels ? new Set(supportedLevels) : null;
   const currentThinking = model.thinkingLevel ?? '';
@@ -451,6 +468,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
       <${ModelChoices} id=${listId} source=${source} onSelect=${selectSource} available=${!!deepseek || oauth}>
         ${source === 'custom' && profiles.length ? html`<${FromProvider} profiles=${profiles} onPick=${pick} />` : null}
       <//>
+      ${preview && form.dirty ? html`<button type="button" class="link small" onClick=${() => form.previewSource(null)}>${t('Back to draft', '返回草稿')}</button>` : null}
     </div>
     ${resolvedUse?.inheritedFrom ? html`<div class="row wrap small"><${Badge} kind="info">${t('Inherited catalog template', '自动继承内置目录模板')}: ${resolvedUse.inheritedFrom}<//>
       ${resolvedUse.effectiveThinkingLevel && resolvedUse.thinkingLevel !== resolvedUse.effectiveThinkingLevel ? html`<${Badge} kind="warn">${t(`Effective thinking: ${resolvedUse.effectiveThinkingLevel}`, `实际思考强度：${resolvedUse.effectiveThinkingLevel}`)}<//>` : null}
@@ -476,7 +494,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
       </div><div class="field"><label for=${listId + '-base'}>${t('Base URL', '接口地址')}</label>
         <input id=${listId + '-base'} value=${model.baseUrl} type="url" placeholder="http://127.0.0.1:8000/v1"
           onInput=${event => localAddress(event.currentTarget.value)}
-          onBlur=${() => { if (localBase(model.baseUrl)) localAddress(localBase(model.baseUrl)); }} />
+          onChange=${event => { const base = localBase(event.currentTarget.value); if (base) localAddress(base); }} />
       </div>` : oauth ? form.activePath === path ? html`
         <${DeepSeekPanel} session=${form.deepSeek} oauth onUseKey=${() => useProviderKey('deepseek')} />` : null
       : custom ? html`<${ConfigField} form=${routeForm} path=${`${path}.provider`} label=${t('Provider name', '供应商名称')} help=${t('Any name for a custom endpoint.', '自定义端点可以任意命名。')} />`
@@ -519,9 +537,11 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
           : t('Choose a matching provider or enter a new credential name under Advanced settings.', '请选择匹配的供应商，或在高级设置中填写新的凭据名称。')}</div>` : null}
       </div>` : null}
     </div>`}
+    ${canAdopt ? html`
+      <div><button type="button" onClick=${() => setModel(model)}>${t('Use this model', '使用此模型')}</button></div>` : null}
     <div class="fields">
       <div class="field wide"><div class="field-label"><label for=${listId + '-thinking'}>${t('Thinking level', '思考强度')}</label></div>
-        <${Choice} class="thinking-level" mode="segments" id=${listId + '-thinking'} value=${currentThinking} onChange=${event => { const value = event.currentTarget.value; const next = { ...model }; if (value) next.thinkingLevel = value; else delete next.thinkingLevel; setModel(next); }}>
+        <${Choice} class="thinking-level" mode="segments" id=${listId + '-thinking'} disabled=${plan && !subscription} value=${currentThinking} onChange=${event => { const value = event.currentTarget.value; const next = { ...model }; if (value) next.thinkingLevel = value; else delete next.thinkingLevel; setModel(next); }}>
           <option value="">${t('Model default', '模型默认')}</option>
           ${thinking.map(level => {
             const unsupported = supportedSet && !supportedSet.has(level);
@@ -542,15 +562,15 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
       ${custom ? html`
         <div class="field"><div class="field-label"><label>${t('Input', '输入能力')}</label></div><div class="row">
           ${['text', 'image', 'audio', 'video', 'pdf'].map(kind => html`<label class="check"><input type="checkbox" checked=${input.includes(kind)} onChange=${event => setModel({ ...model, input: event.currentTarget.checked ? [...new Set([...input, kind])] : input.filter(item => item !== kind) })} />${kind}</label>`)}</div></div>
-        <${ConfigField} form=${form} path=${`${path}.contextWindow`} type="int" label=${t('Context window (tokens)', '上下文窗口（tokens）')} />
-        <${ConfigField} form=${form} path=${`${path}.maxTokens`} type="int" label=${t('Largest output (tokens)', '最大输出（tokens）')} />
-        <${ConfigField} form=${form} path=${`${path}.reasoning`} type="bool" label=${t('Reasoning model', '推理模型')} />` : null}
-        ${!subscription ? html`${custom ? html`<${ConfigField} form=${form} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder=${t('provider/model-id', '供应商/模型 ID')} help=${t('Override automatic catalog template matching.', '覆盖自动匹配的内置目录模板。')} />` : null}
-        <${ConfigField} form=${form} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions()} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
-        ${path !== 'compaction.model' ? html`<${ConfigField} form=${form} path=${`${path}.deferredTools`} type="select" options=${deferredModes()} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Auto loads seldom-used tools on demand. In-place-only requires a gateway that supports adding tools mid-conversation. Choose never to declare all tools up front.', 'auto 按需加载低频工具。in-place-only 仅用于支持对话中增量声明的网关。never 在启动时声明全部工具。')} />` : null}
-        <${ConfigField} form=${form} path=${`${path}.maxRetries`} type="int" placeholder="2" label=${t('Transient retries', '瞬时错误重试次数')} help=${t('Automatic retries on 429/5xx/network errors (0–10, default 2).', '遇到 429/5xx/网络波动时的自动重试次数（0–10，默认 2）。')} />
-        <${ConfigField} form=${form} path=${`${path}.mergeConsecutiveUsers`} type="bool" label=${t('Merge consecutive user turns', '合并连续用户消息')} help=${t('Enable for gateways that reject back-to-back user messages.', '当网关拒绝连续 user 消息时开启。')} />
-        <${ConfigField} form=${form} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Optional gateway compatibility overrides.', '可选的网关兼容参数覆盖。')} />` : null}
+        <${ConfigField} form=${fields} path=${`${path}.contextWindow`} type="int" label=${t('Context window (tokens)', '上下文窗口（tokens）')} />
+        <${ConfigField} form=${fields} path=${`${path}.maxTokens`} type="int" label=${t('Largest output (tokens)', '最大输出（tokens）')} />
+        <${ConfigField} form=${fields} path=${`${path}.reasoning`} type="bool" label=${t('Reasoning model', '推理模型')} />` : null}
+        ${!subscription ? html`${custom ? html`<${ConfigField} form=${fields} path=${`${path}.baseModel`} label=${t('Catalog template (optional)', '内置目录模板（可选）')} placeholder=${t('provider/model-id', '供应商/模型 ID')} help=${t('Override automatic catalog template matching.', '覆盖自动匹配的内置目录模板。')} />` : null}
+        <${ConfigField} form=${fields} path=${`${path}.cacheRetention`} type="select" options=${cacheRetentions()} label=${t('Prompt cache retention', '提示词缓存策略')} help=${t('Controls provider prompt caching (default: short).', '控制供应商提示词缓存（默认 short）。')} />
+        ${path !== 'compaction.model' ? html`<${ConfigField} form=${fields} path=${`${path}.deferredTools`} type="select" options=${deferredModes()} label=${t('Deferred tools', '低频工具按需加载')} help=${t('Auto loads seldom-used tools on demand. In-place-only requires a gateway that supports adding tools mid-conversation. Choose never to declare all tools up front.', 'auto 按需加载低频工具。in-place-only 仅用于支持对话中增量声明的网关。never 在启动时声明全部工具。')} />` : null}
+        <${ConfigField} form=${fields} path=${`${path}.maxRetries`} type="int" placeholder="2" label=${t('Transient retries', '瞬时错误重试次数')} help=${t('Automatic retries on 429/5xx/network errors (0–10, default 2).', '遇到 429/5xx/网络波动时的自动重试次数（0–10，默认 2）。')} />
+        <${ConfigField} form=${fields} path=${`${path}.mergeConsecutiveUsers`} type="bool" label=${t('Merge consecutive user turns', '合并连续用户消息')} help=${t('Enable for gateways that reject back-to-back user messages.', '当网关拒绝连续 user 消息时开启。')} />
+        <${ConfigField} form=${fields} path=${`${path}.compat`} type="json" label="compat" help=${custom && gemini(model.api) ? t('Leave empty for Gemini native.', 'Gemini 原生格式请留空。') : t('Optional gateway compatibility overrides.', '可选的网关兼容参数覆盖。')} />` : null}
       </div>
     </details>` : null}
   <//>`;
@@ -800,16 +820,18 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const form = useConfigDraft(profiles);
   const { secrets, revisionReview } = form;
   const [editing, editKey] = useState(null);
-  const [preview, previewPlan] = useState(null);
+  const [preview, setPreview] = useState(null);
   Object.assign(form, { credentials: secrets.data?.entries ?? [], editKey, editingKey: Boolean(editing) });
   useUnsavedChanges(form.dirty);
   const catalogMeta = useAsync(() => api('/api/catalog'));
   const paths = modelPaths;
   const activePath = { main: 'model', review: 'review.model', compaction: 'compaction.model' }[tab];
-  const previewActive = preview && preview === activePath;
-  const activeModel = activePath && form.get(activePath);
+  // Browsing affects only the active editor and its connection checks. An edit,
+  // discard or role change returns the view to the actual configuration draft.
+  const previewModel = preview && preview.path === activePath && preview.draft === form.draft ? preview.model : null;
+  const activeModel = previewModel ?? (activePath && form.get(activePath));
   const discovery = useDiscovery(isLocalModel(activeModel) ? 'local' : activePath || form.dirty ? 'catalog' : null);
-  const showingDeepSeek = !previewActive && activeModel?.provider === 'deepseek' && !activeModel.api;
+  const showingDeepSeek = activeModel?.provider === 'deepseek' && !activeModel.api;
   const changedDeepSeek = paths.filter(path => isDeepSeekOAuth(form.get(path))
     && JSON.stringify(form.get(path)) !== JSON.stringify(getPath(form.raw, path)));
   const deepSeek = useDeepSeek({
@@ -820,14 +842,14 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const changedPlans = plans.filter(path => JSON.stringify(form.get(path)) !== JSON.stringify(getPath(form.raw, path)));
   const inheritsPlan = activePath && !form.get(activePath) && (tab === 'review'
     ? isPlan(form.get('model')) : isPlan(form.get('model')) || isPlan(form.get('review.model')));
-  const showingPlan = Boolean(previewActive || inheritsPlan || plans.includes(activePath));
+  const showingPlan = Boolean(isPlan(activeModel) || inheritsPlan);
   const session = useChatGPT({ enabled: Boolean(!revisionReview.blocked && form.raw && form.credentialRevision && (showingPlan || changedPlans.length)),
     review: revisionReview, configHash: form.hash, secretRevision: form.credentialRevision, scope: showingPlan ? tab : 'draft', overview });
   const version = session?.view.version;
   form.deepSeek = deepSeek;
   form.requestVersion = [form.hash, form.credentialRevision, revisionReview.version, version, deepSeek.view.version];
   const resolved = useModelAssignments(form.draft, [secrets.data?.revision, version, session?.view.status?.status]);
-  useEffect(() => { previewPlan(null); }, [tab, form.hash]);
+  useEffect(() => { setPreview(null); }, [tab, form.hash, form.draft]);
   if (form.state.error || profiles.error && !profiles.data || secrets.error && !secrets.data) return html`
     <${Loading} state=${form.state.error ? form.state : profiles.error ? profiles : secrets} />
     <a href="#/config/raw">${t('Open configuration', '打开配置')}</a>`;
@@ -865,7 +887,8 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
     : t('Choose a matching credential or a new name for the endpoint.', '请为此接口选择匹配的凭据或指定新凭据名。');
   const assignments = resolved.data;
   const available = id => session?.ready() && session.view.entries?.some(entry => entry.slug === id);
-  Object.assign(form, { session, version, activePath, visionProviders: catalogMeta.data?.visionProviders, overview, stale, preview: previewActive ? preview : null, previewPlan, available });
+  Object.assign(form, { session, version, activePath, visionProviders: catalogMeta.data?.visionProviders, overview, stale, available,
+    preview: previewModel, previewSource: model => setPreview(model && { path: activePath, draft: form.draft, model }) });
   if (needsIndependentKey(form.draft)) form.blocked ||= independentKeyMessage();
   if (overview?.onboarding?.configExists === false) form.blocked ||= t('Check configuration.', '请修复配置。');
   if (changedPlans.length) {
@@ -875,7 +898,7 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
       form.blocked ||= t('Check the selected ChatGPT models.', '请核对所选的 ChatGPT 模型。');
     }
   }
-  if (previewActive && !isPlan(form.get(activePath))) form.blocked ||= t('Choose a ChatGPT model or switch to another model source.', '请选择订阅模型或切换到其他模型来源。');
+  if (previewModel) form.blocked ||= t('Return to the draft or choose a model before saving.', '请先返回草稿或选择模型，再保存。');
   if (changedDeepSeek.length) {
     form.saveTarget = JSON.stringify([version, deepSeek.view.version, form.credentialRevision]);
     if (!deepSeek.ready() || changedDeepSeek.some(path => !form.get(path).id)) {
