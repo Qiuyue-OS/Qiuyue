@@ -10,6 +10,7 @@ import { ambientEvent, type Action, type EnvironmentEvent, type Observation } fr
 import { Store, type StoreNotice } from './store.js';
 import { visibleToolArguments, visibleToolResult } from './context.js';
 import { redactHeaderFragments } from './store/conversations.js';
+import type { AttentionHealth } from './attention-health.js';
 import { parseConversationRef } from './identity.js';
 import { describeMedia, isMedia } from './media.js';
 import { projectActionDisplay, projectEventDisplay, type DisplayMessage, type DisplayProjector, type MediaPreviewResolver } from './display-message.js';
@@ -63,6 +64,8 @@ export interface DisplayStatus {
   contextTokens?: number; inputBudget?: number; contextLimit: number;
   busy?: DisplayBusy;
   lastRun?: DisplayLastRun;
+  /** Whether it can think now, decided by the runtime. Absent from a daemon older than this field. */
+  health?: AttentionHealth;
 }
 export type BusyStage = 'preparing' | 'compacting' | 'waiting' | 'thinking' | 'writing' | 'calling' | 'tool';
 /** What the current thinking run is doing; `since` is when the run started. */
