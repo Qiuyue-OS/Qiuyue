@@ -11,7 +11,7 @@ import { Store, digest } from './store.js';
 import { redactActionText, redactStatusActions } from './store/conversations.js';
 import { Credentials, redactionSecrets } from './credentials.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
-import { resolveDrawingsDirectory, type Config } from './config.js';
+import { checkControlSocket, resolveDrawingsDirectory, type Config } from './config.js';
 import { inspectOfflineTasks, type KernelAppJobSummary, type KernelTaskTarget, type LifeRuntime } from './runtime.js';
 import { errorText, isDevelopment } from './domain.js';
 import type { DisplayCursor, Monitor } from './monitor.js';
@@ -255,6 +255,7 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
 }
 
 export async function serveControl(path: string, handler: (request: ControlRequest) => unknown, monitor?: Monitor, owner?: ControlProfile): Promise<ControlServer> {
+  checkControlSocket(path);
   const endpoint = controlEndpoint(path);
   const pipe = isNamedPipe(endpoint);
   if (!pipe) {

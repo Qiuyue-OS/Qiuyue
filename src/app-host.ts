@@ -34,6 +34,7 @@ import {
   hostMedia,
   isEventMedia,
   jsonResult,
+  trackToolAction,
   type AdapterInfo,
   type PluginTool,
   type ThoughtContext,
@@ -847,17 +848,18 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         scope ? scope.runtime.config.limits.actionsPerHour : actionsPerHour, conversation, chatAction(kind));
       if (attempt.fresh) {
         let dispatched = false;
+        const finish = trackToolAction(store, attempt.action.id, () => dispatched);
         const callSignal = AbortSignal.any([controller.signal, ...scope ? [scope.signal] : [], ...actionOptions.signal ? [actionOptions.signal] : []]);
         try {
           callSignal.throwIfAborted();
           dispatched = true;
           const result = await dispatch(callSignal);
-          store.finishAction(attempt.action.id, 'success', result, conversation);
+          finish('success', result, conversation);
         } catch (error) {
           const status = !dispatched || isActionNotDispatched(error) || definitelyFailed(error, operation)
             ? 'failed'
             : 'unknown';
-          store.finishAction(attempt.action.id, status, nativeErrorResult(error), conversation);
+          finish(status, nativeErrorResult(error), conversation);
         }
       }
       return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -1523,14 +1525,15 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         );
         if (attempt.fresh) {
           let dispatched = false;
+          const finish = trackToolAction(store, attempt.action.id, () => dispatched);
           try {
             check();
             dispatched = true;
             const result = await dispatch(combined);
-            store.finishAction(attempt.action.id, 'success', result, target);
+            finish('success', result, target);
           } catch (error) {
             const status = !dispatched || definitelyFailed(error, actionKind) ? 'failed' : 'unknown';
-            store.finishAction(attempt.action.id, status, nativeErrorResult(error), target);
+            finish(status, nativeErrorResult(error), target);
           }
         }
         return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -1588,6 +1591,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           );
           if (attempt.fresh) {
             let dispatched: string | undefined;
+            const finish = trackToolAction(store, attempt.action.id, () => dispatched !== undefined);
             try {
               if (sourceIds.length) store.linkEventSources(attempt.action.id, sourceIds);
               const result = await run(async (targetInstanceId, operation, actionArgs) => {
@@ -1600,10 +1604,10 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
                 dispatched = operation;
                 return resolved.run(combined);
               }, combined);
-              store.finishAction(attempt.action.id, 'success', result, conversation);
+              finish('success', result, conversation);
             } catch (error) {
               const status = dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown';
-              store.finishAction(attempt.action.id, status, nativeErrorResult(error), conversation);
+              finish(status, nativeErrorResult(error), conversation);
             }
           }
           return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -2367,6 +2371,7 @@ export class AppHost implements ToolExtensions {
     if (attempt.fresh) {
       let entered = false;
       let dispatchedOp: string | undefined;
+      const finish = trackToolAction(runtime.store, attempt.action.id, () => entered);
       try {
         runtime.check(signal);
         if (meta.sourceIds?.length) runtime.store.linkEventSources(attempt.action.id, meta.sourceIds);
@@ -2404,10 +2409,10 @@ export class AppHost implements ToolExtensions {
         };
         entered = true;
         const result = await targetInstance.executeCapability(capability, args, capCall);
-        runtime.store.finishAction(attempt.action.id, 'success', result, conversation);
+        finish('success', result, conversation);
       } catch (error) {
         const status = !entered || definitelyFailed(error, dispatchedOp ?? capability) ? 'failed' : 'unknown';
-        runtime.store.finishAction(attempt.action.id, status, nativeErrorResult(error), targetConversation);
+        finish(status, nativeErrorResult(error), targetConversation);
       }
     }
     return { outcome: receipt(runtime.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -2529,15 +2534,16 @@ export class AppHost implements ToolExtensions {
     );
     if (attempt.fresh) {
       let dispatched: string | undefined;
+      const finish = trackToolAction(runtime.store, attempt.action.id, () => dispatched !== undefined);
       try {
         runtime.check(signal);
         const prepared = this.prepareDispatch(instanceId, operation, args, runtime);
         dispatched = operation;
         const result = await prepared.run(signal);
-        runtime.store.finishAction(attempt.action.id, 'success', result, targetConversation);
+        finish('success', result, targetConversation);
       } catch (error) {
         const status = dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown';
-        runtime.store.finishAction(attempt.action.id, status, nativeErrorResult(error), targetConversation);
+        finish(status, nativeErrorResult(error), targetConversation);
       }
     }
     return { outcome: receipt(runtime.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -2615,7 +2621,7 @@ export class AppHost implements ToolExtensions {
           if (!this.instances.includes(instance)) throw new Error(`App instance "${instance.instanceId}" was reloaded; this tool belongs to an old version.`);
           if (!instance.enabled()) throw new Error(`App instance "${instance.instanceId}" is disabled.`);
           if (tool.available && !tool.available()) throw new Error('The operator has not enabled this tool.');
-          return tool.execute(...args);
+          return runtime.executeAppTool(tool, ...args);
         },
       }));
       cache.set(instance, tools);

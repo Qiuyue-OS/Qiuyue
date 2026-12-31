@@ -1,3 +1,5 @@
+import { callTimer, waitFor } from './async.js';
+import { ui } from './ui-language.js';
 import { DEEPSEEK } from './deepseek-store.js';
 import { streamDeepSeek } from './deepseek-stream.js';
 import { CHATGPT } from './oauth-store.js';
@@ -6,9 +8,11 @@ import { streamSubscription } from './subscription-responses.js';
 import { environmentCredential, type CredentialReader } from './credentials.js';
 import {
   clampThinkingLevel,
+  createAssistantMessageEventStream,
   createModels,
   createProvider,
   type AnthropicMessagesCompat,
+  type AssistantMessage,
   type Model,
   type ModelsSimpleStreamOptions,
 } from '@earendil-works/pi-ai';
@@ -95,7 +99,72 @@ function keylessFetch(request: typeof fetch = fetch): typeof fetch {
   };
 }
 
-export function createModelBackend(config: ModelConfig, credential: CredentialReader = environmentCredential, resolveOptions?: { requireVision?: boolean } & SubscriptionOptions) {
+export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 120_000;
+type ModelStream = ReturnType<typeof createModels>['streamSimple'];
+
+/** One idle clock spans the whole provider request, including Pi's retry backoff and subscription authentication.
+ * Watch bytes before SSE parsing so even a partial event or a keepalive counts as progress. */
+function withIdleTimeout(send: ModelStream, ms: number | null = DEFAULT_MODEL_IDLE_TIMEOUT_MS): ModelStream {
+  if (ms === null) return send;
+  return (model, context, options) => {
+    const output = createAssistantMessageEventStream();
+    const timestamp = Date.now();
+    const controller = new AbortController();
+    const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal;
+    let usage: AssistantMessage['usage'] | undefined;
+    const timer = callTimer(ms, () => {
+      // A timeout is a network error for the caller, while the transport must see cancellation to stop retrying.
+      const reason = signal.aborted ? 'aborted' : 'error';
+      controller.abort();
+      output.push({ type: 'error', reason, error: {
+        role: 'assistant', provider: model.provider, model: model.id, api: model.api, timestamp, content: [],
+        usage: usage ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: reason, rawStopReason: reason === 'error' ? 'model_idle_timeout' : undefined,
+        errorMessage: reason === 'aborted' ? ui('Model request cancelled.', '已取消模型请求。') : ui(
+          `The model stopped sending data. The request timed out after ${ms} ms without data.`,
+          `模型已连续 ${ms} 毫秒没有发来数据，等待超时（network timeout）。`,
+        ),
+      } });
+      output.end();
+    });
+    const request = options?.fetch ?? fetch;
+    const watched: typeof fetch = async (input, init) => {
+      const upstream = init?.signal ?? (input instanceof Request ? input.signal : undefined);
+      // Some SDKs detach their own controller once headers arrive. Keep ours on the live body as well.
+      const within = upstream ? AbortSignal.any([signal, upstream]) : signal;
+      within.throwIfAborted();
+      const response = await waitFor(request(input, { ...init, signal: within }), within);
+      if (!response.body || !response.ok) return response;
+      const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, sink) {
+          if (chunk.byteLength) timer.refresh();
+          sink.enqueue(chunk);
+        },
+      }), { signal: within });
+      return new Response(body, response);
+    };
+    try {
+      const source = send(model, context, { ...options, signal, fetch: watched });
+      void (async () => {
+        try {
+          for await (const event of source) {
+            if (controller.signal.aborted) break;
+            if ('partial' in event) {
+              usage = event.partial.usage;
+              // Non-HTTP transports can deliver model events without going through fetch.
+              if (event.type !== 'start') timer.refresh();
+            }
+            output.push(event);
+          }
+        } finally { timer.stop(); output.end(); }
+      })();
+      return output;
+    } catch (error) { timer.stop(); throw error; }
+  };
+}
+
+export function createModelBackend(config: ModelConfig, credential: CredentialReader = environmentCredential, resolveOptions?: { requireVision?: boolean; modelIdleTimeoutMs?: number | null } & SubscriptionOptions) {
   const model = resolveModel(config, resolveOptions);
   const deepSeek = config.apiKeyEnv === DEEPSEEK;
   const api = deepSeek ? 'anthropic-messages' : config.api;
@@ -153,5 +222,5 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
     return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions,
       safe => models.streamSimple(capped, context, safe), onSubscriptionRefused);
   };
-  return { model, stream };
+  return { model, stream: withIdleTimeout(stream, resolveOptions?.modelIdleTimeoutMs) };
 }

@@ -44,6 +44,8 @@ const advancedSections = () => [
     { path: 'limits.modelCallsPerDay', type: 'int', nullable: true, label: t('Model calls per day', '每日模型调用上限'), help: t('Counted by the configured timeZone day.', '按配置的时区自然日计算。') },
     { path: 'limits.actionsPerHour', type: 'int', nullable: true, label: t('Actions per hour', '每小时行动上限') },
     { path: 'limits.runTimeoutMs', type: 'ms', nullable: true, label: t('Thought timeout (ms)', '单次思考超时（毫秒）') },
+    { path: 'limits.modelIdleTimeoutMs', type: 'ms', nullable: true, label: t('Wait for model data (ms)', '等待模型数据（毫秒）'), help: t('Defaults to 2 minutes. Each chunk resets the wait. Increase it if a local model is slow to start.', '默认 2 分钟。每次收到数据后重新计时。本地模型启动慢时可调大。') },
+    { path: 'limits.toolTimeoutMs', type: 'ms', nullable: true, label: t('App tool timeout (ms)', '应用工具超时（毫秒）'), help: t('Defaults to 5 minutes per call, including calls to other apps. Background drawing continues.', '每次调用默认 5 分钟，包含调用其他应用的时间。后台绘图会继续。') },
     { path: 'limits.maxTurnsPerRun', type: 'int', nullable: true, label: t('Turns per thought', '每次思考的轮数上限') },
     { path: 'limits.maxImages', type: 'int', label: t('Images per observation', '每次观察的图片数') },
     { path: 'limits.maxMedia', type: 'int', label: t('Voice messages per observation', '每次观察的语音数'), help: t('Heard unasked by a model that takes audio; 0 leaves every one to be played on request.', '支持音频的模型会自动听到；0 表示全部改为按需播放。') },

@@ -1,3 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { callTimer, waitFor } from './async.js';
+import { ui } from './ui-language.js';
 import type { AgentTool, AgentToolResult } from '@earendil-works/pi-agent-core';
 import type { TSchema } from 'typebox';
 import type { Config } from './config.js';
@@ -328,9 +331,66 @@ const receipt = ({ id, status, result }: Action) => ({ id, status, result });
 export type ToolResult = Omit<AgentToolResult<any>, 'content'> & { content: ContentBlock[] };
 export const jsonResult = (result: unknown): AgentToolResult<any> => ({ content: [{ type: 'text', text: JSON.stringify(result) }], details: {} });
 
+// One deadline follows the model's call through nested operations. Parallel calls never share receipts.
+const appCall = new AsyncLocalStorage<{ signal: AbortSignal; actions: Map<string, () => boolean> }>();
+
+/** A timeout settles pending rows even if dispatch never returns. Only a late success can improve an unknown receipt. */
+export function trackToolAction(store: Store, id: string, dispatched: () => boolean) {
+  const call = appCall.getStore();
+  call?.actions.set(id, dispatched);
+  return (status: Action['status'], result: unknown, conversation?: string) => {
+    if (call?.signal.aborted && (status !== 'success' || !dispatched())) return;
+    store.finishAction(id, status, result, conversation);
+  };
+}
+
 /** Shared execution rules for built-in and plugin tools. Plugins never create their own action receipts. */
 export class ToolRuntime {
   constructor(readonly config: Config, readonly store: Store, readonly context: () => ThoughtContext, private extensions: ToolExtensions = emptyExtensions, private namespace?: string) {}
+  async executeAppTool(tool: PluginTool, ...[id, args, parent, update]: Parameters<AgentTool['execute']>) {
+    const ms = this.config.limits.toolTimeoutMs;
+    if (ms == null) return tool.execute(id, args, parent, update);
+    const controller = new AbortController();
+    const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+    const actions = new Map<string, () => boolean>();
+    const timer = callTimer(ms, () => controller.abort(new Error(ui(
+      `The app tool timed out after ${ms} ms.`, `应用工具等待 ${ms} 毫秒后超时。`,
+    ))));
+    try {
+      const work = appCall.run({ signal, actions }, () => tool.execute(id, args, signal, update));
+      return await waitFor(work, signal);
+    } catch (error) {
+      if (!signal.aborted) throw error;
+      const unsent = ui('No external action was dispatched.', '没有发出对外操作。');
+      const outcomes = [];
+      for (const [actionId, dispatched] of actions) {
+        const action = this.store.actionById(actionId);
+        if (!action) continue;
+        if (action.status !== 'pending') {
+          // The tool may still have been processing a private upstream result. Expose only its confirmed status.
+          outcomes.push({ id: actionId, status: action.status });
+          continue;
+        }
+        const sent = dispatched();
+        const status = sent ? 'unknown' : 'failed';
+        const note = sent ? ui('Outcome unknown. Verify before retrying.', '结果未知，请先核实再重试。') : unsent;
+        const result = { message: `${error instanceof Error ? error.message : error} ${note}` };
+        this.store.finishAction(actionId, status, result);
+        outcomes.push({ id: actionId, status, result });
+      }
+      if (!controller.signal.aborted || tool.readOnly) throw error;
+      const message = controller.signal.reason.message;
+      if (!outcomes.length) throw new ActionNotDispatchedError(`${message} ${unsent}`);
+      const outcome = outcomes.find(item => item.status === 'unknown') ?? outcomes.at(-1)!;
+      return {
+        ...jsonResult({ message, outcome, reused: false, ...(outcomes.length > 1 ? { outcomes } : {}) }),
+        details: { outcome: outcome.status },
+      };
+    } finally {
+      timer.stop();
+      actions.clear();
+    }
+  }
   scoped(instance: string) { return new ToolRuntime(this.config, this.store, this.context, this.extensions, instance); }
   private name(name: string) { return this.namespace ? nativeToolName(this.namespace, name) : name; }
   private dispatch(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
@@ -451,9 +511,10 @@ export class ToolRuntime {
     const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, this.extensions.chatTarget?.(this.name(name), args), this.extensions.chatAction?.(this.name(name)));
     if (attempt.fresh) {
       let dispatched = false;
-      try { this.check(signal); dispatched = true; this.store.finishAction(attempt.action.id, 'success', await dispatch()); }
+      const finish = trackToolAction(this.store, attempt.action.id, () => dispatched);
+      try { this.check(signal); dispatched = true; finish('success', await dispatch()); }
       // A callback that gave up before sending anything says so; whatever else it throws may follow a request that went out (ADR-0008).
-      catch (error) { this.store.finishAction(attempt.action.id, dispatched && (error as { dispatched?: unknown } | null)?.dispatched !== false ? 'unknown' : 'failed', errorResult(error)); }
+      catch (error) { finish(dispatched && (error as { dispatched?: unknown } | null)?.dispatched !== false ? 'unknown' : 'failed', errorResult(error)); }
     }
     return { outcome: receipt(this.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
   }
@@ -464,6 +525,7 @@ export class ToolRuntime {
     const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, target(), this.extensions.chatAction?.(this.name(name)));
     if (attempt.fresh) {
       let dispatched: string | undefined;
+      const finish = trackToolAction(this.store, attempt.action.id, () => dispatched !== undefined);
       try {
         const result = await perform(async (action, parameters) => {
           this.check(signal);
@@ -471,9 +533,9 @@ export class ToolRuntime {
           dispatched = this.definition(action).name;
           return this.dispatch(action, parameters, signal);
         });
-        this.store.finishAction(attempt.action.id, 'success', result, target());
+        finish('success', result, target());
       } catch (error) {
-        this.store.finishAction(attempt.action.id, dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown', failure(error));
+        finish(dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown', failure(error));
       }
     }
     return { outcome: receipt(this.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
