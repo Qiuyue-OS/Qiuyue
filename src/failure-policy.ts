@@ -12,20 +12,40 @@ export function upstreamStatus(error: unknown) {
   return Number.isInteger(status) && status >= 400 && status < 600 ? status : null;
 }
 
+const badRequest = /^(?:(?:HTTP(?:\/[\d.]+)?\s+)?400\b(?: Bad Request)?|(?:[\w -]+ )?API error \(400\))[:\s]*/i;
+const filterCode = /^(?:content[_ -]?(?:filter(?:ed)?|policy(?:[_ -]?violation)?)|safety[_ -]?(?:filter|block(?:ed)?))$/i;
+
+function diagnostic(error: unknown): { code?: unknown; type?: unknown; message?: unknown } | undefined {
+  const e = error as { code?: string; type?: string; message?: string; error?: unknown } | null;
+  const message = String(e?.message ?? error).trim().replace(badRequest, '');
+  if (!e?.error && !message.startsWith('{')) return { message };
+  try {
+    const body = e?.error ?? JSON.parse(message);
+    const detail = body.error ?? body;
+    if (!detail.role && !detail.prompt && !detail.input && !detail.messages) return detail;
+  } catch { return; }
+}
+
+/** Only a provider diagnostic can waive a shared-failure wait. Never search quoted input. */
+export function contentRefusal(error: unknown): boolean {
+  if (error && typeof error === 'object' && ('role' in error || 'prompt' in error || 'input' in error || 'messages' in error)) return false;
+  const e = error as { code?: string; type?: string } | null;
+  const detail = diagnostic(error);
+  if ([e?.code, e?.type, detail?.code, detail?.type].some(value => typeof value === 'string' && filterCode.test(value))) return true;
+  if (typeof detail?.message !== 'string') return false;
+  const text = detail.message.trim().replace(/^Provider finish_reason:\s*/i, '');
+  return filterCode.test(text.split(':', 1)[0]!.trim().replace(/\.$/, ''))
+    || /^(?:(?:the )?(?:request|prompt|input) (?:was |is )?)?(?:blocked by (?:the )?(?:safety(?: filter)?|content filter)|(?:violates?|violated) (?:the )?content policy)\.?$/i.test(text);
+}
+
 /** Some providers use 400 for account errors. Inspect only the provider's
  * own diagnostic, never a substring of input echoed in a request or refusal. */
 function accountFailure(error: unknown): FailureCategory | undefined {
   const e = error as { message?: string; code?: string; type?: string } | null;
-  let message = String(e?.message ?? error).trim().replace(/^(?:(?:HTTP(?:\/[\d.]+)?\s+)?400\b(?: Bad Request)?|(?:[\w -]+ )?API error \(400\))[:\s]*/i, '');
-  if (/content[_ -]?filter|content[_ -]?policy|safety[_ -]?(?:filter|block)/i.test([e?.code, e?.type, message].join(' '))) return;
-  if (message.startsWith('{')) {
-    try {
-      const body = JSON.parse(message);
-      const diagnostic = body.error ?? body;
-      if (typeof diagnostic.message !== 'string' || diagnostic.role || diagnostic.prompt || diagnostic.input || diagnostic.messages) return;
-      message = diagnostic.message.trim();
-    } catch { return; }
-  }
+  const detail = diagnostic(error);
+  if (typeof detail?.message !== 'string') return;
+  if (/content[_ -]?filter|content[_ -]?policy|safety[_ -]?(?:filter|block)/i.test([e?.code, e?.type, e?.message ?? error, detail.code, detail.type].join(' '))) return;
+  const message = detail.message.trim();
   if (/^(?:API key (?:is )?not valid(?:\. Please pass a valid API key)?|invalid API key|API key is invalid|invalid x-api-key)\.?$/i.test(message)) return 'auth';
   if (/^Your credit balance is too low to access the (?:[\w-]+ )?API\.?(?: Please go to Plans & Billing to upgrade or purchase credits\.)?$/i.test(message)) return 'quota_or_rate_limit';
 }
@@ -44,8 +64,9 @@ export function classifyError(error: unknown): FailureCategory {
   const detail = [code, message ?? String(error)].join(' ');
   // A token-window overflow has its own compaction path. A body-size limit alone is a rejected request.
   const overflow = /context[_ -]?(?:window|length|size|overflow)|prompt (?:is )?too long|too many tokens|token (?:count|limit).*exceed|exceed.*token limit|maximum prompt length|reduce the length of the messages/i.test(detail);
-  if (!overflow && (status === 400 || status === 413 || status === 422
-    || (status === null && /content[_ -]?filter|content[_ -]?policy[_ -]?violation|blocked by (?:the )?safety|safety[_ -]?(?:filter|block)/i.test(detail)))) return 'rejected';
+  const refusal = status === null && (contentRefusal(error)
+    || /content[_ -]?filter|content[_ -]?policy[_ -]?violation|blocked by (?:the )?safety|safety[_ -]?(?:filter|block)/i.test(detail));
+  if (!overflow && (status === 400 || status === 413 || status === 422 || refusal)) return 'rejected';
   if (status !== null) return status >= 500 ? 'server_error' : 'unknown';
   const e = error as NodeJS.ErrnoException | null;
   const cause = e?.cause as NodeJS.ErrnoException | undefined;

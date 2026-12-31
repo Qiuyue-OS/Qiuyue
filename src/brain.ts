@@ -7,6 +7,7 @@ import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, mode
 import { createInitialSystemMessage, getCurrentSystemPrompt, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model, type ToolResultMessage } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { ThoughtTimeoutError } from './attention-health.js';
+import { classifyError } from './failure-policy.js';
 import { systemInstructions } from './prompts.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { startsRunAction, toolExecution, type Monitor } from './monitor.js';
@@ -31,13 +32,14 @@ import {
   shownRuntimeSnapshot,
   stableJson,
 } from './brain-observation.js';
-import { ContextCompactor, foldThoughtMessages, type ModelRequest } from './brain-compaction.js';
+import { ContextCompactor, foldThoughtMessages, isPayloadTooLarge, type ModelRequest } from './brain-compaction.js';
 
 /** Tools whose own execution checks live state for no-op updates (so A -> B -> A remains allowed in one thought). */
 const stateCheckedTools = new Set(['set_activity', 'update_pursuit', 'link_person', 'unlink_person']);
 /** Cross-thought sliding window and silent-only use threshold for blocking runaway non-chat tool loops (ADR-0024). */
 const SNOWBALL_WINDOW = 6;
 const SNOWBALL_THRESHOLD = 4;
+const OMITTED_LOOKUP = 'The provider refused this content, so it was left out. Answer without it or look elsewhere.';
 
 /** A corrected page request can repair the same lookup. Split ID batches
  * repair only the memories actually returned, never an unrelated read. */
@@ -88,7 +90,7 @@ export interface Brain {
   readonly streaming: boolean;
   subscriptionRefusal?(purpose: 'thinking' | 'compaction'): string | undefined;
   readonly thought: ThoughtContext;
-  run(observation: Observation): Promise<void>;
+  run(observation: Observation, options?: { freshContext: true }): Promise<void>;
   review(observation: Observation): Promise<void>;
   steer(observation: Observation): Promise<boolean>;
   consolidate(): Promise<void>;
@@ -340,6 +342,7 @@ export class PiBrain implements Brain {
   private xray?: ThoughtXray;
   private observations: EnvironmentEvent[] = [];
   private contextGeneration = -1;
+  private freshContext = false;
   private runtimeSnapshot?: RuntimeSnapshot;
   // An idle replacement or a rejected request can persist inputs before a decision uses them.
   // Track the actual messages, so a later cut cannot transfer discarded candidates.
@@ -502,6 +505,7 @@ export class PiBrain implements Brain {
         return contentPatch;
       },
       prepareRequest: async ({ context, model: currentModel }, signal) => {
+        this.pendingRequest = [];
         const first = this.turns === 0;
         // Observations steered in for stale chats have entered by now.
         this.phase = 'preparing'; this.stale.clear(); this.skipped = false;
@@ -544,6 +548,7 @@ export class PiBrain implements Brain {
           if (earlyImages.changed || earlyImages.media) {
             const foldedOriginals = new Set<AgentMessage>(messages.filter((msg, idx) => msg !== earlyImages.messages[idx]));
             this.meter.rebase(messages, before => before.map(msg => foldedOriginals.has(msg) ? foldImages([msg], imageViewer).messages[0]! : msg), route);
+            this.trackPendingImages(messages, earlyImages.messages);
             messages = earlyImages.messages;
             store.log('context_folded', { runId: this.runId, images: earlyImages.changed, ...(earlyImages.media ? { media: earlyImages.media } : {}), early: true });
           }
@@ -558,6 +563,7 @@ export class PiBrain implements Brain {
         this.personGroupSplit = false;
         const fitted = await fitRequestImages(messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES, currentModel, signal);
         if (fitted.changed) {
+          this.trackPendingImages(messages, fitted.messages);
           messages = fitted.messages;
           store.log('context_images_resized', { runId: this.runId, owner, beforeBytes: fitted.beforeBytes, afterBytes: fitted.afterBytes, resized: fitted.resized });
         }
@@ -656,10 +662,6 @@ export class PiBrain implements Brain {
         this.thought.lifeOnly &&= event.message.lifeOnly;
         store.log('observation_entered', { runId: this.runId, batchId: event.message.batchId });
       }
-      if (event.type === 'message_end' && event.message.role === 'toolResult' && !event.message.isError
-        && (event.message.toolName === 'recall' || (this.thought.reviewing && event.message.toolName === 'read_context'))) {
-        this.pendingInputs.add(event.message);
-      }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         this.actionCalls.clear();
         // Pi can abort a prepared batch without calling afterToolCall.
@@ -751,6 +753,15 @@ export class PiBrain implements Brain {
               this.lookupCalls.add(result.toolCallId);
             }
           }
+        }
+        // Read-only App tools can record a reading without being available to a review.
+        // A tool declaration or a receipt is never an expendable lookup (ADR-0008).
+        const available = event.toolResults.length ? this.tools.current() : [];
+        for (const result of event.toolResults) {
+          if (this.actionCalls.has(result.toolCallId) || this.noopCalls.has(result.toolCallId)) continue;
+          if (result.toolName === FIND_TOOLS && (result.details as { loaded?: boolean } | undefined)?.loaded) continue;
+          const tool = available.find(item => item.name === result.toolName) as PluginTool | undefined;
+          if (isLookup(this.tools, result.toolName) || tool?.readOnly) this.pendingInputs.add(result);
         }
         this.recordPendingRecalls();
         const sanitized = hasInvalid ? stripInvalidToolCalls(this.agent.state.messages) : undefined;
@@ -1054,12 +1065,15 @@ export class PiBrain implements Brain {
     flush();
   }
   private runtimeContext(thinking = false, memoryView?: MemoryView, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
-    return buildRuntimeSnapshot({
+    const runtime = buildRuntimeSnapshot({
       config: this.config, store: this.store, recall: this.recall, observations: this.observations, secrets,
       actionPerKindCap: action => this.isPrimaryChatAction(action) ? undefined : 2,
       ...(thinking ? { shown: this.runtimeSnapshot } : {}),
       ...(memoryView ? { memoryView } : {}),
     });
+    // Recent event previews can quote the same archived reading the fresh trial is testing.
+    if (this.freshContext) runtime.recentEvents = [];
+    return runtime;
   }
   private message(observation: Observation) {
     return buildObservationMessage({
@@ -1110,6 +1124,11 @@ export class PiBrain implements Brain {
   }
   private pendingIndexes(messages: AgentMessage[]) {
     return this.pendingInputs.size ? messages.flatMap((m, i) => this.pendingInputs.has(m) ? [i] : []) : undefined;
+  }
+  private trackPendingImages(before: AgentMessage[], after: AgentMessage[]) {
+    before.forEach((item, i) => {
+      if (item.role === 'toolResult' && item !== after[i] && this.pendingInputs.has(item)) this.pendingInputs.add(after[i]!);
+    });
   }
   private checkpoint(): ContextCheckpoint {
     return {
@@ -1242,10 +1261,49 @@ export class PiBrain implements Brain {
     });
   }
 
-  async run(observation: Observation) {
+  /** Continue Pi's prepared exchange, never the calls that produced its results. */
+  private async recoverRequest(rollback?: ContextCheckpoint) {
+    await this.recoverOverflow();
+    for (let retries = 0; ; retries++) {
+      const last = this.lastAssistant;
+      if (last?.stopReason !== 'error' || isPayloadTooLarge(last) || isContextOverflow(last, this.contextTokens)
+        || classifyError(last.errorMessage) !== 'rejected') return;
+      const refused = this.pendingRequest.filter((m): m is ToolResultMessage => m.role === 'toolResult' && this.pendingInputs.has(m));
+      if (!refused.length) return;
+
+      // Pruning or resizing can give the live request a different object from the
+      // archived original. Match only unaccepted results, even if call IDs repeat.
+      const ids = new Set(refused.map(m => m.toolCallId));
+      const omit = (message: AgentMessage): AgentMessage => {
+        if (message.role !== 'toolResult' || !this.pendingInputs.has(message) || !ids.has(message.toolCallId)) return message;
+        return { ...message, details: undefined, content: [{ type: 'text', text: OMITTED_LOOKUP }] };
+      };
+      this.agent.state.messages = this.pendingRequest.map(omit);
+      // Even the last refusal must leave a safe checkpoint. The original was
+      // archived at turn completion, with its sources for forgetting.
+      if (!this.completed && rollback) this.completed = { ...rollback, anchor: rollback.anchor, seen: [], compactions: 0, turns: 0 };
+      if (this.completed) {
+        this.completed.messages = this.completed.messages.map(omit);
+        this.completed.pendingInputs = this.pendingIndexes(this.completed.messages);
+      }
+      if (refused.some(m => m.toolName === 'read_chat_record')) this.thought.reviewMarks?.clear();
+      if (retries >= 2 || !this.remainingCalls() || this.preempted || this.controller.signal.aborted) return;
+      this.store.log('lookup_content_omitted', {
+        runId: this.runId, owner: this.owner, tools: [...new Set(refused.map(m => m.toolName))], results: refused.length,
+        images: refused.reduce((n, m) => n + m.content.filter(block => block.type === 'image').length, 0),
+      });
+      this.controller.signal.throwIfAborted();
+      this.lastAssistant = undefined;
+      this.agent.state.tools = this.declaredTools();
+      await this.agent.continue();
+    }
+  }
+
+  async run(observation: Observation, options?: { freshContext: true }) {
     const generation = this.store.settings().generation;
     this.prepare(generation);
     const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
+    if (options?.freshContext) { this.resetContext(); this.freshContext = true; }
     this.seen.clear(); this.broughtToMind.clear(); this.pendingRecalls.clear(); this.rerankCache = undefined; this.repeatedCalls.clear(); this.callCursors.clear(); this.batchContinuationKeys.clear(); this.noopCalls.clear(); this.lookupCalls.clear(); this.otherCalls.clear(); this.thoughtActedChat = false; this.thoughtSnowballTools.clear(); this.turns = 0; this.runId = crypto.randomUUID(); this.observations = [...observation.events];
     this.engaged = new Set(observation.events.filter(event => !ownEvent(event) && !ambientEvent(event)).map(eventChat).filter((chat): chat is string => chat !== undefined));
     this.stale.clear(); this.preempted = false;
@@ -1282,7 +1340,7 @@ export class PiBrain implements Brain {
       this.controller.signal.throwIfAborted();
       await this.agent.prompt(message);
       if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
-      await this.recoverOverflow();
+      await this.recoverRequest(rollback);
       if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       // A preempted thought ends without its unfinished call and is saved like any other (ADR-0002).
       if (this.preempted) this.agent.state.messages = this.agent.state.messages.filter(item => !(item.role === 'assistant' && item.stopReason === 'aborted'));
@@ -1319,6 +1377,7 @@ export class PiBrain implements Brain {
       throw timeout ?? error;
     }
     finally {
+      this.freshContext = false;
       unsubscribe?.();
       this.actionCalls.clear();
       delete this.thought.checkTool;
@@ -1367,7 +1426,7 @@ export class PiBrain implements Brain {
       this.controller.signal.throwIfAborted();
       await this.agent.prompt(message);
       if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
-      await this.recoverOverflow();
+      await this.recoverRequest();
       if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
       if (this.invalidToolError) throw new Error(this.invalidToolError);
@@ -1536,9 +1595,9 @@ export class PiBrain implements Brain {
     try {
       this.restore({ identity: this.identity, generation, messages: completed.messages, sources: completed.sources, pendingInputs: completed.pendingInputs, anchor: completed.anchor });
       ensureCurrent(this.store, this.thought);
-      this.fold();
+      if (completed.turns) this.fold();
       this.store.saveContext(this.checkpoint(), completed.seen, this.compactions.slice(0, completed.compactions));
-      this.store.log('thought_turns_kept', { runId: this.runId, turns: completed.turns, batches: completed.seen.length });
+      if (completed.turns) this.store.log('thought_turns_kept', { runId: this.runId, turns: completed.turns, batches: completed.seen.length });
       this.seen.clear();
       return new Set(completed.seen);
     } catch { return undefined; }

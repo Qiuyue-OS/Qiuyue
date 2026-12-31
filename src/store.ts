@@ -222,6 +222,7 @@ export function checkDatabaseDaemonLease(file: string, options: { readOnly?: boo
 /** Only IDs and scheduling metadata survive a restart. No credential value or digest. */
 export interface FailureStreak {
   ids: string[];
+  contextTrial?: 'tried' | 'filtered';
   modelSettings: string;
   credentialEdit?: string;
   retry?: { category: FailureCategory; until: number; failures: number };
