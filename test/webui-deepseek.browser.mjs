@@ -303,7 +303,8 @@ async function run(browser, lang, width, theme) {
     await page.reload();
     await wait('8.20', '8.20');
     const catalog = page.getByRole('radio', { name: pick('Built-in catalog', '内置模型') });
-    assert.ok(await catalog.isChecked());
+    const account = page.getByRole('radio', { name: pick('DeepSeek sign-in', 'DeepSeek 登录') });
+    assert.ok(await account.isChecked());
     await button('Send a test request', '发送测试请求').click();
     await page.locator('.model-editor:visible .note.ok').waitFor();
     assert.deepEqual(state.tests.at(-1), { model: oauthModel, requireVision: true, configHash: 'hx', secretRevision: 'r' + state.revision });
@@ -315,7 +316,7 @@ async function run(browser, lang, width, theme) {
     assert.equal(await page.locator('.model-editor:visible .note.ok,.deepseek-balance').count(), 0);
     assert.equal(state.calls.slice(state.calls.lastIndexOf(auth + 'logout') + 1).find(path => path === '/api/secrets' || path.includes('balance')), '/api/secrets');
     await capture('logout');
-    await key.click();
+    await button('Use DeepSeek API key', '改用 DeepSeek API Key').click();
     await wait('5.21', '5.21');
     assert.ok(await catalog.isChecked());
     await button('Replace key', '更换密钥').click();

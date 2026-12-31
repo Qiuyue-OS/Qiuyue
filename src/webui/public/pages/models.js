@@ -304,8 +304,12 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   const plan = subscription || form.preview === path;
   const keyless = model.apiKeyEnv === LOCAL_NO_AUTH;
   const server = localServers.find(item => item.provider === model.provider);
-  const apiSource = draft => main && isLocalModel(draft) ? 'local' : draft.api ? 'custom' : 'catalog';
-  const source = plan ? 'plan' : apiSource(model);
+  const modelSource = draft => {
+    if (main && isLocalModel(draft)) return 'local';
+    if (main && !draft.api && draft.provider === 'deepseek' && isDeepSeekOAuth(draft)) return 'deepseek';
+    return draft.api ? 'custom' : 'catalog';
+  };
+  const source = plan ? 'plan' : modelSource(model);
   const local = source === 'local';
   const discovery = form.discovery;
   const localList = useLocalModels(local && keyless && form.activePath === path, discovery, model.baseUrl, model.provider,
@@ -327,6 +331,9 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     : null, [catalogProvider]);
   const entries = catalog.data?.provider === catalogProvider ? catalog.data?.models : undefined;
   const setModel = next => form.set(path, next);
+  const rememberApiDraft = () => {
+    if (!subscription && !(main && oauth)) prior.current = { hash: form.hash, model };
+  };
   const chooseLocal = item => {
     setModel({ provider: item.provider, api: 'openai-completions', baseUrl: item.baseUrl,
       id: '', apiKeyEnv: LOCAL_NO_AUTH, input: ['text', 'image'], contextWindow: 128000, maxTokens: 8192 });
@@ -338,10 +345,12 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   };
   const changeDeepSeek = enabled => {
     if (enabled) {
-      priorDeepSeek.current = { model, hash: form.hash };
-      const selected = entries?.find(item => item.id === model.id && (!requireVision || item.input.includes('image')));
-      const preferred = entries?.find(item => item.input.includes('image'));
-      setModel(deepSeekModel(selected?.id || deepseek?.defaultModel || preferred?.id || model.id));
+      rememberApiDraft();
+      priorDeepSeek.current = builtinDeepSeek ? { model, hash: form.hash } : null;
+      const candidates = catalogProvider === 'deepseek' ? entries : null;
+      const selected = candidates?.find(item => item.id === model.id && (!requireVision || item.input.includes('image')));
+      const preferred = candidates?.find(item => item.input.includes('image'));
+      setModel(deepSeekModel(selected?.id || deepseek?.defaultModel || preferred?.id || (builtinDeepSeek ? model.id : '')));
     } else {
       const prior = priorDeepSeek.current;
       const next = prior?.hash === form.hash ? prior.model : { provider: 'deepseek', apiKeyEnv: DEEPSEEK_KEY };
@@ -365,7 +374,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     else document.getElementById(listId + (local ? '-base' : '-id'))?.focus();
   };
   const selectPlanModel = id => {
-    if (!subscription) prior.current = { hash: form.hash, model };
+    rememberApiDraft();
     form.previewPlan(null);
     setModel(planModel(id, entries, model, requireVision));
   };
@@ -375,15 +384,16 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
   const selectSource = next => {
     if (next === 'plan') return form.previewPlan(path);
     form.previewPlan(null);
-    // Previewing a plan leaves the API draft intact. After choosing a plan
-    // model, restore that draft only when returning to its own source.
-    const previous = subscription ? (prior.current?.hash === form.hash ? prior.current.model : null) : model;
-    if (previous && apiSource(previous) === next) {
-      if (subscription) setModel(previous);
-      return;
-    }
+    // A ChatGPT preview leaves the current model untouched. Account switches
+    // retain the API draft only for its original source and config revision.
+    if (!subscription && modelSource(model) === next) return;
+    if (next === 'deepseek') return changeDeepSeek(true);
+    const account = subscription || (main && oauth);
+    const previous = prior.current;
+    if (account && previous?.hash === form.hash && modelSource(previous.model) === next) return setModel(previous.model);
     if (next === 'local') return chooseLocal(localServers[0]);
-    const fresh = subscription || isLocalModel(model);
+    if (next === 'catalog' && main && oauth) return changeDeepSeek(false);
+    const fresh = account || isLocalModel(model);
     if (next === 'custom') return setModel({
       ...(fresh ? { provider: 'custom', id: '' } : model),
       api: 'openai-completions', baseUrl: '', apiKeyEnv: '',
@@ -438,7 +448,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
     ['custom', t('Custom endpoint', '自定义接口')],
     ['catalog', t('Built-in catalog', '内置模型')],
   ];
-  if (main) sources.push(['local', t('Local models', '本地模型')]);
+  if (main) sources.push(['local', t('Local models', '本地模型')], ['deepseek', t('DeepSeek sign-in', 'DeepSeek 登录')]);
   if (main || plan || model.provider === 'openai') sources.push(['plan', t('ChatGPT plan', 'ChatGPT 订阅')]);
   return html`<${Card} class="model-editor" title=${title} subtitle=${help} actions=${html`
     <button class="ghost" onClick=${() => run(true)} disabled=${unavailable || probe?.running || test?.running}>${probe?.running ? t('Probing…', '探测中…') : t('Probe capabilities', '探测能力')}</button>
@@ -447,6 +457,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
       <div class="segmented model-sources" role="radiogroup" aria-label=${t('Model source', '模型来源')}>
         ${sources.map(([id, label]) => html`<label key=${id}>
           <input type="radio" name=${listId + '-source'} value=${id} checked=${source === id}
+            disabled=${id === 'deepseek' && !deepseek && !oauth}
             onChange=${() => selectSource(id)} />${label}</label>`)}
       </div>
       ${source === 'custom' && profiles.length ? html`<${FromProvider} profiles=${profiles} onPick=${pick} />` : null}
@@ -474,6 +485,8 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
         <input id=${listId + '-base'} value=${model.baseUrl} type="url" placeholder="http://127.0.0.1:8000/v1"
           onInput=${event => localAddress(event.currentTarget.value)}
           onBlur=${() => { if (localBase(model.baseUrl)) localAddress(localBase(model.baseUrl)); }} />
+      </div>` : source === 'deepseek' ? html`<div class="field wide">
+        ${form.activePath === path ? html`<${DeepSeekPanel} session=${form.deepSeek} oauth standalone onChange=${changeDeepSeek} />` : null}
       </div>` : custom ? html`<${ConfigField} form=${routeForm} path=${`${path}.provider`} label=${t('Provider name', '供应商名称')} help=${t('Any name for a custom endpoint.', '自定义端点可以任意命名。')} />`
         : html`<div class="field"><div class="field-label"><label for=${listId + '-provider'}>${t('Provider', '供应商')}</label></div><select id=${listId + '-provider'} value=${model.provider ?? ''} onChange=${event => {
           const provider = event.currentTarget.value;
@@ -488,7 +501,7 @@ function ModelEditor({ form, profiles, path = 'model', title = t('Primary model'
           <${ModelList} id=${listId} models=${local && keyless ? localList.models : models} value=${model.id} /></div>`
         : html`<div class="field"><div class="field-label"><label for=${listId + '-id'}>${t('Model', '模型')}</label></div><select id=${listId + '-id'} value=${model.id ?? ''} onChange=${event => setModel({ ...model, id: event.currentTarget.value })}>
           <option value="">—</option>${(entries ?? []).map(item => html`<option value=${item.id} selected=${item.id === model.id} disabled=${requireVision && !item.input.includes('image')}>${model.provider === 'deepseek' && item.name ? item.name : item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}${item.reasoning ? t(' · reasoning', ' · 推理') : ''}</option>`)}</select></div>`}
-      ${builtinDeepSeek && form.activePath === path ? html`<div class="field wide">
+      ${builtinDeepSeek && source !== 'deepseek' && form.activePath === path ? html`<div class="field wide">
         <${DeepSeekPanel} session=${form.deepSeek} oauth=${oauth} onChange=${changeDeepSeek}
           binding=${!form.editingKey && !oauth && form.wallet(model)} />
       </div>` : null}

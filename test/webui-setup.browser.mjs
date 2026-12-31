@@ -187,6 +187,13 @@ async function run(lang, width, theme, local) {
     assert.equal(await page.evaluate(() => document.activeElement.id), 'field-model.apiKeyEnv');
     await source('ChatGPT plan', 'ChatGPT 订阅').check();
     await page.locator('.chatgpt-panel').waitFor();
+    await source('DeepSeek sign-in', 'DeepSeek 登录').check();
+    await button('Continue in browser ↗', '在浏览器中登录 ↗').waitFor();
+    await page.locator('#model-models-id option[value=deepseek-flash]').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('#model-models-id').inputValue(), 'deepseek-flash');
+    assert.equal(count('/api/oauth/deepseek/start'), 0);
+    assert.equal(await page.locator('.chatgpt-panel:visible, .model-editor:visible .plan-method').count(), 0);
+    await inspect('editor-deepseek-login');
     await source('Custom endpoint', '自定义接口').check();
     assert.equal(await page.locator('[id="field-model.baseUrl"]').inputValue(), 'https://gateway.example/v1');
     await source('Built-in catalog', '内置模型').check();

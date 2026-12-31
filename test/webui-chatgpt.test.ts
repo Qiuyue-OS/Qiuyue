@@ -429,7 +429,7 @@ test('the primary editor leads with custom endpoints and restores the gateway af
   await show(html`<${ModelsPage} />`);
   const editor = mount.querySelector('.model-editor')!;
   const sources = [...editor.querySelectorAll<HTMLInputElement>('input[name="model-models-source"]')];
-  assert.deepEqual(sources.map(input => input.value), ['custom', 'catalog', 'local', 'plan']);
+  assert.deepEqual(sources.map(input => input.value), ['custom', 'catalog', 'local', 'deepseek', 'plan']);
   const selected = () => sources.filter(input => input.hasAttribute('checked')).map(input => input.value);
   assert.deepEqual(selected(), ['custom']);
   assert.equal(editor.querySelector('.model-choices, .chatgpt-panel, .deepseek-panel'), null);
@@ -445,6 +445,34 @@ test('the primary editor leads with custom endpoints and restores the gateway af
   assert.equal(editor.querySelector<HTMLInputElement>('#model-models-key')!.value, model.apiKeyEnv);
   assert.equal(editor.querySelector('.chatgpt-panel'), null);
   assert.ok(!calls.some(c => c.method === 'PUT' || c.path === modelTest));
+});
+
+test('DeepSeek sign-in uses only the official account and preserves a same-name custom endpoint', async t => {
+  const model = { provider: 'deepseek', api: 'openai-completions', baseUrl: 'https://gateway.example/v1',
+    id: 'gateway-vision', apiKeyEnv: 'GATEWAY_KEY', input: ['text', 'image'], contextWindow: 131072, maxTokens: 32768 };
+  const { show, mount, source, calls, click, opens } = dom(t, path => {
+    if (path === '/api/config') return { raw: { model }, effective: { model }, hash: 'h' };
+    if (path === '/api/catalog') return { providers: ['deepseek'], visionProviders: [
+      { id: 'deepseek', defaultModel: 'catalog-vision', apiKeyEnv: 'DEEPSEEK_API_KEY' },
+    ] };
+    if (path === '/api/catalog?provider=deepseek') return { models: [{ id: 'catalog-vision', input: ['text', 'image'] }] };
+    if (path === '/api/oauth/deepseek/status') return { status: 'ok', secretRevision: 's' };
+    if (path.startsWith('/api/deepseek/balance')) return { source: 'oauth', balances: [] };
+    if (path === modelTest) return { ok: true };
+  });
+  await show(html`<${ModelsPage} />`);
+  assert.ok(!calls.some(c => c.path.includes('/oauth/')));
+  await source('deepseek');
+  assert.ok(mount.querySelector('.deepseek-account'));
+  assert.equal(mount.querySelector('#model-models-provider, #model-models-key'), null);
+  assert.equal(opens(), 0);
+  await click('Send a test request');
+  assert.deepEqual(calls.find(c => c.path === modelTest)?.body.model,
+    { provider: 'deepseek', id: 'catalog-vision', apiKeyEnv: 'DEEPSEEK_PLATFORM_OAUTH' });
+  await source('custom');
+  assert.equal(mount.querySelector<HTMLInputElement>('[id="field-model.baseUrl"]')!.value, model.baseUrl);
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, model.apiKeyEnv);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path.endsWith('/start')));
 });
 
 test('selecting DeepSeek in the catalog uses its default and survives a ChatGPT preview', async t => {

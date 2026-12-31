@@ -65,7 +65,7 @@ function message(outcome) {
   })[outcome];
 }
 
-export function DeepSeekPanel({ session, oauth, onChange, disabled, binding }) {
+export function DeepSeekPanel({ session, oauth, onChange, disabled, binding, standalone }) {
   const { view, act, check, secretRevision } = session;
   const { busy, pending, fault, observing } = view;
   const status = session.review.blocked ? session.review.state.status : view.status;
@@ -79,7 +79,7 @@ export function DeepSeekPanel({ session, oauth, onChange, disabled, binding }) {
   // Keep cancellation and recovery accessible without changing that draft.
   if (!onChange && !pending && fault !== 'secrets') return null;
   return html`<div class="deepseek-panel">
-    ${onChange ? html`<div class="plan-method" role="group" aria-label=${t('DeepSeek connection', 'DeepSeek 连接方式')}>
+    ${onChange && !standalone ? html`<div class="plan-method" role="group" aria-label=${t('DeepSeek connection', 'DeepSeek 连接方式')}>
       <button type="button" aria-pressed=${!oauth} disabled=${disabled} onClick=${() => oauth && onChange(false)}>API Key</button>
       <button type="button" aria-pressed=${oauth} disabled=${disabled} onClick=${() => !oauth && onChange(true)}>${t('Sign in with DeepSeek', '使用 DeepSeek 登录')}</button>
     </div>` : null}
@@ -105,5 +105,7 @@ export function DeepSeekPanel({ session, oauth, onChange, disabled, binding }) {
       </div>` : null}
       ${source ? html`<${Balance} key=${JSON.stringify([source, secretRevision, view.version, binding])} session=${session} binding=${binding} source=${source} disabled=${disabled} previous=${previous} />` : null}
     </div>` : null}
+    ${standalone ? html`<div><button type="button" class="link small" disabled=${disabled} onClick=${() => onChange(false)}>
+      ${t('Use DeepSeek API key', '改用 DeepSeek API Key')}</button></div>` : null}
   </div>`;
 }

@@ -145,8 +145,8 @@ async function run(lang, width) {
   };
   const btn = (page, en, zh) => page.getByRole('button', { name: pick(en, zh), exact: true });
   const test = page => btn(page, 'Send a test request', '发送测试请求');
-  const method = page => btn(page, 'Sign in with DeepSeek', '使用 DeepSeek 登录');
-  const keyButton = page => btn(page, 'API Key', 'API Key');
+  const method = page => page.getByRole('radio', { name: pick('DeepSeek sign-in', 'DeepSeek 登录') });
+  const keyButton = page => btn(page, 'Use DeepSeek API key', '改用 DeepSeek API Key');
   const amount = (page, value) => page.locator('.deepseek-currency').getByText(value, { exact: true }).first().waitFor();
   const confirm = page => page.locator('.modal-foot button.primary');
   const review = page => btn(page, 'Review and save…', '检查并保存…');
@@ -182,9 +182,9 @@ async function run(lang, width) {
     await wizard.goto(root + '/');
     await wizard.reload();
     await btn(wizard, 'DeepSeek official API', 'DeepSeek 官方 API').click();
-    await method(wizard).click();
+    await btn(wizard, 'Sign in with DeepSeek', '使用 DeepSeek 登录').click();
     await amount(wizard, '811.22');
-    await keyButton(wizard).click();
+    await btn(wizard, 'API Key', 'API Key').click();
     await btn(wizard, 'Test connection', '测试连接').click();
     await wizard.locator('#wizard-api-key-error').waitFor();
     await shot(wizard, 'wizard-unbound');
@@ -315,7 +315,7 @@ async function run(lang, width) {
     await check409(stale);
     await clear(one);
     assert.equal((await get('/api/config')).hash, prior.hash);
-    assert.equal(await method(one).getAttribute('aria-pressed'), 'true');
+    assert.ok(await method(one).isChecked());
     await shot(one, 'stale-account');
     for (const op of ['eval/run', 'eval/model', 'probe/model']) {
       await check409(await send('/api/' + op, { role: 'main', model: account, configHash: prior.hash, secretRevision: rev }));
