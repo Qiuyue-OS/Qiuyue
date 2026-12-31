@@ -29,7 +29,7 @@ export interface ControlContext {
   daemonReady?: () => boolean;
 }
 /** The management commands the daemon, or the store without one, answers. */
-export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health', 'tasks', 'actions'];
+export const controlCommands = ['status', 'logs', 'pause', 'resume', 'life', 'memory', 'person', 'apps', 'backup', 'health', 'tasks', 'actions', 'events'];
 export type ControlServer = Server & { closeClients(): void };
 
 function parseBackupArgs(args: string[]): { out?: string; keep?: number } {
@@ -122,6 +122,15 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
     return base;
   }
   if (command === 'logs') return store.logs();
+  if (command === 'events') {
+    const secrets = controlSecrets(context);
+    if ((sub === 'retry' || sub === 'dismiss') && rest.length === 1 && rest[0]?.trim()) {
+      store.resolveQuarantined(rest[0], sub);
+    } else if (sub !== 'quarantined' || rest.length) {
+      throw new Error(ui('Use events quarantined, events retry <id> or events dismiss <id>.', '请使用 events quarantined、events retry <id> 或 events dismiss <id>。'));
+    }
+    return store.quarantinedEvents(secrets);
+  }
   if (command === 'actions') return handleActions(store, request, context);
   if (command === 'health') {
     if (!context?.config) throw new Error('Health inspection requires configuration context.');

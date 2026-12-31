@@ -185,13 +185,14 @@ test('a hanging server times out without suppressing the healthy local server or
   assert.deepEqual(result.probes[1]!.models, ['local']);
 });
 
-test('HTTP and transport diagnostics use five categories and preserve unknown errors with scrubbed bounded detail', () => {
+test('HTTP and transport diagnostics classify input refusals and preserve unknown errors with scrubbed bounded detail', () => {
   for (const [category, cases] of Object.entries({
     auth: [{ status: 401, message: 'HTTP 500 timed out' }, 'HTTP 403 Forbidden'], quota_or_rate_limit: ['402: Payment required', 'API error (429): no credit'],
     not_found: ['HTTP 404'], server_error: [{ statusCode: 503 }, '500 Internal Server Error'],
     network: ['ECONNREFUSED', 'ENOTFOUND', 'ETIMEDOUT', 'fetch failed', 'UND_ERR_CONNECT_TIMEOUT', 'request timed out',
       new DOMException('Stopped', 'AbortError'), { cause: { code: 'ECONNRESET' } }],
-    unknown: ['invalid model', 'vendor code 401', 'HTTP 400 invalid input', 'HTTP 422 timeout setting'],
+    rejected: ['HTTP 400 invalid input', 'HTTP 422 timeout setting', 'HTTP 413', 'content_filter'],
+    unknown: ['invalid model', 'vendor code 401', 'HTTP 400 context_length_exceeded'],
   })) {
     for (const input of cases) assert.equal(classifyError(input), category, String(input));
   }

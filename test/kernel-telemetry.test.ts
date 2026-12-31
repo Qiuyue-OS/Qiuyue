@@ -249,7 +249,7 @@ test('LifeRuntime.inspectTasks reports revisit kind and retryAfter backoff windo
     ...brain,
     review: async () => { await revisitGate.promise; },
   };
-  const runtime = new LifeRuntime(cfg, store, brain, reviewer);
+  const runtime = new LifeRuntime(cfg, store, brain, reviewer, () => 0);
   try {
     // Write an older oversized memory eligible for revisit.
     const src = store.receive(qqEvent({

@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { handleControl, serveControl } from '../src/control.js';
+import { Store } from '../src/store.js';
 import { initStoreSchema } from '../src/store/schema.js';
 import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { conversationRef, personRef } from '../src/identity.js';
@@ -230,6 +232,14 @@ test('empty Local Chat default DM is pinned, unconfigured/disabled excluded, non
     for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
       const r = await env.req(path, { auth: lifeCookie });
       assert.equal(r.status, 403, `Limited Life must be blocked from ${path}`);
+    }
+
+    for (const operation of ['', '/retry', '/dismiss']) {
+      const denied = await env.req('/api/events/quarantined' + operation, {
+        auth: lifeCookie, method: operation ? 'POST' : 'GET',
+        ...(operation && { headers: { 'content-type': 'application/json', origin: env.url }, body: JSON.stringify({ id: 'e:test' }) }),
+      });
+      assert.equal(denied.status, 403);
     }
 
     // Non-GET -> 405
@@ -1670,4 +1680,50 @@ test('P1-3: Discord result.id echo dedup (both arrival orders + cross-page) and 
   } finally {
     await env.close();
   }
+});
+
+test('operator lists, retries and dismisses quarantine through the daemon, with read-only offline inspection', async () => {
+  const env = await createEnv();
+  const store = new Store(env.dbPath);
+  const path = '/api/events/quarantined';
+  const post = (decision: string, id: unknown, origin = env.url) => env.req(path + '/' + decision, {
+    method: 'POST', headers: { 'content-type': 'application/json', origin }, body: JSON.stringify({ id }),
+  });
+  const refuse = () => {
+    const item = store.claim(1)!;
+    store.failObservations(new Set([item.batchId]), 'rejected', Date.now());
+  };
+  try {
+    const event = store.receive({ key: 'test', at: Date.now(), kind: 'fixture', payload: {},
+      text: 'hidden sk-synthetic-secret-value-999 ' + TOKEN + ' ' + 'a'.repeat(300) })!;
+    refuse(); refuse();
+    const offline = await env.req(path);
+    assert.equal(offline.status, 200);
+    assert.equal(offline.json.items.length, 1);
+    assert.equal((await post('retry', event.id)).status, 409);
+    const server = await serveControl(join(env.dir, 'control.sock'), request => handleControl(store, request),
+      undefined, { configPath: env.configPath, database: env.dbPath });
+    try {
+      const result = await env.req(path);
+      assert.equal(result.status, 200);
+      const [item] = result.json.items;
+      assert.equal(item.id, event.id);
+      assert.equal(item.attempts, 2);
+      assert.equal(item.category, 'rejected');
+      assert.equal(item.conversation, null);
+      assert.equal(item.conversationName, null);
+      assert.ok(item.preview.length <= 200);
+      assert.doesNotMatch(JSON.stringify(result.json), /sk-synthetic-secret-value-999|test-webui-token-synthetic-only/);
+      assert.equal((await post('retry', null)).status, 400);
+      assert.equal((await post('retry', event.id, 'https://other.invalid')).status, 403);
+      assert.equal(store.pending(), 0);
+      assert.deepEqual((await post('retry', event.id)).json, { items: [] });
+      assert.equal(store.pending(), 1);
+      refuse(); assert.equal(store.pending(), 1); refuse();
+      assert.deepEqual((await post('dismiss', event.id)).json, { items: [] });
+      assert.equal(store.pending(), 0);
+      assert.equal(store.processedCount(), 0);
+      assert.equal(store.claim(1), undefined);
+    } finally { server.closeClients(); await server[Symbol.asyncDispose](); }
+  } finally { store.close(); await env.close(); }
 });

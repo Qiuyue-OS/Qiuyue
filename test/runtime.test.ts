@@ -43,7 +43,7 @@ test('a failed whole run releases its observations and waits thirty seconds befo
     },
     review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => {}, cancelCompaction: () => false, cancelThought: () => {},
   };
-  const runtime = new LifeRuntime(cfg, store, brain);
+  const runtime = new LifeRuntime(cfg, store, brain, undefined, () => 0);
   try {
     event(store); runtime.start(); await runtime.idle();
     assert.equal(calls, 1); assert.equal(store.pending(), 1);
@@ -376,7 +376,11 @@ test('a failed waking thought keeps its backlog for retry, including after runti
     runtime = new LifeRuntime(cfg, store, brain);
     runtime.start(); await runtime.idle();
     assert.equal(runs.length, 2);
-    assert.deepEqual(runs[1]!.events.map(item => item.id), runs[0]!.events.map(item => item.id));
+    assert.equal(runs[1]!.events.length, 1);
+    assert.equal(store.event(backlog.id)?.status, 'pending');
+    await runtime.tick(); await runtime.idle();
+    assert.equal(runs.length, 3);
+    assert.deepEqual(runs.slice(1).flatMap(run => run.events.map(item => item.id)), runs[0]!.events.map(item => item.id));
     assert.equal(store.pending(), 0);
   } finally { await runtime.stop(); store.close(); }
 });

@@ -108,7 +108,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 压缩后的快照在预算内按时间顺序补回近期事件，跳过仍在观察或开场对话中展示的内容。即使发生超窗重试或重启，首次看到替换快照或开场对话的那轮思考也会记录来源，后续思考不会自动继承整段缓存。查阅聊天记录会把实际返回的条目计入当轮来源。裁掉新的自动召回候选会保留先前主动查阅的来源，遗忘时仍能清除依赖它的活动、计划和追求。
 
-管理页的「模型」支持三种用途、继承开关、预算、连接测试与能力探测。修改后重启生效；修改模型配置会平滑交接现有主工作上下文，只有修改指令、账号或工具集时才会新建工作上下文，记忆和持续状态始终保留。「状态总览 → 模型用量」分别展示最近 24 小时主思考、复盘及两者压缩的用量。所有尝试共用每日调用上限，每次重试只计一次。缺少的用量和旧记录的用途标为未知，SDK 中的零费用不代表免费。
+管理页的「模型」支持三种用途、继承开关、预算、连接测试与能力探测。修改通常在重启后生效。因访问失败而等待时，修正主模型或密钥即可自动重试，详见下文。修改模型配置会平滑交接现有主工作上下文，只有修改指令、账号或工具集时才会新建工作上下文，记忆和持续状态始终保留。「状态总览 → 模型用量」分别展示最近 24 小时主思考、复盘及两者压缩的用量。所有尝试共用每日调用上限，每次重试只计一次。缺少的用量和旧记录的用途标为未知，SDK 中的零费用不代表免费。
 
 ## 记忆、调度与策略
 
@@ -157,6 +157,16 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 `debounceMs`（默认 1200）和 `maxDelayMs`（默认 4000）控制聊天安静多久后才开始思考（0 表示立即开始）。可选的 `groupDebounceMs` 和 `groupMaxDelayMs` 省略时默认沿用 `debounceMs` / `maxDelayMs`；设大一些（如 `8000` / `20000`）可合并未点名的普通群聊，同时保持私聊与直接点名快速响应。`maxPreemptions`（默认 2）是连续几次允许新的、直接对数字生命说的消息让它重新决定，0 表示关闭。
 
+### 思考停下来时
+
+运行 `status` 或 `tasks`，查看 `health`。等待期间仍会接收消息。如果会自动恢复，`resumesAt` 会给出恢复时间（Unix 毫秒时间戳）。
+
+- **模型不可用**（`model_unavailable`）时，请检查密钥、权限、接口地址和模型名称，或重新登录订阅账号。访问失败后，在当前配置中修正主模型或生效的密钥，系统会自动重试。环境变量优先于文件中的密钥。配置没变时，可用 `resume` 再试一次。
+- **稍后重试**（`retrying`）时，系统会等到服务商指定的时间。没有指定时间时，先等约 30 秒，之后每次加倍，最长等 15 分钟。用 `resume` 可以提前结束本地等待，订阅账号仍需等到冷却期结束。
+- **今日次数已用完**（`budget_exhausted`）时，系统会在 `timeZone` 所设时区的次日零点恢复。
+
+如果服务商拒绝了消息、思考超时或失败原因不明，系统会把这批消息逐条重试。单独重试仍失败的消息会被搁置，其他对话可以继续。`health.quarantined` 显示已搁置的消息数量，思考恢复正常后仍可查看。重启会保留这些消息。可以让消息重新排队，也可以跳过，跳过的消息不会算作已读。要删除原始内容，请另用遗忘命令。详见 [ADR-0038](adr/0038-recover-attention-and-quarantine-failing-events.md)。
+
 ### 会话策略 (`policies`)
 
 可选的 `policies` 允许运营者按会话粒度限制思考与外发动作，同时完整保留感知（[ADR-0011](adr/0011-perceive-all-snowluma-push-events.md)、[ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)）：
@@ -188,6 +198,8 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 | `apps reload [ID\|all]` | 在思考间隙热重载可热重载的应用实例，无需重启常驻进程 |
 | `apps migrate [--dry-run]` | 停机一次性将旧版 `adapters`/`plugins`/`extensions` 配置迁移为统一 `apps` 格式 |
 | `status` / `logs` / `health` | 查看持续状态、实时/历史运行记录（含 `embodiment` 状态项）或运行、记忆与应用健康诊断 |
+| `events quarantined` | 查看已搁置的消息和脱敏预览 |
+| `events retry <ID>` / `events dismiss <ID>` | 重新处理或跳过一条已搁置的消息 |
 | `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | 查看当前内核任务、事件队列、休息/唤醒状态与后台应用任务，或取消正在运行的内核任务 |
 | `backup [--out <目录>] [--keep <N>]` | 创建 Life Snapshot v2 在线热备份（SQLite `VACUUM INTO`、作品库、WAL 安全的按实例 `appsDataDirectory`、配置、提示词与静态 `installedApps` 清单，严格排除凭据文件） |
 | `backup inspect <目录>` | 离线检查并校验生命快照（支持 `v1` 与 `v2`）且不修改磁盘 |

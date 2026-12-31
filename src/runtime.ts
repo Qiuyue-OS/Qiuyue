@@ -1,9 +1,15 @@
+import { statSync } from 'node:fs';
 import { DeepSeekTurnInterrupted } from './deepseek-store.js';
 import { CHATGPT, oauthFile, oauthStatus } from './oauth-store.js';
 import { SubscriptionChanged, USAGE_URL } from './oauth-openai.js';
-import type { Config } from './config.js';
+import { loadConfig, type Config } from './config.js';
+import { Credentials } from './credentials.js';
+import type { AttentionHealth, FailureCategory } from './attention-health.js';
+import { stableJson } from './brain-observation.js';
+import { classifyError, providerRetryAt, retryDelay } from './failure-policy.js';
+import { dayStartMs } from './record-format.js';
 import type { Brain } from './brain.js';
-import { Store, type PendingTiming } from './store.js';
+import { Store, digest, type PendingTiming } from './store.js';
 import { RuntimePresence } from './store/runtime-presence.js';
 import { errorText, OPENING_LIFE_WAKES, type EnvironmentEvent, type Wake } from './domain.js';
 import { recordTime } from './record.js';
@@ -42,6 +48,7 @@ export interface KernelTaskNextWake {
 }
 
 export interface KernelTaskSnapshot {
+  health?: AttentionHealth;
   checkedAt: string;
   running: boolean;
   paused: boolean;
@@ -76,7 +83,7 @@ export interface KernelTaskSnapshot {
 }
 
 /** Build a kernel task snapshot directly from the store when no daemon runtime is attached. */
-export function inspectOfflineTasks(store: Store, appJobs?: readonly KernelAppJobSummary[], now = Date.now()): KernelTaskSnapshot {
+export function inspectOfflineTasks(store: Store, appJobs?: readonly KernelAppJobSummary[], now = Date.now()): KernelTaskSnapshot & { health: AttentionHealth } {
   const settings = store.settings();
   const resting = store.resting(now);
   const restingSince = resting ? store.setting<number | null>('restingSince', null) : null;
@@ -93,6 +100,7 @@ export function inspectOfflineTasks(store: Store, appJobs?: readonly KernelAppJo
     FROM events WHERE status IN ('pending', 'processing')`).get()!;
   return {
     checkedAt: new Date(now).toISOString(),
+    health: store.attentionHealth(),
     running: false,
     paused: settings.paused,
     lifeEnabled: settings.lifeEnabled,
@@ -123,6 +131,12 @@ export function buildReviewPrompt(chats: string, noted: string): string {
   return renderReviewTaskPrompt(chats, noted);
 }
 
+/** The daemon builds its model clients against an immutable credential snapshot. */
+interface ModelRecovery {
+  credentials: Credentials;
+  rebuild(config: Config, credentials: Credentials): { brain: Brain; reviewer?: Brain } | undefined;
+}
+
 export class LifeRuntime {
   private timer?: ReturnType<typeof setInterval>;
   private work?: Promise<void>;
@@ -130,12 +144,14 @@ export class LifeRuntime {
   private consolidating?: Promise<void>;
   private consolidationGeneration = -1;
   private consolidated = false;
-  private activeThought?: { startedAt: number; cancelled: boolean };
+  private activeThought?: { startedAt: number; cancelled: boolean; isolated?: boolean };
   private activeReview?: { kind: 'review' | 'revisit'; startedAt: number; cancelled: boolean };
   private activeCompaction?: { startedAt: number; cancelled: boolean };
   private settledAt = 0;
   private ticking = false;
-  private retryAfter = 0;
+  private failures = 0;
+  private wait?: { category: FailureCategory; until: number } | { category: 'auth' | 'not_found'; identity: string };
+  private checkedModel?: { revision: string; model: Config['model'] };
   private stopped = false;
   private started = false;
   private maintenance = false;
@@ -150,7 +166,8 @@ export class LifeRuntime {
   private revisitAfter = 0;
   private reviewAfter = 0;
   /** Without a reviewer, no review runs. */
-  constructor(readonly config: Config, readonly store: Store, readonly brain: Brain, readonly reviewer?: Brain, private random = Math.random) {}
+  constructor(readonly config: Config, readonly store: Store, public brain: Brain, public reviewer?: Brain,
+    private random = Math.random, private recovery?: ModelRecovery) {}
   start() {
     if (this.started) throw new Error('The runtime has already started.');
     this.started = true;
@@ -175,27 +192,28 @@ export class LifeRuntime {
       if (settings.paused || (this.reviewing && settings.generation !== this.reviewer!.thought.generation)) this.reviewer?.abort();
       const now = Date.now();
       this.presence.observe(this.store, now, !settings.paused);
-      if (settings.paused) return;
+      if (settings.paused) { this.updateHealth(now); return; }
       if (now >= this.nextRetention) { this.store.retain(this.config.memory.retentionDays); this.nextRetention = now + 3_600_000; }
       this.store.enqueueDue(now);
       // Persist-only suppression for operator conversation policies and ignored bots (ADR-0011 / ADR-0030).
       this.store.applyPolicies(this.config.policies);
       // After due wakes are queued, so the wake a rest was for ends it.
       const resting = this.rest(now);
-      if (this.config.limits.modelCallsPerDay !== null && this.store.dailyCalls(now, this.config.timeZone) >= this.config.limits.modelCallsPerDay) return;
+      if (this.wait && 'identity' in this.wait) this.checkModelChange(this.wait.identity);
+      if (this.wait && 'until' in this.wait && now >= this.wait.until) this.wait = undefined;
+      const blocked = this.updateHealth(now);
+      if (this.wait || blocked === 'budget') return;
       // Life wakes wait for thoughts, while background compaction does not hold any observation.
       let pending = this.store.pendingTiming(settings.lifeEnabled && !this.work, resting, now);
       // Events received above (due wakes) are stamped after `now`; time them against a later clock.
       let checkedAt = Date.now();
       const idle = !this.work && pending.first === undefined && checkedAt - this.settledAt >= this.config.compaction.idleAfterMs;
-      const blocked = this.subscriptionPause(this.config.model.apiKeyEnv) || this.brain.subscriptionRefusal?.('thinking');
-      if (now < this.retryAfter) return;
       if (this.reviewer && !this.reviewer.subscriptionRefusal?.('thinking')
         && !this.subscriptionPause((this.config.review?.model ?? this.config.model).apiKeyEnv)) {
         this.startReview(idle || (!!blocked && !this.work), now);
         if (idle) this.startRevisit(now);
       }
-      if (this.work && !this.brain.streaming) return;
+      if (this.work && (!this.brain.streaming || this.activeThought?.isolated)) return;
       if (!blocked && idle && settings.lifeEnabled && this.offerFreeTime(now)) { pending = this.store.pendingTiming(settings.lifeEnabled, resting, now); checkedAt = Date.now(); }
       if (blocked || !this.ready(pending, checkedAt, resting)) {
         if (idle && !this.consolidated && !this.consolidating && pending.first === undefined
@@ -206,7 +224,7 @@ export class LifeRuntime {
       // Anything that wakes or steers a thought during rest brings the held chat with it.
       if (resting) this.store.transaction(() => this.setAsideRest(this.store.setting<number>('restingSince'), checkedAt));
       // A life wake waits for the thought under way to end rather than steering it.
-      const observation = this.store.claim(this.config.limits.batchSize, settings.lifeEnabled && !this.work, resting, checkedAt);
+      const observation = this.store.claim(this.config.limits.batchSize, settings.lifeEnabled && !this.work, resting, checkedAt, !!this.work);
       if (!observation) return;
       this.store.log('observation_dispatched', { batchId: observation.batchId, mode: this.work ? 'steer' : 'run', events: observation.events.length, waitedMs: checkedAt - Math.min(...observation.events.map(event => event.receivedAt ?? checkedAt)) });
       if (this.work) {
@@ -215,10 +233,20 @@ export class LifeRuntime {
           this.store.log('runtime_error', { message: errorText(error) }); this.store.releaseBatch(observation.batchId);
         });
       } else {
-        const thoughtState = { startedAt: Date.now(), cancelled: false };
+        const thoughtState = { startedAt: Date.now(), cancelled: false, isolated: observation.isolated };
         this.activeThought = thoughtState;
+        const identity = this.modelIdentity();
+        const entered = new Set([observation.batchId]);
+        // Steering can be queued or still downloading when a call fails. Only count batches that entered.
+        const unsubscribe = this.store.subscribe(notice => {
+          if (notice.kind !== 'trace' || notice.name !== 'observation_entered') return;
+          const { batchId } = notice.data as { batchId: string };
+          entered.add(batchId);
+        });
         const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => this.brain.abort(), this.config.limits.runTimeoutMs);
-        this.work = this.brain.run(observation).catch(error => {
+        this.work = this.brain.run(observation).then(() => {
+          this.failures = 0;
+        }).catch(error => {
           // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
           const now = this.store.settings();
           // Do not let the ordinary ADR-0024 retry silently bill another account. The
@@ -234,7 +262,7 @@ export class LifeRuntime {
             this.abort();
             return;
           }
-          if (error instanceof SubscriptionChanged || thoughtState.cancelled || now.paused || now.generation !== settings.generation) {
+          if (this.stopped || error instanceof SubscriptionChanged || thoughtState.cancelled || now.paused || now.generation !== settings.generation) {
             this.store.log('thought_interrupted', { message: errorText(error), ...(thoughtState.cancelled ? { reason: 'task_cancelled' } : {}) });
             return;
           }
@@ -246,16 +274,97 @@ export class LifeRuntime {
             return;
           }
           this.store.log('thought_error', { message: errorText(error) });
-          if (!this.brain.subscriptionRefusal?.('thinking')) this.retryAfter = Date.now() + 30_000;
+          if (this.brain.subscriptionRefusal?.('thinking')) return;
+          if (errorText(error).includes('The daily model call budget has been exhausted.') && this.budgetSpent(Date.now())) return;
+          const category = classifyError(error);
+          const failedAt = Date.now();
+          if (category === 'auth' || category === 'not_found') {
+            this.wait = { category, identity };
+            return;
+          }
+          if (category === 'rejected' || category === 'unknown' || category === 'timeout') {
+            this.store.failObservations(entered, category, failedAt);
+            if (category === 'rejected') return;
+          }
+          this.failures++;
+          const retryAt = category === 'quota_or_rate_limit' ? providerRetryAt(error, failedAt) : undefined;
+          this.wait = { category, until: retryAt ?? failedAt + retryDelay(this.failures, this.random) };
         }).finally(() => {
+          unsubscribe();
           if (timeout !== undefined) clearTimeout(timeout);
           this.store.releaseClaims(); this.work = undefined;
           if (this.activeThought === thoughtState) this.activeThought = undefined;
           this.settledAt = Date.now(); this.consolidated = false;
+          this.updateHealth(this.settledAt);
         });
       }
     } catch (error) { this.store.log('runtime_error', { message: errorText(error) }); }
     finally { this.ticking = false; }
+  }
+  /** Compare only the active model and its effective credential, never unrelated file edits.
+   * This fingerprint stays in memory and is never part of a status value or trace. */
+  private modelIdentity(model = this.config.model, credentials = this.recovery?.credentials) {
+    try {
+      const reader = credentials ?? new Credentials({ file: this.config.credentialsFile });
+      return digest([stableJson(model), reader.get(model.apiKeyEnv)]);
+    } catch { return digest([model, null]); }
+  }
+  /** While waiting for an operator, avoid parsing the full profile and persona on every tick. */
+  private configuredModel(path?: string) {
+    if (!path) return this.config.model;
+    const stat = statSync(path, { bigint: true });
+    const revision = [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(':');
+    if (this.checkedModel?.revision === revision) return this.checkedModel.model;
+    const current = loadConfig(path);
+    if (current.database !== this.config.database || current.socket !== this.config.socket || current.credentialsFile !== this.config.credentialsFile) return;
+    this.checkedModel = { revision, model: current.model };
+    return current.model;
+  }
+  private checkModelChange(identity: string) {
+    if (this.work || this.reviewing || this.consolidating) return;
+    try {
+      const paths = this.recovery?.credentials.paths ?? { file: this.config.credentialsFile };
+      const model = this.configuredModel(paths.configPath);
+      if (!model) return;
+      const credentials = new Credentials(paths);
+      if (this.modelIdentity(model, credentials) === identity) return;
+      if (this.recovery) {
+        const next = this.recovery.rebuild({ ...this.config, model }, credentials);
+        if (!next) return;
+        this.brain = next.brain;
+        this.reviewer = next.reviewer;
+        this.config.model = model;
+        this.recovery.credentials = credentials;
+      }
+      this.wait = undefined;
+    } catch { /* A partially written configuration or credential cannot release the wait. */ }
+  }
+  private budgetSpent(now: number) {
+    const limit = this.config.limits.modelCallsPerDay;
+    return limit !== null && this.store.dailyCalls(now, this.config.timeZone) >= limit;
+  }
+  /** One decision for scheduling, the control plane and live status. Subscription waits remain account-local. */
+  private updateHealth(now: number) {
+    if (this.budgetSpent(now)) {
+      const zone = this.config.timeZone;
+      // Sample well inside tomorrow even on a 23- or 25-hour day.
+      const tomorrow = dayStartMs(dayStartMs(now, zone) + 36 * 3_600_000, zone);
+      this.store.publishHealth(now, 'budget_exhausted', null, tomorrow);
+      return 'budget';
+    }
+    const pause = this.subscriptionPause(this.config.model.apiKeyEnv);
+    const refused = !pause && this.brain.subscriptionRefusal?.('thinking');
+    if (pause || refused) {
+      if (pause?.until) this.store.publishHealth(now, 'retrying', 'quota_or_rate_limit', pause.until);
+      else this.store.publishHealth(now, 'model_unavailable', 'auth');
+    } else if (this.wait && 'identity' in this.wait) {
+      this.store.publishHealth(now, 'model_unavailable', this.wait.category);
+    } else if (this.wait && this.wait.until > now) {
+      this.store.publishHealth(now, 'retrying', this.wait.category, this.wait.until);
+    } else {
+      this.store.publishHealth(now, 'ok');
+    }
+    return pause || refused ? 'subscription' : undefined;
   }
   /** Re-read the selected session instead of copying account deadlines onto the whole runtime. */
   private subscriptionPause(name: string): { quota: boolean; until?: number } | undefined {
@@ -405,7 +514,7 @@ export class LifeRuntime {
     });
   }
   /** Inspect active kernel tasks, rest state, event queue, and optional App background jobs. */
-  inspectTasks(appJobs?: readonly KernelAppJobSummary[], now = Date.now()): KernelTaskSnapshot {
+  inspectTasks(appJobs?: readonly KernelAppJobSummary[], now = Date.now()): KernelTaskSnapshot & { health: AttentionHealth } {
     const base = inspectOfflineTasks(this.store, appJobs, now);
     const thoughtActive = Boolean(this.work || this.activeThought);
     const reviewActive = Boolean(this.reviewing || this.activeReview);
@@ -414,7 +523,7 @@ export class LifeRuntime {
       ...base,
       running: this.started && !this.stopped,
       maintenance: this.maintenance,
-      retryAfter: this.subscriptionPause(this.config.model.apiKeyEnv)?.until ?? (this.retryAfter > now ? this.retryAfter : null),
+      retryAfter: base.health.state === 'retrying' && (base.health.resumesAt ?? 0) > now ? base.health.resumesAt : null,
       thought: {
         active: thoughtActive,
         startedAt: thoughtActive ? (this.activeThought?.startedAt ?? null) : null,
@@ -485,7 +594,12 @@ export class LifeRuntime {
       this.store.bumpGeneration(true);
     });
     this.abort();
-    if (command === 'resume') this.retryAfter = 0;
+    if (command === 'resume') {
+      if (this.wait && 'identity' in this.wait) this.checkModelChange(this.wait.identity);
+      this.wait = undefined;
+      this.failures = 0;
+      this.updateHealth(Date.now());
+    }
     if (command === 'life' && value && !this.store.wakes().some(wake => wake.kind === 'life')) this.store.schedule(OPENING_LIFE_WAKES.switchedOn, 'life', Date.now());
     this.store.log('control', { command, value });
     return this.store.status(this.config.timeZone);

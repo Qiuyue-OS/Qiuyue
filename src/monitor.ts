@@ -183,7 +183,7 @@ export class Monitor {
       ...subscription(this.config.model.apiKeyEnv),
       model: `${this.config.model.provider}/${this.config.model.id}`, connection: this.connection,
       phase: this.busy ? busyLabel(this.busy) : ui('Idle', '空闲'), busy: this.busy, ...this.store.settings(), pendingEvents: this.store.pending(),
-      modelCallsToday: this.store.dailyCalls(), actionsThisHour: this.store.hourlyActions(),
+      health: this.store.attentionHealth(), modelCallsToday: this.store.dailyCalls(Date.now(), this.config.timeZone), actionsThisHour: this.store.hourlyActions(),
       contextTokens: this.contextTokens, inputBudget: this.inputBudget, contextLimit: this.config.limits.contextTokens,
       ...(this.lastRun ? { lastRun: this.lastRun } : {}),
     }) as DisplayStatus;

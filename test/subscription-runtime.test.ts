@@ -427,6 +427,8 @@ test('a streamed quota failure pauses only that subscription, switching releases
     assert.equal(pause.quotaUntil, undefined);
     assert.equal(pause.rateLimitUntil, undefined);
     assert.equal(runtime.inspectTasks().retryAfter, pause.backoffUntil);
+    assert.equal(f.store.status().health.state, 'retrying');
+    assert.equal(f.store.status().health.resumesAt, pause.backoffUntil);
     assert.equal(pause.status, 'ok');
     f.cfg.memory.reflectionEveryEvents = 1;
     for (let i = 0; i < 4; i++) {
@@ -958,6 +960,8 @@ test('a known refusal is not forgotten while its own registration is temporarily
   try {
     event(f.store); runtime.start(); await runtime.idle();
     assert.equal(f.main.subscriptionRefusal('thinking'), code);
+    assert.equal(f.store.status().health.state, 'model_unavailable');
+    assert.equal(f.store.status().health.resumesAt, null);
     await updateOAuth(f.file, (doc, checkpoint) => {
       const a = doc.accounts[ACCOUNT]!;
       a.status = 'reauth_required'; a.refreshUnknown = true; a.scopes = [];

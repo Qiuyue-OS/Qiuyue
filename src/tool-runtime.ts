@@ -260,7 +260,7 @@ export function resolveEventImage(
 ): ResolvedEventImage {
   if ((args.index === undefined) === (args.url === undefined)) throw new Error('Specify exactly one of index or url.');
   if (args.index !== undefined && (!Number.isSafeInteger(args.index) || args.index < 0)) throw new Error('Image index must be a non-negative integer.');
-  const event = store.event(store.resolve(args.id));
+  const event = store.eventForModel(args.id);
   if (!event) throw new Error('The experience does not exist or has been deleted.');
   if (args.index !== undefined) {
     const provided = plugins.images(event)[args.index];
@@ -290,7 +290,7 @@ export function resolveEventImage(
 export function resolveEventMedia(store: Store, plugins: Pick<ToolExtensions, 'media'>, args: { id: string; index?: number }): { event: EnvironmentEvent; index: number; source: ToolMedia } {
   const index = args.index ?? 0;
   if (!Number.isSafeInteger(index) || index < 0) throw new Error('Media index must be a non-negative integer.');
-  const event = store.event(store.resolve(args.id));
+  const event = store.eventForModel(args.id);
   if (!event) throw new Error('The experience does not exist or has been deleted.');
   const source = plugins.media(event)[index];
   if (!source) throw new Error('That event has no voice message, audio, video, or document at this index.');
