@@ -48,7 +48,7 @@ const server = await ui.listen('127.0.0.1', 0);
 const base = 'http://127.0.0.1:' + server.address().port;
 const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, ignoreDefaultArgs: ['--hide-scrollbars'] });
 const errors = [];
-async function open(width, height, colorScheme, lang = 'en') {
+async function open(width, height, colorScheme, lang = 'en', { pendingRestart = false } = {}) {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme, locale: lang });
   assert.ok((await context.request.post(base + '/login', { form: { token: operator } })).ok());
   const page = await context.newPage();
@@ -58,9 +58,14 @@ async function open(width, height, colorScheme, lang = 'en') {
   await context.route('**/*', async route => {
     const url = new URL(route.request().url());
     if (url.origin !== base) { errors.push('Unexpected external request'); return route.abort(); }
-    if (url.pathname === '/api/overview' && lang !== 'en') {
+    if (url.pathname === '/api/overview' && (lang !== 'en' || pendingRestart)) {
       const response = await route.fetch();
-      return route.fulfill({ json: { ...await response.json(), lang } });
+      const overview = await response.json();
+      if (pendingRestart) {
+        Object.assign(overview.daemon, { running: true, changed: ['config'] });
+        overview.status = { ...overview.status, ready: true };
+      }
+      return route.fulfill({ json: { ...overview, lang } });
     }
     if (url.pathname === '/api/desktop/updates') return route.fulfill({ json: { updateAvailable: false } });
     if (url.pathname === '/api/setup/local-probes') return route.fulfill({ json: { env: {} } });
@@ -214,15 +219,18 @@ async function visitAll() {
         await assertIconAligned(page.locator('.chron-export .note'));
         await page.keyboard.press('Escape');
       }
-      const daily = ['now', 'conversations', 'chronicle', 'gallery', 'memories'].includes(id);
-      if (daily && route === id) {
-        const { gap, fontSize } = await page.locator('.daily-nav [aria-current]').evaluate(link => {
-          const label = document.createRange();
-          label.selectNodeContents(link);
-          const lineTop = link.getBoundingClientRect().top + parseFloat(getComputedStyle(link, '::after').top);
-          return { gap: lineTop - label.getBoundingClientRect().bottom, fontSize: parseFloat(getComputedStyle(link).fontSize) };
-        });
-        assert.ok(gap >= 0 && gap < fontSize, `${route} underline should sit just below the label (gap ${gap}px)`);
+      if (route === id && highlighted(id) !== appsEntry) {
+        const current = page.locator('.primary-nav [aria-current]');
+        await assertIconAligned(current);
+        assert.ok(await current.evaluate(async link => {
+          const item = link.querySelector('.nav-item');
+          const icon = item.querySelector('.ui-icon');
+          await Promise.all(item.getAnimations().map(animation => animation.finished));
+          return icon.getBoundingClientRect().width > 0 && getComputedStyle(icon).color === getComputedStyle(link).color
+            && getComputedStyle(item).backgroundColor !== 'rgba(0, 0, 0, 0)' && item.offsetHeight < link.offsetHeight;
+        }), `${route} should highlight the icon and label inside the full-height link`);
+      }
+      if (['now', 'conversations', 'chronicle', 'gallery', 'memories'].includes(route)) {
         const { x, y, width } = await page.locator('main > :is(.now-page, .conversation-layout, h1, .page-head)').boundingBox();
         dailyFrame ??= { x, y, width };
         assert.deepEqual({ x, y, width }, dailyFrame, route);
@@ -444,6 +452,28 @@ async function modesAndFocus() {
   await page.reload();
   await page.locator('.thread-head h1').waitFor();
   assert.equal(await page.locator('h1:focus').count(), 0, 'loading a deep link directly does not move focus');
+  await page.context().close();
+}
+
+async function pendingRestartLayout(lang) {
+  const page = await open(1181, 800, 'dark', lang, { pendingRestart: true });
+  await page.locator('.restart-badge').waitFor();
+  await page.locator('.live-notice').waitFor();
+  for (const section of ['management', 'daily']) {
+    if (section === 'daily') await page.locator('.mode-switch').click();
+    await page.locator(`.${section}-nav:not([aria-hidden])`).waitFor();
+    for (const width of [981, 1081, 1181, 1280, 1401]) {
+      await page.setViewportSize({ width, height: 800 });
+      const fits = await page.locator('.topbar').evaluate(bar => {
+        const labels = bar.querySelectorAll('.identity-name, .connection-state > span:last-child');
+        const rect = selector => bar.querySelector(selector).getBoundingClientRect();
+        return [...labels].every(label => label.clientWidth > 0 && label.clientWidth >= label.scrollWidth)
+          && bar.scrollWidth <= bar.clientWidth
+          && rect('.live-notice').right <= rect('.nav-slot').left && rect('.nav-slot').right <= rect('.topbar-right').left;
+      });
+      assert.ok(fits, `${lang} ${section} at ${width}px with pending restart and live notice`);
+    }
+  }
   await page.context().close();
 }
 
@@ -674,6 +704,7 @@ try {
   await contextualLinks(1440, 'en');
   await contextualLinks(375, 'zh');
   if (process.env.CONTENT_ONLY !== '1') {
+    for (const lang of ['en', 'zh']) await pendingRestartLayout(lang);
     for (const lang of ['en', 'zh']) for (const mobile of [false, true]) await keyboard(lang, mobile);
     await switchTargets();
     await drafts();

@@ -156,8 +156,8 @@ async function run(width, lang, colorScheme) {
     }
     if (path === '/api/life-feed' && home) return reply({ revision, items: quiet ? [] : highlights });
     if (path === '/api/apps') return reply({ daemonRunning: true, instances: [
-      { instanceId: 'local_private', name: 'Local Chat', appId: 'local-chat', state: 'running', views: [{ id: 'messages', title: 'Messages' }] },
-      { instanceId: 'old', name: 'Removed', appId: 'old', state: 'running', removedFromConfig: true, views: [{ id: 'old' }] },
+      { instanceId: 'local_private', name: 'Local Chat', appId: 'local-chat', state: 'running', enabled: true, views: [{ id: 'messages', title: 'Messages' }] },
+      { instanceId: 'old', name: 'Removed', appId: 'old', state: 'running', enabled: true, removedFromConfig: true, views: [{ id: 'old' }] },
     ] });
     if (path + url.search === thumbnail || path.startsWith('/api/conversations/a-group/images/')) {
       return route.fulfill({ path: 'website/assets/evening-cover.webp', contentType: 'image/webp' });
@@ -248,6 +248,9 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('.now-entry').count(), 4);
     assert.equal(await page.locator('.now-project').count(), 2);
     assert.equal(await page.locator('.daily-nav a').count(), 5);
+    const chronicleLink = page.locator('.daily-nav a[href="#/chronicle"]');
+    assert.equal(await chronicleLink.getAttribute('title'), txt('Life chronicle', '生活记录'));
+    assert.equal((await chronicleLink.textContent()).trim(), width <= 980 ? txt('Life chronicle', '生活记录') : txt('Chronicle', '记录'));
     assert.equal(await page.locator('.daily-nav a[href*="people"], .side, .top-chat').count(), 0);
     const discuss = page.getByRole('button', { name: txt('Talk about this drawing', '聊聊这张画'), exact: true });
     await assertIconAligned(discuss);

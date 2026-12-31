@@ -1,9 +1,19 @@
 /* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
+/* Longer English labels share the bar with the full restart notice above 1180px. */
+@media (min-width: 981px) and (max-width: 1400px) {
+  .topbar:lang(en) { --topbar-pad-x: 24px; }
+  .management-nav:lang(en) { gap: var(--space-hairline); }
+  .management-nav:lang(en) .nav-item {
+    font-size: var(--type-label); gap: var(--space-tight); padding-inline: var(--space-small);
+  }
+}
+
 @media (max-width: 1180px) {
-  .nav-links { gap: var(--space-panel); }
-  .nav-links a { font-size: var(--type-body); }
+  .nav-links { gap: var(--space-hairline); }
+  .nav-item { gap: var(--space-tight); padding-inline: var(--space-compact); }
+  .nav-divider { margin-inline: var(--space-tight); }
   .area-link { padding-inline: var(--space-tight); }
   .topbar-right .restart-badge { width: 32px; height: 34px; justify-content: center; padding: 0; }
   .topbar-right .restart-badge > span { display: none; }
@@ -64,17 +74,14 @@
     box-shadow: var(--shadow-modal);
   }
   .title-nav:has(.nav-trigger[aria-expanded=true]) .primary-nav { display: block; }
-  .nav-links[aria-hidden], .nav-links a[aria-current]::after { display: none; }
-  .nav-links { width: 100%; flex-direction: column; gap: var(--space-hairline); animation: nav-enter var(--motion-control) ease-out; }
-  .nav-links .ui-icon { display: block; }
-  .nav-links a {
+  .nav-links[aria-hidden] { display: none; }
+  .nav-links { width: 100%; flex-direction: column; animation: nav-enter var(--motion-control) ease-out; }
+  .nav-item {
+    width: 100%;
     gap: var(--space-item);
     padding: var(--space-control) var(--space-field);
     min-height: 44px;
-    border-radius: var(--radius-control);
   }
-  .nav-links a:hover { background: var(--panel-2); }
-  .nav-links a[aria-current] { background: var(--accent-soft); }
   .pricing-rates, .pricing-rates tbody { display: block; }
   .pricing-rates thead { display: none; }
   .pricing-rates tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-item); padding: var(--space-field); }

@@ -67,16 +67,17 @@ function ResidentIdentity({ name, showIcon, dbId, state, admin }) {
   </div>`;
 }
 
-function Navigation({ route, admin, select }) {
+function Navigation({ route, admin, topbar, select }) {
   // Keep the two rows in the same grid cell for the transition. Only the active
   // one participates in keyboard navigation and the accessibility tree.
   const links = (pages, name, active) => html`<div class=${'nav-links ' + name}
     inert=${!active} aria-hidden=${active ? undefined : 'true'}>
-    ${pages.map(page => html`<a key=${page.id} href=${'#/' + page.id} onClick=${select}
-      aria-current=${page.id === route.entryId ? 'page' : undefined} aria-label=${page.label()} title=${page.label()}>
-      <${Icon} name=${page.icon} /><span class="nav-full">${page.label()}</span>
-      ${page.compact && page.group !== 'daily' && getLang() === 'en' && html`<span class="nav-short">${page.compact()}</span>`}
-    </a>`)}
+    ${pages.map((page, index) => html`
+      ${topbar && index > 0 && pages[index - 1].group !== page.group && html`<span class="nav-divider" aria-hidden="true" />`}
+      <a key=${page.id} href=${'#/' + page.id} onClick=${select}
+        aria-current=${page.id === route.entryId ? 'page' : undefined} aria-label=${page.label()} title=${page.label()}>
+        <span class="nav-item"><${Icon} name=${page.icon} />${topbar && page.compact ? page.compact() : page.label()}</span>
+      </a>`)}
   </div>`;
   return html`<nav id="primary-nav" class="primary-nav" aria-label=${admin ? t('Management', '管理') : daily.label()}>
     ${links(dailyPages, 'daily-nav', !admin)}
@@ -384,7 +385,7 @@ export function App({ initial }) {
             <span class="live-notice-text">${state.liveNotice.label}</span>
           </span>` : null}
         </div>
-        ${!compactNav && html`<div class="nav-slot"><${Navigation} route=${route} admin=${admin} /></div>`}
+        ${!compactNav && html`<div class="nav-slot"><${Navigation} route=${route} admin=${admin} topbar /></div>`}
         <div class="row topbar-right">
           ${daily.items.filter(page => page.utilityHref).map(page => html`<a key=${page.id} href=${page.utilityHref}
             class="area-link" aria-current=${route.entryId === page.id ? 'page' : undefined} aria-label=${page.label()}>

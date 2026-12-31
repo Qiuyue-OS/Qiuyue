@@ -548,6 +548,23 @@ test('topbar hides pending-restart badge when no files changed since daemon star
   assert.equal(root.querySelector('.topbar .restart-badge'), null);
 });
 
+test('desktop navigation pairs short labels with icons and keeps full names for hover and assistive technology', async t => {
+  const { root } = await mountShell(t, {});
+  const labels = (group: string) => [...root.querySelectorAll(`.topbar .${group}-nav a`)].map(link => {
+    assert.ok(link.querySelector('svg.ui-icon[aria-hidden=true] path'));
+    assert.equal(link.getAttribute('aria-label'), link.getAttribute('title'));
+    return [link.textContent?.trim(), link.getAttribute('title')];
+  });
+  assert.deepEqual(labels('management'), [
+    ['总览', '运行总览'], ['模型', '模型与凭据'], ['人格', '人格与提示词'], ['配置', '运行配置'],
+    ['用量', '用量与费用'], ['诊断', '诊断与评测'], ['备份', '备份与恢复'],
+  ]);
+  assert.deepEqual(labels('daily'), [
+    ['此刻', '此刻'], ['对话', '对话'], ['记录', '生活记录'], ['作品', '作品'], ['记忆', '记忆'],
+  ]);
+  assert.deepEqual([...root.querySelectorAll('.nav-divider + a')].map(link => link.getAttribute('href')), ['#/models', '#/analytics']);
+});
+
 test('the same topbar switches modes, preserves the last daily location and highlights parent entries', async t => {
   const { root, navigate, refresh } = await mountShell(t, {
     initial: makeOverview({ desktop: { desktop: false, version: '1.2.3' } }),
@@ -788,6 +805,8 @@ test('narrow layouts open both menus from the page heading, never from the top b
     await clickElement(trigger, 'open mobile navigation');
     assert.equal(trigger.getAttribute('aria-expanded'), 'true');
     assert.equal(!!menu.querySelector('.nav-links:not([aria-hidden]) [href="#/conversations"]'), hash !== '#/overview');
+    assert.equal(menu.querySelector('.nav-divider'), null);
+    for (const link of menu.querySelectorAll('a')) assert.equal(link.textContent?.trim(), link.getAttribute('title'));
     check(root.querySelector('.topbar')!);
   }
 });
