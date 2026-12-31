@@ -1,5 +1,6 @@
 import type { CredentialReader } from './credentials.js';
 import type { ModelConfig } from './model-config.js';
+import type { NativeCheckpoint } from './context.js';
 import { bindDeepSeek, DEEPSEEK, deepSeekReserved } from './deepseek-store.js';
 import { CHATGPT } from './oauth-store.js';
 import { assertSubscription, awaitSubscription, captureSubscription, SubscriptionChanged, subscriptionFetch, type SubscriptionSession } from './oauth-openai.js';
@@ -9,8 +10,17 @@ export function requireIndependentKey(name: unknown, purpose: string) {
   if (name === CHATGPT) throw new Error(`ChatGPT subscription does not support ${purpose}. Configure an independent API key or disable this feature.`);
 }
 
+/** One request's encrypted input and terminal result. Never attach either to a tool or trace. */
+export interface CompactionExchange {
+  previous?: NativeCheckpoint['item'];
+  trigger?: boolean;
+  result?: NativeCheckpoint['item'];
+  rejected?: 'trigger' | 'item';
+}
+
 /** Pass only the frozen registration and generation through Pi, never tokens or a credential reader. */
 export interface SubscriptionOptions {
+  nativeCompaction?: CompactionExchange;
   subscriptionSession?: SubscriptionSession;
   deepSeekGeneration?: string;
   onDeepSeekDispatch?: () => void;

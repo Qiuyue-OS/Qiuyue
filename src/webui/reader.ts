@@ -9,7 +9,7 @@ import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
 import { developmentKinds, isDevelopment, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type MemoryKind, type RestWatch, type Wake } from '../domain.js';
 import { residentDisplayName, type Config } from '../config.js';
-import { rehydratePendingImages, type ContextCheckpoint, type PendingImageRef } from '../context.js';
+import { rehydrateContext, type ContextCheckpoint, type StoredContext } from '../context.js';
 import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
 import { DEFAULT_TIME_ZONE, dayStartMs, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
@@ -674,7 +674,8 @@ export class LifeReader {
           const meta = readWorkingContextMeta(db);
           if (!meta?.current) return;
           const row = db.prepare('SELECT data FROM working_context WHERE id=1').get()!;
-          const { messageIds, pendingImages, route, anchor } = parse<Pick<ContextCheckpoint, 'route' | 'anchor'> & { messageIds: string[]; pendingImages?: PendingImageRef[] }>(row.data);
+          const data = parse<StoredContext>(row.data);
+          const { messageIds, route, anchor } = data;
           if (!messageIds.length) return;
           const record = db.prepare('SELECT message FROM context_records WHERE id=?');
           const messages: ContextCheckpoint['messages'] = [];
@@ -683,7 +684,7 @@ export class LifeReader {
             if (!saved) return;
             messages.push(parse(saved.message));
           }
-          return { ...meta, route, anchor, messages: rehydratePendingImages(messages, pendingImages) };
+          return { ...meta, route, anchor, messages: rehydrateContext(messages, data) };
         } finally { db.exec('COMMIT'); }
       }, undefined);
       return checkpoint ? itemizeWorkingContext(checkpoint, options) : { available: false as const, reason: 'no-current-context' };

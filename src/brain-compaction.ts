@@ -1,7 +1,7 @@
 import { subscription } from './oauth-store.js';
-import { bindModelSession, SubscriptionPolicy, type BoundModelSession } from './subscription.js';
+import { bindModelSession, SubscriptionPolicy, type BoundModelSession, type CompactionExchange } from './subscription.js';
 import type { AgentMessage, StreamFn } from '@earendil-works/pi-agent-core';
-import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normalizeContext, type AssistantMessage, type Message, type Model, type TextContent } from '@earendil-works/pi-ai';
+import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normalizeContext, type AssistantMessage, type Message, type Model } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import { errorText } from './domain.js';
@@ -18,6 +18,10 @@ import {
   foldReplies,
   foldToolResults,
   inlineBinaryBytes,
+  isNativeSummary,
+  messageTokens,
+  type NativeCheckpoint,
+  type NativeSummary,
   portableMessages,
   pruneSystemTools,
   pruneToolResults,
@@ -33,6 +37,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES } from './image.js';
 import { isRuntimeMessage, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { recallPreview } from './recall-presentation.js';
 import { recordTime } from './record.js';
+import { extendHistory, historyDue, nativeBinding, rebuildHistory, summaryText } from './native-compaction.js';
 import { waitFor } from './async.js';
 import { initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, type ModelOwner } from './model-config.js';
 import { runtimeMessage, snapshotForTail } from './brain-observation.js';
@@ -59,6 +64,8 @@ interface BackgroundCompaction {
   meter: TokenMeter;
   original: AgentMessage[];
   prefix: string[];
+  calls: number;
+  rebuildOnly?: boolean;
   promise: Promise<void>;
   summary?: Message;
   record?: Record<string, unknown>;
@@ -155,9 +162,52 @@ function serializedPayloadBytes(messages: readonly AgentMessage[]): number {
 export class ContextCompactor {
   readonly policy = new SubscriptionPolicy();
   private background?: BackgroundCompaction;
+  private refusedBinding?: string;
+  private readonly rejectedItems = new WeakSet<NativeCheckpoint['item']>();
   constructor(private readonly host: CompactionHost) {}
 
   get hasReadySummary(): boolean { return Boolean(this.background?.summary); }
+
+  private binding(model: Model<any>, session?: BoundModelSession) {
+    if (this.host.owner !== 'main' || this.host.summaryBackend) return;
+    const key = nativeBinding(this.host.config, model, session);
+    return key !== this.refusedBinding ? key : undefined;
+  }
+
+  /** The caller removes the marker before Pi converts the visible transcript.
+   * Supply its item separately, only to the exact bound subscription. */
+  replay(messages: AgentMessage[], model: Model<any>): CompactionExchange | undefined {
+    const marker = messages.find(isNativeSummary);
+    if (!marker) return;
+    if (marker.native.binding !== this.binding(model, this.host.getSubscription())) {
+      throw new Error('The native working context needs a portable summary before replay.');
+    }
+    return { previous: marker.native.item };
+  }
+
+  rejectReplay(item: NativeCheckpoint['item']) {
+    this.cancelBackground();
+    this.rejectedItems.add(item);
+  }
+
+  private async rebuildMarker(marker: NativeSummary, model: Model<any>, signal?: AbortSignal, job?: BackgroundCompaction) {
+    const { native, ...base } = marker;
+    const content = await this.caller(model, signal, job).rebuild(native.recordIds);
+    const summary = { ...base, content, timestamp: Date.now() };
+    const record = { runId: job?.runId ?? this.host.getRunId(), owner: this.host.owner, strategy: 'summary',
+      fallback: job ? 'maintenance' : this.rejectedItems.has(native.item) ? 'rejected' : 'handoff',
+      removedMessages: native.recordIds.length, summaryRecordId: contextRecordId(summary) };
+    if (job) {
+      job.rebuildOnly = true;
+      job.summary = summary;
+      job.record = record;
+    } else {
+      this.host.getCompactions().push(record);
+      if (this.host.pendingInputs.has(marker)) this.host.pendingInputs.add(summary);
+      this.host.meter.reset();
+    }
+    return summary;
+  }
 
   cancelBackground(): boolean {
     const job = this.background;
@@ -183,6 +233,16 @@ export class ContextCompactor {
     if (!this.matchesBackground(job, messages)) return messages;
     try { job.session?.check(); } catch { return messages; }
     ensureCurrent(this.host.store, job.thought, job.controller.signal);
+    if (job.rebuildOnly) {
+      const marker = messages.find(isNativeSummary);
+      if (!marker) return messages;
+      const next = messages.map(message => message === marker ? job.summary! : message);
+      if (estimatedContextTokens(next) > (budget ?? this.host.config.limits.contextTokens)) return messages;
+      if (this.host.pendingInputs.has(marker)) this.host.pendingInputs.add(job.summary);
+      this.host.meter.reset();
+      records.push({ ...job.record, beforeTokens: estimatedContextTokens(messages), afterTokens: estimatedContextTokens(next), background: true });
+      return next;
+    }
     const tail = messages.slice(job.prefix.length);
     const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
     const blockedNames = this.host.blockedLoopTools?.() ?? new Set<string>();
@@ -291,6 +351,12 @@ export class ContextCompactor {
         messages = this.applyBackground(messages, runtime, undefined, budget);
       }
     }
+    const marker = messages.find(isNativeSummary);
+    if (marker && (marker.native.binding !== this.binding(model, this.host.getSubscription()) || this.rejectedItems.has(marker.native.item))) {
+      this.cancelBackground();
+      const summary = await this.rebuildMarker(marker, model, signal);
+      messages = messages.map(message => message === marker ? summary : message);
+    }
     let measured = this.host.meter.measure(messages, route);
     const before = measured.tokens;
     if (measured.tokens <= limit) return { messages, measured };
@@ -316,6 +382,73 @@ export class ContextCompactor {
     return { messages, measured };
   }
 
+  /** All calls, including fallback chunks, share the same model assignment,
+   * account binding, cancellation checks and foreground/background budgets. */
+  private caller(ownerModel: Model<any>, signal?: AbortSignal, background?: BackgroundCompaction) {
+    const { config, store, owner } = this.host;
+    const thought = background?.thought ?? this.host.getThought();
+    const runId = background?.runId ?? this.host.getRunId();
+    const use = modelUse(config, owner);
+    const { model, stream } = this.host.summaryBackend ?? { model: ownerModel, stream: this.host.stream };
+    const sameRoute = modelRoute(model) === modelRoute(ownerModel);
+    const compactionMergeUsers = shouldMergeConsecutiveUsers(use.compaction, model);
+    const effectiveCompactionLevel = initialThinkingLevel(model, use.compactionThinkingLevel);
+    const session = bindModelSession(this.host.credential, use.compaction.apiKeyEnv,
+      background ? undefined : this.host.getSubscription());
+    if (background) background.session = session;
+    const refused = session && this.policy.blocked(this.host.credential, use.compaction);
+    if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
+    const send = async (request: AgentMessage[], requestMaxTokens: number, attempt: number, native?: CompactionExchange, rebuilding = false) => {
+      if (session) await session.wait(signal);
+      ensureCurrent(store, thought, signal);
+      session?.ready();
+      let requestInfo: ModelRequest;
+      if (background) {
+        if (config.limits.maxTurnsPerRun !== null && background.calls >= config.limits.maxTurnsPerRun) throw new Error('The compaction call limit has been reached.');
+        background.calls++;
+        requestInfo = { ...subscription(use.compaction.apiKeyEnv), callId: store.chargeCall(runId, config.limits.modelCallsPerDay), runId, owner, purpose: 'compaction', provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), attempt };
+        store.log('model_request_started', requestInfo);
+      } else {
+        // A foreground summary must leave at least one call for the actual decision.
+        if (!this.host.canSummarize()) throw new Error('The compaction call limit has been reached.');
+        requestInfo = this.host.startRequest(model, 'compaction', attempt);
+        this.host.notifyCompacting();
+      }
+      const finish = (response?: AssistantMessage) => background ? this.host.recordRequestFinished(requestInfo, response, signal?.aborted) : this.host.finishRequest(response, signal?.aborted);
+      let response: AssistantMessage;
+      try {
+        const portable = sameRoute || rebuilding
+          ? request
+          : portableMessages(request, { flattenToolCalls: requiresThoughtSignatures(model) });
+        // Force toolChoice="none" on independent summary models or retries to prevent stray tool calls
+        // without busting the same-route prompt cache on the first attempt.
+        const toolChoice = !native && !rebuilding && (!sameRoute || attempt > 0) ? 'none' as const : undefined;
+        const responseWork = (async () => (await stream(model, normalizeContext({ messages: toModelMessages(portable, { mergeUsers: compactionMergeUsers }) }), {
+          ...(session && this.policy.options(session, use.compaction)),
+          ...(native && { nativeCompaction: native }),
+          apiKey: session ? undefined : this.host.credential(use.compaction.apiKeyEnv),
+          reasoning: effectiveCompactionLevel === 'off' ? undefined : effectiveCompactionLevel,
+          sessionId: sameRoute && !rebuilding ? this.host.getSessionId() : undefined,
+          cacheRetention: use.compaction.cacheRetention ?? 'short',
+          ...(toolChoice ? { toolChoice } : {}),
+          signal,
+          maxTokens: requestMaxTokens,
+        })).result())();
+        response = await (background && signal ? waitFor(responseWork, signal) : responseWork);
+        if (session) await session.wait(signal);
+        finish(response);
+      } catch (error) { finish(); throw error; }
+      ensureCurrent(store, thought, signal);
+      store.log('context_summary_completed', { ...subscription(use.compaction.apiKeyEnv), runId, callId: requestInfo.callId, owner, attempt, usage: response.usage, stopReason: response.stopReason });
+      return response;
+    };
+    const { budget } = modelBudget(model, use.compactionContextTokens, config.compaction.summaryMaxTokens, config.limits.contextSafetyTokens);
+    let chunk = 0;
+    const rebuild = (ids: string[]) => rebuildHistory(store, ids, budget, config.compaction.summaryMaxTokens,
+      (messages, limit) => send(messages, Math.min(model.maxTokens, model.reasoning ? config.compaction.summaryMaxTokens : limit), chunk++, undefined, true));
+    return { send, session, rebuild };
+  }
+
   private async compact(
     { messages, pending, pendingList = pending ? [pending] : [] }: { messages: AgentMessage[]; pending?: AgentMessage; pendingList?: AgentMessage[] },
     runtime: RuntimeSnapshot,
@@ -331,7 +464,7 @@ export class ContextCompactor {
     const runId = background?.runId ?? this.host.getRunId();
     const { config, store, owner } = this.host;
     const use = modelUse(config, owner);
-    const { model, stream } = this.host.summaryBackend ?? { model: ownerModel, stream: this.host.stream };
+    const model = this.host.summaryBackend?.model ?? ownerModel;
     const { window } = modelBudget(model, use.compactionContextTokens, config.compaction.summaryMaxTokens, config.limits.contextSafetyTokens);
     const summaryLimit = config.compaction.summaryMaxTokens;
     // On an overflow retry, shorten every pending recall result BEFORE splitting
@@ -438,19 +571,17 @@ export class ContextCompactor {
       model.maxTokens,
       model.reasoning ? Math.max(outputLimit, Math.min(Math.max(use.limits.outputReserveTokens, outputLimit * 2), availableOutput)) : outputLimit,
     );
-    const sameRoute = modelRoute(model) === modelRoute(ownerModel);
-    const compactionMergeUsers = shouldMergeConsecutiveUsers(use.compaction, model);
-    const effectiveCompactionLevel = initialThinkingLevel(model, use.compactionThinkingLevel);
     const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
     const blockedNames = this.host.blockedLoopTools?.() ?? new Set<string>();
     const { system: nextSystem, unloaded } = background
       ? { system, unloaded: [] as string[] }
       : pruneSystemTools(system, kept, deferredNames, blockedNames);
-    const replacement = (text: string) => {
+    const replacement = (text: string, native?: NativeCheckpoint, framed = false) => {
       const summary: Message & { summarySources?: string[] } = {
         role: 'user',
-        content: framing + text + references,
+        content: framed ? text : framing + text + references,
         timestamp: Date.now(),
+        ...(native && { native }),
         ...(carriedList.length ? { summarySources: carriedList } : {}),
       };
       const compacted = [nextSystem, ...pinned, summary, ...kept];
@@ -459,59 +590,50 @@ export class ContextCompactor {
     };
     let result: ReturnType<typeof replacement>; let truncated = false; let transient = false;
     let failure = 'The history to consolidate exceeds the context budget; a continuity summary cannot be generated safely.';
-    const session = sized ? bindModelSession(this.host.credential, use.compaction.apiKeyEnv,
-      background ? undefined : this.host.getSubscription()) : undefined;
-    if (background) background.session = session;
-    const refused = session && this.policy.blocked(this.host.credential, use.compaction);
-    if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
-    for (let attempt = 0; sized && !result && attempt <= config.compaction.retries; attempt++) {
-      if (session) await session.wait(signal);
-      ensureCurrent(store, thought, signal);
-      session?.ready();
-      let requestInfo: ModelRequest;
-      if (background) {
-        if (config.limits.maxTurnsPerRun !== null && attempt >= config.limits.maxTurnsPerRun) throw new Error('The compaction call limit has been reached.');
-        requestInfo = { ...subscription(use.compaction.apiKeyEnv), callId: store.chargeCall(runId, config.limits.modelCallsPerDay), runId, owner, purpose: 'compaction', provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), attempt };
-        store.log('model_request_started', requestInfo);
-      } else {
-        // A foreground summary must leave at least one call for the actual decision.
-        if (!this.host.canSummarize()) break;
-        requestInfo = this.host.startRequest(model, 'compaction', attempt);
-        this.host.notifyCompacting();
+    const caller = this.caller(ownerModel, signal, background);
+    const binding = this.binding(ownerModel, caller.session);
+    const previous = removed.find(isNativeSummary)?.native;
+    let fallback: string | undefined;
+    if (binding || previous) {
+      const history = extendHistory(store, previous, ids.filter((_, i) => !isNativeSummary(removed[i]!)),
+        removed.reduce((sum, message) => sum + (isNativeSummary(message) ? 0 : messageTokens(message)), 0));
+      // Trigger on the cut alone. Including the retained tail here would cause
+      // observations and actions to be replayed both inside and after the item.
+      const prefix = [system, ...removed];
+      const due = historyDue(history, budget, config.memory.retentionDays);
+      if (binding && (!previous || previous.binding === binding) && !due && fits(prefix)
+        && !options?.excludeRecent && inlineBinaryBytes(prefix) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES) {
+        const exchange: CompactionExchange = { trigger: true, previous: previous?.item };
+        const response = await caller.send(prefix, requestMaxTokens, 0, exchange);
+        if (exchange.rejected) {
+          if (exchange.rejected === 'trigger') this.refusedBinding = binding;
+          fallback = 'rejected';
+        } else if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+          throw new Error(response.errorMessage ?? 'Native compaction failed.');
+        } else if (exchange.result && response.stopReason === 'stop' && !response.content.some(item => item.type === 'toolCall')) {
+          const tokens = Math.max(64, response.usage.output, Math.ceil(exchange.result.encrypted_content.length / 4));
+          result = replacement('[Native continuity checkpoint]', { ...history, binding, item: exchange.result, tokens });
+        }
+        if (!result) fallback ??= 'unusable';
       }
-      const finish = (response?: AssistantMessage) => background ? this.host.recordRequestFinished(requestInfo, response, signal?.aborted) : this.host.finishRequest(response, signal?.aborted);
-      let response: AssistantMessage;
-      try {
-        const portable = sameRoute
-          ? request
-          : portableMessages(request, { flattenToolCalls: requiresThoughtSignatures(model) });
-        // Force toolChoice="none" on independent summary models or retries to prevent stray tool calls
-        // without busting the same-route prompt cache on the first attempt.
-        const toolChoice = !sameRoute || attempt > 0 ? 'none' as const : undefined;
-        const responseWork = (async () => (await stream(model, normalizeContext({ messages: toModelMessages(portable, { mergeUsers: compactionMergeUsers }) }), {
-          ...(session && this.policy.options(session, use.compaction)),
-          apiKey: session ? undefined : this.host.credential(use.compaction.apiKeyEnv),
-          reasoning: effectiveCompactionLevel === 'off' ? undefined : effectiveCompactionLevel,
-          sessionId: sameRoute ? this.host.getSessionId() : undefined,
-          cacheRetention: use.compaction.cacheRetention ?? 'short',
-          ...(toolChoice ? { toolChoice } : {}),
-          signal,
-          maxTokens: requestMaxTokens,
-        })).result())();
-        response = await (background && signal ? waitFor(responseWork, signal) : responseWork);
-        if (session) await session.wait(signal);
-        finish(response);
-      } catch (error) { finish(); throw error; }
-      ensureCurrent(store, thought, signal);
-      store.log('context_summary_completed', { ...subscription(use.compaction.apiKeyEnv), runId, callId: requestInfo.callId, owner, attempt, usage: response.usage, stopReason: response.stopReason });
+      if (!result && (previous || fallback || !sized)) {
+        fallback ??= due ? 'maintenance' : !sized ? 'window' : 'handoff';
+        result = replacement(await caller.rebuild(history.recordIds), undefined, true);
+        if (!result) throw new Error('The rebuilt summary does not fit the working context.');
+      }
+      if (result) { includedRecentContext = false; failure = ''; }
+    }
+    for (let attempt = 0; sized && !result && attempt <= config.compaction.retries; attempt++) {
+      if (!background && !this.host.canSummarize()) break;
+      const response = await caller.send(request, requestMaxTokens, attempt);
       transient = response.stopReason === 'error' || response.stopReason === 'aborted';
-      const written = transient || response.content.some(item => item.type === 'toolCall') ? '' : response.content.filter((item): item is TextContent => item.type === 'text').map(item => item.text).join('\n').trim();
-      const text = fitLines(written, outputLimit, response.stopReason === 'stop');
+      const summary = summaryText(response, outputLimit);
+      const text = summary.text;
       result = text ? replacement(text) : undefined;
-      truncated = text !== written;
+      truncated = summary.truncated;
       failure = result ? '' : text ? 'The continuity summary did not reduce the context or still exceeds the budget.' : `The continuity summary was not generated completely: ${response.errorMessage ?? response.stopReason}`;
       // The subscription transport owns the single pre-stream authentication retry.
-      if (session && transient) break;
+      if (caller.session && transient) break;
       if (!result && transient && isOverflow(response, window) && (includedRecentContext || inlineBinaryBytes(request) > 0)) {
         includedRecentContext = false;
         const reduced = foldImages([system, ...pinned, ...removed, directive], this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
@@ -521,7 +643,9 @@ export class ContextCompactor {
     if (!result && !transient) { result = replacement(setAsideSummary(removed, ids, outputLimit, failure, this.host.config.timeZone)); truncated = false; }
     if (!result) throw new Error(failure);
     ensureCurrent(store, thought, signal);
-    const record = { runId, owner, provider: model.provider, model: model.id, beforeTokens: result.before, afterTokens: result.after, removedMessages: removed.length, includedRecentContext, ...(truncated ? { truncated } : {}), ...(failure ? { setAside: failure } : {}), ...(unloaded.length ? { unloadedTools: unloaded } : {}), firstKeptRecordId: kept[0] ? contextRecordId(kept[0]) : undefined, summaryRecordId: contextRecordId(result.summary) };
+    const record = { runId, owner, provider: model.provider, model: model.id,
+      strategy: isNativeSummary(result.summary) ? 'native' : 'summary', ...(fallback && { fallback }),
+      beforeTokens: result.before, afterTokens: result.after, removedMessages: removed.length, includedRecentContext, ...(truncated ? { truncated } : {}), ...(failure ? { setAside: failure } : {}), ...(unloaded.length ? { unloadedTools: unloaded } : {}), firstKeptRecordId: kept[0] ? contextRecordId(kept[0]) : undefined, summaryRecordId: contextRecordId(result.summary) };
     if (background) { background.summary = result.summary; background.record = record; }
     else {
       commitShortened();
@@ -627,7 +751,9 @@ export class ContextCompactor {
     const { budget } = params.budget(model);
     const limit = Math.floor(budget * config.compaction.idleRatio);
     const currentMessages = params.getMessages();
-    if (meter.measure(currentMessages, modelRoute(model)).tokens <= limit) return Promise.resolve();
+    const marker = currentMessages.find(isNativeSummary);
+    const maintenance = marker && historyDue(marker.native, budget, config.memory.retentionDays);
+    if (!maintenance && meter.measure(currentMessages, modelRoute(model)).tokens <= limit) return Promise.resolve();
     const original = structuredClone(currentMessages);
     const runtime = this.host.runtimeContext();
     const job: BackgroundCompaction = {
@@ -637,21 +763,24 @@ export class ContextCompactor {
       controller: new AbortController(),
       meter: new TokenMeter(structuredClone(meter.anchor)),
       original,
-      prefix: [],
+      prefix: [], calls: 0,
       promise: Promise.resolve(),
     };
     this.background = job;
     job.promise = (async () => {
       ensureCurrent(store, job.thought, job.controller.signal);
       const pruned = this.prune(original, Math.min(config.compaction.keepRecentTokens, budget), job.thought, currentMessages);
-      if (job.meter.measure(pruned.messages, modelRoute(model)).tokens <= limit) {
+      if (maintenance && job.meter.measure(original, modelRoute(model)).tokens <= limit) {
+        const saved = original.find(isNativeSummary)!;
+        job.prefix = original.slice(0, original.indexOf(saved) + 1).map(contextRecordId);
+        await this.rebuildMarker(saved, model, job.controller.signal, job);
+      } else if (job.meter.measure(pruned.messages, modelRoute(model)).tokens <= limit) {
         this.background = undefined;
         meter.reset();
         // Use the live, unchanged input objects so pending presentation survives a prune-only pass.
         params.saveIdleContext(pruned.messages.map((item, i) => item === original[i] ? currentMessages[i]! : item), []);
         return;
-      }
-      await this.compact(pruned, runtime, budget, model, job.controller.signal, job);
+      } else await this.compact(pruned, runtime, budget, model, job.controller.signal, job);
       // A running request owns its transcript until its next boundary. Idle completion can commit now.
       if (this.background === job && !params.isBusy()) {
         const records: Record<string, unknown>[] = [];

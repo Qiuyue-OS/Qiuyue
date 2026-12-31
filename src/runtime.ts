@@ -176,7 +176,11 @@ export class LifeRuntime {
       const now = Date.now();
       this.presence.observe(this.store, now, !settings.paused);
       if (settings.paused) return;
-      if (now >= this.nextRetention) { this.store.retain(this.config.memory.retentionDays); this.nextRetention = now + 3_600_000; }
+      if (now >= this.nextRetention) {
+        this.store.retain(this.config.memory.retentionDays);
+        this.nextRetention = now + 3_600_000;
+        if (this.brain.maintenanceDue?.()) this.consolidated = false;
+      }
       this.store.enqueueDue(now);
       // Persist-only suppression for operator conversation policies and ignored bots (ADR-0011 / ADR-0030).
       this.store.applyPolicies(this.config.policies);

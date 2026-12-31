@@ -301,6 +301,9 @@ test('context budgets use tokens with validated reserves and bounded compaction 
     assert.equal(load({ ...base, limits: { ...base.limits, maxTurnsPerRun: 24 } }).limits.maxTurnsPerRun, 24);
     assert.throws(() => load({ ...base, limits: { ...base.limits, maxTurnsPerRun: 0 } }), /maxTurnsPerRun/);
     assert.equal(defaults.compaction.keepRecentTokens, 12000);
+    assert.equal(defaults.compaction.strategy, 'auto');
+    assert.equal(load({ ...base, compaction: { strategy: 'summary' } }).compaction.strategy, 'summary');
+    assert.throws(() => load({ ...base, compaction: { strategy: 'invalid' } }), /compaction.strategy/);
     assert.equal(defaults.compaction.summaryMaxTokens, 2048);
     assert.throws(() => load({ ...base, limits: { ...base.limits, contextTokens: 5000 } }), /output reserve and safety margin/);
     for (const value of [0, -1, 1.5]) {

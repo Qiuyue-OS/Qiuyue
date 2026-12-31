@@ -849,6 +849,9 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
     <div hidden=${tab !== 'compaction'} class="stack">
       <${ModelRole} form=${form} profiles=${list} path="compaction.model" title=${t('Context compaction', '上下文压缩')} help=${t('By default, each context uses its own model for summaries. An independent model summarizes both contexts and may be text-only.', '默认各自使用所属上下文的模型。独立配置后，主思考和复盘都由指定模型生成摘要，支持纯文本模型。')} targets=${summaryTargets} resolvedUse=${compactionUse} compatKeysByApi=${compatKeysByApi} />
       <${Card} title=${t('Summary budget', '摘要预算')}><div class="fields">
+        <${ConfigField} form=${form} path="compaction.strategy" type="select" label=${t('Primary context compaction', '主会话压缩方式')}
+          options=${[['auto', t('Automatic', '自动')], ['summary', t('Text summary', '文本摘要')]]}
+          help=${t('Automatic uses native compaction on the Astra ChatGPT subscription. Other models and explicit summary models use text.', '自动模式下，Astra 的 ChatGPT 订阅使用原生压缩。其他模型或单独指定压缩模型时使用文本摘要。')} />
         <${ConfigField} form=${form} path="compaction.contextTokens" type="int" label=${t('Summary request window (tokens)', '摘要请求窗口（tokens）')} help=${t('Unset follows each owner. The generated summary must still fit that owner’s context.', '不设置则跟随各自上下文。生成结果仍须符合原上下文的预算。')} />
         <${ConfigField} form=${form} path="compaction.summaryMaxTokens" type="int" label=${t('Summary length limit (tokens)', '摘要长度上限（tokens）')} />
       </div><//>

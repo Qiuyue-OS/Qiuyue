@@ -100,6 +100,12 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 ### 继承与压缩
 
+主会话默认使用 `compaction.strategy: "auto"`。使用 ChatGPT 订阅的 `openai/gpt-6.3-astra` 且未单独指定压缩模型时，秋月通过 Responses 的 `compaction_trigger` 压缩旧历史，保留近期对话，并在下一次请求中重新声明工具。其他通道、记忆复盘和独立压缩模型使用文本摘要。可在管理页「模型 → 上下文压缩」选择「文本摘要」（`"summary"`）关闭原生压缩。
+
+原生压缩项保存在本地工作上下文中。更换模型、接口、订阅注册或改用 API Key 后，秋月会用当前配置的摘要模型读取本地归档，按需分段生成文本摘要。切换到其他服务前，请考虑这些历史内容会发给新配置的模型。服务端明确拒绝压缩项时，秋月会在重建后重试一次当前决策。超时、限流和服务端临时故障会保留原上下文。重建计入调用限额，失败时保留原检查点。
+
+归档中用于回退的记录会保留到工作上下文被替换或清除。记录将到保留期限，或多轮压缩累积的历史过长时，秋月会提前整理成文本摘要，以控制重建成本。主动遗忘会同时清除工作上下文和归档。可在 `context_compacted` 记录中查看实际使用的 `strategy` 和回退原因 `fallback`。
+
 不设置 `review.model` 时，复盘跟随主模型。不设置 `compaction.model` 时，各自使用所属上下文的模型生成摘要；显式设置后，主思考与复盘都由该模型压缩，且可使用纯文本模型。删除 override 表示跟随，空模型对象或 `null` 无效。独立配置不会与其他模型逐字段合并，请求失败也不会自动切换模型。跟随模式下的摘要请求不主动开启额外推理；独立压缩模型使用自己的 `thinkingLevel`，默认 off。
 
 复盘可独立设置 `review.limits.contextTokens` 和 `review.limits.outputReserveTokens`，未设置的字段跟随 `limits`。`compaction.contextTokens` 限制摘要请求窗口，默认跟随所属上下文的窗口配置，并受摘要模型实际窗口限制；`compaction.summaryMaxTokens` 限制包含来源引用的摘要长度。即使摘要模型窗口更大，结果仍必须放得回原上下文。校验命令会列出模型分配、缺少的凭据和不足的预算。输出预留包含推理量；Anthropic 按预算推理需要超过 1,024 tokens 的输出空间。

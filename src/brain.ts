@@ -1,6 +1,6 @@
 import { DEEPSEEK, DeepSeekTurnInterrupted } from './deepseek-store.js';
 import { CHATGPT, credentialReady, subscription } from './oauth-store.js';
-import { bindModelSession, SubscriptionPolicy, type BoundModelSession } from './subscription.js';
+import { bindModelSession, SubscriptionPolicy, type BoundModelSession, type CompactionExchange } from './subscription.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
@@ -17,7 +17,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
-import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isNativeSummary, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
 import { recalledEntries, type RecallEntry } from './recall-presentation.js';
@@ -31,6 +31,7 @@ import {
   stableJson,
 } from './brain-observation.js';
 import { ContextCompactor, foldThoughtMessages, type ModelRequest } from './brain-compaction.js';
+import { historyDue } from './native-compaction.js';
 
 /** Tools whose own execution checks live state for no-op updates (so A -> B -> A remains allowed in one thought). */
 const stateCheckedTools = new Set(['set_activity', 'update_pursuit', 'link_person', 'unlink_person']);
@@ -82,6 +83,7 @@ export interface Brain {
   review(observation: Observation): Promise<void>;
   steer(observation: Observation): Promise<boolean>;
   consolidate(): Promise<void>;
+  maintenanceDue?(): boolean;
   /** Cancel only the active background compaction without interrupting an active thought (ADR-0002 / ADR-0034). */
   cancelCompaction(): boolean;
   /** Cancel only the active primary thought, leaving independent background compaction intact (ADR-0002 / ADR-0034). */
@@ -363,6 +365,7 @@ export class PiBrain implements Brain {
   private lastCallId?: string;
   private sessionId: string = crypto.randomUUID();
   private lastAssistant?: AssistantMessage;
+  private nativeReplay?: CompactionExchange;
   /** Consecutive turns in the active thought whose reply held only unnamed tool calls. */
   private invalidToolTurns = 0;
   private invalidToolError?: string;
@@ -437,7 +440,9 @@ export class PiBrain implements Brain {
         // and earlier checkpoints are not new input. Record these IDs only at HTTP dispatch.
         const batches = session?.deepSeekGeneration ? this.pendingRequest.flatMap(message =>
           message.role === 'observation' && this.seen.has(message.batchId) ? [message.batchId] : []) : undefined;
+        this.nativeReplay = this.compactor.replay(this.pendingRequest, target);
         return stream(target, context, {
+          ...(this.nativeReplay && { nativeCompaction: this.nativeReplay }),
           ...options,
           ...(session && this.policy.options(session, use.thinking, batches)),
           sessionId: options?.sessionId ?? this.sessionId,
@@ -951,6 +956,14 @@ export class PiBrain implements Brain {
         if (clean !== original) updates.set(String(row.id), clean);
       }
       if (updates.size) this.store.transaction(() => {
+        // Redaction cannot edit an opaque prefix. Invalidate its binding in
+        // the same transaction and rebuild from the sanitized originals.
+        const marker = messages.find(isNativeSummary);
+        if (marker?.native.recordIds.some(id => updates.has(id))) {
+          marker.native.binding = '';
+          this.compactor.cancelBackground();
+          this.store.db.exec("UPDATE working_context SET data=json_set(data,'$.native.binding','') WHERE json_type(data,'$.native')='object'");
+        }
         const update = this.store.db.prepare('UPDATE context_records SET message=? WHERE id=?');
         for (const [id, message] of updates) update.run(JSON.stringify(message), id);
         // Give the new content-addressed record the original time and sources
@@ -1203,7 +1216,24 @@ export class PiBrain implements Brain {
     });
   }
 
+  /** Retry just the rejected model call. Completed turns, their actual receipts,
+   * queued observations and pending lookups remain in Pi's transcript. */
+  private async recoverNativeReplay() {
+    const replay = this.nativeReplay;
+    const last = this.lastAssistant;
+    if (!replay?.rejected || !replay.previous || last?.stopReason !== 'error' || this.preempted
+      || this.controller.signal.aborted || last.content.some(block => block.type === 'toolCall')) return;
+    this.compactor.rejectReplay(replay.previous);
+    if (this.remainingCalls() < 2) return;
+    const messages = this.agent.state.messages;
+    if (messages.at(-1) !== last || !messages.some(isNativeSummary)) return;
+    this.agent.state.messages = messages.slice(0, -1);
+    this.lastAssistant = undefined;
+    await this.agent.continue();
+  }
+
   async run(observation: Observation) {
+    this.nativeReplay = undefined;
     const generation = this.store.settings().generation;
     this.prepare(generation);
     const rollback = this.checkpoint(); this.compactions = []; this.completed = undefined; this.lastAssistant = undefined; this.invalidToolTurns = 0; this.invalidToolError = undefined;
@@ -1241,6 +1271,7 @@ export class PiBrain implements Brain {
       await this.agent.prompt(message);
       if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       await this.recoverOverflow();
+      await this.recoverNativeReplay();
       if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
       // A preempted thought ends without its unfinished call and is saved like any other (ADR-0002).
       if (this.preempted) this.agent.state.messages = this.agent.state.messages.filter(item => !(item.role === 'assistant' && item.stopReason === 'aborted'));
@@ -1279,6 +1310,7 @@ export class PiBrain implements Brain {
       this.actionCalls.clear();
       delete this.thought.checkTool;
       this.subscriptionSession = undefined;
+      this.nativeReplay = undefined;
       delete this.thought.recallBudget;
       this.pendingRecalls.clear(); this.rerankCache = undefined;
       this.finishRequest(undefined, this.preempted || this.controller.signal.aborted);
@@ -1504,6 +1536,10 @@ export class PiBrain implements Brain {
       this.agent.state.messages = messages;
       this.store.saveContext(this.checkpoint(), [], records);
     } catch (error) { this.revert(rollback, rollback.generation); throw error; }
+  }
+  maintenanceDue() {
+    const marker = this.agent.state.messages.find(isNativeSummary);
+    return !!marker && historyDue(marker.native, this.budget(this.agent.state.model).budget, this.config.memory.retentionDays);
   }
   /** Start one summary of an idle snapshot. It keeps running while new thoughts append to the live context. */
   consolidate(): Promise<void> {
