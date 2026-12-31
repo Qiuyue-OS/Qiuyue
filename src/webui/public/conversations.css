@@ -40,7 +40,7 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
 .moment-summary time, .conversation-layout time { font-variant-numeric: tabular-nums; white-space: nowrap; font-size: var(--type-micro); color: var(--muted); }
 
 .conversation-workspace { height: 100vh; height: 100dvh; min-height: 0; }
-.conversation-workspace .content { flex: 1; min-height: 0; max-width: 1680px; padding: var(--space-panel) var(--space-block); gap: var(--space-item); }
+.conversation-workspace .content { flex: 1; min-height: 0; padding-bottom: var(--space-section); gap: var(--space-item); }
 .conversation-layout {
   flex: 1; display: grid; grid-template-columns: clamp(268px, 25%, 350px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr); min-height: 0; border-radius: var(--radius-card);
@@ -170,7 +170,6 @@ button.message-card:hover { border-color: var(--accent); }
 .composer-line .local-chat-composer-fields textarea { font-size: var(--type-lead); line-height: 1.5; padding: var(--space-item) var(--space-compact); border-radius: var(--radius-card); }
 
 @media (max-width: 1180px) {
-  .conversation-workspace .content { padding: var(--space-field); }
   .conversation-thread.inspecting { grid-template-columns: minmax(0, 1fr); }
   .conversation-thread.inspecting .thread-body { display: none; }
   .thread-head .local-chat-xray-toggle span { display: none; }

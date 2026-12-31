@@ -1,11 +1,5 @@
 /* life chronicle */
-.chronicle {
-  width: 100%;
-  max-width: 1080px;
-  margin-inline: auto;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
+.chronicle { overflow-wrap: anywhere; }
 .chron-toolbar, .chron-nav, .chron-filters, .chron-filters [role="group"], .chron-section, .chron-entry article > header {
   display: flex;
   align-items: center;

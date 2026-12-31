@@ -45,7 +45,7 @@ const operator = randomUUID();
 const ui = new WebUi(configPath, operator, WebUi.paths(configPath), { desktop: true });
 const server = await ui.listen('127.0.0.1', 0);
 const base = 'http://127.0.0.1:' + server.address().port;
-const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, ignoreDefaultArgs: ['--hide-scrollbars'] });
 const errors = [];
 async function open(width, height, colorScheme, lang = 'en') {
   const context = await browser.newContext({ viewport: { width, height }, colorScheme, locale: lang });
@@ -96,6 +96,7 @@ const promptViews = { edit: 'Preferences', preview: 'Final prompt preview', cont
 async function visitAll() {
   const page = await open(1440, 900, 'light');
   const contentOnly = process.env.CONTENT_ONLY === '1';
+  let dailyFrame;
   const routes = [
     ...Object.keys(headings), ...Object.entries(tabs).flatMap(([id, choices]) => Object.keys(choices).map(tab => id + '/' + tab)),
     ...Object.keys(configSections).map(section => 'config/' + section), 'config/locale', 'config/raw',
@@ -134,6 +135,15 @@ async function visitAll() {
         await page.keyboard.press('Escape');
       }
       const daily = ['now', 'conversations', 'chronicle', 'gallery', 'memories'].includes(id);
+      if (daily && route === id) {
+        const { x, y, width } = await page.locator('main > :is(.now-page, .conversation-layout, h1, .page-head)').boundingBox();
+        dailyFrame ??= { x, y, width };
+        assert.deepEqual({ x, y, width }, dailyFrame, route);
+        if (id === 'chronicle') {
+          const body = await page.locator('.chronicle').boundingBox();
+          assert.deepEqual([body.x, body.width], [x, width], 'Chronicle content aligns with its heading');
+        }
+      }
       const active = page.locator(id === 'library' ? '.area-link[aria-current=page]' : daily ? '.daily-nav [aria-current=page]' : '.side nav a.active[aria-current=page]');
       assert.equal(await active.getAttribute('href'), '#/' + (parents[id] ?? id), route);
       const local = page.locator('.page-sections a[aria-current=page]');
