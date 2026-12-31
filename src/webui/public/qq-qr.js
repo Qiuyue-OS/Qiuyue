@@ -1,7 +1,10 @@
 import { api, html, Modal, t, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { runtimeState } from './runtime-state.js';
 import { useServiceAction } from './service-actions.js';
-import { encode } from './vendor/uqr.js';
+import { qqIpHint } from './pages/apps/shared.js';
+export { qqIpHint };
+
+const { encode } = await import('./vendor/uqr.js' + new URL(import.meta.url).search);
 
 const endpoint = '/api/apps/qq-bot/qr';
 const sensitive = { sensitive: true, timeout: 20_000 };
@@ -106,12 +109,6 @@ export function startQqScan(body, notify, request = api) {
 
   void start();
   return { cancel, dispose() { disposed = true; cancel(); } };
-}
-
-export function qqIpHint(value) {
-  return String(value).includes('40023002')
-    ? t('40023002 · Check the public outbound IP allowlist in QQ Open Platform.', '40023002 · 请检查 QQ 开放平台的公网出口 IP 白名单。')
-    : '';
 }
 
 export function qqFailure({ code, state }) {

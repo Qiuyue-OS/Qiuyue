@@ -289,6 +289,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
   assert.equal(location.hash, '#/conversations/local');
   location.hash = '';
   await act(() => { root.querySelector<HTMLElement>('.top-chat')!.click(); });
+  await t.waitFor(() => assert.equal(root.querySelector('.app-view-item-title')?.textContent, historyTitle));
   assert.equal(root.querySelector('#thought-xray'), null);
   await act(() => { root.querySelector<HTMLElement>('.local-chat-xray-toggle')!.click(); });
   const draft = () => root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;

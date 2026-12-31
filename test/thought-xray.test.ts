@@ -580,6 +580,8 @@ function mountChat(t: TestContext, fetch: (url: string, options: RequestInit) =>
   };
   const show = async (items: unknown[] = [], overview = {}) => {
     await act(() => { render(html`<${AppViewModal} instance=${instance} overview=${overview} live=${{ connected: true, items }} />`, mount); });
+    // Keep the first module load inside act so it flushes the view's effects.
+    if (root.querySelector('.app-dialog-loader')) await act(async () => { await import('../src/webui/public/pages/apps/view.js'); await setImmediate(); });
     await act(() => setImmediate());
   };
   const click = async (selector: string) => {

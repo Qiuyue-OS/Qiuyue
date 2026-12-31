@@ -356,10 +356,12 @@ test('editing permissions keeps app drafts mounted, writes only tools and advanc
   const button = (label: string) => update(() => [...[...root.querySelectorAll('.modal')].at(-1)!.querySelectorAll('button')]
     .find(b => b.textContent?.trim() === label)!.click());
   await click('.app-card-foot button');
+  await t.waitFor(() => assert.ok(field('#edit-account')));
   await enter('#edit-account', 'evening');
   await enter('#edit-room-nested-label', 'Sunset');
   await enter('#edit-room-options', '{');
   await button('Tool permissions…');
+  await t.waitFor(() => assert.ok(field('.perm-bulk-bar')));
   await button('Deny all');
   await button('Cancel');
   assert.equal(field('#edit-account').value, 'evening');
@@ -394,6 +396,7 @@ test('Chinese app editors preserve third-party metadata even for familiar field 
   setLang('zh');
   try {
     await click('.app-card-foot button');
+    await t.waitFor(() => assert.ok(root.querySelector('#edit-vendor-timeoutMs')));
     const field = root.querySelector('#edit-vendor-timeoutMs')!.closest('.field')!;
     assert.match(field.textContent!, /Custom deadline/);
     assert.match(field.textContent!, /Vendor-specific instructions/);

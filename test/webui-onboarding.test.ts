@@ -103,6 +103,8 @@ function mount(t: TestContext) {
   });
   const show = async (page: ReturnType<typeof html>) => {
     await act(() => { render(html`<div>${page}<${Toasts} /></div>`, mountNode); });
+    // Keep the first module load inside act so it flushes the view's effects.
+    if (root.querySelector('.app-dialog-loader')) await act(async () => { await import('../src/webui/public/pages/apps/view.js'); await setImmediate(); });
     await act(() => setImmediate());
   };
   const click = async (text: string) => {
