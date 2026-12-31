@@ -8,7 +8,7 @@ import { CHATGPT } from '../setup-models.js';
 import { BACKUPS_ROUTE } from '../setup-flow.js';
 import { runtimeState } from '../runtime-state.js';
 import { useSection } from '../navigation.js';
-import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, FieldLabel, getLang, html, Loading, money, number, PageTitle, Tabs, t, time, toast, Toggle, useAsync, useOperation, useState } from '../lib.js';
+import { ago, api, Badge, Card, ContextNote, duration, EmptyState, failed, FieldLabel, getLang, html, Loading, Modal, money, number, PageTitle, Tabs, t, time, toast, Toggle, useAsync, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
 import { fileLabel, reasonLabel, ServiceActionModal, useServiceAction } from '../service-actions.js';
 import { Icon } from '../icons.js';
 import { ActivityFeed } from '../activity-feed.js';
@@ -54,15 +54,45 @@ function JobNote({ job }) {
   return null;
 }
 
-function Logs() {
-  const [data, setData] = useState(null);
-  const [busy, run] = useOperation();
-  const load = () => run('logs', () => api('/api/logs?lines=300&trace=80').then(setData, failed));
-  return html`<${Card} title=${t('Runtime log & trace', '运行日志与 Trace')} actions=${html`<button class="ghost" disabled=${Boolean(busy)} onClick=${load}>${busy ? t('Loading…', '加载中…') : data ? t('Refresh', '刷新') : t('Load logs', '加载日志')}</button>`}>
-    ${data ? html`<details open><summary>runtime.log</summary><pre class="log">${data.text || t('(empty)', '（空）')}</pre></details>
-      <details open><summary>trace (${data.trace.length})</summary><div class="table-wrap"><table class="table small"><thead><tr><th>${t('Time', '时间')}</th><th>${t('Kind', '类型')}</th><th>${t('Payload', '数据')}</th></tr></thead><tbody>${data.trace.map(row => html`<tr key=${row.id}><td class="mono nowrap">${time(row.at)}</td><td class="mono nowrap">${row.kind}</td><td class="mono clip">${row.data}</td></tr>`)}</tbody></table></div></details>`
-      : html`<p class="muted small">${t('Load up to 300 recent log lines and 80 trace entries.', '可加载最近 300 行日志与 80 条追踪记录。')}</p>`}
+function LogDialog({ onClose }) {
+  const state = useAsync(signal => api('/api/logs?lines=300&trace=80', { signal }));
+  const { data } = state;
+  const log = useRef(null);
+  useLayoutEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [data]);
+  const refresh = t('Refresh', '刷新');
+  return html`<${Modal} wide class="runtime-logs" title=${t('Runtime log & trace', '运行日志与追踪记录')} onClose=${onClose}
+    headerActions=${data && html`<button type="button" class="ghost icon" title=${refresh} aria-label=${refresh}
+      disabled=${state.loading} onClick=${state.reload}><${Icon} name="refresh" /></button>`}>
+    ${data ? html`
+      <p class="muted small">${t('Up to 300 recent log lines and 80 trace entries. Sensitive fields are masked.', '最多显示 300 行日志和 80 条追踪记录，已脱敏。')}</p>
+      ${data.text ? html`<details open><summary>runtime.log</summary>
+        <pre class="log" ref=${log} tabindex="0" aria-label="runtime.log">${data.text}</pre>
+      </details>` : html`<p class="muted">${t('No output in runtime.log yet.', 'runtime.log 暂无内容。')}</p>`}
+      <details open=${!data.text}>
+        <summary>${t('Trace', '追踪记录')} (${data.trace.length})</summary>
+        ${data.trace.length ? html`<div class="table-wrap"><table class="table small runtime-trace">
+          <thead><tr><th>${t('Time', '时间')}</th><th>${t('Kind', '类型')}</th><th>${t('Payload', '数据')}</th></tr></thead>
+          <tbody>${data.trace.map(row => html`<tr key=${row.id}>
+            <td class="mono nowrap">${time(row.at)}</td><td class="mono">${row.kind}</td><td class="mono">${row.data}</td>
+          </tr>`)}</tbody>
+        </table></div>` : html`<p class="muted">${t('No trace entries yet.', '暂无追踪记录。')}</p>`}
+      </details>` : html`<${Loading} state=${state} />`}
   <//>`;
+}
+
+function Diagnostics({ live, instanceMeta, stale }) {
+  const [open, setOpen] = useState(false);
+  const viewLog = html`<button type="button" class="ghost tiny" aria-haspopup="dialog" onClick=${() => setOpen(true)}>
+    <${Icon} name="prompt" />${t('View raw log', '查看原始日志')}
+  </button>`;
+  return html`
+    ${stale ? html`<div class="row">${viewLog}</div>` : html`
+      <${ActivityFeed} title=${t('Live diagnostics', '实时诊断')} actions=${viewLog}
+        instanceMeta=${instanceMeta} items=${live.items} connected=${live.connected} />
+      <${StoredRecentEvents} />`}
+    ${open && html`<${LogDialog} onClose=${() => setOpen(false)} />`}`;
 }
 
 function StoredRecentEvents() {
@@ -467,7 +497,5 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
       <${QuickTools} key=${overview.configPath} ready=${ready && overview.job?.state !== 'waiting'} />
     </div>
 
-    ${tab === 'logs' && !stale ? html`<${ActivityFeed} title=${t('Live diagnostics', '实时诊断')} instanceMeta=${overview.instanceMeta} key=${revision} items=${live.items} connected=${live.connected} />
-      <${StoredRecentEvents} key=${`events-${revision}`} />` : null}
-    <div hidden=${tab !== 'logs'}><${Logs} key=${revision} /></div>`;
+    ${tab === 'logs' && html`<${Diagnostics} key=${revision} live=${live} instanceMeta=${overview.instanceMeta} stale=${stale} />`}`;
 }

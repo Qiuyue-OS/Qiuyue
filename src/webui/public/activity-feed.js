@@ -139,7 +139,7 @@ function dayLabel(at) {
   return date.toDateString() === today.toDateString() ? t('Today', '今天') : date.toDateString() === yesterday.toDateString() ? t('Yesterday', '昨天') : date.toLocaleDateString(t('en-US', 'zh-CN'), { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-export function ActivityFeed({ items, instanceMeta, compact = false, onExpand, connected = false, title, limit }) {
+export function ActivityFeed({ items, instanceMeta, compact = false, onExpand, connected = false, title, limit, actions }) {
   const [quiet, setQuiet] = useState(false);
   const [filter, setFilter] = useState('all');
   const [preview, setPreview] = useState(null);
@@ -147,7 +147,12 @@ export function ActivityFeed({ items, instanceMeta, compact = false, onExpand, c
   const shown = feedItems(items, { compact, quiet, filter, limit, instanceMeta });
   const visible = feedItems(items, { quiet, limit: Infinity, instanceMeta });
   let lastDay;
-  return html`<${Card} class=${`activity-feed ${compact ? 'compact' : ''}`} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${title ?? (compact ? t('Recent moments', '最近发生') : t('Live moments', '实时动态'))}</span>`} actions=${compact ? onExpand ? html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <span>↗</span></button>` : null : html`<span class="feed-connection"><span class=${`dot ${connected ? 'ok' : 'warn'}`}></span>${connected ? t('Updating live', '动态实时更新中') : t('Waiting to reconnect', '等待重新连接')}</span>`}>
+  const controls = compact
+    ? onExpand && html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <span>↗</span></button>`
+    : html`<span class="feed-connection"><span class=${`dot ${connected ? 'ok' : 'warn'}`}></span>${connected ? t('Updating live', '动态实时更新中') : t('Waiting to reconnect', '等待重新连接')}</span>`;
+  return html`<${Card} class=${`activity-feed ${compact ? 'compact' : ''}`}
+    title=${html`<span class="feed-heading"><${Icon} name="pulse" />${title ?? (compact ? t('Recent moments', '最近发生') : t('Live moments', '实时动态'))}</span>`}
+    actions=${[controls, actions]}>
     ${!compact ? html`<div class="feed-toolbar"><div class="feed-filters" role="group" aria-label=${t('Filter events', '筛选动态')}>${[['all', t('All', '全部动态')], ['messages', t('Conversations', '聊天消息')], ['life', t('Life & thoughts', '生活与思考')], ['system', t('Runtime', '运行状态')]].map(([id, label]) => html`<button class=${filter === id ? 'active' : ''} aria-pressed=${filter === id} onClick=${() => setFilter(id)}>${label}<span>${visible.filter(view => id === 'all' || view.category === id).length}</span></button>`)}</div><label class="check"><input type="checkbox" checked=${quiet} onChange=${event => setQuiet(event.currentTarget.checked)} />${t('Include routine activity', '显示过程记录')}</label></div>` : null}
     ${shown.length ? html`<ol class="moment-feed">${shown.flatMap(view => {
       const day = dayLabel(view.item.at), separate = !compact && day !== lastDay; lastDay = day;

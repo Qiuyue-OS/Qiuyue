@@ -6,6 +6,10 @@
 .overview-head .tabs button { padding: var(--space-compact) var(--space-field); min-height: 32px; font-size: var(--type-caption); border: 0; border-radius: var(--radius-chip); }
 .overview-head .tabs button.active { color: var(--text); background: var(--panel); box-shadow: var(--shadow-sm); }
 .overview-head .tab-count { font-size: var(--type-micro); }
+.runtime-logs .modal-body :is(pre.log, .table-wrap) { max-height: 55dvh; }
+@media (min-width: 681px) {
+  .runtime-trace td:nth-child(2) { white-space: nowrap; }
+}
 .overview-summary {
   background: var(--panel);
   border: 1px solid var(--line);

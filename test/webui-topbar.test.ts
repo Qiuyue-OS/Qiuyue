@@ -14,6 +14,7 @@ type OverviewFixture = {
   identityName: string;
   config: { valid: boolean; hash?: string };
   daemon: { running: boolean; changed: string[] };
+  desktop?: { desktop: boolean; version: string };
   service: { unit?: string; ActiveState?: string; lastError?: string } | null;
   live?: { connected: boolean; message: string };
   activity: Record<string, unknown>;
@@ -548,7 +549,9 @@ test('topbar hides pending-restart badge when no files changed since daemon star
 });
 
 test('the same topbar switches modes, preserves the last daily location and highlights parent entries', async t => {
-  const { root, navigate, refresh } = await mountShell(t);
+  const { root, navigate, refresh } = await mountShell(t, {
+    initial: makeOverview({ desktop: { desktop: false, version: '1.2.3' } }),
+  });
   const mode = () => root.querySelector('.mode-switch')!.getAttribute('href');
   const active = () => root.querySelector('.topbar [aria-current]')?.getAttribute('href');
   const nav = root.querySelector('.primary-nav');
@@ -559,7 +562,8 @@ test('the same topbar switches modes, preserves the last daily location and high
   assert.equal(active(), '#/overview');
   assert.equal(nav.querySelectorAll('.management-nav a').length, 6);
   assert.equal(nav.querySelectorAll('.daily-nav[aria-hidden=true] a').length, 5);
-  assert.ok(root.querySelector('.management-footer [href="#/overview/logs"]'));
+  assert.equal(root.querySelectorAll('.management-footer a').length, 0);
+  assert.equal(root.querySelector('.management-footer')?.textContent?.trim(), 'Qiuyue OS v1.2.3');
   await navigate('#/chronicle/2026-05-10');
   assert.equal(active(), '#/chronicle');
   assert.equal(mode(), '#/overview');
@@ -578,6 +582,37 @@ test('the same topbar switches modes, preserves the last daily location and high
   await navigate('#/overview');
   assert.equal(mode(), '#/participation/local/desk');
   assert.equal(root.querySelector('.primary-nav'), nav);
+});
+
+test('Logs & trace loads the runtime log on demand and drops it after forgetting', async t => {
+  let reads = 0;
+  const { root, document, location, clickButton, flush, emitLive } = await mountShell(t, {
+    hash: '#/overview/logs',
+    onFetch: url => {
+      if (url === '/api/logs?lines=300&trace=80') return Response.json({
+        text: ++reads === 1 ? 'service started' : '',
+        trace: [{ id: 1, at: Date.now(), kind: 'runtime_error', data: 'example' }],
+      });
+      return Response.json({ items: [] });
+    },
+  });
+  assert.equal(root.querySelector('.overview-head [aria-selected=true]')?.textContent, '日志与追踪');
+  assert.equal(reads, 0);
+  await clickButton('查看原始日志');
+  const dialog = document.querySelector('[role=dialog][aria-label="运行日志与追踪记录"]');
+  assert.ok(dialog);
+  assert.equal(dialog.querySelector('pre')?.textContent, 'service started');
+  assert.equal(location.hash, '#/overview/logs');
+  // linkedom replays the target's handler when the click bubbles to the modal backdrop.
+  await flush(() => { dialog.querySelector('[aria-label="刷新"]')!.dispatchEvent(new window.Event('click')); });
+  assert.equal(reads, 2);
+  assert.match(dialog.textContent!, /runtime\.log 暂无内容/);
+  assert.match(dialog.textContent!, /runtime_error/);
+  await emitLive({ type: 'snapshot', connected: true, items: [
+    { type: 'system', id: 'trace:3', title: 'memory_forgotten', at: Date.now() },
+  ] });
+  assert.equal(document.querySelectorAll('[role=dialog]').length, 0);
+  assert.equal(reads, 2);
 });
 
 test('topbar always shows identity name and true runtime state across overview subtabs and other pages', async t => {

@@ -125,11 +125,12 @@ function TitleNavigation({ route, admin, title, id }) {
 }
 
 function ManagementFooter({ desktop }) {
+  if (!desktop?.desktop && !desktop?.version) return null;
   return html`<footer class="management-footer">
     ${desktop?.desktop ? html`
       ${isDesktopShell() ? html`<button type="button" class="ghost" onClick=${() => openDataDir().catch(failed)}><${Icon} name="folder" />${t('Data folder', '打开数据目录')}</button>` : null}
       <a href="#/config/desktop"><${Icon} name="sliders" />${t('Desktop settings', '桌面设置')}</a>
-    ` : html`<a href="#/overview/logs"><${Icon} name="pulse" />${t('Runtime log', '运行日志')}</a>`}
+    ` : null}
     ${desktop?.version ? html`<span>Qiuyue OS v${desktop.version}${desktop.portable ? t(' · Portable', ' · 便携') : ''}</span>` : null}
   </footer>`;
 }

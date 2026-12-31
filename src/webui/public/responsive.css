@@ -127,6 +127,9 @@
   .page-head-copy { flex: none; min-width: 0; width: 100%; }
   .page-head-actions { width: 100%; }
   .card { padding: var(--space-group); }
+  .card.activity-feed { padding: 0; }
+  .activity-feed > .card-head { padding: var(--space-group); }
+  .activity-feed :is(.feed-toolbar, .moment-feed) { padding-inline: var(--space-group); }
   .card-head { gap: var(--space-button); align-items: center; }
   .card-head-title { flex: 1 1 auto; min-width: 0; }
   .card-head > .row { max-width: 100%; gap: var(--space-compact); }
@@ -167,6 +170,12 @@
   .overview-metrics a > span, .overview-metrics a strong small { font-size: var(--type-caption); }
   .overview-metrics a strong { font-size: var(--type-title); }
   .overview-now { gap: var(--space-row); }
+  .runtime-trace thead { display: none; }
+  .runtime-trace tbody { display: block; }
+  .runtime-trace tr { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-control) var(--space-field); padding: var(--space-field); }
+  .runtime-trace tr + tr { border-top: 1px solid var(--line); }
+  .runtime-trace td { padding: 0; border: 0; }
+  .runtime-trace td:last-child { grid-column: 1 / -1; color: var(--muted); }
   .attention-item { padding: var(--space-item) var(--space-field); }
   .setup-next { gap: var(--space-control); }
   .onboarding-card { padding: var(--space-field); }
