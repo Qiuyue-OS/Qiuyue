@@ -64,5 +64,4 @@
 .gallery-source p { font-size: var(--type-caption); white-space: pre-wrap; overflow-wrap: anywhere; }
 .gallery-modal .spacer { flex: 1; }
 
-.gallery-warning { gap: var(--space-field); }
 .gallery-total { margin-left: auto; }

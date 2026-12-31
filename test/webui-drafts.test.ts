@@ -555,6 +555,35 @@ const drawing = { id: 'rain', title: 'Rain', description: 'Street', tags: ['sky'
   favorite: false, archived: false, references: [{ drawingId: 'cloud' }] };
 const gallery = { items: [drawing], total: 1, stats: { total: 1 } };
 
+test('gallery keeps undescribed works filterable and warns only about missing originals', async t => {
+  let missing = 0;
+  let query = new URLSearchParams();
+  const { root, field, update, click } = await editor(t, GalleryPage, async url => {
+    query = new URL(url, 'http://localhost').searchParams;
+    return Response.json({
+      items: [{ ...drawing, description: '', prompt: 'Rainy street', needsDescription: true, available: !missing }],
+      total: 1, stats: { total: 1, bytes: 1024, needsDescription: 1, missing },
+    });
+  });
+  assert.ok(!root.querySelector('.note.warn'));
+  assert.equal(field('.gallery-card-copy p').textContent, 'Rainy street');
+  assert.doesNotMatch(field('.gallery-card').textContent!, /No description yet/);
+  setLang('zh');
+  try {
+    await update(() => {
+      const option = root.querySelector<HTMLOptionElement>('option[value="undescribed"]')!;
+      option.selected = true;
+      option.closest('select')!.dispatchEvent(new window.Event('change'));
+    });
+    assert.equal(query.get('needsDescription'), 'true');
+    assert.equal(field('.gallery-filters .selected').textContent, '无描述');
+    assert.doesNotMatch(root.textContent!, /待补描述|待描述/);
+    missing = 1;
+    await click('.page-head-actions button');
+    assert.equal(field('.note.warn').textContent!.trim(), '1 件作品缺失原图');
+  } finally { setLang('en'); }
+});
+
 test('gallery deletion uses a separate confirmation, cancels safely and submits the displayed revision once', async t => {
   const deletes: unknown[] = [];
   const { click, root, update, field } = await editor(t, GalleryPage, async (url, init) => {
