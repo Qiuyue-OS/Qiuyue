@@ -45,6 +45,14 @@ button:disabled { cursor: default; }
   align-items: center;
   padding: max(14px, env(safe-area-inset-top)) var(--life-margin) 12px;
 }
+.life-page-now .life-header::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -10vh;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(#071127bf, #071127ad calc(100% - 10vh), transparent);
+}
 .life-brand, .life-header nav, .life-tools, .life-tool { display: flex; align-items: center; }
 .life-brand { max-width: 95%; width: fit-content; gap: 12px; font: 600 clamp(20px, 1.85vw, 30px)/1.45 var(--life-serif); letter-spacing: .06em; }
 .life-brand span, .life-recent button span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
@@ -95,6 +103,33 @@ button:disabled { cursor: default; }
 .life-recent button { padding: 13px 0; border-top: 1px solid #ffffff29; display: flex; align-items: center; gap: 15px; width: 100%; }
 .life-recent button:hover { color: var(--life-gold); }
 .life-recent time { margin-left: auto; font-size: 13px; opacity: .72; flex: none; }
+/* confirmAction mounts its dialog on the body, outside the Life root. */
+.confirm-choice.modal-back {
+  position: fixed;
+  inset: 0;
+  z-index: 10;
+  display: grid;
+  place-items: center;
+  padding: 18px;
+  background: #070e22ad;
+}
+.confirm-choice .modal {
+  width: min(100%, 400px);
+  max-height: 100%;
+  overflow: auto;
+  padding: 16px 22px 22px;
+  border: 1px solid #ffffff36;
+  border-radius: 18px;
+  background: #171f39;
+}
+.confirm-choice :is(.card-head, .modal-foot) { display: flex; align-items: center; gap: 12px; justify-content: flex-end; }
+.confirm-choice h2 { margin: 0 auto 0 0; font: 600 21px/1.4 var(--life-serif); }
+.confirm-choice p { margin: 10px 0 24px; color: #ccd4ec; }
+.confirm-choice button { min-height: 44px; border-radius: 24px; }
+.confirm-choice .icon { width: 44px; margin-right: -10px; }
+.confirm-choice .modal-foot button { padding: 8px 18px; background: #ffffff1c; }
+.confirm-choice .modal-foot .danger { background: #ffb4a9; color: var(--life-ink); }
+.confirm-choice button:hover { filter: brightness(1.15); }
 .life-pane { min-height: 0; min-width: 0; }
 .life-thread { height: 100%; }
 .life-page-stories { color-scheme: light; color: var(--life-ink); background: var(--life-paper); --life-gold: #f5c54f; }
@@ -107,8 +142,7 @@ button:disabled { cursor: default; }
   position: absolute;
   inset: 0;
   z-index: -1;
-  background: linear-gradient(180deg,#0711279c,transparent 17%),
-    linear-gradient(90deg,#07102a99, #0b132d73 32%, transparent 60%),
+  background: linear-gradient(90deg,#07102a99, #0b132d73 32%, transparent 60%),
     var(--scene) 62% 34%/cover no-repeat;
 }
 .life-moment {
@@ -201,7 +235,7 @@ button:disabled { cursor: default; }
 }
 @media (max-aspect-ratio: 1/1) {
   .life-page-now::before {
-    background: linear-gradient(180deg,#0b12299c,transparent 19%,transparent 36%,#08112c9e 62%,#080f25f2 100%), var(--scene) 71% 32%/cover no-repeat;
+    background: linear-gradient(180deg,transparent 36%,#08112c9e 62%,#080f25f2 100%), var(--scene) 71% 32%/cover no-repeat;
   }
   .life-moment { padding: 0 6vw max(6vh, env(safe-area-inset-bottom)); }
   .life-intro { margin: auto 0 0; width: 100%; }

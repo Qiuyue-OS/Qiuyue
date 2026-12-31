@@ -1,9 +1,9 @@
 import { render } from 'preact';
-import { api, html, setLang, t, useEffect, useRef, useState } from '../lib.js';
+import { api, confirmAction, html, setLang, t, useEffect, useRef, useState } from '../lib.js';
 import { Away, useLifeCards, Week } from './cards.js';
 import { LifeChat } from './chat.js';
 import { LifeStories } from './stories.js';
-import { LifeCompanion, presence, wantsBackgroundUpdates } from './companion.js';
+import { LifeCompanion, phaseLabel, presence, wantsBackgroundUpdates } from './companion.js';
 import { isDesktopShell } from '../desktop-bridge.js';
 import { followLife, lifeRoute, sendMessage } from './client.js';
 
@@ -66,7 +66,8 @@ function Recent({ messages, today }) {
 function Disconnect({ signedOut }) {
   const [problem, setProblem] = useState(false);
   const leave = async () => {
-    if (!window.confirm(t('Disconnect and discard drafts? You will need a new code to reconnect.', '断开连接并丢弃草稿？重新连接需要新的连接码。'))) return;
+    const message = t('Disconnect and discard drafts? You will need a new code to reconnect.', '断开连接并丢弃草稿？重新连接需要新的连接码。');
+    if (!await confirmAction(message, t('Disconnect', '断开连接'), true, { focusCancel: true })) return;
     try {
       await api('/api/life/logout', { method: 'POST', timeout: 10_000, reloadOnSignOut: false });
       signedOut();
@@ -86,6 +87,7 @@ function heading(name, data) {
     case 'searching': return t(name + ' is looking something up', name + '在查资料');
     case 'paused': return t('Life paused', '已暂停运行');
     case 'offline': return t('Offline', '暂时未连接');
+    case 'unavailable': return phaseLabel(data);
     case 'resting': return t(name + ' is resting', name + '在休息');
     case 'thinking': return t(name + ' is thinking', name + '在想事情');
     case 'acting': return t(name + ' is busy', name + '在忙');
@@ -148,7 +150,7 @@ function Life({ data, refresh, signedOut, visit }) {
   }, []);
   const { name, phase, configured, messages, stories } = data;
   const art = /^(秋月|qiuyue)$/i.test(name);
-  const away = ['paused', 'resting', 'offline'].includes(phase);
+  const away = ['paused', 'resting', 'offline', 'unavailable'].includes(phase);
   const hour = today.getHours();
   const scene = !art || away ? 'room' : data.activity === 'drawing' || hour < 7 || hour >= 17 ? 'studio' : 'day';
   const notice = !configured ? t('Local chat is not set up.', '尚未设置本地对话。')
@@ -191,6 +193,7 @@ function Life({ data, refresh, signedOut, visit }) {
         <${LifeChat} name=${name} avatarUrl=${avatar || (art ? '/app/life/portrait.webp' : undefined)}
           summary=${tab === 'chat' && recap}
           welcome=${firstEncounter && { ...welcome, phase, avatarUrl: avatar }}
+          phase=${phase} activity=${data.activity}
           messages=${messages} stories=${stories} focusId=${tab === 'chat' ? id : undefined} focusStoryId=${route.storyId}
           canSend=${configured && phase !== 'offline'} notice=${notice} onSend=${onSend} openStory=${openStory} />
       </div>

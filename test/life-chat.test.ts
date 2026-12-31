@@ -63,6 +63,46 @@ function mount(t: TestContext, onSend: (draft: Draft) => Promise<void> = async (
   return { root, window, opened, scrolled, show, field, click, enter, attach, key, submit };
 }
 
+test('Life chat announces one quiet line for the latest outgoing message and clears it on silence', async t => {
+  const { show, field, window } = mount(t);
+  setLang('zh');
+  const sent = { messages: [photo] };
+  await show({ ...sent, phase: 'idle' });
+  const line = field('.life-chat-log [aria-live="polite"]');
+  assert.ok(line);
+  assert.equal(line.getAttribute('aria-atomic'), 'true');
+  assert.equal(line.closest('[role=log]'), null, 'the message log must not announce the same update');
+  assert.equal(line.textContent, '');
+  const log = field('.life-chat-log');
+  Object.defineProperties(log, { clientHeight: { value: 400 }, scrollHeight: { value: 1200 } });
+  log.scrollTop = 75;
+  log.dispatchEvent(new window.Event('scroll'));
+  for (const [phase, activity, label] of [
+    ['thinking', undefined, '正在想…'], ['acting', undefined, '正在忙…'],
+    ['acting', 'reading', '正在阅读…'], ['acting', 'searching', '正在查资料…'],
+    ['idle', 'drawing', '正在画画…'], ['unavailable', 'drawing', '暂时无法回应，消息已保存，稍后会继续处理'],
+    ['thinking', undefined, '正在想…'], ['idle', undefined, ''], ['reviewing', undefined, ''],
+    ['offline', undefined, ''], ['resting', undefined, ''], ['paused', undefined, ''],
+  ]) {
+    await show({ ...sent, phase, activity });
+    assert.equal(line.textContent, label);
+    const text = line.firstChild;
+    if (!label) assert.equal(text, null, 'leave the live region empty after silence');
+    await show({ ...structuredClone(sent), phase, activity });
+    assert.equal(line.firstChild, text, 'polling should preserve the text node');
+    assert.equal(log.scrollTop, 75, 'do not jump away from earlier messages');
+  }
+  await show({ messages: [], phase: 'unavailable' });
+  assert.equal(line.textContent, '');
+  await show({ messages, phase: 'thinking' });
+  assert.equal(line.textContent, '');
+  setLang('en');
+  await show({ ...sent, phase: 'thinking' });
+  assert.equal(line.textContent, 'Thinking…');
+  await show({ ...sent, phase: 'unavailable' });
+  assert.match(line.textContent!, /message.*saved/i);
+});
+
 test('the private thread uses the supplied order, dates, avatar, voice and exact drawing provenance', async t => {
   const { root, field, click, show, opened, window } = mount(t);
   setLang('zh');

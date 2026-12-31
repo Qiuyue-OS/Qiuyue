@@ -205,6 +205,53 @@ function insertAction(db: DatabaseSync, opts: {
   );
 }
 
+async function pairLife(env: TestEnv) {
+  const issued = await env.req('/api/life-access/issue', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ label: 'Phone' }),
+  });
+  assert.equal(issued.status, 200);
+  const redeemRes = await fetch(`${env.url}/life/connect`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', origin: env.url },
+    body: `code=${encodeURIComponent(issued.json.code)}`,
+  });
+  assert.equal(redeemRes.status, 303);
+  return redeemRes.headers.get('set-cookie')!.split(';')[0]!;
+}
+
+test('Life exposes only the coarse unavailable phase for model_unavailable, even to the paired browser', async t => {
+  const env = await createEnv();
+  t.after(env.close);
+  const auth = await pairLife(env);
+  const read = async (auth: string) => {
+    const result = await env.req('/api/life', { auth });
+    assert.equal(result.status, 200);
+    return result.json;
+  };
+  const limited = await read(auth);
+  const operator = await read('operator');
+  t.mock.method(env.webui.mirror, 'snapshot', () => ({
+    type: 'snapshot', connected: true, message: 'private error', items: [],
+    status: {
+      model: 'private provider', activity: 'private work', modelCallsToday: 42, cost: 12,
+      health: { state: 'model_unavailable', category: 'auth', since: 100, resumesAt: 800, quarantined: 7 },
+    },
+  }));
+  for (const [session, baseline] of [[auth, limited], ['operator', operator]]) {
+    assert.deepEqual(await read(session), {
+      revision: baseline.revision, viewKey: baseline.viewKey, name: 'Qiuyue', lang: 'en', phase: 'unavailable',
+      configured: true, operator: session === 'operator', messages: [], stories: [],
+    });
+  }
+  assert.equal((await env.req('/api/life/welcome')).json.phase, 'unavailable');
+  const denied = await env.req('/api/not-a-route', { auth });
+  assert.equal(denied.status, 403);
+  assert.deepEqual((await env.req('/api/events/quarantined', { auth })).json, denied.json);
+});
+
 test('empty Local Chat default DM is pinned, unconfigured/disabled excluded, non-GET 405, auth 401/403', async () => {
   const env = await createEnv();
   try {
@@ -215,20 +262,7 @@ test('empty Local Chat default DM is pinned, unconfigured/disabled excluded, non
     }
 
     // Limited Life session -> 403
-    const issued = await env.req('/api/life-access/issue', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ label: 'Phone' }),
-    });
-    assert.equal(issued.status, 200);
-    const redeemRes = await fetch(`${env.url}/life/connect`, {
-      method: 'POST',
-      redirect: 'manual',
-      headers: { 'content-type': 'application/x-www-form-urlencoded', origin: env.url },
-      body: `code=${encodeURIComponent(issued.json.code)}`,
-    });
-    assert.equal(redeemRes.status, 303);
-    const lifeCookie = redeemRes.headers.get('set-cookie')!.split(';')[0]!;
+    const lifeCookie = await pairLife(env);
     for (const path of ['/api/conversations', '/api/life-feed', `/api/conversations/${encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main'])}/messages`]) {
       const r = await env.req(path, { auth: lifeCookie });
       assert.equal(r.status, 403, `Limited Life must be blocked from ${path}`);
