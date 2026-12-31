@@ -6,7 +6,6 @@
 .panel-boot > p { max-width: min(580px, 100%); }
 .panel-boot > .row { justify-content: center; }
 .repair-mode { max-width: 1040px; }
-.refresh-error { display: flex; align-items: center; justify-content: space-between; gap: var(--space-field); flex-wrap: wrap; }
 
 /* Shell and navigation */
 .shell, .daily-shell { min-height: 0; flex: 1; display: flex; flex-direction: column; }

@@ -1,4 +1,4 @@
-import { LocalChatComposer, LocalChatMedia, ThoughtXray, ReplySummary, useChatScroll } from '../../local-chat.js';
+import { LocalChatComposer, LocalChatMedia, ThoughtXray, ReplyStatus, useChatScroll } from '../../local-chat.js';
 import { openExternalUrl } from '../../desktop-bridge.js';
 import { useUnsavedChanges } from '../../navigation.js';
 import { Icon } from '../../icons.js';
@@ -394,17 +394,13 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     ${filterForm}
 
     ${replyStatus && !composerShowsError ? html`<div class="local-chat-status-wrap">
-      <div class=${`local-chat-status tone-${replyStatus.tone || 'neutral'}`} role="status" aria-live="polite" data-reply-kind=${replyStatus.kind}>
-        <div class="row wrap app-row-compact">
-          <span class=${`dot ${replyStatus.tone === 'muted' ? '' : replyStatus.tone}`}></span>
-          <${ReplySummary} status=${replyStatus} busy=${live?.status?.busy} />
-        </div>
+      <${ReplyStatus} status=${replyStatus} busy=${live?.status?.busy}>
         ${replyStatus.kind === 'paused' && overview?.daemon?.running && live?.connected !== false ? html`
           <button type="button" class="primary tiny" disabled=${resuming} onClick=${handleResume}>
             ${resuming ? t('Resuming…', '恢复中…') : t('Resume thinking', '恢复思考')}
           </button>
         ` : null}
-      </div>
+      <//>
     </div>` : null}
 
     <div class="local-chat-stage">

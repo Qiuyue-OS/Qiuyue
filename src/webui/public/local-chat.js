@@ -391,17 +391,30 @@ export function useChatScroll(positions, key, latestId) {
   return { ref, remember, latest, away };
 }
 
-// Error details and run summaries can contain raw application diagnostics.
-export function ReplySummary({ status, busy }) {
+const replyIcons = {
+  resting: 'moon', paused: 'pause', thinking: 'pulse', received: 'clock', replied: 'reply',
+  silent: 'chat', no_reply: 'chat', idle: 'chat', transition: 'refresh',
+};
+
+export function ReplyStatus({ status, busy, overview = false, children }) {
   const group = useId();
   const fields = status.kind === 'thinking' && busy
     ? [[t('Tool', '工具名'), busy.tool], [t('Thought ID', '思考编号'), busy.runId]] : [];
+  // Error details and run summaries can contain raw application diagnostics.
   const summary = html`<strong>${status.label}</strong>
     ${status.detail && !['error', 'unknown', 'interrupted'].includes(status.kind)
       ? html`<span class="small">${status.detail}</span>` : null}`;
-  return html`${fields.some(([, value]) => value)
-    ? html`<${TechnicalDetails} key=${busy.runId} group=${group} fields=${fields} summary=${summary} />` : summary}
-    ${status.href ? html`<a href=${status.href}>${status.action}</a>` : null}
-    ${status.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
-    ${status.kind === 'error' ? html`<a href="#/overview/logs">${t('View logs', '查看日志')}</a>` : null}`;
+  const surface = overview ? 'reply-status-strip' : 'local-chat-status';
+  const icon = status.kind === 'thinking' && busy?.stage === 'writing' ? 'writing' : replyIcons[status.kind] ?? 'alert';
+  return html`<div class=${`reply-status ${surface} tone-${status.tone || 'neutral'}`} role="status" data-reply-kind=${status.kind}>
+    <${Icon} name=${icon} />
+    <div class="reply-content">
+      ${fields.some(([, value]) => value)
+        ? html`<${TechnicalDetails} key=${busy.runId} group=${group} fields=${fields} summary=${summary} />` : summary}
+      ${status.href ? html`<a href=${status.href}>${status.action}</a>` : null}
+      ${status.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
+      ${status.kind === 'error' ? html`<a href="#/overview/logs">${t('View logs', '查看日志')}</a>` : null}
+      ${children}
+    </div>
+  </div>`;
 }

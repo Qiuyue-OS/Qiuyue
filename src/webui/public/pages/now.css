@@ -112,7 +112,7 @@
 .now-preview .thread-stamp { font-size: var(--type-caption); color: var(--muted); align-self: start; }
 .now-preview .conversation-bubble { font-size: var(--type-body); }
 .now-preview .conversation-message:not(.mine) .conversation-bubble { padding: 0; border: 0; }
-.now-preview .thread-body .local-chat-status { margin: 0 0 var(--space-control); }
+.now-preview .thread-body .local-chat-status { max-width: 100%; margin: 0 0 var(--space-control); font-size: var(--type-caption); }
 .now-preview .thread-dock { padding: var(--space-panel) 0 0; overflow: visible; max-height: none; border: 0; background: transparent; }
 .now-preview .thread-dock .local-chat-composer { border: 1px solid var(--line-strong); border-radius: var(--radius-card); }
 .now-preview .thread-dock .local-chat-composer:focus-within { border-color: var(--accent); }

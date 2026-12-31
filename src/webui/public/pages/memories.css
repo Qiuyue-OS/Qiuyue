@@ -308,7 +308,7 @@
 .provenance-excerpt { margin-top: var(--space-compact); padding-left: var(--space-item); border-left: 2px solid var(--accent-line); }
 .version-diff { margin-bottom: var(--space-item); }
 .provenance-item, .mem-facts-grid, .version-diff, .gallery-history, .tech-field,
-.local-chat-status, .reply-status-strip, .feed-message-head, .feed-record-meta, .thought-xray-card { overflow-wrap: anywhere; }
+.feed-message-head, .feed-record-meta, .thought-xray-card { overflow-wrap: anywhere; }
 .mem-meta-strip .badge, .thought-xray-card .badge, .app-view-item .badge { white-space: normal; max-width: 100%; }
 .provenance-item button.link, .thought-xray-chip { white-space: normal; min-width: 0; overflow-wrap: anywhere; text-align: start; }
 .tech-details { min-width: 0; max-width: 100%; text-align: start; }

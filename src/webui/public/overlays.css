@@ -4,17 +4,13 @@
   z-index: 8;
   display: flex;
   align-items: center;
-  justify-content: space-between;
   flex-wrap: wrap;
-  gap: var(--space-row);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-line);
+  margin-inline: auto;
+  gap: var(--space-control) var(--space-card);
   border-radius: var(--radius-card);
-  padding: var(--space-field) var(--space-panel);
-  font-size: var(--type-label);
   box-shadow: var(--shadow-sticky);
-  overflow-wrap: anywhere;
 }
+.savebar:has(> .revision-notice) { padding: 0; background: var(--panel); }
 .savebar > .row { flex-wrap: wrap; }
 
 .modal-back {

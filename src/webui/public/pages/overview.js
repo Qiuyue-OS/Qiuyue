@@ -1,5 +1,5 @@
 import { useId } from 'preact/hooks';
-import { ReplySummary } from '../local-chat.js';
+import { ReplyStatus } from '../local-chat.js';
 import { TechnicalDetails } from '../technical-details.js';
 import { sourceKindLabel } from '../memory-modals.js';
 import { useCurrentLive } from './chronicle.js';
@@ -429,9 +429,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
       <${Attention} key=${revision} issues=${issues} mainFailure=${mainFailure} state=${state} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 
-      ${showReplyStrip && html`<div class=${`reply-status-strip tone-${replyStatus.tone || 'neutral'}`} data-reply-kind=${replyStatus.kind}>
-        <${ReplySummary} status=${replyStatus} busy=${busy} />
-      </div>`}
+      ${showReplyStrip && html`<${ReplyStatus} overview status=${replyStatus} busy=${busy} />`}
       <section class="overview-summary">
         <div class="service-bar">
           <div class="service-copy">

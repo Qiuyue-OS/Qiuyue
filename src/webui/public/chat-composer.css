@@ -4,31 +4,25 @@
   justify-content: space-between;
   gap: var(--space-control);
 }
-.local-chat-status {
+/* Bold CJK labels and their details can use different fallback fonts. */
+.reply-content, .reply-content .record-row > summary {
   display: flex;
   flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-item);
-  padding: var(--space-control) var(--space-field);
-  border-radius: var(--radius-control);
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-  font-size: var(--type-caption);
+  align-items: baseline;
+  gap: var(--space-hairline) var(--space-item);
+  min-width: 0;
 }
-.local-chat-status.tone-ok { background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 30%, transparent); }
-.local-chat-status.tone-ok strong { color: var(--ok); }
-.local-chat-status.tone-info { background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 30%, transparent); }
-.local-chat-status.tone-info strong { color: var(--info); }
-.local-chat-status.tone-warn { background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
-.local-chat-status.tone-warn strong { color: var(--warn); }
-.local-chat-status.tone-bad { background: var(--bad-soft); border-color: color-mix(in srgb, var(--bad) 35%, transparent); }
-.local-chat-status.tone-bad strong { color: var(--bad); }
-.local-chat-status.tone-muted { background: var(--panel-2); border-color: var(--line); }
-.local-chat-status.tone-muted strong { color: var(--muted); }
-/* A bold label can fall back to another CJK font than its detail, so line them up by baseline, not by box. */
-.local-chat-status .row, .reply-status-strip { align-items: baseline; }
-.local-chat-status .dot, .reply-status-strip .dot { align-self: center; }
+.reply-content .record-row > summary { padding-block: 0; }
+.reply-content summary:is(:hover, :focus-visible) strong { text-decoration: underline; text-underline-offset: 3px; }
+.reply-content strong { font-weight: 600; }
+.reply-content .small { color: var(--muted); font-size: inherit; text-wrap: pretty; }
+.reply-content a { font-weight: 500; }
+.local-chat-status {
+  margin-inline: auto;
+  padding: var(--space-compact) var(--space-row);
+  border-radius: var(--radius-bubble);
+  gap: var(--space-compact);
+}
 .local-chat-guide {
   border-radius: var(--radius-field);
   border: 1px solid var(--line);

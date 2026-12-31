@@ -306,7 +306,7 @@ export function App({ initial }) {
     }, () => {});
     return () => { cancelled = true; };
   }, [overview.desktop?.desktop]);
-  const connection = error ? html`<div role="alert" class="note warn refresh-error">
+  const connection = error ? html`<div role="alert" class="note warn row wrap refresh-error">
     <span><strong>${t('Status may be outdated.', '当前为上次读取的状态。')}</strong> ${error.message}</span>
     <button class="tiny" onClick=${refresh}>${t('Retry', '重试')}</button>
   </div>` : null;
@@ -410,7 +410,7 @@ export function App({ initial }) {
     <div class=${admin ? 'shell' : 'daily-shell'}>
       <main class="content" id="panel-content">
         ${updateInfo?.updateAvailable && !updateDismissed ? html`
-          <div class="update-banner">
+          <div class="note accent row wrap update-banner">
             <strong>${t(`v${updateInfo.latestVersion} is available`, `有新版本 v${updateInfo.latestVersion}`)}</strong>
             <div class="row wrap update-actions">
               <button type="button" class="primary tiny" onClick=${() => openExternalUrl(updateInfo.releaseUrl)}>${t('Download update ↗', '前往下载新版 ↗')}</button>

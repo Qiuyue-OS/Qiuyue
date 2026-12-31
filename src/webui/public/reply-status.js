@@ -24,8 +24,6 @@ function runtimeNotice(overview, live) {
 }
 
 function busyDetail(busy, instances) {
-  if (!busy) return t('Working on a thought…', '正在思考中…');
-  const tool = busy.tool ? ` (${actionLabel(busy.tool, instances)})` : '';
   switch (busy.stage) {
     case 'preparing':
       return t('Preparing context for this thought.', '正在整理本轮思考的上下文。');
@@ -33,22 +31,18 @@ function busyDetail(busy, instances) {
       return t('Organizing earlier working context.', '正在压缩整理较早的工作上下文。');
     case 'waiting':
       return t('Waiting for the model to reply.', '正在等待模型返回。');
-    case 'thinking':
-      return t('Thinking through what just happened.', '正在认真思考刚才的内容。');
-    case 'writing':
-      return t('Writing out a response.', '正在组织并输出回复。');
     case 'calling':
-      return t(`Preparing an action${tool}.`, `正在准备调用工具${tool}。`);
     case 'tool':
-      return t(`Running an action${tool}.`, `正在执行工具行动${tool}。`);
+      return busy.tool ? actionLabel(busy.tool, instances) : '';
     default:
-      return t('Working on a thought…', '正在处理中…');
+      return '';
   }
 }
 
 function busyLabelShort(busy) {
   if (!busy) return t('Thinking', '思考中');
-  if (busy.stage === 'tool' || busy.stage === 'calling') return t('Acting', '执行行动中');
+  if (busy.stage === 'calling') return t('Preparing an action', '准备行动');
+  if (busy.stage === 'tool') return t('Acting', '行动中');
   if (busy.stage === 'writing') return t('Writing', '正在写回复');
   return t('Thinking', '思考中');
 }
@@ -75,6 +69,13 @@ function isRestingState(overview, live, now) {
   const status = overview?.status ?? {};
   const lifeEnabled = display.lifeEnabled ?? status.lifeEnabled;
   return Boolean(lifeEnabled && (status.wakes ?? []).some(wake => wake?.rest && wake.status === 'pending' && wake.dueAt > now));
+}
+
+function restingStatus() {
+  return {
+    kind: 'resting', tone: 'accent', label: t('Resting', '休息中'),
+    detail: t('Messages are saved for later.', '消息会照常保存'),
+  };
 }
 
 /** Reconstruct the last five thoughts from the current display snapshot, without caching past a forget. */
@@ -307,14 +308,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
       };
     }
   }
-  if (resting) {
-    return {
-      kind: 'resting',
-      tone: 'warn',
-      label: t('Resting', '休息中'),
-      detail: t('Currently resting; incoming messages are saved.', '当前正在休息，收到的消息会自动保存。'),
-    };
-  }
+  if (resting) return restingStatus();
   return {
     kind: 'idle',
     tone: '',
@@ -451,8 +445,8 @@ export function computeRoomReplyStatus({
       tone: 'warn',
       label: t('Paused', '已暂停'),
       detail: hasUnrepliedIncoming
-        ? t('Message saved for when thinking resumes.', '消息已保存，恢复思考后处理。')
-        : t('New messages are saved now and processed when thinking resumes.', '新消息会先保存，恢复思考后处理。'),
+        ? t('Message saved until thinking resumes.', '消息已保存，恢复后处理')
+        : t('New messages are saved until thinking resumes.', '新消息会保存，恢复后处理'),
     };
   }
 
@@ -573,7 +567,7 @@ export function computeRoomReplyStatus({
           kind: 'no_reply',
           tone: 'muted',
           label: t('No reply in this room', '本房间暂未回复'),
-          detail: t('No reply is recorded for this room in that thought.', '本轮没有这个房间的回复记录。'),
+          detail: '',
         };
       }
     }
@@ -589,10 +583,10 @@ export function computeRoomReplyStatus({
       return {
         kind: 'received',
         tone: 'info',
-        label: t('Received · waiting', '已收到，等待处理'),
+        label: t('Message saved', '消息已保存'),
         detail: resting
-          ? t('Message saved while resting; they will read it when they wake.', '消息已保存，当前正在休息，醒来后会阅读。')
-          : t('Message saved and waiting for the next thought.', '消息已保存，等待进入下一轮思考。'),
+          ? t('They’re resting and will catch up when they wake.', '正在休息，醒来后会看到')
+          : t('Waiting for the next thought.', '等待下一轮思考'),
       };
     }
 
@@ -605,14 +599,7 @@ export function computeRoomReplyStatus({
     };
   }
 
-  if (resting) {
-    return {
-      kind: 'resting',
-      tone: 'warn',
-      label: t('Resting', '休息中'),
-      detail: t('Currently resting; messages sent here are saved for later.', '当前正在休息，发送的消息会保存并在醒来后处理。'),
-    };
-  }
+  if (resting) return restingStatus();
 
   return {
     kind: 'idle',

@@ -27,9 +27,10 @@ async function run(width, lang, colorScheme) {
     window.open = (...args) => { window.lastOpened = args; };
     window.EventSource = class {
       constructor() {
-        queueMicrotask(() => this.onmessage?.({ data: JSON.stringify({
-          type: 'snapshot', connected: true, status: {}, items: [],
-        }) }));
+        window.snapshot = (status = {}, items = []) => this.onmessage?.({ data: JSON.stringify({
+          type: 'snapshot', connected: true, status, items,
+        }) });
+        queueMicrotask(() => window.snapshot());
       }
       close() {}
     };
@@ -253,6 +254,12 @@ async function run(width, lang, colorScheme) {
     assert.ok(bounds.y >= 0 && bounds.y + bounds.height <= tabs.y, 'pursuits precede the activity tabs');
     assert.ok(latest.y + latest.height <= page.viewportSize().height, 'the latest activity title still fits on the first screen');
     await capture('now');
+    await page.evaluate(() => window.snapshot({ paused: true }));
+    const paused = page.locator('.now-preview [data-reply-kind="paused"]');
+    await assertIconAligned(paused);
+    assert.ok(await paused.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await page.evaluate(() => window.snapshot());
+    await paused.waitFor({ state: 'detached' });
     const project = pursuits.locator('.now-project').last();
     const summary = project.locator('summary');
     assert.ok(await summary.getByText(overview.status.pursuits[1].title).isVisible());
@@ -348,6 +355,26 @@ async function run(width, lang, colorScheme) {
     assert.ok(picker.x < body.x && body.x < send.x && Math.abs(picker.y - send.y) < 4 && Math.abs(body.y - send.y) < 4);
     assert.doesNotMatch(await page.locator('.thread-head').innerText(), /Account 1|账号 1/);
     await capture('local');
+    const notice = page.locator('.thread-body [role=status][data-reply-kind]');
+    await page.evaluate(() => window.snapshot({}, [{ kind: 'embodiment', embodiment: { resting: true } }]));
+    await assertIconAligned(notice.filter({ hasText: txt('Resting', '休息中') }));
+    assert.ok(await notice.evaluate(el => {
+      const box = el.getBoundingClientRect(), parent = el.parentElement.getBoundingClientRect();
+      const label = el.querySelector('strong').getBoundingClientRect(), detail = el.querySelector('.small').getBoundingClientRect();
+      return Math.abs(box.left + box.right - parent.left - parent.right) < 2
+        && box.width < parent.width && detail.left - label.right < 20 && el.scrollWidth <= el.clientWidth;
+    }), 'short status stays centered with its explanation nearby');
+    await capture('resting');
+    await page.evaluate(() => window.snapshot({ busy: { runId: 'run-1234567890abcdef1234567890abcdef', stage: 'thinking' } }));
+    await assertIconAligned(notice.filter({ has: page.locator('summary') }));
+    await notice.locator('summary').press('Enter');
+    await notice.locator('.tech-field code').waitFor();
+    assert.ok(await notice.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1));
+    await page.evaluate(() => window.snapshot({ health: { state: 'budget_exhausted', resumesAt: Date.now() + 60000 } }));
+    await notice.locator('a[href="#/config/limits"]').waitFor();
+    assert.ok(await notice.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1));
+    await page.evaluate(() => window.snapshot());
+    await notice.waitFor({ state: 'detached' });
     await page.locator('.thread-head summary').press('Enter');
     await page.locator('.message-record time').first().waitFor();
     assert.equal(await page.locator('.message-record time').count(), localMessages.length);
@@ -383,6 +410,10 @@ async function run(width, lang, colorScheme) {
     failNextOverview = true;
     await page.evaluate(() => window.dispatchEvent(new Event('online')));
     await page.locator('.refresh-error').waitFor();
+    assert.ok(await page.locator('.refresh-error').evaluate(el => {
+      const message = el.querySelector('span').getBoundingClientRect(), retry = el.querySelector('button').getBoundingClientRect();
+      return el.scrollWidth <= el.clientWidth && (retry.top >= message.bottom || retry.left - message.right < 24);
+    }), 'retry stays beside or below the message');
     assert.equal(await page.locator('.thread-stream, .thread-dock, .conversation-row').count(), 0);
     await page.keyboard.press('Enter');
     await page.locator('.refresh-error button').click();

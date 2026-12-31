@@ -98,8 +98,8 @@ button.feed-more { background: none; border: 0; box-shadow: none; padding: var(-
 .feed-facts > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--space-compact); padding: var(--space-hairline) var(--space-control); background: var(--panel-2); border-radius: var(--radius-chip); font-size: var(--type-micro); overflow-wrap: anywhere; }
 .feed-facts dt { color: var(--muted); }
 .feed-facts dd { margin: 0; }
-.feed-note.alert { margin: var(--space-item) 0 var(--space-control); padding: var(--space-item) var(--space-row) var(--space-tight) var(--space-control); border: 1px solid color-mix(in srgb, var(--bad) 28%, transparent); border-left: 3px solid var(--bad); border-radius: var(--radius-field); background: var(--bad-soft); }
-.feed-note.alert .feed-note-icon { background: transparent; color: var(--bad); }
+.feed-note.alert { margin: var(--space-item) 0 var(--space-control); padding: var(--space-item) var(--space-row) var(--space-tight) var(--space-control); }
+.feed-note.alert .feed-note-icon { background: transparent; color: var(--notice-ink); }
 .feed-note.alert .feed-prose { color: var(--text); }
 .feed-note.alert .feed-facts > div { background: var(--panel); }
 

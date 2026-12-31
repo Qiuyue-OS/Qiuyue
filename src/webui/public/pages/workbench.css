@@ -184,8 +184,7 @@
 .quarantine .compact-list-item { overflow-wrap: anywhere; }
 .quarantine .compact-list-item p { margin: var(--space-compact) 0; }
 .quarantine .compact-list-item .row > .row { margin-inline-start: auto; }
-.health-panel .alert-banner { flex-wrap: wrap; }
-.health-panel .alert-banner > .spacer { flex-basis: 216px; min-width: 0; }
+.health-panel .alert-banner > .spacer { flex: initial; }
 .health-panel .alert-banner > .row { gap: var(--space-compact); }
 .health-panel .alert-banner button { min-height: 34px; padding-inline: var(--space-field); }
 .health-check-title { margin-bottom: var(--space-control); }

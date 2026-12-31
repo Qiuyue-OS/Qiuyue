@@ -9,7 +9,7 @@ import { useUnsavedChanges } from '../navigation.js';
 import { useCurrentLive, useForgetRevision } from './chronicle.js';
 import { runtimeState } from '../runtime-state.js';
 import { AppViewModal, buildLocalChatInstance } from './apps.js';
-import { LocalChatComposer, ReplySummary, ThoughtXray, useChatScroll } from '../local-chat.js';
+import { LocalChatComposer, ReplyStatus, ThoughtXray, useChatScroll } from '../local-chat.js';
 import { computeRoomReplyStatus } from '../reply-status.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { nonempty, ReadNotice, sameConversation, useProjection, validConversation, validTime } from '../projection.js';
@@ -424,9 +424,7 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
       ${search && html`<input type="search" class="thread-search" autoFocus value=${query}
         aria-label=${t('Search loaded messages', '搜索已加载的消息')} placeholder=${t('Search loaded messages', '搜索已加载的消息')}
         onInput=${e => setQuery(e.currentTarget.value)} />`}
-      ${showStatus && html`<div class=${`local-chat-status tone-${status.tone || 'neutral'}`} data-reply-kind=${status.kind} role="status">
-        <${ReplySummary} status=${status} busy=${live?.status?.busy} />
-      </div>`}
+      ${showStatus && html`<${ReplyStatus} status=${status} busy=${live?.status?.busy} />`}
       ${!page ? html`<${ReadNotice} error=${history.error} retry=${history.reload} />`
         : html`<div class="thread-middle">
           <div class="thread-stream" role="log" tabindex="0" aria-label=${t('Messages', '聊天记录')}

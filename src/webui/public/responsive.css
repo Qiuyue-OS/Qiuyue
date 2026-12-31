@@ -168,7 +168,6 @@
   .overview-metrics a strong { font-size: var(--type-title); }
   .overview-now { gap: var(--space-row); }
   .attention-item { padding: var(--space-item) var(--space-field); }
-  .attention-item > svg { display: none; }
   .setup-next { gap: var(--space-control); }
   .onboarding-card { padding: var(--space-field); }
   .stats { gap: var(--space-item); }

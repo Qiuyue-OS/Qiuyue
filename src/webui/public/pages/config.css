@@ -31,17 +31,6 @@
 .toc button:hover:not(:disabled) { background: var(--panel-2); color: var(--text); }
 .toc button.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 
-.update-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: var(--space-field);
-  padding: var(--space-field) var(--space-group);
-  border-radius: var(--radius-card);
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
-  background: var(--accent-soft);
-}
 .desktop-settings > .note, .desktop-settings details { margin-top: var(--space-row); }
 .desktop-settings .desktop-switches { padding: var(--space-tight) 0 var(--space-card); border-bottom: 1px solid var(--line); }
 .desktop-settings .desktop-switches .switch { flex-direction: row-reverse; justify-content: space-between; }

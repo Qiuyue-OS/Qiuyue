@@ -194,7 +194,6 @@ export function NowPage(props) {
       <section>
         <header><h2>${t('Recent chat', '最近对话')}</h2>
           <${Link} to="#/conversations">${t('All conversations', '全部会话')}<//></header>
-        ${state.paused && state.ready && html`<p class="muted small">${t('Messages are saved until thinking resumes.', '暂停期间仍可留言，恢复运行后再处理。')}</p>`}
         ${!state.ready && !stale && html`<a class="now-service" href="#/overview">${state.label} · ${t('Check status', '查看运行状态')}</a>`}
         ${local ? html`<${ConversationsPage} ...${props} preview discussion=${{ starter, setShared }} />`
           : html`<a class="now-service" href="#/apps">${t('Set up Local Chat', '设置本地对话')}</a>`}
