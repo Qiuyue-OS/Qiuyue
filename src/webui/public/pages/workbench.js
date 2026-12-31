@@ -849,7 +849,7 @@ function QuarantinedMessages({ list, daemonRunning, refresh }) {
       const updated = await api(quarantinePath + '/' + decision, { method: 'POST', body: { id }, sensitive: true, timeout: 20_000 });
       if (!active.current) return;
       list.set(updated);
-      toast(decision === 'retry' ? t('Message queued again.', '消息已重新排队。') : t('Message dismissed.', '已忽略这条消息。'), 'ok');
+      toast(decision === 'retry' ? t('Message queued again', '消息已重新排队') : t('Message dismissed', '已忽略这条消息'), 'ok');
     } catch {
       // A lost response and another operator's decision can look alike.
       // Check membership without repeating the write or exposing a server error.

@@ -149,6 +149,15 @@ async function run(width, height, colorScheme) {
     await page.locator('.confirm-choice .danger').click();
     await row.waitFor({ state: 'detached' });
     assert.equal(store.event(event.id).status, 'dismissed');
+    const notice = page.locator('.toast.ok', { hasText: '已忽略这条消息' });
+    await notice.locator('.toast-mark[aria-hidden="true"]').waitFor();
+    assert.ok(await notice.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      const belowNav = rect.top >= document.querySelector('.topbar').getBoundingClientRect().bottom;
+      const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return belowNav && rect.left >= 0 && rect.right <= innerWidth && hit && !el.contains(hit);
+    }), 'Passive feedback stays below navigation and lets clicks through');
+    await capture('notifications');
 
     await page.goto(base + '/#/persona/file');
     const versions = page.getByRole('button', { name: '刷新历史版本' });

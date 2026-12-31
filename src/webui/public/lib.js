@@ -116,10 +116,26 @@ export function toast(text, kind = 'info') {
   return dismiss;
 }
 export const failed = error => toast(error?.message ?? error, 'error');
+
+const toastMarks = {
+  ok: 'm5.5 10 3 3 6-6',
+  info: 'M10 6h.01M10 9v5',
+  warn: 'M10 5.5v5M10 14h.01',
+  error: 'M7 7l6 6M13 7l-6 6',
+};
+
 export function Toasts() {
   const [items, setItems] = useState([]);
   useEffect(() => { toastListeners.add(setItems); return () => toastListeners.delete(setItems); }, []);
-  return html`<div class="toasts" role="status" aria-live="polite">${items.map(item => html`<div key=${item.id} class=${`toast ${item.kind}`}>${item.text}</div>`)}</div>`;
+  return html`<div class="toasts" role="status" aria-live="polite" aria-atomic="false">
+    ${items.map(item => html`<div key=${item.id} class=${`toast ${item.kind}`}>
+      <svg class="toast-mark" viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="10" cy="10" r="9.5" fill="currentColor" />
+        <path d=${toastMarks[item.kind] ?? toastMarks.info} />
+      </svg>
+      <span>${item.text}</span>
+    </div>`)}
+  </div>`;
 }
 
 // --- formatting ---
