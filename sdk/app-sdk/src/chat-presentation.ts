@@ -32,6 +32,8 @@ export interface AppChatPresentation {
     textField?: string;
     drawingField?: string;
     imageMarkers?: string[];
+    /** Optional read-only command for expired received image URLs. */
+    refreshCommand?: string;
     /** A reference in the same conversation. The marker may contain {id}. */
     reply?: { kind: string; idField: string; marker?: string };
     /** Select fields from a structured part or a JSON object inside it. */
@@ -60,6 +62,8 @@ export interface AppChatPresentation {
 }
 
 export interface ChatAttachment {
+  /** Image selected from the typed segment array, before separate attachments. */
+  segment?: boolean;
   kind: 'image' | 'audio' | 'video' | 'file';
   filename?: string;
   mimeType?: string;
@@ -128,11 +132,15 @@ export function validateChatPresentation(value: unknown): AppChatPresentation {
   }
   if (data.segments !== undefined) {
     const s = object(data.segments, 'segments', ['path', 'kindField', 'imageKinds', 'imageFields', 'textKind', 'textField',
-      'drawingField', 'imageMarkers', 'reply', 'card']);
+      'drawingField', 'imageMarkers', 'refreshCommand', 'reply', 'card']);
     for (const key of ['path', 'kindField']) string(s[key], key, field);
-    if (s.imageKinds !== undefined || s.imageFields !== undefined || s.drawingField !== undefined || s.imageMarkers !== undefined) {
+    if (s.imageKinds !== undefined || s.imageFields !== undefined || s.drawingField !== undefined
+      || s.imageMarkers !== undefined || s.refreshCommand !== undefined) {
       array(s.imageKinds, 'imageKinds', token);
       array(s.imageFields, 'imageFields');
+    }
+    if (s.refreshCommand !== undefined) {
+      string(s.refreshCommand, 'refreshCommand', name => /^read[._-][a-z0-9][a-z0-9._-]{0,57}$/.test(name));
     }
     if (s.reply !== undefined) {
       const r = object(s.reply, 'reply', ['kind', 'idField', 'marker']);
@@ -212,7 +220,7 @@ export function chatAttachments(p: AppChatPresentation, payload: unknown): ChatA
     for (const part of segments) {
       if (!s.imageKinds.includes(text(part, s.kindField) ?? '')) continue;
       const url = s.imageFields.map(path => target(p, text(part, path))).find(Boolean);
-      result.push({ kind: 'image', target: url });
+      result.push({ kind: 'image', target: url, segment: true });
       if (result.length === 10) break;
     }
   }

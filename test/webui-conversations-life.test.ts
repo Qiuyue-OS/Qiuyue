@@ -2203,3 +2203,60 @@ test('declared segments render retained replies, cards, and scoped image preview
     assert.deepEqual(missing.replyTo, { id: '-8', text: '', speakerName: null });
   } finally { await env.close(); }
 });
+
+test('expired segment images refresh once through the bound read-only App, with host and deletion checks', async () => {
+  const stored = 'https://gchat.qpic.cn/pic?sig=old';
+  const fresh = 'https://gchat.qpic.cn/pic?sig=fresh';
+  let returned = fresh;
+  let forget = false;
+  let requests = 0;
+  const calls: string[][] = [];
+  const env = await createEnv({ async fetchConversationImage(url, options) {
+    requests++;
+    options.checkUrl!(new URL(url));
+    if (url === stored) throw new Error('HTTP 400');
+    assert.equal(url, fresh);
+    return { url, data: Buffer.from('GIF89a'), type: 'image/gif' };
+  } });
+  const db = new DatabaseSync(env.dbPath);
+  const server = await serveControl(join(env.dir, 'control.sock'), request => {
+    if (request.args[0] !== 'apps' || request.args[1] !== 'manage') return {};
+    calls.push(request.args);
+    if (forget) db.exec("DELETE FROM events WHERE id='e:stale'");
+    return { url: returned };
+  }, undefined, { configPath: env.configPath, database: env.dbPath });
+  try {
+    enableQq(env);
+    const path = join(env.dir, 'apps', 'snowluma', 'app.json');
+    const app = JSON.parse(readFileSync(path, 'utf8'));
+    app.chatPresentation.segments.refreshCommand = 'read_preview';
+    writeFileSync(path, JSON.stringify(app));
+    const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
+    insertEvent(db, { id: 'e:stale', at: 100, conversation, actor: personRef('qq', '34567'), text: '[image]',
+      source: { instance: 'qq_main', conversation, own: false },
+      payload: { message: [{ type: 'image', data: { url: stored } }] } });
+    const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
+    const res = await env.req('/api/conversations/' + key + '/messages');
+    const url = res.json.items[0].media[0].url;
+    assert.equal(calls.length, 0);
+    assert.equal((await env.req(url)).status, 200);
+    assert.equal(requests, 2);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0]!.slice(0, 6), ['apps', 'manage', '--read-only', '--expect-app', 'snowluma', '--expect-binding']);
+    assert.ok(calls[0]![6]);
+    assert.deepEqual(calls[0]!.slice(7, 9), ['qq_main', 'read_preview']);
+    assert.deepEqual(JSON.parse(calls[0]![9]!), { eventId: 'e:stale', index: 0 });
+    returned = 'https://untrusted.invalid/pic';
+    assert.equal((await env.req(url)).status, 404);
+    assert.equal(requests, 3);
+    returned = fresh;
+    forget = true;
+    assert.equal((await env.req(url)).status, 404);
+    assert.equal(requests, 4);
+  } finally {
+    server.closeClients();
+    await server[Symbol.asyncDispose]();
+    db.close();
+    await env.close();
+  }
+});

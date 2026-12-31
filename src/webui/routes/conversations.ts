@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { appInstanceBinding } from '../../app-manager.js';
 import { loadAppManifestFromDir } from '../../app-manifest.js';
 import {
   ConversationNotFoundError,
@@ -13,11 +14,11 @@ import { checkConversationImageUrl, conversationImageTarget, effectivePresentati
 import { hash } from '../files.js';
 import type { publicFetch } from '../../web.js';
 import type { Routes } from './registry.js';
-import { decoded, HttpError } from './http.js';
+import { decoded, HttpError, isPlainObject } from './http.js';
 import { type Services, drawingDirectory } from './context.js';
 import { LOCAL_IMAGE_LIMIT, localImageType } from './local-chat.js';
 
-type ConversationsContext = Pick<Services, 'current' | 'files' | 'paths' | 'reader' | 'allKnownSecrets'> & {
+type ConversationsContext = Pick<Services, 'current' | 'files' | 'paths' | 'reader' | 'allKnownSecrets' | 'callDaemon'> & {
   fetchConversationImage: typeof publicFetch;
 };
 
@@ -81,11 +82,26 @@ export function registerConversations(routes: Routes, ctx: ConversationsContext)
         const scope = imageScope(hash(ctx.files.configText()), ctx.reader().forgetRevision());
         const target = conversationImageTarget(ctx.paths().database, scope, key, tuple, token, presentation);
         if (!target) throw missing;
-        return { target, presentation };
+        return { ...target, presentation };
       };
-      const { target, presentation } = resolveImage();
-      const { data } = await ctx.fetchConversationImage(target, {
+      const { target, presentation, refresh } = resolveImage();
+      const download = (address: string) => ctx.fetchConversationImage(address, {
         checkUrl: url => checkConversationImageUrl(presentation, url), timeoutMs: 10_000, maxBytes: LOCAL_IMAGE_LIMIT,
+      });
+      const { data } = await download(target).catch(async error => {
+        // Only the running App can renew a platform URL. Pass an authenticated
+        // event reference, never a caller-supplied platform ID or URL.
+        const command = presentation.segments?.refreshCommand;
+        if (!command || !refresh || !(error instanceof Error) || !/^HTTP (400|401|403|404|410)$/.test(error.message)
+          || resolveImage().target !== target) throw missing;
+        const refreshed = await ctx.callDaemon({ args: [
+          'apps', 'manage', '--read-only', '--expect-app', instance.app, '--expect-binding',
+          appInstanceBinding(config, instanceId), instanceId, command, JSON.stringify(refresh),
+        ] });
+        if (!isPlainObject(refreshed) || typeof refreshed.url !== 'string' || refreshed.url.length > 8192
+          || refreshed.url === target || resolveImage().target !== target) throw missing;
+        checkConversationImageUrl(presentation, new URL(refreshed.url));
+        return download(refreshed.url);
       });
       const mime = localImageType(data);
       if (!mime || resolveImage().target !== target) throw missing;

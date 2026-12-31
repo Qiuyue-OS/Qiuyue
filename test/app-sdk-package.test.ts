@@ -231,6 +231,7 @@ test('chat presentation validates static selectors, avatar templates and image o
   for (const chatPresentation of [
     { ...rules, imageHosts: ['*.example.org'] },
     { ...rules, avatars: { user: 'https://{id}.example.org/file' } },
+    { ...rules, segments: { ...rules.segments, refreshCommand: 'send_image' } },
     { ...rules, avatars: { user: 'https://unlisted.example.org/{id}' } },
     { ...rules, attachments: { path: 'post.blocks' } },
     { ...rules, segments: { ...rules.segments, imageFields: ['__proto__.url'] } },

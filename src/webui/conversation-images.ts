@@ -70,6 +70,7 @@ export function conversationImageTarget(dbPath: string, scope: string, key: stri
   const [, ref, role, source, id, rowid, index] = match;
   let target: string | undefined;
   let eventId: string | undefined;
+  let refresh: { eventId: string; index: number } | undefined;
   if (source === 'id') {
     target = chatAvatarTarget(presentation, role === 'group' ? 'group' : 'user', accountId, id!, type);
   } else {
@@ -87,13 +88,17 @@ export function conversationImageTarget(dbPath: string, scope: string, key: stri
       } else if (ref!.startsWith('card-')) {
         target = chatSegmentContent(presentation, payload, '').cards[Number(index)]?.target;
       } else {
-        target = chatAttachments(presentation, payload)[Number(index)]?.target;
+        const attachment = chatAttachments(presentation, payload)[Number(index)];
+        target = attachment?.target;
+        if (attachment?.segment && presentation.segments?.refreshCommand) refresh = { eventId, index: Number(index) };
       }
     } finally {
       db.close();
     }
   }
-  if (target && imagePath(scope, key, presentation, ref!, target, eventId) === `/api/conversations/${key}/images/${token}`) return target;
+  if (target && imagePath(scope, key, presentation, ref!, target, eventId) === `/api/conversations/${key}/images/${token}`) {
+    return { target, refresh };
+  }
 }
 
 export function checkConversationImageUrl(presentation: AppChatPresentation, url: URL) {

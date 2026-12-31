@@ -259,6 +259,7 @@ Declare replies and shared cards under `chatPresentation` when the App uses type
 
 - `reply.idField` selects a string or integer message ID within the same conversation. WebUI looks up the retained original and shows an excerpt or image. Use `marker` only for placeholders the App adds to the stored text. A reply marker can include `{id}`.
 - `card.dataField` selects an object or a JSON-encoded object of up to 65,536 characters. Omit it to read the segment itself. Each list of paths gives alternatives in priority order. A card needs a title. WebUI examines up to four card segments per message and keeps the original text when parsing fails.
+- For expiring image URLs, set `segments.refreshCommand` to a read-only command such as `read_image_url`. After HTTP 400, 401, 403, 404 or 410, WebUI asks the daemon to pass `{ eventId, index }` to the bound App Instance. Check the retained event, conversation and zero-based image index before returning `{ url }`. Return `null` if the image cannot be verified. WebUI rechecks the source and event, retries once and does not persist the new URL.
 - Received covers use the same `imageHosts` rules as chat images. Only HTTPS links on exact `linkHosts` without credentials, custom ports, query strings or fragments open on click. A card without an eligible link still shows its content.
 
 ### Declarative traits

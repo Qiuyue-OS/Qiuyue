@@ -259,6 +259,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 
 - `reply.idField` 指向同一会话内的字符串或整数消息 ID。WebUI 从保留的原消息中提取摘要或图片。只有应用在存储文本中生成占位符时才需要设置 `marker`，引用占位符可以包含 `{id}`。
 - `card.dataField` 指向对象或长度不超过 65,536 个字符的 JSON 对象字符串。省略时直接读取消息段。每组路径按顺序选择首个有效字段。卡片需要标题。每条消息最多解析四个卡片段，解析失败时保留原文。
+- 若图片地址会失效，可在 `segments.refreshCommand` 声明只读命令（例如 `read_image_url`）。原地址返回 HTTP 400、401、403、404 或 410 时，WebUI 通过守护进程向同一应用实例传入 `{ eventId, index }`。应用按历史事件核对会话及第 `index` 张图片（从 0 开始），确认后返回 `{ url }`，否则返回 `null`。WebUI 仍校验图片来源和保留状态，只重试一次，不保存新地址。
 - 收到的卡片封面沿用聊天图片的 `imageHosts` 规则。点击卡片时，只能打开主机与 `linkHosts` 精确匹配、没有凭据、自定义端口、查询串和片段的 HTTPS 链接。没有可用链接时仍展示卡片内容。
 
 ### 声明式特征（`traits`）

@@ -513,7 +513,7 @@ export class WebUi {
       current, paths, reader, mirror, allKnownSecrets, callDaemon, control,
       streams: this.streams,
     });
-    registerConversations(routes, { current, files, paths, reader, allKnownSecrets, fetchConversationImage: this.fetchConversationImage });
+    registerConversations(routes, { current, files, paths, reader, allKnownSecrets, callDaemon, fetchConversationImage: this.fetchConversationImage });
     registerMemory(routes, {
       current, reader, control,
       redactions: () => [...allKnownSecrets(), this.token],
