@@ -194,13 +194,14 @@ async function run(lang, width, theme, local) {
     const receipt = await (await backup).json();
     assert.ok(receipt.manifest?.createdAt);
     await page.locator('.overview-tools [role=status] div').waitFor();
-    await page.locator('.overview-tools a').click({ trial: true });
+    assert.equal(await page.locator('.overview-tools a').count(), 0);
     assert.equal(count('/api/backup'), 1);
     assert.equal(count('/api/backups'), 0);
     await inspect('backed-up');
-    await page.getByRole('link', { name: pick('Migrate & restore', '迁移与恢复') }).click();
-    await page.locator('.health-panel').waitFor();
-    assert.equal(new URL(page.url()).hash, '#/workbench/health');
+    if (await page.locator('.nav-trigger').isVisible()) await page.locator('.nav-trigger').click();
+    await page.getByRole('link', { name: pick('Backup & restore', '备份与恢复') }).click();
+    await page.locator('.backups-panel .snapshot-row').first().waitFor();
+    assert.equal(new URL(page.url()).hash, '#/backups');
     await page.goto(base + '/#/models/main');
     const endpoints = page.locator('.model-editor:visible .endpoint-choices');
     const manual = endpoints.getByRole('button', { name: pick('Custom', '自定义接口'), exact: true });

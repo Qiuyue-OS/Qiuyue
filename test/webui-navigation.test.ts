@@ -12,7 +12,7 @@ test('Now and Memory are daily pages, people stay within Memory, legacy links st
     ['now', 'conversations', 'chronicle', 'gallery', 'memories', 'apps'],
     ['overview'],
     ['models', 'persona', 'config'],
-    ['analytics', 'workbench'],
+    ['analytics', 'workbench', 'backups'],
   ]);
   const people = parseRoute('#/memories/people');
   assert.equal(people.entryId, 'memories');

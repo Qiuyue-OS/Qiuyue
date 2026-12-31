@@ -774,7 +774,7 @@ test('X-Ray labels invocations without inferring a receipt and clears retained t
     assert.doesNotMatch(visible, /Sent|Responded|__send_message|local:desk|run-|remember/);
     assert.doesNotMatch(visible, /desk|other|Technical details/);
     for (const n of [1, 2]) assert.ok(visible.includes('Send message · Local Chat · Account ' + n));
-    assert.equal(Boolean(card.querySelector('a[href="#/workbench/health"]')), card.getAttribute('data-outcome') === 'unknown');
+    assert.equal(Boolean(card.querySelector('a[href="#/workbench/health/receipts"]')), card.getAttribute('data-outcome') === 'unknown');
   }
   await show(rows, { instanceMeta, forgetRevision: { dbId: 'b', forgetSeq: 0 } });
   assert.doesNotMatch(root.textContent!, /Old note|Search memories/);

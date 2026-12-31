@@ -259,7 +259,6 @@ export function InlineSecretControl({
         }}>
         <${Icon} name="key" />${open ? t('Hide input', '收起') : isSet ? t('Replace secret', '更换密钥') : t('Enter secret', '填写密钥')}
       </button>` : html`<span class="muted">${t('Managed by environment', '由外部环境变量托管')}</span>`}
-      <a href="#/models/credentials" class="small">${t('Manage credentials ↗', '凭据管理 ↗')}</a>
     </div>
     ${open && !isReadOnly ? html`<div class="inline-secret-box">
       ${isSet && users ? html`<div class="small warn">${t(`Used by ${users}. Replacing this key affects every user.`, `用于 ${users}。更换将影响所有使用方。`)}</div>` : null}

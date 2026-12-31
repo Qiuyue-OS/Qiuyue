@@ -3,7 +3,7 @@ import { ShareCard } from '../life/share.js';
 import { distinctNames } from '../feed-model.js';
 import { TechnicalField } from '../technical-details.js';
 import { calendar, useForgetRevision } from './chronicle.js';
-import { useSection } from '../navigation.js';
+import { DetailLink, useSection } from '../navigation.js';
 import {
   ago, api, Badge, Card, confirmAction, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useRef, useState,
 } from '../lib.js';
@@ -409,7 +409,7 @@ function HabitEntry({ entry, scope, clock, onInspect, onAction, target }) {
     ${open && html`<div class="habit-body">
       <${Markdown} text=${entry.content} />
       <div class="row wrap small muted">
-        <a href=${`#/chronicle/${clock.day(entry.createdAt)}/${encodeURIComponent(entry.id)}`}>${t('View in life chronicle', '查看当时的生活记录')} →</a>
+        <${DetailLink} href=${`#/chronicle/${clock.day(entry.createdAt)}/${encodeURIComponent(entry.id)}`}>${t('View in life chronicle', '查看当时的生活记录')}<//>
         <span>${clock.moment(entry.createdAt)} · ${t('Importance', '重要度')} ${entry.importance} · ${t(plural(count, 'source', 'sources'), `${count} 条依据`)}</span>
         <div class="row wrap habit-actions">
           <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance & diffs', '溯源与版本')}</button>
@@ -563,7 +563,7 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
               <span class="muted small">
                 ${t(plural(entry.sourceCount, 'source', 'sources'), `${entry.sourceCount} 条依据`)}
                 · ${t(`recalled ${entry.recalled.spontaneous + entry.recalled.deliberate}×`, `回忆 ${entry.recalled.spontaneous + entry.recalled.deliberate} 次`)}
-                ${entry.supersededBy?.length ? html` · <button class="link small" onClick=${() => onInspect(entry.supersededBy[0])}>${t('Superseded →', '查看新版 →')}</button>` : null}
+                ${entry.supersededBy?.length ? html` · <button class="link small" onClick=${() => onInspect(entry.supersededBy[0])}>${t('Superseded', '查看新版')}</button>` : null}
               </span>
               <span class="spacer"></span>
               <button class="ghost tiny" onClick=${() => onInspect(entry.id)}>${t('Provenance & diffs', '溯源与版本')}</button>

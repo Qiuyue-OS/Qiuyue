@@ -848,7 +848,7 @@ function DrawingAppEndpoint({ form, profiles }) {
   return html`<${Card} title=${t('Drawing app endpoint', '画图应用接口')}
     actions=${html`<${FromProvider} profiles=${profiles.filter(profile => profile.api !== 'google-generative-ai')} onPick=${pick} />
       <button class="ghost" disabled=${tokenEnv === CHATGPT || conflict} onClick=${() => listModels(form, { id: 'drawing', name: 'drawing', api: 'openai-completions', baseUrl: curSettings.baseUrl, apiKeyEnv: tokenEnv }, setModels)}>${t('List models', '获取模型列表')}</button>
-      <a class="button ghost tiny" href="#/apps">${t('Manage in Apps ↗', '在应用页管理 ↗')}</a>`}>
+      <a class="button ghost tiny" href=${form.raw?.apps?.drawing != null ? '#/apps/active/drawing' : '#/apps/catalog/drawing'}>${t('Manage in Apps', '在应用页管理')}</a>`}>
     <p class="muted small">${conflict ? bindingConflict() : t('OpenAI-compatible image generation and editing endpoint.', '兼容 OpenAI 格式的生图与修图接口。')}</p>
     <div class="fields">
       <div class="field field-bool">
@@ -944,7 +944,8 @@ export function ModelsPage(props) {
   return html`
     <${PageHeader} title=${title}
       description=${t('Tests use the selected credential. Restart to apply saved changes.', '测试使用所选凭据。保存后重启生效。')}>
-      <a class="button ghost" href="#/workbench/eval">${t('Evaluate models', '模型评测')} ↗</a>
+      ${(!props.subtab || ['main', 'review'].includes(props.subtab)) && html`<a class="button ghost"
+        href=${props.subtab === 'review' ? '#/workbench/eval/review' : '#/workbench/eval'}>${t('Evaluate model', '模型评测')}</a>`}
     <//>
     <${ConfiguredModels} ...${props} />`;
 }

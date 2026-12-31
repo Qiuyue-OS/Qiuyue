@@ -305,7 +305,7 @@ export function ThoughtXray({ live, overview, onMemory, inspecting }) {
             [t('Thought ID', '思考编号'), card.runId],
             ...numberedFields(t('Event ID', '事件编号'), card.observationEventIds),
           ]} />
-          ${card.outcome === 'unknown' ? html`<a class="small" href="#/workbench/health">${t('Check action receipts →', '前往健康诊断核查回执 →')}</a>` : null}
+          ${card.outcome === 'unknown' ? html`<a class="small" href="#/workbench/health/receipts">${t('Check action receipts', '核查行动回执')}</a>` : null}
           ${card.outcome === 'turn_limit' ? html`<a class="small" href=${limit.href}>${limit.action}</a>` : null}
           <section class="thought-xray-recall">
             <h4>${t('Spontaneous recall', '自动唤醒的记忆')}</h4>
@@ -320,7 +320,7 @@ export function ThoughtXray({ live, overview, onMemory, inspecting }) {
                 'Semantic search is disabled. Enable embeddings to see spontaneous memory recall for each thought.',
                 '未启用向量检索，启用后可在此查看每轮自动唤醒的记忆。',
               )}</span>
-              <a href="#/models/embedding">${t('Configure →', '前往配置 →')}</a>
+              <a href="#/models/embedding">${t('Configure', '前往配置')}</a>
             </div>` : html`<span class="muted small">${t('No recall shown', '暂无召回记录')}</span>`}
           </section>
           <section>
@@ -412,7 +412,7 @@ export function ReplyStatus({ status, busy, overview = false, children }) {
       ${fields.some(([, value]) => value)
         ? html`<${TechnicalDetails} key=${busy.runId} group=${group} fields=${fields} summary=${summary} />` : summary}
       ${status.href ? html`<a href=${status.href}>${status.action}</a>` : null}
-      ${status.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
+      ${status.kind === 'unknown' ? html`<a href="#/workbench/health/receipts">${t('Check receipts', '核查回执')}</a>` : null}
       ${status.kind === 'error' ? html`<a href="#/overview/logs">${t('View logs', '查看日志')}</a>` : null}
       ${children}
     </div>

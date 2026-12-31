@@ -294,7 +294,7 @@ async function run(width, lang, colorScheme) {
       await page.getByRole('tab', { name, exact: true }).click();
       await page.getByRole('tab', { name, exact: true, selected: true }).waitFor();
       await page.locator('.now-day .chron-entry.is-fiction').waitFor();
-      assert.equal(await page.locator('.now-activity .now-link').getAttribute('href'), '#/chronicle/' + day);
+      assert.equal(await page.locator('.now-activity .detail-link').getAttribute('href'), '#/chronicle/' + day);
       assert.ok(reads.some(path => path.startsWith('/api/chronicle?') && path.includes('day=' + day)));
       assert.equal(await input.inputValue(), 'same room only');
       await capture(day);
@@ -480,7 +480,7 @@ async function run(width, lang, colorScheme) {
     assert.equal(await page.locator('.conversation-message:not(.mine) .message-author').innerText(), txt('Xiaoman', '小满'));
     await page.locator('.conversation-bubble').first().click();
     assert.equal(await page.locator('.message-record details[open]').count(), 0);
-    assert.ok(await page.locator('.message-record a[href="#/workbench/health"]').count());
+    assert.ok(await page.locator('.message-record a[href="#/workbench/health/receipts"]').count());
     if (mobile) await back();
     await row(0).click();
     await input.waitFor();

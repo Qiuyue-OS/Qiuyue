@@ -43,7 +43,7 @@ import { actionPageBounds, readActionDetail, readUnknownActions, redactActionTex
 import { estimateUsageCost, roundUsageCost, subscriptionEstimate, type PricingConfig } from './workbench.js';
 import { classifyError, isRecallStage, type RuntimeError } from './diagnostics.js';
 
-export type AnalyticsWindow = '24h' | '7d' | '30d';
+export type AnalyticsWindow = 'today' | '24h' | '7d' | '30d';
 
 export interface RecallStats {
   spontaneous: number;
@@ -372,11 +372,10 @@ function linkedPeersOf(adj: Map<string, Set<string>>, start: string): string[] {
   return [...visited].sort();
 }
 
-function emptyUsageReport(now: number, window: AnalyticsWindow, pricing?: PricingConfig): ModelUsageReport {
-  const spanMs = window === '30d' ? 30 * 86_400_000 : window === '7d' ? 7 * 86_400_000 : 86_400_000;
+function emptyUsageReport(now: number, since: number, window: AnalyticsWindow, pricing?: PricingConfig): ModelUsageReport {
   return {
     window,
-    since: now - spanMs,
+    since,
     until: now,
     total: 0,
     unclassified: 0,
@@ -1280,34 +1279,36 @@ export class LifeReader {
     }, []);
   }
 
-  /** Extended model usage analytics: 24h/7d/30d windows, daily/hourly series, purpose breakdown, cache-hit health, top requests, and optional cost estimates. */
-  modelUsage(now = Date.now(), options: { window?: AnalyticsWindow; pricing?: PricingConfig } = {}): ModelUsageReport {
-    const window: AnalyticsWindow = options.window === '7d' || options.window === '30d' ? options.window : '24h';
-    const pricing = options.pricing;
+  /** Extended model usage analytics: today/24h/7d/30d windows, daily/hourly series, purpose breakdown, cache-hit health, top requests, and optional cost estimates. */
+  modelUsage(now = Date.now(), options: { window?: AnalyticsWindow; pricing?: PricingConfig; timeZone?: string } = {}): ModelUsageReport {
+    const window: AnalyticsWindow = options.window === 'today' || options.window === '7d' || options.window === '30d' ? options.window : '24h';
+    const { pricing, timeZone = DEFAULT_TIME_ZONE } = options;
+    const days = window === '30d' ? 30 : window === '7d' ? 7 : 1;
+    const since = window === 'today' ? dayStartMs(now, timeZone) : now - days * 86_400_000;
     return this.read(db => {
-      const spanMs = window === '30d' ? 30 * 86_400_000 : window === '7d' ? 7 * 86_400_000 : 86_400_000;
-      const since = now - spanMs;
+      // Align the drill-down with the budget day, including repeated hours at DST changes.
+      const bucketKey = (at: number) => window === 'today' ? String(Math.floor((at - since) / 3_600_000))
+        : window === '24h' ? hourKey(at) : dayKey(at);
 
       // Build continuous time-series buckets for the requested window.
       const buckets = new Map<string, UsageSeriesPoint>();
       const bucketOrder: string[] = [];
-      if (window === '24h') {
+      if (window === '24h' || window === 'today') {
         const startHour = new Date(since);
-        startHour.setMinutes(0, 0, 0);
+        if (window === '24h') startHour.setMinutes(0, 0, 0);
         for (let t = startHour.getTime(); t <= now; t += 3_600_000) {
-          const key = hourKey(t);
+          const key = bucketKey(t);
           if (buckets.has(key)) continue;
           bucketOrder.push(key);
           buckets.set(key, {
             bucket: key,
-            label: `${String(new Date(t).getHours()).padStart(2, '0')}:00`,
+            label: window === 'today' ? recordClock(t, timeZone).slice(0, 5) : `${String(new Date(t).getHours()).padStart(2, '0')}:00`,
             startAt: t,
             endAt: t + 3_600_000,
             calls: 0, errors: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cacheHitRate: null, estimatedCost: null,
           });
         }
       } else {
-        const days = window === '30d' ? 30 : 7;
         const today = new Date(now);
         today.setHours(0, 0, 0, 0);
         for (let i = days - 1; i >= 0; i--) {
@@ -1371,7 +1372,7 @@ export class LifeReader {
         }
 
         const pBucket = purposeMap.get(normPurpose)!;
-        const bKey = window === '24h' ? hourKey(callAt) : dayKey(callAt);
+        const bKey = bucketKey(callAt);
         const seriesBucket = buckets.get(bKey);
 
         group.calls++;
@@ -1530,7 +1531,7 @@ export class LifeReader {
         topRequests,
         cacheHealth: { overallRate: totals.cacheHitRate, recentRate, baselineRate, delta, dropWarning, reason },
       };
-    }, emptyUsageReport(now, window, pricing));
+    }, emptyUsageReport(now, since, window, pricing));
   }
 
   listUnknownActions(query: UnknownActionQuery = {}, secrets?: readonly string[]) {

@@ -38,7 +38,7 @@ function Picture({ part, onPreview }) {
   if (!url || failed) return html`<span class="feed-image-missing"><${Icon} name="gallery" /><span><strong>${label}</strong><small>${url ? t('The image could not load; its link may have expired.', '图片未能加载，链接可能已失效。') : t('No preview is available for this image.', '这张图片暂时没有可用的预览。')}</small></span>${url ? html`<button class="ghost tiny" onClick=${() => { setAttempt(attempt + 1); setFailed(false); }}>${t('Retry', '重试')}</button>` : null}</span>`;
   return html`<button class="feed-picture" onClick=${() => onPreview({ url, label })} aria-label=${t('Enlarge image', '放大查看图片')}>
     <img key=${`${url}:${attempt}`} src=${url} alt=${label} loading="lazy" decoding="async" referrerPolicy="no-referrer" onError=${() => setFailed(true)} />
-    <span>${t('View image', '查看大图')} ↗</span>
+    <span>${t('View image', '查看大图')}</span>
   </button>`;
 }
 
@@ -86,7 +86,7 @@ function FeedEntry({ view, onPreview, onSaveReplay }) {
   const outgoing = message?.direction === 'outgoing';
   const long = view.text.length > 500;
   const seed = replaySeedFor(view);
-  const verify = view.state === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null;
+  const verify = view.state === 'unknown' ? html`<a href="#/workbench/health/receipts">${t('Check receipts', '核查回执')}</a>` : null;
   const timestamp = html`<time dateTime=${new Date(item.at).toISOString()} title=${time(item.at)}>${time(item.at, false)}</time>`;
   const replayBtn = seed ? html`<button type="button" class="feed-replay-btn" onClick=${() => onSaveReplay(seed)} title=${t('Save this moment to your private replay dataset', '将此刻保存为私密回放样本')}><${Icon} name="bookmark" />${t('Save as replay case', '存为回放用例')}</button>` : null;
   // An ordinary ending needs no badge; only what is unfinished or went wrong is named.
@@ -139,21 +139,38 @@ function dayLabel(at) {
   return date.toDateString() === today.toDateString() ? t('Today', '今天') : date.toDateString() === yesterday.toDateString() ? t('Yesterday', '昨天') : date.toLocaleDateString(t('en-US', 'zh-CN'), { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-export function ActivityFeed({ items, instanceMeta, compact = false, onExpand, connected = false, title, limit, actions }) {
+export function ActivityFeed({ items, recentActions = false, instanceMeta, compact = false, onExpand, connected = false, title, limit, actions, onReplaySaved }) {
   const [quiet, setQuiet] = useState(false);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState(recentActions ? 'actions' : 'all');
   const [preview, setPreview] = useState(null);
   const [replaySeed, setReplaySeed] = useState(null);
-  const shown = feedItems(items, { compact, quiet, filter, limit, instanceMeta });
   const visible = feedItems(items, { quiet, limit: Infinity, instanceMeta });
+  const since = Date.now() - 3_600_000;
+  const matches = (view, id) => id === 'actions'
+    ? view.item.type === 'action' && view.item.at > since
+    : id === 'all' || view.category === id;
+  const shown = compact ? feedItems(items, { compact, quiet, filter, limit, instanceMeta })
+    : visible.filter(view => matches(view, filter)).slice(0, limit ?? 120);
+  const filters = [
+    ['all', t('All', '全部动态')], ['messages', t('Conversations', '聊天消息')],
+    ['life', t('Life & thoughts', '生活与思考')], ['system', t('Runtime', '运行状态')],
+  ];
+  if (recentActions) filters.push(['actions', t('Actions in the last hour', '近一小时行动')]);
   let lastDay;
   const controls = compact
-    ? onExpand && html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <span>↗</span></button>`
+    ? onExpand && html`<button class="feed-all" onClick=${onExpand}>${t('View all', '查看全部')} <${Icon} name="next" /></button>`
     : html`<span class="feed-connection"><span class=${`dot ${connected ? 'ok' : 'warn'}`}></span>${connected ? t('Updating live', '动态实时更新中') : t('Waiting to reconnect', '等待重新连接')}</span>`;
   return html`<${Card} class=${`activity-feed ${compact ? 'compact' : ''}`}
     title=${html`<span class="feed-heading"><${Icon} name="pulse" />${title ?? (compact ? t('Recent moments', '最近发生') : t('Live moments', '实时动态'))}</span>`}
     actions=${[controls, actions]}>
-    ${!compact ? html`<div class="feed-toolbar"><div class="feed-filters" role="group" aria-label=${t('Filter events', '筛选动态')}>${[['all', t('All', '全部动态')], ['messages', t('Conversations', '聊天消息')], ['life', t('Life & thoughts', '生活与思考')], ['system', t('Runtime', '运行状态')]].map(([id, label]) => html`<button class=${filter === id ? 'active' : ''} aria-pressed=${filter === id} onClick=${() => setFilter(id)}>${label}<span>${visible.filter(view => id === 'all' || view.category === id).length}</span></button>`)}</div><label class="check"><input type="checkbox" checked=${quiet} onChange=${event => setQuiet(event.currentTarget.checked)} />${t('Include routine activity', '显示过程记录')}</label></div>` : null}
+    ${!compact && html`<div class="feed-toolbar">
+      <div class="feed-filters" role="group" aria-label=${t('Filter events', '筛选动态')}>
+        ${filters.map(([id, label]) => html`<button class=${filter === id ? 'active' : ''} aria-pressed=${filter === id}
+          onClick=${() => setFilter(id)}>${label}<span>${visible.filter(view => matches(view, id)).length}</span></button>`)}
+      </div>
+      <label class="check"><input type="checkbox" checked=${quiet} onChange=${event => setQuiet(event.currentTarget.checked)} />${t('Include routine activity', '显示过程记录')}</label>
+    </div>`}
+    ${filter === 'actions' && html`<p class="muted small">${t('Only actions in the recent live feed are shown.', '仅显示实时动态中保留的近一小时行动。')}</p>`}
     ${shown.length ? html`<ol class="moment-feed">${shown.flatMap(view => {
       const day = dayLabel(view.item.at), separate = !compact && day !== lastDay; lastDay = day;
       const entry = html`<${FeedEntry} key=${view.item.id} view=${view} onPreview=${setPreview} onSaveReplay=${setReplaySeed} />`;
@@ -162,6 +179,6 @@ export function ActivityFeed({ items, instanceMeta, compact = false, onExpand, c
     ${preview ? html`<${Modal} title=${t('Chat image', '聊天图片')} wide class="feed-lightbox" onClose=${() => setPreview(null)} footer=${/^https?:\/\//i.test(preview.url)
       ? html`<button type="button" class="link" onClick=${event => { event.stopPropagation(); openExternalUrl(preview.url); }}>${t('Open original image', '打开原图')} ↗</button>`
       : html`<a class="button ghost" href=${`${preview.url}?download=true`} download>${t('Download original', '下载原图')}</a>`}><img src=${preview.url} alt=${preview.label} referrerPolicy="no-referrer" /><//>` : null}
-    ${replaySeed ? html`<${ReplayCaptureModal} seed=${replaySeed} onClose=${() => setReplaySeed(null)} />` : null}
+    ${replaySeed ? html`<${ReplayCaptureModal} seed=${replaySeed} onSaved=${onReplaySaved} onClose=${() => setReplaySeed(null)} />` : null}
   <//>`;
 }

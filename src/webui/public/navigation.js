@@ -2,6 +2,10 @@ import { useLayoutEffect } from 'preact/hooks';
 import { Icon } from './icons.js';
 import { confirmAction, html, t, useState } from './lib.js';
 
+export function DetailLink({ href, children }) {
+  return html`<a class="detail-link" href=${href}>${children}<${Icon} name="next" /></a>`;
+}
+
 // These links change pages. Keep them separate from arrow-key tablists that switch views in place.
 export function PageSections({ route }) {
   const { page: current, sections } = route;

@@ -158,7 +158,6 @@
   .toc button { white-space: nowrap; padding: var(--space-control) var(--space-field); }
   .service-bar { padding: var(--space-group) var(--space-group) var(--space-field); }
   .service-meta { padding: 0 var(--space-group) var(--space-group); gap: var(--space-item) var(--space-group); }
-  .overview-tools a, .service-meta a:last-child { margin-left: 0; }
   .service-controls button { min-height: 40px; padding-inline: var(--space-item); }
   .service-controls .ui-icon { display: none; }
   .overview-head .tabs { max-width: 100%; }

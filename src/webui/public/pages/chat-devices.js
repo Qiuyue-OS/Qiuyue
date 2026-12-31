@@ -47,7 +47,7 @@ export function ChatDevicesPage() {
     <${PageHeader} title=${t('Linked browsers', '浏览器配对')} description=${t(
       'Use your private chat on another trusted browser without giving it access to the workbench.',
       '允许自己的其他浏览器使用默认私聊，不授予管理权限。')}>
-      <a class="button ghost" href="#/apps">${t('Apps & accounts', '应用与账号')}</a>
+      ${(!data || data.available) && html`<a class="button ghost" href="#/apps">${t('Apps & accounts', '应用与账号')}</a>`}
     <//>
     ${!data ? html`<${Loading} state=${state} />` : html`
       <${Card} title=${t('Connect your browser', '连接自己的浏览器')}>
@@ -73,7 +73,7 @@ export function ChatDevicesPage() {
           <p class="small muted">${t(
             'Codes expire in 5 minutes. For another machine, use your own secure tunnel to this local service. Do not expose the workbench to the internet.',
             '连接码 5 分钟内有效。跨设备请通过安全隧道连接本机服务，在对应地址打开 /chat。请勿将工作台暴露到公网。')}</p>
-        ` : html`<a href="#/apps">${t('Set up and start Local Chat first', '请先配置并启动本地对话')} ↗</a>`}
+        ` : html`<a href="#/apps">${t('Set up and start Local Chat first', '请先配置并启动本地对话')}</a>`}
       <//>
       <${Card} title=${t('Connected browsers', '已连接的浏览器')} subtitle=${t(
         'Access lasts up to 24 hours. Restarting the management service or restoring a snapshot ends it.',

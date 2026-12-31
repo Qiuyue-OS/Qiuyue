@@ -82,26 +82,29 @@ function LogDialog({ onClose }) {
   <//>`;
 }
 
-function Diagnostics({ live, instanceMeta, stale }) {
+function Diagnostics({ live, instanceMeta, stale, recentActions }) {
   const [open, setOpen] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const onSaved = () => setSaved(true);
   const viewLog = html`<button type="button" class="ghost tiny" aria-haspopup="dialog" onClick=${() => setOpen(true)}>
     <${Icon} name="prompt" />${t('View raw log', '查看原始日志')}
   </button>`;
   return html`
     ${stale ? html`<div class="row">${viewLog}</div>` : html`
       <${ActivityFeed} title=${t('Live diagnostics', '实时诊断')} actions=${viewLog}
+        recentActions=${recentActions} onReplaySaved=${onSaved}
         instanceMeta=${instanceMeta} items=${live.items} connected=${live.connected} />
-      <${StoredRecentEvents} />`}
+      ${saved && html`<div class="row"><a href="#/workbench/replay">${t('View replay drafts', '查看回放样本')}</a></div>`}
+      <${StoredRecentEvents} onSaved=${onSaved} />`}
     ${open && html`<${LogDialog} onClose=${() => setOpen(false)} />`}`;
 }
 
-function StoredRecentEvents() {
+function StoredRecentEvents({ onSaved }) {
   const state = useAsync(signal => api('/api/events/recent?limit=12', { signal }));
   const [seed, setSeed] = useState(null);
   if (!state.data) return html`<${Loading} state=${state} />`;
   const items = state.data?.items ?? [];
-  return html`<${Card} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${t('Recorded events', '已保存事件')}</span>`}
-    actions=${html`<a class="button ghost tiny" href="#/workbench/replay">${t('Replay drafts ↗', '回放样本集 ↗')}</a>`}>
+  return html`<${Card} title=${html`<span class="feed-heading"><${Icon} name="pulse" />${t('Recorded events', '已保存事件')}</span>`}>
     ${items.length ? html`<div class="compact-list">
       ${items.map(ev => html`<div key=${ev.id} class="compact-list-item">
         <div class="row between wrap">
@@ -120,7 +123,7 @@ function StoredRecentEvents() {
     </div>` : html`<${EmptyState} compact icon=${html`<${Icon} name="moon" />`}
       title=${t('No events yet', '暂无动态')}
       description=${t('New messages and activities will appear here.', '收到消息或有了新活动后，会显示在这里。')} />`}
-    ${seed ? html`<${ReplayCaptureModal} seed=${seed} onClose=${() => setSeed(null)} />` : null}
+    ${seed ? html`<${ReplayCaptureModal} seed=${seed} onSaved=${onSaved} onClose=${() => setSeed(null)} />` : null}
   <//>`;
 }
 
@@ -299,7 +302,7 @@ function Attention({ overview, hiddenSetup, issues, mainFailure, state }) {
     </div>` : null}
     ${count > 0 ? html`<div class="attention-item warn">
       <${Icon} name="chat" /><span>${t(`${count} quarantined message${count === 1 ? '' : 's'}`, `有 ${count} 条消息已搁置`)}</span>
-      <a href="#/workbench/health">${t('View messages', '查看消息')}</a>
+      <a href="#/workbench/health/quarantine">${t('View messages', '查看消息')}</a>
     </div>` : null}
     ${invalid ? html`<div class="attention-item bad">
       <${Icon} name="alert" /><span>${config.error || t('Configuration is unavailable.', '配置不可用。')}</span>
@@ -328,10 +331,9 @@ function TodayCosts({ budget }) {
   const amount = (value, monthly) => html`<strong>${money(value, budget.currency)}</strong>
     ${monthly != null ? html`<small>${t('Monthly est.', '月预估')} ${money(monthly, budget.currency)}</small>` : null}`;
   return html`<div class="today-costs small">
-    <a href="#/analytics">${t('API estimate today', '今日 API 预估')} ${amount(budget.apiCostToday, budget.projectedMonthlyCost)}</a>
-    <a href="#/analytics">${t('ChatGPT plan · API equivalent today', '今日订阅 · API 等价估算')} ${amount(budget.subscriptionEquivalentToday, budget.projectedMonthlySubscriptionEquivalent)}</a>
-    ${budget.unpricedCallsToday > 0 ? html`<a href="#/analytics/pricing">${t(`${budget.unpricedCallsToday} unpriced`, `${budget.unpricedCallsToday} 次未计价`)}</a>` : null}
-    <a href="#/config/limits">${t('Set limits', '设置限额')}</a>
+    <span>${t('API estimate today', '今日 API 预估')} ${amount(budget.apiCostToday, budget.projectedMonthlyCost)}</span>
+    <span>${t('ChatGPT plan · API equivalent today', '今日订阅 · API 等价估算')} ${amount(budget.subscriptionEquivalentToday, budget.projectedMonthlySubscriptionEquivalent)}</span>
+    ${budget.unpricedCallsToday > 0 ? html`<a href="#/analytics/pricing/today">${t(`${budget.unpricedCallsToday} unpriced`, `${budget.unpricedCallsToday} 次未计价`)}</a>` : null}
   </div>`;
 }
 
@@ -340,6 +342,7 @@ function QuickTools({ ready }) {
   const [feedback, setFeedback] = useState('');
   const [manual, setManual] = useState('');
   const [created, setCreated] = useState(null);
+  const [unconfirmed, setUnconfirmed] = useState(false);
   const copy = () => run('copy', async () => {
     setManual('');
     setFeedback('');
@@ -358,6 +361,8 @@ function QuickTools({ ready }) {
     }
   });
   const backup = () => run('backup', async () => {
+    setCreated(null);
+    setUnconfirmed(false);
     setFeedback('');
     try {
       const result = await api('/api/backup', { method: 'POST', body: {} });
@@ -365,7 +370,7 @@ function QuickTools({ ready }) {
       if (!Number.isFinite(at)) throw new Error();
       setCreated(at);
     } catch {
-      setFeedback(t('Backup not confirmed. Check snapshots before retrying.', '备份结果未确认，请先查看快照列表。'));
+      setUnconfirmed(true);
     }
   });
   return html`<div class="overview-tools">
@@ -376,11 +381,11 @@ function QuickTools({ ready }) {
         <${Icon} name="database" />${busy === 'backup' ? t('Backing up…', '备份中…') : t('Backup now', '立即备份')}</button>
     </div>
     <div class="small" role="status">${feedback}
+      ${unconfirmed && html`${t('Backup not confirmed.', '备份结果未确认。')} <a href=${BACKUPS_ROUTE}>${t('Check snapshots before retrying', '重试前查看快照')}</a>`}
       ${created ? html`<div>${t('Backup created', '备份已创建')} · ${time(created)}</div>` : null}
     </div>
     ${manual ? html`<textarea readonly rows="6" aria-label=${t('Redacted diagnostics', '脱敏诊断')} value=${manual}
       onFocus=${event => event.currentTarget.select()} />` : null}
-    <a href=${BACKUPS_ROUTE}>${t('Migrate & restore', '迁移与恢复')} <${Icon} name="next" /></a>
   </div>`;
 }
 
@@ -389,9 +394,9 @@ function Metrics({ status, current, context, budget }) {
   const limit = current.inputBudget ?? current.contextLimit;
   const ratio = tokens != null && limit > 0 ? Math.min(1, tokens / limit) : null;
   const metrics = [
-    ['models', t('Model calls today', '今日模型调用'), budget?.modelCallsToday ?? current.modelCallsToday ?? status.modelCallsToday, '#/analytics'],
-    ['pulse', t('Actions this hour', '本小时行动'), current.actionsThisHour ?? status.actionsThisHour, '#/overview/logs'],
-    ['layers', t('Pending events', '待处理事件'), current.pendingEvents ?? status.pendingEvents, '#/workbench/health'],
+    ['models', t('Model calls today', '今日模型调用'), budget?.modelCallsToday ?? current.modelCallsToday ?? status.modelCallsToday, '#/analytics/trends/today'],
+    ['pulse', t('Actions this hour', '本小时行动'), current.actionsThisHour ?? status.actionsThisHour, '#/overview/logs/actions'],
+    ['layers', t('Pending events', '待处理事件'), current.pendingEvents ?? status.pendingEvents, '#/workbench/health/tasks'],
   ];
   return html`<div class="overview-metrics">
     ${metrics.map(([icon, label, value, href]) => html`<a href=${href} key=${icon}>
@@ -408,7 +413,7 @@ function Metrics({ status, current, context, budget }) {
   </div>`;
 }
 
-export function Overview({ overview, live: snapshot, refresh, subtab, stale, onSetup }) {
+export function Overview({ overview, live: snapshot, refresh, subtab, detail, stale, onSetup }) {
   const { revision, live } = useCurrentLive(overview, snapshot);
   // The polled action arguments may still describe a record just forgotten on SSE.
   const actionsStale = live.items.some(item => item.title === 'memory_forgotten'
@@ -488,8 +493,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
               disabled=${!ready || Boolean(changing)} onChange=${next => control(['life', next ? 'on' : 'off'])} />`}
           </div>
           ${daemon.running && daemon.startedAt && html`<span>${t('Uptime', '运行时长')} · ${duration(Date.now() - daemon.startedAt)}</span>`}
-          <a href="#/apps">${t('Configured apps', '已启用应用')} · ${number(overview.context?.apps?.length)} <${Icon} name="next" /></a>
-          <a href="#/workbench/health">${t('Health diagnostics', '健康诊断')} <${Icon} name="next" /></a>
+          <span>${t('Enabled apps', '已启用应用')} · ${number(overview.context?.apps?.length)}</span>
         </div>
         <${Metrics} status=${status} current=${current} context=${overview.context} budget=${overview.budget} />
         ${overview.budget && html`<${TodayCosts} budget=${overview.budget} />`}
@@ -497,5 +501,6 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
       <${QuickTools} key=${overview.configPath} ready=${ready && overview.job?.state !== 'waiting'} />
     </div>
 
-    ${tab === 'logs' && html`<${Diagnostics} key=${revision} live=${live} instanceMeta=${overview.instanceMeta} stale=${stale} />`}`;
+    ${tab === 'logs' && html`<${Diagnostics} key=${`${revision}:${detail}`} recentActions=${detail === 'actions'}
+      live=${live} instanceMeta=${overview.instanceMeta} stale=${stale} />`}`;
 }

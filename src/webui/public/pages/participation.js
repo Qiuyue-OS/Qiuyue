@@ -150,7 +150,7 @@ function PolicyStatus({ overview, hash, receipt, stale, target }) {
   return html`<p role="status" class="participation-status">
     ${saved && receipt.ref === target && html`<strong>${t('Saved. ', '已保存。')}</strong>`}
     ${message} ${!stale && daemon?.running && overview.status?.paused && t('Paused. Thinking and new actions are on hold. ', '已暂停思考和新的行动。')}
-    <a href="#/overview">${t('Overview', '运行总览')}</a>
+    ${(stale || !daemon?.running || pending || overview.status?.paused) && html`<a href="#/overview">${t('Overview', '运行总览')}</a>`}
   </p>`;
 }
 

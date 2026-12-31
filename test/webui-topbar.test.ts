@@ -282,7 +282,7 @@ test('topbar and hero use live health, keep pause and disconnect priority, and l
   // A new snapshot takes precedence over the last polled exhausted budget.
   await emitLive({ type: 'snapshot', connected: true, status: { health: { ...HEALTHY, quarantined: 3 } }, items: [] });
   check('运行中', 'ok', '#/now', '有 3 条消息已搁置');
-  assert.equal(root.querySelector('.attention-list a')?.getAttribute('href'), '#/workbench/health');
+  assert.equal(root.querySelector('.attention-list a')?.getAttribute('href'), '#/workbench/health/quarantine');
 });
 
 test('the overview keeps activity and private thought traces out of its status and tab counts', async t => {
@@ -311,7 +311,7 @@ test('a shared provider failure and a quarantine have separate remedies alongsid
     const health = { state: 'retrying', category, since: 1, resumesAt: 2, quarantined: 2 };
     await emitLive({ type: 'snapshot', connected: true, status: { health }, items: [] });
     assert.deepEqual([...root.querySelectorAll('.attention-item a')].map(a => a.getAttribute('href')),
-      ['#/models/main', '#/workbench/health', '#/models/review']);
+      ['#/models/main', '#/workbench/health/quarantine', '#/models/review']);
     await navigate('#/conversations');
     await t.waitFor(() => assert.ok(root.querySelector('.local-chat-status.tone-warn')));
     const banner = root.querySelector('.local-chat-status.tone-warn')!;
@@ -560,7 +560,7 @@ test('the same topbar switches modes, preserves the last daily location and high
   assert.ok(root.querySelector('.topbar .primary-nav'));
   assert.equal(mode(), '#/now');
   assert.equal(active(), '#/overview');
-  assert.equal(nav.querySelectorAll('.management-nav a').length, 6);
+  assert.equal(nav.querySelectorAll('.management-nav a').length, 7);
   assert.equal(nav.querySelectorAll('.daily-nav[aria-hidden=true] a').length, 5);
   assert.equal(root.querySelectorAll('.management-footer a').length, 0);
   assert.equal(root.querySelector('.management-footer')?.textContent?.trim(), 'Qiuyue OS v1.2.3');

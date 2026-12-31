@@ -73,7 +73,7 @@ export function InstanceList({
           ${extHint ? html`<${Badge} kind="warn" title=${extHint}>${t('External service', '需外置服务')}<//>` : null}
           ${pkgUpdateVer ? html`<${Badge} kind="info">${inst.version ?? '?'} → ${pkgUpdateVer}<//>` : null}
           ${inst.pending && !inst.restartRequired ? html`<${Badge} kind="warn">${t('Pending reload', '待热重载')}<//>` : null}
-          ${missingCred ? html`<a href="#/models/credentials"><${Badge} kind="warn">${t('Credential missing', '缺少凭据')}: ${inst.tokenEnv}<//></a>` : null}
+          ${missingCred ? html`<${Badge} kind="warn">${t('Credential missing', '缺少凭据')}: ${inst.tokenEnv}<//>` : null}
         </div>
 
         <div class="app-enabled">
@@ -105,9 +105,6 @@ export function InstanceList({
             <button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => handleReload(inst.instanceId)}>
               <${Icon} name="refresh" />${reloadingTarget === inst.instanceId ? t('Reloading…', '重载中…') : t('Hot-reload', '热重载')}
             </button>
-          ` : null}
-          ${inst.pending && inst.restartRequired ? html`
-            <a class="button ghost tiny" href="#/overview">${t('Restart ↗', '重启生效 ↗')}</a>
           ` : null}
           ${canDelete ? html`
             <button type="button" class="ghost tiny danger" disabled=${writePending} onClick=${() => setDeleting(inst)} title=${t('Delete instance', '删除实例')}>

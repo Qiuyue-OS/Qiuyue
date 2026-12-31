@@ -117,7 +117,7 @@ async function run(width, height, colorScheme) {
       for (let i = 0; i < 2; i++) store.failObservations(new Set([store.claim(1).batchId]), 'rejected', Date.now());
     };
     quarantine();
-    await page.locator('.attention-item a[href="#/workbench/health"]').click();
+    await page.locator('.attention-item a[href="#/workbench/health/quarantine"]').click();
     const row = page.locator('.quarantine .compact-list-item');
     await row.waitFor();
     assert.match(await row.innerText(), /周末读书会/);

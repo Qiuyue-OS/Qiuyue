@@ -109,7 +109,7 @@ export function DrawingDetails({ instanceMeta, id, onClose, onChange, onSelect, 
               <${Badge} kind=${use.status === 'success' ? 'ok' : use.status === 'failed' ? 'bad' : 'warn'}>${outcomes()[use.status] || use.status}<//>
             </div>
             <div class="muted small">${[use.target !== use.kind && chat(use.target), date(use.at)].filter(Boolean).join(' · ')}</div>
-            ${use.status === 'unknown' ? html`<a class="small" href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
+            ${use.status === 'unknown' ? html`<a class="small" href="#/workbench/health/receipts">${t('Check receipts', '核查回执')}</a>` : null}
           </div>`)}</div>` : html`<p class="muted">${t('No recorded use yet.', '还没有使用记录。')}</p>`}
       </div>
       <${TechnicalDetails} fields=${[

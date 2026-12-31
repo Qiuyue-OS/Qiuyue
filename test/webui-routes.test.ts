@@ -245,7 +245,7 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
 
   for (const path of [
     '/app/workbench.css', '/app/shell.css', '/app/routes.js', '/app/pages/apps.css',
-    '/app/pages/apps.js', '/app/pages/participation.js', '/app/pages/chat-devices.js',
+    '/app/pages/apps.js', '/app/pages/participation.js', '/app/pages/chat-devices.js', '/app/pages/backups.js',
   ]) {
     assert.equal((await client(origin + path)).status, 401, path);
     assert.equal((await client(origin + path, { headers: { Cookie: cookie } })).status, 401, path);

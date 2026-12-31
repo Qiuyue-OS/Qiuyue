@@ -6,13 +6,9 @@ import { runtimeState } from '../runtime-state.js';
 import { buildLocalChatInstance } from './apps.js';
 import { calendar, DayEntries, moveDay, useCurrentLive } from './chronicle.js';
 import { wakeLabel } from '../feed-model.js';
-import { useSection } from '../navigation.js';
+import { DetailLink, useSection } from '../navigation.js';
 import { ConversationsPage } from './conversations.js';
 import { DrawingDetails } from './gallery.js';
-
-function Link({ to, children }) {
-  return html`<a class="now-link" href=${to}>${children}<${Icon} name="next" /></a>`;
-}
 
 // Only the timestamp of the most recent visible event is kept. A background
 // poll or an inactive tab must not advance the marker.
@@ -177,7 +173,7 @@ export function NowPage(props) {
   return html`<div class="now-page">
     <section class="now-activity">
       <header><${PageTitle} compact=${t('Now', '此刻')}>${t('Life chronicle', '生活记录')}<//>
-        <${Link} to=${day ? '#/chronicle/' + day : '#/chronicle'}>${t('Browse by date', '按日回看')}<//>
+        <${DetailLink} href=${day ? '#/chronicle/' + day : '#/chronicle'}>${day ? t('View the full day', '查看当天全部记录') : t('Browse by date', '按日回看')}<//>
       </header>
       ${activity && html`<div class="now-current"><${Icon} name="pulse" /><bdi>${activity}</bdi></div>`}
       ${status && html`<${Pursuits} pursuits=${status.pursuits} clock=${clock} />`}
@@ -193,7 +189,7 @@ export function NowPage(props) {
     <div class="now-side">
       <section>
         <header><h2>${t('Recent chat', '最近对话')}</h2>
-          <${Link} to="#/conversations">${t('All conversations', '全部会话')}<//></header>
+          <${DetailLink} href="#/conversations">${t('All conversations', '全部会话')}<//></header>
         ${!state.ready && !stale && html`<a class="now-service" href="#/overview">${state.label} · ${t('Check status', '查看运行状态')}</a>`}
         ${local ? html`<${ConversationsPage} ...${props} preview discussion=${{ starter, setShared }} />`
           : html`<a class="now-service" href="#/apps">${t('Set up Local Chat', '设置本地对话')}</a>`}

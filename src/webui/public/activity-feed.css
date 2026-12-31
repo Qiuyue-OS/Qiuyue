@@ -7,7 +7,7 @@
 .feed-heading > .ui-icon { color: var(--accent); width: 19px; height: 19px; }
 .feed-connection { display: flex; align-items: center; gap: var(--space-inline); color: var(--muted); font-size: var(--type-micro); }
 button.feed-all { border: 0; background: var(--accent-soft); color: var(--accent); padding: var(--space-small) var(--space-item); font-size: var(--type-caption); box-shadow: none; }
-.feed-all span { margin-left: var(--space-accent); }
+.feed-all .ui-icon { width: 1em; height: 1em; }
 .feed-toolbar { padding: 0 var(--space-section) var(--space-row); display: flex; align-items: center; justify-content: space-between; gap: var(--space-row); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 .feed-filters { display: flex; flex-wrap: wrap; gap: var(--space-tight); }
 .feed-filters button { border: 0; background: transparent; box-shadow: none; font-size: var(--type-caption); color: var(--muted); padding: var(--space-compact) var(--space-item); display: flex; align-items: center; gap: var(--space-compact); }

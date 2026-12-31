@@ -1,3 +1,4 @@
+import { DetailLink } from '../navigation.js';
 import { api, html, t, useAsync, useState } from '../lib.js';
 import { openExternalUrl } from '../desktop-bridge.js';
 import { counts, thumbnail } from './paper.js';
@@ -101,7 +102,7 @@ function Week({ timeZone, close }) {
         ${data.featuredDiaries.map(entry => html`<section>
           <time>${entry.date}</time><h3>${entry.title}</h3><p>${entry.excerpt}</p>
         </section>`)}
-        <a href="/#/memories/diary">${t('Read the diary ↗', '翻看日记 ↗')}</a>
+        <${DetailLink} href="/#/memories/diary">${t('Read the diary', '翻看日记')}<//>
       ` : loading ? html`<p role="status">${t('Loading…', '载入中…')}</p>`
         : html`<button onClick=${reload}>${t('Try again', '重试')}</button>`}
     </article>

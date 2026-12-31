@@ -76,7 +76,7 @@ const highlighted = id => ['apps', 'devices', 'participation'].includes(id) ? ap
 const headings = {
   now: 'Life chronicle', overview: 'Overview', conversations: 'Conversations', chronicle: 'Life chronicle', memories: 'Memories',
   gallery: 'Gallery', apps: 'Apps', participation: 'Group participation', models: 'Models & credentials',
-  persona: 'Persona & prompt', config: 'Configuration', devices: 'Linked browsers', analytics: 'Usage & cost', workbench: 'Health & evaluation',
+  persona: 'Persona & prompt', config: 'Configuration', devices: 'Linked browsers', analytics: 'Usage & cost', workbench: 'Health & evaluation', backups: 'Backup & restore',
 };
 const tabs = {
   now: { recent: 'Recent', today: 'Today', yesterday: 'Yesterday', timeline: 'All activity' },
@@ -98,6 +98,71 @@ const promptViews = { edit: 'Preferences', preview: 'Final prompt preview', cont
 async function checkSections(page, id) {
   assert.equal(await page.locator('.page-sections').count(), 0, id);
   assert.equal(await page.locator('a[href="/life"],a[href="#/access"]').count(), 0, id);
+}
+
+async function contextualLinks(width, lang) {
+  const page = await open(width, 812, 'dark', lang);
+  const content = page.locator('main');
+  const visit = async route => {
+    await page.goto(base + '/#/' + route);
+    await content.locator('h1').waitFor();
+  };
+  const metric = async path => {
+    await visit('overview');
+    await content.locator(`.overview-metrics a[href="#/${path}"]`).click();
+    await page.waitForURL(base + '/#/' + path);
+  };
+  assert.equal(await content.locator('.service-meta a, .overview-tools a, .today-costs a[href="#/analytics"]').count(), 0);
+  const usage = page.waitForResponse(res => res.url().endsWith('/api/model-usage?window=today'));
+  await metric('analytics/trends/today');
+  assert.equal((await (await usage).json()).window, 'today');
+  await content.locator('.segmented button:first-child[aria-pressed=true]').first().waitFor();
+  await content.getByRole('tab', { name: lang === 'zh' ? /计费单价/ : /Pricing rates/ }).click();
+  await page.waitForURL(base + '/#/analytics/pricing/today');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await metric('overview/logs/actions');
+  await content.locator('.feed-filters button:last-child[aria-pressed=true]').waitFor();
+  assert.equal(await content.locator('a[href="#/workbench/replay"]').count(), 0);
+  const backupRequests = [];
+  page.on('request', r => { if (r.url().endsWith('/api/backups')) backupRequests.push(r); });
+  await metric('workbench/health/tasks');
+  await content.locator('.tasks[open] > summary:focus').waitFor();
+  await visit('workbench/health/receipts');
+  await content.locator('.receipts[open] .receipt-lookup').waitFor();
+  assert.equal(backupRequests.length, 0);
+  await visit('backups');
+  await content.locator('.backups-panel .health-empty').waitFor();
+  assert.equal(backupRequests.length, 1);
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await visit('models/review');
+  await content.locator('a[href="#/workbench/eval/review"]').click();
+  await content.getByRole('button', { name: lang === 'zh' ? '记忆复盘用例' : 'Review cases', pressed: true }).waitFor();
+  await visit('models/drawing');
+  const drawing = content.locator('a[href="#/apps/catalog/drawing"]');
+  await drawing.waitFor();
+  assert.equal(await content.locator('a[href^="#/workbench/eval"]').count(), 0);
+  await drawing.click();
+  await page.waitForFunction(() => document.querySelector('main input[type=search]')?.value === 'drawing');
+  await visit('models/credentials');
+  await content.getByRole('tab', { name: lang === 'zh' ? /凭据/ : /Credentials/, selected: true }).waitFor();
+  assert.equal(await content.locator('a[href^="#/workbench/eval"]').count(), 0);
+  await page.route('**/api/apps', async route => {
+    const data = await (await route.fetch()).json();
+    const pending = data.instances.slice(0, 2);
+    data.daemonRunning = true;
+    data.running = { ready: true, restartRequired: pending.map(app => app.instanceId) };
+    for (const app of pending) Object.assign(app, { pending: true, restartRequired: true });
+    data.inspected = { credentials: { problems: ['Missing key A', 'Missing key B'] } };
+    await route.fulfill({ json: data });
+  });
+  await visit('apps');
+  await content.locator('.app-card').nth(1).waitFor();
+  assert.equal(await content.locator('a[href="#/overview"]:visible').count(), 1);
+  assert.equal(await content.locator('a[href="#/models/credentials"]').count(), 1);
+  await visit('persona/prompt');
+  await content.locator('[role=tab][aria-selected=true]').first().waitFor();
+  assert.equal(await content.locator('a[href="#/memories/habits"]').count(), 0);
+  await page.context().close();
 }
 
 async function visitAll() {
@@ -232,7 +297,7 @@ async function keyboard(lang, mobile) {
     });
   }
   const verifySize = async () => {
-    assert.equal(await nav.getByRole('link').count(), 6);
+    assert.equal(await nav.getByRole('link').count(), 7);
     assert.equal(await nav.locator('a[href^="#/apps"]').count(), 0);
     assert.equal(await page.locator('.side').count(), 0);
     const header = await page.locator('.topbar').evaluate(node => {
@@ -248,7 +313,7 @@ async function keyboard(lang, mobile) {
     if (mobile) await checkTitleMenu(page);
     const size = await nav.evaluate(node => ({
       height: node.clientHeight, content: node.scrollHeight,
-      last: node.querySelector('a[href="#/workbench"]').getBoundingClientRect().bottom,
+      last: node.querySelector('a[href="#/backups"]').getBoundingClientRect().bottom,
     }));
     assert.equal(size.height, size.content);
     assert.ok(size.last <= page.viewportSize().height);
@@ -606,6 +671,8 @@ try {
   await linkBrowser();
   await sharedWorks();
   await visitAll();
+  await contextualLinks(1440, 'en');
+  await contextualLinks(375, 'zh');
   if (process.env.CONTENT_ONLY !== '1') {
     for (const lang of ['en', 'zh']) for (const mobile of [false, true]) await keyboard(lang, mobile);
     await switchTargets();

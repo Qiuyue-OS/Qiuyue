@@ -338,7 +338,7 @@ function Receipt({ item, group, inspecting }) {
       ...numberedFields(t('Emoji ID', '表情编号'), ids('face')),
       [t('Action ID', '行动编号'), delivery?.actionId], [t('Result', '结果'), delivery?.status],
     ]} />
-    ${verify && html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>`}
+    ${verify && html`<a href="#/workbench/health/receipts">${t('Check receipts', '核查回执')}</a>`}
   </div>`;
 }
 

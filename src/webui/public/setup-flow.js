@@ -20,7 +20,7 @@ export function awaitingLifeStartup(overview, hash) {
 // The step is a hint only. Configuration and credential readiness live on disk.
 const WIZARD_STEP_KEY = 'qiuyue_wizard_step';
 const SETUP_LANG_KEY = 'qiuyue_setup_language';
-export const BACKUPS_ROUTE = '#/workbench/health';
+export const BACKUPS_ROUTE = '#/backups';
 
 // Before initialization overview.lang is a placeholder. Keep the chosen
 // language for recovery in this tab without creating a profile on disk.

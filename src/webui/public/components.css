@@ -427,3 +427,13 @@
 .empty-box h3 { margin: 0 0 var(--space-compact); font-size: var(--type-lead); font-weight: 600; color: var(--text); }
 .empty-box p { margin: 0 auto; max-width: 380px; font-size: var(--type-caption); }
 .empty-box-action { margin-top: var(--space-group); }
+
+.detail-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-tight);
+  font-size: var(--type-label);
+  text-decoration: none;
+}
+.detail-link .ui-icon { width: 1em; height: 1em; flex: none; }
+.detail-link:hover { text-decoration: underline; text-underline-offset: 4px; }

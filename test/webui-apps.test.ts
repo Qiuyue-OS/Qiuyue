@@ -2413,7 +2413,7 @@ test('Thought X-Ray shows friendly embedding hint with #/models/embedding link w
   });
   const recallZh = root.querySelector('.thought-xray-recall')!;
   assert.match(recallZh.textContent!, /未启用向量检索，启用后可在此查看每轮自动唤醒的记忆/);
-  assert.match(recallZh.querySelector('a')?.textContent ?? '', /前往配置 →/);
+  assert.match(recallZh.querySelector('a')?.textContent ?? '', /前往配置/);
   assert.equal(recallZh.querySelector('a')?.getAttribute('href'), '#/models/embedding');
 
   // Embedding enabled -> falls back to normal "No recall shown" without disabled-embedding hint

@@ -276,7 +276,7 @@ export function AppCatalog({ catalog, instances, category, needle, clearFilters,
       <div class="row wrap small muted app-package-paths">
         <span>${t('Apps:', '应用目录：')} <code>${data.appsDirectory}</code></span>
         <span>· ${t('Data:', '数据目录：')} <code>${data.appsDataDirectory}</code></span>
-        <a href="#/config/webui" class="small">${t('Edit paths ↗', '修改路径 ↗')}</a>
+        <a href="#/config/webui" class="small">${t('Edit paths', '修改路径')}</a>
       </div>
     </details>
   </div>`;

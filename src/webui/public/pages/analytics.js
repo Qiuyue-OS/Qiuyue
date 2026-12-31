@@ -420,9 +420,14 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
   </div>`;
 }
 
-export function AnalyticsPage({ subtab, overview } = {}) {
-  const [tab, setTab] = useSection('analytics', subtab, ['trends', 'pricing']);
-  const [win, setWin] = useState('7d');
+export function AnalyticsPage({ subtab, detail, overview } = {}) {
+  const [tab, select] = useSection('analytics', subtab, ['trends', 'pricing']);
+  const [win, setWin] = useSection('analytics/' + tab, detail, ['7d', 'today', '24h', '30d']);
+  // Pricing suggests the models observed in the same window as the chart.
+  const setTab = next => {
+    if (subtab == null || win === '7d') select(next);
+    else location.hash = `#/analytics/${next}/${win}`;
+  };
   const usage = useAsync(signal => api(`/api/model-usage?window=${win}`, { signal }), [win]);
   const pricing = useAsync(() => api('/api/pricing'));
 
@@ -445,9 +450,9 @@ export function AnalyticsPage({ subtab, overview } = {}) {
 
   return html`
     <${PageHeader} title=${t('Usage & cost', '用量与费用')}>
-      <div class="segmented" role="group" aria-label=${t('Time window', '时间范围')}>
-        ${[['24h', t('24 hours', '24 小时')], ['7d', t('7 days', '7 天')], ['30d', t('30 days', '30 天')]].map(([id, label]) => html`
-          <button type="button" class=${win === id ? 'active' : ''} onClick=${() => setWin(id)}>${label}</button>`)}
+      <div class="segmented wrap" role="group" aria-label=${t('Time window', '时间范围')}>
+        ${[['today', t('Today', '今天')], ['24h', t('24 hours', '24 小时')], ['7d', t('7 days', '7 天')], ['30d', t('30 days', '30 天')]].map(([id, label]) => html`
+          <button type="button" class=${win === id ? 'active' : ''} aria-pressed=${win === id} onClick=${() => setWin(id)}>${label}</button>`)}
       </div>
       ${!withPlan && (overview?.status?.billingMode === 'subscription' || overview?.context?.models?.uses?.some(subscription)) ? html`<${UsageLink} />` : null}
       <button class="ghost" disabled=${usage.loading} onClick=${usage.reload}>${t('Refresh', '刷新')}</button>
@@ -490,7 +495,7 @@ export function AnalyticsPage({ subtab, overview } = {}) {
           : mixed ? t('Combined estimate', '合计估算') : withPlan ? t('API-equivalent estimate', 'API 等价估算') : t('Estimated cost', '估算费用')}
           kind=${data.cost ? 'info' : ''}
           value=${data.cost ? money(data.cost.total, data.cost.currency) : '—'}
-          badge=${!data.cost ? html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rates', '配置单价')}</button>` : html`<${Badge}>${data.cost.currency}<//>`}
+          badge=${!data.cost || data.cost.unpricedCalls ? html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rates', '配置单价')}</button>` : html`<${Badge}>${data.cost.currency}<//>`}
           sub=${data.cost
             ? t(`${data.cost.coveredCalls} priced ${data.cost.coveredCalls === 1 ? 'call' : 'calls'}${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} unpriced` : ''}`, `已估算 ${data.cost.coveredCalls} 次${data.cost.unpricedCalls ? ` · ${data.cost.unpricedCalls} 次无单价` : ''}`)
             : t('Set rates per million tokens for estimates', '设置每百万 token 单价以估算费用')} />
@@ -534,8 +539,7 @@ export function AnalyticsPage({ subtab, overview } = {}) {
         </div>
       <//>
 
-      <${Card} title=${t('Breakdown by model & purpose', '按模型与用途汇总')}
-        actions=${html`<button class="ghost tiny" onClick=${() => setTab('pricing')}>${t('Edit pricing rates', '编辑单价')}</button>`}>
+      <${Card} title=${t('Breakdown by model & purpose', '按模型与用途汇总')}>
         ${modelGroups.length ? html`<div class=${withPlan ? 'table-wrap usage-table plan-usage' : 'table-wrap usage-table'} role="region" tabindex="0" aria-label=${t('Breakdown by model & purpose', '按模型与用途汇总')}><table class="table small">
           <thead><tr>${modelColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${modelGroups.map(row => html`<tr>
@@ -545,7 +549,7 @@ export function AnalyticsPage({ subtab, overview } = {}) {
             <td data-label=${modelColumns[3]} class="mono nowrap">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
             <td data-label=${modelColumns[4]} class="mono nowrap">${row.measuredCalls ? number(row.output) : '—'}${row.reasoning !== null ? html`<div class="muted">${t('reasoning', '推理')}: ${number(row.reasoning)}</div>` : null}</td>
             <td data-label=${modelColumns[5]} class="mono nowrap">${percent(row.cacheHitRate)}</td>
-            <td data-label=${modelColumns[6]} class="mono nowrap">${row.estimatedCost != null ? money(row.estimatedCost, data.currency) : subscription(row) ? '—' : html`<button class="link small" onClick=${() => setTab('pricing')}>${t('Set rate', '设单价')}</button>`}</td>
+            <td data-label=${modelColumns[6]} class="mono nowrap">${row.estimatedCost != null ? money(row.estimatedCost, data.currency) : subscription(row) ? '—' : t('Unpriced', '未计价')}</td>
           </tr>`)}</tbody>
         </table></div>` : html`<p class="muted small">${t('No classified model attempts in this time window.', '当前时间窗内尚无按用途记录的模型请求。')}</p>`}
       <//>

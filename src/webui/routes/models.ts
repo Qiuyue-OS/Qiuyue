@@ -102,8 +102,9 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
 
   routes.on('GET', '/api/model-usage', ({ url }) => {
     const rawWindow = url.searchParams.get('window');
-    const window: AnalyticsWindow = rawWindow === '7d' || rawWindow === '30d' ? rawWindow : '24h';
-    return ctx.reader().modelUsage(Date.now(), { window, pricing: ctx.pricing().read() });
+    const window: AnalyticsWindow = rawWindow === 'today' || rawWindow === '7d' || rawWindow === '30d' ? rawWindow : '24h';
+    const timeZone = window === 'today' ? ctx.current().config?.timeZone : undefined;
+    return ctx.reader().modelUsage(Date.now(), { window, pricing: ctx.pricing().read(), timeZone });
   });
   routes.on('GET', '/api/pricing', () => ctx.pricing().read());
   routes.on('POST', '/api/pricing/lookup', ({ body }) => {

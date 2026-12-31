@@ -192,7 +192,7 @@ for (const locale of ['zh-CN', 'en-US']) {
     const { root, click, overview, requests, session } = await mount(t, false, locale);
     if (locale === 'en-US') await click('简体中文');
     await click('从备份恢复');
-    assert.equal(location.hash, '#/workbench/health');
+    assert.equal(location.hash, '#/backups');
     await act(async () => { window.dispatchEvent(new window.Event('hashchange')); await setImmediate(); });
     const refresh = () => act(async () => { document.dispatchEvent(new window.Event('visibilitychange')); await setImmediate(); });
     await refresh();
@@ -240,10 +240,10 @@ test('a blank custom persona is recoverable and the edited text survives languag
 test('opening backups leaves setup, clears the resume hint and only navigates to snapshot management', async t => {
   const { click, finished, session, overview, requests } = await mount(t);
   session.set('qiuyue_wizard_step', '1');
-  assert.equal(shouldOpenSetup(overview, '#/workbench/health'), false);
+  assert.equal(shouldOpenSetup(overview, '#/backups'), false);
   await click('Open backups');
   assert.deepEqual(finished, ['skip']);
-  assert.equal(location.hash, '#/workbench/health');
+  assert.equal(location.hash, '#/backups');
   assert.equal(session.size, 0);
   assert.equal(shouldOpenSetup(overview, location.hash), false);
   assert.ok(requests.every(r => r.method === 'GET'));

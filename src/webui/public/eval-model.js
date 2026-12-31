@@ -130,7 +130,7 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
     <div class="field">
       <div class="row between wrap">
         <label for="eval-model-source">${t('Start from a configuration or provider', '选择配置或供应商')}</label>
-        <a class="small" href="#/models/providers">${t('Manage providers', '管理供应商')} ↗</a>
+        <a class="small" href="#/models/providers">${t('Manage providers', '管理供应商')}</a>
       </div>
       <${Choice} id="eval-model-source" mode="search" value=${source} onChange=${chooseSource}>
         ${choices.map(([key, label, item]) => html`<option key=${key} value=${key}>${label}${item.id ? ' · ' + item.provider + '/' + item.id : ''}</option>`)}
@@ -148,9 +148,9 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
         <//></div>`}
     ${catalog.error ? html`<${Loading} state=${catalog} />` : null}
     ${checkAccount
-      ? html`<a class="small" href="#/models">${t('Check sign-in and account access', '检查登录状态和账号权限')} ↗</a>` : null}
+      ? html`<a class="small" href="#/models">${t('Check sign-in and account access', '检查登录状态和账号权限')}</a>` : null}
     <${EvalOptions} model=${model} setModel=${setModel} allowed=${allowed} sampling=${sampling} />
-    ${error ? html`<div role="alert" class="note warn small">${error} ${issue ? html`<a href="#/models/credentials">${t('Credentials', '凭据')} ↗</a>` : null}</div>` : null}
+    ${error ? html`<div role="alert" class="note warn small">${error} ${issue ? html`<a href="#/models/credentials">${t('Credentials', '凭据')}</a>` : null}</div>` : null}
   <//>`;
 }
 

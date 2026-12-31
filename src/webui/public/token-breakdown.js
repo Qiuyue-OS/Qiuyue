@@ -1,3 +1,4 @@
+import { DetailLink } from './navigation.js';
 import { api, Card, compactNumber, fullDate, html, Loading, number, t, useAsync, useState } from './lib.js';
 
 const zh = {
@@ -92,6 +93,6 @@ export function ContextBudgetStrip({ live }) {
     <summary>${t('Working Context', '工作上下文')} · ${compactNumber(data.tokens)}${data.contextBudget ? ` / ${compactNumber(data.contextBudget)} · ${percent(data.utilizationPct / 100)}` : ''}</summary>
     <p class="muted">${t('Largest estimates', '占用最多的分类（估算）')}</p>
     ${top.map(row => html`<div class="row between" key=${row.id}><span>${label(row)}</span><span class="mono">${number(row.tokens)}</span></div>`)}
-    <a href="#/persona/prompt/context">${t('Inspect full context →', '查看完整上下文 →')}</a>
+    <${DetailLink} href="#/persona/prompt/context">${t('Inspect full context', '查看完整上下文')}<//>
   </details>`;
 }

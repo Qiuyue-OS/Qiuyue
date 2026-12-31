@@ -621,7 +621,7 @@ test('GET /api/tasks, POST /api/tasks/cancel, and GET /api/health support offlin
   return base;
 }));
 
-test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/permission chips, declarative views, local-chat composer, kernel tasks, Snapshot v2, and embodiment phase', () => withOsWebUi(async ({ configPath, port }) => {
+test('AppsPage, WorkbenchPage, BackupsPage, and Overview render OS categories, capability/permission chips, declarative views, local-chat composer, kernel tasks, Snapshot v2, and embodiment phase', () => withOsWebUi(async ({ configPath, port }) => {
   const cfg = loadConfig(configPath);
   const store = new Store(cfg.database);
   const host = new AppHost();
@@ -784,7 +784,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: AppsPage unmounted`);
 
-      // 2. WorkbenchPage Health tab: Kernel Tasks (with active task Cancel modal), App Runtime Health, and Life Snapshot v2 backup result
+      // 2. WorkbenchPage Health tab: Kernel Tasks (with active task Cancel modal), and App Runtime Health
       let cancelResolved = false;
       (runtime as any).activeThought = { startedAt: Date.now() - 1500, cancelled: false };
       (runtime as any).work = new Promise<void>(resolve => {
@@ -820,7 +820,10 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
       confirmCancelBtn.click();
       await waitUntil(() => cancelResolved && !root.querySelector('.modal'), `${lang}: active thought cancelled via modal`);
 
-      // Trigger Hot Backup modal and create a real Life Snapshot v2 backup!
+      // Backups live in Maintenance and are never loaded by a health check.
+      assert.equal(root.querySelector('.backups-panel'), null);
+      const { BackupsPage } = await import('../src/webui/public/pages/backups.js' as any);
+      render(lib.html`<${BackupsPage} overview=${{ daemon: { running: true } }} />`, mountRoot);
       const backupBtnLabel = lang === 'zh' ? '在线热备份' : 'Hot backup';
       const openBackupBtn = [...root.querySelectorAll('button')].find((b: any) => b.textContent.includes(backupBtnLabel)) as any;
       assert.ok(openBackupBtn, `${lang}: Hot backup button found`);
@@ -1470,7 +1473,7 @@ test('generic read-only view media contract streams verified audio for any app, 
   return base;
 }));
 
-test('GET /api/backups and POST /api/backups/restore enforce offline safety, path guards, confirmation, and wire WorkbenchPage Health UI cleanly', () => withOsWebUi(async ({ call, dir, port, configPath, paths }) => {
+test('GET /api/backups and POST /api/backups/restore enforce offline safety, path guards, confirmation, and wire the backup page cleanly', () => withOsWebUi(async ({ call, dir, port, configPath, paths }) => {
   // 1. Auth & empty list
   assert.equal((await call('/api/backups', { headers: { Authorization: '' } })).status, 401);
   const empty = await call('/api/backups');
@@ -1550,7 +1553,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
   assert.equal(preview.body.dryRun, true);
   assert.equal(preview.body.version, 2);
 
-  // 5. Render WorkbenchPage Health tab in Preact+linkedom: check compact App runtime health toolbar + Life Snapshots UI + confirm restore flow
+  // 5. Render the dedicated snapshot page and confirm the restore flow
   const { parseHTML } = await import('linkedom');
   const { render } = await import('preact');
   const prevGlobals = {
@@ -1566,7 +1569,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
   const { window, document } = parseHTML('<!doctype html><html><body><div id="root"></div></body></html>');
   (globalThis as any).window = window;
   (globalThis as any).document = document;
-  (globalThis as any).location = { hash: '#/workbench/health', reload() {} };
+  (globalThis as any).location = { hash: '#/backups', reload() {} };
   (globalThis as any).history = { replaceState() {} };
   (globalThis as any).addEventListener = () => {};
   (globalThis as any).removeEventListener = () => {};
@@ -1586,7 +1589,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
 
   try {
     const lib = await import('../src/webui/public/lib.js' as any);
-    const { WorkbenchPage } = await import('../src/webui/public/pages/workbench.js' as any);
+    const { BackupsPage } = await import('../src/webui/public/pages/backups.js' as any);
     lib.setLang('zh');
     const mountRoot = document.getElementById('root')!;
     const root = document.body;
@@ -1594,7 +1597,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
     const initial = (await call('/api/overview')).body;
     let current = initial;
     const show = (overview: typeof initial) => {
-      render(lib.html`<${WorkbenchPage} overview=${overview} live=${{ items: [] }} subtab="health" refresh=${refresh} />`, mountRoot);
+      render(lib.html`<${BackupsPage} overview=${overview} live=${{ items: [] }} refresh=${refresh} />`, mountRoot);
     };
     const refresh = async () => {
       current = (await call('/api/overview')).body;
@@ -1628,7 +1631,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
     assert.notEqual(current.forgetRevision.dbId, initial.forgetRevision.dbId);
     await waitUntil(() => !root.querySelector('.modal') && root.innerHTML.includes('生命快照已恢复完成'), 'restore completed via UI');
     assert.equal(refreshedOverview, true);
-    const receipt = () => root.querySelector('.health-panel .note.ok:not(.alert-banner)')?.textContent ?? '';
+    const receipt = () => root.querySelector('.backups-panel .note.ok:not(.alert-banner)')?.textContent ?? '';
     assert.match(receipt(), /恢复前自动备份：.*pre-restore-/s);
     await refresh();
     assert.match(receipt(), /pre-restore-/);
@@ -1638,7 +1641,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
     assert.equal(receipt(), '', 'a previous result cannot reappear when switching back');
 
     render(null, mountRoot);
-    await waitUntil(() => mountRoot.innerHTML === '', 'WorkbenchPage unmounted');
+    await waitUntil(() => mountRoot.innerHTML === '', 'BackupsPage unmounted');
 
     // Verify credentials.json was strictly preserved, pre-restore safety backup was created, and memories rolled back
     assert.equal(JSON.parse(readFileSync(join(dir, 'credentials.json'), 'utf8')).credentials.MODEL_API_KEY, 'sk-test-secret-do-not-leak-0001');
@@ -1736,7 +1739,7 @@ test('WorkbenchPage App runtime health fold uses compact toolbar without empty c
       assert.ok(root.innerHTML.includes('应用运行健康状态'));
       const fold = [...root.querySelectorAll('details.health-fold')].find((el: any) => el.textContent.includes('应用运行健康状态')) as any;
       assert.ok(fold);
-      // Must NOT render an empty title-less .card-head (which caused the large blank gap above "管理应用 ↗")
+      // Must NOT render an empty title-less .card-head (which caused the large blank gap above "管理应用")
       assert.equal(fold.querySelector('.card-head'), null);
       assert.ok(fold.querySelector('.health-fold-toolbar a[href="#/apps"]'));
       render(null, root);

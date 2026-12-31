@@ -1,4 +1,4 @@
-import { useSection, useUnsavedChanges } from '../navigation.js';
+import { DetailLink, useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Badge, Card, ContextNote, DiffView, html, Loading, Modal, PageHeader, Tabs, t, toast, useAsync, useState } from '../lib.js';
 import { History, useFileReview } from '../history.js';
 import { PromptWorkspace } from './prompt.js';
@@ -63,7 +63,7 @@ export function PersonaPage({ subtab, detail, live, overview, refresh }) {
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt']);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')}>
-      <a class="link small" href="#/memories/habits">${t('View learned habits', '查看养成的习惯')} →</a>
+      ${tab === 'file' && html`<${DetailLink} href="#/memories/habits">${t('View learned habits', '查看养成的习惯')}<//>`}
     <//>
     <${Tabs} value=${tab} onChange=${setTab} tabs=${[
       ['file', t('Core persona', '核心人格')],

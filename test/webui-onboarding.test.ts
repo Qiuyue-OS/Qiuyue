@@ -145,12 +145,15 @@ test('overview separates today and projected costs, including zero, unpriced cal
     projectedMonthlyCost: 12, projectedMonthlySubscriptionEquivalent: null };
   await show(html`<${Overview} overview=${{ ...overview, budget }} live=${live} />`);
   assert.match(root.querySelector('.overview-metrics strong')!.textContent!, /7.*3 left/);
-  const cols = [...root.querySelectorAll('.today-costs a[href="#/analytics"]')];
+  const cols = [...root.querySelectorAll('.today-costs > span')];
   assert.match(cols[0]!.textContent!, /API estimate today.*\$0.00.*\$12.00/);
   assert.match(cols[1]!.textContent!, /ChatGPT plan.*\$2.00/);
   assert.ok(!cols[1]!.querySelector('small'));
   assert.match(root.querySelector('.today-costs')!.textContent!, /1 unpriced/);
-  assert.ok(root.querySelector('.today-costs a[href="#/config/limits"]'));
+  assert.deepEqual([...root.querySelectorAll('.overview-metrics a, .today-costs a')].map(a => a.getAttribute('href')), [
+    '#/analytics/trends/today', '#/overview/logs/actions', '#/workbench/health/tasks', '#/persona/prompt/context', '#/analytics/pricing/today',
+  ]);
+  assert.equal(root.querySelector('.service-meta a, .overview-tools a'), null);
   await show(html`<${Overview} overview=${{ ...overview, budget: { ...budget,
     modelCallsPerDayLimit: null, remainingCalls: null, apiCostToday: null } }} live=${live} />`);
   assert.match(root.querySelector('.overview-metrics')!.textContent!, /Unlimited/);
@@ -243,7 +246,7 @@ test('quick tools copy only the bundle, offer manual fallback and post one defau
   t.mock.method(globalThis, 'fetch', async (path: string, init: RequestInit) => {
     if (path === '/api/life-feed?category=all&limit=4') return Response.json({ items: [], revision: 'r' });
     calls.push(init.method + ' ' + path + (init.body ?? ''));
-    if (calls.length === 1) return Response.json({ error: 'unavailable' }, { status: 503 });
+    if (calls.length === 1 || calls.length === 5) return Response.json({ error: 'unavailable' }, { status: 503 });
     return Response.json(path === '/api/backup' ? { manifest: { createdAt: new Date().toISOString() } } : bundle);
   });
   await show(html`<${Overview} overview=${overview} live=${live} />`);
@@ -259,8 +262,12 @@ test('quick tools copy only the bundle, offer manual fallback and post one defau
   assert.equal(root.querySelector<HTMLTextAreaElement>('.overview-tools textarea[readonly]')!.value, copied);
   await click('Backup now');
   assert.match(feedback()!, /Backup created/);
-  assert.ok(root.querySelector('.overview-tools a[href="#/workbench/health"]'));
+  assert.equal(root.querySelector('.overview-tools a'), null);
   assert.deepEqual(calls, [...Array(3).fill('GET /api/diagnostics/bundle'), 'POST /api/backup{}']);
+  await click('Backup now');
+  assert.doesNotMatch(feedback()!, /Backup created/);
+  assert.ok(root.querySelector('.overview-tools a[href="#/backups"]'));
+  assert.equal(calls.length, 5, 'an unconfirmed backup must not be retried');
 });
 
 test('first-run commands target the active configuration and quote shell metacharacters', async t => {

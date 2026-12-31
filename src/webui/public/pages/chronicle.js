@@ -269,7 +269,7 @@ function Timeline({ instanceMeta, items, clock, target }) {
       <article>
         <header><strong>${item.kind === 'growth' ? memoryKindLabel(item.memoryKind) : labels[item.kind]}</strong><${Origin} item=${item} /></header>
         <${EntryBody} instanceMeta=${instanceMeta} item=${item} onInspect=${setInspect} onPreviewDrawing=${setPreviewDrawing} clock=${clock} />
-        ${item === target && html`<a class="small" href=${`#/memories/habits/${encodeURIComponent(item.memoryId)}`}>${t('Back to habits & practices', '返回习惯与惯例')} →</a>`}
+        ${item === target && html`<a class="small" href=${`#/memories/habits/${encodeURIComponent(item.memoryId)}`}>${t('Back to habits & practices', '返回习惯与惯例')}</a>`}
       </article>
     </li>`)}
   </ol>
@@ -453,7 +453,6 @@ export function DayEntries({ day, instanceMeta }) {
     ${items.length ? html`<${Timeline} instanceMeta=${instanceMeta} items=${items.slice(0, 6)}
       clock=${calendar(report.summary.timeZone, day)} />`
       : !report.partial && html`<p class="muted">${t('No entries for this day.', '这天还没有记录。')}</p>`}
-    ${items.length > 6 && html`<a href=${dayUrl(day)}>${t('View the full day', '查看当天全部记录')} →</a>`}
   </div>`;
 }
 

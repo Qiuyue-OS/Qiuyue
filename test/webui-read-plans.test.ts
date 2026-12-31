@@ -84,3 +84,25 @@ test('usage merges model traces in insertion order even when the clock moves bac
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('today uses the same configured midnight as the overview, including fractional zone offsets', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-usage-today-'));
+  const path = join(dir, 'life.sqlite');
+  const store = new Store(path);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const timeZone = 'Asia/Kathmandu';
+  const midnight = Date.parse('2026-12-31T00:00:00+05:45');
+  const now = midnight + 3_600_000;
+  for (const at of [midnight - 1, midnight, now - 1]) {
+    const callId = String(at);
+    store.db.prepare('INSERT INTO calls VALUES (?, ?, ?)').run(callId, at, 'run');
+    store.db.prepare('INSERT INTO trace(at, kind, data) VALUES (?, ?, ?)').run(at, 'model_request_finished',
+      JSON.stringify({ callId, model: 'test', status: 'success' }));
+  }
+  const reader = new LifeReader(path);
+  const today = reader.modelUsage(now, { window: 'today', timeZone });
+  assert.equal(today.since, midnight);
+  assert.equal(today.total, store.dailyCalls(now, timeZone));
+  assert.deepEqual(today.series.map(row => [row.label, row.calls]), [['00:00', 2], ['01:00', 0]]);
+  assert.equal(reader.modelUsage(now, { window: '24h' }).total, 3);
+});

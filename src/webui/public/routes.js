@@ -12,6 +12,7 @@ import { PersonaPage } from './pages/persona.js';
 import { ConfigPage } from './pages/config.js';
 import { ChatDevicesPage } from './pages/chat-devices.js';
 import { AnalyticsPage } from './pages/analytics.js';
+import { BackupsPage } from './pages/backups.js';
 import { WorkbenchPage } from './pages/workbench.js';
 
 const pages = [
@@ -29,6 +30,7 @@ const pages = [
   { id: 'participation', group: 'daily', parent: 'apps', standalone: true, label: () => t('Group participation', '群聊参与'), icon: 'participation', Page: ParticipationPage },
   { id: 'analytics', group: 'maintenance', label: () => t('Usage & cost', '用量与费用'), compact: () => t('Usage', '用量与费用'), icon: 'analytics', Page: AnalyticsPage },
   { id: 'workbench', group: 'maintenance', label: () => t('Health & evaluation', '诊断与评测'), compact: () => t('Health', '诊断与评测'), icon: 'workbench', Page: WorkbenchPage },
+  { id: 'backups', group: 'maintenance', label: () => t('Backup & restore', '备份与恢复'), compact: () => t('Backups', '备份'), icon: 'database', Page: BackupsPage },
 ];
 
 // Resolve labels at render time so a language change also updates the open menu.

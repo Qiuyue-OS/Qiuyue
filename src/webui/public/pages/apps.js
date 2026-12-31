@@ -91,7 +91,7 @@ function AppLibrary({ overview, live, stale, accessLost, refresh }) {
     refresh=${refresh} live=${live} stale=${stale} onClose=${() => select('')} />`}`;
 }
 
-function AppManagement({ activeTab, overview, live, refresh, subtab, stale, accessLost }) {
+function AppManagement({ activeTab, overview, live, refresh, subtab, detail, stale, accessLost }) {
   const info = useAsync(signal => api('/api/apps', { signal }), [], { retainOnError: true });
   const secrets = useAsync(signal => api('/api/secrets', { signal }));
   const packages = useAsync(signal => api('/api/apps/packages', { signal }));
@@ -114,8 +114,8 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, stale, acce
   // History and tab clicks should reset filters in the same way.
   useLayoutEffect(() => {
     setCategory('all');
-    setSearch('');
-  }, [activeTab]);
+    setSearch(detail || '');
+  }, [activeTab, detail]);
 
   // History can switch Apps subtabs without unmounting this page.
   useLayoutEffect(() => {
@@ -283,11 +283,11 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, stale, acce
 
     <datalist id="apps-secret-names">${secretEntries.map(entry => html`<option key=${entry.name} value=${entry.name} />`)}</datalist>
 
-    ${data.error ? html`<p class="note error">${t('Configuration error: ', '配置解析错误：')}${data.error} — <a href="#/config">${t('Repair in Configuration ↗', '前往配置页修复 ↗')}</a></p>` : null}
+    ${data.error ? html`<p class="note error">${t('Configuration error: ', '配置解析错误：')}${data.error} — <a href="#/config/raw">${t('Repair in Configuration', '前往配置页修复')}</a></p>` : null}
     ${!data.daemonRunning ? html`<p class="note info">${t('Daemon stopped — editing offline.', '服务未运行，当前为离线编辑模式。')}</p>` : null}
     ${pendingRestartIds.length ? html`<div class="note warn row between wrap">
       <span>${t('Restart needed to apply changes for: ', '以下应用的修改需重启生效：')}<strong>${pendingRestartIds.join(', ')}</strong></span>
-      <a class="button ghost tiny" href="#/overview">${t('Restart in Overview ↗', '去总览页重启 ↗')}</a>
+      <a class="button ghost tiny" href="#/overview">${t('Restart in Overview', '去总览页重启')}</a>
     </div>` : null}
     ${activeReload && activeReload.status !== 'done' ? html`<p class=${`note ${activeReload.status === 'failed' ? 'error' : activeReload.status === 'restart_required' ? 'warn' : 'ok'}`} role="status">
       <strong>${t('Last reload', '最近热重载')} (${activeReload.target})</strong> · ${activeReload.status}
@@ -296,7 +296,10 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, stale, acce
       ${activeReload.reason ? ` · ${activeReload.reason}` : ''}
       ${activeReload.error ? ` · ${activeReload.error}` : ''}
     </p>` : null}
-    ${credProblems.map(text => html`<p key=${text} class="note error">${text} <a href="#/models/credentials">${t('Fix credentials ↗', '前往设置凭据 ↗')}</a></p>`)}
+    ${credProblems.length > 0 && html`<div class="note error">
+      ${credProblems.map(text => html`<div key=${text}>${text}</div>`)}
+      <a href="#/models/credentials">${t('Fix credentials', '前往设置凭据')}</a>
+    </div>`}
     ${diagnostics.map(diag => html`<p key=${`${diag.origin}:${diag.id}`} class="note error"><strong>${t('App discovery issue', '应用发现异常')} (${diag.id}):</strong> ${diag.error}</p>`)}
     <${PackageNotices} catalog=${catalog} />
 
@@ -327,13 +330,13 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, stale, acce
           clearFilters=${clearFilters} scanAccount=${scanAccount} setAddingAppId=${setAddingAppId}
           handleConfigureSingleton=${handleConfigureSingleton} />`}
 
-    <div class="app-notes">
-      <a href="#/models/credentials"><${Icon} name="key" />${t('Credentials', '凭据管理')}</a>
-      ${credWarnings.length ? html`<details>
+    ${credWarnings.length > 0 && html`<div class="app-notes">
+      <details>
         <summary>${t(`${credWarnings.length} optional features need credentials`, `${credWarnings.length} 项可选功能需补充凭据`)}</summary>
         ${credWarnings.map(text => html`<p key=${text}>${text}</p>`)}
-      </details>` : null}
-    </div>
+        ${!credProblems.length && html`<a href="#/models/credentials">${t('Manage credentials', '凭据管理')}</a>`}
+      </details>
+    </div>`}
 
     ${addingAppId !== null ? html`<${AddInstanceModal}
       templates=${templates}
