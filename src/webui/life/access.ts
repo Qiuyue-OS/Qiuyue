@@ -122,7 +122,9 @@ export function connectPage(failed: boolean, language?: string) {
 <html lang="${text('en', 'zh-CN')}"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${text('Connect to Life', '连接生活界面')} · Qiuyue OS</title>
-<link rel="stylesheet" href="/app/style.css"><link rel="icon" href="/app/favicon.svg"></head>
+<link rel="stylesheet" href="/app/tokens.css">
+<link rel="stylesheet" href="/app/style.css">
+<link rel="stylesheet" href="/app/login.css"><link rel="icon" href="/app/favicon.svg"></head>
 <body class="login-page life-connect"><main class="login-main"><section class="login-panel">
 <div class="brand"><span class="brand-moon" aria-hidden="true"></span> Qiuyue OS</div>
 <h1>${text('Connect to Life', '连接生活界面')}</h1>

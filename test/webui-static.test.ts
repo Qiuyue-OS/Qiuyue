@@ -11,6 +11,7 @@ import { buffer } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { StaticAssets } from '../src/webui/static.js';
+import { workbenchCss } from '../src/webui/routes/assets.js';
 import { deferCleanup } from './cleanup.js';
 import { startTestWebUi } from './webui-server.js';
 
@@ -41,10 +42,11 @@ test('WebUI revalidates both pages and static types with the same security heade
   for (const [path, file] of [
     ['/', 'index.html'], ['/index.html', 'index.html'], ['/life', 'life/index.html'], ['/life/', 'life/index.html'],
     ['/app/main.js', 'main.js'], ['/app/style.css', 'style.css'], ['/app/chatgpt-logo-white.svg', 'chatgpt-logo-white.svg'],
+    ['/app/tokens.css', 'tokens.css'], ['/app/login.css', 'login.css'], ['/app/workbench.css', 'workbench.css'],
     ['/app/favicon.svg', 'favicon.svg'], ['/app/life/room.webp', 'life/room.webp'],
     ['/vendor/markdown-it/dist/browser/markdown-it.esm.min.mjs', '../../../node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs'],
   ] as const) {
-    const source = readFileSync(join(publicDir, file));
+    const source = file === 'workbench.css' ? workbenchCss() : readFileSync(join(publicDir, file));
     const tags = new Set<string>();
     const compressible = source.length >= 1024 && !file.endsWith('.webp');
     for (const accept of ['identity', 'gzip', 'br']) {

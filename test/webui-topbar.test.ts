@@ -5,6 +5,7 @@ import test, { type TestContext } from 'node:test';
 import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
+import { workbenchCss } from '../src/webui/routes/assets.js';
 import { html } from '../src/webui/public/lib.js';
 import { HEALTHY, type AttentionHealth } from '../src/attention-health.js';
 
@@ -348,7 +349,7 @@ test('diagnostics verifies actions first, then retries and confirms dismissal wi
 
 test('topbar removes the redundant sync-button while keeping nav-trigger and restart-badge styles', () => {
   const mainSrc = readFileSync(new URL('../src/webui/public/main.js', import.meta.url), 'utf8');
-  const css = readFileSync(new URL('../src/webui/public/style.css', import.meta.url), 'utf8');
+  const css = workbenchCss().toString();
 
   assert.doesNotMatch(mainSrc, /sync-button/);
   assert.doesNotMatch(css, /\.sync-button\b/);
@@ -801,6 +802,6 @@ for (const status of [401, 403]) {
 test('narrow layout retains a named Local Chat icon button', async t => {
   const { root } = await mountShell(t);
   assert.equal(root.querySelector('.top-chat')?.getAttribute('aria-label'), '本地对话');
-  const css = readFileSync(new URL('../src/webui/public/style.css', import.meta.url), 'utf8');
+  const css = workbenchCss().toString();
   assert.doesNotMatch(css, /\.top-chat\s*\{[^}]*display:\s*none/);
 });

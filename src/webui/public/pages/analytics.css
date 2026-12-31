@@ -1,0 +1,62 @@
+/* ==========================================================================
+   Cost Analytics & Crisp SVG Charts
+   ========================================================================== */
+.chart-card { display: flex; flex-direction: column; }
+.grid2:has(> .chart-card) { align-items: stretch; }
+.chart-card .svg-chart-wrap { width: 100%; overflow: hidden; margin-top: auto; }
+.svg-chart-wrap { width: 100%; overflow: hidden; }
+.svg-chart { width: 100%; height: auto; display: block; }
+.svg-chart[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.chart-grid { stroke: var(--line); stroke-width: 1; }
+.chart-grid.dashed { stroke-dasharray: 4 4; stroke: var(--line-strong); }
+.chart-axis { fill: var(--muted); font: var(--type-caption) var(--mono); }
+.table-wrap[tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.table-wrap:not(.plan-usage) .model-name { min-width: 16ch; }
+.chart-hit { fill: transparent; cursor: crosshair; }
+.chart-col.is-hover .chart-hit { fill: color-mix(in srgb, var(--accent) 7%, transparent); }
+.bar-cache { fill: var(--chart-cache); }
+.bar-input { fill: var(--chart-input); }
+.bar-output { fill: var(--chart-output); }
+.bar-cost { fill: var(--accent-fill); }
+.chart-warn-zone { fill: color-mix(in srgb, var(--bad) 7%, transparent); }
+.chart-area { fill: color-mix(in srgb, var(--accent) 16%, transparent); }
+.chart-line { fill: none; stroke: var(--accent); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.chart-dot { stroke: var(--panel); stroke-width: 1.8; transition: r var(--motion-tap) ease; }
+.chart-dot.ok { fill: var(--ok); }
+.chart-dot.warn { fill: var(--warn); }
+.chart-dot.bad { fill: var(--bad); }
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-row);
+  margin-top: var(--space-item);
+  padding-top: var(--space-item);
+  border-top: 1px solid var(--line);
+  font-size: var(--type-micro);
+  color: var(--muted);
+}
+.chart-legend span { display: inline-flex; align-items: center; gap: var(--space-compact); }
+.swatch { display: inline-block; width: 10px; height: 10px; border-radius: var(--radius-mark); }
+.swatch.bar-cache { background: var(--chart-cache); }
+.swatch.bar-input { background: var(--chart-input); }
+.swatch.bar-output { background: var(--chart-output); }
+.swatch.dot-ok { background: var(--ok); border-radius: var(--radius-round); }
+.swatch.dot-warn { background: var(--warn); border-radius: var(--radius-round); }
+.swatch.dot-bad { background: var(--bad); border-radius: var(--radius-round); }
+
+.purpose-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-row); }
+.purpose-tile {
+  padding: var(--space-row) var(--space-group);
+  border-radius: var(--radius-field);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+}
+.purpose-value { font-size: var(--type-title); font-weight: 650; margin: var(--space-item) 0 var(--space-compact); }
+.purpose-value small { font-size: var(--type-caption); font-weight: 400; }
+
+.price-input { min-width: 100px; max-width: 110px; min-height: 0; padding: var(--space-compact) var(--space-control); }
+.pricing-rates td { vertical-align: middle; }
+.price-source { margin-top: var(--space-tight); gap: var(--space-tight) var(--space-control); }
+.pricing-add { margin-top: var(--space-group); padding-top: var(--space-group); border-top: 1px solid var(--line); }
+.pricing-add input { flex: 1 1 220px; }

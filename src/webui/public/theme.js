@@ -181,7 +181,11 @@ export function applyAppearance(value, root = document.documentElement, systemDa
   const preference = normalizeAppearance(value);
   const dark = preference.mode === 'dark' || (preference.mode === 'system' && systemDark);
   root.dataset.theme = dark ? 'dark' : 'light';
+  // Named palettes live in tokens.css. Only a custom accent needs inline overrides.
+  if (preference.palette) root.dataset.palette = preference.palette;
+  else delete root.dataset.palette;
   for (const [name, color] of Object.entries(themeTokens(preference.accent, dark, preference.palette))) {
-    root.style.setProperty(`--${name}`, color);
+    if (preference.palette) root.style.removeProperty(`--${name}`);
+    else root.style.setProperty(`--${name}`, color);
   }
 }
