@@ -1,5 +1,6 @@
 import { actionLabel, sendsText } from './action-labels.js';
 import { t } from './lib.js';
+import { isSilentRun, thoughtXrayRuns, turnLimitStatus } from './reply-status.js';
 
 let configuredIdentityName = '';
 export function setIdentityName(name) {
@@ -72,7 +73,7 @@ export function imageUrl(value) {
 const routine = new Set(['model_request_started', 'model_request_finished', 'context_summary_completed', 'context_pruned', 'context_folded', 'context_budget', 'context_compaction_skipped', 'thought_turns_kept']);
 const alerts = new Set(['error', 'failed', 'unknown', 'interrupted', 'aborted']);
 /** States that need no mention: the entry ended the ordinary way. Every other state is shown on the entry. */
-const settled = new Set(['success', 'done', 'processed', 'accepted', 'stop']);
+const settled = new Set(['success', 'done', 'processed', 'accepted', 'stop', 'turn_limit']);
 export const isSettled = state => !state || settled.has(state);
 /**
  * How much room an entry takes in the feed. Chat ('primary') is the story being followed; what they do alongside
@@ -139,7 +140,12 @@ export function presentItem(item, options) {
     } else { view.title = t('A new event', '有了新的动态'); view.text = Object.keys(data).length ? '' : item.text; }
   } else if (item.type === 'run' || item.type === 'observation') {
     view.icon = 'spark'; view.quiet = item.type === 'observation';
-    const silent = item.type === 'run' && state === 'done' && item.actionCount === 0;
+    const outcome = item.outcome ?? options?.outcomes?.get(item.runId ?? item.id?.replace(/^run:/, ''));
+    if (item.type === 'run' && (state === 'turn_limit' || state === 'done' && outcome === 'turn_limit')) {
+      const limit = turnLimitStatus();
+      return { ...view, level: 'minor', title: limit.label, tone: limit.tone, href: limit.href, action: limit.action };
+    }
+    const silent = item.type === 'run' && isSilentRun({ state, outcome });
     view.title = item.type === 'observation'
       ? t('Reading new events', '读到了新的动态')
       : state === 'running'
@@ -191,7 +197,8 @@ export function presentItem(item, options) {
 
 export function feedItems(items, { filter = 'all', quiet = false, compact = false, limit = compact ? 4 : 120, identityName, instanceMeta } = {}) {
   // A short digest has no room for bookkeeping; the full feed keeps it as one-line marks.
-  const opts = { identityName, instanceMeta, sourceLabel: distinctNames(items.map(item => [item.source, item.sourceName])) };
+  const outcomes = new Map(thoughtXrayRuns(items).map(card => [card.runId, card.outcome]));
+  const opts = { identityName, instanceMeta, outcomes, sourceLabel: distinctNames(items.map(item => [item.source, item.sourceName])) };
   return items.map(item => presentItem(item, opts)).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter) && !(compact && view.level === 'minor'))
     .sort((a, b) => b.item.at - a.item.at || b.item.id.localeCompare(a.item.id)).slice(0, limit);
 }

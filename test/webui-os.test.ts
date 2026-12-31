@@ -882,7 +882,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
         mountRoot,
       );
       const phaseExpected = lang === 'zh' ? '运行中 · 思考中' : 'Running · Thinking';
-      await waitUntil(() => root.innerHTML.includes(phaseExpected), `${lang}: Overview embodiment phase badge rendered`);
+      await waitUntil(() => root.querySelector('.hero-name .badge')?.textContent === phaseExpected, `${lang}: Overview embodiment phase badge rendered`);
       render(null, mountRoot);
       await waitUntil(() => mountRoot.innerHTML === '', `${lang}: Overview unmounted`);
 
@@ -931,7 +931,7 @@ test('AppsPage, WorkbenchPage, and Overview render OS categories, capability/per
               modelCallsToday: 1,
               actionsThisHour: 0,
               pendingEvents: 0,
-              lastRun: { id: 'r-quiet', at: nowAt - 1000, state: 'done', actionCount: 0 },
+              lastRun: { id: 'r-quiet', at: nowAt - 1000, state: 'done', outcome: 'silent', actionCount: 0 },
             },
             items: [],
           }}

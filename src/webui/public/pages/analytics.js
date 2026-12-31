@@ -1,6 +1,6 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import {
-  api, Badge, Card, confirmAction, compactNumber, duration, EmptyState, failed, fullDate, html, Loading, money, number, PageHeader, percent, StatTile, Tabs, t, toast, useAsync, useEffect, useState,
+  api, Badge, Card, confirmAction, compactNumber, duration, EmptyState, failed, fullDate, html, Loading, money, number, PageHeader, percent, StatTile, Tabs, t, toast, useAsync, useEffect, useLayoutEffect, useRef, useState,
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { UsageLink, planLabel } from '../chatgpt.js';
@@ -44,11 +44,27 @@ const purposeTone = purpose => ({
   compaction: 'warn',
 })[purpose] ?? '';
 
-function labelStep(length) {
-  if (length <= 8) return 1;
-  if (length <= 16) return 2;
-  if (length <= 26) return 4;
-  return 5;
+// Match the viewBox to CSS pixels so narrow columns keep readable type.
+function useChartWidth(visible) {
+  const ref = useRef(null);
+  const [width, setWidth] = useState(320);
+  useLayoutEffect(() => {
+    const wrap = ref.current;
+    if (!wrap) return;
+    const measure = () => { if (wrap.clientWidth) setWidth(wrap.clientWidth); };
+    measure();
+    if (typeof ResizeObserver !== 'function') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(wrap);
+    return () => observer.disconnect();
+  }, [visible]);
+  return [ref, width];
+}
+
+// Space five-character time/date labels evenly, including both endpoints.
+function axisLabels(length, width) {
+  const count = Math.min(length, Math.max(2, Math.floor(width / 52)));
+  return new Set(Array.from({ length: count }, (_, i) => Math.round(i * (length - 1) / Math.max(1, count - 1))));
 }
 
 function TokenCostChart({ series, currency, hasCost }) {
@@ -56,15 +72,18 @@ function TokenCostChart({ series, currency, hasCost }) {
   const [hoverIdx, setHoverIdx] = useState(null);
   const showCost = mode === 'cost' && hasCost;
   const maxVal = Math.max(0, ...series.map(p => showCost ? (p.estimatedCost ?? 0) : p.totalTokens)) || 1;
-  const padL = showCost ? Math.max(52, 12 + 7 * money(maxVal / 4, currency).length) : 52;
-  const W = 620, H = 224, padR = 16, padT = 18, padB = 32;
+  const visible = series.some(p => p.calls > 0);
+  const [wrap, W] = useChartWidth(visible);
+  const ticks = [0, 0.25, 0.5, 0.75, 1];
+  const values = ticks.map(ratio => showCost ? money(maxVal * ratio, currency) : compactNumber(maxVal * ratio));
+  const padL = Math.max(48, ...values.map(value => 12 + 7.5 * value.length));
+  const H = 224, padR = 22, padT = 18, padB = 32;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const step = labelStep(series.length);
+  const labels = axisLabels(series.length, plotW);
   const barSlot = series.length ? plotW / series.length : plotW;
   const barW = Math.max(4, Math.min(28, barSlot * 0.66));
   const active = series[hoverIdx] ?? series.findLast(point => point.calls);
-  const ticks = [0, 0.25, 0.5, 0.75, 1];
   const move = event => {
     const index = series.indexOf(active);
     const next = { ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: series.length - 1 }[event.key];
@@ -79,19 +98,18 @@ function TokenCostChart({ series, currency, hasCost }) {
       <button type="button" class=${!showCost ? 'active' : ''} onClick=${() => setMode('tokens')}>${t('Tokens', 'Tokens')}</button>
       <button type="button" class=${showCost ? 'active' : ''} disabled=${!hasCost} title=${hasCost ? '' : t('Configure pricing rates to chart cost', '设置模型计费单价后可按费用绘图')} onClick=${() => setMode('cost')}>${t('Cost', '费用')}</button>
     </div>`}>
-    ${!series.some(p => p.calls > 0) ? html`
+    ${!visible ? html`
       <${EmptyState} compact icon=${html`<${Icon} name="analytics" />`}
         title=${t('No recorded calls in this window', '当前时间窗内暂无调用记录')}
         description=${t('Switch to 7d / 30d or wait for model activity.', '切换到 7 天 / 30 天窗口，或等待模型调用产生数据。')} />` : html`
-      <div class="svg-chart-wrap">
+      <div class="svg-chart-wrap" ref=${wrap}>
         <svg viewBox=${`0 0 ${W} ${H}`} class="svg-chart" role="img" tabIndex="0" aria-describedby="usage-point"
           onKeyDown=${move} onBlur=${() => setHoverIdx(null)} aria-label=${showCost ? t('Estimated cost bar chart', '估算费用柱状图') : t('Token usage stacked bar chart', 'Token 堆叠柱状图')}>
-          ${ticks.map(ratio => {
+          ${ticks.map((ratio, index) => {
             const y = padT + plotH * (1 - ratio);
-            const val = maxVal * ratio;
             return html`<g key=${ratio}>
               <line x1=${padL} y1=${y} x2=${W - padR} y2=${y} class="chart-grid" />
-              <text x=${padL - 8} y=${y + 4} text-anchor="end" class="chart-axis">${showCost ? money(val, currency) : compactNumber(val)}</text>
+              <text x=${padL - 8} y=${y + 4} text-anchor="end" class="chart-axis">${values[index]}</text>
             </g>`;
           })}
           ${series.map((point, idx) => {
@@ -119,7 +137,7 @@ function TokenCostChart({ series, currency, hasCost }) {
               onMouseEnter=${() => setHoverIdx(idx)} onMouseLeave=${() => setHoverIdx(null)}>
               <rect x=${padL + idx * barSlot} y=${padT} width=${barSlot} height=${plotH} class="chart-hit" />
               ${bars}
-              ${idx % step === 0 || idx === series.length - 1 ? html`<text x=${xCenter} y=${H - 10} text-anchor="middle" class="chart-axis">${point.label}</text>` : null}
+              ${labels.has(idx) ? html`<text x=${xCenter} y=${H - 10} text-anchor="middle" class="chart-axis">${point.label}</text>` : null}
               <title>${`${point.bucket}: ${callsLabel(point.calls)}, ${number(point.totalTokens)} tokens${point.estimatedCost != null ? `, ${money(point.estimatedCost, currency)}` : ''}`}</title>
             </g>`;
           })}
@@ -139,10 +157,11 @@ function TokenCostChart({ series, currency, hasCost }) {
 
 function CacheHitChart({ series, cacheHealth }) {
   const [hoverIdx, setHoverIdx] = useState(null);
-  const W = 620, H = 224, padL = 48, padR = 16, padT = 18, padB = 32;
+  const [wrap, W] = useChartWidth(series.some(p => p.cacheHitRate != null));
+  const H = 224, padL = 48, padR = 22, padT = 18, padB = 32;
   const plotW = W - padL - padR;
   const plotH = H - padT - padB;
-  const step = labelStep(series.length);
+  const labels = axisLabels(series.length, plotW);
   const slot = series.length > 1 ? plotW / (series.length - 1) : plotW;
 
   const points = series.map((item, idx) => ({
@@ -174,7 +193,7 @@ function CacheHitChart({ series, cacheHealth }) {
       <${EmptyState} compact icon=${html`<${Icon} name="pulse" />`}
         title=${t('No cache metrics yet', '暂无缓存命中数据')}
         description=${t('Appears once requests report input and cache-read token usage.', '当模型返回包含输入与缓存用量的请求后将在此绘制曲线。')} />` : html`
-      <div class="svg-chart-wrap">
+      <div class="svg-chart-wrap" ref=${wrap}>
         <svg viewBox=${`0 0 ${W} ${H}`} class="svg-chart" role="img" aria-label=${t('Cache hit rate line chart', '缓存命中率折线图')}>
           <rect x=${padL} y=${padT + plotH * 0.75} width=${plotW} height=${plotH * 0.25} class="chart-warn-zone" />
           ${[0, 0.25, 0.5, 0.75, 1].map(ratio => {
@@ -190,7 +209,7 @@ function CacheHitChart({ series, cacheHealth }) {
             <rect x=${p.x - Math.max(8, slot / 2)} y=${padT} width=${Math.max(16, slot)} height=${plotH} class="chart-hit" />
             ${p.y !== null ? html`<circle cx=${p.x} cy=${p.y} r=${hoverIdx === p.idx ? 5.5 : 3.5}
               class=${`chart-dot ${p.cacheHitRate < 0.25 ? 'bad' : p.cacheHitRate < 0.55 ? 'warn' : 'ok'}`} />` : null}
-            ${p.idx % step === 0 || p.idx === points.length - 1 ? html`<text x=${p.x} y=${H - 10} text-anchor="middle" class="chart-axis">${p.label}</text>` : null}
+            ${labels.has(p.idx) ? html`<text x=${p.x} y=${H - 10} text-anchor="middle" class="chart-axis">${p.label}</text>` : null}
             ${p.y !== null ? html`<title>${`${p.bucket}: ${percent(p.cacheHitRate)} (${number(p.cacheRead)} cache read)`}</title>` : null}
           </g>`)}
         </svg>
@@ -360,7 +379,7 @@ function PricingEditor({ pricingState, observedModels, onSaved }) {
         ${failures.map(item => html`<div key=${item.key}><strong class="mono">${item.key}</strong> · ${lookupError(item.error)}</div>`)}
       </div>` : null}
 
-      ${keys.length ? html`<div class="table-wrap" style="margin-top:0"><table class="table small pricing-rates">
+      ${keys.length ? html`<div class="table-wrap" role="region" tabindex="0" aria-label=${t('Model pricing rates', '模型计费单价')} style="margin-top:0"><table class="table small pricing-rates">
         <thead><tr>
           <th>${t('Provider / model', '供应商 / 模型')}</th>
           ${fields.map(([field, label]) => html`<th key=${field}>${label}</th>`)}
@@ -515,10 +534,10 @@ export function AnalyticsPage({ subtab, overview } = {}) {
 
       <${Card} title=${t('Breakdown by model & purpose', '按模型与用途汇总')}
         actions=${html`<button class="ghost tiny" onClick=${() => setTab('pricing')}>${t('Edit pricing rates', '编辑单价')}</button>`}>
-        ${modelGroups.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} style="margin-top:0"><table class="table small">
+        ${modelGroups.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} role="region" tabindex="0" aria-label=${t('Breakdown by model & purpose', '按模型与用途汇总')} style="margin-top:0"><table class="table small">
           <thead><tr>${modelColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${modelGroups.map(row => html`<tr>
-            <td data-label=${modelColumns[0]}><strong>${purposeName(purposeOf(row))}</strong><div class="mono muted">${row.provider}/${row.model}</div><${Billing} row=${row} /></td>
+            <td data-label=${modelColumns[0]}><strong>${purposeName(purposeOf(row))}</strong><div class="mono muted model-name">${row.provider}/${row.model}</div><${Billing} row=${row} /></td>
             <td data-label=${modelColumns[1]} class="mono nowrap">${number(row.calls)}<div class="muted">${row.errors ? t(`${row.errors} ${row.errors === 1 ? 'error' : 'errors'}`, `${row.errors} 次错误`) : t(`${row.success} ok`, `${row.success} 次成功`)}</div></td>
             <td data-label=${modelColumns[2]} class="mono nowrap">${row.measuredCalls ? number(row.input) : '—'}</td>
             <td data-label=${modelColumns[3]} class="mono nowrap">${row.measuredCalls ? `${number(row.cacheRead)} / ${number(row.cacheWrite)}` : '—'}</td>
@@ -530,12 +549,12 @@ export function AnalyticsPage({ subtab, overview } = {}) {
       <//>
 
       <${Card} title=${t('Heaviest thoughts & requests', '高开销调用排行')} subtitle=${t('Top 15 requests in this window ranked by estimated cost or total tokens.', '按估算费用或总 token 数排列的前 15 次请求。')}>
-        ${data.topRequests.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} style="margin-top:0"><table class="table small">
+        ${data.topRequests.length ? html`<div class=${withPlan ? 'table-wrap plan-usage' : 'table-wrap'} role="region" tabindex="0" aria-label=${t('Heaviest thoughts & requests', '高开销调用排行')} style="margin-top:0"><table class="table small">
           <thead><tr>${requestColumns.map(label => html`<th>${label}</th>`)}</tr></thead>
           <tbody>${data.topRequests.map(req => html`<tr key=${req.callId}>
             <td data-label=${requestColumns[0]} class="mono nowrap">${fullDate(req.at)}</td>
             <td data-label=${requestColumns[1]} class="nowrap"><${Badge} kind=${purposeTone(req.purpose)}>${purposeName(req.purpose)}<//></td>
-            <td data-label=${requestColumns[2]} class="mono">${req.provider}/${req.model}<${Billing} row=${req} /></td>
+            <td data-label=${requestColumns[2]} class="mono model-name">${req.provider}/${req.model}<${Billing} row=${req} /></td>
             <td data-label=${requestColumns[3]} class="mono nowrap"><strong>${number(req.totalTokens)}</strong></td>
             <td data-label=${requestColumns[4]} class="mono muted nowrap">${compactNumber(req.input)} / ${compactNumber(req.cacheRead)} / ${compactNumber(req.output)}</td>
             <td data-label=${requestColumns[5]} class="mono nowrap">${percent(req.cacheHitRate)}</td>

@@ -121,8 +121,9 @@ test('reply status separates errors, disconnections, pause, thinking, received, 
     });
     assert.equal(received.kind, 'received');
 
-    // 6. Completed run with actionCount === 0 reports silent explicitly (not an error).
-    assert.equal(isSilentRun({ state: 'done', actionCount: 0 }), true);
+    // 6. Only a recorded decision establishes silence.
+    assert.equal(isSilentRun({ state: 'done', actionCount: 0, outcome: 'silent' }), true);
+    assert.equal(isSilentRun({ state: 'done', actionCount: 0 }), false);
     assert.equal(isSilentRun({ state: 'done', actionCount: 1 }), false);
     assert.equal(isSilentRun({ state: 'failed', actionCount: 0 }), false);
     const silent = computeRoomReplyStatus({
@@ -130,7 +131,7 @@ test('reply status separates errors, disconnections, pause, thinking, received, 
       live: onlineLive({
         items: [
           { id: 'e:3', at: 300, type: 'environment', eventKind: 'message', source: 'local:default:private:main', state: 'processed', runId: 'r3' },
-          { id: 'run:r3', at: 350, type: 'run', runId: 'r3', state: 'done', actionCount: 0, eventIds: ['e:3'], summary: 'No external action' },
+          { id: 'run:r3', at: 350, type: 'run', runId: 'r3', state: 'done', outcome: 'silent', actionCount: 0, eventIds: ['e:3'], summary: 'No external action' },
         ],
       }),
       instance,
@@ -199,7 +200,7 @@ test('reply status separates errors, disconnections, pause, thinking, received, 
     const overallSilent = computeOverallReplyStatus({
       overview: onlineOverview(),
       live: onlineLive({
-        status: { paused: false, pendingEvents: 0, lastRun: { id: 'r9', at: 900, state: 'done', actionCount: 0 } },
+        status: { paused: false, pendingEvents: 0, lastRun: { id: 'r9', at: 900, state: 'done', outcome: 'silent', actionCount: 0 } },
         items: [],
       }),
     });
@@ -226,7 +227,7 @@ test('room reply status preserves dual-room isolation and handles newly sent fol
     const liveSilentBefore = onlineLive({
       items: [
         { id: 'e:old', at: 100, type: 'environment', eventKind: 'message', source: 'local:default:private:main', state: 'processed', runId: 'r0' },
-        { id: 'run:r0', at: 120, type: 'run', runId: 'r0', state: 'done', actionCount: 0, eventIds: ['e:old'] },
+        { id: 'run:r0', at: 120, type: 'run', runId: 'r0', state: 'done', outcome: 'silent', actionCount: 0, eventIds: ['e:old'] },
       ],
     });
     const afterFollowUp = computeRoomReplyStatus({
@@ -238,7 +239,7 @@ test('room reply status preserves dual-room isolation and handles newly sent fol
     });
     assert.equal(afterFollowUp.kind, 'received');
 
-    // A run covering both rooms that only replied in main reports silent ("no reply in this room") for lounge.
+    // A reply elsewhere does not establish a decision to stay silent in this room.
     const liveSplit = onlineLive({
       items: [
         { id: 'e:m', at: 100, type: 'environment', eventKind: 'message', source: 'local:default:private:main', state: 'processed', runId: 'r2' },
@@ -249,14 +250,14 @@ test('room reply status preserves dual-room isolation and handles newly sent fol
     });
     assert.equal(computeRoomReplyStatus({ overview: onlineOverview(), live: liveSplit, instance, roomId: 'main' }).kind, 'replied');
     const loungeQuiet = computeRoomReplyStatus({ overview: onlineOverview(), live: liveSplit, instance, roomId: 'lounge' });
-    assert.equal(loungeQuiet.kind, 'silent');
+    assert.equal(loungeQuiet.kind, 'no_reply');
     assert.match(loungeQuiet.label, /本房间暂未回复/);
   });
 });
 
 test('feed-model highlights silent runs, failed runs, and local-chat send_message cleanly', () => {
   withLang('zh', () => {
-    const silent = presentItem({ id: 'run:1', at: 100, type: 'run', title: '本轮思考', state: 'done', actionCount: 0 });
+    const silent = presentItem({ id: 'run:1', at: 100, type: 'run', title: '本轮思考', state: 'done', outcome: 'silent', actionCount: 0 });
     assert.equal(silent.title, '本次选择不回复');
     assert.equal(silent.level, 'minor');
     assert.equal(silent.tone, '');
@@ -281,7 +282,7 @@ const mainMessage = {
   source: 'local:default:private:main', state: 'processed',
 };
 const mainRun = {
-  type: 'run', runId: 'main-run', state: 'done', at: 110, durationMs: 90, actionCount: 0, eventIds: [mainMessage.id],
+  type: 'run', runId: 'main-run', state: 'done', outcome: 'silent', at: 110, durationMs: 90, actionCount: 0, eventIds: [mainMessage.id],
 };
 function mainRoom(items: unknown[], extra = {}) {
   return computeRoomReplyStatus({ overview: onlineOverview(), live: onlineLive({ items }), instance, roomId: 'main', ...extra });
@@ -301,6 +302,24 @@ test('reply status respects completed runs despite recoverable diagnostics and e
   const live = onlineLive({ items: [{ ...mainRun, durationMs: undefined }, error], status: { lastRun } });
   assert.equal(computeOverallReplyStatus({ live }).kind, 'silent');
   assert.equal(computeOverallReplyStatus({ live: onlineLive({ items: [error] }) }).kind, 'error');
+});
+
+test('a lastRun turn limit survives eviction and a missing outcome does not imply silence', () => {
+  const lastRun = { id: mainRun.runId, state: 'done', at: 200, actionCount: 0, eventIds: [mainMessage.id], outcome: 'turn_limit' };
+  const live = onlineLive({ items: [mainMessage], status: { lastRun } });
+  assert.equal(computeOverallReplyStatus({ live }).kind, 'turn_limit');
+  assert.equal(mainRoom([], { live }).kind, 'turn_limit');
+  const legacy = { ...mainRun, outcome: undefined };
+  assert.equal(mainRoom([mainMessage, legacy]).kind, 'no_reply');
+  assert.notEqual(computeOverallReplyStatus({ live: onlineLive({ items: [legacy] }) }).kind, 'silent');
+  assert.doesNotMatch(presentItem(legacy).title, /Chose/);
+  assert.equal(mainRoom([mainMessage, { ...mainRun, state: 'unknown', outcome: 'turn_limit' }]).kind, 'unknown');
+});
+
+test('a model wait does not hide an unconfirmed outgoing message', () => {
+  const unconfirmed = { type: 'action', source: mainMessage.source, actionKind: 'local_main__send_message', state: 'unknown', at: 200 };
+  const health = { state: 'model_unavailable', since: 240, category: 'auth', resumesAt: null, quarantined: 0 };
+  assert.equal(mainRoom([], { live: onlineLive({ items: [mainMessage, unconfirmed], status: { health } }) }).kind, 'unknown');
 });
 
 test('room status only attributes a decision or an error to the run handling that message', () => {

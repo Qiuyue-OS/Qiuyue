@@ -289,11 +289,12 @@ function Thread({ row, revision, back, overview, live, refresh, reloadList, draf
   const compactNames = local && !row.group && !items.some(item => item.speakerRole === 'peer')
     && owners.every(owner => sameSpeaker(owners[0], owner));
   const last = items.at(-1);
-  const status = instance && page ? computeRoomReplyStatus({
-    overview, live, instance, roomId: room.roomId, roomType: room.chatType, lastSent: sent,
+  const status = page ? computeRoomReplyStatus({
+    overview, live, instance, roomId: room.roomId, roomType: room.chatType, conversationRef: room.conversationRef, lastSent: sent,
   }) : null;
   const needsCheck = last?.delivery?.needsVerification || waiting(last?.delivery?.status);
-  const showStatus = status && !error && !needsCheck && !['idle', 'replied'].includes(status.kind);
+  const showStatus = status && !error && !needsCheck && !['idle', 'replied'].includes(status.kind)
+    && (instance || status.href || status.kind === 'silent');
   const sentMessage = result => {
     setSent(result);
     scroll.latest();

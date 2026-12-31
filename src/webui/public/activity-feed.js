@@ -118,6 +118,7 @@ function FeedEntry({ view, onPreview, onSaveReplay }) {
           <${RecordBody} item=${item} />${replayBtn ? html`<div class="feed-mark-tools">${replayBtn}</div>` : null}</div>
       <//>
       ${verify}
+      ${view.href ? html`<a href=${view.href}>${view.action}</a>` : null}
     </li>`;
   }
 

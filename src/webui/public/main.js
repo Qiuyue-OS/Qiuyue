@@ -319,10 +319,10 @@ export function App({ initial }) {
           <button class="icon ghost nav-trigger" type="button" aria-expanded=${menuOpen}
             aria-label=${t('Open navigation', '打开导航')} onClick=${() => setMenuOpen(true)}><${Icon} name="menu" /></button>
           <a href="#/overview" class="identity-name" title=${panelLabel}>${panelLabel}</a>
-          <span class="connection-state" data-runtime-tone=${state.tone || 'neutral'}>
+          <a class="connection-state" href=${state.href} title=${state.attention?.detail ?? state.detail} data-runtime-tone=${state.tone || 'neutral'}>
             <span class=${`dot ${state.tone}`.trim()} aria-hidden="true"></span>
             <span>${state.label}</span>
-          </span>
+          </a>
           ${state.liveNotice ? html`<span class="live-notice" role="status" title=${state.liveNotice.title} aria-label=${state.liveNotice.label}>
             <${Icon} name="alert" />
             <span class="live-notice-text">${state.liveNotice.label}</span>
