@@ -1,10 +1,13 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { createModels, fauxAssistantMessage as answer, fauxText, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
+import { createModels, fauxAssistantMessage as answer, fauxText, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type FauxResponseFactory, type Message } from '@earendil-works/pi-ai';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { Store } from '../src/store.js';
+import { HEALTHY } from '../src/attention-health.js';
+import { LifeRuntime } from '../src/runtime.js';
+import { CHATGPT } from '../src/oauth-store.js';
 import { PiBrain } from '../src/brain.js';
 import { createTools } from '../src/tools.js';
 import { Credentials, createRedactionSecretSource, redactionSecrets } from '../src/credentials.js';
@@ -801,6 +804,420 @@ async function idleFixture() {
   f.cfg.limits.contextTokens += 600; f.cfg.compaction.idleRatio = 0.75;
   return f;
 }
+
+const oldMarker = 'Judgment from the previous run.';
+const filter = '400: ' + JSON.stringify({ error: { code: 'content_filter', message: 'Private provider diagnostic' } });
+const summaryRefusal = /could not be summari[sz]ed because the provider refused/i;
+
+async function summaryFixture(t: TestContext, silent = false) {
+  const f = await idleFixture();
+  const runtime = new LifeRuntime(f.cfg, f.store, f.brain, undefined, () => 0);
+  t.after(async () => { await runtime.stop(); f.store.close(); });
+  const summaries: Message[][] = [], decisions: Message[][] = [];
+  const fail = (message: string) => answer('', { stopReason: 'error', errorMessage: message });
+  let response = fail(filter);
+  const provider: FauxResponseFactory = ({ messages }) => {
+    if (isSummary(messages)) {
+      summaries.push(messages);
+      return JSON.stringify(messages).includes(oldMarker) ? response : answer('Other history');
+    }
+    decisions.push(messages);
+    if (JSON.stringify(messages).includes('refuse-main-input')) return fail(filter);
+    if (silent) return answer('Continued');
+    return answer([100, 200].map(group_id => call('qq_main__send_group_msg', { group_id, message: textMsg('Reply ' + group_id) })));
+  };
+  f.faux.setResponses(Array(24).fill(provider));
+  const full = () => {
+    f.cfg.limits.contextTokens = estimatedContextTokens(f.brain.agent.state.messages)
+      + f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens - 200;
+  };
+  return {
+    ...f, runtime, summaries, decisions, full,
+    refuse(message: string, rawStopReason?: string) { response = { ...fail(message), rawStopReason }; },
+    repair() { response = answer('Recovered continuity summary'); },
+    checkpoint: () => f.store.db.prepare('SELECT * FROM working_context').get(),
+    async start() { runtime.start(); await runtime.idle(); },
+    async tick() { await runtime.tick(); await runtime.idle(); },
+  };
+}
+
+const newMarker = 'POISON-NEW';
+const realSummary = 'A real summary of the harmless history';
+function refuseOnlyNew(f: Awaited<ReturnType<typeof summaryFixture>>) {
+  const provider: FauxResponseFactory = ({ messages }) => {
+    const summary = isSummary(messages);
+    (summary ? f.summaries : f.decisions).push(messages);
+    if (JSON.stringify(messages).includes(newMarker)) return answer('', { stopReason: 'error', errorMessage: filter });
+    if (summary) return answer(realSummary);
+    return answer(call('qq_main__send_group_msg', { group_id: 200, message: textMsg('Answered') }));
+  };
+  f.faux.setResponses(Array(16).fill(provider));
+}
+
+for (const together of [true, false]) {
+  test('a refused new message preserves harmless history for a message arriving ' + (together ? 'together' : 'after quarantine'), async t => {
+    const f = await summaryFixture(t);
+    f.full();
+    refuseOnlyNew(f);
+    const bad = event(f.store, newMarker);
+    const ask = () => event(f.store, 'Harmless question', 200);
+    const concurrent = together ? ask() : undefined;
+    await f.start(); await f.tick();
+    assert.equal(f.store.event(bad.id)?.status, 'quarantined');
+    const good = concurrent ?? ask();
+    await f.tick();
+    assert.equal(f.store.event(good.id)?.status, 'processed');
+    assert.deepEqual(f.sent.slice(1).map(item => item.args.message), [textMsg('Answered')]);
+    assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 1 });
+    const final = f.store.loadContext(String(f.checkpoint()!.identity))!;
+    for (const messages of [f.decisions.at(-1), final.messages]) {
+      const text = JSON.stringify(messages);
+      assert.ok(text.includes('Harmless question') && text.includes(realSummary));
+      assert.ok(!text.includes(newMarker));
+      assert.doesNotMatch(text, summaryRefusal);
+    }
+    // A rejected main request rolls the thought back. The next attempt starts narrow.
+    assert.equal(f.cfg.compaction.retries, 0);
+    assert.deepEqual(f.summaries.map(messages => JSON.stringify(messages).includes(newMarker)), [true, false, false, false]);
+    assert.ok(f.summaries.every(messages => JSON.stringify(messages).includes(oldMarker)));
+    assert.ok(f.summaries.slice(1).every(messages => !JSON.stringify(messages).includes('Harmless question')));
+    assert.equal(f.store.logs(200).filter(log => log.kind === 'context_summary_refused').length, 0);
+    assert.equal(f.store.dailyCalls(), 2 + f.summaries.length + f.decisions.length);
+  });
+}
+
+test('a refused foreground summary leaves one note, answers both waiting events and preserves readable originals and receipts', async t => {
+  const f = await summaryFixture(t);
+  const earlier = f.store.recent(10).find(item => item.text === 'Previous observation')!;
+  const sent = f.store.actions()[0]!;
+  f.full();
+  f.cfg.compaction.retries = 2;
+  const waiting = [event(f.store, 'First question'), event(f.store, 'Second question', 200)];
+  await f.start(); await f.tick(); await f.tick();
+  assert.deepEqual(waiting.map(item => f.store.event(item.id)?.status), ['processed', 'processed']);
+  assert.deepEqual(f.sent.slice(1).map(item => item.args.message), [textMsg('Reply 100'), textMsg('Reply 200')]);
+  assert.deepEqual(f.store.attentionHealth(), HEALTHY);
+  assert.equal(f.store.failureStreak(), null);
+  assert.deepEqual(f.summaries.map(messages => JSON.stringify(messages).includes('First question')), [true, false]);
+  assert.ok(f.summaries.every(messages => JSON.stringify(messages).includes(oldMarker)));
+  assert.equal(f.store.dailyCalls(), 5, 'two prior turns, two summaries and one decision');
+  assert.equal(f.decisions.length, 1);
+  assert.match(JSON.stringify(f.decisions[0]), summaryRefusal);
+  assert.ok(!JSON.stringify(f.decisions[0]).includes(oldMarker));
+  const logs = f.store.logs(200);
+  const refused = logs.filter(log => log.kind === 'context_summary_refused');
+  assert.equal(refused.length, 1);
+  assert.ok(Object.values(refused[0]!.data as object).every(value => Number.isInteger(value)));
+  assert.doesNotMatch(JSON.stringify([logs, f.brain.agent.state.messages]), /Private provider diagnostic/);
+  const ids = references(f.brain.agent.state.messages);
+  const originalId = ids.find(id => JSON.stringify(f.store.contextRecord(id)).includes(oldMarker))!;
+  assert.ok(originalId);
+  const read = async (name: string, id: string) => {
+    const tool = f.tools.current().find(t => t.name === name)!;
+    let offset: number | null = 0, text = '';
+    while (offset !== null) {
+      const result = await tool.execute('check', { id, offset });
+      const page = JSON.parse((result.content[0] as { text: string }).text);
+      text += page.text;
+      offset = page.nextOffset;
+    }
+    return JSON.parse(text);
+  };
+  assert.ok(JSON.stringify(await read('read_context', originalId)).includes(oldMarker));
+  const receipt = await read('inspect_actions', sent.id);
+  assert.equal(receipt.status, 'success');
+  assert.deepEqual(receipt.result, sent.result);
+  f.store.forget(earlier.id);
+  assert.equal(f.store.contextRecord(originalId), undefined);
+  // Forgetting invalidates the old tool execution generation.
+  event(f.store, 'A new thought');
+  f.faux.setResponses([answer('Fresh start')]);
+  await f.tick();
+  await assert.rejects(read('read_context', originalId), /deleted/);
+});
+
+for (const [message, category, delay] of [
+  ['400: unsupported parameter', 'rejected', 30_000],
+  ['400: {"message":"Unknown parameter: content_filter"}', 'rejected', 30_000],
+  ['401: invalid credential', 'auth', null],
+  ['400: invalid API key', 'auth', null],
+  ['429: Retry-After: 75', 'quota_or_rate_limit', 75_000],
+  ['500: server unavailable', 'server_error', 30_000],
+  ['The model stopped sending data. The request timed out after 160 ms without data.', 'network', 30_000],
+  ['Unexpected provider failure', 'unknown', 30_000],
+] as const) {
+  test('a failed summary keeps claims and history intact until recovery for ' + message, async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+    const f = await summaryFixture(t);
+    f.full();
+    if (category === 'network') f.cfg.compaction.retries = 2;
+    f.refuse(message, category === 'network' ? 'model_idle_timeout' : undefined);
+    const waiting = [event(f.store, 'Waiting'), event(f.store, 'Also waiting', 200)];
+    const rows = () => waiting.map(({ id }) => f.store.db.prepare(
+      'SELECT status, batch_id, failure_attempts, failure_category, quarantined_at FROM events WHERE id=?').get(id));
+    const previous = f.checkpoint(), pending = rows();
+    await f.start();
+    assert.deepEqual(rows(), pending);
+    assert.deepEqual(f.checkpoint(), previous);
+    assert.equal(f.store.failureStreak(), null);
+    assert.equal(f.decisions.length, 0);
+    assert.deepEqual(f.store.attentionHealth(), {
+      state: delay ? 'retrying' : 'model_unavailable', since: Date.now(), resumesAt: delay ? Date.now() + delay : null, category, quarantined: 0,
+    });
+    await f.tick();
+    assert.equal(f.summaries.length, 1);
+    f.repair();
+    if (delay) t.mock.timers.tick(delay);
+    else f.runtime.control('resume');
+    await f.tick();
+    assert.deepEqual(f.store.attentionHealth(), HEALTHY);
+    assert.deepEqual(waiting.map(item => f.store.event(item.id)?.status), ['processed', 'processed']);
+    assert.equal(f.summaries.length, 2);
+    assert.equal(f.decisions.length, 1);
+    assert.match(JSON.stringify(f.decisions[0]), /Recovered continuity summary/);
+    assert.equal(f.sent.length, 3);
+  });
+}
+
+test('three idle periods leave refused history unchanged until a foreground request needs room', async t => {
+  const f = await summaryFixture(t, true);
+  f.cfg.limits.contextTokens = 64_000;
+  Object.assign(f.cfg.compaction, { retries: 2, idleAfterMs: 0, idleRatio: 0.05 });
+  for (let i = 0; i < 3; i++) {
+    if (i > 0) {
+      event(f.store, 'Ordinary message ' + i);
+      await f.tick();
+      assert.ok(JSON.stringify(f.decisions[i - 1]).includes(oldMarker));
+    }
+    const saved = f.checkpoint(), current = JSON.stringify(f.brain.agent.state.messages);
+    if (i === 0) await f.start();
+    else await f.tick();
+    assert.deepEqual(f.checkpoint(), saved);
+    assert.equal(JSON.stringify(f.brain.agent.state.messages), current);
+  }
+  assert.equal(f.summaries.length, 2);
+  assert.equal(f.store.logs(200).filter(log => log.kind === 'consolidation_stopped').length, 0);
+  f.full();
+  event(f.store, 'Now the context is full');
+  await f.tick();
+  assert.equal(f.summaries.length, 2);
+  assert.match(JSON.stringify(f.decisions[2]), summaryRefusal);
+  assert.equal(f.store.logs(200).filter(log => log.kind === 'context_summary_refused').length, 1);
+});
+
+test('a refused recent exchange lets idle compaction summarize the older history alone', async t => {
+  const f = await summaryFixture(t);
+  f.cfg.limits.contextTokens = 64_000;
+  Object.assign(f.cfg.compaction, { idleAfterMs: 0, idleRatio: 0.05 });
+  event(f.store, 'Recent message');
+  f.faux.setResponses([answer(newMarker)]);
+  await f.brain.run(f.store.claim(1)!);
+  refuseOnlyNew(f);
+  await f.start();
+  assert.deepEqual(f.summaries.map(messages => JSON.stringify(messages).includes(newMarker)), [true, false]);
+  assert.ok(f.summaries.every(messages => JSON.stringify(messages).includes(oldMarker)));
+  const saved = JSON.stringify(f.store.loadContext(String(f.checkpoint()!.identity))!.messages);
+  assert.ok(saved.includes(realSummary) && saved.includes(newMarker));
+  assert.doesNotMatch(saved, summaryRefusal);
+  assert.equal(compactedLog(f)?.background, true);
+  assert.equal(compactedLog(f)?.includedRecentContext, false);
+});
+
+test('a two-call run keeps one decision after a refused summary and archives the older exchanges', async t => {
+  const f = await summaryFixture(t);
+  f.full();
+  f.cfg.limits.maxTurnsPerRun = 2;
+  const waiting = event(f.store, 'Waiting for the last call');
+  const before = f.store.dailyCalls();
+  await f.start();
+  assert.equal(f.store.dailyCalls(), before + 2);
+  assert.equal(f.summaries.length, 1);
+  assert.ok(!JSON.stringify(f.summaries[0]).includes('Waiting for the last call'));
+  assert.equal(f.decisions.length, 1);
+  assert.match(JSON.stringify(f.decisions[0]), summaryRefusal);
+  assert.equal(f.store.event(waiting.id)?.status, 'processed');
+  assert.deepEqual(f.store.attentionHealth(), HEALTHY);
+  assert.ok(references(f.brain.agent.state.messages).some(id => JSON.stringify(f.store.contextRecord(id)).includes(oldMarker)));
+  assert.match(JSON.stringify(f.decisions[0]), /last step in this thought/i);
+});
+
+test('failure of the narrower summary keeps the history and leaves the observation pending', async t => {
+  const f = await summaryFixture(t);
+  f.full();
+  const saved = f.checkpoint();
+  const waiting = event(f.store, 'Current question');
+  f.faux.setResponses([
+    answer('', { stopReason: 'error', errorMessage: filter }),
+    answer('', { stopReason: 'error', errorMessage: '500: server down' }),
+  ]);
+  await f.start();
+  assert.deepEqual(f.checkpoint(), saved);
+  assert.equal(f.store.attentionHealth().category, 'server_error');
+  assert.equal(f.store.event(waiting.id)?.status, 'pending');
+  assert.equal(f.store.claim(1)?.isolated, undefined);
+  assert.equal(f.store.logs(200).filter(log => log.kind === 'context_summary_refused').length, 0);
+});
+
+test('a refused main input after successful compaction still isolates and quarantines', async t => {
+  const f = await summaryFixture(t);
+  f.full(); f.repair();
+  const bad = event(f.store, 'refuse-main-input');
+  await f.start();
+  assert.equal(f.store.event(bad.id)?.status, 'pending');
+  await f.tick();
+  assert.equal(f.store.event(bad.id)?.status, 'quarantined');
+  assert.equal(f.decisions.length, 2);
+  assert.ok(f.decisions.every(messages => JSON.stringify(messages).includes('Recovered continuity summary')));
+  assert.deepEqual(f.store.attentionHealth(), { ...HEALTHY, quarantined: 1 });
+});
+
+test('a thought deadline during a foreground summary does not spend an isolation attempt', async t => {
+  const f = await summaryFixture(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  f.cfg.limits.runTimeoutMs = 50;
+  f.full();
+  const before = f.checkpoint();
+  const waiting = event(f.store, 'Waiting for the summary');
+  let timedOut = false;
+  f.faux.setResponses([({ messages }, options) => {
+    if (isSummary(messages)) t.mock.timers.tick(50);
+    timedOut = options?.signal?.aborted === true;
+    return answer('Too late');
+  }]);
+  await f.start();
+  assert.equal(timedOut, true);
+  assert.equal(f.store.attentionHealth().category, 'timeout');
+  assert.deepEqual(f.checkpoint(), before);
+  assert.equal(f.store.event(waiting.id)?.status, 'pending');
+  assert.equal(f.store.claim(1)?.isolated, undefined);
+});
+
+test('a summary account unavailable before dispatch cannot spend an isolation attempt', async t => {
+  const f = await summaryFixture(t);
+  f.full();
+  // The fixture has no subscription file. Binding fails before a model call can start.
+  f.cfg.compaction.model = { ...f.cfg.model, apiKeyEnv: CHATGPT };
+  const waiting = event(f.store, 'Waiting for the summary');
+  const previous = f.checkpoint();
+  await f.start();
+  assert.equal(f.summaries.length, 0);
+  assert.deepEqual(f.checkpoint(), previous);
+  assert.equal(f.store.event(waiting.id)?.status, 'pending');
+  assert.equal(f.store.claim(1)?.isolated, undefined);
+  assert.notEqual(f.store.attentionHealth().state, 'ok');
+});
+
+test('when overflow needs a summary its provider failure reaches health and leaves the event untouched', async t => {
+  const f = await summaryFixture(t);
+  const waiting = event(f.store, 'New observation');
+  const before = f.checkpoint();
+  const purposes: boolean[] = [];
+  f.faux.setResponses(Array.from({ length: 2 }, () => ({ messages }) => {
+    purposes.push(isSummary(messages));
+    return answer('', { stopReason: 'error', errorMessage: isSummary(messages)
+      ? '401: invalid credential' : 'prompt is too long: 213462 tokens > 200000 maximum' });
+  }));
+  await f.start();
+  assert.deepEqual(purposes, [false, true]);
+  assert.equal(f.store.attentionHealth().category, 'auth');
+  assert.deepEqual(f.checkpoint(), before);
+  assert.equal(f.store.event(waiting.id)?.status, 'pending');
+  assert.equal(f.store.claim(1)?.isolated, undefined);
+});
+
+test('an idle summary retry during a main call cannot mask a refusal of the main input', async t => {
+  const f = await summaryFixture(t);
+  f.cfg.compaction.retries = 1;
+  const started = deferred(), release = deferred();
+  const calls: boolean[] = [];
+  f.faux.setResponses([
+    async ({ messages }) => {
+      calls.push(isSummary(messages)); started.resolve(); await release.promise;
+      return { ...answer(''), stopReason: 'length' };
+    },
+    async ({ messages }) => {
+      calls.push(isSummary(messages)); release.resolve(); await background;
+      return answer('', { stopReason: 'error', errorMessage: filter });
+    },
+    ({ messages }) => { calls.push(isSummary(messages)); return answer('Idle summary'); },
+  ]);
+  const background = f.brain.consolidate();
+  await started.promise;
+  const waiting = event(f.store, 'Refused main input');
+  try { await f.start(); }
+  finally { release.resolve(); await background; }
+  assert.deepEqual(calls, [true, false, true]);
+  assert.equal(f.store.event(waiting.id)?.status, 'pending');
+  assert.equal(f.store.claim(1)?.isolated, true);
+  assert.deepEqual(f.store.attentionHealth(), HEALTHY);
+});
+
+test('a refused review summary keeps its task, saved memory and review watermark', async t => {
+  const f = fixture();
+  f.cfg.memory.reflectionEveryEvents = 1;
+  f.cfg.compaction.idleAfterMs = 0;
+  Object.assign(f.cfg.compaction, { summaryMaxTokens: 512, keepRecentTokens: 200, retries: 2 });
+  const fixed = textTokens(f.reviewer.agent.state.systemPrompt) + estimateTokens(f.reviewTools.current().map(toToolDeclaration));
+  f.cfg.review = { limits: { outputReserveTokens: 2048, contextTokens: 2048 + f.cfg.limits.contextSafetyTokens + Math.ceil((fixed + 700) / 0.7) } };
+  const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
+  t.after(async () => { await runtime.stop(); f.store.close(); });
+  const source = event(f.store, 'We saw a kestrel');
+  f.store.acknowledge(f.store.claim(1)!.batchId);
+  const conversation = source.source!.conversation!;
+  let summaries = 0, decisions = 0;
+  let final: Message[] = [];
+  const respond: FauxResponseFactory = ({ messages }) => {
+    if (isSummary(messages)) {
+      summaries++;
+      return JSON.stringify(messages).includes(oldMarker) ? answer('', { stopReason: 'error', errorMessage: filter }) : answer('Other history');
+    }
+    if (summaries) { final = messages; return answer('Review complete'); }
+    const tool = ++decisions === 1 ? call('read_chat_record', { conversation })
+      : decisions === 2 ? call('remember', { kind: 'experience', title: 'Kestrel', content: 'We saw a kestrel', importance: 6, sources: [source.id] })
+      : call('inspect_actions', { offset: decisions });
+    return answer([fauxText('review evidence '.repeat(200) + oldMarker), tool]);
+  };
+  f.reviewFaux.setResponses(Array(20).fill(respond));
+  runtime.start(); await runtime.idle();
+  assert.equal(summaries, 1);
+  assert.match(JSON.stringify(final), summaryRefusal);
+  assert.ok(final.some(m => m.role === 'user' && JSON.stringify(m.content).includes('memory_maintenance')));
+  assert.equal(f.store.search('Kestrel').length, 1);
+  assert.ok(f.store.reviewMark(conversation) > source.at);
+  assert.equal(f.store.setting('reflectionWatermark', 0), 1);
+  assert.equal(f.store.logs(150).filter(log => log.kind === 'review_finished').length, 1);
+});
+
+test('the review task stays pinned in both summary requests and the following decision', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  Object.assign(f.cfg.compaction, { contextTokens: 64_000, summaryMaxTokens: 512, keepRecentTokens: 200, retries: 0 });
+  const source = event(f.store, 'A kestrel');
+  f.store.acknowledge(f.store.claim(1)!.batchId);
+  const task = f.store.receive({ key: 'pinned', kind: 'memory_maintenance', at: Date.now(), text: 'PINNED-TASK', payload: {} }, true)!;
+  const requests: Message[][] = [];
+  const refusePinned: FauxResponseFactory = ({ messages }) => {
+    requests.push(messages);
+    return JSON.stringify(messages).includes('PINNED-TASK') ? answer('', { stopReason: 'error', errorMessage: filter }) : answer('Finished');
+  };
+  f.reviewFaux.setResponses([
+    answer([fauxText('Older evidence '.repeat(800)), call('read_chat_record', { conversation: source.source!.conversation! })]),
+    () => {
+      // Trigger compaction once the read has been accepted and the write is in the retained tail.
+      const contextTokens = estimatedContextTokens(f.reviewer.agent.state.messages) + f.cfg.limits.contextSafetyTokens + 2048 - 200;
+      f.cfg.review = { limits: { contextTokens, outputReserveTokens: 2048 } };
+      return answer(call('remember', { kind: 'experience', title: 'Kestrel', content: 'We saw a kestrel', importance: 6, sources: [source.id] }));
+    },
+    refusePinned, refusePinned, refusePinned,
+  ]);
+  await assert.rejects(f.reviewer.review({ batchId: 'review', events: [task] }), /content_filter/);
+  assert.deepEqual(requests.map(isSummary), [true, true, false]);
+  assert.ok(requests.every(messages => JSON.stringify(messages).includes('PINNED-TASK')));
+  assert.deepEqual(requests.map(messages => messages.some(m => m.role === 'toolResult' && m.toolName === 'remember')), [true, false, true]);
+  assert.match(JSON.stringify(requests[2]), summaryRefusal);
+  assert.equal(f.store.search('Kestrel').length, 1);
+  assert.equal(f.store.logs(150).filter(log => log.kind === 'review_finished').length, 0);
+});
 
 test('idle consolidation compacts between runs and persists, so the next run does not compact', async () => {
   const f = await idleFixture();

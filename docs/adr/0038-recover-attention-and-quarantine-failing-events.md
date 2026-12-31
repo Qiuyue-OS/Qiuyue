@@ -25,6 +25,10 @@ Revision of 2026-12-31. A rejection at the threshold adds **one fresh-context tr
 
 [Completed turns](0024-keep-what-happened-in-the-working-context.md) remain perceived even when a later request fails. Only claims still processing in entered batches count. Queued steering that never entered returns untouched. Isolation never changes an [external action outcome](0008-preserve-unknown-action-outcomes.md) or retries an action.
 
+Revision of 2026-12-31 (summary failures). A foreground summary can fail before the model gets to decide on the waiting observation. The pending events keep their attempt counts and stay out of isolation, quarantine and the failure streak. Apply the provider's normal health state and wait, including backoff for an unspecific rejection. Attribute requests to their own run so a concurrent review or idle summary cannot obscure a main request failure. Once the main request starts, its failure follows the ordinary input rules again.
+
+An explicit content refusal of the summary takes [the compaction path](0002-single-attention-with-continuous-perception.md). A fixed note and archive references can free the required space without submitting the same refused history again.
+
 ## Distinguishing a shared failure from bad input
 
 Two **different** events quarantined in succession, without a successful main thought between them, suggest a shared cause. Two is the earliest point at which a single bad message cannot explain all the failures. From the second quarantine onward, report `retrying` with the failure category and apply the existing exponential backoff even to rejections. The next eligible message still gets a turn after the wait. Without an operator change, a successful thought ends the streak and leaves its quarantines intact.

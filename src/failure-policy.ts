@@ -3,6 +3,14 @@ import { ThoughtTimeoutError, type FailureCategory } from './attention-health.js
 // A provider may return its requested delay as the only surviving part of a retry header.
 const delayed = /^Server requested (\d+)s retry delay \(max: \d+s\)\.\s*/i;
 
+// Pi preserves only the message when request preparation fails. Keep the
+// provider diagnostic intact for status, account and Retry-After parsing.
+export const SUMMARY_FAILURE = 'The continuity summary was not generated completely: ';
+export function summaryDiagnostic(error: unknown) {
+  const text = error instanceof Error ? error.message : error;
+  return typeof text === 'string' && text.startsWith(SUMMARY_FAILURE) ? text.slice(SUMMARY_FAILURE.length) : error;
+}
+
 // Pi adapters may keep only the error string ("429: …" or "API error (429): …").
 // Do not treat arbitrary service-specific codes in the body as HTTP statuses.
 export function upstreamStatus(error: unknown) {
