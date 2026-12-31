@@ -13,8 +13,6 @@ export function effectivePresentation(manifest: AppManifest): AppChatPresentatio
   return {
     ...p,
     imageHosts: allowed ? p.imageHosts?.filter(host => matchesNetworkPermission(host, allowed)) : p.imageHosts,
-    linkHosts: p.linkHosts ?? p.segments?.card?.linkHosts,
-    refreshCommand: p.refreshCommand ?? p.segments?.refreshCommand,
   };
 }
 
@@ -87,17 +85,16 @@ export function conversationImageTarget(dbPath: string, scope: string, key: stri
         AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=?`).get(Number(rowid ?? id), chat, instance, instance);
       if (!row) return;
       eventId = String(row.id);
-      const payload = JSON.parse(String(row.payload));
       if (role === 'group' || role === 'user') {
         const actor = parsePersonRef(String(row.actor_ref));
-        target = chatAvatarTarget(presentation, role, accountId, role === 'group' ? roomId : actor?.id ?? '', type, payload);
+        target = chatAvatarTarget(presentation, role, accountId, role === 'group' ? roomId : actor?.id ?? '', type, JSON.parse(String(row.payload)));
       } else {
-        const content = readChatContent(presentation, row.chat_content, payload, String(row.text ?? ''));
+        const content = readChatContent(presentation, row.chat_content, String(row.text ?? ''));
         if (ref!.startsWith('card-')) target = content.cards[Number(index)]?.target;
         else {
           const attachment = content.attachments[Number(index)];
           target = attachment?.target;
-          if (attachment?.refreshable && presentation.refreshCommand) refresh = { eventId, index: Number(index) };
+          if (attachment?.kind === 'image' && presentation.refreshCommand) refresh = { eventId, index: Number(index) };
         }
       }
     } finally {

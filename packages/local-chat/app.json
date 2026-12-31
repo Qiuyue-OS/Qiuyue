@@ -2,7 +2,7 @@
   "id": "local-chat",
   "apiVersion": 3,
   "name": "Local Chat",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Local private and simulated group chats with image support.",
   "management": {
     "nameZh": "本地对话 (Local Chat)",

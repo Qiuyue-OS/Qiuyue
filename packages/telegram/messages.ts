@@ -42,7 +42,7 @@ export function telegramMessages(self: string, social: readonly string[]): AppMe
         type: callback ? 'snapshot' : field.startsWith('edited_') ? 'edit' : 'message',
         ...(callback && body.from?.id != null && { snapshotOwn: String(body.from.id) === self }),
         quotes: quotes(body, callback ? [field, 'message'] : [field], self),
-        attachments: attachments(body),
+        content: { body: [event.text], attachments: attachments(body) },
       };
     },
     action(operation, args: Body) {
@@ -52,7 +52,9 @@ export function telegramMessages(self: string, social: readonly string[]): AppMe
       const target = p && p.chat_id != null && String(p.chat_id) !== String(args.chat_id)
         ? undefined : p?.message_id ?? args.reply_to_message_id;
       const copies = ['quote', 'quote_parse_mode', 'quote_entities', 'quote_position'].map(key => ['reply_parameters', key]);
+      const text = args.text ?? args.caption;
       return {
+        content: { body: typeof text === 'string' ? [text] : [] },
         effect: social.includes(operation) ? 'send' : 'edit',
         ...(operation.startsWith('editMessage') && args.message_id != null && { targetId: String(args.message_id) }),
         quotes: target == null ? [] : [{ messageId: String(target), copies }],

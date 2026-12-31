@@ -79,14 +79,6 @@ export {
   type ZonedParts,
 } from './record.js';
 
-export {
-  chatAttachments,
-  chatSegmentContent,
-  chatSegmentQuotes,
-  chatImageOnly,
-  chatSendContent,
-  type ChatAttachment,
-} from './legacy-chat-presentation.js';
 export { chatAvatarTarget, type AppChatPresentation, type ChatCard, type ChatContent, type ChatInline } from './chat-presentation.js';
 
 export {

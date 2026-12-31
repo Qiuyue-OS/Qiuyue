@@ -2,7 +2,7 @@
   "id": "discord",
   "apiVersion": 3,
   "name": "Discord",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Connect a Discord Bot via Gateway v10 and REST API v10.",
   "management": {
     "nameZh": "Discord",

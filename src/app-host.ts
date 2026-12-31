@@ -7,7 +7,7 @@
  * ADR-0023 deferred tools, ADR-0029 multimodal media hooks, scoped storage (`app:<instanceId>:*`),
  * instance-isolated data directories, and working-context fingerprinting.
  */
-import { chatSegmentQuotes, type AppMessages } from './app-sdk.js';
+import type { AppMessages } from './app-sdk.js';
 import { bindMessage, messageContext, wrappedQuotes, type MessageDispatch } from './store/messages.js';
 import { rememberImageViewer } from './context.js';
 import { appResources, linkMediaUses } from './app-resources.js';
@@ -204,6 +204,7 @@ export interface AppRuntimeInstance {
   manage?(command: string, args: Record<string, any>, readOnlyOnly?: boolean): unknown;
   runOperatorAction?(command: AppActionContribution['command']): Promise<void>;
   decorateTool?(tool: AgentTool, runtime: ToolRuntime): AgentTool;
+  migrateChatHistory?(signal?: AbortSignal): Promise<void>;
   start(): Promise<void>;
   quiesce(): () => void;
   idle(): Promise<void>;
@@ -741,9 +742,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       attention = 'normal',
       ephemeral,
     } = event;
-    const projection = event.message ?? messages?.event?.(event);
-    const quotes = !projection && event.kind === 'message' && chatSegmentQuotes(definition.chatPresentation, event.payload);
-    const message = projection ?? (quotes ? { type: 'message' as const, quotes } : undefined);
+    const message = event.message ?? messages?.event?.(event);
     if (message && !conversation) throw new Error('Message relations require a conversation.');
     store.receive({
       key: `adapter:${account.platform}:${account.accountId}:${event.key}`,
@@ -770,7 +769,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             }
           : {}),
       },
-    }, false, event.kind === 'message' ? projection?.content : undefined);
+    }, false, event.kind === 'message' ? message?.content : undefined);
   };
 
   const resources = appResources({
@@ -1936,6 +1935,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     chatActions: () => chatActionsList,
     chatAction,
     messageAction,
+    migrateChatHistory: async signal => {
+      if (!account || !messages || historyDenied || definition.category !== 'chat') return;
+      const { migrateChatHistory } = await import('./chat-migration.js');
+      await migrateChatHistory(store, instanceId, account, messages, signal);
+    },
     staleActions: () => staleActionsList,
     chatTarget: (toolName, args, policies) => {
       const custom = registeredToolsByName.get(toolName);

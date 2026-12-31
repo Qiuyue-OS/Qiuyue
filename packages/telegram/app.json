@@ -2,7 +2,7 @@
   "id": "telegram",
   "apiVersion": 3,
   "name": "Telegram",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Connect a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).",
   "management": {
     "nameZh": "Telegram",

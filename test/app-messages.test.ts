@@ -31,7 +31,6 @@ async function fixture(path = ':memory:', messages?: AppMessages, learnRoom = fa
     store, host, settings: {}, instanceId: 'sample_main', directory: '.', dataDirectory: '.', credential: () => undefined, account,
     definition: defineApp({
       id: 'sample', apiVersion: 3, category: 'chat', traits: { multiInstance: true, account: { platform: account.platform } },
-      chatPresentation: { segments: { path: 'parts', kindField: 'type', reply: { kind: 'ref', idField: 'key' } } },
       provides: ['sample.publish'],
       setup(context) {
         ctx = context;
@@ -62,15 +61,23 @@ async function fixture(path = ':memory:', messages?: AppMessages, learnRoom = fa
   return { store, host, ctx, runtime, thought, async close() { await host.stop(); store.close(); } };
 }
 
-test('a static third-party segment declaration works across recovery, recall, offline forgetting and replay', async () => {
+test('a third-party message projector works across recovery, recall, offline forgetting and replay', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'app-messages-'));
   const path = join(dir, 'life.db');
+  const messages: AppMessages = {
+    event(event) {
+      const parts = event.payload?.parts;
+      const parent = Array.isArray(parts) && parts[0]?.key;
+      return { type: 'message', content: { body: [event.text] },
+        quotes: parent ? [{ messageId: parent, copies: [['parts', 0]] }] : [] };
+    },
+  };
   const long = '123456789012345678';
   const source = { kind: 'message', conversation: room, messageId: long, actor: 'a', key: 'root', text: 'paper moon', at: 1000 };
   const payload = { parts: [{ type: 'ref', key: long, copy: source.text }, { type: 'text', body: 'reply' }] };
   const reply = { ...source, messageId: 'm/2', key: 'r', text: 'reply', payload, actor: 'b', at: 2000 };
   try {
-    const f = await fixture(path);
+    const f = await fixture(path, messages);
     let root: string, id: string;
     try {
       f.ctx.publish(source);
@@ -99,7 +106,7 @@ test('a static third-party segment declaration works across recovery, recall, of
       assert.doesNotMatch(JSON.stringify(offline.event(id)), /paper moon/);
       assert.equal(offline.event(id)?.text, 'reply');
     } finally { offline.close(); }
-    const reopened = await fixture(path);
+    const reopened = await fixture(path, messages);
     try {
       reopened.ctx.publish({ ...reply, key: 'another-delivery' });
       assert.doesNotMatch(JSON.stringify(reopened.ctx.history.messageById(room, 'm/2')), /paper moon/);

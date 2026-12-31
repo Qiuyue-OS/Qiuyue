@@ -205,113 +205,28 @@ test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', (
   }
 });
 
-test('chat presentation validates static selectors, avatar templates and image origins', () => {
+test('chat presentation accepts identity and host policy and rejects removed message selectors', () => {
   const manifest = { id: 'example', apiVersion: 3, category: 'chat', traits: { account: { platform: 'example' } } };
   const rules = {
     imageHosts: ['images.example.org'],
     avatars: { user: 'https://images.example.org/{accountId}/{id}' },
-    segments: {
-      path: 'post.blocks', kindField: 'format', imageKinds: ['photo'], imageFields: ['preview.src'],
-      textKind: 'caption', textField: 'body', drawingField: 'asset', imageMarkers: ['<pic>'],
-    },
+    refreshCommand: 'read_preview', linkHosts: ['example.org'],
   };
   const parsed = sdk.validateAppManifest({ ...manifest, chatPresentation: rules }).chatPresentation!;
   assert.deepEqual(parsed, rules);
   assert.equal(sdk.chatAvatarTarget(parsed, 'user', 'account', 'person', 'group'), 'https://images.example.org/account/person');
   assert.equal(sdk.chatAvatarTarget(parsed, 'user', 'account', 'thread:one', 'private'), undefined);
-  const post = { blocks: [
-    { format: 'photo', preview: { src: 'https://images.example.org/test' }, asset: 'drawing:fixture' },
-    { format: 'caption', body: 'hello' },
-  ] };
-  const photos = sdk.chatAttachments(parsed, { post });
-  assert.equal(photos[0]?.target, 'https://images.example.org/test');
-  assert.equal(sdk.chatImageOnly(parsed, '<pic>', photos), true);
-  assert.equal(sdk.chatImageOnly(parsed, '<pic> hello', photos), false);
-  assert.deepEqual(sdk.chatSendContent(parsed, { post }), { caption: 'hello', drawings: ['drawing:fixture'] });
   for (const chatPresentation of [
     { linkHosts: ['*.example.org'] },
     { refreshCommand: 'send_image' },
     { ...rules, imageHosts: ['*.example.org'] },
     { ...rules, avatars: { user: 'https://{id}.example.org/file' } },
-    { ...rules, segments: { ...rules.segments, refreshCommand: 'send_image' } },
+    { ...rules, segments: { path: 'items', kindField: 'type' } },
+    { ...rules, sentDrawingFields: ['media'] },
     { ...rules, avatars: { user: 'https://unlisted.example.org/{id}' } },
     { ...rules, attachments: { path: 'post.blocks' } },
-    { ...rules, segments: { ...rules.segments, imageFields: ['__proto__.url'] } },
+    { ...rules, segments: { imageFields: ['__proto__.url'] } },
     { ...rules, privatePeer: { groupNicknameField: 'invalid[0]' } },
   ]) assert.throws(() => sdk.validateAppManifest({ ...manifest, chatPresentation }), /chatPresentation/);
   assert.throws(() => sdk.validateAppManifest({ ...manifest, category: 'utility', chatPresentation: rules }), /chatPresentation/);
-});
-
-test('inline rules only replace aligned generated markers and validate selectors', () => {
-  const rule = { kind: 'emote', as: 'face', marker: '<icon:{id}>', idField: 'value.key', symbols: { '0': '😮' } };
-  const validate = (inline: unknown) => sdk.validateAppManifest({
-    id: 'example', apiVersion: 3, category: 'chat', traits: { account: { platform: 'example' } },
-    chatPresentation: { segments: { path: 'parts', kindField: 'type', textKind: 'words', textField: 'text', inline } },
-  }).chatPresentation!;
-  const p = validate([rule]);
-  const literal = { type: 'words', text: '📓<icon:0>' };
-  const data = { parts: [literal, { type: 'emote', value: { key: 0 } }] };
-  const result = sdk.chatSegmentContent(p, data, literal.text + '<icon:0>');
-  assert.equal(result.text, literal.text);
-  assert.equal(result.inline[0]?.offset, literal.text.length);
-  assert.equal(result.inline[0]?.symbol, '😮');
-  assert.deepEqual(sdk.chatSegmentContent(p, data), result);
-  const mismatch = sdk.chatSegmentContent(p, data, literal.text + '<icon:7>');
-  assert.equal(mismatch.text, literal.text + '<icon:7>');
-  assert.deepEqual(mismatch.inline, []);
-  for (const invalid of [[], [rule, rule], [{ ...rule, as: 'html' }], [{ ...rule, nameField: 'prototype.name' }],
-    [{ ...rule, symbols: { '0': 5 } }], [{ ...rule, idField: undefined }]]) {
-    assert.throws(() => validate(invalid), /chatPresentation/);
-  }
-});
-
-test('static rich segments distinguish reply and card markers from literal user text', () => {
-  const app = { id: 'inbox', apiVersion: 3, category: 'chat', traits: { account: { platform: 'inbox' } } };
-  const card = { kind: 'embed', marker: '<post>', dataField: 'value', titleFields: ['name', 'post.title'],
-    imageFields: ['photo'], urlFields: ['link'], linkHosts: ['posts.example.org'] };
-  const segments = { path: 'blocks', kindField: 'format', textKind: 'words', textField: 'value',
-    reply: { kind: 'ref', idField: 'target.key', marker: '<reply:{id}>' }, card };
-  const validate = (rules: unknown) => sdk.validateAppManifest({ ...app,
-    chatPresentation: { imageHosts: ['cdn.example.org'], segments: rules } }).chatPresentation!;
-  const rules = validate(segments);
-  const ref = { format: 'ref', target: { key: -42 } };
-  const literal = { format: 'words', value: '<reply:-42><post>' };
-  const embed = { format: 'embed', value: JSON.stringify({ post: { title: 'A walk' },
-    photo: 'https://cdn.example.org/thumb', link: 'https://posts.example.org/post/5' }) };
-  const result = sdk.chatSegmentContent(rules, { blocks: [ref, literal, embed] }, '<reply:-42><reply:-42><post><post>');
-  assert.equal(result.text, literal.value);
-  assert.equal(result.replyId, '-42');
-  assert.equal(result.cards[0]?.title, 'A walk');
-  assert.equal(result.cards[0]?.target, 'https://cdn.example.org/thumb');
-  assert.equal(result.cards[0]?.url, 'https://posts.example.org/post/5');
-  assert.equal(sdk.chatSegmentContent(rules, { blocks: [literal] }, literal.value).replyId, undefined);
-  for (const value of ['{', null, [], 'x'.repeat(70000)]) {
-    const bad = sdk.chatSegmentContent(rules, { blocks: [{ format: 'embed', value }] }, '<post>');
-    assert.equal(bad.text, '<post>');
-    assert.equal(bad.cards.length, 0);
-  }
-  for (const link of ['javascript:alert(1)', 'https://evil.example.org/', 'https://user@posts.example.org/',
-    'https://posts.example.org/s?token=secret', 'https://posts.example.org/#secret']) {
-    const entry = sdk.chatSegmentContent(rules, { blocks: [{ format: 'embed', value: {
-      name: 'post', link, photo: 'https://evil.example.org/p' } }] }, '<post>').cards[0]!;
-    assert.equal(entry.url, undefined);
-    assert.equal(entry.target, undefined);
-  }
-  for (const invalid of [
-    { ...segments, reply: { kind: 'ref' } },
-    { ...segments, card: { ...card, titleFields: ['constructor.key'] } },
-    { ...segments, card: { ...card, linkHosts: ['*.example.org'] } },
-    { ...segments, card: { ...card, html: 'raw' } },
-  ]) assert.throws(() => validate(invalid), /chatPresentation/);
-});
-
-test('static projection and ingestion agree about opaque message IDs', () => {
-  const rules = { segments: { path: 'parts', kindField: 'type', reply: { kind: 'quote', idField: 'target', marker: '[{id}]' } } };
-  for (const target of ['m/2', 'id+1==', '$&', '频道-4']) {
-    const data = { parts: [{ type: 'quote', target }] };
-    const projection = sdk.chatSegmentContent(rules, data, '[' + target + ']ok');
-    assert.equal(projection.replyId, target);
-    assert.equal(projection.text, 'ok');
-    assert.equal(sdk.chatSegmentQuotes(rules, data)?.[0]?.messageId, target);
-  }
 });

@@ -1,5 +1,4 @@
 import { receiptReader } from '../store/receipts.js';
-import { legacyReply, legacyAttachments } from './legacy-presentation.js';
 import type { ChatContent, ChatInline, MessageContext } from '../app-sdk.js';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
@@ -430,8 +429,8 @@ function conversationProjector(db: DatabaseSync, chatRef: string, inst: Configur
 
   // Only project display fields. Never send a serialized card or its signed
   // source image to the client, including in snippets and quoted excerpts.
-  return (row: { chat_content?: unknown }, data: Record<string, unknown>, body?: string, preview?: (i: number, target: string) => string) => {
-    const content = readChatContent(presentation, row.chat_content, data, body);
+  return (row: { chat_content?: unknown }, body?: string, preview?: (i: number, target: string) => string) => {
+    const content = readChatContent(presentation, row.chat_content, body);
     const { attachments, drawings, imageOnly } = content;
     const projected = caption(content.body);
     const cards = content.cards.map((card, index): ConversationCard => ({
@@ -444,7 +443,7 @@ function conversationProjector(db: DatabaseSync, chatRef: string, inst: Configur
     const summary = projected.text || cards[0]?.title || '';
     // A later message can give an old mention a name without changing the anchor.
     const anchor = content.body.some(part => typeof part !== 'string') ? JSON.stringify(content.body) : summary;
-    return { ...projected, replyId: content.replyId, cards, attachments, drawings, imageOnly, summary, anchor };
+    return { ...projected, cards, attachments, drawings, imageOnly, summary, anchor };
   };
 }
 
@@ -798,14 +797,13 @@ export function listConversationsReadOnly(
 
         if (latestAct && actAt >= evAt) {
           lastAt = actAt;
-          const args = safeParse<Record<string, any>>(latestAct.args, {});
           const result = latestAct.result ? safeParse<Record<string, any>>(latestAct.result, {}) : {};
           const rawStatus = String(latestAct.status);
           const deliveryState: ConversationSnippet['deliveryState'] =
             rawStatus === 'success' ? 'success'
             : rawStatus === 'failed' ? 'failed'
             : rawStatus === 'pending' ? 'pending' : 'unknown';
-          const content = result?.redacted ? undefined : project(latestAct, args);
+          const content = result?.redacted ? undefined : project(latestAct);
           const text = deliveryState === 'unknown' ? null : content?.summary.slice(0, 160) || null;
           const sentImage = !!inst.presentation && deliveryState === 'success' && !!content?.drawings.length
             && !!ledger.ids(latestAct).length;
@@ -830,10 +828,9 @@ export function listConversationsReadOnly(
             ? evSource.actorName.trim()
             : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
-          const content = project(latestEv, evPayload, String(latestEv.text ?? ''));
-          const hasMedia = (latestEv.chat_content == null && Array.isArray(evPayload.images) && evPayload.images.length > 0)
-            || content.attachments.length > 0
-            || (evSource.message ? !!evSource.message.attachments?.length : legacyAttachments(inst.platform, evPayload).length > 0);
+          const content = project(latestEv, String(latestEv.text ?? ''));
+          const hasMedia = (inst.platform === 'local' && Array.isArray(evPayload.images) && evPayload.images.length > 0)
+            || content.attachments.length > 0 || !!evSource.message?.attachments?.length;
           snippet = {
             imageOnly: content.imageOnly,
             text: content.summary.slice(0, 160) || null,
@@ -1023,9 +1020,8 @@ export function readConversationMessagesReadOnly(
       if (cursor.anchorStream === 'action') {
         const row = anchorActionStmt.get(cursor.id, chatRef) as Record<string, any> | undefined;
         if (row && receipts.isSend(row, instanceId)) {
-          const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-          const text = result?.redacted ? '' : project(row, args).anchor;
+          const text = result?.redacted ? '' : project(row).anchor;
           anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
@@ -1045,7 +1041,7 @@ export function readConversationMessagesReadOnly(
             id: String(row.id),
             at: Number(row.at),
             speakerRole: rawEventRole(evSource, actorRef),
-            text: project(row, safeParse(row.payload, {}), String(row.text ?? '')).anchor,
+            text: project(row, String(row.text ?? '')).anchor,
             deliveryStatus: null,
           });
         }
@@ -1184,8 +1180,7 @@ export function readConversationMessagesReadOnly(
       } else {
         if (!belongsToInstance(pick.row.source == null ? null : String(pick.row.source), inst.instanceId)) continue;
         const evSource = pick.row.source ? safeParse<Record<string, any>>(pick.row.source, {}) : {};
-        const evPayload = pick.row.payload ? safeParse<Record<string, any>>(pick.row.payload, {}) : {};
-        const msgId = eventMessageId(evSource, evPayload);
+        const msgId = eventMessageId(evSource);
         if (evSource.own === true && msgId && receipts.isEcho(msgId)) continue;
         selectedEntries.push(pick);
       }
@@ -1196,13 +1191,13 @@ export function readConversationMessagesReadOnly(
 
     // Project ONLY the <= limit returned items (name cache, media, quotes).
     const presentation = inst.presentation;
-    function projectEvent(row: Record<string, any>, source: Record<string, any>, payload: Record<string, any>) {
+    function projectEvent(row: Record<string, any>, source: Record<string, any>) {
       const actorRef = row.actor_ref ? String(row.actor_ref) : null;
       const name = typeof source.actorName === 'string' && source.actorName.trim()
         ? source.actorName.trim()
         : actorRef ? resolveActorName(actorRef) : undefined;
       const speakerName = name ? scrubText(name, secrets, 80) : null;
-      const content = project(row, payload, String(row.text ?? ''),
+      const content = project(row, String(row.text ?? ''),
         presentation && ((i, target) => cardPreview(images, rawKey, presentation, Number(row.rowid), String(row.id), i, target)));
       const { attachments } = content;
       const media: SafeMediaDescriptor[] = attachments.length
@@ -1212,24 +1207,22 @@ export function readConversationMessagesReadOnly(
         : source.message ? ((source.message as MessageContext).attachments ?? []).map(({ kind, filename, mimeType }) => ({
           kind, filename: filename ? scrubText(filename, secrets, 256) : null, mimeType: mimeType ? scrubText(mimeType, secrets, 128) : null,
           available: false, reason: 'external_media_unavailable',
-        })) : legacyAttachments(platform, payload);
+        })) : [];
       return { ...content, actorRef, speakerName, media };
     }
 
     // Resolve references from the read snapshot, independently of which
     // originals happen to be on this page. Never reuse a different chat's ID.
     const quoteCache = new Map<string, QuotePreview>();
-    function resolveQuote(reply: ReturnType<typeof legacyReply>): QuotePreview | null {
-      if (!reply) return null;
-      const { id, sameChat } = reply;
+    function resolveQuote(id?: string): QuotePreview | null {
+      if (!id) return null;
       const quote: QuotePreview = { id, speakerName: null, text: '' };
-      if (!sameChat) return quote;
       const cached = quoteCache.get(id);
       if (cached) return cached;
       const source = receipts.quotedMessage(id);
       if (source?.event) {
         const row = source.event;
-        const content = projectEvent(row, row.source ? safeParse(row.source, {}) : {}, safeParse(row.payload, {}));
+        const content = projectEvent(row, row.source ? safeParse(row.source, {}) : {});
         quote.speakerName = content.speakerName;
         if (content.imageOnly) {
           quote.imageOnly = true;
@@ -1239,8 +1232,7 @@ export function readConversationMessagesReadOnly(
           quote.imageUrl = content.cards[0]?.imageUrl;
         }
       } else if (source) {
-        const args = safeParse<Record<string, any>>(source.args, {});
-        quote.text = project(source, args).summary.slice(0, 120);
+        quote.text = project(source).summary.slice(0, 120);
         if (source.needsVerification && quote.text) quote.needsVerification = true;
       }
       quoteCache.set(id, quote);
@@ -1251,22 +1243,19 @@ export function readConversationMessagesReadOnly(
     for (const entry of pageEntries) {
       if (entry.stream === 'action') {
         const row = entry.row;
-        const args = safeParse<Record<string, any>>(row.args, {});
         const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
         const msgId = receipts.ids(row)[0];
         const message = receipts.metadata(entry.id);
         const status = String(row.status);
         const deliveryStatus = deliveryStatusOf(status);
-        const content = result?.redacted ? project({}, {}) : project(row, args);
-        const { text, cards, replyId } = content;
+        const content = result?.redacted ? project({}) : project(row);
+        const { text, cards } = content;
         const media = inst.platform === 'local'
           ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
           : inst.presentation && status === 'success' && msgId
           ? content.drawings.flatMap(ref => drawingPreview(gallery, ref))
           : [];
-        const reply = message?.quotes?.[0]?.messageId ?? replyId;
-        const replyInfo = result?.redacted ? undefined : reply ? { id: reply, sameChat: true }
-          : message ? undefined : legacyReply(platform, {}, args, roomId);
+        const reply = result?.redacted ? undefined : message?.quotes?.[0]?.messageId;
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1276,7 +1265,7 @@ export function readConversationMessagesReadOnly(
           text,
           parts: content.parts,
           ...(cards.length ? { cards } : {}),
-          replyTo: resolveQuote(replyInfo),
+          replyTo: resolveQuote(reply),
           media,
           delivery: {
             status: deliveryStatus,
@@ -1294,16 +1283,14 @@ export function readConversationMessagesReadOnly(
         const row = entry.row;
         const evSource = row.source ? safeParse<Record<string, any>>(row.source, {}) : {};
         const evPayload = row.payload ? safeParse<Record<string, any>>(row.payload, {}) : {};
-        const msgId = eventMessageId(evSource, evPayload);
-        const content = projectEvent(row, evSource, evPayload);
-        const { actorRef, speakerName, text, cards, replyId, imageOnly } = content;
+        const msgId = eventMessageId(evSource);
+        const content = projectEvent(row, evSource);
+        const { actorRef, speakerName, text, cards, imageOnly } = content;
         const speakerRole = rawEventRole(evSource, actorRef);
         const media = inst.platform === 'local'
           ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
           : content.media;
-        const reply = evSource.message?.quotes?.[0]?.messageId ?? replyId;
-        const replyInfo = reply ? { id: reply, sameChat: true }
-          : evSource.message ? undefined : legacyReply(inst.platform, evPayload, undefined, roomId);
+        const reply = evSource.message?.quotes?.[0]?.messageId;
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1316,7 +1303,7 @@ export function readConversationMessagesReadOnly(
           text,
           parts: content.parts,
           ...(cards.length ? { cards } : {}),
-          replyTo: resolveQuote(replyInfo),
+          replyTo: resolveQuote(reply),
           media,
           delivery: null,
         };

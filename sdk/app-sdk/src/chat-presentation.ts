@@ -1,10 +1,9 @@
 import type { ConversationType } from './identity.js';
 import { array, command, fail, field, host, object, string, target, text } from './chat-fields.js';
-import { validateLegacySelectors, type LegacyChatSelectors } from './legacy-chat-presentation.js';
 import type { MessageAttachment } from './messages.js';
 
 /** Static identity and permissions. Used even when the App is stopped. */
-export interface AppChatPresentation extends LegacyChatSelectors {
+export interface AppChatPresentation {
   /** Exact hosts for public HTTPS card links without queries or fragments. */
   linkHosts?: string[];
   /** Optional read-only command to renew an incoming image by eventId and attachment index. */
@@ -62,7 +61,7 @@ export interface ChatContent {
 
 /** Validate the complete static contract at discovery, including nested keys. */
 export function validateChatPresentation(value: unknown): AppChatPresentation {
-  const data = object(value, 'chatPresentation', ['label', 'imageHosts', 'linkHosts', 'refreshCommand', 'avatars', 'privatePeer', 'segments', 'attachments', 'sentDrawingFields']);
+  const data = object(value, 'chatPresentation', ['label', 'imageHosts', 'linkHosts', 'refreshCommand', 'avatars', 'privatePeer']);
   if (data.label !== undefined) string(data.label, 'label');
   if (data.imageHosts !== undefined) array(data.imageHosts, 'imageHosts', host);
   if (data.linkHosts !== undefined) array(data.linkHosts, 'linkHosts', host);
@@ -92,7 +91,6 @@ export function validateChatPresentation(value: unknown): AppChatPresentation {
     if (p.groupNicknameField !== undefined) string(p.groupNicknameField, 'groupNicknameField', field);
     if (p.showMaskedId !== undefined && typeof p.showMaskedId !== 'boolean') fail('showMaskedId');
   }
-  validateLegacySelectors(data);
   return value as AppChatPresentation;
 }
 

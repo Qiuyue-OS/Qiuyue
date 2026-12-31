@@ -266,9 +266,11 @@ Declare identity rules and permitted hosts in `app.json`.
 - For expiring image URLs, set `chatPresentation.refreshCommand` to a read-only command such as `read_image_url`. After HTTP 400, 401, 403, 404 or 410, WebUI asks the daemon to pass `{ eventId, index }` to the bound App Instance. Check the retained event, conversation and zero-based index in `content.attachments` before returning `{ url }`. Return `null` if the image cannot be verified. WebUI rechecks the source and event, retries once and does not persist the new URL.
 - Received covers use the same `imageHosts` rules as chat images. Only HTTPS links on exact `linkHosts` without credentials, custom ports, query strings or fragments open on click. A card without an eligible link still shows its content.
 
-#### Older records
+#### Upgrading chat history
 
-Existing Apps can retain `segments`, `attachments` and `sentDrawingFields` for rows without saved content. An upgrade leaves history in place. Saved content takes precedence even when `body` is empty. Avatars and network permissions always use the current manifest. Keep the [legacy selectors](../sdk/app-sdk/src/legacy-chat-presentation.ts) for compatibility and parse new formats inside the App.
+Back up the database and upgrade the chat Apps together. Return content from `ctx.messages` and remove `segments`, `attachments` and `sentDrawingFields` from the manifest. Keep avatar rules, allowed hosts and the read-only refresh command. Older field selectors are no longer supported.
+
+The daemon [backfills history](app-messages.md#upgrading-a-chat-app) once per instance and account, preserving original messages, delivery status and receipts. Interrupted batches resume on restart. Restoring an older snapshot runs the migration at the next startup. Disabled Apps and Apps denied history access do not run the migration. WebUI never executes App code.
 
 ### Declarative traits
 

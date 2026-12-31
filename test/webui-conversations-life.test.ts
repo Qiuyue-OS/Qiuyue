@@ -1,3 +1,7 @@
+import type { ChatContent } from '../src/app-sdk.js';
+import { migrateChatHistory } from '../src/chat-migration.js';
+import { writeActionMessage } from '../src/store/messages.js';
+import { qqBotContent } from '../packages/qq-bot/display.js';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -168,6 +172,8 @@ function insertEvent(db: DatabaseSync, opts: {
   actor?: string | null;
   source?: Record<string, any> | null;
   payload?: Record<string, any>;
+  content?: ChatContent;
+  quote?: string;
 }) {
   db.prepare(`
     INSERT INTO events(id, source_key, kind, at, text, payload, status, received_at, addressed, source, conversation_ref, actor_ref, ambient_flag)
@@ -180,10 +186,12 @@ function insertEvent(db: DatabaseSync, opts: {
     opts.text,
     JSON.stringify(opts.payload ?? {}),
     opts.at,
-    opts.source === null ? null : JSON.stringify(opts.source ?? {}),
+    opts.source === null ? null : JSON.stringify({ ...opts.source,
+      ...(opts.quote && { message: { type: 'message', quotes: [{ messageId: opts.quote }] } }) }),
     opts.conversation ?? null,
     opts.actor ?? null,
   );
+  if (opts.content) db.prepare('UPDATE events SET chat_content=? WHERE id=?').run(JSON.stringify(opts.content), opts.id);
 }
 
 function insertAction(db: DatabaseSync, opts: {
@@ -195,6 +203,8 @@ function insertAction(db: DatabaseSync, opts: {
   args?: Record<string, any>;
   result?: Record<string, any> | null;
   chatAction?: number | null;
+  content?: ChatContent | null;
+  quote?: string;
 }) {
   db.prepare(`
     INSERT INTO actions(id, action_key, fingerprint, kind, args, source_ids, status, result, created_at, conversation, chat_action)
@@ -211,6 +221,11 @@ function insertAction(db: DatabaseSync, opts: {
     opts.conversation ?? null,
     opts.chatAction ?? 1,
   );
+  const text = opts.args?.text ?? opts.args?.content;
+  const content = opts.content === undefined && typeof text === 'string' ? { body: [text] } : opts.content;
+  if (content) db.prepare('UPDATE actions SET chat_content=? WHERE id=?').run(JSON.stringify(content), opts.id);
+  if (opts.quote) writeActionMessage(db, opts.id, { instance: opts.kind.split('__')[0]!, effect: 'send',
+    quotes: [{ messageId: opts.quote }], ids: [String(opts.result?.message_id)] });
 }
 
 async function pairLife(env: TestEnv) {
@@ -328,7 +343,8 @@ test('Case 1 & 2: cross-account same-name/same-ID collision, secret scrubbing, Q
 
     // Identical display name & room ID across two QQ accounts with interleaved timestamps
     insertEvent(db, {
-      id: 'e:qq1-g1', at: 1000, text: 'Day group secret=sk-synthetic-secret-value-999 https://cdn.example.com/a.png?token=TOPSECRET',
+      id: 'e:qq1-g1', content: { body: ['Day group secret=sk-synthetic-secret-value-999 https://cdn.example.com/a.png?token=TOPSECRET'],
+        attachments: [{ kind: 'image', target: 'https://cdn.example.com/secret.png?sig=DO_NOT_LEAK' }] }, at: 1000, text: 'Day group secret=sk-synthetic-secret-value-999 https://cdn.example.com/a.png?token=TOPSECRET',
       conversation: qqDayGroup, actor: personRef('qqbot', 'alice'),
       source: { instance: 'qq_day', platform: 'qqbot', accountId: '10001', conversation: qqDayGroup, conversationName: 'Same Club', actorName: 'Alice', own: false, messageId: 'm1' },
       payload: { d: { attachments: [{ filename: 'pic.png', content_type: 'image/png', url: 'https://cdn.example.com/secret.png?sig=DO_NOT_LEAK' }] } },
@@ -358,13 +374,13 @@ test('Case 1 & 2: cross-account same-name/same-ID collision, secret scrubbing, Q
       personRef('discord', 'alice'), personRef('qqbot', 'alice'), 1000,
     );
     insertEvent(db, {
-      id: 'e:dc-1', at: 1500, text: 'Discord channel hello',
+      id: 'e:dc-1', at: 1500, content: { body: ['Discord channel hello'], attachments: [{ kind: 'image', filename: 'cat.jpg', mimeType: 'image/jpeg' }] }, text: 'Discord channel hello',
       conversation: discordGroup, actor: personRef('discord', 'alice'),
       source: { instance: 'discord_main', platform: 'discord', accountId: '200011234567890123', conversation: discordGroup, conversationName: 'Darkroom', actorName: 'AliceDC', own: false },
       payload: { d: { attachments: [{ filename: 'cat.jpg', content_type: 'image/jpeg', url: 'https://cdn.discordapp.com/attachments/1/2/cat.jpg?ex=1&is=2&hm=SECRET' }] } },
     });
     insertEvent(db, {
-      id: 'e:tg-1', at: 1600, text: 'Telegram group hello',
+      id: 'e:tg-1', at: 1600, content: { body: ['Telegram group hello'], attachments: [{ kind: 'image', mimeType: 'image/jpeg' }] }, text: 'Telegram group hello',
       conversation: tgGroup, actor: personRef('telegram', 'song'),
       source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: tgGroup, conversationName: 'Garden', actorName: 'Song', own: false },
       payload: { message: { photo: [{ file_id: 'bot_secret_file_id' }] } },
@@ -815,7 +831,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
         at: sentAt, replyTo: 'm-ask', media: [{ ref: voiceRef, resolved: true }],
       });
       insertAction(db, {
-        id: `a:voice-${i}`, kind: 'local_main__send_message', at: createdAt,
+        id: `a:voice-${i}`, quote: 'm-ask', kind: 'local_main__send_message', at: createdAt,
         conversation: chatRef, status: 'success',
         args: { text: `Voice ${i}`, reply_to: 'm-ask', media: [voiceRef] },
         result: { ok: true, message_id: msgId, at: sentAt, conversation: chatRef, room_id: 'main', room_type: 'private', reply_to: 'm-ask', media: [{ ref: voiceRef, resolved: true }] },
@@ -1510,7 +1526,7 @@ test('a quote of an unknown send shows its local excerpt and warning regardless 
       args: { text: 'Dinner tonight?' }, result: { message_id: 88 },
     });
     insertEvent(db, {
-      id: 'e:reply', conversation, at: 2000, text: 'Yes', source: { ...source, messageId: '89' },
+      id: 'e:reply', conversation, at: 2000, text: 'Yes', quote: '88', source: { ...source, messageId: '89' },
       payload: { message: { reply_to_message: { chat: { id: -700 }, message_id: 88 } } },
     });
     const read = async (limit: number) => {
@@ -1565,7 +1581,7 @@ test('quoted local text stays scoped, redacted and limited to eligible send rece
     insertAction(db, { ...send, id: 'a:non-chat', chatAction: 0 });
     insertAction(db, { ...send, id: 'a:adjacent', result: { id: '500111122223333446' } });
     insertEvent(db, {
-      id: 'e:reply', conversation, at: 2000, text: 'Reply', source: { ...account, instance: 'discord_main', conversation },
+      id: 'e:reply', conversation, at: 2000, text: 'Reply', quote: id, source: { ...account, instance: 'discord_main', conversation },
       payload: { d: { message_reference: { channel_id: '900', message_id: id } } },
     });
     const quote = async (limit: number) => {
@@ -1624,7 +1640,7 @@ test('cross-page echo dedup, on-demand cross-page quotes, edited latest version 
     });
     // Local reply to Group A's edited message 88 -> MUST show A-v2 (not A-v1)
     insertEvent(db, {
-      id: 'e:ga-reply-local', at: 1400, text: 'Replying to edited 88', conversation: groupA, actor: alice,
+      id: 'e:ga-reply-local', quote: '88', at: 1400, text: 'Replying to edited 88', conversation: groupA, actor: alice,
       source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: groupA, actorName: 'Alice', own: false, messageId: '91' },
       payload: { message: { message_id: 91, reply_to_message: { message_id: 88, chat: { id: -100 } } } },
     });
@@ -1654,7 +1670,7 @@ test('cross-page echo dedup, on-demand cross-page quotes, edited latest version 
     const localReply = collected.find(x => x.id === 'e:ga-reply-local');
     assert.equal(localReply.replyTo?.text, 'A-v2', 'quote must resolve latest edited version A-v2');
     const crossReply = collected.find(x => x.id === 'a:ga-reply-cross');
-    assert.equal(crossReply.replyTo?.text, '', 'explicit cross-chat reply must NOT bind to Group A message 88');
+    assert.equal(crossReply.replyTo, null, 'explicit cross-chat reply must NOT bind to Group A message 88');
   } finally {
     await env.close();
   }
@@ -1868,7 +1884,7 @@ test('P1-3: Discord result.id echo dedup (both arrival orders + cross-page) and 
       source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: tgRef, actorName: 'Lin', own: false, messageId: '89' },
     });
     insertEvent(db, {
-      id: 'e:tg-quote-88', at: baseAt + 3000, text: 'quotes-num-88', conversation: tgRef, actor: tgPeer,
+      id: 'e:tg-quote-88', quote: '88', at: baseAt + 3000, text: 'quotes-num-88', conversation: tgRef, actor: tgPeer,
       source: { instance: 'tg_main', platform: 'telegram', accountId: '30001', conversation: tgRef, actorName: 'Lin', own: false, messageId: '90' },
       payload: { message: { message_id: 90, reply_to_message: { chat: { id: -700 }, message_id: 88 } } },
     });
@@ -1980,6 +1996,8 @@ test('QQ group pictures and avatars are available as same-origin conversation im
     const photo = 'https://multimedia.nt.qq.com.cn/download?appid=1407&fileid=photo&rkey=SYNTHETIC';
     insertEvent(db, {
       id: 'e:photo', at: 1000, conversation, actor, text: '[image][image][mface]',
+      content: { body: [], attachments: [photo, 'https://example.invalid/unavailable', 'http://gchat.qpic.cn/gchatpic_new/third']
+        .map(target => ({ kind: 'image', target })) },
       source: { instance: 'qq_main', platform: 'qq', accountId: '12345', conversation, actor, actorName: 'Lin', own: false },
       payload: { message: [
         { type: 'image', data: { url: photo } },
@@ -2051,6 +2069,7 @@ test('QQ pictures sent from the gallery require a successful, retained send', as
     for (const [i, status] of (['unknown', 'success', 'success'] as const).entries()) {
       insertAction(db, {
         id: 'a:pic' + i, at: 1000 + i, kind: 'qq_main__send_group_msg', conversation, status, args,
+        content: { body: ['A caption'], drawings: [ref] },
         result: i === 1 ? { redacted: true } : { message_id: i },
       });
     }
@@ -2083,7 +2102,7 @@ test('official QQ Bot uses account-scoped OpenIDs, explicit group portraits and 
     const photo = 'multimedia.nt.qq.com.cn/download?fileid=example&rkey=OFFICIAL';
     const portrait = 'https://p.qlogo.cn/supplied/group.png';
     insertEvent(db, {
-      id: 'e:bot-photo', at: 100, conversation: group, actor, source: { ...source, conversation: group }, text: '[image: a.png]',
+      id: 'e:bot-photo', content: qqBotContent({ attachments: [{ content_type: 'image/png', filename: 'a.png', url: photo }] }, ['10001']), at: 100, conversation: group, actor, source: { ...source, conversation: group }, text: '[image: a.png]',
       payload: { t: 'GROUP_AT_MESSAGE_CREATE', d: { group_avatar: portrait, author: { member_openid: 'OPEN_ID' },
         attachments: [{ content_type: 'image/png', filename: 'a.png', url: photo }] } },
     });
@@ -2123,7 +2142,6 @@ test('an independent chat App can project images offline and revoke them through
       chatPresentation: {
         label: 'Example', imageHosts: ['images.example.org', 'blocked.example.org'],
         avatars: { user: 'https://images.example.org/user/{id}', group: 'https://images.example.org/room/{id}' },
-        segments: { path: 'post.blocks', kindField: 'format', imageKinds: ['photo'], imageFields: ['preview.src'] },
       },
     };
     const save = () => writeFileSync(join(dir, 'app.json'), JSON.stringify(app));
@@ -2136,6 +2154,7 @@ test('an independent chat App can project images offline and revoke them through
     const actor = personRef('example', 'artist');
     insertEvent(db, { id: 'e:sample', at: 10, text: 'hello', actor, conversation,
       source: { ...account, conversation, actor, instance: 'example_main', own: false },
+      content: { body: ['hello'], attachments: ['images','blocked'].map(host => ({ kind: 'image', target: 'https://' + host + '.example.org/sample' })) },
       payload: { post: { blocks: ['images', 'blocked'].map(host => ({ format: 'photo', preview: { src: 'https://' + host + '.example.org/sample' } })) } },
     });
     db.close();
@@ -2150,7 +2169,7 @@ test('an independent chat App can project images offline and revoke them through
   } finally { await env.close(); }
 });
 
-test('declared segments render retained replies, cards, and scoped image previews across pages', async () => {
+test('projected messages render retained replies, cards, and scoped image previews across pages', async () => {
   const fetched: string[] = [];
   const env = await createEnv({ async fetchConversationImage(url, options) {
     options.checkUrl!(new URL(url));
@@ -2159,15 +2178,6 @@ test('declared segments render retained replies, cards, and scoped image preview
   } });
   try {
     enableQq(env);
-    const path = join(env.dir, 'apps', 'snowluma', 'app.json');
-    const app = JSON.parse(readFileSync(path, 'utf8'));
-    Object.assign(app.chatPresentation.segments, {
-      reply: { kind: 'reply', idField: 'data.id', marker: '[Quoted message {id}]' },
-      card: { kind: 'json', dataField: 'data.data', marker: '[json]', titleFields: ['detail.title'],
-        sourceFields: ['detail.app'], descriptionFields: ['detail.desc'], imageFields: ['detail.pic'],
-        urlFields: ['detail.link'], linkHosts: ['share.example.org'] },
-    });
-    writeFileSync(path, JSON.stringify(app));
     const db = new DatabaseSync(env.dbPath);
     const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
     const actor = personRef('qq', '34567');
@@ -2180,15 +2190,17 @@ test('declared segments render retained replies, cards, and scoped image preview
       title: 'On the hill', app: 'Travel', desc: 'view sk-synthetic-secret-value-999',
       link: 'https://share.example.org/5', pic: thumb, raw: 'PRIVATE_RAW',
     } }) } };
-    insertEvent(db, { id: 'e:pic', at: 100, conversation, actor, text: '[image]', source: { ...source, messageId: '-8' },
+    insertEvent(db, { id: 'e:pic', at: 100, conversation, actor, content: { body: [], attachments: [{ kind: 'image', target: pic }] }, text: '[image]', source: { ...source, messageId: '-8' },
       payload: { message: [{ type: 'image', data: { url: pic } }] } });
     insertEvent(db, { id: 'e:foreign', at: 110, conversation, actor, text: 'other instance',
       source: { ...source, instance: 'different', messageId: '-8' } });
-    insertEvent(db, { id: 'e:reply', at: 200, conversation, actor, text: '[Quoted message -8]Nice', source: { ...source, messageId: '9' },
+    insertEvent(db, { id: 'e:reply', at: 200, conversation, actor, text: '[Quoted message -8]Nice', quote: '-8', content: { body: ['Nice'] }, source: { ...source, messageId: '9' },
       payload: { message: [reply(-8), body('Nice')] } });
     insertAction(db, { id: 'a:reply', kind: 'qq_main__send_group_msg', conversation, at: 300, status: 'success',
-      args: { message: [reply(9), body('Indeed')] }, result: { message_id: 10 } });
-    insertEvent(db, { id: 'e:share', at: 400, conversation, actor, text: '[json]', source, payload: { message: [card] } });
+      content: { body: ['Indeed'] }, quote: '9', args: { message: [reply(9), body('Indeed')] }, result: { message_id: 10 } });
+    insertEvent(db, { id: 'e:share', at: 400, conversation, actor, text: '[json]', source, payload: { message: [card] },
+      content: { body: [], cards: [{ title: 'On the hill', source: 'Travel', description: 'view sk-synthetic-secret-value-999',
+        url: 'https://share.example.org/5', target: thumb }] } });
     db.close();
     const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
     const url = '/api/conversations/' + key + '/messages?limit=1';
@@ -2226,7 +2238,7 @@ test('declared segments render retained replies, cards, and scoped image preview
   } finally { await env.close(); }
 });
 
-for (const projected of [false, true]) test(`expired ${projected ? 'projected' : 'segment'} images refresh once through the bound read-only App, with host and deletion checks`, async () => {
+test('expired projected images refresh once through the bound read-only App, with host and deletion checks', async () => {
   const stored = 'https://gchat.qpic.cn/pic?sig=old';
   const fresh = 'https://gchat.qpic.cn/pic?sig=fresh';
   let returned = fresh;
@@ -2251,17 +2263,12 @@ for (const projected of [false, true]) test(`expired ${projected ? 'projected' :
     enableQq(env);
     const path = join(env.dir, 'apps', 'snowluma', 'app.json');
     const app = JSON.parse(readFileSync(path, 'utf8'));
-    if (projected) {
-      delete app.chatPresentation.segments;
-      app.chatPresentation.refreshCommand = 'read_preview';
-    } else app.chatPresentation.segments.refreshCommand = 'read_preview';
+    app.chatPresentation.refreshCommand = 'read_preview';
     writeFileSync(path, JSON.stringify(app));
     const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
     insertEvent(db, { id: 'e:stale', at: 100, conversation, actor: personRef('qq', '34567'), text: '[image]',
       source: { instance: 'qq_main', conversation, own: false },
-      payload: projected ? {} : { message: [{ type: 'image', data: { url: stored } }] } });
-    if (projected) db.prepare("UPDATE events SET chat_content=? WHERE id='e:stale'")
-      .run(JSON.stringify({ body: [], attachments: [{ kind: 'image', target: stored }] }));
+      content: { body: [], attachments: [{ kind: 'image', target: stored }] } });
     const key = encodeConversationKey(['qq', 'qq_main', '12345', 'group', '23456']);
     const res = await env.req('/api/conversations/' + key + '/messages');
     const url = res.json.items[0].media[0].url;
@@ -2292,17 +2299,6 @@ test('inline mentions and faces use scoped names across sends, snippets and quot
   const env = await createEnv();
   try {
     enableQq(env);
-    const path = join(env.dir, 'apps', 'snowluma', 'app.json');
-    const app = JSON.parse(readFileSync(path, 'utf8'));
-    Object.assign(app.chatPresentation.segments, {
-      reply: { kind: 'reply', idField: 'data.id', marker: '[Quoted message {id}]' },
-      inline: [
-        { kind: 'at', as: 'mention', idField: 'data.qq', nameField: 'data.name', everyoneId: 'all', marker: '[@{id}]' },
-        { kind: 'face', as: 'face', idField: 'data.id', nameField: 'data.name', marker: '[face {id}]', symbols: { 32: '🤔' } },
-        { kind: 'record', as: 'record', marker: '[record]' },
-      ],
-    });
-    writeFileSync(path, JSON.stringify(app));
     const db = new DatabaseSync(env.dbPath);
     const conversation = 'qq:12345:group:23456';
     const actor = 'qq:user:34567';
@@ -2316,15 +2312,19 @@ test('inline mentions and faces use scoped names across sends, snippets and quot
     insertEvent(db, { id: 'e:foreign', at: 120, conversation, actor,
       source: { ...source, instance: 'other', actorName: 'Other account' }, text: 'Other' });
     insertEvent(db, { id: 'e:mixed', at: 200, conversation, actor, source: { ...source, messageId: '2' },
-      text: '[Quoted message 1][@34567]Token?[face 32][image]',
+      text: '[Quoted message 1][@34567]Token?[face 32][image]', quote: '1',
+      content: { body: [{ kind: 'mention', id: '34567' }, 'Token?', { kind: 'face', id: '32', symbol: '🤔' }],
+        attachments: [{ kind: 'image', target: 'https://gchat.qpic.cn/photo?rkey=PRIVATE' }] },
       payload: { message: [{ type: 'reply', data: { id: 1 } }, mention('34567'), words('Token?'), face,
         { type: 'image', data: { url: 'https://gchat.qpic.cn/photo?rkey=PRIVATE' } }] } });
-    insertEvent(db, { id: 'e:literal', at: 210, conversation, actor, source, text: '[image][image]',
+    insertEvent(db, { id: 'e:literal', at: 210, conversation, actor, source, text: '[image][image]', content: { body: ['[image]'], attachments: [{ kind: 'image' }] },
       payload: { message: [words('[image]'), { type: 'image' }] } });
     insertEvent(db, { id: 'e:unknown', at: 220, conversation, actor, source, text: '[@9999999][face 909][record]',
+      content: { body: [{ kind: 'mention', id: '9999999' }, { kind: 'face', id: '909', name: 'sk-synthetic-secret-value-999' }, { kind: 'record' }] },
       payload: { message: [mention('9999999'), { type: 'face', data: { id: 909, name: 'sk-synthetic-secret-value-999' } },
         { type: 'record', data: { file: 'PRIVATE' } }] } });
     insertAction(db, { id: 'a:send', kind: 'qq_main__send_group_msg', at: 300, conversation, status: 'success',
+      quote: '2', content: { body: [{ kind: 'mention', everyone: true }, { kind: 'mention', id: '34567', name: '@Sky' }, { kind: 'face', id: '32', symbol: '🤔' }] },
       args: { message: [{ type: 'reply', data: { id: 2 } }, mention('all'), mention('34567', '@Sky'), face] },
       result: { message_id: 3 } });
     db.close();
@@ -2448,19 +2448,24 @@ test('an offline pre-projection database opens before upgrade and keeps legacy a
         ALTER TABLE events DROP COLUMN chat_content;
         ALTER TABLE actions DROP COLUMN chat_content;`);
       insertEvent(db, { id: 'e:old', at: 10, conversation, text: '[image]',
-        source: { instance: 'qq_main', own: false, messageId: '42' },
+        source: { instance: 'qq_main', platform: 'qq', accountId: '12345', conversation, own: false, messageId: '42' },
         payload: { message: [{ type: 'image', data: { url: 'https://gchat.qpic.cn/photo' } }] } });
       insertAction(db, { id: 'a:old', at: 11, conversation, kind: 'qq_main__send_group_msg',
         status: 'success', args: { message: 'Old reply' }, result: { message_id: 43 } });
     } finally { db.close(); }
     const [room] = (await env.req('/api/conversations?platform=qq')).json.items;
-    assert.equal(room.snippet.text, 'Old reply');
+    assert.equal(room.snippet.text, null);
     const url = '/api/conversations/' + room.key + '/messages';
     const before = (await env.req(url)).json.items;
-    assert.equal((await env.req(before[0].media[0].url)).status, 200);
+    assert.deepEqual(before[0].media, []);
     const store = new Store(env.dbPath);
     try {
       assert.equal(store.db.prepare("SELECT chat_content FROM events WHERE id='e:old'").get()!.chat_content, null);
+      const counts = await migrateChatHistory(store, 'qq_main', { platform: 'qq', accountId: '12345' }, {
+        event: () => ({ type: 'message', content: { body: [], attachments: [{ kind: 'image', target: 'https://gchat.qpic.cn/photo' }] } }),
+        action: (_, args) => ({ effect: 'send', content: { body: [String(args.message)] } }),
+      });
+      assert.deepEqual(counts, { events: 1, actions: 1 });
       store.receive({ key: 'new', kind: 'message', at: 20, text: 'TRANSPORT', payload: { message: [
         { type: 'image', data: { url: 'https://gchat.qpic.cn/not-a-preview' } },
       ] }, source: { platform: 'qq', accountId: '12345', conversation, conversationType: 'group',
@@ -2473,5 +2478,6 @@ test('an offline pre-projection database opens before upgrade and keeps legacy a
     assert.equal(after[2].text, 'New reply');
     assert.deepEqual(after[2].media, []);
     assert.equal(after[2].replyTo.imageUrl, after[0].media[0].url);
+    assert.equal((await env.req(after[0].media[0].url)).status, 200);
   } finally { await env.close(); }
 });

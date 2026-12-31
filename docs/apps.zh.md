@@ -266,9 +266,11 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 - 若图片地址会失效，可在 `chatPresentation.refreshCommand` 声明只读命令（例如 `read_image_url`）。原地址返回 HTTP 400、401、403、404 或 410 时，WebUI 通过守护进程向同一应用实例传入 `{ eventId, index }`。应用按历史事件核对会话及 `content.attachments` 中下标为 `index` 的图片（从 0 开始），确认后返回 `{ url }`，否则返回 `null`。WebUI 仍校验图片来源和保留状态，只重试一次，不保存新地址。
 - 收到的卡片封面沿用聊天图片的 `imageHosts` 规则。点击卡片时，只能打开主机与 `linkHosts` 精确匹配、没有凭据、自定义端口、查询串和片段的 HTTPS 链接。没有可用链接时仍展示卡片内容。
 
-#### 旧记录兼容
+#### 升级聊天记录
 
-已有应用可以保留原来的 `segments`、`attachments` 和 `sentDrawingFields`，供没有保存 `content` 的记录使用。应用升级不会重写历史。新记录优先使用保存的内容，哪怕 `body` 为空，也不会重新解析平台占位符。头像和联网权限始终按当前声明判断。旧版[字段选择规则](../sdk/app-sdk/src/legacy-chat-presentation.ts) 仅用于兼容，新增平台格式请在应用内解析。
+升级前请备份数据库，并同步更新聊天应用。应用在 `ctx.messages` 中返回展示内容，清单中删除 `segments`、`attachments` 和 `sentDrawingFields`，保留头像、域名和只读图片刷新命令。旧版字段选择器已不再受支持。
+
+守护进程首次启动应用时，会按实例和账号分批补齐历史记录，保留原文、发送状态和回执。中断后可继续，恢复旧快照后会在下次启动时补齐。停用或无历史读取权限的应用不会执行迁移。WebUI 不执行应用代码。详见[消息迁移](app-messages.md#upgrading-a-chat-app)。
 
 ### 声明式特征（`traits`）
 

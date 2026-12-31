@@ -35,7 +35,7 @@ export function discordMessages(self: string): AppMessages {
       if (event.kind === 'notice:message_delete') return { type: 'retract' };
       if (event.kind !== 'message' && event.kind !== 'notice:message_update') return;
       const body = event.payload?.d as Body;
-      return { type: event.kind === 'message' ? 'message' : 'edit', quotes: quotes(body, ['d'], self), attachments: attachments(body) };
+      return { type: event.kind === 'message' ? 'message' : 'edit', quotes: quotes(body, ['d'], self), content: { body: [event.text], attachments: attachments(body) } };
     },
     action(operation, args) {
       if (operation === 'createReaction') return { effect: 'reaction' };
@@ -43,6 +43,7 @@ export function discordMessages(self: string): AppMessages {
       return {
         effect: operation === 'createMessage' ? 'send' : 'edit',
         ...(operation === 'editMessage' && typeof args.message_id === 'string' && { targetId: args.message_id }),
+        content: { body: typeof args.content === 'string' ? [args.content] : [] },
         quotes: quotes(args, [], self),
         receipt(value) {
           const body = value as Body;

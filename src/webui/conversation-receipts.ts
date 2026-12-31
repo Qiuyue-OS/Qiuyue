@@ -6,14 +6,10 @@ function safeIntMessageId(msgId: string): number | null {
   return Number.isSafeInteger(n) && String(n) === msgId ? n : null;
 }
 
-function messageId(id: unknown): string | undefined {
+export function eventMessageId(source: Record<string, unknown>) {
+  const id = source.messageId;
   if (typeof id === 'string' && id) return id;
   if (typeof id === 'number' && Number.isSafeInteger(id)) return String(id);
-}
-
-export function eventMessageId(source: Record<string, unknown>, payload: Record<string, unknown>) {
-  const id = source.messageId;
-  return messageId(id == null || id === '' ? payload.message_id : id);
 }
 
 /** Bound to a single read snapshot and the selected instance. */
@@ -26,7 +22,7 @@ export function conversationReceipts(db: DatabaseSync, conversation: string, ins
     SELECT rowid, * FROM events
     WHERE conversation_ref=:conversation AND kind='message'
       AND coalesce(nullif(json_extract(source,'$.instance'),''),:instance)=:instance
-      AND coalesce(nullif(json_extract(source,'$.messageId'),''), json_extract(payload,'$.message_id')) IN (:text, :numeric)
+      AND json_extract(source,'$.messageId') IN (:text, :numeric)
     ORDER BY at DESC, rowid DESC LIMIT 1
   `);
   const find = (id: string, status: 'success' | 'unknown') => reader.find(id, status, { conversation, instance })[0];
@@ -47,7 +43,7 @@ export function conversationReceipts(db: DatabaseSync, conversation: string, ins
       if (event && (!sent || Number(event.at) >= Number(sent.created_at))) return { event };
       const row = sent ?? find(id, 'unknown');
       const action = row && sentContent.get(row.id!);
-      if (action) return { args: action.args, chat_content: action.chat_content, needsVerification: !sent };
+      if (action) return { chat_content: action.chat_content, needsVerification: !sent };
     },
   };
 }

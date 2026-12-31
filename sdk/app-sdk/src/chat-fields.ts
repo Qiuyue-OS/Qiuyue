@@ -34,9 +34,9 @@ export function text(data: unknown, path: string) {
   return typeof value === 'string' ? value : undefined;
 }
 
-export function target(p: AppChatPresentation, value?: string, allowBareHost = false) {
+export function target(p: AppChatPresentation, value?: string) {
   if (!value || value.length > 8192) return;
-  const url = URL.parse(allowBareHost && /^[a-zA-Z0-9.-]+\//.test(value) ? 'https://' + value : value);
+  const url = URL.parse(value);
   if (!url || !p.imageHosts?.includes(url.hostname) || url.port || url.username || url.password || !/^https?:$/.test(url.protocol)) return;
   url.protocol = 'https:';
   return url.href;

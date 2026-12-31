@@ -1,3 +1,4 @@
+import { localChatMessages } from './messages.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, realpathSync, renameSync, rmSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -952,26 +953,7 @@ export function createLocalChatApp(): AppDefinition {
       };
 
       ctx.resources?.fields(['media.*', 'media.*.ref']);
-      ctx.messages?.({
-        event(event) {
-          if (event.kind !== 'message' || !event.conversation) return;
-          const target = event.payload?.replyTo;
-          return { type: 'message', quotes: typeof target === 'string' ? [{ messageId: target, copies: [['replyTo']] }] : [] };
-        },
-        action(operation, args) {
-          if (operation !== 'send_message') return;
-          // The opaque reply_to is also the recipient binding for limited Life sessions.
-          // It contains no copied text. Keep it so a missing parent hides the reply.
-          const reply = typeof args.reply_to === 'string' ? args.reply_to.trim() : undefined;
-          return {
-            effect: 'send', quotes: reply ? [{ messageId: reply }] : [],
-            receipt(result) {
-              const id = (result as { message_id?: string })?.message_id;
-              return { ids: id ? [id] : [] };
-            },
-          };
-        },
-      });
+      ctx.messages?.(localChatMessages);
       ctx.catalog({
         querySources(operation, _args, result) {
           if (operation !== 'list_messages') return {};

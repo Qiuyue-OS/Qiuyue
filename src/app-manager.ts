@@ -668,6 +668,7 @@ export class AppManager {
         this.host.validate(staged.map(item => item.instance));
         if (plan.enabled) {
           this.recordInstanceOwner(record.instance);
+          await record.instance.migrateChatHistory?.(signal);
           await waitFor(record.instance.start(), startupDeadline());
           signal?.throwIfAborted();
           started.push(record);

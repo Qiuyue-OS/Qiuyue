@@ -69,10 +69,7 @@ export const MOCK_QQ_MANIFEST: AppManifest = {
     imageHosts: ['p.qlogo.cn', 'q1.qlogo.cn', 'multimedia.nt.qq.com.cn', 'gchat.qpic.cn'],
     avatars: { group: 'https://p.qlogo.cn/gh/{id}/{id}/100', user: 'https://q1.qlogo.cn/g?b=qq&nk={id}&s=100', numericIds: true, minIdLength: 5 },
     privatePeer: { nameFields: ['sender.card', 'sender.nickname'], groupNicknameField: 'sender.nickname', showMaskedId: true },
-    segments: {
-      path: 'message', kindField: 'type', imageKinds: ['image', 'mface'], imageFields: ['data.url', 'data.file'],
-      textKind: 'text', textField: 'data.text', drawingField: 'data.file', imageMarkers: ['[image]', '[mface]'],
-    },
+    linkHosts: ['share.example.org'],
   },
   defaultInstancePrefix: 'qq',
   extraOperations: ['read_chat_file', 'search_stickers', 'view_face', 'share_qzone_post'],
