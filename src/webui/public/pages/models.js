@@ -7,6 +7,7 @@ import { DeepSeekPanel } from '../deepseek-oauth.js';
 import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSeek } from '../deepseek-session.js';
 import { credentialTarget } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
+import { Icon } from '../icons.js';
 import { api, Badge, Card, confirmAction, ConfigField, failed, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, Tabs, t, toast, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
 
 const apis = [['openai-completions', 'OpenAI Chat Completions'], ['openai-responses', 'OpenAI Responses'], ['anthropic-messages', 'Anthropic Messages'], ['google-generative-ai', 'Gemini (native)'], ['google-interactions', 'Gemini (Interactions)']];
@@ -707,6 +708,48 @@ function DrawingAppEndpoint({ form, profiles }) {
 
 const VALID_MODEL_TABS = ['main', 'review', 'compaction', 'embedding', 'drawing', 'providers', 'credentials'];
 
+// Tabs handles selection, deep links and the arrow/Home/End keys. These
+// controls expose overflow even on devices with invisible scrollbars.
+function ModelTabs({ value, onChange, tabs }) {
+  const row = useRef(null);
+  const [overflow, setOverflow] = useState(false);
+  const [start, setStart] = useState(true);
+  const [end, setEnd] = useState(false);
+  useEffect(() => {
+    const container = row.current;
+    const bar = container.querySelector('.tabs');
+    const update = () => {
+      setStart(bar.scrollLeft <= 1);
+      setEnd(bar.scrollLeft + bar.clientWidth >= bar.scrollWidth - 1);
+    };
+    const resize = () => {
+      setOverflow(bar.scrollWidth > container.clientWidth);
+      const selected = bar.querySelector('[aria-selected="true"]');
+      if (selected && bar.scrollWidth > bar.clientWidth) {
+        const item = selected.getBoundingClientRect(), view = bar.getBoundingClientRect();
+        if (item.left < view.left || item.right > view.right) bar.scrollLeft += item.left - view.left;
+      }
+      update();
+    };
+    resize();
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(resize) : null;
+    observer?.observe(bar);
+    bar.addEventListener('scroll', update);
+    return () => { observer?.disconnect(); bar.removeEventListener('scroll', update); };
+  }, []);
+  const scroll = direction => {
+    const bar = row.current.querySelector('.tabs');
+    bar.scrollBy(direction * bar.clientWidth * 0.75, 0);
+  };
+  return html`<div class="model-tabs" ref=${row}>
+    ${overflow && html`<button type="button" class="icon ghost" disabled=${start} onClick=${() => scroll(-1)}
+      aria-label=${t('Scroll tabs left', '向左滚动标签')}><${Icon} name="previous" /></button>`}
+    <${Tabs} value=${value} onChange=${onChange} tabs=${tabs} />
+    ${overflow && html`<button type="button" class="icon ghost" disabled=${end} onClick=${() => scroll(1)}
+      aria-label=${t('Scroll tabs right', '向右滚动标签')}><${Icon} name="next" /></button>`}
+  </div>`;
+}
+
 function SetupSignIn({ overview }) {
   const session = useChatGPT({ enabled: true, setup: true, directory: false, overview });
   return html`<${Card} title=${t('Sign in with ChatGPT', '使用 ChatGPT 订阅登录')}>
@@ -823,7 +866,7 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
       description=${t('Tests use the selected credential. Restart to apply saved changes.', '测试使用所选凭据。保存后重启生效。')}>
       <a class="button ghost" href="#/workbench/eval">${t('Evaluate models', '模型评测')} ↗</a>
     <//>
-    <${Tabs} value=${tab} onChange=${setTab} tabs=${[
+    <${ModelTabs} value=${tab} onChange=${setTab} tabs=${[
       ['main', t('Primary', '主模型')], ['credentials', t('Credentials', '凭据'), secrets.data.entries.length],
       ['providers', t('Providers', '供应商')], ['review', t('Review', '记忆复盘')], ['compaction', t('Compaction', '上下文压缩')],
       ['embedding', t('Embeddings', '向量检索')], ['drawing', t('Drawing', '画图模型')],

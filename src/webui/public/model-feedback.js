@@ -46,6 +46,8 @@ export function ModelIssue({ issue, desktop, onFix, onNavigate, recordGroup }) {
       link = '#/models/credentials';
       label = t('Check key', '检查密钥');
     }
+  } else if (category === 'rejected' && recordGroup) {
+    hint = t('Check the model settings.', '请检查模型设置。');
   } else if (category === 'quota_or_rate_limit') {
     if (plan) hint = issue.quotaExceeded
       ? t('ChatGPT plan limit reached.', '已达到 ChatGPT 订阅限额。')

@@ -530,7 +530,7 @@ test('group status separates debounce, rest, addressing and silence from other r
   const status = reply.computeRoomReplyStatus as (args: Record<string, unknown>) => { kind: string; label: string; detail: string };
   const source = 'local:desk:group:tea';
   const incoming = { id: 'e1', messageId: 'm1', type: 'environment', eventKind: 'message', source, at: 150, state: 'pending' };
-  const run = { type: 'run', runId: 'r1', eventIds: ['e1'], at: 200, state: 'done', actionCount: 0 };
+  const run = { type: 'run', runId: 'r1', eventIds: ['e1'], at: 200, state: 'done', outcome: 'silent', actionCount: 0 };
   const out = { type: 'action', source, state: 'success', at: 260, actionKind: 'local_main__send_message' };
   const view = { id: 'm1', roomId: 'tea', roomType: 'group', direction: 'incoming', createdAt: new Date(150).toISOString(), addressed: false };
   const check = (items: unknown[], extra: Record<string, unknown> = {}, display = {}) => status({
@@ -546,6 +546,8 @@ test('group status separates debounce, rest, addressing and silence from other r
   assert.equal(check([incoming, run]).kind, 'silent');
   assert.equal(check([incoming, run]).detail, '', 'the silence label already conveys the outcome');
   assert.equal(check([incoming, run], { viewItems: [] }).kind, 'silent');
+  assert.equal(check([incoming, { ...run, outcome: 'turn_limit' }]).kind, 'turn_limit');
+  assert.doesNotMatch(check([incoming, { ...run, outcome: undefined }]).label, /chose|选择/i);
   assert.equal(check([incoming, run, out]).kind, 'replied');
   assert.equal(check([incoming, { ...out, state: 'unknown' }]).kind, 'unknown');
   assert.equal(check([incoming, { ...out, state: 'failed' }]).kind, 'error');

@@ -9,6 +9,7 @@ import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
 import { useForgetRevision } from './chronicle.js';
+import { currentHealth } from '../runtime-state.js';
 
 const categoryTone = cat => ({
   safety: 'bad',
@@ -455,7 +456,7 @@ function RestoreSnapshotModal({ snapshot, daemonRunning, onClose, onRestored }) 
   <//>`;
 }
 
-function LifeSnapshotsCard({ backupsState, daemonRunning, onSelectRestore, lastRestore, onDismissRestore }) {
+function LifeSnapshotsCard({ backupsState, daemonRunning, onBackup, onSelectRestore, lastRestore, onDismissRestore }) {
   const items = backupsState.data?.items ?? [];
   const backupsDir = backupsState.data?.backupsDir ?? '';
 
@@ -464,6 +465,7 @@ function LifeSnapshotsCard({ backupsState, daemonRunning, onSelectRestore, lastR
     subtitle=${backupsDir ? html`<span class="mono">${backupsDir}</span>` : null}
     actions=${html`
       <${Badge} kind=${items.length ? 'info' : ''}>${t(`${items.length} snapshot(s)`, `共 ${items.length} 份`)}<//>
+      <button class="primary tiny" disabled=${!daemonRunning} title=${daemonRunning ? '' : t('Start the daemon to run an online hot backup', '请先启动常驻进程以执行在线热备份')} onClick=${onBackup}>${t('Hot backup…', '在线热备份…')}</button>
       <button type="button" class="ghost tiny" disabled=${backupsState.loading} onClick=${backupsState.reload}>${t('Refresh', '刷新')}</button>
     `}>
     ${lastRestore ? html`<div class="note ok" style="margin-bottom:12px">
@@ -810,13 +812,93 @@ function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = fals
   <//>`;
 }
 
+const quarantinePath = '/api/events/quarantined';
+
+function quarantineReason(category) {
+  if (category === 'rejected') return t('The model declined this message. Check its content and attachments.', '模型拒绝了这条消息，请检查内容和附件。');
+  if (category === 'timeout') return t('The model ran out of time processing this message.', '处理这条消息时多次超时。');
+  return t('Repeated attempts to process this message failed.', '这条消息多次处理失败，原因不明。');
+}
+
+function QuarantinedMessages({ list, daemonRunning, refresh }) {
+  const [busy, run] = useOperation();
+  const [failedId, setFailedId] = useState(null);
+  const active = useRef(true);
+  useLayoutEffect(() => () => { active.current = false; }, []);
+  const items = list.data?.items ?? [];
+  const locked = !daemonRunning || Boolean(busy) || list.loading;
+  const dismiss = t('Dismiss', '忽略');
+  const decide = (id, decision) => run(id, async () => {
+    if (decision === 'dismiss' && !await confirmAction(
+      t('Dismiss this message? The digital life will never see it.', '要忽略这条消息吗？忽略后，数字生命将看不到这条消息。'),
+      dismiss, true, { focusCancel: true },
+    )) return;
+    if (!active.current) return;
+    setFailedId(null);
+    try {
+      const updated = await api(quarantinePath + '/' + decision, { method: 'POST', body: { id }, sensitive: true, timeout: 20_000 });
+      if (!active.current) return;
+      list.set(updated);
+      toast(decision === 'retry' ? t('Message queued again.', '消息已重新排队。') : t('Message dismissed.', '已忽略这条消息。'), 'ok');
+    } catch {
+      // A lost response and another operator's decision can look alike.
+      // Check membership without repeating the write or exposing a server error.
+      if (!active.current) return;
+      const current = await api(quarantinePath, { sensitive: true }).catch(() => null);
+      if (!active.current) return;
+      if (!current?.items || current.items.some(item => item.id === id)) {
+        setFailedId(id);
+        return;
+      }
+      list.set(current);
+      toast(t('This message is no longer quarantined.', '这条消息已不在搁置列表中。'));
+    }
+    void refresh?.();
+  });
+  return html`<details class="health-fold quarantine" open=${Boolean(items.length || list.error || list.loading)}>
+    <summary class="card health-fold-summary">
+      <strong>${t('Quarantined messages', '已搁置的消息')}</strong>
+      <${Badge} kind=${items.length || list.error ? 'warn' : ''}>${list.data ? items.length : '—'}<//>
+    </summary>
+    <div class="health-fold-body"><${Card}>
+      ${list.loading ? html`<p role="status">${t('Loading messages…', '正在读取消息…')}</p>`
+        : list.error ? html`<div class="row between wrap" role="alert">
+          <span>${t('Could not load quarantined messages.', '读取搁置消息失败。')}</span>
+          <button class="ghost tiny" onClick=${list.reload}>${t('Reload', '重新读取')}</button>
+        </div>` : !items.length ? html`<span role="status">${t('No quarantined messages.', '没有已搁置的消息。')}</span>` : null}
+      ${items.length ? html`<div class="small muted">
+        ${t('Retry puts a message back in the queue. If you dismiss it, the digital life will never see it.',
+          '重试会重新排队。忽略后，数字生命将看不到这条消息。')}
+        ${!daemonRunning && t('Start the service to manage these messages.', '请先启动服务再处理消息。')}
+      </div><div class="compact-list">
+        ${items.map(item => html`<div class="compact-list-item" key=${item.id}>
+          <div class="row between wrap">
+            <strong dir="auto">${item.conversationName && item.conversationName !== item.conversation ? item.conversationName
+              : item.conversation ? t('Unnamed conversation', '未命名对话') : t('Other event', '其他动态')}</strong>
+            <time class="small muted">${fullDate(item.at)}</time>
+          </div>
+          <p dir="auto">${item.preview || t('No text preview', '暂无文字预览')}</p>
+          <div class="row between wrap">
+            <span class="small muted">${quarantineReason(item.category)}</span>
+            <div class="row">
+              <button class="tiny" disabled=${locked} onClick=${() => decide(item.id, 'retry')}>${t('Retry', '重试')}</button>
+              <button class="ghost tiny" disabled=${locked} onClick=${() => decide(item.id, 'dismiss')}>${dismiss}</button>
+            </div>
+          </div>
+          ${failedId === item.id ? html`<p role="alert" class="small error">${t('Change not confirmed. Check the list before trying again.', '未能确认处理结果，请先重新检查列表。')}</p>` : null}
+        </div>`)}
+      </div>` : null}
+    <//></div>
+  </details>`;
+}
+
 const restoreScope = overview => JSON.stringify([
   overview?.configPath, overview?.config?.hash, overview?.forgetRevision?.dbId,
 ]);
 
 // Restoring replaces the database and remounts diagnostics. Keep just this
 // tab's receipt, bound to the refreshed profile, outside that reset.
-function HealthTab({ overview, refresh, revision }) {
+function HealthTab({ overview, refresh, revision, quarantined }) {
   const [receipt, setReceipt] = useState(null);
   const scope = restoreScope(overview);
   useLayoutEffect(() => {
@@ -830,12 +912,14 @@ function HealthTab({ overview, refresh, revision }) {
     setReceipt({ scope: restoreScope(next), targetDatabase, safetyBackupDir });
   };
   return html`<${HealthDiagnostics} key=${revision} daemonRunning=${Boolean(overview?.daemon?.running)}
+    quarantined=${quarantined} refresh=${refresh}
     lastRestore=${receipt?.scope === scope ? receipt : null}
     onRestored=${restored} onDismissRestore=${() => setReceipt(null)} />`;
 }
 
-function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRestore }) {
+function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, onRestored, onDismissRestore }) {
   const state = useAsync(signal => api('/api/health', { signal }));
+  const messages = useAsync(signal => api(quarantinePath, { signal, sensitive: true }), [quarantined, daemonRunning]);
   const tasksState = useAsync(signal => api('/api/tasks', { signal }));
   const backupsState = useAsync(signal => api('/api/backups', { signal, timeout: 0 }));
   const [inspectMemoryId, setInspectMemoryId] = useState(null);
@@ -846,10 +930,12 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
 
   if (!data) return html`<${Loading} state=${state} />`;
 
-  const bannerTone = data.status === 'bad' ? 'error' : data.status === 'warn' ? 'warn' : 'ok';
-  const bannerTitle = data.status === 'bad'
+  const hasMessages = (messages.data?.items?.length ?? quarantined) > 0;
+  const status = data.status === 'ok' && (hasMessages || messages.error) ? 'warn' : data.status;
+  const bannerTone = status === 'bad' ? 'error' : status;
+  const bannerTitle = status === 'bad'
     ? t('Some issues need attention', '有异常需要处理')
-    : data.status === 'warn'
+    : status === 'warn'
       ? t('Review the flagged items below', '请检查下方标记的项目')
       : t('Database checks passed', '数据库检查正常');
 
@@ -857,23 +943,42 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
     ? data.embeddingIndex.indexedCount / data.embeddingIndex.recallableTotal
     : null;
 
-  const recheckAll = () => Promise.all([state.reload(), tasksState.reload(), backupsState.reload()]);
+  const recheckAll = () => Promise.all([state.reload(), tasksState.reload(), backupsState.reload(), messages.reload()]);
   const appsHealth = data.apps;
+  const hasUnknown = data.unknownActions.count > 0;
+  const hasAppIssue = Boolean(appsHealth && (appsHealth.failed > 0 || appsHealth.restartRequired > 0));
+  const hasScopeWarn = data.scopeUsage.nearCapCount > 0;
+  const action = [
+    hasUnknown && ['receipts', t('Check actions', '核对行动')],
+    (hasMessages || messages.error) && ['quarantine', t('View messages', '查看消息')],
+    hasAppIssue && ['app-health', t('Check apps', '检查应用')],
+    hasScopeWarn && ['scopes', t('Check capacity', '检查容量')],
+    (data.pendingEvents.pending > 20 || data.pendingEvents.oldestPendingAgeMs > 3_600_000) && ['tasks', t('Check queue', '查看队列')],
+    status !== 'ok' && ['index-health', t('Check memories', '检查记忆')],
+  ].find(Boolean);
+  const reveal = event => {
+    const target = event.currentTarget.closest('.health-panel').querySelector('.' + action[0]);
+    target.open = true;
+    target.querySelector('summary').focus({ preventScroll: true });
+    target.scrollIntoView?.({ block: 'start' });
+  };
   const backupAppsData = lastBackup?.manifest?.appsData;
   const backupInstalledApps = Array.isArray(lastBackup?.manifest?.installedApps) ? lastBackup.manifest.installedApps : null;
 
   return html`<div class="stack health-panel">
     <div class=${`note ${bannerTone} alert-banner`}>
-      <${Icon} name=${data.status === 'ok' ? 'health' : 'alert'} />
+      <${Icon} name=${status === 'ok' ? 'health' : 'alert'} />
       <div class="spacer">
         <strong>${bannerTitle}</strong>
         <div class="small muted">${t('Checked', '检查于')} ${fullDate(data.checkedAt)} · ${t(`${data.memorySummary.activeTotal} active / ${data.memorySummary.historicalTotal} historical memories`, `${data.memorySummary.activeTotal} 条生效 / ${data.memorySummary.historicalTotal} 条历史记忆`)}</div>
       </div>
       <div class="row wrap">
-        <button class="primary tiny" disabled=${!daemonRunning} title=${daemonRunning ? '' : t('Start the daemon to run an online hot backup', '请先启动常驻进程以执行在线热备份')} onClick=${() => setBackupOpen(true)}>${t('Hot backup…', '在线热备份…')}</button>
-        <button class="ghost tiny" disabled=${state.loading || tasksState.loading || backupsState.loading} onClick=${recheckAll}>${t('Re-check', '重新检查')}</button>
+        ${action ? html`<button class="primary tiny" onClick=${reveal}>${action[1]}</button>` : null}
+        <button class=${action ? 'ghost tiny' : 'primary tiny'} disabled=${state.loading || tasksState.loading || backupsState.loading || messages.loading} onClick=${recheckAll}>${t('Re-check', '重新检查')}</button>
       </div>
     </div>
+
+    <${QuarantinedMessages} list=${messages} daemonRunning=${daemonRunning} refresh=${refresh} />
 
     ${lastBackup ? html`<${Card} title=${t('Latest hot backup manifest', '最近一次热备份清单')}
       subtitle=${html`<span class="mono">${lastBackup.backupDir}</span>`}
@@ -902,6 +1007,7 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
 
     <${LifeSnapshotsCard}
       backupsState=${backupsState}
+      onBackup=${() => setBackupOpen(true)}
       daemonRunning=${daemonRunning}
       onSelectRestore=${setRestoreTarget}
       lastRestore=${lastRestore?.targetDatabase === data.db.path ? lastRestore : null}
@@ -929,13 +1035,10 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
     ${(() => {
       const tasks = tasksState.data;
       const hasActiveTask = Boolean(tasks?.thought?.active || tasks?.review?.active || tasks?.compaction?.active || tasks?.appJobs?.some(j => j.running || j.failures > 0));
-      const hasAppIssue = Boolean(appsHealth && (appsHealth.failed > 0 || appsHealth.restartRequired > 0));
-      const hasScopeWarn = data.scopeUsage.nearCapCount > 0;
-      const hasUnknown = data.unknownActions.count > 0;
       const hasIndexWarn = Boolean(data.embeddingIndex.rejectedMemories.length || (data.embeddingIndex.enabled && data.embeddingIndex.unindexedCount > 0) || data.embeddingIndex.recentRecallErrors > 0);
       const hasAgingWarn = data.agingExperiences.agingZeroRecallCount > 25;
       return html`
-        <details class="health-fold" open=${hasActiveTask}>
+        <details class="health-fold tasks" open=${hasActiveTask}>
           <summary class="card health-fold-summary">
             <strong>${t('Kernel tasks & background jobs', '内核任务与后台作业')}</strong>
             <${Badge} kind=${hasActiveTask ? 'info' : 'ok'}>${hasActiveTask ? t('Active', '运行中') : t('Idle', '空闲')}<//>
@@ -943,7 +1046,7 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
           <div class="health-fold-body"><${KernelTasksCard} tasksState=${tasksState} embedded /></div>
         </details>
 
-        ${appsHealth ? html`<details class="health-fold" open=${hasAppIssue}>
+        ${appsHealth ? html`<details class="health-fold app-health" open=${hasAppIssue}>
           <summary class="card health-fold-summary">
             <strong>${t('App runtime health', '应用运行健康状态')}</strong>
             <span class="row wrap" style="gap:6px">
@@ -976,7 +1079,7 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
           <//></div>
         </details>` : null}
 
-        <details class="health-fold" open=${hasUnknown}>
+        <details class="health-fold receipts" open=${hasUnknown}>
           <summary class="card health-fold-summary">
             <strong>${t('Unconfirmed actions', '未确认行动')}</strong>
             <${Badge} kind=${hasUnknown ? 'bad' : 'ok'}>${data.unknownActions.count}<//>
@@ -984,7 +1087,7 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
           <div class="health-fold-body"><${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} embedded /></div>
         </details>
 
-        <details class="health-fold" open=${hasScopeWarn}>
+        <details class="health-fold scopes" open=${hasScopeWarn}>
           <summary class="card health-fold-summary">
             <strong>${t('Development scope capacities', '发展范围容量水位')}</strong>
             <${Badge} kind=${hasScopeWarn ? 'warn' : 'ok'}>${data.scopeUsage.nearCapCount} / ${data.scopeUsage.totalScopes}<//>
@@ -1006,7 +1109,7 @@ function HealthDiagnostics({ daemonRunning, lastRestore, onRestored, onDismissRe
           <//></div>
         </details>
 
-        <details class="health-fold" open=${hasIndexWarn || hasAgingWarn}>
+        <details class="health-fold index-health" open=${hasIndexWarn || hasAgingWarn}>
           <summary class="card health-fold-summary">
             <strong>${t('Semantic index & aging memories', '语义索引与长期零回忆经历')}</strong>
             <${Badge} kind=${hasIndexWarn || hasAgingWarn ? 'warn' : 'ok'}>${indexedRatio == null ? t('No memories to index', '暂无可索引的记忆') : percent(indexedRatio, 0) + t(' indexed', ' 已索引')}<//>
@@ -1073,7 +1176,8 @@ export function WorkbenchPage({ overview, live, subtab, refresh }) {
       ['eval', t('Evaluation & history', '行为评测')],
       ['replay', t('Replay drafts & export', '回放样本')],
     ]} />
-    ${tab === 'health' ? html`<${HealthTab} key=${overview?.configPath} revision=${revision} overview=${overview} refresh=${refresh} />` : null}
+    ${tab === 'health' ? html`<${HealthTab} key=${overview?.configPath} revision=${revision} overview=${overview} refresh=${refresh}
+      quarantined=${currentHealth(overview, live).quarantined} />` : null}
     ${tab === 'eval' ? html`<${EvalWorkbench} overview=${overview} />` : null}
     ${tab === 'replay' ? html`<${ReplayWorkbench} />` : null}
   `;

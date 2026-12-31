@@ -306,6 +306,23 @@ test('unrelated live status updates do not cancel a pending refresh of the chat 
   assert.equal(reads, 2);
 });
 
+test('local chat shows turn limits from the live run or a retained X-Ray without inferring a choice', async t => {
+  const { root, show } = mount(t);
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { items: [] } }));
+  const run = { type: 'run', runId: 'r', state: 'done', at: 120, actionCount: 0, eventIds: [incoming.id] };
+  const traces = ['prepared', 'settled'].map(stage => ({
+    type: 'system', title: 'thought_xray', text: JSON.stringify({ runId: 'r', stage, observationEventIds: [incoming.id], outcome: 'turn_limit' }),
+  }));
+  for (const items of [[{ ...run, outcome: 'turn_limit' }], traces, [run, ...traces]]) {
+    await show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${{ ...live, items: [incoming, ...items] }} />`);
+    const status = root.querySelector('.local-chat-status')!;
+    assert.equal(status.getAttribute('data-reply-kind'), 'turn_limit');
+    assert.match(status.textContent!, /Turn limit reached/);
+    assert.doesNotMatch(status.textContent!, /Chose/);
+    assert.ok(status.querySelector('a[href="#/config/limits"]'));
+  }
+});
+
 test('a chat send waits for the matching server event and stays acknowledged after eviction', async t => {
   const { root, show } = mount(t);
   const sent = { messageId: 'm-new', roomId: 'main', conversation: incoming.source };
@@ -314,7 +331,7 @@ test('a chat send waits for the matching server event and stays acknowledged aft
     : Response.json({ data: { items: [] } }));
   const chat = (items: unknown[]) => show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${{ ...live, items }} />`);
   const kind = () => root.querySelector('.local-chat-status')?.getAttribute('data-reply-kind');
-  const old = { type: 'run', runId: 'old', eventIds: [incoming.id], at: 120, state: 'done', actionCount: 0 };
+  const old = { type: 'run', runId: 'old', eventIds: [incoming.id], at: 120, state: 'done', outcome: 'silent', actionCount: 0 };
   await chat([incoming, old]);
   assert.equal(kind(), 'silent');
   const field = root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;

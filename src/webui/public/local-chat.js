@@ -3,7 +3,7 @@ import { api, Badge, html, t, time, useLayoutEffect, useMemo, useRef, useState }
 import { Icon } from './icons.js';
 import { actionLabel } from './action-labels.js';
 import { TechnicalDetails, numberedFields } from './technical-details.js';
-import { thoughtXrayRuns } from './reply-status.js';
+import { thoughtXrayRuns, turnLimitStatus } from './reply-status.js';
 import { ContextBudgetStrip } from './token-breakdown.js';
 
 function readChatImage(file) {
@@ -262,9 +262,11 @@ export function ThoughtXray({ live, overview, onMemory, inspecting }) {
   };
   const embeddingDisabled = overview?.config?.embedding?.enabled === false
     || overview?.embedding?.enabled === false;
+  const limit = turnLimitStatus();
   const results = {
     acted: ['ok', t('Thought completed with action', '本轮已采取行动')],
     silent: ['', t('Chose silence', '主动保持沉默')],
+    turn_limit: [limit.tone, limit.label],
     preempted: ['warn', t('Preempted by a new message', '被新消息打断重想')],
     error: ['bad', t('Execution error', '执行出错')],
     interrupted: ['warn', t('Interrupted', '已中断')],
@@ -296,6 +298,7 @@ export function ThoughtXray({ live, overview, onMemory, inspecting }) {
             ...numberedFields(t('Event ID', '事件编号'), card.observationEventIds),
           ]} />
           ${card.outcome === 'unknown' ? html`<a class="small" href="#/workbench/health">${t('Check action receipts →', '前往健康诊断核查回执 →')}</a>` : null}
+          ${card.outcome === 'turn_limit' ? html`<a class="small" href=${limit.href}>${limit.action}</a>` : null}
           <section class="thought-xray-recall">
             <h4>${t('Spontaneous recall', '自动唤醒的记忆')}</h4>
             ${card.recalled.length ? card.recalled.map(memory => html`<div key=${memory.id}>
@@ -390,6 +393,7 @@ export function ReplySummary({ status, busy }) {
       ? html`<span class="small">${status.detail}</span>` : null}`;
   return html`${fields.some(([, value]) => value)
     ? html`<${TechnicalDetails} key=${busy.runId} group=${group} fields=${fields} summary=${summary} />` : summary}
+    ${status.href ? html`<a href=${status.href}>${status.action}</a>` : null}
     ${status.kind === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null}
     ${status.kind === 'error' ? html`<a href="#/overview/logs">${t('View logs', '查看日志')}</a>` : null}`;
 }

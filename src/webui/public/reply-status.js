@@ -1,11 +1,26 @@
 import { actionLabel } from './action-labels.js';
 import { t } from './lib.js';
+import { runtimeState } from './runtime-state.js';
 
 const ERROR_TRACE_NAMES = new Set(['thought_error', 'runtime_error', 'connection_error']);
 
-/** True when a run completed cleanly with zero external actions (structured check, never localized text). */
+/** A zero action count alone says nothing about why a thought ended. */
 export function isSilentRun(item) {
-  return Boolean(item && item.state === 'done' && item.actionCount === 0);
+  return item?.state === 'done' && item.outcome === 'silent';
+}
+
+export function turnLimitStatus() {
+  return {
+    kind: 'turn_limit', tone: 'warn', label: t('Turn limit reached without a reply', '思考步数用完，没有回复'),
+    detail: '', href: '#/config/limits', action: t('View turn limit', '查看思考步数上限'),
+  };
+}
+
+function runtimeNotice(overview, live) {
+  if (!overview?.daemon) return null;
+  const state = runtimeState(overview, live);
+  if (state.transitioning) return { kind: 'transition', label: state.label, tone: state.tone, detail: '' };
+  return state.attention;
 }
 
 function busyDetail(busy, instances) {
@@ -93,7 +108,7 @@ export function thoughtXrayRuns(items) {
       card.pursuits = titles(trace.activePursuits);
       card.impressionIndexCount = Number(trace.impressionIndexCount) || 0;
     } else {
-      card.outcome = ['acted', 'silent', 'preempted', 'error', 'unknown', 'interrupted'].includes(trace.outcome) ? trace.outcome : 'unknown';
+      card.outcome = ['acted', 'silent', 'turn_limit', 'preempted', 'error', 'unknown', 'interrupted'].includes(trace.outcome) ? trace.outcome : 'unknown';
       card.actionKinds = strings(trace.actionKinds);
       card.memoriesWritten = titles(trace.memoriesWritten);
       card.durationMs = Number(trace.durationMs) || 0;
@@ -116,6 +131,7 @@ function collectRuns(live) {
       // The feed dates a run at its start. status.lastRun dates it at completion.
       at: Number(item.at ?? 0) + Number(item.durationMs ?? 0),
       state: item.state,
+      outcome: item.outcome,
       actionCount: item.actionCount,
       eventIds: Array.isArray(item.eventIds) ? item.eventIds : [],
       summary: item.summary,
@@ -128,10 +144,16 @@ function collectRuns(live) {
       runId: lastRun.id,
       at: Math.max(existing?.at ?? 0, Number(lastRun.at ?? 0)),
       state: lastRun.state ?? existing?.state,
+      outcome: lastRun.outcome ?? existing?.outcome,
       actionCount: lastRun.actionCount ?? existing?.actionCount,
       eventIds: Array.isArray(lastRun.eventIds) ? lastRun.eventIds : existing?.eventIds ?? [],
       summary: lastRun.summary ?? existing?.summary,
     });
+  }
+  // On older displays, only the settled X-Ray identifies the decision.
+  for (const card of thoughtXrayRuns(items)) {
+    const run = byId.get(card.runId);
+    if (run) run.outcome ??= card.outcome;
   }
   return [...byId.values()].sort((a, b) => b.at - a.at);
 }
@@ -170,7 +192,7 @@ function connectionNotice(live) {
 /**
  * Compute an unambiguous operator-facing status across the single-attention resident.
  * Separates errors/disconnections, pause, active thinking, received/queued events,
- * explicit silence (completed with 0 external actions), and unconfirmed/interrupted runs.
+ * explicit silence, the turn limit, and unconfirmed/interrupted runs.
  */
 export function computeOverallReplyStatus({ overview, live, now = Date.now() } = {}) {
   const daemon = overview?.daemon;
@@ -181,6 +203,8 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
   const busy = display.busy;
   const pendingEvents = Number(display.pendingEvents ?? status.pendingEvents ?? 0);
   const resting = isRestingState(overview, live, now);
+  const notice = runtimeNotice(overview, live);
+  if (notice) return notice;
 
   if (daemon && !daemon.running) {
     return {
@@ -265,6 +289,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
         detail: lastDone.summary || t('The previous thought was interrupted before finishing.', '上一轮思考在结束前被中断。'),
       };
     }
+    if (lastDone.state === 'turn_limit' || lastDone.outcome === 'turn_limit') return turnLimitStatus();
     if (isSilentRun(lastDone)) {
       return {
         kind: 'silent',
@@ -320,8 +345,8 @@ export function hasChatReceipt(sent, liveItems, viewItems) {
 }
 
 /**
- * Compute an unambiguous status for one `local-chat` room (keeping per-room messages isolated
- * while honoring the single-attention resident's global pause/offline/thinking state).
+ * Compute the status of one conversation. Local Chat can also supply a room
+ * and account before the conversation appears in the directory.
  */
 export function computeRoomReplyStatus({
   overview,
@@ -329,6 +354,7 @@ export function computeRoomReplyStatus({
   instance,
   roomId,
   roomType,
+  conversationRef,
   viewItems = [],
   lastSent,
   sendError,
@@ -343,7 +369,7 @@ export function computeRoomReplyStatus({
     };
   }
   const hasRuntimeContext = Boolean(overview?.daemon || live);
-  if (!roomId || roomId === '*') {
+  if (!conversationRef && (!roomId || roomId === '*')) {
     if (!hasRuntimeContext) {
       return { kind: 'idle', tone: '', label: t('Ready', '准备就绪'), detail: t('Select a room to send a message.', '选择一个房间即可发送消息。') };
     }
@@ -357,7 +383,8 @@ export function computeRoomReplyStatus({
   const paused = Boolean(display.paused ?? status.paused);
   const busy = display.busy;
   const resting = isRestingState(overview, live, now);
-
+  const notice = runtimeNotice(overview, live);
+  if (notice?.kind === 'transition') return notice;
   if (daemon && !daemon.running) {
     return {
       kind: 'error',
@@ -385,7 +412,7 @@ export function computeRoomReplyStatus({
   const isGroup = knownType ? knownType === 'group' : items.some(item => item?.source === groupRef);
   const conversation = (lastSent?.roomId === roomId && lastSent?.conversation)
     ? lastSent.conversation
-    : isGroup ? groupRef : `local:${accountId}:private:${roomId}`;
+    : conversationRef ?? (isGroup ? groupRef : `local:${accountId}:private:${roomId}`);
   let roomIncoming = null;
   let roomOutgoing = null;
   for (const item of items) {
@@ -455,6 +482,8 @@ export function computeRoomReplyStatus({
     }
   }
 
+  // A model wait must not hide an unconfirmed outgoing message.
+  if (notice) return notice;
   const runs = collectRuns(live);
   let matchingRun = incomingCoveredByLive
     ? runs.find(run => roomIncoming.runId ? run.runId === roomIncoming.runId : run.eventIds.includes(roomIncoming.id))
@@ -529,8 +558,9 @@ export function computeRoomReplyStatus({
           detail: matchingRun.summary || t('This thought was interrupted before finishing.', '这轮思考在完成前被中断。'),
         };
       }
+      if (matchingRun.state === 'turn_limit' || matchingRun.outcome === 'turn_limit') return turnLimitStatus();
       if (matchingRun.state === 'done') {
-        if (matchingRun.outcome === 'silent' || isSilentRun(matchingRun)) {
+        if (isSilentRun(matchingRun)) {
           return {
             kind: 'silent',
             tone: 'muted',
@@ -539,7 +569,7 @@ export function computeRoomReplyStatus({
           };
         }
         return {
-          kind: 'silent',
+          kind: 'no_reply',
           tone: 'muted',
           label: t('No reply in this room', '本房间暂未回复'),
           detail: t('No reply is recorded for this room in that thought.', '本轮没有这个房间的回复记录。'),

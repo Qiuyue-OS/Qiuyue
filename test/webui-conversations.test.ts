@@ -67,6 +67,34 @@ function mount(t: TestContext, fetch: (path: string, init: RequestInit) => Respo
   return { root, show, chat, click, window, type };
 }
 
+test('conversation, X-Ray and feed distinguish the turn limit from explicit silence and model waits', async t => {
+  const { chat, root, click, show } = mount(t, path => Response.json(path.startsWith('/api/conversations?') ? list : history));
+  const incoming = { id: 'e:1', type: 'environment', eventKind: 'message', at: 1100, source: room.conversationRef, state: 'processed' };
+  const snapshot = (outcome: string) => ({ ...live, items: [
+    incoming,
+    { id: 'run:a', runId: 'a', at: 1200, type: 'run', eventIds: [incoming.id], state: 'done', actionCount: 0, outcome },
+    { id: 'trace:1', type: 'system', at: 1300, title: 'thought_xray', text: JSON.stringify({ runId: 'a', stage: 'settled', outcome }) },
+  ] });
+  await chat(overview, snapshot('turn_limit'));
+  await click('.local-chat-xray-toggle');
+  const check = (selector: string) => {
+    const node = root.querySelector(selector)!;
+    assert.match(node.textContent!, /Turn limit reached without a reply/);
+    assert.doesNotMatch(node.textContent!, /Chose|silence/i);
+    assert.ok(node.querySelector('a[href="#/config/limits"]'));
+  };
+  check('.local-chat-status');
+  check('.thought-xray-card');
+  await chat(overview, snapshot('silent'));
+  assert.match(root.querySelector('.local-chat-status')!.textContent!, /Chose not to reply/);
+  assert.match(root.querySelector('.thought-xray-card')!.textContent!, /Chose silence/);
+  await chat(overview, { ...live, status: { health: { state: 'budget_exhausted', since: 10, resumesAt: 20, category: null, quarantined: 0 } } });
+  assert.match(root.querySelector('.local-chat-status.tone-warn')!.textContent!, /Daily limit reached/);
+  await show(html`<${Overview} overview=${overview} live=${snapshot('turn_limit')} subtab="logs" />`);
+  check('.reply-status-strip');
+  check('.feed-mark.warn');
+});
+
 test('a transient poll failure retires the previous reads and composer until both new reads confirm the draft target', async t => {
   const stale = deferred<Response>(), directory = deferred<Response>(), thread = deferred<Response>();
   let loading = false;

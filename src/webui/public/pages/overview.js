@@ -222,7 +222,7 @@ function OnboardingCard({ overview, refresh, onSetup, onDismiss, ready, stale })
 
 // Trace failures are recent history, not necessarily active problems. A later
 // successful thought clears main-model failures, not unrelated role failures.
-function activeIssues(overview, live) {
+function activeIssues(overview, live, { health, issue: attention }) {
   const lastRun = live.status?.lastRun ?? overview.status?.lastRun;
   const recovered = { main: lastRun?.state === 'done' ? lastRun.at : 0, review: 0, compaction: 0 };
   for (const item of live.items) {
@@ -234,6 +234,14 @@ function activeIssues(overview, live) {
   const seen = new Set();
   return (overview.runtimeErrors ?? []).filter(issue => {
     if (issue.target === 'service' && overview.daemon.running) return false;
+    // The same failed thought can leave both a trace and a health notice.
+    // Keep independent app, recall and background model errors visible.
+    if (issue.target === 'main' || issue.target === 'runtime') {
+      const category = issue.category ?? issue.errorCategory;
+      if (attention && category === health.category) return false;
+      if (issue.source === 'chatgpt_unavailable' && ['auth', 'quota_or_rate_limit'].includes(health.category)) return false;
+      if (health.quarantined && issue.target === 'main' && ['rejected', 'timeout', 'unknown'].includes(category)) return false;
+    }
     if (issue.at && issue.at < recovered[issue.target]) return false;
     const key = [issue.target, issue.category, issue.billingMode].join('/');
     if (seen.has(key)) return false;
@@ -242,15 +250,24 @@ function activeIssues(overview, live) {
   });
 }
 
-function Attention({ overview, hiddenSetup, issues }) {
+function Attention({ overview, hiddenSetup, issues, state }) {
   const group = useId();
   const { config, daemon, status, context, service, onboarding } = overview;
   const unknown = (status?.actions ?? []).filter(action => action.status === 'unknown').length;
-  const credentials = issues.some(issue => issue.category === 'auth') ? [] : context?.credentials?.problems ?? [];
+  const { issue, health } = state;
+  const count = health.quarantined ?? 0;
+  const credentials = health.category === 'auth' || issues.some(issue => issue.category === 'auth') ? [] : context?.credentials?.problems ?? [];
   const changed = daemon.running && daemon.changed.length > 0;
   const invalid = !config.valid && (hiddenSetup || !onboarding);
-  if (!issues.length && !invalid && !unknown && !credentials.length && !changed && (daemon.running || !service?.lastError)) return null;
+  if (!issue && !count && !issues.length && !invalid && !unknown && !credentials.length && !changed && (daemon.running || !service?.lastError)) return null;
   return html`<section class="attention-list" aria-label=${t('Needs attention', '需要处理')}>
+    ${issue ? html`<div class=${`attention-item ${issue.tone}`}>
+      <${Icon} name="alert" /><span>${issue.label}</span><a href=${issue.href}>${issue.action}</a>
+    </div>` : null}
+    ${count > 0 ? html`<div class="attention-item warn">
+      <${Icon} name="chat" /><span>${t(`${count} quarantined message${count === 1 ? '' : 's'}`, `有 ${count} 条消息已搁置`)}</span>
+      <a href="#/workbench/health">${t('View messages', '查看消息')}</a>
+    </div>` : null}
     ${invalid ? html`<div class="attention-item bad">
       <${Icon} name="alert" /><span>${config.error || t('Configuration is unavailable.', '配置不可用。')}</span>
       <a href="#/config/raw">${t('Repair', '修复配置')}</a>
@@ -415,10 +432,10 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     (onboarding.ready && !onboarding.hasEvents)));
   const showOnboarding = needsSetup && !hideOnboarding;
   const replyStatus = computeOverallReplyStatus({ overview, live });
-  const issues = activeIssues(overview, live);
-  const hasReplyIssue = issues.some(issue => issue.target === 'main' || issue.target === 'runtime');
+  const issues = activeIssues(overview, live, state);
+  const hasReplyIssue = state.health.quarantined || issues.some(issue => issue.target === 'main' || issue.target === 'runtime');
   const showReplyStrip = ready && !(replyStatus.kind === 'error' && hasReplyIssue)
-    && ['error', 'received', 'silent', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
+    && ['error', 'received', 'silent', 'turn_limit', 'unknown', 'interrupted', 'thinking'].includes(replyStatus.kind);
   const busy = current.busy;
   const activity = current.activity || status.activity;
   const summary = stale ? t('Waiting for a fresh status.', '正在等待最新状态。')
@@ -427,7 +444,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
         : paused ? t('Thinking is paused. New messages are still saved.', '思考已暂停，新消息仍会保存。')
           : !ready ? t('Waiting for the service to become ready.', '正在等待服务就绪。')
             : !live.connected ? t('Waiting for live updates.', '正在等待实时动态恢复。')
-              : activity || (busy ? t('Thinking', '正在思考') : overview.activity?.reviewing
+              : state.attention?.detail || activity || (busy ? t('Thinking', '正在思考') : overview.activity?.reviewing
                 ? t('Reviewing recent experiences', '正在整理最近的经历') : t('No current activity.', '当前没有进行中的活动。'));
 
   useEffect(() => {
@@ -451,7 +468,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
     <div hidden=${tab !== 'now'} class="stack overview-now">
       ${showOnboarding ? html`<${OnboardingCard} overview=${overview} refresh=${refresh} onSetup=${onSetup}
         ready=${ready} stale=${stale} onDismiss=${() => setHideOnboarding(true)} />` : null}
-      <${Attention} key=${revision} issues=${issues} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
+      <${Attention} key=${revision} issues=${issues} state=${state} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 
       <section class="overview-summary">
@@ -460,7 +477,10 @@ export function Overview({ overview, live: snapshot, refresh, subtab, stale, onS
           <div class="hero-copy">
             <div class="row wrap hero-name">
               <h2>${overview.identityName || t('Digital Life', '数字生命')}</h2>
-              <${Badge} kind=${state.tone}><span class=${`dot ${state.tone}`.trim()}></span>${state.detail}<//>
+              <${Badge} kind=${state.tone}>
+                <span class=${`dot ${state.tone}`.trim()}></span>
+                <span><span class="runtime-label">${state.label}</span>${state.phaseLabel && ` · ${state.phaseLabel}`}</span>
+              <//>
               ${state.liveNotice ? html`<${Badge} kind="warn" title=${state.liveNotice.title}><${Icon} name="alert" />${state.liveNotice.label}<//>` : null}
             </div>
             <p>${summary}</p>

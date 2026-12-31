@@ -6,6 +6,7 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html } from '../src/webui/public/lib.js';
+import { HEALTHY, type AttentionHealth } from '../src/attention-health.js';
 
 type OverviewFixture = {
   lang: 'zh' | 'en';
@@ -20,6 +21,7 @@ type OverviewFixture = {
   context?: { continues?: boolean; reasons?: string[] } | null;
   onboarding?: Record<string, unknown>;
   job?: Record<string, unknown> | null;
+  runtimeErrors?: Record<string, unknown>[];
 };
 
 type FakeEventSourceInstance = {
@@ -201,6 +203,148 @@ async function mountShell(
   };
   return { document, root, location, flush, clickElement, clickButton, navigate, refresh, emitLive, emitLiveError };
 }
+
+test('topbar and hero use live health, keep pause and disconnect priority, and list each cause once', async t => {
+  const at = new Date().setHours(9, 5, 0, 0);
+  const cases: [AttentionHealth, string, string, string][] = [
+    [HEALTHY, '运行中', 'ok', '#/overview'],
+    [{ state: 'retrying', category: 'rejected', since: at - 100, resumesAt: at, quarantined: 0 }, '模型暂时不可用，将在 09:05 重试', 'warn', '#/models/main'],
+    [{ state: 'model_unavailable', category: 'auth', since: at - 100, resumesAt: null, quarantined: 0 }, '模型不可用，需要处理', 'bad', '#/models/credentials'],
+    [{ state: 'budget_exhausted', category: null, since: at - 100, resumesAt: at, quarantined: 0 }, '今日额度已用完，09:05 恢复', 'warn', '#/config/limits'],
+  ];
+  const initial = makeOverview({ daemon: { running: true, changed: [] } });
+  const { root, emitLive, refresh } = await mountShell(t, { initial });
+  const check = (label: string, tone: string, href: string, cause: string) => {
+    const top = root.querySelector('.connection-state')!;
+    assert.equal(top.textContent?.trim(), label);
+    assert.equal(top.getAttribute('href'), href);
+    assert.equal(top.getAttribute('data-runtime-tone'), tone);
+    assert.equal(root.querySelector('.hero-name .runtime-label')?.textContent, label);
+    assert.ok(root.querySelector(`.hero-name .badge.${tone} .dot.${tone}`));
+    const notices = root.querySelectorAll('.attention-item');
+    assert.equal(notices.length, cause ? 1 : 0);
+    if (cause) assert.equal(notices[0]!.querySelector('span')?.textContent, cause);
+  };
+  for (const [health, label, tone, href] of cases) {
+    const cause = health.state === 'ok' ? '' : label;
+    const error = { target: 'main', source: 'thought_error', category: health.category, hint: { zh: '请检查消息内容和附件大小。' } };
+    initial.runtimeErrors = health.category ? [error, error] : [];
+    initial.status = { ready: true, paused: false, health };
+    await refresh();
+    await emitLive({ type: 'snapshot', connected: true, status: { paused: false, health }, items: [] });
+    check(label, tone, href, cause);
+    if (cause) assert.equal(root.querySelector('.attention-list a')?.getAttribute('href'), href);
+    if (health.category === 'rejected') {
+      assert.match(root.querySelector('.hero-copy p')!.textContent!, /检查模型设置/);
+      assert.doesNotMatch(root.textContent!, /请检查消息内容/);
+    }
+    await emitLive({ type: 'change', change: { type: 'status', status: { paused: true, health } } });
+    check('已暂停', 'warn', '#/overview', cause);
+    await emitLive({ type: 'connection', connected: false });
+    check('运行中', cause ? 'warn' : 'ok', '#/overview', cause);
+    assert.equal(root.querySelector('.live-notice')?.textContent?.trim(), '动态未连接');
+  }
+  // A new snapshot takes precedence over the last polled exhausted budget.
+  await emitLive({ type: 'snapshot', connected: true, status: { health: { ...HEALTHY, quarantined: 3 } }, items: [] });
+  check('运行中', 'ok', '#/overview', '有 3 条消息已搁置');
+  assert.equal(root.querySelector('.attention-list a')?.getAttribute('href'), '#/workbench/health');
+});
+
+test('a shared provider failure and a quarantine have separate remedies alongside unrelated errors', async t => {
+  const initial = makeOverview({
+    daemon: { running: true, changed: [] },
+    runtimeErrors: [
+      { target: 'main', source: 'thought_error', category: 'rejected' },
+      { target: 'review', source: 'review_stopped', category: 'not_found' },
+    ],
+  });
+  const { root, document, emitLive, clickElement } = await mountShell(t, { initial });
+  await clickElement(root.querySelector('.top-chat'), 'local chat');
+  for (const category of ['rejected', 'unknown', 'timeout']) {
+    const health = { state: 'retrying', category, since: 1, resumesAt: 2, quarantined: 2 };
+    await emitLive({ type: 'snapshot', connected: true, status: { health }, items: [] });
+    assert.deepEqual([...root.querySelectorAll('.attention-item a')].map(a => a.getAttribute('href')),
+      ['#/models/main', '#/workbench/health', '#/models/review']);
+    const banner = document.querySelector('.local-chat-status.tone-warn')!;
+    assert.equal(banner.querySelector('strong')?.textContent, root.querySelector('.connection-state')?.textContent?.trim());
+    assert.match(banner.textContent!, /请检查模型设置/);
+    assert.equal(banner.querySelector('a')?.getAttribute('href'), '#/models/main');
+  }
+});
+
+test('diagnostics verifies actions first, then retries and confirms dismissal without losing failed rows', async t => {
+  const base = '/api/events/quarantined';
+  const initial = makeOverview();
+  const makeItem = (id: string, category: string) => ({
+    id, at: 100, quarantinedAt: 200, attempts: 2, category, conversation: 'local:main:group:park',
+    conversationName: '周末读书会', kind: 'message', preview: '周日图书馆见',
+  });
+  const items = [makeItem('hidden-1', 'rejected'), makeItem('hidden-2', 'timeout'), makeItem('hidden-3', 'unknown')];
+  const requests: unknown[] = [];
+  let unavailable = true, unknown = true, conflict = false, fail = true;
+  const { root, document, clickElement, clickButton } = await mountShell(t, {
+    hash: '#/workbench/health', initial,
+    onFetch: async (url, init) => {
+      if (url === '/api/overview') return Response.json(initial);
+      if (url === '/api/health') return Response.json({
+        status: unknown ? 'bad' : 'ok', checkedAt: 100, db: {}, memorySummary: {}, pendingEvents: {},
+        unknownActions: { count: unknown ? 1 : 0, items: [] }, scopeUsage: { nearCapCount: 0, scopes: [] },
+        embeddingIndex: { rejectedMemories: [], unindexedSamples: [] }, agingExperiences: { samples: [] },
+      });
+      if (url === base) return unavailable ? Response.json({ error: 'hidden-error' }, { status: 503 }) : Response.json({ items });
+      if (url.startsWith(base + '/')) {
+        requests.push([url, init?.method, JSON.parse(String(init?.body))]);
+        if (fail) return Response.json({ error: 'hidden-error' }, { status: 500 });
+        items.shift();
+        if (conflict) return Response.json({ error: 'hidden-race' }, { status: 400 });
+        return Response.json({ items });
+      }
+      return Response.json({ items: [] });
+    },
+  });
+  const banner = () => root.querySelector('.alert-banner .primary')!;
+  const rows = () => root.querySelectorAll('.quarantine .compact-list-item');
+  assert.equal(banner().textContent, '核对行动');
+  assert.doesNotMatch(root.querySelector('.alert-banner')!.textContent!, /热备份/);
+  assert.match(root.querySelector('.quarantine [role=alert]')!.textContent!, /读取搁置消息失败/);
+  unavailable = false;
+  unknown = false;
+  await clickButton('重新检查');
+  assert.equal(banner().textContent, '查看消息');
+  const fold = root.querySelector<HTMLDetailsElement>('.quarantine')!;
+  fold.open = false;
+  await clickElement(banner(), 'show messages');
+  assert.ok(fold.open);
+  assert.equal(rows().length, 3);
+  assert.match(fold.textContent!, /周末读书会.*周日图书馆见.*拒绝.*超时.*原因不明/s);
+  assert.doesNotMatch(fold.textContent!, /hidden-|local:main/);
+  await clickButton('重试');
+  assert.equal(rows().length, 3);
+  assert.ok(rows()[0]!.querySelector('[role=alert]'));
+  assert.doesNotMatch(fold.textContent!, /hidden-error/);
+  fail = false;
+  await clickButton('重试');
+  assert.equal(rows().length, 2);
+  await clickButton('忽略');
+  assert.match(document.querySelector('.confirm-choice')!.textContent!, /数字生命将看不到/);
+  await clickElement(document.querySelector('.confirm-choice .ghost'), 'cancel');
+  assert.equal(requests.length, 2);
+  await clickButton('忽略');
+  await clickElement(document.querySelector('.confirm-choice .modal-foot .danger'), 'dismiss');
+  assert.equal(rows().length, 1);
+  conflict = true;
+  await clickButton('重试');
+  assert.equal(rows().length, 0);
+  assert.match(fold.textContent!, /没有已搁置的消息/);
+  assert.match(document.body.textContent!, /已不在搁置列表/);
+  assert.equal(banner().textContent, '重新检查');
+  assert.deepEqual(requests, [
+    [base + '/retry', 'POST', { id: 'hidden-1' }],
+    [base + '/retry', 'POST', { id: 'hidden-1' }],
+    [base + '/dismiss', 'POST', { id: 'hidden-2' }],
+    [base + '/retry', 'POST', { id: 'hidden-3' }],
+  ]);
+});
 
 test('topbar removes the redundant sync-button while keeping nav-trigger and restart-badge styles', () => {
   const mainSrc = readFileSync(new URL('../src/webui/public/main.js', import.meta.url), 'utf8');
