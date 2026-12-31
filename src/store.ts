@@ -219,6 +219,16 @@ export function checkDatabaseDaemonLease(file: string, options: { readOnly?: boo
   if (!wal) throw new Error(`${busy(pid)} Cannot verify an idle legacy daemon outside WAL mode.`);
 }
 
+/** Only IDs and scheduling metadata survive a restart. No credential value or digest. */
+export interface FailureStreak {
+  ids: string[];
+  modelSettings: string;
+  credentialEdit?: string;
+  retry?: { category: FailureCategory; until: number; failures: number };
+  restore?: string[];
+}
+export const isolationThreshold = 2;
+
 export class Store {
   readonly db: DatabaseSync;
   private readonly file: string;
@@ -567,16 +577,46 @@ export class Store {
   /** Completed turns have already acknowledged their batches (ADR-0024).
    * Exclude queued steering that never entered the failed thought. */
   failObservations(batches: ReadonlySet<string>, category: 'rejected' | 'unknown' | 'timeout', now: number) {
-    this.transaction(() => {
+    const write = () => {
       const rows = this.db.prepare("SELECT id,failure_attempts FROM events WHERE status='processing' AND batch_id IN (SELECT value FROM json_each(?))").all(json([...batches]));
       const update = this.db.prepare(`UPDATE events SET failure_attempts=failure_attempts+1, failure_category=?,
         status=?, quarantined_at=?, batch_id=NULL WHERE id=? AND status='processing'`);
+      const quarantine = rows.length === 1 && Number(rows[0]!.failure_attempts) > 0;
       for (const row of rows) {
-        const quarantine = rows.length === 1 && Number(row.failure_attempts) > 0;
         update.run(category, quarantine ? 'quarantined' : 'pending', quarantine ? now : null, row.id!);
       }
       this.notifyEvents(rows.map(row => String(row.id)));
+      return quarantine ? String(rows[0]!.id) : undefined;
+    };
+    return this.db.isTransaction ? write() : this.transaction(write);
+  }
+  failureStreak() { return this.setting<FailureStreak | null>('failureStreak', null); }
+  /** An operator repair needs one successful thought for confirmation. If the
+   * queue has drained, try only the oldest surviving member as that thought. */
+  requestFailureRecovery(source?: Pick<FailureStreak, 'modelSettings' | 'credentialEdit'>) {
+    const streak = this.failureStreak();
+    if (!streak || streak.ids.length < isolationThreshold) return;
+    const write = () => {
+      if (!this.pending()) this.requeueQuarantined(streak.ids, 1);
+      if (source) Object.assign(streak, source);
+      streak.restore = [...streak.ids];
+      delete streak.retry;
+      this.setSetting('failureStreak', streak);
+    };
+    return this.db.isTransaction ? write() : this.transaction(write);
+  }
+  completeFailureStreak(streak: FailureStreak) {
+    this.transaction(() => {
+      if (streak.restore?.length) this.requeueQuarantined(streak.restore, -1);
+      this.setSetting('failureStreak', null);
     });
+  }
+  private requeueQuarantined(ids: readonly string[], limit: number) {
+    // A prior dismiss, forget, or explicit retry must win over automatic recovery.
+    const changed = this.db.prepare(`UPDATE events SET status='pending',failure_attempts=0,failure_category=NULL,quarantined_at=NULL
+      WHERE id IN (SELECT id FROM events WHERE status='quarantined' AND id IN (SELECT value FROM json_each(?))
+        ORDER BY at,rowid LIMIT ?) RETURNING id`).all(json(ids), limit);
+    this.notifyEvents(changed.map(row => String(row.id)));
   }
   quarantinedEvents(secrets: readonly string[]) { return readQuarantinedEvents(this.db, secrets); }
   resolveQuarantined(id: string, decision: 'retry' | 'dismiss') {

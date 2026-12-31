@@ -198,6 +198,14 @@ export class Credentials {
     return values;
   }
 
+  /** Non-secret edit evidence for a restarted runtime. Prefer the selected
+   * entry's edit history over the file time, which can reflect another key. */
+  editTime(name: string) {
+    if (this.source(name) !== 'file') return;
+    if (this.#saved.changes.length) return this.#saved.changes.findLast(change => change.name === name)?.at.toString();
+    return statSync(this.paths.file, { bigint: true, throwIfNoEntry: false })?.mtimeNs.toString();
+  }
+
   list(names: string[] = []) {
     const all = new Set([...names, ...Object.keys(this.#saved.credentials)]);
     return [...all].filter(name => !deepSeekReserved(name)).sort().map(name => {

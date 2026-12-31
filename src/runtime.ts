@@ -9,7 +9,7 @@ import { stableJson } from './brain-observation.js';
 import { classifyError, providerRetryAt, retryDelay } from './failure-policy.js';
 import { dayStartMs } from './record-format.js';
 import type { Brain } from './brain.js';
-import { Store, digest, type PendingTiming } from './store.js';
+import { Store, digest, isolationThreshold, type FailureStreak, type PendingTiming } from './store.js';
 import { RuntimePresence } from './store/runtime-presence.js';
 import { errorText, OPENING_LIFE_WAKES, type EnvironmentEvent, type Wake } from './domain.js';
 import { recordTime } from './record.js';
@@ -150,6 +150,7 @@ export class LifeRuntime {
   private settledAt = 0;
   private ticking = false;
   private failures = 0;
+  private streakIdentity?: string;
   private wait?: { category: FailureCategory; until: number } | { category: 'auth' | 'not_found'; identity: string };
   private checkedModel?: { revision: string; model: Config['model'] };
   private stopped = false;
@@ -172,6 +173,17 @@ export class LifeRuntime {
     if (this.started) throw new Error('The runtime has already started.');
     this.started = true;
     this.store.recover();
+    const streak = this.store.failureStreak();
+    if (streak && streak.ids.length >= isolationThreshold) {
+      this.streakIdentity = this.modelIdentity();
+      const source = this.failureSource();
+      if (source.modelSettings !== streak.modelSettings || (source.credentialEdit && source.credentialEdit !== streak.credentialEdit)) {
+        this.store.requestFailureRecovery(source);
+      } else if (streak.retry) {
+        this.failures = streak.retry.failures;
+        this.wait = streak.retry;
+      }
+    }
     // Lists kept from before entries said one thing each are split once, before any thought reads them (ADR-0025).
     this.store.splitDevelopment(this.config.development.entryChars);
     if (this.store.setting<number | null>('lastReviewAt', null) === null) {
@@ -199,7 +211,8 @@ export class LifeRuntime {
       this.store.applyPolicies(this.config.policies);
       // After due wakes are queued, so the wake a rest was for ends it.
       const resting = this.rest(now);
-      if (this.wait && 'identity' in this.wait) this.checkModelChange(this.wait.identity);
+      const identity = this.wait && 'identity' in this.wait ? this.wait.identity : this.streakIdentity;
+      if (identity) this.checkModelChange(identity);
       if (this.wait && 'until' in this.wait && now >= this.wait.until) this.wait = undefined;
       const blocked = this.updateHealth(now);
       if (this.wait || blocked === 'budget') return;
@@ -237,16 +250,24 @@ export class LifeRuntime {
         this.activeThought = thoughtState;
         const identity = this.modelIdentity();
         const entered = new Set([observation.batchId]);
+        let preempted = false;
         // Steering can be queued or still downloading when a call fails. Only count batches that entered.
         const unsubscribe = this.store.subscribe(notice => {
-          if (notice.kind !== 'trace' || notice.name !== 'observation_entered') return;
+          if (notice.kind !== 'trace') return;
+          if (notice.name === 'thought_preempted') preempted = true;
+          if (notice.name !== 'observation_entered') return;
           const { batchId } = notice.data as { batchId: string };
           entered.add(batchId);
         });
         const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => this.brain.abort(), this.config.limits.runTimeoutMs);
         this.work = this.brain.run(observation).then(() => {
+          // A preempted call can resolve normally without a response from the provider.
+          if (preempted || thoughtState.cancelled || this.stopped || this.store.settings().generation !== settings.generation) return;
           this.failures = 0;
-        }).catch(error => {
+          this.streakIdentity = undefined;
+          const streak = this.store.failureStreak();
+          if (streak) this.store.completeFailureStreak(streak);
+        }, error => {
           // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
           const now = this.store.settings();
           // Do not let the ordinary ADR-0024 retry silently bill another account. The
@@ -283,8 +304,8 @@ export class LifeRuntime {
             return;
           }
           if (category === 'rejected' || category === 'unknown' || category === 'timeout') {
-            this.store.failObservations(entered, category, failedAt);
-            if (category === 'rejected') return;
+            this.recordInputFailure(entered, category, failedAt, identity);
+            return;
           }
           this.failures++;
           const retryAt = category === 'quota_or_rate_limit' ? providerRetryAt(error, failedAt) : undefined;
@@ -300,6 +321,35 @@ export class LifeRuntime {
       }
     } catch (error) { this.store.log('runtime_error', { message: errorText(error) }); }
     finally { this.ticking = false; }
+  }
+  /** Configuration excludes credentials. Across restarts compare only model
+   * settings and non-secret edit times, never the in-memory credential digest. */
+  private failureSource(credentials = this.recovery?.credentials): Pick<FailureStreak, 'modelSettings' | 'credentialEdit'> {
+    const { model, credentialsFile } = this.config;
+    let credentialEdit: string | undefined;
+    try { credentialEdit = (credentials ?? new Credentials({ file: credentialsFile })).editTime(model.apiKeyEnv); }
+    catch { /* An unreadable file cannot supply evidence of a repair. */ }
+    return { modelSettings: digest(stableJson(model)), credentialEdit };
+  }
+  private recordInputFailure(entered: Set<string>, category: 'rejected' | 'unknown' | 'timeout', now: number, identity: string) {
+    // Commit the isolated outcome, its membership and the next wait together.
+    this.store.transaction(() => {
+      const id = this.store.failObservations(entered, category, now);
+      let streak = this.store.failureStreak();
+      if (id) {
+        streak ??= { ids: [], ...this.failureSource() };
+        if (!streak.ids.includes(id)) streak.ids.push(id);
+        // A probe that failed again under the repaired settings is already accounted for.
+        if (streak.restore) streak.restore = streak.restore.filter(prior => prior !== id);
+      }
+      const general = streak && streak.ids.length >= isolationThreshold ? streak : undefined;
+      if (general) this.streakIdentity = identity;
+      if (general || category !== 'rejected') {
+        this.wait = { category, until: now + retryDelay(++this.failures, this.random) };
+        if (general) general.retry = { ...this.wait, failures: this.failures };
+      }
+      if (streak) this.store.setSetting('failureStreak', streak);
+    });
   }
   /** Compare only the active model and its effective credential, never unrelated file edits.
    * This fingerprint stays in memory and is never part of a status value or trace. */
@@ -327,7 +377,17 @@ export class LifeRuntime {
       const model = this.configuredModel(paths.configPath);
       if (!model) return;
       const credentials = new Credentials(paths);
-      if (this.modelIdentity(model, credentials) === identity) return;
+      const currentIdentity = this.modelIdentity(model, credentials);
+      if (currentIdentity === identity) {
+        // A file rewrite observed live with exactly the same key cannot later
+        // count as a repair just because the daemon was restarted.
+        if (this.streakIdentity) {
+          const streak = this.store.failureStreak();
+          const credentialEdit = credentials.editTime(model.apiKeyEnv);
+          if (streak && credentialEdit !== streak.credentialEdit) this.store.setSetting('failureStreak', { ...streak, credentialEdit });
+        }
+        return;
+      }
       if (this.recovery) {
         const next = this.recovery.rebuild({ ...this.config, model }, credentials);
         if (!next) return;
@@ -337,6 +397,12 @@ export class LifeRuntime {
         this.recovery.credentials = credentials;
       }
       this.wait = undefined;
+      if (this.streakIdentity) {
+        this.streakIdentity = currentIdentity;
+        this.failures = 0;
+        this.store.requestFailureRecovery(this.failureSource(credentials));
+      }
+      return true;
     } catch { /* A partially written configuration or credential cannot release the wait. */ }
   }
   private budgetSpent(now: number) {
@@ -595,7 +661,9 @@ export class LifeRuntime {
     });
     this.abort();
     if (command === 'resume') {
-      if (this.wait && 'identity' in this.wait) this.checkModelChange(this.wait.identity);
+      const identity = this.wait && 'identity' in this.wait ? this.wait.identity : this.streakIdentity;
+      const changed = identity && this.checkModelChange(identity);
+      if (this.streakIdentity && !changed) this.store.requestFailureRecovery(this.failureSource());
       this.wait = undefined;
       this.failures = 0;
       this.updateHealth(Date.now());
