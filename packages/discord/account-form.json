@@ -1,0 +1,18 @@
+{
+  "targetLabel": ["Discord channel ID", "Discord 频道 ID"],
+  "targetPattern": "^[1-9]\\d{0,20}$",
+  "channel": true,
+  "options": { "intents": 65025 },
+  "checks": {
+    "messageContent": {
+      "granted": ["Portal · Message Content · Granted", "开发者门户 · 消息内容权限 · 已授权"],
+      "limited": ["Portal · Message Content · Granted for fewer than 100 servers", "开发者门户 · 消息内容权限 · 已授权（少于 100 个服务器）"],
+      "off": ["Portal · Message Content · Off", "开发者门户 · 消息内容权限 · 未开启"],
+      "unknown": ["Portal · Message Content · Unknown", "开发者门户 · 消息内容权限 · 未知"]
+    },
+    "requested": {
+      "true": ["Gateway · Bit 15 · Subscribed", "本地 Gateway · 第 15 位 · 已订阅"],
+      "false": ["Gateway · Bit 15 · Not subscribed", "本地 Gateway · 第 15 位 · 未订阅"]
+    }
+  }
+}

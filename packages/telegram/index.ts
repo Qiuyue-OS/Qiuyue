@@ -1,3 +1,5 @@
+import { telegramMessages } from './messages.js';
+import manifest from './app.json' with { type: 'json' };
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import {
@@ -47,7 +49,9 @@ export const TELEGRAM_MANIFEST: AppManifest = {
   id: 'telegram',
   apiVersion: 3,
   name: 'Telegram',
-  version: '1.0.2',
+  version: manifest.version,
+  management: manifest.management,
+  chatPresentation: manifest.chatPresentation,
   description: 'Connect a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).',
   category: 'chat',
   apiVersionLabel: `@grammyjs/types ${TELEGRAM_CATALOG_VERSION}`,
@@ -326,6 +330,12 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         }
       };
 
+      ctx.resources?.fields([
+        'photo', 'audio', 'video', 'animation', 'document', 'sticker', 'video_note', 'voice', 'thumbnail', 'cover', 'media',
+        'media.media', 'media.thumbnail', 'media.cover', 'media.*.media', 'media.*.thumbnail', 'media.*.cover',
+        'stickers.*.sticker', 'sticker.sticker', 'file', 'photo.photo', 'photo.animation', 'video_note.video_note',
+      ]);
+      ctx.messages?.(telegramMessages(accountId, TELEGRAM_SOCIAL_ACTIONS));
       ctx.catalog({
         version: `@grammyjs/types ${catalog.source?.version ?? TELEGRAM_CATALOG_VERSION}`,
         ...(catalog.source ? { source: catalog.source } : {}),
@@ -376,7 +386,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
       ctx.encodeMedia(media =>
         media.path
           ? { file: media.path, ...(media.filename ? { filename: media.filename } : {}), contentType: media.mimeType }
-          : `base64://${Buffer.from(media.data).toString('base64')}`,
+          : { file: `base64://${Buffer.from(media.data).toString('base64')}`, filename: media.filename ?? 'upload.bin', contentType: media.mimeType },
       );
 
       const resolveCapabilityTarget = (

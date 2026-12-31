@@ -4,6 +4,8 @@ import { resolve } from 'node:path';
 import sharp from 'sharp';
 import {
   defineApp,
+  eventRef,
+  type AppImageReference,
   type AppContext,
   type AppDefinition,
   type AppManifest,
@@ -15,17 +17,8 @@ import type { CredentialReader } from '../../credentials.js';
 
 const environmentCredential: CredentialReader = name => process.env[name];
 import { errorText } from '../../domain.js';
-import { drawingParents } from '../../store/drawing-provenance.js';
-import { drawingForgotten, ownDrawing, registerDrawingWriter } from '../../store/drawing-files.js';
-import { eventRef, type Store } from '../../store.js';
-import {
-  resolveEventImage as resolveHostEventImage,
-  type ResolvedEventImage,
-  type ThoughtContext,
-  type ToolExtensions,
-} from '../../tool-runtime.js';
+import { asGalleryResources, type GalleryResources, type GallerySource } from '../../store/gallery-resources.js';
 import { ui } from '../../ui-language.js';
-import type { fetchImage } from '../../web.js';
 import {
   DrawingLibrary,
   drawingIdPattern,
@@ -53,6 +46,20 @@ export type AspectRatio = keyof typeof ASPECT_RATIO_SIZES;
 const SIZE_PATTERN = /^(?:auto|([1-9]\d{2,3})x([1-9]\d{2,3}))$/;
 
 export const DRAWING_MANIFEST: AppManifest = {
+  management: {
+    nameZh: "图像生成 (Drawing)",
+    descriptionZh: "通过兼容 OpenAI 的接口生成图片，或基于参考图编辑图片。",
+    operations: {
+      imagen: { en: "Create image", zh: "创作图片" }
+    },
+    fieldsZh: {
+      baseUrl: { title: "图像接口地址", description: "填写兼容 OpenAI 的 HTTP 或 HTTPS 根地址，不含凭据、查询参数或片段。" },
+      model: { title: "图像生成模型 ID", description: "用于 /images/generations 和 /images/edits。" },
+      dir: { title: "画作保存目录", description: "保存生成的原图和缩略图。" },
+      apiKeyEnv: { title: "API 凭据名称（可选回退）", description: "实例未设置 tokenEnv 时使用。" },
+      timeoutMs: { title: "请求超时（毫秒）", description: "" }
+    }
+  },
   id: 'drawing',
   apiVersion: 3,
   name: 'Drawing',
@@ -69,6 +76,7 @@ export const DRAWING_MANIFEST: AppManifest = {
       defaultEnv: DEFAULT_DRAWING_TOKEN_ENV,
       precedence: 'token-first',
       policy: 'essential',
+      missingDiagnostic: 'error',
     },
   },
   defaults: {
@@ -85,12 +93,16 @@ export const DRAWING_MANIFEST: AppManifest = {
         type: 'string',
         minLength: 1,
         title: 'API Base URL',
+        allowEmptyWhenDisabled: true,
+        format: 'http-url',
         description: 'OpenAI-compatible HTTP/HTTPS base URL without credentials, query parameters, or fragment.',
       },
       model: {
         type: 'string',
         minLength: 1,
         title: 'Image Model',
+        allowEmptyWhenDisabled: true,
+        pattern: '\\S',
         description: 'Model identifier passed to /images/generations and /images/edits.',
       },
       timeoutMs: {
@@ -103,6 +115,7 @@ export const DRAWING_MANIFEST: AppManifest = {
         type: 'string',
         minLength: 1,
         title: 'Drawings Directory',
+        format: 'profile-directory',
         description: 'Directory where generated images and thumbnails are stored.',
       },
       apiKeyEnv: {
@@ -314,19 +327,19 @@ export class Drawings {
   private work = new Set<Promise<void>>();
   private stopping = false;
   readonly library: DrawingLibrary;
+  private storage: GalleryResources;
 
   constructor(
-    private store: Store,
+    source: GallerySource,
     private painter: Painter,
     dir: string,
     private hooks?: DrawingsRuntimeHooks,
   ) {
-    this.library = new DrawingLibrary(store.db, dir);
-    registerDrawingWriter(store.db, dir);
-    this.unsubscribe = store.subscribe(notice => {
-      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
-        for (const [id, controller] of this.running) if (drawingForgotten(store.db, id)) controller.abort();
-      }
+    this.storage = asGalleryResources(source);
+    this.library = this.storage.open(dir);
+    this.storage.writer(dir);
+    this.unsubscribe = this.storage.subscribeForgotten(() => {
+      for (const [id, controller] of this.running) if (this.storage.forgotten(id)) controller.abort();
     });
   }
 
@@ -334,14 +347,14 @@ export class Drawings {
     if (this.hooks?.storage) {
       return this.hooks.storage.get<UnderWay>('drawingsUnderWay', {}) ?? {};
     }
-    return this.store.setting<UnderWay>('drawingsUnderWay', {});
+    return this.storage.legacyJobs<UnderWayEntry>();
   }
 
   private setUnderWay(value: UnderWay): void {
     if (this.hooks?.storage) {
       this.hooks.storage.set('drawingsUnderWay', value);
     } else {
-      this.store.setSetting('drawingsUnderWay', value);
+      this.storage.replaceLegacyJobs(value);
     }
   }
 
@@ -364,8 +377,7 @@ export class Drawings {
     const id = `drawing:${crypto.randomUUID()}`;
     const startedAt = Date.now();
     const context = this.library.sources(uniqueSources.slice(0, 20));
-    const parentDrawingIds = drawingParents(this.store.db, [...uniqueSources, ...prepared.flatMap(item => item.reference.eventId ?? [])]);
-    ownDrawing(this.store.db, id, this.library.dir);
+    const parentDrawingIds = this.storage.reserve(id, this.library.dir, [...uniqueSources, ...prepared.flatMap(item => item.reference.eventId ?? [])]);
 
     // Kept until it finishes, so a drawing a restart cut short is reported rather than awaited forever.
     this.setUnderWay({
@@ -479,7 +491,7 @@ export class Drawings {
     signal: AbortSignal,
   ) {
     const references = prepared.length ? prepared.map(item => item.reference) : undefined;
-    const currentJob = () => !drawingForgotten(this.store.db, id) && this.getUnderWay()[id]?.startedAt === startedAt;
+    const currentJob = () => !this.storage.forgotten(id) && this.getUnderWay()[id]?.startedAt === startedAt;
     let failure: string | undefined;
     try {
       const images: ReferenceImageData[] = [];
@@ -525,9 +537,9 @@ export class Drawings {
       failure = errorText(error);
     }
     if (this.stopping || signal.aborted) return;
-    this.store.transaction(() => {
+    this.storage.transaction(() => {
       const current = this.getUnderWay();
-      if (drawingForgotten(this.store.db, id) || current[id]?.startedAt !== startedAt) return;
+      if (this.storage.forgotten(id) || current[id]?.startedAt !== startedAt) return;
       const { [id]: _done, ...rest } = current;
       this.setUnderWay(rest);
       this.finish(id, prompt, startedAt, sources, failure, references, transparentBackground, size, aspectRatio, current[id]?.parentDrawingIds);
@@ -546,7 +558,7 @@ export class Drawings {
     aspectRatio?: AspectRatio,
     parentDrawingIds?: string[],
   ) {
-    if (drawingForgotten(this.store.db, id)) return;
+    if (this.storage.forgotten(id)) return;
     const refLine = references?.length ? `\nReferenced images: ${references.map(formatReference).join('; ')}` : '';
     const text =
       failure === undefined
@@ -575,13 +587,7 @@ export class Drawings {
         data,
       });
     } else {
-      this.store.receive({
-        key: id,
-        kind: 'drawing',
-        at: Date.now(),
-        text,
-        payload: { origin: 'self', ...data },
-      });
+      this.storage.legacyReceipt(id, text, data);
     }
   }
 
@@ -589,12 +595,12 @@ export class Drawings {
   async recover() {
     this.library.initialize();
     const scopedUnderWay = this.getUnderWay();
-    const legacyUnderWay = this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {}) : {};
+    const legacyUnderWay = this.hooks?.storage ? this.storage.legacyJobs<UnderWayEntry>() : {};
     const underWay: UnderWay = { ...legacyUnderWay, ...scopedUnderWay };
     const recovered = new Set<string>();
     for (const [id, item] of Object.entries(underWay)) {
-      const current = this.getUnderWay()[id] ?? (this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {})[id] : undefined);
-      if (drawingForgotten(this.store.db, id) || !current || current.startedAt !== item.startedAt) continue;
+      const current = this.getUnderWay()[id] ?? (this.hooks?.storage ? this.storage.legacyJobs<UnderWayEntry>()[id] : undefined);
+      if (this.storage.forgotten(id) || !current || current.startedAt !== item.startedAt) continue;
       const verified = await this.library.recoverGeneration(id, {
         prompt: item.prompt,
         model: item.model,
@@ -608,18 +614,18 @@ export class Drawings {
       });
       if (verified) recovered.add(id);
     }
-    this.store.transaction(() => {
+    this.storage.transaction(() => {
       // Recovery yielded to preview generation. Preserve newer jobs and never republish removed ones.
       const scoped = this.getUnderWay();
-      const legacy = this.hooks?.storage ? this.store.setting<UnderWay>('drawingsUnderWay', {}) : {};
-      const remnants = this.store.setting<Record<string, string[]>>('drawingRecoveryRemnants', {});
+      const legacy = this.hooks?.storage ? this.storage.legacyJobs<UnderWayEntry>() : {};
+      const remnants = this.storage.remnants();
       let changed = false;
       for (const id of Object.keys(underWay)) {
         const current = scoped[id] ?? legacy[id];
         if (!current || current.startedAt !== underWay[id]!.startedAt) continue;
         delete scoped[id];
         delete legacy[id];
-        if (drawingForgotten(this.store.db, id)) continue;
+        if (this.storage.forgotten(id)) continue;
         const { prompt, startedAt, sources, references, transparentBackground, size, aspectRatio } = current;
         if (!recovered.has(id) && !this.library.get(id) && drawingIdPattern.test(id)) {
           // Preserve only the interrupted task's evidence. The receipt may expire and
@@ -643,10 +649,10 @@ export class Drawings {
           current.parentDrawingIds,
         );
       }
-      if (changed) this.store.setSetting('drawingRecoveryRemnants', remnants);
+      if (changed) this.storage.replaceRemnants(remnants);
       this.setUnderWay(scoped);
       if (this.hooks?.storage && Object.keys(legacyUnderWay).length) {
-        this.store.setSetting('drawingsUnderWay', legacy);
+        this.storage.replaceLegacyJobs(legacy);
       }
     });
   }
@@ -675,7 +681,7 @@ export class Drawings {
   }
 }
 
-export type EventImageResolver = (args: { id: string; index?: number; url?: string }) => ResolvedEventImage;
+export type EventImageResolver = (args: { id: string; index?: number; url?: string }) => AppImageReference;
 
 function resolveReferences(
   drawings: Drawings,
@@ -766,19 +772,15 @@ export interface DrawingController {
 }
 
 export interface DrawingAppDeps {
-  readonly store: Store;
+  readonly store: GallerySource;
   /** Optional base directory (e.g. config directory) for resolving relative `settings.dir` paths. */
   readonly baseDir?: string;
   /** Optional custom Painter override (e.g. deterministic test double). */
   readonly painter?: Painter;
   /** Optional custom `fetch` implementation for `ImageClient`. */
   readonly fetch?: typeof fetch;
-  /** Optional host extensions or custom resolver used for referencing images inside events (`{ event, index | url }`). */
-  readonly host?: Pick<ToolExtensions, 'images'>;
+  /** Optional test resolver. The daemon uses call.resources.image. */
   readonly resolveEventImage?: EventImageResolver;
-  readonly fetchImage?: typeof fetchImage;
-  /** Optional accessor to the active thought context so referenced events join `thought.sources` and `thought.triggers` populate provenance. */
-  readonly getThoughtContext?: () => ThoughtContext | undefined;
   /** Optional fallback tokenEnv when `ctx.tokenEnv` is not set (e.g. standalone tests). */
   readonly tokenEnv?: string;
   /** Optional callback invoked when the drawing instance starts with its active controller. */
@@ -827,10 +829,6 @@ export function createDrawingApp(deps: DrawingAppDeps): AppDefinition {
         background: work => ctx.background(work),
         lifetimeSignal: ctx.signal,
       });
-
-      const resolveEventImageFn: EventImageResolver =
-        deps.resolveEventImage
-        ?? (args => resolveHostEventImage(deps.store, deps.host ?? { images: () => [] }, args, deps.fetchImage));
 
       ctx.tool({
         name: 'imagen',
@@ -886,16 +884,15 @@ export function createDrawingApp(deps: DrawingAppDeps): AppDefinition {
           aspect_ratio?: AspectRatio;
           size?: string;
           transparent_background?: boolean;
-        }) => {
-          // Validate size/aspect_ratio before mutating thought sources.
+        }, call) => {
           const resolvedSize = resolvePaintSize({ size: args.size, aspectRatio: args.aspect_ratio });
-          const { prepared, eventIds } = resolveReferences(drawings, resolveEventImageFn, args.images);
-          const thought = deps.getThoughtContext?.();
-          if (thought) {
-            for (const eventId of eventIds) thought.sources.add(eventId);
-          }
-          const triggers = thought ? [...thought.triggers] : [];
-          return drawings.start(args.prompt, [...triggers, ...eventIds], {
+          const resolveImage = deps.resolveEventImage ?? (input => {
+            if (!call.resources) throw new Error('This host cannot resolve event images.');
+            return call.resources.image(input);
+          });
+          const { prepared, eventIds } = resolveReferences(drawings, resolveImage, args.images);
+          const sources = call.resources?.sources(eventIds) ?? eventIds;
+          return drawings.start(args.prompt, sources, {
             ...(prepared.length ? { references: prepared } : {}),
             ...(args.transparent_background ? { transparentBackground: true } : {}),
             ...(resolvedSize.size ? { size: resolvedSize.size } : {}),

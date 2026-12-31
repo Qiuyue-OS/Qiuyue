@@ -30,7 +30,7 @@ export function drawingParents(db: DatabaseSync, events: string[]) {
   return [...parents];
 }
 
-/** Only typed media slots count. Plain text and unaudited receipt wrappers confer no authority. */
+/** Older ledgers and Apps did not declare their media paths. Restrict their fallback to known slots. */
 const mediaFields = new Set(['media', 'mediaRef', 'images', 'file', 'files', 'media_ref', 'file_image',
   'file_data', 'photo', 'document', 'sticker', 'animation', 'thumbnail']);
 export function drawingMedia(value: unknown) {
@@ -48,4 +48,25 @@ export function drawingMedia(value: unknown) {
   }
   visit(value, false);
   return [...ids];
+}
+
+/** A declared path is anchored at the action root. An array wildcard never matches an object key. */
+export function declaredMedia(args: Record<string, unknown>, fields: ReadonlySet<string>) {
+  const refs = new Set<string>();
+  for (const field of fields) {
+    let values: unknown[] = [args];
+    for (const key of field.split('.')) {
+      values = values.flatMap(value => {
+        if (key === '*') return Array.isArray(value) ? value : [];
+        if (value && typeof value === 'object' && !Array.isArray(value) && Object.hasOwn(value, key)) {
+          return [(value as Record<string, unknown>)[key]];
+        }
+        return [];
+      });
+    }
+    for (const id of values) {
+      if (typeof id === 'string' && (drawingIdPattern.test(id) || /^resource:[0-9a-f-]{36}$/.test(id))) refs.add(id);
+    }
+  }
+  return refs;
 }

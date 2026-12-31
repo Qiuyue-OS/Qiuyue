@@ -81,6 +81,7 @@ export {
 export {
   chatAttachments,
   chatSegmentContent,
+  chatSegmentQuotes,
   type ChatCard,
   chatImageOnly,
   chatAvatarTarget,
@@ -125,6 +126,7 @@ export {
   type AppActionQuery,
   type AppActionResult,
   type AppActivity,
+  type AppActivitySummary,
   type AppCall,
   type AppCapabilityCall,
   type AppCapabilityHandler,
@@ -182,3 +184,11 @@ export {
   type ResolvedMedia,
   type UserChatTarget,
 } from './types.js';
+
+export type { AppMessages, MessageAction, MessageAttachment, MessageContext, MessageQuote, MessageReceipt, QuerySources } from './messages.js';
+
+export type { AppImageReference, AppResourceCall, AppResourceJob, AppResources } from './resources.js';
+
+export { resolveAppCredential, isCredentialRequired } from './credential.js';
+
+export type { AppLabel, AppManagement, AppSetupIdentity, AppSetupProbe, AppSetupRequest, AppSetupScan } from './management.js';

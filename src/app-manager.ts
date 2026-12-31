@@ -31,8 +31,9 @@ import type { ToolSet } from './tools.js';
 import type { publicFetch } from './web.js';
 import {
   assertValidInstanceId,
-  assertValidSettings,
-  mergeSettingsDefaults,
+  appSettings,
+  isCredentialRequired,
+  resolveAppCredential,
   normalizeToolPermissions,
   resolveAppTraits,
   validateAccountId,
@@ -332,7 +333,6 @@ export class AppManager {
         }
         checkCredentialName(obj.tokenEnv);
       }
-      const tokenEnv = obj.tokenEnv ?? traits.account?.defaultTokenEnv;
 
       if (entry.catalogError && enabled) {
         throw new Error(`Invalid catalog for app "${entry.id}": ${entry.catalogError}`);
@@ -356,10 +356,8 @@ export class AppManager {
         throw new Error(`App "${entry.id}" does not declare an account trait; remove accountId from "${instanceId}".`);
       }
 
-      const settings = mergeSettingsDefaults(entry.manifest.defaults, obj.settings);
-      if (enabled && entry.manifest.configSchema) {
-        assertValidSettings(entry.manifest.configSchema, settings, `${instanceId}.settings`);
-      }
+      const settings = appSettings(entry.manifest, obj.settings ?? {}, `${instanceId}.settings`, enabled);
+      const tokenEnv = resolveAppCredential(entry.manifest, obj.tokenEnv, settings).effective;
 
       const fingerprint = digest({
         app: entry.id,
@@ -463,6 +461,10 @@ export class AppManager {
       throw new Error(plan.validationError);
     }
     const entry = plan.entry!;
+    const policy = entry.traits.credential?.policy;
+    if (policy && isCredentialRequired(policy, plan.essential) && (!plan.tokenEnv || !credential(plan.tokenEnv)?.trim())) {
+      throw new Error(`Missing required credential ${plan.tokenEnv ?? 'name'} for ${plan.instanceId}.`);
+    }
 
     let definition: AppDefinition;
     let sourceHash: string | undefined;

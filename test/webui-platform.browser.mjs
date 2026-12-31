@@ -59,6 +59,7 @@ async function run(lang, width) {
     throw new Error('Unexpected control command');
   }, monitor, { configPath, database: paths.database });
   const managedDaemon = {
+    async waitForStartup() {},
     state: () => ({ ActiveState: 'active' }),
     async command(action) {
       assert.equal(action, 'restart');
@@ -146,7 +147,7 @@ async function run(lang, width) {
   page.on('response', res => { if (res.url() === base + qr && res.ok()) lastPoll = Date.now(); });
   const button = (en, zh) => page.getByRole('button', { name: pick(en, zh), exact: true });
   const modal = page.locator('.modal:visible');
-  const qrImage = page.locator('.qq-scan svg');
+  const qrImage = page.locator('.account-scan svg');
   const secret = page.locator('.inline-secret-input');
   const account = page.locator('#add-account-id');
   const target = page.locator('.bot-checks input');
@@ -205,7 +206,7 @@ async function run(lang, width) {
     await tile('qq-bot');
     await page.locator('#add-qq-bot-receive').selectOption('webhook');
     appendFileSync(configPath, ' ');
-    await page.locator('.qq-entry button').click();
+    await page.locator('.scan-entry button').click();
     await text('credentials changed', '凭据已变更');
     await capture('conflict');
     await button('Refresh and retry', '刷新后重试').click();
@@ -213,7 +214,7 @@ async function run(lang, width) {
     const pattern = await qrImage.locator('path').getAttribute('d');
     await capture('qr');
     renew.resolve({ status: 3 });
-    await page.waitForFunction(old => document.querySelector('.qq-scan path')?.getAttribute('d') !== old, pattern);
+    await page.waitForFunction(old => document.querySelector('.account-scan path')?.getAttribute('d') !== old, pattern);
     await capture('renewed');
     const before = { ...counts };
     const iv = randomBytes(12);

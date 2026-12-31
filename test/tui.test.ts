@@ -1,4 +1,6 @@
 import { beginAction } from './helpers.js';
+import { MOCK_QQ_MANIFEST } from './mock-qq-app.js';
+import type { DisplayProjector } from '../src/app-sdk.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -65,8 +67,25 @@ test('timeline renders Chinese, emoji and markdown at narrow widths, and filters
   } finally { monitor.close(); store.close(); }
 });
 
+// The running App owns the native segment layout and operation names.
+function chatMonitor(store: Store, cfg = config()) {
+  const projector: DisplayProjector = {
+    platform: 'qq',
+    projectAction(action) {
+      const parts = action.args.message;
+      if (!Array.isArray(parts)) return;
+      return { message: { direction: 'outgoing', parts: parts.map(part =>
+        part.type === 'image' ? { kind: 'image', text: '' } : { kind: 'text', text: part.data.text }) } };
+    },
+  };
+  return new Monitor(cfg, store, 2000, undefined, {
+    projectors: () => [projector],
+    operationLabel: name => MOCK_QQ_MANIFEST.management?.operations?.[name.split('__').at(-1)!],
+  });
+}
+
 test('completed conversations keep received and sent content visible while tool and model details stay folded', () => {
-  const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
+  const store = new Store(':memory:'); const monitor = chatMonitor(store);
   try {
     const source = store.receive(qqEvent({ key: 'conversation', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: '今晚还练琴吗？', payload: { sender: { nickname: '阿岚' } } }, store))!;
     const batch = store.claim(10)!; monitor.startRun('conversation', batch);
@@ -96,7 +115,7 @@ test('completed conversations keep received and sent content visible while tool 
     assert.match(text(), /Lin Cheng → qq:900:group:100.*Sent/);
     model.identityName = undefined;
     // Reconstructing history after a daemon restart still uses the confirmed action, not tool output.
-    const restarted = new Monitor(config(), store);
+    const restarted = chatMonitor(store);
     try { model.apply(restarted.snapshot()); assert.match(text(), /Digital Life → qq:900:group:100.*Sent/); assert.match(text(), /练呀，今天练后半段。/); }
     finally { restarted.close(); }
   } finally { monitor.close(); store.close(); }
@@ -105,7 +124,7 @@ test('completed conversations keep received and sent content visible while tool 
 test('action outcomes remain distinct on narrow terminals and tool completion never implies delivery', () => {
   for (const [state, label] of [['pending', 'Waiting for remote receipt'], ['success', 'Sent'], ['failed', 'Failed'], ['unknown', 'Unknown']] as const) {
     const model = new DisplayModel();
-    const item: DisplayItem = { id: 'action', type: 'action', at: Date.now(), title: 'Action · send_group_msg', state, source: 'Group 12345678901234567890', text: JSON.stringify({ message: '中文 🌙\nsecond line' }) };
+    const item: DisplayItem = { id: 'action', type: 'action', at: Date.now(), title: 'Action · send_group_msg', state, source: 'Group 12345678901234567890', message: { direction: 'outgoing', parts: [{ kind: 'text', text: '中文 🌙\nsecond line' }] }, text: JSON.stringify({ message: '中文 🌙\nsecond line' }) };
     model.items.set(item.id, item);
     model.items.set('tool', { id: 'tool', type: 'tool', at: item.at, title: 'send_group_msg', state: 'done', text: '{}' });
     for (const width of [1, 12, 30, 80, 120]) {
@@ -159,7 +178,7 @@ test('command completion filters, preserves escaped text, and requires explicit 
 });
 
 test('conversation view keeps triggers, queued observations, tool details and uncertain actions distinct', async () => {
-  const cfg = config(); const store = new Store(':memory:'); const monitor = new Monitor(cfg, store);
+  const cfg = config(); const store = new Store(':memory:'); const monitor = chatMonitor(store, cfg);
   const faux = fauxProvider(); const models = createModels(); models.setProvider(faux.provider);
   const entered = deferred(); const release = deferred(); let brain: PiBrain;
   const tools = createTools(cfg, store, { execute: async () => { entered.resolve(); await release.promise; throw new Error('receipt-unknown'); } }, () => brain.thought);

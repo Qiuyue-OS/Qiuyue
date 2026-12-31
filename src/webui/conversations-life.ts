@@ -1,3 +1,6 @@
+import { receiptReader } from '../store/receipts.js';
+import { legacyReply, legacyAttachments } from './legacy-presentation.js';
+import type { MessageContext } from '../app-sdk.js';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -9,8 +12,10 @@ import { DrawingLibrary, drawingIdPattern, type GalleryDrawing } from '../apps/g
 import { redactActionText } from '../store/conversations.js';
 import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
 import { parse } from '../store/schema.js';
-import { conversationReceipts, eventMessageId, extractActionMessageId, isChatSendAction } from './conversation-receipts.js';
+import { conversationReceipts, eventMessageId } from './conversation-receipts.js';
 import { LOCAL_VOICE_REF_RE } from './app-media.js';
+import { readingTitle } from './app-activity.js';
+import { cardText } from './life/share-text.js';
 import { chatAttachments, chatImageOnly, chatSegmentContent, chatSendContent, type AppChatPresentation } from '../app-sdk.js';
 import { cardPreview, chatMedia, imageScope, peerAvatar, roomAvatar, effectivePresentation } from './conversation-images.js';
 import type { ConfiguredChatInstance, ConversationCapabilities, ConversationKeyTuple, SafeMediaDescriptor } from './conversation-types.js';
@@ -119,12 +124,6 @@ export class ConversationNotFoundError extends Error {
 const VALID_CHAT_TYPES = new Set<ConversationType>(['private', 'group', 'channel', 'thread']);
 const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
 const MAX_PROVENANCE_DEPTH = 64;
-const PLATFORM_LABELS: Readonly<Record<string, string>> = {
-  local: 'Local',
-  discord: 'Discord',
-  telegram: 'Telegram',
-};
-
 function safeParse<T>(value: unknown, fallback: T): T {
   try { return parse<T>(value); } catch { return fallback; }
 }
@@ -328,7 +327,7 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
     const entry = registry?.get(inst.app);
     const isChat = entry
       ? entry.manifest.category === 'chat'
-      : inst.app === DEFAULT_LOCAL_CHAT_APP_ID || ['discord', 'telegram'].includes(inst.app);
+      : inst.app === DEFAULT_LOCAL_CHAT_APP_ID;
     if (!isChat) continue;
     const platform = entry?.traits.account?.platform
       ?? (inst.app === DEFAULT_LOCAL_CHAT_APP_ID ? 'local' : inst.app);
@@ -394,76 +393,6 @@ function projectSend(p: AppChatPresentation | undefined, args: Record<string, un
   const projected = projectContent(p, args, '', secrets);
   const text = scrubText(extractActionText(args, p), secrets);
   return { ...projected, text, summary: text || projected.summary };
-}
-
-function extractReplyInfo(
-  platform: string,
-  payload: Record<string, any>,
-  args?: Record<string, any>,
-  roomId?: string,
-): { id: string; sameChat: boolean } | undefined {
-  if (args) {
-    if (typeof args.reply_to === 'string' && args.reply_to.trim()) {
-      return { id: args.reply_to.trim(), sameChat: true };
-    }
-    const rp = args.reply_parameters as { message_id?: unknown; chat_id?: unknown } | undefined;
-    if (rp?.message_id != null) {
-      const sameChat = rp.chat_id == null || !roomId || String(rp.chat_id) === roomId.split('/')[0];
-      return { id: String(rp.message_id), sameChat };
-    }
-    if (typeof args.reply_to_message_id === 'string' || typeof args.reply_to_message_id === 'number') {
-      return { id: String(args.reply_to_message_id), sameChat: true };
-    }
-    const mr = args.message_reference as { message_id?: unknown; channel_id?: unknown } | undefined;
-    if (mr?.message_id != null) {
-      const sameChat = mr.channel_id == null || !roomId || String(mr.channel_id) === roomId;
-      return { id: String(mr.message_id), sameChat };
-    }
-  }
-  if (platform === 'local' && typeof payload.replyTo === 'string' && payload.replyTo) {
-    return { id: payload.replyTo, sameChat: true };
-  }
-  const d = payload.d;
-  if (d && typeof d === 'object') {
-    const refId = d.referenced_message?.id ?? d.message_reference?.message_id;
-    const refChan = d.message_reference?.channel_id;
-    if (refId != null) {
-      const sameChat = refChan == null || !roomId || String(refChan) === roomId;
-      return { id: String(refId), sameChat };
-    }
-  }
-  const tgMsg = payload.message ?? payload.edited_message ?? payload.channel_post ?? payload.edited_channel_post;
-  if (tgMsg?.reply_to_message?.message_id != null) {
-    const refChat = tgMsg.reply_to_message.chat?.id;
-    const sameChat = refChat == null || !roomId || String(refChat) === roomId.split('/')[0];
-    return { id: String(tgMsg.reply_to_message.message_id), sameChat };
-  }
-  return undefined;
-}
-
-function externalAttachmentDescriptors(platform: string, payload: Record<string, any>): SafeMediaDescriptor[] {
-  const media: SafeMediaDescriptor[] = [];
-  if (platform === 'discord' && Array.isArray(payload.d?.attachments)) {
-    for (const att of payload.d.attachments.slice(0, 10)) {
-      const mime = typeof att?.content_type === 'string' ? att.content_type.split(';')[0]!.trim().toLowerCase() : null;
-      const filename = typeof att?.filename === 'string' ? att.filename : null;
-      const kind: SafeMediaDescriptor['kind'] = mime?.startsWith('image/') ? 'image'
-        : mime?.startsWith('audio/') ? 'audio'
-        : mime?.startsWith('video/') ? 'video'
-        : mime === 'application/pdf' ? 'document' : 'file';
-      media.push({ kind, filename, mimeType: mime, available: false, reason: 'external_media_unavailable' });
-    }
-  } else if (platform === 'telegram') {
-    const m = payload.message ?? payload.edited_message ?? payload.channel_post ?? payload.edited_channel_post;
-    if (m && typeof m === 'object') {
-      if (m.photo) media.push({ kind: 'image', filename: null, mimeType: 'image/jpeg', available: false, reason: 'external_media_unavailable' });
-      if (m.voice) media.push({ kind: 'voice', filename: null, mimeType: m.voice.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
-      if (m.audio) media.push({ kind: 'audio', filename: m.audio.file_name ?? null, mimeType: m.audio.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
-      if (m.video || m.video_note) media.push({ kind: 'video', filename: m.video?.file_name ?? null, mimeType: m.video?.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
-      if (m.document) media.push({ kind: 'document', filename: m.document.file_name ?? null, mimeType: m.document.mime_type ?? null, available: false, reason: 'external_media_unavailable' });
-    }
-  }
-  return media;
 }
 
 function localIncomingMedia(
@@ -654,7 +583,7 @@ export function listConversationsReadOnly(
   const platformsMap = new Map<string, string>();
   for (const inst of instances) {
     if (!platformsMap.has(inst.platform)) {
-      platformsMap.set(inst.platform, inst.presentation?.label ?? PLATFORM_LABELS[inst.platform] ?? inst.platform);
+      platformsMap.set(inst.platform, inst.presentation?.label ?? (inst.platform === 'local' ? 'Local' : inst.platform));
     }
   }
   const platforms = [...platformsMap.entries()].map(([platform, label]) => ({ platform, label }));
@@ -722,6 +651,7 @@ export function listConversationsReadOnly(
       WHERE conversation_ref=? AND kind='message'
       ORDER BY at DESC, rowid DESC LIMIT 4
     `);
+    const ledger = receiptReader(db);
     const latestActionStmt = db.prepare(`
       SELECT id, created_at, kind, status, args, result, chat_action FROM actions
       WHERE conversation=?
@@ -781,7 +711,7 @@ export function listConversationsReadOnly(
         // Pick newest chat-send action.
         let latestAct: Record<string, any> | undefined;
         for (const row of latestActionStmt.all(ref)) {
-          if (isChatSendAction(String(row.kind), row.chat_action)) {
+          if (ledger.isSend(row, inst.instanceId)) {
             latestAct = row;
             break;
           }
@@ -808,7 +738,7 @@ export function listConversationsReadOnly(
           const text = deliveryState === 'unknown'
             ? null
             : result?.redacted ? null : projectSend(inst.presentation, args, secrets).summary.slice(0, 160) || null;
-          const sentImage = inst.presentation && deliveryState === 'success' && !!extractActionMessageId(result)
+          const sentImage = inst.presentation && deliveryState === 'success' && !!ledger.ids(latestAct).length
             && chatSendContent(inst.presentation, args).drawings.length > 0;
           snippet = {
             text,
@@ -835,7 +765,7 @@ export function listConversationsReadOnly(
           const attachments = inst.presentation ? chatAttachments(inst.presentation, evPayload) : [];
           const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
             || attachments.length > 0
-            || externalAttachmentDescriptors(inst.platform, evPayload).length > 0;
+            || (evSource.message ? !!evSource.message.attachments?.length : legacyAttachments(inst.platform, evPayload).length > 0);
           snippet = {
             imageOnly: inst.presentation && chatImageOnly(inst.presentation, content.text, attachments),
             text: content.summary.slice(0, 160) || null,
@@ -1053,6 +983,7 @@ export function readConversationMessagesReadOnly(
       SELECT rowid, id, at, text, actor_ref, source, payload FROM events
       WHERE id=? AND conversation_ref=? AND kind='message'
     `);
+    const receipts = conversationReceipts(db, chatRef, instanceId);
     const anchorActionStmt = db.prepare(`
       SELECT rowid, id, created_at, kind, status, args, result, chat_action FROM actions
       WHERE id=? AND conversation=?
@@ -1095,7 +1026,7 @@ export function readConversationMessagesReadOnly(
       let anchorRowid: number | undefined;
       if (cursor.anchorStream === 'action') {
         const row = anchorActionStmt.get(cursor.id, chatRef) as Record<string, any> | undefined;
-        if (row && isChatSendAction(String(row.kind), row.chat_action)) {
+        if (row && receipts.isSend(row, instanceId)) {
           const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
           const text = result?.redacted ? '' : projectSend(inst.presentation, args, secrets).summary;
@@ -1172,7 +1103,6 @@ export function readConversationMessagesReadOnly(
       WHERE conversation=? AND created_at<=?
       ORDER BY created_at DESC, rowid DESC LIMIT ?
     `);
-    const receipts = conversationReceipts(db, chatRef, instanceId);
 
     type RawEntry =
       | { stream: 'event'; at: number; id: string; rowid: number; row: Record<string, any> }
@@ -1255,8 +1185,8 @@ export function readConversationMessagesReadOnly(
       }
 
       if (pick.stream === 'action') {
-        if (!isChatSendAction(String(pick.row.kind), pick.row.chat_action)) continue;
-        if (pick.row.status === 'success') receipts.noteConfirmedSend(safeParse(pick.row.result, null));
+        if (!receipts.isSend(pick.row, instanceId)) continue;
+        if (pick.row.status === 'success') receipts.noteConfirmedSend(pick.row);
         selectedEntries.push(pick);
       } else {
         if (!belongsToInstance(pick.row.source == null ? null : String(pick.row.source), inst.instanceId)) continue;
@@ -1283,16 +1213,19 @@ export function readConversationMessagesReadOnly(
         presentation && ((i, target) => cardPreview(images, rawKey, presentation, Number(row.rowid), String(row.id), i, target)));
       const attachments = presentation ? chatAttachments(presentation, payload) : [];
       const imageOnly = presentation && chatImageOnly(presentation, content.text, attachments);
-      const media = presentation && attachments.length
+      const media: SafeMediaDescriptor[] = presentation && attachments.length
         ? chatMedia(images, rawKey, presentation, Number(row.rowid), String(row.id), attachments)
-        : externalAttachmentDescriptors(platform, payload);
+        : source.message ? ((source.message as MessageContext).attachments ?? []).map(({ kind, filename, mimeType }) => ({
+          kind, filename: filename ? scrubText(filename, secrets, 256) : null, mimeType: mimeType ? scrubText(mimeType, secrets, 128) : null,
+          available: false, reason: 'external_media_unavailable',
+        })) : legacyAttachments(platform, payload);
       return { ...content, actorRef, speakerName, imageOnly, media };
     }
 
     // Resolve references from the read snapshot, independently of which
     // originals happen to be on this page. Never reuse a different chat's ID.
     const quoteCache = new Map<string, QuotePreview>();
-    function resolveQuote(reply: ReturnType<typeof extractReplyInfo>): QuotePreview | null {
+    function resolveQuote(reply: ReturnType<typeof legacyReply>): QuotePreview | null {
       if (!reply) return null;
       const { id, sameChat } = reply;
       const quote: QuotePreview = { id, speakerName: null, text: '' };
@@ -1326,7 +1259,8 @@ export function readConversationMessagesReadOnly(
         const row = entry.row;
         const args = safeParse<Record<string, any>>(row.args, {});
         const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-        const msgId = extractActionMessageId(result);
+        const msgId = receipts.ids(row)[0];
+        const message = receipts.metadata(entry.id);
         const status = String(row.status);
         const deliveryStatus = deliveryStatusOf(status);
         const content = projectSend(presentation, result?.redacted ? {} : args, secrets);
@@ -1336,8 +1270,9 @@ export function readConversationMessagesReadOnly(
           : inst.presentation && status === 'success' && msgId
           ? chatSendContent(inst.presentation, args).drawings.flatMap(ref => drawingPreview(gallery, ref))
           : [];
-        const replyInfo = result?.redacted ? undefined : (extractReplyInfo(platform, {}, args, roomId)
-          ?? (replyId ? { id: replyId, sameChat: true } : undefined));
+        const reply = message?.quotes?.[0]?.messageId ?? replyId;
+        const replyInfo = result?.redacted ? undefined : reply ? { id: reply, sameChat: true }
+          : message ? undefined : legacyReply(platform, {}, args, roomId);
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1371,8 +1306,9 @@ export function readConversationMessagesReadOnly(
         const media = inst.platform === 'local'
           ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
           : content.media;
-        const replyInfo = extractReplyInfo(inst.platform, evPayload, undefined, roomId)
-          ?? (replyId ? { id: replyId, sameChat: true } : undefined);
+        const reply = evSource.message?.quotes?.[0]?.messageId ?? replyId;
+        const replyInfo = reply ? { id: reply, sameChat: true }
+          : evSource.message ? undefined : legacyReply(inst.platform, evPayload, undefined, roomId);
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1606,7 +1542,8 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
       if (kind === 'wake' && payload.wakeKind === 'life' && !payload.wakeId && !sourceKey.startsWith('w:')) {
         return parents;
       }
-      if (kind.endsWith(':reading') && payload.lifeOnly === true && sourceKey.startsWith('tool:')) {
+      if (sourceKey.startsWith('tool:') && payload.lifeOnly === true
+        && (kind.endsWith(':reading') || readingTitle(kind, payload) || payload.activity?.kind === 'browsing')) {
         return parents;
       }
       return null;
@@ -1909,11 +1846,8 @@ export function readAutonomousLifeFeed(
       }
     }
 
-    // 4. Online reading (`read`) — align with 87b333ab ToolRuntime.record + src/webui/life/cards.ts:217+
-    // Accept ONLY:
-    //   (a) First successful processed page of a tool-recorded `app:*:reading` with `payload.lifeOnly === true`
-    //       (offset===0, totalChars>0, non-empty title, zero chat/conflicting provenance), OR
-    //   (b) Existing explicit `triggerSources` / `event_derivations` verified through the unified provenance chain.
+    // 4. Online reading. Titles are proposed by Apps, never authority to publish.
+    // Preserve the explicit-origin fallback only for records without an activity declaration.
     if (rawCategory === 'all' || rawCategory === 'read') {
       const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
       const derivOrigins = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
@@ -1961,26 +1895,15 @@ export function readAutonomousLifeFeed(
 
         if (origins.some(originId => !provenance.verifyNode(originId))) continue;
 
-        const isVerifiedLifeOnlyReading =
-          kind.endsWith(':reading')
-          && status === 'processed'
-          && sourceKey.startsWith('tool:')
-          && payload.lifeOnly === true
-          && resultObj !== undefined
-          && resultObj.offset === 0
-          && typeof resultObj.totalChars === 'number'
-          && Number.isFinite(resultObj.totalChars)
-          && resultObj.totalChars > 0
-          && typeof resultObj.title === 'string'
-          && resultObj.title.trim().length > 0;
-
-        const isVerifiedLinkedReading = origins.length > 0 && provenance.verifyEvent(id);
-        if (!isVerifiedLifeOnlyReading && !isVerifiedLinkedReading) continue;
+        const candidate = readingTitle(kind, payload);
+        const firstPage = candidate && status === 'processed' && !row.source && sourceKey.startsWith('tool:');
+        const legacyLinked = payload.activity === undefined && origins.length > 0;
+        if ((!firstPage && !legacyLinked) || !provenance.verifyEvent(id)) continue;
 
         const data = resultObj ?? payload.data ?? payload;
-        const rawTitle = typeof data?.title === 'string' && data.title.trim() ? data.title.trim() : kind;
-        const cleanTitle = scrubText(rawTitle, secrets, 160);
-        if (!cleanTitle) continue;
+        const rawTitle = candidate ?? (typeof data?.title === 'string' && data.title.trim() ? data.title.trim() : kind);
+        const cleanTitle = scrubText(payload.activity ? cardText(rawTitle, secrets) : rawTitle, secrets, 160);
+        if (!cleanTitle || cleanTitle === '…') continue;
         add({
           id,
           category: 'read',
@@ -1991,7 +1914,7 @@ export function readAutonomousLifeFeed(
           provenance: { verified: true, triggerKinds: ['life_wake'] },
           detail: {
             recordId: id,
-            text: scrubText(rawTitle, secrets, 400),
+            text: payload.activity ? cleanTitle : scrubText(rawTitle, secrets, 400),
           },
           media: null,
         });

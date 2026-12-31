@@ -417,8 +417,12 @@ export class BilibiliReader implements OnlineReader {
     const offset = subtitles?.status === 'available' ? (subtitles.offset ?? 0) + subtitles.lines.length : (!restart && previous?.cursor?.part === part ? previous.cursor.subtitleOffset ?? 0 : 0);
     const complete = subtitles?.status === 'available' && subtitles.total > 0 && offset >= subtitles.total;
     const nextPart = complete && part < pages.length ? part + 1 : part;
+    const cursor = { part: nextPart, subtitleOffset: nextPart === part ? offset : 0 };
+    const canContinue = subtitles?.status === 'available' && subtitles.lines.length > 0
+      && (!complete || (reference.part === undefined && nextPart > part));
     return {
-      item, cursor: { part: nextPart, subtitleOffset: nextPart === part ? offset : 0 },
+      item, cursor, continuation: canContinue ? JSON.stringify(cursor) : null,
+      firstPage: part === 1 && (subtitles?.offset ?? 0) === 0,
       content: {
         perception: 'Video description, available subtitle text and a sample of comments. The video itself has not been watched: view_event_media with this sourceId (index 0) plays this part for you to see and hear, in parts when it is long. A cover URL is not a viewed image; use view_event_image with this result sourceId and URL to inspect it.',
         part, partTitle: text(page.part, 300), totalParts: pages.length, durationSeconds: page.duration, cid: page.cid,

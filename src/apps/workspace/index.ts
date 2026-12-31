@@ -37,6 +37,22 @@ const HARD_READ_CEILING_BYTES = 2 * 1024 * 1024; // 2 MiB hard safety cap for re
 const TEMP_FILE_PREFIX = '.workspace-tmp-';
 
 export const WORKSPACE_MANIFEST: AppManifest = {
+  management: {
+    nameZh: "个人工作区 (Workspace)",
+    descriptionZh: "在独立目录中保存和整理 Markdown 笔记、草稿和长期项目文件。",
+    operations: {
+      workspace_list: { en: "List workspace files", zh: "列出工作区文件" },
+      workspace_read: { en: "Read workspace file", zh: "读取工作区文件" },
+      workspace_write: { en: "Write workspace file", zh: "写入工作区文件" },
+      workspace_delete: { en: "Delete workspace file", zh: "删除工作区文件" }
+    },
+    fieldsZh: {
+      maxFileBytes: { title: "单文件最大字节数", description: "工作区单个 UTF-8 文件允许的最大字节数（默认 131072）。" },
+      maxFiles: { title: "最大文件数量", description: "工作区允许保存的文件总数上限（默认 500）。" },
+      maxTotalBytes: { title: "工作区总容量上限（字节）", description: "工作区所有文件合并占用的最大字节数（默认 20971520）。" },
+      maxBytes: { title: "单次最大响应字节数", description: "" }
+    }
+  },
   id: 'workspace',
   apiVersion: 3,
   name: 'Personal Workspace',

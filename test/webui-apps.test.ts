@@ -147,6 +147,27 @@ function installExternalPackage(dir: string, appId: string, poison = true) {
   }
 }
 
+test('independent Apps supply static management text and only tool labels enter the overview', () => withAppsPage(async ({ call, dir, configPath }) => {
+  const folder = join(dir, 'apps', 'reader-test');
+  mkdirSync(folder, { recursive: true });
+  const label = { en: 'Book', zh: '书籍' };
+  const operations = { read: { en: 'Read section', zh: '阅读章节' } };
+  const management = { label, operations, nameZh: '阅读器', fieldsZh: { privatePath: { title: '书库路径' } } };
+  writeFileSync(join(folder, 'app.json'), JSON.stringify({
+    id: 'reader-test', apiVersion: 3, traits: { multiInstance: true }, management,
+    configSchema: { type: 'object', properties: { privatePath: { type: 'string' } } },
+  }));
+  writeFileSync(join(folder, 'index.mjs'), 'throw Error("Offline management must not load the App")');
+  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  config.apps.books = { app: 'reader-test', settings: { privatePath: 'private-books' } };
+  writeFileSync(configPath, JSON.stringify(config));
+  const apps = (await call('/api/apps')).body;
+  assert.deepEqual(apps.templates.find((item: any) => item.id === 'reader-test').manifest.management, management);
+  const meta = (await call('/api/overview')).body.instanceMeta.find((item: any) => item.instanceId === 'books');
+  assert.deepEqual(meta, { instanceId: 'books', appId: 'reader-test', singleton: false, management: { label, operations } });
+  assert.equal((await call('/api/apps/reader-test/diagnose', { method: 'POST', body: {} })).status, 404);
+}));
+
 test('GET /api/apps lists built-in + external templates and instances without executing external code (ADR-0020)', () => withAppsPage(async ({ call, dir }) => {
   // Install real external packages with poison index.mjs + one broken external app
   installExternalPackage(dir, 'bilibili', true);
@@ -215,6 +236,9 @@ test('GET /api/apps lists built-in + external templates and instances without ex
 
   // Frontend asset integrity: apps.js served, legacy plugins.js returns 404
   assert.equal((await call('/app/pages/apps.js')).status, 200);
+  assert.match((await call('/')).body, /"@qiuyue-os\/app-sdk\/credential":"\/app\/sdk-credential.js"/);
+  assert.equal((await call('/app/sdk-credential.js')).body, readFileSync(new URL(import.meta.resolve('@qiuyue-os/app-sdk/credential')), 'utf8'));
+  assert.equal((await call('/app/sdk-credential.js', { headers: { Authorization: '' } })).status, 401);
   assert.equal((await call('/app/pages/apps.js', { headers: { Authorization: '' } })).status, 401);
   assert.equal((await call('/app/pages/apps/permissions.js?retry=1')).status, 200);
   assert.equal((await call('/app/pages/apps/permissions.js', { headers: { Authorization: '' } })).status, 401);
@@ -1408,7 +1432,7 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
 
     // Upgrade legacy installations from this release's real self-contained bundles.
     const { packageApp } = await import('../packages/build.mjs');
-    const changed = ['discord', 'telegram', 'qq-bot', 'local-chat', 'voice-tts', 'music', 'bilibili', 'xiaohongshu', 'mcp-bridge', 'youtube'];
+    const changed = ['discord', 'telegram', 'qq-bot', 'local-chat', 'voice-tts', 'music', 'bilibili', 'xiaohongshu', 'mcp-bridge', 'youtube', 'rss'];
     for (const id of changed) {
       writeBundledPkg(id, '1.0.0');
       await install(id);
@@ -1422,16 +1446,17 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     assert.equal(migrated.status, 200);
     assert.deepEqual(migrated.body.failed, []);
     const expectedVersions: Record<string, string> = {
-      discord: '1.0.1',
-      telegram: '1.0.2',
-      'qq-bot': '1.0.2',
-      'local-chat': '1.0.1',
-      'voice-tts': '1.0.2',
-      music: '1.0.2',
-      bilibili: '1.0.3',
-      xiaohongshu: '1.0.3',
-      'mcp-bridge': '1.0.2',
-      youtube: '1.0.3',
+      discord: '1.0.2',
+      telegram: '1.0.3',
+      'qq-bot': '1.0.3',
+      'local-chat': '1.0.2',
+      'voice-tts': '1.0.3',
+      music: '1.0.3',
+      bilibili: '1.0.4',
+      xiaohongshu: '1.0.4',
+      'mcp-bridge': '1.0.3',
+      youtube: '1.0.4',
+      rss: '1.0.1',
     };
     for (const id of changed) {
       const dest = join(dir, 'apps', id);
@@ -1439,7 +1464,7 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
       assert.deepEqual(readFileSync(join(dest, 'index.mjs')), readFileSync(join(bundledDir, id, 'index.mjs')));
     }
 
-    // A profile from an earlier 1.0.1 release upgrades every package bumped past 1.0.1 while leaving RSS at 1.0.0.
+    // A profile from an earlier 1.0.1 release upgrades every package bumped past 1.0.1 while leaving RSS at 1.0.1.
     const updatedFrom101 = Object.entries(expectedVersions)
       .filter(([, version]) => version !== '1.0.1')
       .map(([id]) => id)
@@ -1449,8 +1474,6 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
       await install(id);
       await packageApp(id, join(bundledDir, id));
     }
-    await packageApp('rss', join(bundledDir, 'rss'));
-    await install('rss');
     const additions = (await call('/api/apps/packages')).body.installed.filter((pkg: any) => pkg.updateAvailable);
     assert.deepEqual(additions.map((pkg: any) => pkg.id).sort(), updatedFrom101);
     const selected = additions.map((pkg: any) => ({ id: pkg.id, currentVersion: '1.0.1', bundledVersion: expectedVersions[pkg.id] }));
@@ -1462,7 +1485,7 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     assert.equal(updateRest.body.upgraded.length, selected.length - 1);
     const finished = (await call('/api/apps/packages')).body.installed;
     assert.deepEqual(finished.filter((pkg: any) => pkg.updateAvailable), []);
-    assert.equal(finished.find((pkg: any) => pkg.id === 'rss').manifest.version, '1.0.0');
+    assert.equal(finished.find((pkg: any) => pkg.id === 'rss').manifest.version, '1.0.1');
 
     // 5. Create an enabled instance referencing demo-tool -> DELETE /api/apps/packages/demo-tool MUST refuse with 409 (even with force: true)
     let configHash = (await call('/api/apps')).body.configHash;

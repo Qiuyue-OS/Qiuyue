@@ -147,18 +147,23 @@ class TelegramChatRecordSession implements ChatRecordSession {
     ].sort((a, b) => a.at - b.at);
     const messages = new Map<string, number>();
     const lines: string[] = [];
+    const sources: string[][] = [];
     let date = today;
     for (const item of items) {
+      const source = item.event?.id ?? item.action!.id;
       const reaction = this.reaction(item);
       const line = reaction && messages.get(reaction.messageId);
       if (line !== undefined) {
+        sources[line]!.push(source);
         lines[line] += `\n  ↳ ${reaction!.text}`;
         continue;
       }
       if (recordDay(item.at, this.ctx.timeZone) !== date) {
         date = recordDay(item.at, this.ctx.timeZone);
+        sources.push([]);
         lines.push(`— ${date} —`);
       }
+      sources.push([source]);
       lines.push(
         `${recordClock(item.at, this.ctx.timeZone)} ${reaction ? `${reaction.text} to ${this.target(reaction.messageId, true)}${this.messageId(reaction.messageId)}` : this.line(item)}`,
       );
@@ -170,7 +175,7 @@ class TelegramChatRecordSession implements ChatRecordSession {
       }
     }
     const times = [...events.map(event => event.at), ...actions.map(action => action.createdAt)];
-    return { lines, last: times.length ? Math.max(...times) : undefined };
+    return { lines, sources, last: times.length ? Math.max(...times) : undefined };
   }
 
   private reaction(item: Item): { messageId: string; text: string } | undefined {
@@ -199,7 +204,7 @@ class TelegramChatRecordSession implements ChatRecordSession {
       const body = quote ? this.messageBody(event, false, selected).replace(/\s+/g, ' ') : '';
       return `${eventRef(event.id)} (${who}${body ? `: ${body.length > RECORD_QUOTE_LIMIT ? `${body.slice(0, RECORD_QUOTE_LIMIT)}…` : body}` : ''})`;
     }
-    if (!snapshot?.from && this.ctx.store.sentMessage(messageId, requireConversationRef(this.ctx.conversation))) return 'my message';
+    if (!snapshot?.from && this.ctx.store.sentMessage(messageId, requireConversationRef(this.ctx.conversation), this.ctx.conversation)) return 'my message';
     if (snapshot) {
       const from = snapshot.from;
       const who = from?.id != null

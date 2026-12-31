@@ -188,6 +188,6 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
   routes.on('POST', '/api/test/embedding', ({ body }) => {
     const rawEmb = isPlainObject(body.embedding) ? body.embedding : {};
     const apiKeyEnv = typeof rawEmb.apiKeyEnv === 'string' && rawEmb.apiKeyEnv.trim() ? rawEmb.apiKeyEnv.trim() : 'MODEL_API_KEY';
-    return testEmbedding({ enabled: true, threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [], ...rawEmb, apiKeyEnv }, ctx.files.credentials().get);
+    return testEmbedding({ enabled: true, threshold: 0.65, searchThreshold: 0.55, limit: 3, timeoutMs: 15_000, selfNames: [], ...rawEmb, apiKeyEnv }, ctx.files.credentials().get);
   });
 }

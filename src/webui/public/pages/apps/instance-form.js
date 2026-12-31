@@ -1,3 +1,4 @@
+import { forms, bundled } from '#app-management';
 import { credentialTarget, requiresCredentialToEnable, trimCredentialName } from '../../credential-target.js';
 import { useUnsavedChanges } from '../../navigation.js';
 import { Icon } from '../../icons.js';
@@ -24,19 +25,7 @@ const [
 const INSTANCE_ID_RE = /^[a-z][a-z0-9_]{0,23}$/;
 
 function suggestInstanceId(appId, takenSet, manifest) {
-  const prefixMap = {
-    discord: 'discord',
-    telegram: 'telegram',
-    bilibili: 'bili',
-    xiaohongshu: 'xhs',
-    rss: 'rss',
-    youtube: 'yt',
-    music: 'music',
-    'voice-tts': 'voice',
-    'local-chat': 'local',
-    'mcp-bridge': 'mcp',
-  };
-  const rawPrefix = manifest?.defaultInstancePrefix ?? prefixMap[appId] ?? appId.replace(/[^a-z0-9]/g, '_');
+  const rawPrefix = manifest?.defaultInstancePrefix ?? bundled[appId]?.defaultInstancePrefix ?? appId.replace(/[^a-z0-9]/g, '_');
   const prefix = rawPrefix.replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 16) || 'app';
   const main = `${prefix}_main`;
   if (!takenSet.has(main) && INSTANCE_ID_RE.test(main) && !main.includes('__')) return main;
@@ -56,7 +45,7 @@ function validateInstanceIdInput(id, takenSet) {
   return '';
 }
 
-function validateAccountIdInput(accountId, accountTrait, enabled) {
+function validateAccountIdInput(accountId, accountTrait, enabled, guide) {
   if (!accountTrait) return '';
   const trimmed = (accountId ?? '').trim();
   if (!trimmed) {
@@ -67,7 +56,7 @@ function validateAccountIdInput(accountId, accountTrait, enabled) {
   if (accountTrait.accountIdPattern) {
     try {
       if (!new RegExp(accountTrait.accountIdPattern).test(trimmed)) {
-        return accountIdGuidance(accountTrait).invalidError;
+        return guide.invalidError;
       }
     } catch { /* ignore invalid regex */ }
   }
@@ -166,8 +155,8 @@ export function InstanceEditorModal({
     if (!dirty || await confirmAction(t('Discard unsaved settings?', '放弃未保存的设置？'), t('Discard', '放弃'), true)) onClose();
   };
 
-  const accountGuide = accountIdGuidance(traits.account);
-  const accountError = validateAccountIdInput(accountId, traits.account, enabled);
+  const accountGuide = accountIdGuidance(traits.account, manifest?.management);
+  const accountError = validateAccountIdInput(accountId, traits.account, enabled, accountGuide);
   const target = credentialTarget(instance.appId, manifest, tokenEnv, settings, template?.providerTokenEnvs);
   const { effective: effectiveTokenEnv } = target;
   const hint = credentialHint(target, tokenEnv);
@@ -177,7 +166,7 @@ export function InstanceEditorModal({
   const needsRequiredCred = requiresCredentialToEnable({ traits, manifest, appId: instance.appId, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !effectiveCredSet);
   const showTokenEnv = hasCredentialFields({ traits, manifest, target, instance });
-  const extServiceHint = externalServiceHint(instance.appId, instance.category);
+  const extServiceHint = externalServiceHint(instance.appId, instance.category, manifest?.management);
 
   const handleSecretSaved = (saved, meta) => applySecretSaveSideEffects({
     saved, meta, onSecretSaved: secretCtx?.onSecretSaved, effectiveTokenEnv, error, setError, accountTrait: traits.account, accountId, setAccountId,
@@ -275,7 +264,7 @@ export function InstanceEditorModal({
 
       ${showTokenEnv ? html`<${InstanceCredentialField}
         id="edit-token-env"
-        draft=${{ platform: instance.appId, instanceId: instance.instanceId, account, settings, enabled, essentialMode, configHash }}
+        draft=${{ platform: instance.appId, help: manifest?.management?.account, instanceId: instance.instanceId, account, settings, enabled, essentialMode, configHash }}
         idPrefix=${`edit-${instance.instanceId}`}
         tokenEnv=${tokenEnv}
         setTokenEnv=${setTokenEnv}
@@ -300,7 +289,7 @@ export function InstanceEditorModal({
       <div class="app-modal-section">
         <h3>${t('App settings', '应用参数设置')}</h3>
         <${SchemaFields} validation=${validation} primaryCredential=${target.field}
-          appId=${instance.appId}
+          fieldsZh=${manifest.management?.fieldsZh}
           schema=${manifest.configSchema}
           defaults=${manifest.defaults ?? {}}
           value=${settings}
@@ -366,8 +355,8 @@ export function AddInstanceModal({
   };
 
   const idError = validateInstanceIdInput(instanceId.trim(), takenIds);
-  const accountGuide = accountIdGuidance(template?.traits?.account);
-  const accountError = validateAccountIdInput(accountId, template?.traits?.account, enabled);
+  const accountGuide = accountIdGuidance(template?.traits?.account, template?.manifest?.management);
+  const accountError = validateAccountIdInput(accountId, template?.traits?.account, enabled, accountGuide);
   const target = credentialTarget(template?.id, template?.manifest, tokenEnv, settings, template?.providerTokenEnvs);
   const effectiveTokenEnv = target.effective;
   const hint = credentialHint(target, tokenEnv);
@@ -376,7 +365,7 @@ export function AddInstanceModal({
   const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, manifest: template?.manifest, appId: template?.id, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !credInfo?.set);
   const showTokenEnv = hasCredentialFields({ traits: template?.traits, manifest: template?.manifest, target });
-  const extServiceHint = template ? externalServiceHint(template.id, template.category) : '';
+  const extServiceHint = template ? externalServiceHint(template.id, template.category, template.manifest.management) : '';
 
   const handleSecretSaved = (saved, meta) => applySecretSaveSideEffects({
     saved, meta, onSecretSaved: secretCtx?.onSecretSaved, effectiveTokenEnv, error, setError, accountTrait: template?.traits?.account, accountId, setAccountId,
@@ -435,7 +424,7 @@ export function AddInstanceModal({
         <div class="field-label app-picker-label"><label>${t('1. Choose an app template', '1. 选择应用模板')}</label></div>
         <div class="app-picker-grid">
           ${multiTemplates.map(tpl => {
-            const tplExtHint = externalServiceHint(tpl.id, tpl.category);
+            const tplExtHint = externalServiceHint(tpl.id, tpl.category, tpl.manifest.management);
             return html`
               <button key=${tpl.id} type="button"
                 class=${`app-picker-tile ${tpl.id === template?.id ? 'selected' : ''}`}
@@ -463,9 +452,9 @@ export function AddInstanceModal({
       ${template ? html`
         <div class="app-modal-section app-instance-identity">
           <h3>${t('2. Instance identity & credentials', '2. 实例标识与凭据')}</h3>
-          ${template.id === 'qq-bot' && html`<div class="row wrap qq-entry small">
+          ${forms[template.id]?.scan && html`<div class="row wrap scan-entry small">
             <button type="button" class="primary" disabled=${saving || Boolean(idError)}
-              onClick=${() => onScan(instanceId.trim(), configHash)}>${t('Scan QR', '扫码接入')}</button>
+              onClick=${() => onScan(template.id, instanceId.trim(), configHash)}>${t('Scan QR', '扫码接入')}</button>
             <span class="muted">${t('Use defaults, or configure manually below.', '扫码使用默认设置，也可在下方手动配置。')}</span>
           </div>`}
           ${template.category === 'chat' && html`<div class="row wrap small">
@@ -488,7 +477,7 @@ export function AddInstanceModal({
             <div class="field">
               <div class="field-label"><label for="add-instance-id">${t('Instance ID', '实例 ID')} <span class="error">*</span></label></div>
               <input id="add-instance-id" class=${`mono ${idError ? 'invalid' : ''}`} spellcheck="false"
-                value=${instanceId} placeholder="discord_main / telegram_main / qqbot_main"
+                value=${instanceId} placeholder=${suggestInstanceId(template.id, takenIds, template.manifest)}
                 onInput=${event => { setInstanceId(event.currentTarget.value.trim()); setError(''); }} />
               ${idError
                 ? html`<div class="field-help warn">${idError}</div>`
@@ -512,7 +501,7 @@ export function AddInstanceModal({
 
             ${showTokenEnv ? html`<${InstanceCredentialField}
               id="add-token-env"
-              draft=${{ platform: template.id, instanceId, account, settings, enabled, essentialMode, configHash }}
+              draft=${{ platform: template.id, help: template.manifest.management?.account, instanceId, account, settings, enabled, essentialMode, configHash }}
               idPrefix=${`add-${template.id}`}
               tokenEnv=${tokenEnv}
               setTokenEnv=${setTokenEnv}
@@ -536,7 +525,7 @@ export function AddInstanceModal({
           <div class="app-modal-section">
             <h3>${t('3. Settings', '3. 应用参数设置')}</h3>
             <${SchemaFields} key=${template.id} validation=${validation} primaryCredential=${target.field}
-              appId=${template.id}
+              fieldsZh=${template.manifest.management?.fieldsZh}
               schema=${template.manifest.configSchema}
               defaults=${template.manifest.defaults ?? {}}
               value=${settings}

@@ -1,3 +1,5 @@
+import { readActionMessage, stripQuotes, writeActionMessage, type ActionMessage } from './messages.js';
+import { receiptReader } from './receipts.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { forgetGraph } from './forget-graph.js';
 import { readSetting } from './queries.js';
@@ -14,59 +16,57 @@ export function actionEdits(db: DatabaseSync, chosen: Set<string>, copies: Retur
     UNION SELECT owner_id FROM sources WHERE owner_id GLOB 'a:*' AND source_id IN (SELECT value FROM json_each(?1))`).iterate(ids)) {
     redacted.add(String(row.action_id));
   }
+  const projected: [string, ActionMessage][] = [];
   const quotes: [string, string | null, string][] = [];
   const hasWork = [...chosen].some(id => id.startsWith('drawing:'));
-  for (const row of db.prepare(`SELECT id,conversation,args,result,source_ids,
+  for (const row of db.prepare(`SELECT id,conversation,args,result,source_ids,media_refs,
+      (SELECT data FROM action_messages WHERE action_id=actions.id) AS message,
       EXISTS(SELECT 1 FROM action_resolutions WHERE action_id=actions.id) AS resolved FROM actions`).iterate()) {
     const id = String(row.id);
-    if (parse<string[]>(row.source_ids).some(x => chosen.has(x))) redacted.add(id);
+    if (parse<string[]>(row.source_ids).some(x => chosen.has(x))
+      || (row.media_refs && parse<string[]>(row.media_refs).some(ref => chosen.has(ref)))) redacted.add(id);
     if (redacted.has(id)) continue;
     const chat = String(row.conversation), native = copies.byChat.get(chat);
-    if (!native && !(hasWork && (String(row.args).includes('drawing:') || String(row.result).includes('drawing:')))) continue;
+    if (!native && !row.message && !(hasWork && (String(row.args).includes('drawing:') || String(row.result).includes('drawing:')))) continue;
+    const message = row.message ? parse<ActionMessage>(row.message) : undefined;
     const args = parse<Record<string, unknown>>(row.args), result = row.result == null ? null : parse<unknown>(row.result);
     const wrapper = row.resolved && result && typeof result === 'object' && 'originalResult' in result ? result : undefined;
     const receipt = wrapper ? wrapper.originalResult : result;
-    if (drawingMedia(args).some(work => chosen.has(work)) || drawingMedia(receipt).some(work => chosen.has(work)) || sentMessageIds(receipt).some(sent => native?.has(sent))) {
+    const legacyMedia = !row.media_refs && (drawingMedia(args).some(work => chosen.has(work))
+      || drawingMedia(receipt).some(work => chosen.has(work)));
+    const touched = message ? [...message.ids ?? [], ...message.targetId ? [message.targetId] : []] : sentMessageIds(receipt);
+    if (legacyMedia || touched.some(sent => native?.has(sent) || (message?.effect === 'edit' && copies.sent(message.instance, chat, sent)))) {
       redacted.add(id);
       continue;
     }
-    if (!native) continue;
-    const keptArgs = withoutForgottenQuotes(db, chat, args, undefined, native);
-    const keptResult = withoutForgottenQuotes(db, chat, receipt, args, native);
+    const remove = (q: { messageId: string; own?: boolean }) => !!native?.has(q.messageId)
+      || (!!message && q.own !== false && copies.sent(message.instance, chat, q.messageId));
+    const request = stripQuotes(args, message?.quotes, remove);
+    const response = stripQuotes(receipt, message?.resultQuotes, remove);
+    if (message && (request || response)) projected.push([id, { ...message, quotes: request?.remaining ?? message.quotes,
+      resultQuotes: response?.remaining ?? message.resultQuotes }]);
+    const keptArgs = message ? request?.kept : native && withoutForgottenQuotes(db, chat, args, undefined, native);
+    const keptResult = message ? response?.kept : native && withoutForgottenQuotes(db, chat, receipt, args, native);
     if (keptArgs || keptResult) quotes.push([keptArgs ? json(keptArgs) : String(row.args),
       keptResult ? json(wrapper ? { ...wrapper, originalResult: keptResult } : keptResult) : row.result == null ? null : String(row.result), id]);
   }
 
-  return { redacted, quotes };
+  return { redacted, quotes, projected };
 }
 
 // A native ID has meaning only inside its app account and canonical conversation.
 // Only a confirmed send can identify a local echo. A lookup or upload may also return an id.
 export function collectConfirmedSends(db: DatabaseSync, redacted: Set<string>, sends: ConfirmedSends) {
   if (!redacted.size) return;
-  for (const row of db.prepare(`SELECT a.kind,a.chat_action,a.conversation,a.result,EXISTS(
-    SELECT 1 FROM action_resolutions r WHERE r.action_id=a.id AND r.after_status='success'
-      AND r.id=json_extract(a.result,'$.resolution.id')) AS resolved
-    FROM actions a WHERE a.id IN (SELECT value FROM json_each(?)) AND a.status='success'
-      AND a.conversation IS NOT NULL AND a.chat_action IS NOT 0 AND a.result IS NOT NULL`).iterate(json([...redacted]))) {
-    const kind = String(row.kind);
-    const match = /^(?:(.+)__|cap:([^:]+):messaging\.)(createMessage|send(?:Message|_message|GroupMessage|C2CMessage|ChannelMessage|DirectMessage|Text|Media|Link|Photo|MediaGroup|Document|Video|Audio|Voice|Animation|Sticker|_group_msg|_private_msg)?)$/.exec(kind);
-    if (!match) continue;
-    const instance = match[1] ?? match[2];
-    if (!instance) continue;
+  const reader = receiptReader(db);
+  for (const row of db.prepare(`SELECT id,kind,chat_action,conversation,result FROM actions
+    WHERE id IN (SELECT value FROM json_each(?)) AND status='success'
+      AND conversation IS NOT NULL AND result IS NOT NULL`).iterate(json([...redacted]))) {
+    if (!reader.isSend(row)) continue;
+    const instance = readActionMessage(db, String(row.id))?.instance ?? /^(?:([^:]+)__|cap:([^:]+):)/.exec(String(row.kind))?.slice(1).find(Boolean);
     const chat = String(row.conversation), account = parseConversationRef(chat);
-    if (!account) continue;
-    const result = parse<any>(row.result);
-    const receipt = row.resolved ? result?.originalResult : result;
-    for (const item of Array.isArray(receipt) ? receipt : [receipt]) {
-      if (!item || typeof item !== 'object' || item.redacted) continue;
-      const native = item.message_id ?? item.id;
-      if (!(typeof native === 'string' && native) && !Number.isSafeInteger(native)) continue;
-      if (item.author?.id != null && String(item.author.id) !== account.accountId) continue;
-      if (item.channel_id != null && String(item.channel_id) !== account.id) continue;
-      const id = String(native);
-      sends.set(sentMarker(account, instance, chat, id), { chat, id });
-    }
+    if (!instance || !account) continue;
+    for (const id of reader.ids(row)) sends.set(sentMarker(account, instance, chat, id), { chat, id });
   }
 }
 
@@ -127,9 +127,13 @@ export function redactions(db: DatabaseSync, graph: ReturnType<typeof forgetGrap
     for (const row of linkTrace) cleanTrace.run(row.id!);
     db.prepare("UPDATE trace SET data=json_set(data,'$.message','[redacted]') WHERE id IN (SELECT value FROM json_each(?))").run(json(diagnostics));
     db.exec("DELETE FROM trace WHERE kind='thought_xray'");
+    for (const [id, message] of graph.actions.projected) writeActionMessage(db, id, message);
+    for (const table of ['action_messages', 'sent_message_ids']) {
+      db.prepare(`DELETE FROM ${table} WHERE action_id IN (SELECT value FROM json_each(?))`).run(json([...redacted]));
+    }
     const rewrite = db.prepare('UPDATE actions SET args=?,result=? WHERE id=?');
     for (const args of quotes) rewrite.run(...args);
-    const redact = db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]' WHERE id=?");
+    const redact = db.prepare("UPDATE actions SET args='{}',result=?,source_ids='[]',media_refs=NULL WHERE id=?");
     const unlink = db.prepare('DELETE FROM sources WHERE owner_id=?');
     for (const id of redacted) { redact.run(json({ redacted: true }), id); unlink.run(id); }
     db.prepare("UPDATE action_resolutions SET evidence='[redacted]' WHERE id IN (SELECT value FROM json_each(?))").run(json(audits));

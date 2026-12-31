@@ -1,3 +1,4 @@
+import { validateManagement } from './management.js';
 import { validateChatPresentation } from './chat-presentation.js';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -53,7 +54,7 @@ export const VALID_CREDENTIAL_POLICIES: readonly AppCredentialPolicy[] = ['optio
 const HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i;
 const WILDCARD_DOMAIN_PATTERN = /^\*\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const ALLOWED_PERMISSION_KEYS = new Set(['network', 'history', 'peerCapabilities', 'credentials']);
-const ALLOWED_CREDENTIAL_TRAIT_KEYS = new Set(['aliasField', 'defaultEnv', 'providerField', 'providerDefaultEnvs', 'precedence', 'policy']);
+const ALLOWED_CREDENTIAL_TRAIT_KEYS = new Set(['aliasField', 'defaultEnv', 'providerField', 'providerDefaultEnvs', 'precedence', 'policy', 'missingDiagnostic']);
 const ALLOWED_VIEW_KEYS = new Set(['id', 'title', 'titleZh', 'description', 'descriptionZh', 'layout', 'manageCommand', 'mediaCommand']);
 const VALID_JSON_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 
@@ -132,8 +133,8 @@ function validateSchemaStructure(schema: unknown, label: string): void {
       (schema[key] as unknown[]).forEach((branch, index) => validateSchemaStructure(branch, `${label}.${key}[${index}]`));
     }
   }
-  if (schema.not !== undefined) {
-    validateSchemaStructure(schema.not, `${label}.not`);
+  for (const key of ['not', 'if', 'then', 'else']) {
+    if (schema[key] !== undefined) validateSchemaStructure(schema[key], `${label}.${key}`);
   }
 }
 
@@ -292,7 +293,14 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
       ) {
         throw new Error(`App "${id}".traits.credential.policy must be one of ${VALID_CREDENTIAL_POLICIES.join(', ')}.`);
       }
+      const diagnostic = rawCred.missingDiagnostic;
+      if (diagnostic !== undefined && diagnostic !== 'warning' && diagnostic !== 'error'
+        && (!isPlainObject(diagnostic) || !rawCred.providerField
+          || Object.values(diagnostic).some(value => value !== 'warning' && value !== 'error'))) {
+        throw new Error(`App "${id}".traits.credential.missingDiagnostic must be warning, error, or a provider map.`);
+      }
       credential = {
+        ...(diagnostic !== undefined ? { missingDiagnostic: diagnostic as AppCredentialTrait['missingDiagnostic'] } : {}),
         ...(rawCred.aliasField !== undefined ? { aliasField: rawCred.aliasField.trim() } : {}),
         ...(rawCred.defaultEnv !== undefined ? { defaultEnv: rawCred.defaultEnv } : {}),
         ...(rawCred.providerField !== undefined ? { providerField: rawCred.providerField.trim() } : {}),
@@ -474,6 +482,7 @@ export function validateAppManifest(value: unknown, expectedId?: string): AppMan
     throw new Error(`App "${id}".chatPresentation requires a chat App with an account trait.`);
   }
   const manifest: AppManifest = {
+    ...(value.management !== undefined ? { management: validateManagement(value.management) } : {}),
     ...(value.chatPresentation !== undefined ? { chatPresentation: validateChatPresentation(value.chatPresentation) } : {}),
     id,
     apiVersion: 3,

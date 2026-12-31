@@ -3,7 +3,7 @@ import { defineApp, type AppCall, type AppDefinition, type AppManifest, type Jso
 import type { BuiltinAppRegistration } from '../../app-registry.js';
 import { errorText } from '../../domain.js';
 import type { SemanticSource } from '../../embedding.js';
-import type { Store } from '../../store.js';
+import { asGalleryResources, type GallerySource, type GalleryResources } from '../../store/gallery-resources.js';
 import {
   DrawingLibrary,
   drawingIdPattern,
@@ -23,6 +23,18 @@ export const DEFAULT_GALLERY_DIR = 'data/drawings';
 const DEFAULT_GALLERY_SEARCH_THRESHOLD = 0.55;
 
 export const GALLERY_MANIFEST: AppManifest = {
+  management: {
+    nameZh: "作品画廊 (Gallery)",
+    descriptionZh: "持久化管理数字生命自己创作的画作，支持语义/关键词检索与跨平台复用。",
+    operations: {
+      search_drawings: { en: "Search gallery", zh: "搜索作品" },
+      view_drawing: { en: "View artwork", zh: "查看作品" },
+      update_drawing: { en: "Update artwork", zh: "更新作品" }
+    },
+    fieldsZh: {
+      dir: { title: "作品库目录（可选覆盖）", description: "默认使用 apps.drawing.settings.dir，未设置时使用 data/drawings。" }
+    }
+  },
   id: 'gallery',
   apiVersion: 3,
   name: 'Gallery',
@@ -44,6 +56,7 @@ export const GALLERY_MANIFEST: AppManifest = {
         type: 'string',
         minLength: 1,
         title: 'Gallery Directory',
+        format: 'profile-directory',
         description: 'Directory where saved generated images and thumbnails live. Defaults to apps.drawing.settings.dir or data/drawings.',
       },
     },
@@ -66,7 +79,7 @@ export class GalleryRecall {
   constructor(
     private library: DrawingLibrary,
     private semantics: SemanticSource,
-    private store: Store,
+    private store: Pick<GalleryResources, 'log'>,
     private threshold: number,
     lifetimeSignal?: AbortSignal,
     private schedule?: (work: (signal: AbortSignal) => Promise<void>) => void,
@@ -222,7 +235,7 @@ export interface GalleryController {
 }
 
 export interface GalleryAppDeps {
-  readonly store: Store;
+  readonly store: GallerySource;
   /**
    * Default drawings directory inherited from `apps.drawing.settings.dir` when configured,
    * falling back to `'data/drawings'`. Overridden by `apps.gallery.settings.dir` when explicitly set.
@@ -277,6 +290,7 @@ const tagsSchema: JsonSchema = {
 
 /** Build the unified App SDK v3 definition for the built-in `gallery` singleton App. */
 export function createGalleryApp(deps: GalleryAppDeps): AppDefinition {
+  const storage = asGalleryResources(deps.store);
   return defineApp({
     ...GALLERY_MANIFEST,
     setup(ctx) {
@@ -284,21 +298,21 @@ export function createGalleryApp(deps: GalleryAppDeps): AppDefinition {
         defaultDir: deps.defaultDir,
         baseDir: deps.baseDir,
       });
-      const library = new DrawingLibrary(deps.store.db, dir);
+      const library = storage.open(dir);
       const recall = deps.semantics
         ? new GalleryRecall(
             library,
             deps.semantics,
-            deps.store,
+            storage,
             deps.searchThreshold ?? DEFAULT_GALLERY_SEARCH_THRESHOLD,
             ctx.signal,
             work => ctx.background(work),
           )
         : undefined;
-      let unsubscribe: (() => void) | undefined;
+      ctx.resources?.watch({ appId: 'drawing', instanceId: 'drawing', kind: 'drawing' }, () => recall?.index());
 
       const changed = (id: string) => {
-        deps.store.log('gallery_changed', { id });
+        storage.log('gallery_changed', { id });
         recall?.index();
       };
 
@@ -485,18 +499,11 @@ export function createGalleryApp(deps: GalleryAppDeps): AppDefinition {
       ctx.onStart(() => {
         library.initialize();
         library.recoverDeletions();
-        unsubscribe = deps.store.subscribe(notice => {
-          if (notice.kind === 'environment' && parseDrawingEvent(notice.event)) {
-            recall?.index();
-          }
-        });
         recall?.index();
         deps.onReady?.(controller);
       });
 
       ctx.onDispose(async () => {
-        unsubscribe?.();
-        unsubscribe = undefined;
         await recall?.stop();
       });
     },

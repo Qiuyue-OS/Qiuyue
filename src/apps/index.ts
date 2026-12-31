@@ -23,9 +23,9 @@ import {
 } from '../display-message.js';
 import type { SemanticSource } from '../embedding.js';
 import type { ChatRecordFormatter } from '../record-format.js';
-import type { Store } from '../store.js';
-import type { ThoughtContext, ToolExtensions } from '../tool-runtime.js';
-import type { fetchImage, publicFetch } from '../web.js';
+import { asGalleryResources, type GallerySource } from '../store/gallery-resources.js';
+import type { ToolExtensions } from '../tool-runtime.js';
+import type { publicFetch } from '../web.js';
 import {
   DRAWING_MANIFEST,
   createDrawingRegistration,
@@ -153,19 +153,16 @@ export function createStaticBuiltinRegistrations(): BuiltinAppRegistration[] {
 export interface BuiltinAppEmbeddingDeps {
   /** Cosine similarity threshold for semantic gallery search (defaults to `0.55`). */
   readonly searchThreshold?: number;
-  readonly stickerThreshold?: number;
-  readonly stickerLimit?: number;
 }
 
 export interface BuiltinAppImageDeps {
   readonly painter?: Painter;
   readonly fetch?: typeof fetch;
-  readonly fetchImage?: typeof fetchImage;
   readonly resolveEventImage?: EventImageResolver;
 }
 
 export interface BuiltinAppRuntimeDeps {
-  readonly store: Store;
+  readonly store: GallerySource;
   /** Optional `AppHost` (or `ToolExtensions` subset) for event image lookup and dynamic `isDrawingEnabled` detection. */
   readonly host?: AppHost | Pick<ToolExtensions, 'images'>;
   /** Optional semantic embedding source for `gallery` hybrid recall. */
@@ -178,8 +175,6 @@ export interface BuiltinAppRuntimeDeps {
   readonly baseDir?: string;
   /** Default gallery directory (typically inherited from `apps.drawing.settings.dir`). */
   readonly defaultGalleryDir?: string | (() => string | undefined);
-  /** Optional accessor to the active thought context for `drawing` provenance tracking. */
-  readonly getThoughtContext?: () => ThoughtContext | undefined;
   /** Optional shared `isDrawingEnabled` predicate for `gallery` (defaults to dynamic `host.listInstances` check). */
   readonly isDrawingEnabled?: () => boolean;
   /** Optional shared SSRF-protected fetcher override (for tests). */
@@ -208,14 +203,12 @@ function isAppHost(host: AppHost | Pick<ToolExtensions, 'images'> | undefined): 
  * Build full runtime registrations for the 5 platform-neutral built-in Apps wired to host dependencies.
  */
 export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): BuiltinAppRegistration[] {
+  const storage = asGalleryResources(deps.store);
   const drawingDeps: DrawingAppDeps = {
-    store: deps.store,
+    store: storage,
     ...(deps.baseDir !== undefined ? { baseDir: deps.baseDir } : {}),
-    ...(deps.host ? { host: deps.host } : {}),
-    ...(deps.getThoughtContext ? { getThoughtContext: deps.getThoughtContext } : {}),
     ...(deps.image?.painter ? { painter: deps.image.painter } : {}),
     ...(deps.image?.fetch ? { fetch: deps.image.fetch } : {}),
-    ...(deps.image?.fetchImage ? { fetchImage: deps.image.fetchImage } : {}),
     ...(deps.image?.resolveEventImage ? { resolveEventImage: deps.image.resolveEventImage } : {}),
     ...(deps.onDrawingReady ? { onReady: deps.onDrawingReady } : {}),
     ...deps.drawing,
@@ -228,7 +221,7 @@ export function createBuiltinAppRegistrations(deps: BuiltinAppRuntimeDeps): Buil
     ?? (appHost ? () => appHost.listInstances({ appId: 'drawing' }).length > 0 : undefined);
 
   const galleryDeps: GalleryAppDeps = {
-    store: deps.store,
+    store: storage,
     ...(deps.baseDir !== undefined ? { baseDir: deps.baseDir } : {}),
     ...(deps.defaultGalleryDir !== undefined ? { defaultDir: deps.defaultGalleryDir } : {}),
     ...(deps.semantics ? { semantics: deps.semantics } : {}),

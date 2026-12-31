@@ -168,7 +168,7 @@ async function drawingFixture(t: TestContext) {
   const thought = { generation: store.settings().generation, lifeOnly: false, sources: new Set<string>(), triggers: new Set<string>() };
   const registry = new AppRegistry({ builtins: [
     createLocalChatRegistration(),
-    createDrawingRegistration({ store, host, getThoughtContext: () => thought, painter: { model: 'test', paint: async () => png } }),
+    createDrawingRegistration({ store, painter: { model: 'test', paint: async () => png } }),
     createGalleryRegistration({ store, defaultDir: gallery.dir, isDrawingEnabled: () => true }),
   ] });
   const manager = new AppManager({ store, host, config, registry });

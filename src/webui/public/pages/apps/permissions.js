@@ -31,17 +31,19 @@ export function PermissionsModal({ instance, configHash: initialHash, onClose, o
   const readOnlyCount = actions.filter(action => action.readOnly).length;
   const dirty = JSON.stringify(tools) !== JSON.stringify(instance.tools ?? { allow: '*', deny: [] });
 
+  const labels = instance.management?.operations ?? {};
+  const caption = name => Object.hasOwn(labels, name) ? t(labels[name].en, labels[name].zh) : '';
   const needle = query.trim().toLowerCase();
   const shown = useMemo(() => actions.filter(action => {
     const actionCat = action.category || 'general';
     if (category && actionCat !== category) return false;
-    if (needle && !action.name.toLowerCase().includes(needle) && !(action.summary ?? '').toLowerCase().includes(needle) && !actionCat.toLowerCase().includes(needle)) return false;
+    if (needle && !caption(action.name).toLowerCase().includes(needle) && !action.name.toLowerCase().includes(needle) && !(action.summary ?? '').toLowerCase().includes(needle) && !actionCat.toLowerCase().includes(needle)) return false;
     if (accessFilter === 'readonly') return action.readOnly;
     if (accessFilter === 'write') return !action.readOnly;
     if (accessFilter === 'allowed') return isAllowed(action.name);
     if (accessFilter === 'denied') return !isAllowed(action.name);
     return true;
-  }), [actions, category, needle, accessFilter, tools, defaultDeny]);
+  }), [actions, category, needle, accessFilter, tools, defaultDeny, labels]);
 
   const toggleOne = (name, allowOn) => {
     setTools(prev => {
@@ -216,7 +218,7 @@ export function PermissionsModal({ instance, configHash: initialHash, onClose, o
                     : html`<${Badge} kind="warn">${t('write', '写操作')}<//>`}
                 </td>
                 <td class="nowrap"><span class="muted">${action.category || 'general'}</span></td>
-                <td>${action.summary || '—'}</td>
+                <td>${caption(action.name) && html`<strong>${caption(action.name)}</strong> `}${action.summary || '—'}</td>
               </tr>`;
             }) : html`<tr><td colspan="5" class="muted app-permissions-empty">${t('No operations match the current filter.', '当前筛选条件下没有匹配的接口。')}</td></tr>`}
           </tbody>

@@ -1,130 +1,33 @@
+import { bundled, forms } from '#app-management';
 import { Icon } from '../../icons.js';
 import { confirmAction, fullDate, html, t, toast } from '../../lib.js';
 
 export const CATEGORIES = ['all', 'chat', 'social', 'creative', 'utility', 'workspace', 'embodiment', 'sense', 'bridge'];
 
-const EXTERNAL_SERVICE_HINTS = {
-  xiaohongshu: [
-    'Requires a running, signed-in xiaohongshu-mcp service.',
-    '依赖外部已部署并登录的 xiaohongshu-mcp 服务。',
-  ],
-  'mcp-bridge': [
-    'Requires an external HTTP or stdio MCP server.',
-    '依赖外部 HTTP 或 stdio MCP 服务端。',
-  ],
-};
-
-export function externalServiceHint(appId, category = '') {
-  const known = EXTERNAL_SERVICE_HINTS[appId];
-  if (known) return t(known[0], known[1]);
-  if (category === 'bridge') {
-    return t('Requires an external bridge service.', '依赖外部桥接服务。');
-  }
-  return '';
+export function externalServiceHint(appId, category = '', management = bundled[appId]) {
+  const hint = management?.serviceHint;
+  if (hint) return t(hint.en, hint.zh);
+  return category === 'bridge' ? t('Requires an external bridge service.', '依赖外部桥接服务。') : '';
 }
 
-export function accountIdGuidance(accountTrait) {
+export function accountIdGuidance(accountTrait, management = undefined) {
   const platform = accountTrait?.platform ?? '';
   const optional = accountTrait?.required === false;
-  switch (platform) {
-    case 'discord':
-      return {
-        placeholder: t('e.g. 123456789012345678', '例如 123456789012345678'),
-        help: t(
-          '17–21 digit Discord Application / Bot ID. Open Discord Developer Portal → your app → General Information → copy Application ID.',
-          '17–21 位数字的 Discord 机器人 / 应用 ID。打开 Discord Developer Portal → 选择应用 → General Information → 复制 Application ID。',
-        ),
-        invalidError: t(
-          'Enter a 17–21 digit Discord numeric ID (e.g. 123456789012345678).',
-          '请输入 17–21 位纯数字 Discord ID（例如 123456789012345678）。',
-        ),
-      };
-    case 'telegram':
-      return {
-        placeholder: t('e.g. 123456789', '例如 123456789'),
-        help: t(
-          'Numeric Telegram Bot ID — the digits before ":" in the token from @BotFather (e.g. 123456789 in 123456789:AAH…).',
-          '纯数字 Telegram 机器人 ID，即 @BotFather 所给令牌中冒号“:”前的数字（如 123456789:AAH… 中的 123456789）。',
-        ),
-        invalidError: t(
-          'Enter the numeric Telegram Bot ID before ":" in your token (e.g. 123456789).',
-          '请输入纯数字 Telegram 机器人 ID（令牌冒号前的数字，例如 123456789）。',
-        ),
-      };
-    case 'qqbot':
-      return {
-        placeholder: t('e.g. 102030405', '例如 102030405'),
-        help: t(
-          '5–20 digit QQ Bot AppID. Open QQ Open Platform (q.qq.com) → Development Settings → copy AppID; enter AppSecret in the secret field below.',
-          '5–20 位数字的 QQ 机器人 AppID。打开 QQ 开放平台（q.qq.com）→ 开发设置 → 复制 AppID；下方密钥填入对应的 AppSecret。',
-        ),
-        invalidError: t(
-          'Enter a 5–20 digit QQ Bot AppID (e.g. 102030405).',
-          '请输入 5–20 位纯数字 QQ 机器人 AppID（例如 102030405）。',
-        ),
-      };
-    case 'qq':
-      return {
-        placeholder: t('e.g. 123456789', '例如 123456789'),
-        help: t(
-          'Numeric QQ account ID bound to this bot instance.',
-          '该机器人实例绑定的纯数字 QQ 号。',
-        ),
-        invalidError: t(
-          'Enter a valid numeric QQ account ID (e.g. 123456789).',
-          '请输入有效的纯数字 QQ 账号 ID（例如 123456789）。',
-        ),
-      };
-    case 'local':
-      return {
-        placeholder: t('e.g. main', '例如 main'),
-        help: t(
-          'Short label using letters, digits, "_" or "-" to identify this local chat profile (e.g. main).',
-          '用字母、数字、“_”或“-”组成的简短标识，用于区分本地对话身份（例如 main）。',
-        ),
-        invalidError: t(
-          'Use 1–32 letters, digits, "_" or "-" (e.g. main).',
-          '请使用 1–32 位字母、数字、“_”或“-”（例如 main）。',
-        ),
-      };
-    case 'bilibili':
-      return {
-        placeholder: t('e.g. 12345678 (optional)', '例如 12345678（可选）'),
-        help: t(
-          'Optional Bilibili UID from space.bilibili.com/<UID>. Leave blank for anonymous browsing.',
-          '可选的 B 站 UID（个人空间链接 space.bilibili.com/<UID> 中的数字）；匿名浏览可留空。',
-        ),
-        invalidError: t(
-          'Enter a numeric Bilibili UID (e.g. 12345678).',
-          '请输入纯数字 B 站 UID（例如 12345678）。',
-        ),
-      };
-    case 'xiaohongshu':
-      return {
-        placeholder: t('Optional account label', '可选账号标识'),
-        help: t(
-          'Optional identifier for your signed-in Xiaohongshu account; leave blank if using a single default account.',
-          '可选的小红书账号标识；仅使用单个默认账号时可留空。',
-        ),
-        invalidError: t(
-          'Enter a valid Xiaohongshu account identifier.',
-          '请输入有效的小红书账号标识。',
-        ),
-      };
-    default:
-      return {
-        placeholder: optional
-          ? t('Optional account identifier', '可选平台账号标识')
-          : t('Platform account identifier', '平台账号标识'),
-        help: optional
-          ? t('Leave blank for anonymous mode when supported; set to bind a specific platform account.', '支持匿名模式时可留空；填写后绑定对应的平台账号。')
-          : t(`Unique identifier for this ${platform || 'platform'} account.`, `同一 ${platform || '平台'} 下唯一的账号标识。`),
-        invalidError: t(
-          `Account ID format is not valid for platform "${platform}".`,
-          `${platform || '该平台'} 账号 ID 格式不正确，请检查输入。`,
-        ),
-      };
+  const account = management?.account;
+  if (account) {
+    return {
+      placeholder: t(account.placeholder.en, account.placeholder.zh),
+      help: t(account.help.en, account.help.zh),
+      invalidError: t(account.invalidError.en, account.invalidError.zh),
+    };
   }
+  return {
+    placeholder: optional ? t('Optional account identifier', '可选平台账号标识') : t('Platform account identifier', '平台账号标识'),
+    help: optional
+      ? t('Leave blank for anonymous mode when supported.', '支持匿名模式时可留空。')
+      : t(`Unique identifier for this ${platform || 'platform'} account.`, `同一 ${platform || '平台'} 下唯一的账号标识。`),
+    invalidError: t(`Check the account ID format for ${platform || 'this platform'}.`, `${platform || '该平台'} 账号 ID 格式不正确，请检查输入。`),
+  };
 }
 
 export function generateShortObjectId(row = {}, existingIds = [], idProp = {}) {
@@ -195,44 +98,23 @@ export const categoryIcon = cat => ({
   bridge: 'connection',
 })[cat] ?? 'apps';
 
-export const APP_ZH_META = {
-  'qq-bot': ['QQ 官方机器人 (QQ Bot)', '通过腾讯官方 QQ 机器人开放平台 API（WebSocket 长连接或 Ed25519 Webhook 回调，兼容第三方 QQ Bot 网关）接入 QQ 群聊、单聊与频道。'],
-  telegram: ['Telegram', '通过 Telegram Bot API HTTP、文件上传与可选长轮询接入机器人账号。'],
-  discord: ['Discord', '通过 Discord Gateway v10 与 REST API v10 接入机器人账号。'],
-  drawing: ['图像生成 (Drawing)', '通过兼容 OpenAI 的接口生成图片，或基于参考图编辑图片。'],
-  gallery: ['作品画廊 (Gallery)', '持久化管理数字生命自己创作的画作，支持语义/关键词检索与跨平台复用。'],
-  'web-reader': ['网页阅读 (Web Reader)', '提取公开网页的正文、元数据和图片链接，按页阅读 Markdown。'],
-  'web-search': ['联网搜索 (Web Search)', '通过 DeepSeek、自建 SearXNG、Tavily、博查或 Brave 搜索公开网页，可设置请求频率和每日限额。'],
-  bilibili: ['B 站', '搜索、查看关注 UP 主动态并阅读视频简介、字幕和评论，分段观看视频，支持登录账号点赞/收藏及分享到 Discord、Telegram 或 QQ。'],
-  xiaohongshu: ['小红书', '通过已登录的 xiaohongshu-mcp 搜索、图文一起阅读、解析短链、分段观看视频笔记，支持原生点赞/收藏并向 Discord、Telegram 或 QQ 分享链接。'],
-  rss: ['RSS 订阅', '浏览 RSS、Atom 和 JSON Feed，分页阅读公开文章，在本地收藏并向聊天应用分享链接。'],
-  youtube: ['YouTube', '浏览公开频道，阅读视频简介、章节与字幕，在本地收藏并分享链接。可选启用搜索、热评和分段观看。'],
-  music: ['音乐与歌词', '搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与跨平台聊天分享。'],
-  'voice-tts': ['自定义语音合成 (Voice TTS)', '通过兼容 OpenAI 的 /audio/speech 接口异步合成自定义语音，维护本地语音库，试听后发送到 Discord、Telegram 或 QQ。'],
-  workspace: ['个人工作区 (Workspace)', '在独立目录中保存和整理 Markdown 笔记、草稿和长期项目文件。'],
-  'local-chat': ['本地对话 (Local Chat)', '无需外部平台，直接在本地私聊或模拟群聊。'],
-  'mcp-bridge': ['MCP 桥接 (MCP Bridge)', '将外部 MCP 服务端（HTTP 或 stdio）接入为受管工具。'],
-};
-
-export function localizeApp(appId, name, description) {
-  const zh = APP_ZH_META[appId];
-  if (!zh) return { name, description };
+export function localizeApp(appId, name, description, management = bundled[appId]) {
   return {
-    name: name ? t(name, zh[0]) : t(appId, zh[0]),
-    description: description ? t(description, zh[1]) : description,
+    name: management?.nameZh ? t(name ?? appId, management.nameZh) : name,
+    description: management?.descriptionZh ? t(description ?? '', management.descriptionZh) : description,
   };
 }
 
 export function localizeManifest(appId, manifest) {
   if (!manifest) return manifest;
-  const loc = localizeApp(appId, manifest.name, manifest.description);
-  return { ...manifest, name: loc.name, description: loc.description };
+  const management = manifest.management ?? bundled[appId];
+  return { ...manifest, management, ...localizeApp(appId, manifest.name, manifest.description, management) };
 }
 
-export function qqIpHint(value) {
-  return String(value).includes('40023002')
-    ? t('40023002 · Check the public outbound IP allowlist in QQ Open Platform.', '40023002 · 请检查 QQ 开放平台的公网出口 IP 白名单。')
-    : '';
+export function setupHint(id, value) {
+  const known = forms[id]?.errorHints;
+  const code = known && Object.keys(known).find(key => String(value).includes(key));
+  return code ? t(...known[code]) : '';
 }
 
 export function ParticipationLink({ app, instanceId, beforeCreate = false }) {

@@ -1,3 +1,4 @@
+import { bundled } from '../bundled-management.mjs';
 import { credentialReady } from '../../oauth-store.js';
 import { existsSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -65,6 +66,21 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory.trim() : 'apps',
     );
     const registry = createConfigAppRegistry(appsDir);
+    // Only label metadata goes in the overview, never settings or credentials.
+    const bindings = new Map(Object.entries(config?.apps ?? {}).map(([instanceId, app]) => [instanceId, app.app]));
+    if (config) for (const entry of registry.list()) {
+      if (!entry.traits.multiInstance && entry.manifest.defaultEnabled && !bindings.has(entry.id)) bindings.set(entry.id, entry.id);
+    }
+    const instanceMeta = [...bindings].map(([instanceId, appId]) => {
+      const entry = registry.get(appId);
+      const declarations = entry?.manifest.management;
+      const metadata = { instanceId, appId };
+      if (!entry || !declarations) return metadata;
+      const { label, operations } = declarations;
+      const fallback = Object.hasOwn(bundled, appId) ? bundled[appId] : undefined;
+      if (fallback && JSON.stringify([label, operations]) === JSON.stringify([fallback.label, fallback.operations])) return metadata;
+      return { ...metadata, singleton: !entry.traits.multiInstance, management: { label, operations } };
+    });
     const localChatEntry = registry.get(DEFAULT_LOCAL_CHAT_APP_ID);
     const localChatInstalled = Boolean(localChatEntry);
     const localChatInstances = summarizeLocalChatInstances(config?.apps ?? raw.apps, registry);
@@ -89,6 +105,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     const ready = Boolean(config && personaExists && modelReady && hasEnabledChat && info.daemonRunning);
 
     return {
+      instanceMeta,
       configExists,
       configValid: Boolean(config),
       personaExists,
@@ -137,7 +154,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     const secrets = errors.length ? ctx.allKnownSecrets({ raw, config }, credentials) : [];
     const runtimeErrors = errors.map(({ at, source, message, ...context }) => ({ at, source, ...diagnoseError(message, secrets, context) }));
     const budget = ctx.reader().budget(config, ctx.pricing().read());
-    const onboarding = onboardingSummary(raw, config, {
+    const { instanceMeta, ...onboarding } = onboardingSummary(raw, config, {
       daemonRunning: running,
       personaPath: personaFile,
       credentials,
@@ -158,8 +175,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       },
       daemon: { running, pid, startedAt, changed },
       // A pending config edit may give an existing tool namespace a different meaning.
-      instanceMeta: config && !changed.includes('config')
-        ? Object.entries(config.apps).map(([instanceId, instance]) => ({ instanceId, appId: instance.app })) : [],
+      instanceMeta: changed.includes('config') ? [] : instanceMeta,
       service: service && 'lastError' in service && service.lastError
         ? { ...service, lastError: safeDetail(service.lastError, secrets) } : service,
       runtimeErrors, budget,

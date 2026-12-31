@@ -2,9 +2,42 @@
   "id": "telegram",
   "apiVersion": 3,
   "name": "Telegram",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Connect a Telegram Bot via the Telegram Bot API (HTTP, multipart uploads, and optional long polling).",
+  "management": {
+    "nameZh": "Telegram",
+    "descriptionZh": "通过 Telegram Bot API HTTP、文件上传与可选长轮询接入机器人账号。",
+    "label": { "en": "Telegram", "zh": "Telegram" },
+    "operations": {
+      "getChat": { "en": "View chat", "zh": "查看会话" },
+      "sendMessage": { "en": "Send message", "zh": "发送消息" },
+      "sendPhoto": { "en": "Send photo", "zh": "发送照片" },
+      "sendSticker": { "en": "Send sticker", "zh": "发送贴纸" },
+      "sendVoice": { "en": "Send voice message", "zh": "发送语音" },
+      "sendDocument": { "en": "Send file", "zh": "发送文件" },
+      "sendVideo": { "en": "Send video", "zh": "发送视频" },
+      "setMessageReaction": { "en": "React to message", "zh": "回应消息" },
+      "editMessageText": { "en": "Edit message", "zh": "编辑消息" },
+      "deleteMessage": { "en": "Delete message", "zh": "删除消息" },
+      "getMe": { "en": "View account", "zh": "查看当前账号" },
+      "forwardMessage": { "en": "Forward message", "zh": "转发消息" },
+      "sendAudio": { "en": "Send audio", "zh": "发送音频" }
+    },
+    "account": {
+      "placeholder": { "en": "e.g. 123456789", "zh": "例如 123456789" },
+      "help": { "en": "Numeric Telegram Bot ID — the digits before \":\" in the token from @BotFather (e.g. 123456789 in 123456789:AAH…).", "zh": "纯数字 Telegram 机器人 ID，即 @BotFather 所给令牌中冒号“:”前的数字（如 123456789:AAH… 中的 123456789）。" },
+      "invalidError": { "en": "Enter the numeric Telegram Bot ID before \":\" in your token (e.g. 123456789).", "zh": "请输入纯数字 Telegram 机器人 ID（令牌冒号前的数字，例如 123456789）。" },
+      "secretPlaceholder": { "en": "e.g. 123456789:AAH… (from @BotFather)", "zh": "例如 123456789:AAH…（从 @BotFather 获取）" }
+    },
+    "fieldsZh": {
+      "url": { "title": "Telegram API 地址", "description": "默认为 https://api.telegram.org。" },
+      "maxFileBytes": { "title": "上传大小上限", "description": "单个本地文件的最大字节数。" },
+      "receive": { "title": "更新接收方式", "description": "polling 为长轮询拉取，manual 由显式 getUpdates 调用拉取。" },
+      "pollTimeoutSeconds": { "title": "长轮询超时（秒）", "description": "getUpdates 默认等待 30 秒。" }
+    }
+  },
   "category": "chat",
+  "chatPresentation": { "label": "Telegram" },
   "apiVersionLabel": "@grammyjs/types 5.0.0",
   "catalogFile": "catalog.json",
   "defaultEnabled": false,

@@ -134,9 +134,16 @@ export class TelegramClient {
         const path = item.file.startsWith('file:') ? fileURLToPath(item.file) : item.file;
         let bytes: Buffer;
         try {
-          const info = await stat(path);
-          if (!info.isFile() || info.size > this.maxFileBytes) throw new Error('size');
-          bytes = await readFile(path, { signal });
+          if (path.startsWith('base64://')) {
+            const data = path.slice('base64://'.length);
+            if (!data || data.length > 4 * Math.ceil(this.maxFileBytes / 3)) throw new Error('size');
+            bytes = Buffer.from(data, 'base64');
+            if (bytes.toString('base64') !== data) throw new Error('encoding');
+          } else {
+            const info = await stat(path);
+            if (!info.isFile() || info.size > this.maxFileBytes) throw new Error('size');
+            bytes = await readFile(path, { signal });
+          }
           if (bytes.length > this.maxFileBytes) throw new Error('size');
         } catch {
           throw new ActionNotDispatchedError('Cannot read this upload, or it exceeds the configured file limit.');
@@ -145,7 +152,7 @@ export class TelegramClient {
         form.append(
           name,
           new Blob([new Uint8Array(bytes)], { type: typeof item.contentType === 'string' ? item.contentType : 'application/octet-stream' }),
-          typeof item.filename === 'string' ? item.filename : path.split('/').at(-1)!,
+          typeof item.filename === 'string' ? item.filename : path.startsWith('base64://') ? 'upload.bin' : path.split('/').at(-1)!,
         );
         return `attach://${name}`;
       }

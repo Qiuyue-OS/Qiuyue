@@ -467,7 +467,7 @@ test('built-in Discord events map canonical conversations, addressing, ambient/e
     assert.equal(reactAdd.source?.addressed, false);
     assert.ok(events.some(ev => ev.kind === 'notice:reaction_remove' && ev.source?.attention === 'ambient'));
     assert.ok(events.some(ev => ev.kind === 'notice:message_update'));
-    assert.ok(events.some(ev => ev.kind === 'notice:message_delete' && ev.source?.attention === 'ambient'));
+    assert.ok(events.some(ev => ev.kind === 'notice:message_delete' && ev.source?.attention === 'normal' && ev.source?.message?.type === 'retract'));
     const typing = events.find(ev => ev.kind === 'notice:typing')!;
     assert.equal(typing.source?.attention, 'ambient');
     assert.equal(typing.source?.ephemeral, true);

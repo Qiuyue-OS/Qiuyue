@@ -64,7 +64,7 @@ test('importing the Apps entry leaves dialog code out of the initial module grap
   `], { encoding: 'utf8' });
   assert.match(loaded, /pages\/apps\.js/);
   assert.doesNotMatch(loaded, /pages\/apps\/(?:instance-form|schema|account-fields|delete|permissions|view|workspace-file)\.js/);
-  assert.doesNotMatch(loaded, /\/(?:bot-checks|qq-qr|uqr)\.js/);
+  assert.doesNotMatch(loaded, /\/(?:bot-checks|account-qr|uqr)\.js/);
 });
 
 test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from hardcoded character copy', () => {

@@ -1,3 +1,5 @@
+import { discordMessages } from './messages.js';
+import manifest from './app.json' with { type: 'json' };
 import { fileURLToPath } from 'node:url';
 import {
   ActionNotDispatchedError,
@@ -66,7 +68,9 @@ export const DISCORD_MANIFEST: AppManifest = {
   id: 'discord',
   apiVersion: 3,
   name: 'Discord',
-  version: '1.0.1',
+  version: manifest.version,
+  management: manifest.management,
+  chatPresentation: manifest.chatPresentation,
   description: 'Connect a Discord Bot via Gateway v10 and REST API v10.',
   category: 'chat',
   apiVersionLabel: DISCORD_API_VERSION,
@@ -410,7 +414,7 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
             ...(messageId ? { messageId } : {}),
             own: false,
             addressed: false,
-            attention: 'ambient',
+            attention: messageId ? 'normal' : 'ambient',
           });
           return;
         }
@@ -459,6 +463,8 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
         }
       };
 
+      ctx.resources?.fields(['files.*', 'files.*.file', 'file', 'attachments.*.file']);
+      ctx.messages?.(discordMessages(accountId));
       ctx.catalog({
         version: DISCORD_API_VERSION,
         ...(staticCatalog.source ? { source: staticCatalog.source } : {}),

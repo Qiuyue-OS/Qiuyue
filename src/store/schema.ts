@@ -171,6 +171,11 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, importance INTEGER NOT NULL, subjects TEXT NOT NULL, conversations_json TEXT NOT NULL, fictional INTEGER NOT NULL, supersedes TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, scope TEXT, description TEXT);
     CREATE TABLE IF NOT EXISTS sources(owner_id TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(owner_id,source_id));
     CREATE INDEX IF NOT EXISTS source_dependents ON sources(source_id);
+    CREATE TABLE IF NOT EXISTS app_resources(
+      id TEXT PRIMARY KEY, app TEXT NOT NULL, instance TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL,
+      origins TEXT NOT NULL, state TEXT, event_id TEXT UNIQUE, media BLOB, mime TEXT, filename TEXT
+    );
+    CREATE INDEX IF NOT EXISTS app_resource_jobs ON app_resources(instance,app) WHERE event_id IS NULL;
     CREATE TABLE IF NOT EXISTS event_derivations(derived_id TEXT NOT NULL, origin_id TEXT NOT NULL, PRIMARY KEY(derived_id,origin_id));
     CREATE INDEX IF NOT EXISTS event_derivations_origin ON event_derivations(origin_id);
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, title, content, tokenize='trigram');
@@ -187,8 +192,15 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS tombstones(source_key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS wakes(id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, due_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', rest INTEGER NOT NULL DEFAULT 0, watch TEXT);
     CREATE TABLE IF NOT EXISTS pursuits(id TEXT PRIMARY KEY, title TEXT NOT NULL, progress TEXT NOT NULL, fictional INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT, chat_action INTEGER);
+    CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT, chat_action INTEGER, media_refs TEXT);
     CREATE INDEX IF NOT EXISTS action_fingerprint ON actions(fingerprint,status);
+    CREATE TABLE IF NOT EXISTS action_messages(action_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS sent_message_ids(action_id TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY(action_id,message_id));
+    CREATE INDEX IF NOT EXISTS sent_by_id ON sent_message_ids(message_id,action_id);
+    CREATE TRIGGER IF NOT EXISTS remove_action_messages AFTER DELETE ON actions BEGIN
+      DELETE FROM action_messages WHERE action_id=old.id;
+      DELETE FROM sent_message_ids WHERE action_id=old.id;
+    END;
     CREATE TABLE IF NOT EXISTS action_triggers(action_id TEXT NOT NULL, event_id TEXT NOT NULL, PRIMARY KEY(action_id,event_id));
     CREATE TABLE IF NOT EXISTS action_resolutions(
       id TEXT PRIMARY KEY, action_id TEXT NOT NULL, before_status TEXT NOT NULL, after_status TEXT NOT NULL,
@@ -218,6 +230,7 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
   if (!eventCols.some(col => col.name === 'failure_category')) db.exec('ALTER TABLE events ADD COLUMN failure_category TEXT');
   if (!eventCols.some(col => col.name === 'quarantined_at')) db.exec('ALTER TABLE events ADD COLUMN quarantined_at INTEGER');
   const actionCols = db.prepare("PRAGMA table_info('actions')").all();
+  if (!actionCols.some(col => col.name === 'media_refs')) db.exec('ALTER TABLE actions ADD COLUMN media_refs TEXT');
   if (!actionCols.some(col => col.name === 'chat_action')) db.exec('ALTER TABLE actions ADD COLUMN chat_action INTEGER');
   const wakeCols = db.prepare("PRAGMA table_info('wakes')").all() as { name: string }[];
   if (!wakeCols.some(col => col.name === 'watch')) db.exec('ALTER TABLE wakes ADD COLUMN watch TEXT');

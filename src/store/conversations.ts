@@ -1,3 +1,6 @@
+import { bindMessage, projectReceipt, readActionMessage, wrappedQuotes, writeActionMessage, type MessageDispatch } from './messages.js';
+import { receiptReader } from './receipts.js';
+import { stripForgotten } from './quotes.js';
 import type { FailureCategory } from '../attention-health.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Action, EnvironmentEvent } from '../domain.js';
@@ -12,7 +15,7 @@ import {
   readLatestSender,
   recordFilter,
 } from './queries.js';
-import { drawingMedia } from './drawing-provenance.js';
+import { declaredMedia, drawingMedia } from './drawing-provenance.js';
 import { sentMessageIds, withoutForgottenQuotes } from './quotes.js';
 import { actionFingerprint, characters, json, makeId, parse, REST_IDLE_MS, restFollowUpSql, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
@@ -331,9 +334,9 @@ export class ConversationStore {
   constructor(private readonly host: StoreConversationHost) {}
   private get db() { return this.host.db; }
 
-  latestGroupMessage(conversation: string): number | undefined {
-    const row = this.db.prepare(`SELECT coalesce(json_extract(source,'$.messageId'), json_extract(payload,'$.message_id')) AS message_id FROM events WHERE conversation_ref=? AND kind='message' ORDER BY at DESC LIMIT 1`).get(conversation);
-    return row?.message_id == null ? undefined : Number(row.message_id);
+  latestGroupMessage(conversation: string): string | undefined {
+    const row = this.db.prepare(`SELECT coalesce(json_extract(source,'$.messageId'), json_extract(payload,'$.message_id')) AS message_id FROM events WHERE conversation_ref=? AND kind='message' ORDER BY at DESC,rowid DESC LIMIT 1`).get(conversation);
+    return row?.message_id == null ? undefined : String(row.message_id);
   }
 
   /** Conversations with messages from others that review has not read yet, bounded by lookback window and per-conversation cap. */
@@ -396,8 +399,8 @@ export class ConversationStore {
     const filter = recordFilter(conversation);
     const textId = String(messageId);
     const numericId = Number(messageId);
-    const row = Number.isFinite(numericId)
-      ? this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND kind='message' AND (json_extract(source,'$.messageId')=? OR json_extract(payload,'$.message_id')=?) ORDER BY at DESC LIMIT 1`).get(filter.target, textId, numericId)
+    const row = Number.isSafeInteger(numericId) && String(numericId) === textId
+      ? this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND kind='message' AND (json_extract(source,'$.messageId')=? OR (json_extract(source,'$.messageId') IS NULL AND json_extract(payload,'$.message_id')=?)) ORDER BY at DESC LIMIT 1`).get(filter.target, textId, numericId)
       : this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND kind='message' AND json_extract(source,'$.messageId')=? ORDER BY at DESC LIMIT 1`).get(filter.target, textId);
     return row ? readEventRow(row) : undefined;
   }
@@ -405,22 +408,11 @@ export class ConversationStore {
   private sentReceipts(messageId: string | number, account: PlatformIdentity, conversation?: string) {
     const prefix = `${account.platform}:${encodeURIComponent(account.accountId)}:`;
     if (conversation !== undefined && !conversation.startsWith(prefix)) return [];
-    const target = conversation === undefined ? 'instr(a.conversation, ?)=1' : 'a.conversation=?';
-    const numericId = Number(messageId);
-    const params = [String(messageId), Number.isFinite(numericId) ? numericId : null, conversation ?? prefix];
-    // Preserve the indexed lookup for normal receipts. Only an audited success
-    // authorizes reading a message ID inside an original, unconfirmed response.
-    return this.db.prepare(`SELECT a.source_ids FROM actions a
-      WHERE a.status='success' AND json_extract(a.result,'$.message_id') IN (?,?) AND ${target}
-      UNION ALL
-      SELECT a.source_ids FROM action_resolutions r JOIN actions a ON a.id=r.action_id
-      WHERE r.after_status='success' AND a.status='success'
-        AND json_extract(a.result,'$.originalResult.message_id') IN (?,?) AND ${target}`)
-      .all(...params, ...params);
+    return receiptReader(this.db).find(String(messageId), 'success', { conversation, prefix });
   }
 
-  sentMessage(messageId: string | number, account: PlatformIdentity): boolean {
-    return this.sentReceipts(messageId, account).length > 0;
+  sentMessage(messageId: string | number, account: PlatformIdentity, conversation?: string): boolean {
+    return this.sentReceipts(messageId, account, conversation).length > 0;
   }
 
   /** Return canonical `source_ids` recorded on successful send actions matching a sent message ID within `account` (and optional `conversation`). */
@@ -546,7 +538,7 @@ export class ConversationStore {
     return Object.fromEntries(rows.map(row => [String(row.kind), Number(row.at)]));
   }
 
-  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string, chatAction?: boolean): { action: Action; fresh: boolean } {
+  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string, chatAction?: boolean, message?: MessageDispatch, mediaFields?: ReadonlySet<string>): { action: Action; fresh: boolean } {
     if (conversation) requireConversationRef(conversation);
     return this.host.transaction(() => {
       const fingerprint = actionFingerprint(kind, args);
@@ -564,9 +556,20 @@ export class ConversationStore {
       if (hourlyLimit != null && this.hourlyActions() >= hourlyLimit) throw new Error('The external action rate limit has been reached.');
       const actionId = makeId('a');
       // The fingerprint keeps the call as made; the ledger keeps it without the words of a forgotten message it quotes.
-      const kept = withoutForgottenQuotes(this.db, conversation, args) ?? args;
-      this.db.prepare('INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation,chat_action) VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null, chatAction === undefined ? null : Number(chatAction));
-      for (const work of drawingMedia(kept)) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(actionId, work);
+      const meta = bindMessage(message, conversation);
+      const stripped = meta && stripForgotten(this.db, conversation, meta.instance, args, meta.quotes);
+      const kept = meta ? stripped?.kept ?? args : withoutForgottenQuotes(this.db, conversation, args) ?? args;
+      if (meta) {
+        chatAction = meta.effect !== 'other';
+        if (stripped) meta.quotes = stripped.remaining;
+        writeActionMessage(this.db, actionId, meta);
+      }
+      const media = mediaFields ? [...declaredMedia(kept, mediaFields)] : drawingMedia(kept);
+      this.db.prepare(`INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,
+        created_at,conversation,chat_action,media_refs) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+        .run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null,
+          chatAction === undefined ? null : Number(chatAction), mediaFields ? json(media) : null);
+      for (const work of media) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(actionId, work);
       for (const trigger of triggers) this.db.prepare('INSERT OR IGNORE INTO action_triggers VALUES (?,?)').run(actionId, trigger);
       const action = readActionRow(this.db.prepare('SELECT * FROM actions WHERE id=?').get(actionId)!);
       this.host.notify({ kind: 'action', action }); return { action, fresh: true };
@@ -574,20 +577,67 @@ export class ConversationStore {
   }
 
   /** A wrapper can discover its actual delivery operation only immediately before dispatch. */
-  markChatDispatch(actionId: string) {
-    this.db.prepare("UPDATE actions SET chat_action=1 WHERE id=? AND status='pending'").run(actionId);
+  markChatDispatch(actionId: string, binding?: MessageDispatch, chat?: string, params?: Record<string, unknown>) {
+    if (!binding) {
+      this.db.prepare("UPDATE actions SET chat_action=1 WHERE id=? AND status='pending'").run(actionId);
+      return;
+    }
+    this.host.transaction(() => {
+      const row = this.db.prepare("SELECT args,conversation FROM actions WHERE id=? AND status='pending' AND coalesce(json_extract(result,'$.redacted'),0)=0").get(actionId);
+      if (!row) throw new Error('Message dispatch is no longer pending.');
+      const conversation = chat ?? (row.conversation == null ? undefined : String(row.conversation));
+      const metadata = bindMessage(binding, conversation)!;
+      const args = parse<Record<string, unknown>>(row.args);
+      metadata.quotes = wrappedQuotes(metadata.quotes, params, args);
+      const stripped = stripForgotten(this.db, conversation, metadata.instance, args, metadata.quotes);
+      if (stripped) metadata.quotes = stripped.remaining;
+      writeActionMessage(this.db, actionId, metadata);
+      this.db.prepare('UPDATE actions SET chat_action=?,conversation=?,args=? WHERE id=?')
+        .run(Number(metadata.effect !== 'other'), conversation ?? null, stripped ? json(stripped.kept) : row.args!, actionId);
+    });
   }
 
-  finishAction(actionId: string, status: Action['status'], result: unknown, conversation?: string) {
+  finishAction(actionId: string, status: Action['status'], result: unknown, conversation?: string, binding?: MessageDispatch) {
+    // Never execute an App callback with a database write transaction open.
+    let receipt: ReturnType<typeof projectReceipt> | undefined;
+    try { if (binding && status !== 'failed') receipt = projectReceipt(binding, result); }
+    catch {
+      // Do not store a potentially unredactable copy if its projection failed.
+      result = { redacted: true };
+      this.host.log('app_error', { instance: binding?.instance, message: 'Invalid message receipt projection.' });
+    }
+    const commit = () => this.commitOutcome(actionId, status, result, conversation, binding, receipt);
+    return this.db.isTransaction ? commit() : this.host.transaction(commit);
+  }
+
+  private commitOutcome(actionId: string, status: Action['status'], result: unknown, conversation?: string,
+    binding?: MessageDispatch, receipt?: ReturnType<typeof projectReceipt>) {
     const existing = this.db.prepare('SELECT args,result,conversation FROM actions WHERE id=?').get(actionId);
     const redacted = existing?.result && parse<{ redacted?: boolean }>(existing.result)?.redacted;
     const chat = conversation ?? (existing?.conversation == null ? undefined : String(existing.conversation));
-    const kept = redacted ? { redacted: true } : withoutForgottenQuotes(this.db, chat, result, existing ? parse<unknown>(existing.args) : undefined) ?? result;
+    const saved = readActionMessage(this.db, actionId);
+    const meta = binding ? bindMessage(binding, chat) : saved;
+    let kept: unknown = redacted ? { redacted: true } : result;
+    if (meta && !redacted) {
+      meta.quotes = saved?.quotes ?? [];
+      if (receipt) {
+        const stripped = stripForgotten(this.db, chat, meta.instance, result, receipt.quotes);
+        if (stripped) kept = stripped.kept;
+        meta.resultQuotes = stripped?.remaining ?? receipt.quotes;
+        meta.ids = [...(receipt.ids ?? [])];
+      }
+    } else if (!redacted) {
+      kept = withoutForgottenQuotes(this.db, chat, result, existing ? parse<unknown>(existing.args) : undefined) ?? result;
+    }
     // A late callback must not overwrite an audited resolution.
     const updated = this.db.prepare(`UPDATE actions SET status=?,result=?,conversation=coalesce(?,conversation)
       WHERE id=? AND NOT EXISTS (SELECT 1 FROM action_resolutions WHERE action_id=actions.id)`)
       .run(status, json(kept), conversation ?? null, actionId);
     if (!updated.changes) return;
+    if (meta && !redacted) {
+      writeActionMessage(this.db, actionId, meta);
+      this.db.prepare('UPDATE actions SET chat_action=? WHERE id=?').run(Number(meta.effect !== 'other'), actionId);
+    }
     const action = this.actionById(actionId);
     // Only renew an existing interruption. Saying goodnight cannot undo resume_rest,
     // whichever tool ran first. Unknown outcomes and administrative actions do not count.

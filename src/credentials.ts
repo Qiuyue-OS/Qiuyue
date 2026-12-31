@@ -10,10 +10,10 @@ import { CREDENTIAL_ENV_PATTERN } from './app-manifest.js';
 import {
   AppRegistry,
   type AppCredentialReference,
+  type AppRegistryEntry,
   type InstanceCredentialHint,
 } from './app-registry.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
-import { defaultWebSearchTokenEnv, WEB_SEARCH_PROVIDER_TOKEN_ENVS } from './apps/web-search/index.js';
 
 export type CredentialReader = ((name: string) => string | undefined) & { readonly oauthFile?: string };
 export type RedactionSecrets = readonly string[] | (() => readonly string[]);
@@ -298,11 +298,6 @@ export interface CredentialConfigShape {
   apps?: Record<string, boolean | InstanceCredentialHint>;
 }
 
-const SINGLETON_FALLBACK_TOKEN_ENVS: Readonly<Record<string, string>> = Object.freeze({
-  drawing: 'MODEL_API_KEY',
-  'web-search': 'DEEPSEEK_API_KEY',
-});
-
 function credentialRegistry(appsDirectory?: string) {
   return new AppRegistry({
     builtins: createStaticBuiltinRegistrations(),
@@ -320,38 +315,7 @@ export function appCredentialReferences(
   options: { enabledOnly?: boolean } = {},
 ): AppCredentialReference[] {
   const effectiveRegistry = registry ?? credentialRegistry(config.appsDirectory);
-  const instances = config.apps ?? {};
-  const refs = effectiveRegistry.credentialReferences(instances, options);
-  const seen = new Set(refs.map(ref => `${ref.name}\0${ref.appId}\0${ref.instanceId ?? ''}\0${ref.source}\0${ref.field ?? ''}`));
-
-  // Include built-in non-account singletons' default token env fallback (e.g. drawing -> MODEL_API_KEY, web-search -> provider default).
-  for (const [appId, defaultFallbackEnv] of Object.entries(SINGLETON_FALLBACK_TOKEN_ENVS)) {
-    const raw = instances[appId];
-    const hint: InstanceCredentialHint | undefined =
-      typeof raw === 'boolean' ? { enabled: raw } : (raw ?? undefined);
-    const defaultEnabled = effectiveRegistry.get(appId)?.manifest.defaultEnabled === true;
-    const enabled = hint === undefined ? defaultEnabled : hint.enabled !== false;
-    const includeFallback = options.enabledOnly ? enabled : (hint === undefined || hint.enabled !== false);
-    const fallbackEnv =
-      appId === 'web-search'
-        ? defaultWebSearchTokenEnv(hint?.settings?.provider)
-        : defaultFallbackEnv;
-    const hasExplicit = refs.some(ref => ref.appId === appId && (ref.instanceId === appId || ref.instanceId === undefined));
-    if (!hasExplicit && includeFallback) {
-      const entry: AppCredentialReference = {
-        name: fallbackEnv,
-        appId,
-        ...(raw !== undefined ? { instanceId: appId } : {}),
-        source: 'account-default',
-      };
-      const key = `${entry.name}\0${entry.appId}\0${entry.instanceId ?? ''}\0${entry.source}\0`;
-      if (!seen.has(key)) {
-        seen.add(key);
-        refs.push(entry);
-      }
-    }
-  }
-  return refs;
+  return effectiveRegistry.credentialReferences(config.apps, options);
 }
 
 /** Every credential referenced by effective configuration, including model roles, embedding, webui, and all discovered/configured Apps. */
@@ -380,12 +344,22 @@ export function explicitAppCredentialNames(apps: unknown): string[] {
   return [...names];
 }
 
-function redactionNames(config: CredentialConfigShape, registry?: AppRegistry) {
+export function declaredFallbackCredentialNames(entries: readonly AppRegistryEntry[]): string[] {
+  const names = new Set<string>();
+  for (const entry of entries) {
+    const { credential, account } = entry.traits;
+    for (const name of [account?.defaultTokenEnv, credential?.defaultEnv, ...Object.values(credential?.providerDefaultEnvs ?? {})]) {
+      if (name && CREDENTIAL_ENV_PATTERN.test(name)) names.add(name);
+    }
+  }
+  return [...names];
+}
+
+function redactionNames(config: CredentialConfigShape, registry = credentialRegistry(config.appsDirectory)) {
   return [
     ...credentialNames(config, registry),
     ...explicitAppCredentialNames(config.apps),
-    ...Object.values(SINGLETON_FALLBACK_TOKEN_ENVS),
-    ...Object.values(WEB_SEARCH_PROVIDER_TOKEN_ENVS),
+    ...declaredFallbackCredentialNames(registry.list()),
   ];
 }
 

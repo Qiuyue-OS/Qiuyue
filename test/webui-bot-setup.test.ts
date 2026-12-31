@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { setImmediate, setTimeout as delay } from 'node:timers/promises';
 import { readAppsLockfile } from '../src/app-pkg.js';
 import { Store } from '../src/store.js';
-import { QqOnboarding } from '../src/webui/qq-onboarding.js';
+import { AccountScans } from '../src/webui/account-scans.js';
+import { scan } from '../packages/qq-bot/account-setup.js';
 import { hash } from '../src/webui/files.js';
 import { deferCleanup } from './cleanup.js';
 import { deferred } from './helpers.js';
@@ -312,7 +313,7 @@ for (const failure of ['before write', 'changed secret', 'changed revision', 'ne
 }
 
 test('QQ five-minute deadline aborts the bind and terminal snapshots expire after one minute', async t => {
-  const onboarding = new QqOnboarding();
+  const onboarding = new AccountScans();
   const pending = deferred<Response>();
   let signal: AbortSignal | undefined;
   t.mock.method(globalThis, 'fetch', (url: string, init: RequestInit) => {
@@ -322,15 +323,15 @@ test('QQ five-minute deadline aborts the bind and terminal snapshots expire afte
   });
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1234 });
   let commits = 0;
-  const start = await onboarding.start(() => { commits++; throw Error(); });
+  const start = await onboarding.start(scan, () => { commits++; throw Error(); });
   t.mock.timers.tick(300_000);
   assert.equal(signal?.aborted, true);
   pending.resolve(json({ retcode: 0, data: { status: 2 } }));
   await setImmediate();
   assert.equal(commits, 0);
-  assert.deepEqual(onboarding.snapshot(start.id), { id: start.id, state: 'expired', code: 'timeout' });
+  assert.deepEqual(onboarding.snapshot(scan, start.id), { id: start.id, state: 'expired', code: 'timeout' });
   t.mock.timers.tick(60_000);
-  assert.equal(onboarding.snapshot(start.id), undefined);
+  assert.equal(onboarding.snapshot(scan, start.id), undefined);
 });
 
 test('QQ profile switch discards pending work, including a late result', async t => {

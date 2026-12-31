@@ -5,9 +5,9 @@ import { dirname, resolve } from 'node:path';
 import {
   CREDENTIAL_ENV_PATTERN,
   assertValidInstanceId,
-  assertValidSettings,
-  manifestCredentialFields,
-  mergeSettingsDefaults,
+  appSettings,
+  isCredentialRequired,
+  resolveAppCredential,
   normalizeToolPermissions,
   validateAccountId,
   validateToolPermissions,
@@ -16,18 +16,7 @@ import { AppRegistry } from './app-registry.js';
 import type { AppInstanceConfig, AppInstanceEntryConfig, AppsRuntimeConfig } from './app-manager.js';
 import { LEGACY_CONFIG_KEYS } from './apps-migration.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
-import {
-  DEFAULT_DRAWING_DIR,
-  DEFAULT_DRAWING_TOKEN_ENV,
-  drawingCredentialProblems,
-  validateDrawingEndpoint,
-} from './apps/drawing/index.js';
-import {
-  defaultWebSearchTokenEnv,
-  validateSearxngBaseUrl,
-  validateWebSearchUrl,
-  webSearchCredentialWarnings,
-} from './apps/web-search/index.js';
+import { DEFAULT_DRAWING_DIR } from './apps/drawing/index.js';
 import {
   coreCredentialFields,
   credentialPaths,
@@ -150,7 +139,7 @@ export interface Config {
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
   /** Recall by meaning, through an OpenAI-compatible /embeddings endpoint, optionally refined by a fast Stage-2 reranker. */
-  embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold: number; stickerLimit: number; timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig; searchRerank?: SearchRerankConfig };
+  embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold?: number; stickerLimit?: number; timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig; searchRerank?: SearchRerankConfig };
 }
 
 const ALLOWED_APP_INSTANCE_KEYS = new Set(['app', 'enabled', 'essential', 'accountId', 'tokenEnv', 'tools', 'settings']);
@@ -290,7 +279,8 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
         throw new Error(`apps.${instanceId}.tokenEnv must be an environment variable name.`);
       }
     }
-    const tokenEnv = (obj.tokenEnv as string | undefined) ?? traits.account?.defaultTokenEnv;
+    // A default must not become an explicit override above a declared settings alias.
+    const tokenEnv = (obj.tokenEnv as string | undefined) ?? (traits.credential ? undefined : traits.account?.defaultTokenEnv);
 
     let accountId: string | undefined;
     if (traits.account) {
@@ -323,45 +313,10 @@ function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record
     }
 
     const rawSettings = (obj.settings as Record<string, unknown> | undefined) ?? {};
-    const mergedSettings = mergeSettingsDefaults(entry.manifest.defaults, rawSettings);
-
-    if (entry.manifest.configSchema) {
-      if (enabled) {
-        assertValidSettings(entry.manifest.configSchema, mergedSettings, `apps.${instanceId}.settings`);
-      } else if (Object.keys(rawSettings).length > 0) {
-        // Still validate user-supplied settings on disabled instances except empty placeholder strings on disabled drawing.
-        const candidate =
-          entry.id === 'drawing'
-            ? {
-                ...mergedSettings,
-                ...(mergedSettings.baseUrl === '' ? { baseUrl: entry.manifest.defaults?.baseUrl } : {}),
-                ...(mergedSettings.model === '' ? { model: entry.manifest.defaults?.model } : {}),
-              }
-            : mergedSettings;
-        assertValidSettings(entry.manifest.configSchema, candidate, `apps.${instanceId}.settings`);
-      }
-    }
-
-    for (const credField of manifestCredentialFields(entry.manifest)) {
-      const fieldValue = mergedSettings[credField];
-      if (fieldValue !== undefined && (typeof fieldValue !== 'string' || !CREDENTIAL_ENV_PATTERN.test(fieldValue))) {
-        throw new Error(`apps.${instanceId}.settings.${credField} must be an environment variable name.`);
-      }
-    }
-
+    const mergedSettings = appSettings(entry.manifest, rawSettings, `apps.${instanceId}.settings`, enabled, base);
     if (enabled) {
-      if (entry.id === 'drawing') {
-        requireIndependentKey(tokenEnv ?? mergedSettings.apiKeyEnv, 'image generation or editing');
-        validateDrawingEndpoint(mergedSettings.baseUrl, mergedSettings.model);
-      } else if (entry.id === 'web-search') {
-        const provider = typeof mergedSettings.provider === 'string' ? mergedSettings.provider : 'deepseek';
-        if (provider === 'deepseek') validateWebSearchUrl(mergedSettings.searchUrl);
-        else if (provider === 'searxng') validateSearxngBaseUrl(mergedSettings.baseUrl);
-      }
-    }
-
-    if ((entry.id === 'drawing' || entry.id === 'gallery') && typeof mergedSettings.dir === 'string' && mergedSettings.dir.trim()) {
-      mergedSettings.dir = resolve(base, mergedSettings.dir.trim());
+      const { effective } = resolveAppCredential(entry.manifest, obj.tokenEnv, mergedSettings);
+      requireIndependentKey(effective, entry.manifest.name ?? entry.id);
     }
 
     normalized[instanceId] = {
@@ -410,32 +365,27 @@ export function appCredentials(
 
   for (const [instanceId, instance] of configuredApps) {
     if (!instance.enabled) continue;
-    if (instance.app === 'drawing') {
-      const tokenEnv =
-        instance.tokenEnv
-        ?? (typeof instance.settings.apiKeyEnv === 'string' && instance.settings.apiKeyEnv ? instance.settings.apiKeyEnv : undefined)
-        ?? DEFAULT_DRAWING_TOKEN_ENV;
-      problems.push(...drawingCredentialProblems({ enabled: true, tokenEnv }, credential));
-    } else if (instance.app === 'web-search') {
-      const provider = typeof instance.settings.provider === 'string' ? instance.settings.provider : undefined;
-      const tokenEnv =
-        instance.tokenEnv
-        ?? (typeof instance.settings.searchKeyEnv === 'string' && instance.settings.searchKeyEnv ? instance.settings.searchKeyEnv : undefined)
-        ?? defaultWebSearchTokenEnv(provider);
-      warnings.push(...webSearchCredentialWarnings({ enabled: true, provider, tokenEnv }, credential));
-    } else {
-      const account = effectiveRegistry.get(instance.app)?.traits.account;
-      const tokenEnv = instance.tokenEnv ?? account?.defaultTokenEnv;
-      if (!account || !tokenEnv) continue;
-      const token = credential(tokenEnv);
-      if (!token && account.tokenOptional) continue;
-      if (account.tokenFormat === 'id-token' && !/^[0-9]+:[A-Za-z0-9_-]+$/.test(token ?? '')) {
-        problems.push(ui(`Missing or invalid credential ${tokenEnv} for ${instanceId}.`, `缺少或无效的 ${instanceId} 凭据 ${tokenEnv}。`));
-      } else if (account.tokenFormat === 'non-empty' && !token?.trim()) {
-        problems.push(ui(`Missing credential ${tokenEnv} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${tokenEnv}。`));
-      } else if (!account.tokenFormat && account.required && !token) {
-        warnings.push(ui(`Missing credential ${tokenEnv} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${tokenEnv}。`));
-      }
+    const entry = effectiveRegistry.get(instance.app);
+    if (!entry) continue;
+    const { account, credential: spec } = entry.traits;
+    const { effective: name, policy, missingDiagnostic } = resolveAppCredential(entry.manifest, instance.tokenEnv, instance.settings);
+    const required = spec?.policy !== undefined && isCredentialRequired(policy, instance.essential ?? entry.traits.essential);
+    if (!name) {
+      if (required) problems.push(ui(`Configure a credential name for ${instanceId}.`, `请为 ${instanceId} 配置凭据名称。`));
+      continue;
+    }
+    const token = credential(name);
+    const missing = !token?.trim();
+    // Legacy account-only Apps keep their existing warning/error split.
+    if (!missing && account?.tokenFormat === 'id-token' && !/^[0-9]+:[A-Za-z0-9_-]+$/.test(token!)) {
+      problems.push(ui(`Invalid credential ${name} for ${instanceId}.`, `${instanceId} 的凭据 ${name} 无效。`));
+    } else if (missing) {
+      const accountRequired = spec?.policy === undefined && account && !account.tokenOptional;
+      const level = required || (accountRequired && account.tokenFormat) ? 'error'
+        : missingDiagnostic ?? (accountRequired && account.required ? 'warning' : undefined);
+      if (level) (level === 'error' ? problems : warnings).push(
+        ui(`Missing credential ${name} for ${instanceId}.`, `缺少 ${instanceId} 所需的凭据 ${name}。`),
+      );
     }
   }
 
@@ -653,8 +603,6 @@ export function loadConfig(path: string): Config {
       threshold: 0.65,
       searchThreshold: 0.55,
       limit: 3,
-      stickerThreshold: 0.65,
-      stickerLimit: 3,
       timeoutMs: 15_000,
       selfNames: [],
       ...raw.embedding,
@@ -759,12 +707,15 @@ export function loadConfig(path: string): Config {
     if (typeof embedding.model !== 'string' || !embedding.model.trim()) throw new Error('embedding.model must not be empty.');
   }
   for (const key of ['threshold', 'searchThreshold', 'stickerThreshold'] as const) {
+    if (key === 'stickerThreshold' && embedding[key] === undefined) continue;
     if (typeof embedding[key] !== 'number' || !(embedding[key] > 0 && embedding[key] < 1)) {
       throw new Error(`embedding.${key} must be between 0 and 1; calibrate it for the embedding model.`);
     }
   }
   for (const key of ['limit', 'stickerLimit'] as const) {
-    if (!Number.isSafeInteger(embedding[key]) || embedding[key] <= 0 || embedding[key] > 20) {
+    const value = embedding[key];
+    if (key === 'stickerLimit' && value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > 20) {
       throw new Error(`embedding.${key} must be an integer from 1 to 20.`);
     }
   }

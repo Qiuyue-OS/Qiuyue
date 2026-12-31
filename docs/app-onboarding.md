@@ -1,0 +1,71 @@
+# App labels and account setup
+
+Apps can provide the text shown in the management shell through the optional
+`management` field in `app.json`. The shell validates this data during static
+discovery and can use it while the daemon is stopped. It does not import the
+installed package's entry point.
+
+## Static labels
+
+A chat App could include this fragment in its manifest.
+
+```json
+{
+  "management": {
+    "nameZh": "示例聊天",
+    "descriptionZh": "接入示例会话。",
+    "label": { "en": "Example", "zh": "示例" },
+    "operations": {
+      "postReply": { "en": "Post reply", "zh": "回复消息" }
+    },
+    "account": {
+      "placeholder": { "en": "Example ID", "zh": "示例账号" },
+      "help": { "en": "Copy the ID from your profile.", "zh": "从个人资料复制账号。" },
+      "invalidError": { "en": "Check the account ID.", "zh": "请核对账号。" }
+    },
+    "fieldsZh": {
+      "channels.id": { "title": "频道标识", "description": "从频道设置中复制。" }
+    }
+  }
+}
+```
+
+- `label` is the short App name. `operations` maps bare operation names to
+  labels. The host adds the instance name or position when needed. Labels
+  describe intent. The action ledger supplies the outcome.
+- `nameZh` and `descriptionZh` supplement the manifest name and description.
+  `fieldsZh` supplements JSON Schema text. Use dotted paths for nested fields
+  and skip array indices. An empty description hides the default description.
+- An account guide requires `placeholder`, `help` and `invalidError`. An optional
+  `secretPlaceholder` can describe the value format. `serviceHint` can explain
+  a separate service prerequisite. Both use the same English and Chinese pair.
+- This text cannot grant permissions, mark an operation as a confirmed send,
+  declare a token destination or add a WebUI endpoint. Runtime Apps use
+  `ctx.display` to project messages and `ctx.manage` for instance commands.
+
+## Before the first instance exists
+
+The SDK defines `AppSetupProbe` for checking a **pasted** credential and sending
+one fixed connection test. `AppSetupScan` supplies a QR binding protocol. Both
+are operator interfaces. Neither is a model tool, and neither receives the
+credential store. A setup request is confined to the reviewed HTTPS origin.
+The host sets deadlines, disallows redirects and checks pause and account
+identity before a test send. An unconfirmed result stays unknown.
+
+The platform implementations live beside the corresponding App in
+`packages/<id>/account-setup.ts` and `account-form.json`. Only the explicit
+distribution build list in `src/webui/account-providers.mjs` and
+`src/webui/bundled-management.mjs` supplies setup protocols and forms.
+`npm run build` bundles them into the shell. Installing or updating an App
+does not replace those trusted protocols. A distribution adding a new one
+must review the provider and its fixed origin, include it in both lists,
+rebuild the shell and check the operator route inventory. Independently
+installed Apps can always use manual credential setup and static help.
+
+The shell owns cancellation, session expiry, profile binding, package
+integrity, configuration revisions, credential storage and rollback. A scan
+may save a new instance only if the official package still matches its
+installation record and the profile has not changed. The setup code never
+runs as part of static discovery or validation. These rules preserve
+[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) and
+[ADR-0008](adr/0008-preserve-unknown-action-outcomes.md).

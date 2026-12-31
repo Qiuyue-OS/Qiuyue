@@ -2,7 +2,7 @@ import { DEEPSEEK, DeepSeekError } from '../deepseek-store.js';
 import { DeepSeekLogins, loopbackOrigin } from '../oauth-deepseek.js';
 import { CHATGPT } from '../oauth-store.js';
 import { OpenAILogins } from '../oauth-openai.js';
-import { QqOnboarding } from './qq-onboarding.js';
+import { AccountScans } from './account-scans.js';
 import { CredentialConflictError, oauthProfile } from '../credentials.js';
 import { requireVaultForWrites } from '../vault.js';
 import { DesktopVault, vaultEndpoint } from './vault.js';
@@ -284,7 +284,7 @@ export class WebUi {
     const data = resolve(dirname(paths.database), 'webui');
     return {
       paths, owner, reader, mirror, jobs: new ServiceJobs(mirror, reader), chronicle: new ChronicleProcess(paths.database, display),
-      qq: new QqOnboarding(),
+      scans: new AccountScans(),
       providers: new ProviderProfiles(resolve(data, 'providers.json')),
       pricing: new PricingStore(resolve(data, 'pricing.json')),
       evalHistory: new EvalHistoryStore(resolve(data, 'eval-history.json')),
@@ -292,7 +292,7 @@ export class WebUi {
     };
   }
   private detachProfile() {
-    this.profile.qq.clear();
+    this.profile.scans.clear();
     this.deepSeek.clear();
     this.profile.chronicle.close();
     this.logins.clear();
@@ -499,7 +499,7 @@ export class WebUi {
       jobs,
       desktopMeta: this.desktopMeta, desktopSettings: this.desktopSettings, managedDaemon: this.managedDaemon, vault: this.vault,
       proxyFor: this.proxyFor.bind(this), applyProxy: this.applyProxy, updateChecker: this.updateChecker,
-      onShutdown: this.onShutdown, clearOnboarding: () => this.profile.qq.clear(),
+      onShutdown: this.onShutdown, clearOnboarding: () => this.profile.scans.clear(),
     });
     registerService(routes, {
       files, jobs, paths, reader, control, allKnownSecrets, assertBoundProfile, matchesProfile, probeDaemon, switchProfile,
@@ -554,7 +554,7 @@ export class WebUi {
     });
     registerAccounts(routes, {
       files, current, reader, bundledAppsDir, installPackage, invalidate, assertBoundProfile,
-      credentialUsed: credentials.credentialUsed, qq: () => this.profile.qq, unavailable: () => this.changingProfile || this.reopenRequired,
+      credentialUsed: credentials.credentialUsed, scans: () => this.profile.scans, unavailable: () => this.changingProfile || this.reopenRequired,
     });
     const clearSnapshotListing = registerBackups(routes, {
       files, control, matchesProfile,
@@ -856,7 +856,7 @@ export class WebUi {
     return new Promise((done, fail) => { server.once('error', fail); server.listen(port, host, () => done(server)); });
   }
   close() {
-    this.profile.qq.clear();
+    this.profile.scans.clear();
     this.deepSeek.clear();
     this.profile.chronicle.close();
     this.snapshots.close();
@@ -865,7 +865,7 @@ export class WebUi {
     void this.managedDaemon?.close();
   }
   async closeAsync() {
-    this.profile.qq.clear();
+    this.profile.scans.clear();
     this.deepSeek.clear();
     this.profile.chronicle.close();
     this.snapshots.close();

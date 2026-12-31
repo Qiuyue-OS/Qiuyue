@@ -511,10 +511,10 @@ export class MemoryStore {
       const selected = preview.affectedIds;
       const { replies } = graph.copies;
       edits.apply();
-      graph.applyDrawings();
+      graph.applyResources();
       const tombstone = this.db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
       for (const marker of graph.sends.keys()) tombstone.run(marker);
-      for (const [id, payload] of replies) this.db.prepare('UPDATE events SET payload=? WHERE id=?').run(json(payload), id);
+      for (const [id, { payload, source }] of replies) this.db.prepare('UPDATE events SET payload=?,source=? WHERE id=?').run(json(payload), json(source), id);
       for (const selectedId of selected) {
         const event = readEvent(this.db, selectedId);
         if (event) {

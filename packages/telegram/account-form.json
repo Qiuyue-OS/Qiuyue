@@ -1,0 +1,11 @@
+{
+  "targetLabel": ["Telegram chat_id", "Telegram 会话 chat_id"],
+  "targetPattern": "^-?[1-9]\\d{0,19}$",
+  "checks": {
+    "groupPrivacy": {
+      "on": ["Group privacy is on. In @BotFather, send /setprivacy → Disable, then re-add the bot. Group admins are exempt.", "群隐私模式已开启。向 @BotFather 发送 /setprivacy → Disable，再重新拉群。群管理员不受此限制。"],
+      "off": ["Group privacy is off.", "群隐私模式已关闭。"],
+      "unknown": ["Group privacy unknown.", "群隐私模式未知。"]
+    }
+  }
+}

@@ -5,6 +5,7 @@ import { readSetting } from '../../store/queries.js';
 import { downtimeNote, weekMs } from '../../store/runtime-presence.js';
 import { lastInteraction, type Target } from './history.js';
 import { cardText, excerpt } from './share-text.js';
+import { readingTitle } from '../app-activity.js';
 
 interface Display { directory: string; identityName: string; timeZone: string }
 
@@ -51,7 +52,7 @@ function independentSources(db: DatabaseSync, library: DrawingLibrary) {
   function addEvent(row: Record<string, unknown>, parents: Set<string>, workId?: string) {
     if (row.conversation_ref || row.actor_ref || row.kind === 'message') return false;
     const kind = String(row.kind), payload = JSON.parse(String(row.payload));
-    if (kind === 'app:web-reader:reading' && payload.lifeOnly !== true) return false;
+    if ((payload.activity !== undefined || kind.endsWith(':reading')) && payload.lifeOnly !== true) return false;
     if (kind === 'wake') {
       if (payload.wakeKind !== 'life') return false;
       if (String(row.source_key).startsWith('w:')) parents.add(String(row.source_key));
@@ -62,7 +63,9 @@ function independentSources(db: DatabaseSync, library: DrawingLibrary) {
     for (const data of [payload, payload.data]) {
       if (!data || typeof data !== 'object') continue;
       if (data.conversation || data.person || data.actor || data.messageRefs?.length || data.fictional) return false;
-      if (data.sources !== undefined && !addSources(data.sources, parents)) return false;
+      for (const refs of [data.sources, data.triggerSources]) {
+        if (refs !== undefined && !addSources(refs, parents)) return false;
+      }
       for (const id of [data.wakeId, data.eventId, data.memoryId, data.sourceId]) {
         if (id !== undefined && !addSources(id, parents)) return false;
       }
@@ -215,18 +218,18 @@ export function readLifeCard(db: DatabaseSync | undefined, display: Display, req
       if (themes.size === 5 || items.length - beforePursuits === 6) break;
     }
     if (!week) {
-      // Only the first successful page of an autonomous Web Reader call.
-      // Neither the URL, the article body nor the search query is a highlight.
-      const pages = db.prepare(`SELECT id,at,json_extract(payload,'$.result.title') AS title FROM events
-        WHERE status='processed' AND at>? AND at<=? AND kind='app:web-reader:reading'
-          AND source_key GLOB 'tool:*' AND conversation_ref IS NULL AND json_extract(payload,'$.lifeOnly')=1
-          AND json_extract(payload,'$.result.offset')=0 AND json_extract(payload,'$.result.totalChars')>0
-          AND json_type(payload,'$.result.title')='text'
+      // Keep only confirmed autonomous first pages, independently of App and tool names.
+      const pages = db.prepare(`SELECT id,at,kind,payload FROM events
+        WHERE status='processed' AND at>? AND at<=? AND kind GLOB 'app:*:*'
+          AND source_key GLOB 'tool:*' AND source IS NULL AND conversation_ref IS NULL AND actor_ref IS NULL
+          AND json_extract(payload,'$.lifeOnly')=1
+          AND (json_extract(payload,'$.activity.kind')='reading' OR kind GLOB 'app:*:reading' OR kind GLOB 'app:*:read')
         ORDER BY at DESC,rowid DESC`).iterate(since, now);
       const beforePages = items.length;
       for (const row of pages) {
-        if (!independent(String(row.id))) continue;
-        const title = excerpt(clean(String(row.title)));
+        const candidate = readingTitle(String(row.kind), JSON.parse(String(row.payload)));
+        if (!candidate || !independent(String(row.id))) continue;
+        const title = excerpt(clean(candidate));
         if (title && title !== '…') items.push({ kind: 'reading', id: String(row.id), at: Number(row.at), title });
         if (items.length - beforePages === 6) break;
       }

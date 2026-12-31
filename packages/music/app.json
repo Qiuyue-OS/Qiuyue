@@ -1,9 +1,31 @@
 {
   "id": "music",
   "apiVersion": 3,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "Music & Lyrics",
   "description": "Search tracks and artists, read plain and synced lyrics, maintain local listening and favorite caches, expose 30-second audio previews via ctx.media over zero-auth iTunes Search and LRCLIB APIs (with optional self-hosted NetEaseCloudMusicApi), and share track links to Discord, Telegram, or QQ chats.",
+  "management": {
+    "nameZh": "音乐与歌词",
+    "descriptionZh": "搜索歌曲与歌手、阅读歌词、维护本地听歌记录，并提供 30 秒音频试听（可选对接自建网易云接口）与跨平台聊天分享。",
+    "label": { "en": "Music", "zh": "音乐" },
+    "operations": {
+      "search": { "en": "Search tracks", "zh": "搜索歌曲" },
+      "read": { "en": "Read track details", "zh": "查看歌曲详情" },
+      "history": { "en": "View history", "zh": "查看历史" },
+      "keep": { "en": "Update favorites", "zh": "更新收藏" },
+      "share": { "en": "Share link", "zh": "分享链接" }
+    },
+    "fieldsZh": {
+      "country": { "title": "iTunes 曲库地区", "description": "两位大写国家或地区代码（如 CN、JP、US）。" },
+      "customApiBaseUrl": { "title": "可选自建音乐接口地址", "description": "留空仅使用公开 iTunes Search 与 LRCLIB；可填自建 NetEaseCloudMusicApi 地址（不跟随重定向）。" },
+      "apiKeyEnv": { "title": "自定义接口凭据名称（可选）", "description": "仅在 customApiBaseUrl 启用 Bearer 鉴权时使用；可由顶层 tokenEnv 覆盖。" },
+      "timeoutMs": { "title": "请求超时（毫秒）", "description": "" },
+      "requestGapMs": { "title": "最小请求间隔（毫秒）", "description": "" },
+      "requestsPerDay": { "title": "每日请求上限（UTC）", "description": "" },
+      "cooldownMs": { "title": "限流冷却时间（毫秒）" },
+      "maxResults": { "title": "单次最多返回条数" }
+    }
+  },
   "category": "social",
   "catalogFile": "catalog.json",
   "defaultEnabled": false,

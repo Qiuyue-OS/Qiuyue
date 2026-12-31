@@ -1,30 +1,14 @@
 import { setupEnvironmentKeys } from '../providers.js';
 import { CHATGPT } from '../../oauth-store.js';
 import { readHeader } from '../../vault.js';
-import { CredentialConflictError, appCredentialReferences, coreCredentialFields, explicitAppCredentialNames } from '../../credentials.js';
+import { CredentialConflictError, appCredentialReferences, declaredFallbackCredentialNames, coreCredentialFields, explicitAppCredentialNames } from '../../credentials.js';
 import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
 import { modelUse } from '../../model.js';
 import { LOCAL_NO_AUTH } from '../../model-config.js';
-import { CREDENTIAL_ENV_PATTERN } from '../../app-manifest.js';
-import type { AppRegistryEntry } from '../../app-registry.js';
 import type { Routes } from './registry.js';
 import { HttpError } from './http.js';
 import type { Current, Services } from './context.js';
-
-export function declaredFallbackCredentialNames(entries: readonly AppRegistryEntry[]): string[] {
-  const names = new Set<string>();
-  for (const entry of entries) {
-    const credTrait = entry.manifest.traits?.credential;
-    if (credTrait?.defaultEnv && CREDENTIAL_ENV_PATTERN.test(credTrait.defaultEnv)) {
-      names.add(credTrait.defaultEnv);
-    }
-    for (const envName of Object.values(credTrait?.providerDefaultEnvs ?? {})) {
-      if (CREDENTIAL_ENV_PATTERN.test(envName)) names.add(envName);
-    }
-  }
-  return [...names];
-}
 
 type CredentialsContext = Pick<Services, 'files' | 'current' | 'providers' | 'managementTokenEnvNames' | 'invalidate'> & {
   desktop: boolean;

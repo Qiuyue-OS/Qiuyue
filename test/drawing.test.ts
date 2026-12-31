@@ -35,13 +35,10 @@ function painter() {
 function setup(social?: Parameters<typeof fixture>[0], extraApps: (store: Store) => AppDefinition[] = () => []) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-drawings-'));
   const paint = painter(); let drawings!: Drawings;
-  let getThought: () => any = () => undefined;
   const f = fixture(social, undefined, undefined, (store, cfg, { host }) => [
     makeTestAppInstance(
       createDrawingApp({
         store,
-        host,
-        getThoughtContext: () => getThought(),
         painter: paint.value,
         onReady: controller => { drawings = controller.drawings; },
       }),
@@ -49,7 +46,6 @@ function setup(social?: Parameters<typeof fixture>[0], extraApps: (store: Store)
     ),
     ...extraApps(store),
   ]);
-  getThought = () => f.brain.thought;
   f.brain.thought.lifeOnly = false;
   const run = (name: string, args: Record<string, unknown>) => f.tools.current().find(tool => tool.name === name)!.execute('call', args);
   const done = () => new Promise<void>(resolve => { const stop = f.store.subscribe(notice => { if (notice.kind === 'environment' && isDrawingEvent(notice.event.kind)) { stop(); resolve(); } }); });
@@ -153,7 +149,7 @@ test('a drawing a restart cut short is reported at the next start, and old works
     const paint = painter();
     let first!: Drawings;
     const firstHost = new AppHost();
-    firstHost.install([makeTestAppInstance(createDrawingApp({ store, host: firstHost, painter: paint.value, onReady: c => { first = c.drawings; } }), { store, host: firstHost, settings: { dir }, activate: false })]);
+    firstHost.install([makeTestAppInstance(createDrawingApp({ store, painter: paint.value, onReady: c => { first = c.drawings; } }), { store, host: firstHost, settings: { dir }, activate: false })]);
     await firstHost.start();
     const { drawingId } = first.start('A long painting', []);
     await firstHost.stop();
@@ -165,7 +161,7 @@ test('a drawing a restart cut short is reported at the next start, and old works
     writeFileSync(old, png); writeFileSync(recent, png);
     const longAgo = new Date(Date.now() - 91 * 86_400_000); utimesSync(old, longAgo, longAgo);
     const restarted = new AppHost();
-    restarted.install([makeTestAppInstance(createDrawingApp({ store, host: restarted, painter: paint.value }), { store, host: restarted, settings: { dir }, activate: false })]);
+    restarted.install([makeTestAppInstance(createDrawingApp({ store, painter: paint.value }), { store, host: restarted, settings: { dir }, activate: false })]);
     await restarted.start();
     const event = store.claim(20)!.events[0]!;
     const data = parseDrawingEvent(event)!;
@@ -205,7 +201,7 @@ test('drawing is off by default and, when on, needs an endpoint and a model; its
     for (const baseUrl of ['', 'ftp://images.example', 'https://user:pass@images.example/v1']) {
       assert.throws(() => load({ ...on, settings: { ...on.settings, baseUrl } }), /baseUrl/);
     }
-    assert.throws(() => load({ ...on, settings: { ...on.settings, model: ' ' } }), /drawing\.model/);
+    assert.throws(() => load({ ...on, settings: { ...on.settings, model: ' ' } }), /drawing\.settings\.model/);
     assert.throws(() => load({ ...on, settings: { ...on.settings, timeoutMs: 0 } }), /timeoutMs/);
     assert.throws(() => load({ ...on, tokenEnv: 'not-a-name' }), /environment variable/);
     assert.throws(() => load({ ...on, enabled: 'yes' }), /boolean/);
@@ -347,13 +343,12 @@ test('imagen supports referencing gallery drawings and plugin event images, reco
   } finally { close(); }
 });
 
-test('imagen loads QQ message image segments and tool-result URLs (including Qzone JPEG preference)', async t => {
+test('imagen preserves App-supplied message and tool-result image URLs', { timeout: 10_000 }, async t => {
   const requests: string[] = [];
   await using server = http.createServer((request, response) => {
     requests.push(request.url!);
-    const avif = /[?&]t=8/.test(request.url!);
-    response.writeHead(200, { 'Content-Type': avif ? 'image/avif' : 'image/jpeg' });
-    response.end(avif ? Buffer.from('avif') : jpg);
+    response.writeHead(200, { 'Content-Type': 'image/jpeg' });
+    response.end(jpg);
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address === 'object');
@@ -377,8 +372,8 @@ test('imagen loads QQ message image segments and tool-result URLs (including Qzo
     }));
     assert.equal(started.referenceCount, 2);
     await paint.waitCall(0);
-    assert.equal(requests[0], '/psc?/CHAT_IMG!/b&ek=1');
-    assert.equal(requests[1], '/psc?/QZONE_IMG!/c&ek=1');
+    assert.equal(requests[0], '/psc?/CHAT_IMG!/b&ek=1&t=8');
+    assert.equal(requests[1], '/psc?/QZONE_IMG!/c&ek=1&t=8');
     assert.deepEqual(paint.options[0]?.images?.map(img => img.mimeType), ['image/jpeg', 'image/jpeg']);
 
     const finished = done(); paint.finish(png, 0); await finished;
@@ -453,7 +448,7 @@ test('restart recovery preserves reference metadata and transparentBackground wi
     const paint = painter();
     let first!: Drawings;
     const firstHost = new AppHost();
-    firstHost.install([makeTestAppInstance(createDrawingApp({ store, host: firstHost, painter: paint.value, onReady: c => { first = c.drawings; } }), { store, host: firstHost, settings: { dir }, activate: false })]);
+    firstHost.install([makeTestAppInstance(createDrawingApp({ store, painter: paint.value, onReady: c => { first = c.drawings; } }), { store, host: firstHost, settings: { dir }, activate: false })]);
     await firstHost.start();
     const refId = `drawing:${crypto.randomUUID()}`;
     const { drawingId: cutShort } = first.start('Edit cut short', ['e:src'], {
@@ -474,7 +469,7 @@ test('restart recovery preserves reference metadata and transparentBackground wi
     stageDrawingOriginal(store, dir, writtenBeforeCrash, png);
 
     const restarted = new AppHost();
-    restarted.install([makeTestAppInstance(createDrawingApp({ store, host: restarted, painter: paint.value }), { store, host: restarted, settings: { dir }, activate: false })]);
+    restarted.install([makeTestAppInstance(createDrawingApp({ store, painter: paint.value }), { store, host: restarted, settings: { dir }, activate: false })]);
     await restarted.start();
     const events = store.claim(20)!.events;
     const failedEv = parseDrawingEvent(events.find(e => parseDrawingEvent(e)?.drawingId === cutShort)!)!;

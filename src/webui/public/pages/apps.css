@@ -316,11 +316,11 @@
   padding-block: var(--space-item) var(--space-tight);
 }
 .bot-checks input { flex: 1 1 148px; min-width: 0; }
-.qq-entry { margin-bottom: var(--space-field); }
-.qq-dialog .modal { width: min(420px, 100%); }
-.qq-scan { text-align: center; }
-.qq-scan svg { display: block; width: min(248px, 100%); margin: 0 auto var(--space-row); }
-.qq-scan .muted { margin-top: var(--space-tight); font-variant-numeric: tabular-nums; }
+.scan-entry { margin-bottom: var(--space-field); }
+.scan-dialog .modal { width: min(420px, 100%); }
+.account-scan { text-align: center; }
+.account-scan svg { display: block; width: min(248px, 100%); margin: 0 auto var(--space-row); }
+.account-scan .muted { margin-top: var(--space-tight); font-variant-numeric: tabular-nums; }
 .app-cred-guard {
   display: flex;
   flex-direction: column;

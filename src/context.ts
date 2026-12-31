@@ -291,6 +291,15 @@ export function portableMessages(messages: AgentMessage[], options?: { flattenTo
 export const portableSummaryMessages = portableMessages;
 
 const FOLDED: string = RUNTIME_FRAMES.foldedMediaPrefix;
+// This lookup belongs to the live binary block. Never serialize a plugin object, a resolver
+// or viewer metadata into the multimodal payload sent to the model.
+const imageViewers = new WeakMap<ImageContent, string>();
+export function rememberImageViewer(image: ImageContent, viewer: string | undefined) {
+  if (viewer && typeof viewer === 'string' && viewer.length <= 256 && /^[A-Za-z][\w-]{0,63}(?: [^\[\]\x00-\x1f\x7f]+)?$/u.test(viewer)) {
+    imageViewers.set(image, viewer);
+  }
+  return image;
+}
 const DRAWING_ID_RE = /drawing:[0-9a-f-]{36}/;
 const VIDEO_STILL_RE = /^Still at [\d:]+ of video \d+ from event /;
 function defaultImageViewer(label: unknown): string {
@@ -301,9 +310,11 @@ function defaultImageViewer(label: unknown): string {
   return 'view_event_image';
 }
 /** The note left where an image was: which viewer tool brings it back without retaining raw base64. */
-function foldedImage(label: unknown, imageViewer?: (label: string) => string | undefined, prefix = FOLDED): TextContent {
-  const custom = typeof label === 'object' && label !== null && (label as TextContent).type === 'text' ? imageViewer?.((label as TextContent).text) : undefined;
-  return { type: 'text', text: `${prefix} view it again with ${custom || defaultImageViewer(label)}]` };
+function foldedImage(image: ImageContent, label: unknown, imageViewer?: (label: string) => string | undefined, prefix = FOLDED): TextContent {
+  if (!imageViewers.has(image) && imageViewer && typeof label === 'object' && label !== null && (label as TextContent).type === 'text') {
+    rememberImageViewer(image, imageViewer((label as TextContent).text));
+  }
+  return { type: 'text', text: `${prefix} view it again with ${imageViewers.get(image) ?? defaultImageViewer(label)}]` };
 }
 /** The note left where media was: what it was and, when it came from an event, how to perceive it again. */
 function foldedMedia(block: MediaContent, label: unknown, prefix = FOLDED): TextContent {
@@ -314,7 +325,7 @@ function withoutBinaryBytes<T>(content: T[]): T[] {
   if (!content.some(block => isMedia(block) || isImageBlock(block))) return content;
   return content.map((block, index, blocks) => {
     if (isMedia(block)) return foldedMedia(block, blocks[index - 1]) as T;
-    if (isImageBlock(block)) return foldedImage(blocks[index - 1]) as T;
+    if (isImageBlock(block)) return foldedImage(block, blocks[index - 1]) as T;
     return block;
   });
 }
@@ -379,7 +390,8 @@ export function rehydratePendingImages(messages: AgentMessage[], pendingImages?:
       result[ref.msg] = { ...current, content: current.content.slice() } as AgentMessage;
       cloned.add(ref.msg);
     }
-    (result[ref.msg]!.content as unknown[])[ref.block] = { type: 'image', mimeType: ref.mimeType, data: ref.data };
+    const viewer = / view it again with ([^\]]+)\]$/.exec(slot.text)?.[1];
+    (result[ref.msg]!.content as unknown[])[ref.block] = rememberImageViewer({ type: 'image', mimeType: ref.mimeType, data: ref.data }, viewer);
   }
   return result;
 }
@@ -579,7 +591,7 @@ export function foldImages(
       if (isMedia(block)) { media++; return foldedMedia(block, blocks[index - 1], prefix); }
       if (block.type !== 'image') return block;
       changed++;
-      return foldedImage(blocks[index - 1], imageViewer, prefix);
+      return foldedImage(block, blocks[index - 1], imageViewer, prefix);
     }) };
   });
   return { messages: folded as AgentMessage[], changed, media };

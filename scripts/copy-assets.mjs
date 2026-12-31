@@ -30,3 +30,17 @@ copyAppStaticAssets(
   fileURLToPath(new URL('../src/apps', import.meta.url)),
   fileURLToPath(new URL('../dist/apps', import.meta.url)),
 );
+
+// Compile only the reviewed pre-instance management protocols. The resulting
+// shell runs without source packages or access to any installed App module.
+const { build } = await import('esbuild');
+await build({
+  entryPoints: ['account-providers', 'bundled-management'].map(name =>
+    fileURLToPath(new URL(`../src/webui/${name}.mjs`, import.meta.url))),
+  outdir: fileURLToPath(new URL('../dist/webui', import.meta.url)),
+  outExtension: { '.js': '.mjs' },
+  bundle: true,
+  format: 'esm',
+  platform: 'node',
+  target: 'node24',
+});

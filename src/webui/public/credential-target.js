@@ -2,17 +2,10 @@
 // Modern apps declare `traits.credential` formally in `app.json`; compatibility
 // with pre-declaration first-party packages is isolated in `legacyCredentialCompat`.
 
+import { firstCredentialName, isCredentialRequired, resolveAppCredential, trimCredentialName } from '@qiuyue-os/app-sdk/credential';
+
+export { firstCredentialName, trimCredentialName };
 export const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-
-export const trimCredentialName = value => (typeof value === 'string' ? value.trim() : '');
-
-export function firstCredentialName(...values) {
-  for (const value of values) {
-    const trimmed = trimCredentialName(value);
-    if (trimmed) return trimmed;
-  }
-  return '';
-}
 
 const LEGACY_PRE_DECLARATION_CREDENTIALS = Object.freeze({
   drawing: Object.freeze({ aliasField: 'apiKeyEnv', defaultEnv: 'MODEL_API_KEY', precedence: 'token-first', policy: 'essential' }),
@@ -54,15 +47,8 @@ function legacyCredentialCompat(id, manifest) {
 /** Resolve enablement credential policy (`'optional' | 'essential' | 'required'`) consistently across backend and frontend. */
 export function appCredentialPolicy(manifest, id = manifest?.id ?? '') {
   const { spec, legacyOptionalSocial } = legacyCredentialCompat(id, manifest);
-  if (spec?.policy === 'optional' || spec?.policy === 'essential' || spec?.policy === 'required') {
-    return spec.policy;
-  }
-  const account = manifest?.traits?.account;
-  if (account?.tokenOptional) return 'optional';
-  if (account?.tokenFormat || (account && account.required !== false)) return 'required';
   if (legacyOptionalSocial) return 'optional';
-  if (account) return 'essential';
-  return 'optional';
+  return resolveAppCredential({ traits: { ...manifest?.traits, credential: spec } }).policy;
 }
 
 export function requiresCredentialToEnable({
@@ -73,30 +59,24 @@ export function requiresCredentialToEnable({
   effectiveTokenEnv,
   policy = undefined,
 }) {
-  if (!trimCredentialName(effectiveTokenEnv)) return false;
+  if (!trimCredentialName(effectiveTokenEnv) && !(manifest?.traits?.credential?.policy ?? traits?.credential?.policy)) return false;
   const resolvedPolicy = policy || (manifest ? appCredentialPolicy(manifest, appId) : undefined);
-  if (resolvedPolicy) return resolvedPolicy === 'required' || (resolvedPolicy === 'essential' && Boolean(effectiveEssential));
+  if (resolvedPolicy) return isCredentialRequired(resolvedPolicy, Boolean(effectiveEssential));
   const account = traits?.account;
   return Boolean(account && !account.tokenOptional && (effectiveEssential || account.tokenFormat !== undefined || account.required));
 }
 
 export function credentialTarget(id, manifest, tokenEnv, settings, providerKeys) {
   const { spec, legacySettingsOnly } = legacyCredentialCompat(id, manifest);
-  const field = spec?.aliasField;
-  const defaults = manifest?.defaults;
-  const providerField = spec?.providerField;
-  const provider = providerField ? (settings?.[providerField] ?? defaults?.[providerField]) : undefined;
-  const accountDefault = trimCredentialName(manifest?.traits?.account?.defaultTokenEnv);
+  const provider = spec?.providerField ? settings?.[spec.providerField] ?? manifest?.defaults?.[spec.providerField] : undefined;
   const override = trimCredentialName(tokenEnv);
-  const setting = field ? firstCredentialName(settings?.[field], defaults?.[field]) : '';
-  const providerDefault = provider !== undefined
-    ? firstCredentialName(spec?.providerDefaultEnvs?.[provider], providerKeys?.[provider])
-    : '';
-  const fallback = firstCredentialName(setting, accountDefault, spec?.defaultEnv, providerDefault);
-  const precedence = spec?.precedence ?? 'token-first';
-  const settingsFirst = precedence === 'settings-first'
-    || (precedence === 'settings-over-default-token' && Boolean(accountDefault) && override === accountDefault);
-  const effective = legacySettingsOnly ? setting : (settingsFirst && setting) || override || fallback;
+  const { field, fallback, effective } = resolveAppCredential({
+    defaults: manifest?.defaults,
+    traits: {
+      ...manifest?.traits,
+      credential: spec && { ...spec, providerDefaultEnvs: spec.providerDefaultEnvs ?? providerKeys },
+    },
+  }, legacySettingsOnly ? undefined : override, settings);
   const policy = appCredentialPolicy(manifest, id);
   return {
     field,

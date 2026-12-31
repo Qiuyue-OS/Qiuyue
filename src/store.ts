@@ -1,3 +1,4 @@
+import type { MessageDispatch } from './store/messages.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -701,7 +702,7 @@ export class Store {
   }
   pendingTiming(allowLife = true, resting = false, now = Date.now()): PendingTiming {
     const matched = resting ? json([...this.watchMatchedIds(now)]) : '[]';
-    const unaddressedGroup = `${unaddressedGroupSql} AND kind NOT LIKE '%recall%'`;
+    const unaddressedGroup = `${unaddressedGroupSql} AND NOT coalesce(json_extract(source,'$.message.type')='retract',kind LIKE '%recall%')`;
     const row = this.db.prepare(`SELECT min(CASE WHEN ambient_flag THEN NULL ELSE coalesce(received_at,0) END) AS first,
       max(coalesce(received_at,0)) AS last, min(CASE WHEN ambient_flag THEN coalesce(received_at,0) END) AS ambient,
       min(CASE WHEN ambient_flag THEN NULL WHEN NOT (${unaddressedGroup}) OR id IN (SELECT value FROM json_each(?)) THEN coalesce(received_at,0) END) AS urgentFirst
@@ -754,7 +755,7 @@ export class Store {
         // layer's origins before testing their eligibility in the next pass.
         this.db.exec(`DELETE FROM sources WHERE owner_id GLOB 'e:*' AND NOT EXISTS (SELECT 1 FROM events WHERE id=owner_id);
           DELETE FROM sources WHERE owner_id GLOB 'a:*' AND (
-            NOT EXISTS (SELECT 1 FROM actions WHERE id=owner_id) OR (source_id NOT GLOB 'drawing:*' AND NOT EXISTS (SELECT 1 FROM events WHERE id=source_id)));
+            NOT EXISTS (SELECT 1 FROM actions WHERE id=owner_id) OR (source_id NOT GLOB 'drawing:*' AND source_id NOT GLOB 'resource:*' AND NOT EXISTS (SELECT 1 FROM events WHERE id=source_id)));
           DELETE FROM event_derivations WHERE NOT EXISTS (SELECT 1 FROM events WHERE id=derived_id)
             OR NOT EXISTS (SELECT 1 FROM events WHERE id=origin_id);`);
         const count = Number(expire.run(before).changes);
@@ -961,7 +962,7 @@ export class Store {
   conversationRecord(conversation: string, from: number, limit: number, until = Number.MAX_SAFE_INTEGER) { return this.conversations.conversationRecord(conversation, from, limit, until); }
   conversationMatches(conversation: string, limit: number, match: { query?: string; person?: string }) { return this.conversations.conversationMatches(conversation, limit, match); }
   messageById(conversation: string, messageId: string | number) { return this.conversations.messageById(conversation, messageId); }
-  sentMessage(messageId: string | number, account: PlatformIdentity) { return this.conversations.sentMessage(messageId, account); }
+  sentMessage(messageId: string | number, account: PlatformIdentity, conversation?: string) { return this.conversations.sentMessage(messageId, account, conversation); }
   sentMessageSources(messageId: string | number, account: PlatformIdentity, conversation?: string) { return this.conversations.sentMessageSources(messageId, account, conversation); }
   latestSender(person: string) { return this.conversations.latestSender(person); }
   latestActorName(person: string) { return this.conversations.latestActorName(person); }
@@ -980,9 +981,9 @@ export class Store {
   lastSuccessfulAction(kind: string) { return this.conversations.lastSuccessfulAction(kind); }
   queryActions(filter: Parameters<ConversationStore['queryActions']>[0]) { return this.conversations.queryActions(filter); }
   lastExperienced(kinds: string[]) { return this.conversations.lastExperienced(kinds); }
-  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string, chatAction?: boolean) { return this.conversations.beginAction(key, kind, args, sources, triggers, hourlyLimit, conversation, chatAction); }
-  markChatDispatch(actionId: string) { this.conversations.markChatDispatch(actionId); }
-  finishAction(actionId: string, status: Action['status'], result: unknown, conversation?: string) { return this.conversations.finishAction(actionId, status, result, conversation); }
+  beginAction(key: string, kind: string, args: Record<string, unknown>, sources: string[], triggers: string[] = [], hourlyLimit?: number | null, conversation?: string, chatAction?: boolean, message?: MessageDispatch, mediaFields?: ReadonlySet<string>) { return this.conversations.beginAction(key, kind, args, sources, triggers, hourlyLimit, conversation, chatAction, message, mediaFields); }
+  markChatDispatch(...args: Parameters<ConversationStore['markChatDispatch']>) { this.conversations.markChatDispatch(...args); }
+  finishAction(actionId: string, status: Action['status'], result: unknown, conversation?: string, message?: MessageDispatch) { return this.conversations.finishAction(actionId, status, result, conversation, message); }
   hourlyActions(now = Date.now()) { return this.conversations.hourlyActions(now); }
   dailyCalls(now = Date.now(), timeZone = this.timeZone) { return this.conversations.dailyCalls(now, timeZone); }
   chargeCall(runId: string, limit: number | null, timeZone = this.timeZone) { return this.conversations.chargeCall(runId, limit, timeZone); }

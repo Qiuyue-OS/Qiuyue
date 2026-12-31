@@ -30,6 +30,9 @@ export interface ReadingEntry extends ReadingItem {
 }
 export interface Reading {
   item: ReadingItem; cursor?: Record<string, number>; content: Record<string, unknown>; imageUrls?: string[];
+  /** A saved location may still be terminal. The reader decides whether to continue. */
+  continuation?: string | null;
+  firstPage?: boolean;
 }
 export interface OnlineReader {
   browse(query: string | undefined, page: number, signal?: AbortSignal): Promise<{ items: ReadingItem[]; more: boolean; mode: string }>;
@@ -629,8 +632,11 @@ export function registerOnlineReading(
     async execute({ input, restart = false }, call) {
       const reading = await reader.read(input, history.get(input), restart, call.signal); call.signal.throwIfAborted();
       const { locator: _, ...item } = reading.item;
-      const result = call.record('reading', { ...item, ...reading.content, nextCursor: reading.cursor ?? null });
+      const result = call.record('reading', { ...item, ...reading.content, nextCursor: reading.cursor ?? null }, {
+        activity: item.title?.trim() ? { kind: 'reading', title: item.title, firstPage: reading.firstPage } : undefined,
+      });
       history.read(reading, result.sourceId);
+      if (reading.continuation !== undefined) call.continuation?.(restart ? null : reading.continuation);
       if (reading.imageUrls) return { ...result, imageDelivery: await call.attachImages(result.sourceId, reading.imageUrls) };
       return result;
     },

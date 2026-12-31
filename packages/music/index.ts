@@ -637,7 +637,9 @@ export function setup(ctx: AppContext) {
     async execute(args, call) {
       const { track, payload } = await client.read(args, call.signal);
       call.signal.throwIfAborted();
-      const recorded = call.record('reading', payload);
+      const recorded = call.record('reading', payload, {
+        activity: { kind: 'reading', title: track.title, firstPage: true },
+      });
       client.history.markRead(track, recorded.sourceId);
       return recorded;
     },

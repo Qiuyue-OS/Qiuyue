@@ -1,3 +1,5 @@
+import type { MessageDispatch } from './store/messages.js';
+import type { QuerySources } from './app-sdk.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { callTimer, waitFor } from './async.js';
@@ -8,11 +10,21 @@ import type { Config } from './config.js';
 import type { Action, EnvironmentEvent, Memory } from './domain.js';
 import { Store, type RevisionReach } from './store.js';
 import { ActionNotDispatchedError, definitelyFailed, nativeErrorResult, nativeToolName, type NativeActionDefinition } from './platform.js';
-import type { EventMedia, MediaLocation } from './app-sdk.js';
+import type { AppActivitySummary, EventMedia, MediaLocation } from './app-sdk.js';
 import { fetchImage, publicFetch, publicTarget } from './web.js';
 import { mediaModality, mediaSeconds, mediaTokens, pdfPages, type ContentBlock, type MediaContent, type MediaModality } from './media.js';
+import { linkMediaUses } from './app-resources.js';
 import { IMAGE_TOKENS } from './context.js';
 import { cutVideo, videoStills, type StillTaker, type VideoCutter, type VideoInput, type VideoStill } from './media-cut.js';
+
+// Persist only the activity's public fields. Provenance and lifeOnly always come from the runtime.
+function activitySummary({ kind, title, firstPage }: AppActivitySummary): AppActivitySummary {
+  if (!['reading', 'browsing', 'listening', 'watching', 'creating'].includes(kind)
+    || typeof title !== 'string' || !title.trim() || (firstPage !== undefined && typeof firstPage !== 'boolean')) {
+    throw new Error('Invalid App activity summary.');
+  }
+  return { kind, title: title.trim().replace(/\s+/g, ' ').slice(0, 240), ...(firstPage === undefined ? {} : { firstPage }) };
+}
 
 export interface AdapterInfo {
   readonly instance: string;
@@ -210,7 +222,8 @@ export async function watchEventMedia(limits: MediaLimits, source: ToolMedia, op
   return { media, part: { from, to: from + seconds, ...(total === undefined ? {} : { of: total }) } };
 }
 export interface ToolExtensions {
-  resolveMedia(value: unknown, actionName?: string): unknown;
+  mediaFields?(tool: string): ReadonlySet<string> | undefined;
+  resolveMedia(value: unknown, actionName?: string, uses?: Set<string>): unknown;
   decorate(original: AgentTool, runtime: ToolRuntime): AgentTool;
   nativeDefinition(name: string): NativeActionDefinition;
   nativeAllowed(name: string): boolean;
@@ -219,6 +232,7 @@ export interface ToolExtensions {
   adapters(): readonly AdapterInfo[];
   chatTarget(tool: string, args: unknown, staleOnly?: boolean): string | undefined;
   chatAction?(tool: string): boolean | undefined;
+  messageAction?(tool: string, args: Record<string, unknown>): MessageDispatch | undefined;
   images(event: EnvironmentEvent): ToolImage[];
   media(event: EnvironmentEvent): ToolMedia[];
 }
@@ -346,9 +360,9 @@ const appCall = new AsyncLocalStorage<AppToolCall>();
 export function trackToolAction(store: Store, id: string, dispatched: () => boolean) {
   const action = { dispatched, settledByTimeout: false };
   appCall.getStore()?.actions?.set(id, action);
-  return (status: Action['status'], result: unknown, conversation?: string) => {
+  return (status: Action['status'], result: unknown, conversation?: string, message?: MessageDispatch) => {
     if (action.settledByTimeout && status === 'unknown') return;
-    store.finishAction(id, status, result, conversation);
+    store.finishAction(id, status, result, conversation, message);
   };
 }
 
@@ -414,7 +428,7 @@ export class ToolRuntime {
   }
   adapters() { return this.extensions.adapters(); }
   resolveMedia(value: unknown, actionName?: string): unknown { return this.extensions.resolveMedia(value, actionName ? this.name(actionName) : undefined); }
-  resolveEventImage(args: { id: string; index?: number; url?: string }): ResolvedEventImage { return resolveEventImage(this.store, this.extensions, args); }
+  resolveEventImage(args: { id: string; index?: number; url?: string }, loadUrl?: typeof fetchImage): ResolvedEventImage { return resolveEventImage(this.store, this.extensions, args, loadUrl); }
   resolveEventMedia(args: { id: string; index?: number }) { return resolveEventMedia(this.store, this.extensions, args); }
   decorate(tool: AgentTool): AgentTool {
     const decorated = this.extensions.decorate({ ...tool, name: this.name(tool.name) }, this);
@@ -458,19 +472,27 @@ export class ToolRuntime {
   ): AgentTool {
     return this.tool(name, description, parameters, async (args, signal) => jsonResult(await execute(args, signal)), options);
   }
-  record(kind: string, result: unknown, origin?: 'self' | 'external', messageRefs?: { conversation: string; messageId: string }[]) {
+  record(
+    kind: string, result: unknown, origin?: 'self' | 'external', messageRefs?: { conversation: string; messageId: string }[],
+    activity?: AppActivitySummary, activitySources: readonly string[] = [],
+  ) {
     this.check();
     const thought = this.context();
+    // Keep the original references even if a source disappears before graph traversal.
+    const triggerSources = activity && thought.lifeOnly && !thought.reviewing
+      ? [...new Set([...thought.triggers, ...activitySources])] : [];
     const event = this.store.receive({
       key: `tool:${crypto.randomUUID()}`, kind, at: Date.now(), text: JSON.stringify(result),
       payload: { result, ...(thought.lifeOnly && !thought.reviewing ? { lifeOnly: true } : {}),
-        ...(origin ? { origin } : {}), ...(messageRefs?.length ? { messageRefs } : {}) },
+        ...(origin ? { origin } : {}), ...(messageRefs?.length ? { messageRefs } : {}),
+        ...(activity ? { activity: activitySummary(activity) } : {}),
+        ...(triggerSources.length ? { triggerSources } : {}) },
     }, true)!;
     thought.sources.add(event.id);
     return { sourceId: event.id, result };
   }
   /** Register host-verified canonical `e:...` event IDs referenced by a `recordResult: false` query into active `thought.sources` (ADR-0003). */
-  citeEventIds(instanceId: string, account: { readonly platform: string; readonly accountId: string } | undefined, value: unknown): void {
+  citeEventIds(instanceId: string, account: { readonly platform: string; readonly accountId: string } | undefined, value: unknown, explicit?: QuerySources): void {
     const context = this.context();
     const seen = new Set<object>();
     const ownsEvent = (event: EnvironmentEvent): boolean => (
@@ -479,6 +501,23 @@ export class ToolRuntime {
         ? !account || (event.source.platform === account.platform && event.source.accountId === account.accountId)
         : Boolean(account && event.source?.platform === account.platform && event.source.accountId === account.accountId))
     );
+    if (explicit) {
+      for (const id of explicit.eventIds ?? []) {
+        if (typeof id !== 'string' || !id.startsWith('e:')) continue;
+        const event = this.store.eventForModel(id);
+        if (event && ownsEvent(event)) context.sources.add(event.id);
+      }
+      for (const ref of explicit.sent ?? []) {
+        if (!account || typeof ref.conversation !== 'string' || !ref.conversation || typeof ref.messageId !== 'string') continue;
+        for (const sourceId of this.store.sentMessageSources(ref.messageId, account, ref.conversation)) {
+          if (sourceId.startsWith('e:') ? this.store.eventForModel(sourceId) : sourceId.startsWith('m:') && this.store.memory(sourceId)) {
+            context.sources.add(sourceId);
+          }
+        }
+      }
+      return;
+    }
+    // Older catalogs returned evidence directly inside their result objects.
     const visit = (node: unknown, depth: number, conversation?: string) => {
       if (depth > 8 || node === null || typeof node !== 'object' || seen.has(node)) return;
       seen.add(node);
@@ -519,14 +558,15 @@ export class ToolRuntime {
     this.check(signal);
     return result;
   }
-  /** Non-QQ actions use the same ledger and budget; a dispatched failure cannot be assumed safe to repeat. */
+  /** External actions use the same ledger and budget; a dispatched failure cannot be assumed safe to repeat. */
   async externalAction(name: string, args: Record<string, unknown>, dispatch: () => Promise<unknown>, signal?: AbortSignal) {
     this.check(signal);
-    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, this.extensions.chatTarget?.(this.name(name), args), this.extensions.chatAction?.(this.name(name)));
+    const message = this.extensions.messageAction?.(this.name(name), args);
+    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, this.extensions.chatTarget?.(this.name(name), args), this.extensions.chatAction?.(this.name(name)), message, this.extensions.mediaFields?.(this.name(name)));
     if (attempt.fresh) {
       let dispatched = false;
       const finish = trackToolAction(this.store, attempt.action.id, () => dispatched);
-      try { this.check(signal); dispatched = true; finish('success', await dispatch()); }
+      try { this.check(signal); dispatched = true; finish('success', await dispatch(), undefined, message); }
       // A callback that gave up before sending anything says so; whatever else it throws may follow a request that went out (ADR-0008).
       catch (error) { finish(dispatched && (error as { dispatched?: unknown } | null)?.dispatched !== false ? 'unknown' : 'failed', errorResult(error)); }
     }
@@ -536,7 +576,8 @@ export class ToolRuntime {
   async action(name: string, args: Record<string, unknown>, perform: (dispatch: (name: string, args: Record<string, unknown>) => Promise<unknown>) => Promise<unknown>, signal?: AbortSignal, failure = errorResult, conversation?: string) {
     this.check(signal);
     const target = () => conversation ?? this.extensions.chatTarget?.(this.name(name), args);
-    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, target(), this.extensions.chatAction?.(this.name(name)));
+    const message = this.extensions.messageAction?.(this.name(name), args);
+    const attempt = this.store.beginAction(`${this.name(name)}:${crypto.randomUUID()}`, this.name(name), args, [...this.context().sources], [...this.context().triggers], this.config.limits.actionsPerHour, target(), this.extensions.chatAction?.(this.name(name)), message, this.extensions.mediaFields?.(this.name(name)));
     if (attempt.fresh) {
       let dispatched: string | undefined;
       const finish = trackToolAction(this.store, attempt.action.id, () => dispatched !== undefined);
@@ -544,10 +585,13 @@ export class ToolRuntime {
         const result = await perform(async (action, parameters) => {
           this.check(signal);
           if (!this.allowed(action)) throw new Error('The operator has not enabled this native interface.');
+          const uses = new Set<string>();
+          const resolved = this.extensions.resolveMedia(parameters, this.name(action), uses) as Record<string, unknown>;
+          linkMediaUses(this.store, attempt.action.id, uses);
           dispatched = this.definition(action).name;
-          return this.dispatch(action, parameters, signal);
+          return this.dispatch(action, resolved, signal);
         });
-        finish('success', result, target());
+        finish('success', result, target(), message);
       } catch (error) {
         finish(dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown', failure(error));
       }

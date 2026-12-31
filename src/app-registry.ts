@@ -13,6 +13,7 @@ import {
   loadAppCatalogFromDir,
   loadAppManifestFromDir,
   manifestCredentialFields,
+  resolveAppCredential,
   resolveAppTraits,
   validateAppCatalog,
   validateAppManifest,
@@ -323,17 +324,14 @@ export class AppRegistry {
       configuredApps.add(appId);
       if (enabledOnly && hint.enabled === false) continue;
 
-      const tokenEnv = hint.tokenEnv ?? entry.traits.account?.defaultTokenEnv;
-      if (typeof tokenEnv === 'string' && tokenEnv) {
-        add({
-          name: tokenEnv,
-          appId,
-          instanceId,
-          source: hint.tokenEnv ? 'instance-token' : 'account-default',
-        });
-      }
-
       const mergedSettings = { ...entry.manifest.defaults, ...hint.settings };
+      const { effective, field } = resolveAppCredential(entry.manifest, hint.tokenEnv, mergedSettings);
+      if (hint.tokenEnv) add({ name: hint.tokenEnv, appId, instanceId, source: 'instance-token' });
+      // A disabled draft still references its explicit keys. Defaults remain
+      // discoverable for masking without being attributed to a running instance.
+      if (hint.enabled !== false && effective && effective !== hint.tokenEnv && !(field && effective === mergedSettings[field])) {
+        add({ name: effective, appId, instanceId, source: 'account-default' });
+      }
       for (const field of manifestCredentialFields(entry.manifest)) {
         const name = mergedSettings[field];
         if (typeof name === 'string' && name) {
@@ -347,12 +345,9 @@ export class AppRegistry {
     for (const entry of this.list()) {
       if (configuredApps.has(entry.id)) continue;
       if (enabledOnly && (entry.traits.multiInstance || entry.manifest.defaultEnabled !== true)) continue;
-      if (entry.traits.account?.defaultTokenEnv) {
-        add({
-          name: entry.traits.account.defaultTokenEnv,
-          appId: entry.id,
-          source: 'account-default',
-        });
+      const { effective, field } = resolveAppCredential(entry.manifest);
+      if (effective && !(field && effective === entry.manifest.defaults?.[field])) {
+        add({ name: effective, appId: entry.id, source: 'account-default' });
       }
       for (const field of manifestCredentialFields(entry.manifest)) {
         const name = entry.manifest.defaults?.[field];

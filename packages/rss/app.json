@@ -1,9 +1,35 @@
 {
   "id": "rss",
   "apiVersion": 3,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "name": "RSS",
   "description": "Browse RSS, Atom and JSON Feed subscriptions, read public articles in pages, save local bookmarks and share links in chat.",
+  "management": {
+    "nameZh": "RSS 订阅",
+    "descriptionZh": "浏览 RSS、Atom 和 JSON Feed，分页阅读公开文章，在本地收藏并向聊天应用分享链接。",
+    "label": { "en": "RSS", "zh": "RSS" },
+    "operations": {
+      "feeds": { "en": "List feeds", "zh": "查看订阅源" },
+      "browse": { "en": "Browse articles", "zh": "浏览文章" },
+      "read": { "en": "Read article", "zh": "阅读文章" },
+      "history": { "en": "View history", "zh": "查看历史" },
+      "keep": { "en": "Update favorites", "zh": "更新收藏" },
+      "share": { "en": "Share link", "zh": "分享链接" }
+    },
+    "fieldsZh": {
+      "feeds": { "title": "订阅源列表", "description": "逐条添加公开 RSS / Atom / JSON Feed 订阅地址；短 ID 留空时会按名称或链接自动生成。" },
+      "maxFeedBytes": { "title": "单次订阅源最大字节数" },
+      "maxArticleBytes": { "title": "单篇文章最大字节数" },
+      "feeds.id": { "title": "短标识 ID", "description": "留空将按名称或链接自动生成" },
+      "feeds.title": { "title": "名称（可选）", "description": "便于辨认的订阅源名称" },
+      "feeds.url": { "title": "订阅地址 (URL)", "description": "公开 HTTP/HTTPS 订阅链接" },
+      "feeds.tag": { "title": "分类标签（可选）", "description": "例如 tech、news" },
+      "timeoutMs": { "title": "请求超时（毫秒）", "description": "" },
+      "requestGapMs": { "title": "最小请求间隔（毫秒）", "description": "" },
+      "requestsPerDay": { "title": "每日请求上限（UTC）", "description": "" },
+      "cooldownMs": { "title": "限流冷却时间（毫秒）" }
+    }
+  },
   "category": "social",
   "catalogFile": "catalog.json",
   "defaultEnabled": false,

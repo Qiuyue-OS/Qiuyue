@@ -914,8 +914,6 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
         { path: 'threshold', type: 'number', step: 0.01, label: t('Spontaneous recall threshold', '自动想起阈值') },
         { path: 'searchThreshold', type: 'number', step: 0.01, label: t('Deliberate recall threshold', '主动回忆阈值') },
         { path: 'limit', type: 'int', label: t('Memories per thought', '每次想起的记忆数') },
-        { path: 'stickerThreshold', type: 'number', step: 0.01, label: t('Sticker suggestion threshold', '表情推荐阈值') },
-        { path: 'stickerLimit', type: 'int', label: t('Stickers per observation', '每次推荐的表情数') },
         { path: 'timeoutMs', type: 'ms', label: t('Timeout (ms)', '超时（毫秒）') },
         { path: 'selfNames', type: 'list', label: t('Names people call them', '别人对 TA 的称呼'), help: t('One per line; ignored during matching so being named does not match every memory.', '每行一个；匹配时会忽略这些称呼，避免消息因为提到 TA 就命中所有记忆。') },
       ]} />

@@ -99,6 +99,7 @@ export type CommandRunner = (
 ) => CommandRunResult;
 
 export interface BuiltinPackageSummary {
+  readonly management?: Pick<NonNullable<AppManifest['management']>, 'nameZh' | 'descriptionZh' | 'serviceHint'>;
   readonly id: string;
   readonly name: string;
   readonly version?: string;
@@ -532,6 +533,8 @@ function collectPackageSummariesFromDir(dir: string, seen: Set<string>, out: Bui
     out.push({
       id: manifest.id,
       name: manifest.name ?? manifest.id,
+      ...(manifest.management ? { management: { nameZh: manifest.management.nameZh,
+        descriptionZh: manifest.management.descriptionZh, serviceHint: manifest.management.serviceHint } } : {}),
       ...(manifest.version !== undefined ? { version: manifest.version } : {}),
       ...(manifest.description !== undefined ? { description: manifest.description } : {}),
       category: manifest.category ?? 'utility',

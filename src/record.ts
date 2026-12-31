@@ -132,9 +132,19 @@ function restMessageIds(lines: string[], events: EnvironmentEvent[]): string[] {
 // An App may merge reactions or suppress echoes. In that case only trust record
 // headers matched against this query's own rows, never references inside chat text.
 function citeRecord(
-  evidence: RecordEvidence | undefined, events: EnvironmentEvent[], actions: Action[], lines: string[], timeZone: string, omitted = 0,
+  evidence: RecordEvidence | undefined, events: EnvironmentEvent[], actions: Action[], lines: string[], timeZone: string, omitted = 0, sources?: ChatRecordPage['sources'],
 ) {
   if (!evidence || omitted === lines.length) return;
+  if (sources && Array.isArray(sources) && sources.length === lines.length && sources.every(Array.isArray)) {
+    // The formatter may collapse reactions or omit echoes. Resolve only IDs from
+    // this query and only surviving lines, never IDs embedded in user text.
+    const visible = new Set(sources.slice(omitted).flat());
+    for (const event of events) if (visible.has(event.id)) evidence.events.add(event.id);
+    for (const action of actions) if (visible.has(action.id)) {
+      for (const id of action.sources) evidence.actionSources.add(id);
+    }
+    return;
+  }
   const body = lines.flatMap((line, index) => /^[-—]+ \d{4}-\d{2}-\d{2} [-—]+$/.test(line) ? [] : [{ line, index }]);
   if (body.length === events.length + actions.length) {
     if (!omitted) {
@@ -210,7 +220,7 @@ export class ChatRecord {
     const header = page.lines.length ? `${this.session.title()}, from ${recordTime(from, this.timeZone)}:` : `${this.session.title()}: nothing from ${recordTime(from, this.timeZone)} on.`;
     const footer = complete ? 'This is the end of the record so far.' : `More follows: read_chat_record with from="${recordTime(next!, this.timeZone)}".`;
     const text = [header, this.legendFor(page, from), ...page.lines, footer].filter(Boolean).join('\n');
-    citeRecord(evidence, events, actions, page.lines, this.timeZone);
+    citeRecord(evidence, events, actions, page.lines, this.timeZone, 0, page.sources);
     return { text, next: complete ? undefined : next, through: next };
   }
 
@@ -238,7 +248,7 @@ export class ChatRecord {
       const note = `${this.conversation}: ${overflow(lines.length)}`;
       return { text: textTokens(note) <= budget ? note : '', omitted: lines.length };
     }
-    citeRecord(evidence, events, actions, lines, this.timeZone, omitted);
+    citeRecord(evidence, events, actions, lines, this.timeZone, omitted, page.sources);
     return { text, omitted };
   }
 
@@ -248,7 +258,7 @@ export class ChatRecord {
     const page = withRecordTimeZone(this.timeZone, () => this.session.render(events, actions));
     const what = [match.query && `containing "${match.query}"`, match.person && `from ${match.person}`].filter(Boolean).join(' and ');
     const text = [`${this.session.title()}: latest items ${what}.`, this.legendFor(page, Date.now()), ...(page.lines.length ? page.lines : ['(none)'])].filter(Boolean).join('\n');
-    citeRecord(evidence, events, actions, page.lines, this.timeZone);
+    citeRecord(evidence, events, actions, page.lines, this.timeZone, 0, page.sources);
     return text;
   }
 }

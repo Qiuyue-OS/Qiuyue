@@ -1,9 +1,38 @@
 {
   "id": "mcp-bridge",
   "apiVersion": 3,
-  "version": "1.0.2",
+  "version": "1.0.3",
   "name": "MCP Bridge",
   "description": "Connect external HTTP or stdio MCP servers as managed tools under Qiuyue OS permissions, SSRF guards, quotas, and action tracking.",
+  "management": {
+    "nameZh": "MCP 桥接 (MCP Bridge)",
+    "descriptionZh": "将外部 MCP 服务端（HTTP 或 stdio）接入为受管工具。",
+    "label": { "en": "MCP", "zh": "MCP" },
+    "operations": {
+      "list_tools": { "en": "List remote tools", "zh": "列出远程工具" },
+      "list_resources": { "en": "List resources", "zh": "列出资源" },
+      "read_resource": { "en": "Read resource", "zh": "读取资源" },
+      "call_tool": { "en": "Call remote tool", "zh": "调用远程工具" },
+      "mcp_call": { "en": "Call remote tool", "zh": "调用远程工具" }
+    },
+    "serviceHint": { "en": "Requires an external HTTP or stdio MCP server.", "zh": "依赖外部 HTTP 或 stdio MCP 服务端。" },
+    "fieldsZh": {
+      "allowedResourceUriPrefixes": { "title": "允许读取的资源 URI 前缀", "description": "resources/read 按前缀区分大小写，如 memo://guide/。未设置时不限，空列表禁止读取。桌面、剪贴板和文件服务还需核对 readOnlyTools。" },
+      "timeoutMs": { "title": "请求超时（毫秒）", "description": "每次 JSON-RPC 请求可等待 1000 至 300000 毫秒。" },
+      "requestsPerDay": { "title": "24 小时请求上限", "description": "按最近 24 小时滚动统计 MCP 请求。" },
+      "transport": { "title": "传输协议", "description": "可选 http（Streamable HTTP）或 stdio（本地子进程，禁用 shell 拼接）。" },
+      "endpoint": { "title": "MCP HTTP 地址", "description": "远端 MCP JSON-RPC 接口 URL（仅 http 模式使用）。" },
+      "allowLocalEndpoint": { "title": "允许本机 / 内网地址", "description": "默认关闭。连接本机或局域网 MCP 服务时开启。" },
+      "command": { "title": "启动命令（stdio）", "description": "本地子进程可执行文件路径或命令名（仅 stdio 模式使用，不经由 shell）。" },
+      "args": { "title": "命令参数（stdio）", "description": "传递给子进程的命令行参数列表。" },
+      "allowTools": { "title": "允许的远端工具白名单", "description": "留空表示允许所有未被拒绝的远端 MCP 工具。" },
+      "denyTools": { "title": "拒绝的远端工具黑名单", "description": "命中黑名单的工具在发出前即被拒绝（优先级高于白名单）。" },
+      "readOnlyTools": { "title": "声明为只读的远端工具", "description": "由运营者显式标记为只读的工具名列表；仅列表中的工具（或开启 trustReadOnlyHint 后）可跳过写入账本。" },
+      "trustReadOnlyHint": { "title": "信任远端 readOnlyHint", "description": "开启后将信任服务端声明的只读标记并跳过行动记录。" },
+      "passCredentialEnvToStdio": { "title": "向 stdio 子进程传递凭据变量", "description": "开启后仅向本地子进程传入该实例声明的单个凭据变量。" },
+      "apiKeyEnv": { "title": "MCP API 凭据名称（可选）", "description": "用于 Bearer 鉴权，留空时才使用顶层 tokenEnv。" }
+    }
+  },
   "category": "bridge",
   "catalogFile": "catalog.json",
   "defaultInstancePrefix": "mcp",

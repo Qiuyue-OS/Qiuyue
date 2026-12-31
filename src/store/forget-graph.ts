@@ -10,6 +10,7 @@ type Data = Record<string, any>;
 const object = (value: unknown): value is Data => !!value && typeof value === 'object' && !Array.isArray(value);
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : [value];
 const drawingKinds = ['drawing', 'app:drawing:drawing', 'app:gallery:drawing'];
+const resource = /^resource:[0-9a-f-]{36}$/;
 const tasksKeys = ['app:drawing:drawingsUnderWay', 'drawingsUnderWay'];
 const hasTable = (db: DatabaseSync, name: string) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name);
 
@@ -39,9 +40,22 @@ function contentEdges(db: DatabaseSync) {
   const tasks = new Map<string, Data>();
   function link(parent: unknown, child: string, verifiedActivity = false) {
     if (typeof parent !== 'string' || parent === child) return;
-    if (!/^[emwp]:/.test(parent) && !drawingIdPattern.test(parent) && !(verifiedActivity && parent === 'state:activity')) return;
+    if (!/^[emwp]:/.test(parent) && !drawingIdPattern.test(parent) && !resource.test(parent) && !(verifiedActivity && parent === 'state:activity')) return;
     if (!downstream.has(parent)) downstream.set(parent, new Set());
     downstream.get(parent)!.add(child);
+  }
+  // An immutable resource captures the triggers and explicit references of its own job.
+  // This is a descending relationship. Deleting a completion must not forget its independent parents.
+  if (hasTable(db, 'app_resources')) {
+    for (const row of db.prepare('SELECT id,origins,event_id FROM app_resources').iterate()) {
+      const id = String(row.id);
+      if (!resource.test(id)) continue;
+      for (const parent of parse<string[]>(row.origins)) link(parent, id);
+      if (typeof row.event_id === 'string') {
+        link(id, row.event_id);
+        link(row.event_id, id);
+      }
+    }
   }
   function drawingEdges(id: string, data: Data) {
     for (const field of [data.sources, data.sourceIds, data.parentDrawingIds, data.context, data.triggerSources]) {
@@ -216,7 +230,13 @@ export function forgetGraph(db: DatabaseSync, root: string) {
   }
   const pendingDrawingTasks = [...pending];
   const summary = { affectedIds: [...selected], drawings, pendingDrawingTasks, hasDrawings: files.length > 0 };
-  const applyDrawings = () => {
+  const resources = [...selected].filter(id => resource.test(id));
+  if (resources.length) {
+    revisions.push(...db.prepare('SELECT id,event_id FROM app_resources WHERE id IN (SELECT value FROM json_each(?)) ORDER BY id')
+      .all(json(resources)));
+  }
+  const applyResources = () => {
+    if (resources.length) db.prepare('DELETE FROM app_resources WHERE id IN (SELECT value FROM json_each(?))').run(json(resources));
     const remove = hasTable(db, 'gallery_drawings') && db.prepare('DELETE FROM gallery_drawings WHERE id=?');
     const unindex = hasTable(db, 'gallery_vectors') && db.prepare('DELETE FROM gallery_vectors WHERE drawing_id=?');
     const mark = db.prepare('INSERT OR IGNORE INTO tombstones VALUES (?)');
@@ -237,5 +257,5 @@ export function forgetGraph(db: DatabaseSync, root: string) {
     }
     enqueueDrawingCleanup(db, files);
   };
-  return { summary, selected, copies, actions, sends, revisions, applyDrawings, works, tasks };
+  return { summary, selected, copies, actions, sends, revisions, applyResources, works, tasks };
 }

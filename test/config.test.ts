@@ -404,7 +404,7 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     const on = { enabled: true, baseUrl: 'https://llm.example/v1', model: 'embedder' };
     delete base.embedding;
     assert.deepEqual(load({}).embedding, {
-      enabled: false, baseUrl: '', model: '', apiKeyEnv: '', threshold: 0.65, searchThreshold: 0.55, limit: 3, stickerThreshold: 0.65, stickerLimit: 3, timeoutMs: 15_000, selfNames: [],
+      enabled: false, baseUrl: '', model: '', apiKeyEnv: '', threshold: 0.65, searchThreshold: 0.55, limit: 3, timeoutMs: 15_000, selfNames: [],
       rerank: { enabled: false, baseUrl: '', model: '', apiKeyEnv: '', timeoutMs: 2_000, candidates: 18, disableThinking: true, generateDescriptions: true },
     });
     assert.equal(load(on).embedding.apiKeyEnv, 'MODEL_API_KEY');

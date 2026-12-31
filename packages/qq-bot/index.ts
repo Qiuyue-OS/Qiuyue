@@ -1,3 +1,4 @@
+import { qqBotMessages } from './messages.js';
 import manifest from './app.json' with { type: 'json' };
 import {
   ActionNotDispatchedError,
@@ -102,6 +103,7 @@ export const QQ_BOT_MANIFEST: AppManifest = {
   apiVersion: 3,
   name: 'QQ Bot',
   version: manifest.version,
+  management: manifest.management,
   chatPresentation: manifest.chatPresentation,
   description: 'Connect a Tencent Official QQ Bot (or QQ Bot API v2 compatible gateway) across QQ Groups, C2C private chats, and QQ Guilds via WebSocket or Ed25519 Webhook.',
   category: 'chat',
@@ -878,6 +880,8 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       };
 
       // Native catalog registration (ADR-0022 / ADR-0023)
+      ctx.resources?.fields(['media_ref', 'file_image', 'file_data', 'media.file_data']);
+      ctx.messages?.(qqBotMessages(getBotIds));
       ctx.catalog({
         version: QQ_BOT_API_VERSION,
         source: staticCatalog.source,

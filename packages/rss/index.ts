@@ -483,7 +483,7 @@ export function setup(ctx: AppContext) {
       const record = call.record('discovery', {
         perception: 'Feed previews only. Use read to open an article.',
         items: latest.map(item => item.article), more: found.size > latest.length, warnings,
-      });
+      }, { activity: { kind: 'browsing', title: manifest.management.operations.browse[ctx.uiLanguage ?? 'en'] } });
       const existing = new Map(entries().map(item => [item.article.id, item]));
       for (const item of latest) {
         const old = existing.get(item.article.id);
@@ -577,12 +577,17 @@ export function setup(ctx: AppContext) {
         ...article, contentSource, summaryOnly, text: text.slice(offset, end), images, offset, totalChars: text.length,
         nextOffset: end < text.length ? end : null, complete: !summaryOnly && end === text.length, warnings,
         perception: `${summaryOnly ? 'Feed summary only.' : 'One page of article text.'} Image URLs are references. Use view_event_image with this sourceId and a URL to see an image.`,
-      }, { derivedFrom: readingSourceIds(bodyOriginId, root) });
+      }, {
+        derivedFrom: readingSourceIds(bodyOriginId, root),
+        activity: { kind: 'reading', title: article.title, firstPage: !summaryOnly && offset === 0 },
+      });
       save([...latest, {
         discoveredAt: Date.now(), ...current, article, contentSource, body, sourceId: record.sourceId, readAt: Date.now(),
         discoveryId: bodyOriginId, pageSourceId: undefined, sliceSourceIds: [...slices, record.sourceId], readRevision,
         offset: summaryOnly && end === text.length ? undefined : end,
       }]);
+      call.continuation?.(!args.restart && args.offset === undefined && end < text.length && end > offset
+        ? `${readRevision}:${end}` : null);
       return record;
     },
   });

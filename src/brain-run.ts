@@ -99,11 +99,12 @@ export class BrainRun {
   }
   /** A recall notice targeting a message this thought is currently deciding on (ADR-0002). */
   isRecallOfObserved(event: EnvironmentEvent): boolean {
-    if (!event.kind.includes('recall')) return false;
+    const type = event.source?.message?.type;
+    if (type ? type !== 'retract' : !event.kind.includes('recall')) return false;
     const chat = eventChat(event);
     // A steered message can already be in view before the first action engages its conversation.
     if (!chat) return false;
-    const targetId = event.payload.message_id ?? event.source?.messageId;
+    const targetId = event.source?.messageId ?? event.payload.message_id;
     if (targetId === undefined || targetId === null) return false;
     const target = String(targetId);
     return this.observations.some(observed =>

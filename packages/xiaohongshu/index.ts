@@ -299,7 +299,7 @@ export class XiaohongshuReader implements OnlineReader {
       id: text(entry.id, 100), author: text(entry.userInfo?.nickname, 100), text: text(entry.content, 1000),
       replies: (Array.isArray(entry.subComments) ? entry.subComments : []).slice(0, 2).map((reply: any) => ({ author: text(reply.userInfo?.nickname, 100), text: text(reply.content, 600) })),
     })) : null;
-    return { item: this.item(reference.id, data.note, token, source), imageUrls: images.slice(0, 20), content: {
+    return { item: this.item(reference.id, data.note, token, source), firstPage: true, continuation: null, imageUrls: images.slice(0, 20), content: {
       perception: isVideo
         ? 'Note text, its subtitle text where the platform has one, and a sample of comments, with its cover attached in this same tool response where there is one. The video itself has not been watched: view_event_media with this sourceId (index 0) plays it for you to see and hear, in parts when it is long.'
         : 'Note text and a sample of comments, with available images attached in this same tool response. Only URLs listed in imageDelivery.attached were delivered as images; failed or omitted images have not been perceived. Use view_event_image for those only if needed. Live Photos have not been played or heard.',

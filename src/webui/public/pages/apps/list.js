@@ -1,7 +1,7 @@
 import { requiresCredentialToEnable } from '../../credential-target.js';
 import { Icon } from '../../icons.js';
 import { Badge, EmptyState, html, Toggle, t } from '../../lib.js';
-import { externalServiceHint, categoryIcon, qqIpHint, ParticipationLink } from './shared.js';
+import { externalServiceHint, categoryIcon, setupHint, ParticipationLink } from './shared.js';
 
 const stateBadge = (inst, daemonRunning) => {
   if (!daemonRunning) {
@@ -56,7 +56,7 @@ export function InstanceList({
       const missingCred = inst.enabled && !inst.tokenStatus?.set && requiresCredentialToEnable({
         traits: inst.traits, effectiveTokenEnv: inst.tokenEnv, effectiveEssential: inst.essential, policy: templateMap.get(inst.appId)?.tokenPolicy,
       });
-      const extHint = externalServiceHint(inst.appId, inst.category);
+      const extHint = externalServiceHint(inst.appId, inst.category, inst.management);
       const pkgUpdateVer = updates.get(inst.appId)?.bundledVersion;
 
       return html`<article key=${inst.instanceId} class=${`app-card ${!inst.enabled ? 'is-disabled' : ''} ${inst.error ? 'has-error' : ''}`.trim()}>
@@ -112,7 +112,7 @@ export function InstanceList({
             </button>
           ` : null}
         </div>
-        ${inst.error ? html`<div class="note error small">${(inst.appId === 'qq-bot' && qqIpHint(inst.error)) || inst.error}</div>` : null}
+        ${inst.error ? html`<div class="note error small">${(setupHint(inst.appId, inst.error)) || inst.error}</div>` : null}
         ${inst.description ? html`<p class="app-description">${inst.description}</p>` : null}
       </article>`;
     })}

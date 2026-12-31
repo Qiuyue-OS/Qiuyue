@@ -166,6 +166,12 @@ test('Telegram multipart preserves nested media and file IDs; transport errors r
     assert.deepEqual(JSON.parse(String(form.get('media'))), [{ type: 'photo', media: 'attach://upload_0', caption: 'caption' }, { type: 'photo', media: 'existing_file_id' }]);
     assert.equal(await (form.get('upload_0') as File).text(), 'image bytes');
     assert.equal(form.get('disable_notification'), 'true');
+    await client.call('sendPhoto', { chat_id: '-100123', photo: {
+      file: 'base64://' + Buffer.from('in-memory image').toString('base64'), filename: 'host.png', contentType: 'image/png',
+    } });
+    const memory = request!.body as FormData;
+    assert.equal(memory.get('photo'), 'attach://upload_0');
+    assert.equal(await (memory.get('upload_0') as File).text(), 'in-memory image');
     const broken = new TelegramClient('https://api.telegram.org', '900:secret', (async () => { throw new Error('http://secret/900:secret'); }) as typeof fetch);
     await assert.rejects(broken.call('sendMessage', { text: 'x' }), error => error instanceof NativeApiError && !error.definitelyFailed() && !JSON.stringify(error.response).includes('secret') && !error.message.includes('secret'));
   } finally { rmSync(dir, { recursive: true, force: true }); }

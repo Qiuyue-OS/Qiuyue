@@ -6,7 +6,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { BotChecks, deliveryNotice, useAccountDraft } from '../src/webui/public/bot-checks.js';
 import { html, setLang } from '../src/webui/public/lib.js';
-import { qqFailure, QqSavedModal, startQqScan } from '../src/webui/public/qq-qr.js';
+import { scanFailure, ScanSavedModal, startScan } from '../src/webui/public/account-qr.js';
 
 const endpoint = '/api/apps/qq-bot/qr';
 const versions = { hash: 'h', secretRevision: 's' };
@@ -18,7 +18,7 @@ test('QQ polls every 2s, accepts only its own snapshots, redraws changes and sto
   const frames: any[] = [];
   const requests: string[] = [];
   const snapshots = [initial, { ...saved, id: 'old' }, initial, { ...initial, qrUrl: initial.qrUrl + '2', expiresAt: 42 }, saved];
-  const scan = startQqScan(versions, (view: unknown) => frames.push(view), async (url: string) => {
+  const scan = startScan('qq-bot', versions, (view: unknown) => frames.push(view), async (url: string) => {
     requests.push(url);
     return snapshots.shift();
   });
@@ -45,7 +45,7 @@ test('QQ cancellation respects a winning save, discarding a delayed poll even if
   const requests: string[] = [];
   const frames: string[] = [];
   let release!: () => void;
-  const scan = startQqScan(versions, ({ state }: any) => frames.push(state),
+  const scan = startScan('qq-bot', versions, ({ state }: any) => frames.push(state),
     async (url: string, options: any) => {
       requests.push([options.method ?? 'GET', url, JSON.stringify(options.body)].join(' ').trim());
       if (options.method === 'POST') return initial;
@@ -68,7 +68,7 @@ test('closing during QQ creation cancels the assigned ID once and unmount suppre
   t.mock.timers.enable({ apis: ['setInterval'] });
   for (const leave of [false, true]) {
     const frames: string[] = [], calls: string[] = [];
-    const task = startQqScan(versions, ({ state }: any) => frames.push(state), async (url: string, options: any) => {
+    const task = startScan('qq-bot', versions, ({ state }: any) => frames.push(state), async (url: string, options: any) => {
       calls.push(options.method + ' ' + url);
       return options.method === 'POST' ? initial : { state: 'cancelled' };
     });
@@ -87,7 +87,7 @@ test('QQ reports both kinds of conflict and terminal expiry without retry', asyn
   for (const terminal of [null, { state: 'failed', code: 'conflict' }, { state: 'expired', code: 'expired' }]) {
     let calls = 0;
     const frames: any[] = [];
-    const task = startQqScan(versions, (view: unknown) => frames.push(view), async () => {
+    const task = startScan('qq-bot', versions, (view: unknown) => frames.push(view), async () => {
       calls++;
       if (!terminal) throw Object.assign(new Error(initial.qrUrl), { status: 409 });
       return calls === 1 ? initial : { id: initial.id, ...terminal };
@@ -133,7 +133,7 @@ test('QQ save survives service errors, supports manual restart, and startup alon
   });
   const show = (service: unknown) => act(() => {
     const overview = { service, daemon: { running: false } };
-    render(html`<${QqSavedModal} saved=${saved} apps=${{ instances: [] }} overview=${overview} />`, root);
+    render(html`<${ScanSavedModal} saved=${{ ...saved, appId: 'qq-bot' }} apps=${{ instances: [] }} overview=${overview} />`, root);
   });
   await show(null);
   assert.match(body.textContent!, /Restart the service manually/);
@@ -195,7 +195,7 @@ test('setup errors use localized messages for known codes and never echo provide
       ['timeout', 'expired', '过期'], ['bind_failed', 'new code', '换码'], ['conflict', 'Refresh', '刷新'],
       ['save_failed', 'save', '保存失败'], ['check_credentials', 'credentials', '核对'],
     ] as const) {
-      assert.ok(qqFailure({ state: 'failed', code }).includes(lang === 'en' ? en : zh));
+      assert.ok(scanFailure('qq-bot', { state: 'failed', code }).includes(lang === 'en' ? en : zh));
     }
     for (const [code, en, zh] of [
       ['invalid_target', 'target ID', '目标 ID'], ['paused', 'paused', '暂停'],

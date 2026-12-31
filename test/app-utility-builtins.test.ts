@@ -144,6 +144,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
           defaultEnv: 'MODEL_API_KEY',
           precedence: 'token-first',
           policy: 'essential',
+          missingDiagnostic: 'error',
         },
       },
       'web-reader': { multiInstance: false, reload: 'hot', essential: false },
@@ -163,6 +164,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
           },
           precedence: 'token-first',
           policy: 'optional',
+          missingDiagnostic: { deepseek: 'warning', tavily: 'warning', bocha: 'warning', brave: 'warning' },
         },
       },
     };
@@ -694,8 +696,6 @@ test('drawing generates asynchronously, publishes observation with primary image
       createDrawingRegistration({
         store,
         painter: painter.value,
-        host,
-        getThoughtContext: () => thought,
         onReady: ctrl => { controller = ctrl; },
       }),
       createGalleryRegistration({ store, defaultDir: drawingsDir, isDrawingEnabled: () => true }),

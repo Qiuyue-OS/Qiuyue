@@ -446,7 +446,9 @@ export function setup(ctx: AppContext) {
     async execute({ query }, call) {
       const result = await client.browse(query?.trim(), call.signal);
       call.signal.throwIfAborted();
-      const record = call.record('discovery', result);
+      const record = call.record('discovery', result, {
+        activity: { kind: 'browsing', title: manifest.management.operations.browse[ctx.uiLanguage ?? 'en'] },
+      });
       const history = new Map(entries().map(item => [item.id, item]));
       for (const item of result.items) {
         const previous = history.get(item.id);
@@ -467,7 +469,10 @@ export function setup(ctx: AppContext) {
       const lookup = () => entries().find(item => item.id === id);
       const { video, captions, trackKey, result, reused } = await client.read(id, lookup, args.restart, args.comments !== false, call.signal);
       call.signal.throwIfAborted();
-      const record = call.record('read', result, { derivedFrom: readingSourceIds(...Object.values(reused)) });
+      const record = call.record('read', result, {
+        derivedFrom: readingSourceIds(...Object.values(reused)),
+        activity: { kind: 'reading', title: video.title, firstPage: !captions.offset },
+      });
       const history = new Map(entries().map(item => [item.id, item]));
       history.set(id, {
         discoveredAt: Date.now(), ...history.get(id), ...video, description: video.description.slice(0, 400),
@@ -478,6 +483,9 @@ export function setup(ctx: AppContext) {
         ...(captions.status === 'available' ? { captionTrack: trackKey, captionOffset: captions.nextOffset ?? captions.total } : {}),
       });
       save([...history.values()]);
+      const next = captions.nextOffset;
+      call.continuation?.(!args.restart && captions.status === 'available' && !captions.complete && captions.lines.length
+        && next !== null && next > (captions.offset ?? 0) ? `${trackKey}:${next}` : null);
       return record;
     },
   });

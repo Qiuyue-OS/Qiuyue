@@ -270,7 +270,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 | `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` 允许通过 `apps reload` 在思考间隙热重载（[ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)）；`'restart'` 标记持有持久连接、长轮询或独占消费流的应用（`qq-bot`、`telegram`、`discord`），拒绝热重载以避免新旧实例争抢事件流。 |
 | `essential` | `boolean` | 声明 `account` 且 `reload === 'restart'` 时默认 `true`，否则 `false` | 为 `true` 时，实例启动失败会干净中止常驻进程启动，避免在缺失主社交账号的情况下继续运行并意外重置工作上下文；为 `false` 时，启动错误隔离在该实例内。可在 `config.json` 按实例覆写 `essential`。 |
 | `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional?, tokenFormat? }` | `undefined` | 将实例绑定到外部或本地平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）；`tokenOptional: true` 标记无需凭据的本地账号（如 `local-chat`）。已启用实例填写 `accountId` 时，`${platform}:${accountId}` 全局必须唯一。 静态校验可通过 `tokenFormat` 要求非空值（`non-empty`）或数字 ID、冒号和 URL 安全令牌（`id-token`）。 |
-| `credential` | `{ aliasField?, defaultEnv?, providerField?, providerDefaultEnvs?, precedence?, policy? }` | `undefined` | 正式声明 WebUI 与校验逻辑如何解析实例凭据键名与启用策略，避免按应用 ID 硬编码：`aliasField` 将顶层 `credential: true` 设置字段关联为 `tokenEnv` 别名；`defaultEnv` 或 `providerField` + `providerDefaultEnvs` 声明默认凭据名；`precedence` 指定 `'token-first'`（默认）、`'settings-first'` 或 `'settings-over-default-token'` 优先级；`policy` 声明 `'optional'`、`'essential'` 或 `'required'` 启用策略。 |
+| `credential` | `{ aliasField?, defaultEnv?, providerField?, providerDefaultEnvs?, precedence?, policy?, missingDiagnostic? }` | `undefined` | 正式声明 WebUI 与校验逻辑如何解析实例凭据键名与启用策略，避免按应用 ID 硬编码：`aliasField` 将顶层 `credential: true` 设置字段关联为 `tokenEnv` 别名；`defaultEnv` 或 `providerField` + `providerDefaultEnvs` 声明默认凭据名；`precedence` 指定 `'token-first'`（默认）、`'settings-first'` 或 `'settings-over-default-token'` 优先级；`policy` 声明 `'optional'`、`'essential'` 或 `'required'` 启用策略。 |
 
 ### `catalog.json`
 
@@ -491,7 +491,7 @@ export default defineApp({
 | --- | --- |
 | `ctx.appId`、`ctx.instanceId` | 应用包 ID 与当前实例在配置中的键名 |
 | `ctx.account` | 声明并配置了 `traits.account` 时的 `{ platform, accountId }` |
-| `ctx.tokenEnv` | 当前实例生效的凭据名（取自 `config.apps[id].tokenEnv` 或 `traits.account.defaultTokenEnv`） |
+| `ctx.tokenEnv` | 当前实例按顶层配置、账号默认值及 `traits.credential` 声明解析的凭据名称。参见[凭据、续读与活动摘要](app-execution.md)。 |
 | `ctx.settings` | 清单 `defaults` 与 `config.apps[id].settings` 合并并通过 `configSchema` 校验后的设置对象 |
 | `ctx.permissions` | 当前实例规范化后的 `{ allow, deny }` 操作权限 |
 | `ctx.directory`、`ctx.dataDirectory` | 应用包目录与实例专属持久化目录（`<appsDataDirectory>/<instanceId>`） |
@@ -513,8 +513,11 @@ export default defineApp({
 | `ctx.images(event => AppEventImage[])` | 为观察与 `view_event_image` 提供按需加载图片 |
 | `ctx.media(event => EventMedia[])` | 为原生多模态感知列出 `voice`、`audio`、`video` 或 `document` 媒体（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)） |
 | `ctx.display(projector)` | 为 WebUI 与 TUI 提供纯数据消息投影，宿主会对返回的 URL 执行安全清洗 |
+| `ctx.messages(projector)` | [消息关系、发送回执与来源](app-messages.md)覆盖推送、断线补收、操作结果和历史查询。使用 `ctx.history.latestMessageId?.(room)` 读取字符串 ID，使用 `hasSentMessage(id, room)` 核对当前会话内的发送。 |
+| `manifest.management` | [静态管理文案与账号接入](app-onboarding.md)说明如何提供多语言标签、表单说明及发行版审核的初始化流程。 |
 | `ctx.recordFormatter(formatter)` | 格式化该平台的规范聊天记录行。时间用 `recordDay(at, context.timeZone)` 与 `recordClock(at, context.timeZone)` 书写，时区参数必填 |
 | `ctx.encodeMedia(encoder)` | 将解析后的本地媒体资产（`AppMediaAsset`）编码为平台上传载荷（如 multipart 对象或 `base64://` URI） |
+| `ctx.resources`、`call.resources` | [应用资源指南](app-resources.md)介绍按权限读取事件图片、登记异步媒体任务、声明上传字段和订阅指定来源的事件。 |
 | `ctx.resolveMedia(resolver)` | 在外发参数中展开应用自有的媒体引用（如 `drawing:<uuid>` 或 `voice:<uuid>`），同时在动作回执中保留简短引用 |
 | `ctx.imageViewer`、`ctx.mediaPreviewUrl`、`ctx.emojiNames`、`ctx.actionCaption`、`ctx.manage` | 折叠图片查看器、浏览器预览地址、平台表情名称、聊天记录动作摘要及仅限运营者调用的 `apps manage` 维护钩子（含供静态 `manifest.views` 调用的只读 `manage('view', args)`，返回 `{ items, total }`） |
 | `ctx.onStart`、`ctx.every`、`ctx.background`、`ctx.onDispose` | 宿主托管生命周期钩子：激活排空后执行一次 `onStart`、`every(ms, work, label?)` 执行不重叠周期任务、`background(work, label?)` 跟踪带 `AbortSignal` 的异步任务（可在 `apps jobs` 与 `tasks` 中观测）、`onDispose` 按逆序等待清理完成 |
@@ -530,7 +533,7 @@ export default defineApp({
 - `experienceKind`：将 `call.record(kind, ...)` 关联到生活唤醒展示的最近实际执行时间。
 - 聊天动作动态钩子（仅限非 `readOnly` 工具）：`available(apps)` 按对端实例与权限动态控制可见性、`chatTarget(args, apps)` 返回 `{ instance, type, id }` 用于抢占转向、会话策略与动作归属（经由聊天实例发送的工具应返回 `apps.chatTarget(instanceId, operation, args)`，即该聊天应用自己的解析结果）、`stale: true`（需配合 `chatTarget`）在目标会话收到新点名消息时跳过过期发送、`endsThought: true` 在社交动作成功后结束当轮思考。
 
-行动账本分别记录聊天行为类别和执行结果。原生写操作依据 `staleActions` 或 `endsThoughtActions` 识别。自定义工具依据 `chatTarget` 配合 `stale` 或 `endsThought` 识别。通过消息能力或 `call.apps.perform` 派发时，即使调用方另取了行动名，也可以按实际发送行为识别。分类用于运行时预览条数限制和健康诊断。仅有会话目标也可能是管理操作。
+行动账本分别记录聊天行为类别和执行结果。应用可通过 `ctx.messages` 明确区分发送、编辑、回应和撤回。没有声明时，原生写操作依据 `staleActions` 或 `endsThoughtActions` 识别。自定义工具依据 `chatTarget` 配合 `stale` 或 `endsThought` 识别。通过消息能力或 `call.apps.perform` 派发时，即使调用方另取了行动名，也可以按实际发送行为识别。分类用于运行时预览条数限制和健康诊断。仅有会话目标也可能是管理操作。
 
 运行时首次打开旧版 v2 数据库时会添加允许为空的 `actions.chat_action` 列，旧记录保持原样。工作上下文可按已安装应用的声明判断旧记录。没有声明时，兼容无前缀的旧 `send` 类型，以及同时有会话和消息 ID 的成功发送回执。上一版 v2 运行时会忽略新增列，也可以写入不带该字段的记录。此字段升级和回退均无需手工转换。
 
@@ -538,6 +541,7 @@ export default defineApp({
 
 - `call.signal` 与 `call.reviewing`。
 - `call.record(kind, result, options?)`：持久化经历记录（`app:<instanceId>:<kind>`）并返回 `{ sourceId, result }`，供上下文压缩后通过 `read_event` 读取或在 `remember` 中引用。
+- 串行只读工具可使用 `call.continuation?.(cursor)` 报告实际进度，末页传 `null`。通过 `call.record` 的 `activity` 选项提供活动类别、标题及首屏标记。公开范围由宿主核验。见[接口示例](app-execution.md)。
 - `await call.attachImages(sourceId, urls)`：随 JSON 结果一并下载并附上图片块；每个 URL 必须出现在同次调用 `call.record` 保存的载荷中。宿主强制执行 SSRF 检查、MIME 校验、单图 5 MB、总计 12 MB 及单次最多 `min(limits.maxImages, 20)` 张限制，返回 `{ attached, failed, omitted }`。
 - `call.attachImageData(label, { data, mimeType })`：直接向工具结果附加本地二进制图片块，无需将数 MB Base64 序列化进 JSON 文本（供 `gallery` 的 `view_drawing` 使用）。
 - `call.action(kind, args, dispatch)`：在发出外部写操作前先写入动作账本，统一执行每小时动作限额与去重，返回 `{ outcome: { id, status, result }, reused }`。

@@ -30,16 +30,14 @@ function setup() {
 
 test('a generated image is searchable and reusable after restart and original events expire', async () => {
   const h = setup();
-  let getThought: () => any = () => undefined;
   const f = fixture(undefined, h.store, undefined, (store, cfg, { host }) => {
     cfg.apps.drawing!.settings.dir = h.library.dir;
     cfg.apps.gallery!.settings.dir = h.library.dir;
     return [
-      makeTestAppInstance(createDrawingApp({ store, host, getThoughtContext: () => getThought(), painter: { model: 'actual-model', paint: async () => png } }), { store, host, settings: { ...cfg.apps.drawing!.settings, dir: h.library.dir } }),
+      makeTestAppInstance(createDrawingApp({ store, painter: { model: 'actual-model', paint: async () => png } }), { store, host, settings: { ...cfg.apps.drawing!.settings, dir: h.library.dir } }),
       makeTestAppInstance(createGalleryApp({ store, defaultDir: h.library.dir, isDrawingEnabled: () => true }), { store, host, settings: { dir: h.library.dir } }),
     ];
   });
-  getThought = () => f.brain.thought;
   try {
     await f.plugins.start(); f.brain.thought.lifeOnly = false;
     const source = event(h.store, '画一张雨夜街景', 100); f.brain.thought.triggers = new Set([source.id]);

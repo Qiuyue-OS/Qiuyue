@@ -279,3 +279,14 @@ test('static rich segments distinguish reply and card markers from literal user 
     { ...segments, card: { ...card, html: 'raw' } },
   ]) assert.throws(() => validate(invalid), /chatPresentation/);
 });
+
+test('static projection and ingestion agree about opaque message IDs', () => {
+  const rules = { segments: { path: 'parts', kindField: 'type', reply: { kind: 'quote', idField: 'target', marker: '[{id}]' } } };
+  for (const target of ['m/2', 'id+1==', '$&', '频道-4']) {
+    const data = { parts: [{ type: 'quote', target }] };
+    const projection = sdk.chatSegmentContent(rules, data, '[' + target + ']ok');
+    assert.equal(projection.replyId, target);
+    assert.equal(projection.text, 'ok');
+    assert.equal(sdk.chatSegmentQuotes(rules, data)?.[0]?.messageId, target);
+  }
+});

@@ -141,6 +141,8 @@ export function recordDetails(payload: Record<string, unknown>, said: ReadonlySe
 
 export interface ChatRecordPage {
   lines: string[];
+  /** Full event/action IDs per line, including folded items. Use [] for date headings. */
+  sources?: readonly (readonly string[])[];
   last?: number;
 }
 
@@ -150,7 +152,7 @@ export interface ChatRecordStore {
   latestActorName(person: string): string | undefined;
   latestSender(person: string): { card?: string; nickname?: string } | undefined;
   messageById(conversation: string, messageId: string | number): EnvironmentEvent | undefined;
-  sentMessage(messageId: string | number, account: PlatformIdentity): boolean;
+  sentMessage(messageId: string | number, account: PlatformIdentity, conversation?: string): boolean;
 }
 
 export interface ChatRecordContext {

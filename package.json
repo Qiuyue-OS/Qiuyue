@@ -17,6 +17,9 @@
   "private": true,
   "license": "MIT",
   "type": "module",
+  "imports": {
+    "#app-management": "./src/webui/bundled-management.mjs"
+  },
   "exports": {
     "./app-sdk": {
       "types": "./dist/app-sdk.d.ts",

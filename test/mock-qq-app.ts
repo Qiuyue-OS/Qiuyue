@@ -56,6 +56,10 @@ export const MOCK_QQ_MANIFEST: AppManifest = {
   id: 'snowluma',
   apiVersion: 3,
   name: 'QQ (SnowLuma)',
+  management: {
+    operations: { send_group_msg: { en: 'Send group message', zh: '发送群消息' } },
+    fieldsZh: { features: { title: '功能开关' } },
+  },
   version: '1.0.0',
   description: 'Connect a QQ account via SnowLuma OneBot WebSocket API, including consolidated stickers, system faces, and Qzone sharing.',
   category: 'chat',

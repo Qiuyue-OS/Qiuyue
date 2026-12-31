@@ -306,6 +306,9 @@ function readCard(p: AppChatPresentation, part: unknown): ChatCard | undefined {
 
 /** Match generated markers at their segment position. A literal marker in
  * authored text, an unknown part or a malformed card must not eat a caption. */
+const isMessageId = (value: unknown) => Number.isSafeInteger(value)
+  || (typeof value === 'string' && value.length > 0 && value.length <= 256 && !/[\x00-\x1f]/.test(value));
+
 export function chatSegmentContent(p: AppChatPresentation | undefined, payload: unknown, body: string) {
   const s = p?.segments;
   const cards: ChatCard[] = [];
@@ -321,9 +324,9 @@ export function chatSegmentContent(p: AppChatPresentation | undefined, payload: 
     let marker: string | undefined;
     if (s.reply && kind === s.reply.kind && !replyId) {
       const id = get(part, s.reply.idField);
-      if (Number.isSafeInteger(id) || (typeof id === 'string' && /^[\w.:-]{1,256}$/.test(id))) {
+      if (isMessageId(id)) {
         replyId = String(id);
-        marker = s.reply.marker?.replaceAll('{id}', replyId);
+        marker = s.reply.marker?.replaceAll('{id}', () => String(id));
       }
     } else if (s.card && kind === s.card.kind && cardAttempts++ < 4) {
       const card = readCard(p, part);
@@ -342,4 +345,23 @@ export function chatSegmentContent(p: AppChatPresentation | undefined, payload: 
     offset += value.length;
   }
   return { text: kept + body.slice(offset), replyId, cards };
+}
+
+/** Freeze segment ownership at ingestion, before the manifest can change.
+ * A reply segment is wholly about its target. Sibling text stays independent. */
+export function chatSegmentQuotes(p: AppChatPresentation | undefined, payload: unknown) {
+  const s = p?.segments;
+  if (!s?.reply) return;
+  const parts = get(payload, s.path);
+  if (!Array.isArray(parts)) return;
+  const path = s.path.split('.');
+  const quotes = [];
+  for (const [index, part] of parts.entries()) {
+    if (text(part, s.kindField) !== s.reply.kind) continue;
+    const id = get(part, s.reply.idField);
+    if (isMessageId(id)) {
+      quotes.push({ messageId: String(id), copies: [[...path, index]] });
+    }
+  }
+  return quotes.length ? quotes : undefined;
 }

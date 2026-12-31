@@ -2,8 +2,29 @@
   "id": "local-chat",
   "apiVersion": 3,
   "name": "Local Chat",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Local private and simulated group chats with image support.",
+  "management": {
+    "nameZh": "本地对话 (Local Chat)",
+    "descriptionZh": "无需外部平台，直接在本地私聊或模拟群聊。",
+    "label": { "en": "Local Chat", "zh": "本地对话" },
+    "operations": {
+      "send_message": { "en": "Send message", "zh": "发送消息" },
+      "list_messages": { "en": "List messages", "zh": "查看消息列表" }
+    },
+    "account": {
+      "placeholder": { "en": "e.g. main", "zh": "例如 main" },
+      "help": { "en": "Short label using letters, digits, \"_\" or \"-\" to identify this local chat profile (e.g. main).", "zh": "用字母、数字、“_”或“-”组成的简短标识，用于区分本地对话身份（例如 main）。" },
+      "invalidError": { "en": "Use 1–32 letters, digits, \"_\" or \"-\" (e.g. main).", "zh": "请使用 1–32 位字母、数字、“_”或“-”（例如 main）。" }
+    },
+    "fieldsZh": {
+      "identityName": { "title": "本地 @ 提及名称", "description": "命令行直接发送时可用此名称点名。面板也识别已设置的显示名。" },
+      "defaultRoom": { "title": "默认房间 ID", "description": "未显式指定 roomId 时使用的默认本地会话房间名。" },
+      "defaultSenderId": { "title": "默认发送者 ID", "description": "发送本地聊天消息时使用的身份标识。" },
+      "defaultSenderName": { "title": "默认发送者昵称", "description": "发送本地聊天消息时显示的名字。" },
+      "maxHistory": { "title": "本地保留消息条数", "description": "单个实例在本地存储中保留的最近消息上限。" }
+    }
+  },
   "category": "chat",
   "apiVersionLabel": "local-chat-v1",
   "contextVersion": "2",

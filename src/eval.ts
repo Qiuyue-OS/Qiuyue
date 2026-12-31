@@ -1091,7 +1091,7 @@ function buildEvalConfig(base: Config, model: ModelConfig): Config {
       'web-search': { app: 'web-search', enabled: false, tools: { allow: '*', deny: [] }, settings: {} },
     },
     embedding: { enabled: false, baseUrl: '', model: '', apiKeyEnv: '', selfNames: [],
-      threshold: 0, searchThreshold: 0, limit: 0, stickerThreshold: 0, stickerLimit: 0, timeoutMs: 0 },
+      threshold: 0, searchThreshold: 0, limit: 0, timeoutMs: 0 },
     life: { ...base.life, enabled: true, allowFiction: false },
     memory: { ...base.memory, recentEvents: 30 },
     limits: {

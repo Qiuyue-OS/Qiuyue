@@ -1,10 +1,38 @@
 {
   "id": "xiaohongshu",
   "apiVersion": 3,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "name": "Xiaohongshu",
   "description": "Search and read notes with attached images through a logged-in xiaohongshu-mcp service, resolve xhslink.com short links, watch video notes in segments, like/favorite on the account, and share note links to Discord, Telegram, or QQ chats.",
+  "management": {
+    "nameZh": "小红书",
+    "descriptionZh": "通过已登录的 xiaohongshu-mcp 搜索、图文一起阅读、解析短链、分段观看视频笔记，支持原生点赞/收藏并向 Discord、Telegram 或 QQ 分享链接。",
+    "label": { "en": "Xiaohongshu", "zh": "小红书" },
+    "operations": {
+      "browse": { "en": "Browse posts", "zh": "浏览笔记" },
+      "read": { "en": "Read post", "zh": "阅读笔记" },
+      "history": { "en": "View history", "zh": "查看历史" },
+      "keep": { "en": "Update favorites", "zh": "更新收藏" },
+      "like": { "en": "Update like", "zh": "更新点赞" },
+      "share": { "en": "Share link", "zh": "分享链接" }
+    },
+    "serviceHint": { "en": "Requires a running, signed-in xiaohongshu-mcp service.", "zh": "依赖外部已部署并登录的 xiaohongshu-mcp 服务。" },
+    "account": {
+      "placeholder": { "en": "Optional account label", "zh": "可选账号标识" },
+      "help": { "en": "Optional identifier for your signed-in Xiaohongshu account; leave blank if using a single default account.", "zh": "可选的小红书账号标识；仅使用单个默认账号时可留空。" },
+      "invalidError": { "en": "Enter a valid Xiaohongshu account identifier.", "zh": "请输入有效的小红书账号标识。" }
+    },
+    "fieldsZh": {
+      "baseUrl": { "title": "小红书服务地址", "description": "已部署并登录的 xpzouying/xiaohongshu-mcp HTTP 地址，支持本机服务。" },
+      "tokenEnv": { "title": "服务鉴权凭据名称（可选）", "description": "顶层 tokenEnv 留空或沿用默认值时使用此名称。仅开启鉴权时填写 AUTH_TOKEN 凭据名，请勿填写浏览器 Cookie。" },
+      "timeoutMs": { "title": "请求超时（毫秒）", "description": "" },
+      "requestGapMs": { "title": "最小请求间隔（毫秒）", "description": "" },
+      "requestsPerDay": { "title": "每日请求上限（UTC）", "description": "" },
+      "cooldownMs": { "title": "限流冷却时间（毫秒）" }
+    }
+  },
   "category": "social",
+  "defaultInstancePrefix": "xhs",
   "catalogFile": "catalog.json",
   "defaultEnabled": false,
   "contextVersion": "5",
@@ -82,8 +110,8 @@
         "type": "string",
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
         "credential": true,
-        "title": "Service auth credential name (optional fallback)",
-        "description": "Matches the service's AUTH_TOKEN; top-level tokenEnv takes precedence, and unauthenticated local services can leave it unset. Do not enter browser cookies here."
+        "title": "Service credential name (optional)",
+        "description": "Used when the instance tokenEnv is blank or default. Name the AUTH_TOKEN credential if required. Do not enter browser cookies."
       }
     },
     "required": [

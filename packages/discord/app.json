@@ -2,9 +2,46 @@
   "id": "discord",
   "apiVersion": 3,
   "name": "Discord",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "description": "Connect a Discord Bot via Gateway v10 and REST API v10.",
+  "management": {
+    "nameZh": "Discord",
+    "descriptionZh": "通过 Discord Gateway v10 与 REST API v10 接入机器人账号。",
+    "label": { "en": "Discord", "zh": "Discord" },
+    "operations": {
+      "createMessage": { "en": "Send message", "zh": "发送消息" },
+      "editMessage": { "en": "Edit message", "zh": "编辑消息" },
+      "deleteMessage": { "en": "Delete message", "zh": "删除消息" },
+      "createReaction": { "en": "React to message", "zh": "回应消息" },
+      "deleteOwnReaction": { "en": "Remove reaction", "zh": "移除表情回应" },
+      "getChannelMessages": { "en": "List channel messages", "zh": "查看频道消息列表" },
+      "getChannelMessage": { "en": "Read channel message", "zh": "查看频道消息" },
+      "getReactions": { "en": "View reactions", "zh": "查看表情回应" },
+      "triggerTypingIndicator": { "en": "Show typing indicator", "zh": "显示输入状态" },
+      "getChannel": { "en": "View channel", "zh": "查看频道" },
+      "getUser": { "en": "View user", "zh": "查看用户" },
+      "getCurrentUser": { "en": "View account", "zh": "查看当前账号" },
+      "getGuild": { "en": "View server", "zh": "查看服务器" },
+      "getGuildChannels": { "en": "List channels", "zh": "列出频道" },
+      "createDm": { "en": "Open direct chat", "zh": "打开私聊" },
+      "createThreadFromMessage": { "en": "Start thread", "zh": "发起话题" }
+    },
+    "account": {
+      "placeholder": { "en": "e.g. 123456789012345678", "zh": "例如 123456789012345678" },
+      "help": { "en": "17–21 digit Discord Application / Bot ID. Open Discord Developer Portal → your app → General Information → copy Application ID.", "zh": "17–21 位数字的 Discord 机器人 / 应用 ID。打开 Discord Developer Portal → 选择应用 → General Information → 复制 Application ID。" },
+      "invalidError": { "en": "Enter a 17–21 digit Discord numeric ID (e.g. 123456789012345678).", "zh": "请输入 17–21 位纯数字 Discord ID（例如 123456789012345678）。" },
+      "secretPlaceholder": { "en": "Paste Discord Bot Token…", "zh": "粘贴 Discord Bot Token…" }
+    },
+    "fieldsZh": {
+      "apiBaseUrl": { "title": "REST API 根地址", "description": "默认使用 https://discord.com/api/v10。" },
+      "gatewayUrl": { "title": "Gateway WebSocket 地址", "description": "默认使用 wss://gateway.discord.gg/?v=10&encoding=json。" },
+      "intents": { "title": "Gateway Intents 位掩码", "description": "默认值 65025，订阅服务器、消息、回应、输入状态及消息内容（MESSAGE_CONTENT）。" },
+      "maxFileBytes": { "title": "上传大小上限", "description": "单个附件的最大字节数。" },
+      "allowGuildIds": { "title": "允许感知的服务器 ID 白名单", "description": "留空表示感知全部已加入服务器；私信始终感知。" }
+    }
+  },
   "category": "chat",
+  "chatPresentation": { "label": "Discord" },
   "apiVersionLabel": "discord-rest-v10",
   "contextVersion": "1",
   "catalogFile": "catalog.json",

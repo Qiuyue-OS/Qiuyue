@@ -27,9 +27,7 @@ const problem = (item: DisplayItem) => ['error', 'failed', 'unknown'].includes(i
 const toolLabel = (name: string) => ({
   read_event: ui('Read event', '读取消息'), view_event_image: ui('View image', '查看消息图片'), recall: ui('Recall memories', '检索记忆'),
   remember: ui('Save memory', '保存记忆'), read_context: ui('Read earlier context', '读取历史上下文'),
-  send_group_msg: ui('Send group message', '发送群消息'), send_private_msg: ui('Send private message', '发送私聊消息'),
-  send_custom_face: ui('Send sticker', '发送表情'), add_custom_face: ui('Save sticker', '收藏表情'),
-  set_group_reaction: ui('React to message', '回应消息'), find_tools: ui('Find tools', '查找工具'),
+  find_tools: ui('Find tools', '查找工具'),
 } as Record<string, string>)[name.split('__').at(-1)!] ?? name;
 const symbol = (item: DisplayItem) => problem(item) ? '!' : ['done', 'success', 'processed', 'stop'].includes(item.state ?? '') ? '✓' : item.state === 'interrupted' || item.state === 'aborted' ? '−' : '·';
 const outcomeStyle = (item: DisplayItem, text: string, theme: TuiTheme) => item.state === 'unknown' || item.state === 'pending' ? theme.warning(text) : problem(item) ? theme.danger(text) : item.state === 'success' ? theme.success(text) : dim(text);
@@ -38,7 +36,6 @@ function argumentsOf(item: DisplayItem): Record<string, unknown> {
   try { const value = JSON.parse(item.text); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; }
 }
 const actionKind = (item: DisplayItem) => (item.actionKind ?? item.title.replace(/^(?:Action|行动) · /, '')).split('__').at(-1)!;
-const isMessage = (item: DisplayItem) => Boolean(item.message) || ['send_group_msg', 'send_private_msg', 'send_custom_face', 'send_group_ai_record', 'sendMessage', 'sendPhoto', 'sendSticker'].includes(actionKind(item));
 function displayMessageText(message: DisplayMessage): string {
   return message.parts.map(part => {
     if (part.kind === 'text') return plainText(part.text);
@@ -51,21 +48,10 @@ function displayMessageText(message: DisplayMessage): string {
     return `[${plainText(name)}]`;
   }).join('');
 }
-function messageText(value: unknown): string {
-  if (typeof value === 'string') return plainText(value);
-  if (!Array.isArray(value)) return '';
-  return value.map(segment => {
-    if (!segment || typeof segment !== 'object') return '';
-    if (segment.type === 'text') return typeof segment.data?.text === 'string' ? plainText(segment.data.text) : '';
-    if (segment.type === 'at') return `@${plainText(String(segment.data?.qq ?? ''))}`;
-    const name = ({ image: ui('Image', '图片'), face: ui('Emoji', '表情'), record: ui('Voice', '语音'), video: ui('Video', '视频'), reply: ui('Reply', '引用回复'), forward: ui('Forwarded messages', '转发消息') } as Record<string, string>)[String(segment.type)] ?? String(segment.type ?? ui('Attachment', '附件'));
-    return `[${plainText(name)}]`;
-  }).join('');
-}
 function argumentSummary(item: DisplayItem) {
   const args = argumentsOf(item);
-  return oneLine([args.group_id ? ui(`Group ${args.group_id}`, `群 ${args.group_id}`) : args.user_id ? ui(`Private ${args.user_id}`, `私聊 ${args.user_id}`) : '',
-    ...(item.type === 'tool' && isMessage(item) ? [] : ['query', 'message', 'title', 'url']).map(key => typeof args[key] === 'string' ? args[key] : '')].filter(Boolean).join(' · ')).slice(0, 160);
+  const keys = item.type === 'tool' ? ['query', 'title', 'url'] : ['query', 'message', 'title', 'url'];
+  return oneLine(keys.map(key => typeof args[key] === 'string' ? args[key] : '').filter(Boolean).join(' · ')).slice(0, 160);
 }
 const markdownTheme = (theme: TuiTheme): MarkdownTheme => ({
   heading: bold, link: theme.accent, linkUrl: dim, code: theme.accent, codeBlock: text => text,
@@ -152,12 +138,11 @@ export class Timeline implements Component {
     const stateLabel = item.type === 'environment' ? ({ pending: ui('Waiting for observation', '等待观察'), processing: ui('Waiting to be included', '等待纳入'), accepted: ui('Included in observation', '已纳入观察'), processed: ui('Recorded', '已记录') } as Record<string, string>)[item.state ?? ''] : labels()[item.state ?? ''];
     const state = item.state ? `[${stateLabel ?? item.state}] ` : '';
     if (!this.model.showDetails && (item.type === 'environment' || item.type === 'action')) {
-      const args = argumentsOf(item);
-      const sentMessage = item.type === 'action' && isMessage(item);
-      const destination = item.source ?? (args.group_id ? ui(`Group ${args.group_id}`, `群 ${args.group_id}`) : args.user_id ? ui(`Private ${args.user_id}`, `私聊 ${args.user_id}`) : '');
+      const sentMessage = item.type === 'action' && item.message?.direction === 'outgoing';
+      const destination = item.source;
       const name = item.type === 'environment'
         ? item.sender ? `${item.source ?? ''} / ${item.sender}` : item.title.replace(/^(?:Received|Recorded|收到|已记录) · /, '')
-        : `${plainText(this.model.residentName)}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${toolLabel(actionKind(item))}`}`;
+        : `${plainText(this.model.residentName)}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${item.operationLabel ?? toolLabel(actionKind(item))}`}`;
       const stateText = item.type === 'action' ? sentMessage && item.state === 'success' ? ui('Sent', '已发送') : stateLabel ?? item.state ?? ''
         : ['pending', 'processing'].includes(item.state ?? '') ? stateLabel : '';
       // Wrap outcome labels so a long destination or a narrow terminal cannot hide uncertainty.
@@ -165,7 +150,7 @@ export class Timeline implements Component {
       const status = stateText ? `${item.type === 'action' ? `${mark} ` : ''}${outcome(stateText)}` : '';
       lines.push(...new Text(`${heading}${status ? `  ${status}` : ''}`, 0, 0).render(width));
       const body = item.type === 'environment' ? plainText(item.text)
-        : (item.message ? displayMessageText(item.message) : messageText(args.message)) || (actionKind(item) === 'send_custom_face' ? ui('[Sticker]', '[表情]') : argumentSummary(item));
+        : item.message ? displayMessageText(item.message) : argumentSummary(item);
       const bodyLines = new Text(body, width > 6 ? 2 : 0, 0).render(width);
       lines.push(...(expanded ? bodyLines : bodyLines.slice(0, 8)));
       if (!expanded && bodyLines.length > 8) lines.push(dim(ui('  … Tab to read more', '  … Tab 查看全文')));
@@ -177,7 +162,7 @@ export class Timeline implements Component {
       return lines.map(line => truncateToWidth(line, width));
     }
     if (!expanded) {
-      const name = item.type === 'tool' ? toolLabel(item.title) : item.title;
+      const name = item.type === 'tool' ? item.operationLabel ?? toolLabel(item.title) : item.title;
       const summary = item.type === 'tool' || item.type === 'action' ? argumentSummary(item) : oneLine(item.text);
       const duration = item.durationMs === undefined ? '' : ` · ${item.durationMs < 10_000 ? `${(item.durationMs / 1000).toFixed(1)}s` : elapsed(item.durationMs)}`;
       const line = `  ${mark} ${problem(item) ? outcome(state) : ''}${selected ? accent(name) : dim(name)}${dim(duration)}${summary && item.type !== 'assistant' ? ` · ${summary}` : ''}${item.details || item.text ? dim(' ▸') : ''}`;

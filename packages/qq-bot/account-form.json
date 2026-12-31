@@ -1,0 +1,17 @@
+{
+  "scan": {
+    "title": ["QQ · Scan QR", "QQ · 扫码接入"],
+    "imageLabel": ["QQ QR code", "QQ 二维码"],
+    "prompt": ["Scan with QQ to save the bot with default settings.", "使用手机 QQ 扫码，按默认设置保存机器人。"],
+    "bindFailed": ["QQ could not complete the scan. Try a new code.", "QQ 扫码接入失败，请换码重试。"],
+    "saveFailed": ["Could not save the QQ bot.", "QQ 机器人保存失败。"],
+    "saved": ["QQ bot saved", "QQ 机器人已保存"],
+    "accountLabel": "AppID",
+    "connected": ["QQ is online.", "QQ 已在线。"],
+    "connecting": ["Waiting for QQ to connect.", "正在等待 QQ 连接。"],
+    "readySettings": { "receive": "websocket" }
+  },
+  "errorHints": {
+    "40023002": ["40023002 · Check the public outbound IP allowlist in QQ Open Platform.", "40023002 · 请检查 QQ 开放平台的公网出口 IP 白名单。"]
+  }
+}

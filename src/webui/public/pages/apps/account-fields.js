@@ -1,3 +1,4 @@
+import { forms } from '#app-management';
 import { CHATGPT } from '../../setup-models.js';
 import { CREDENTIAL_ENV_RE, trimCredentialName } from '../../credential-target.js';
 import { Icon } from '../../icons.js';
@@ -5,14 +6,7 @@ import { api, Badge, confirmAction, html, t, toast, useEffect, useOperation, use
 
 const { BotChecks } = await import('../../bot-checks.js' + new URL(import.meta.url).search);
 
-const TELEGRAM_TOKEN_RE = /^[0-9]+:[A-Za-z0-9_-]+$/;
-
-function secretPlaceholder(envName, tokenFormat) {
-  if (tokenFormat === 'id-token') return t('e.g. 123456789:AAH… (from @BotFather)', '例如 123456789:AAH…（从 @BotFather 获取）');
-  if (envName === 'QQ_BOT_SECRET') return t('Paste QQ Bot AppSecret…', '粘贴 QQ 机器人 AppSecret…');
-  if (envName === 'DISCORD_BOT_TOKEN') return t('Paste Discord Bot Token…', '粘贴 Discord Bot Token…');
-  return t('Paste secret value…', '粘贴密钥…');
-}
+const ID_TOKEN_RE = /^[0-9]+:[A-Za-z0-9_-]+$/;
 
 export function credentialHint(target, tokenEnv) {
   if (target.legacySettingsOnly) return t(
@@ -41,7 +35,7 @@ export function hasCredentialFields({ traits, manifest, target, instance }) {
 export function applySecretSaveSideEffects({ saved, meta, onSecretSaved, effectiveTokenEnv, error, setError, accountTrait, accountId, setAccountId }) {
   onSecretSaved?.(saved);
   if (error && meta?.name === effectiveTokenEnv) setError('');
-  if (accountTrait?.platform === 'telegram' && !accountId.trim() && meta?.name === effectiveTokenEnv && typeof meta?.value === 'string') {
+  if (accountTrait?.tokenFormat === 'id-token' && !accountId.trim() && meta?.name === effectiveTokenEnv && typeof meta?.value === 'string') {
     const match = /^([1-9][0-9]{0,19}):/.exec(meta.value.trim());
     if (match?.[1]) setAccountId(match[1]);
   }
@@ -109,7 +103,8 @@ export function InstanceCredentialField({
     ${effectiveTokenEnv ? html`<${InlineSecretControl}
       key=${target.key}
       envName=${effectiveTokenEnv}
-      draft=${['discord', 'telegram'].includes(draft?.platform) ? draft : null}
+      draft=${forms[draft?.platform]?.checks ? draft : null}
+      placeholder=${draft?.help?.secretPlaceholder}
       secretCtx=${{ ...secretCtx, onSecretSaved: onSecretSaved ?? secretCtx?.onSecretSaved }}
       tokenFormat=${tokenFormat}
       required=${required}
@@ -134,6 +129,7 @@ export function StartupPolicyField({ id, essentialMode, setEssentialMode, defaul
 /** Inline local credential setter backed by `PUT /api/secrets` (never echoes plaintext after save). */
 export function InlineSecretControl({
   envName,
+  placeholder,
   secretCtx,
   draft,
   tokenFormat = '',
@@ -182,10 +178,10 @@ export function InlineSecretControl({
       setErr(t('Enter a secret value first.', '请先输入密钥值。'));
       return;
     }
-    if (tokenFormat === 'id-token' && !TELEGRAM_TOKEN_RE.test(trimmedVal)) {
+    if (tokenFormat === 'id-token' && !ID_TOKEN_RE.test(trimmedVal)) {
       setErr(t(
-        'Telegram bot token must use the "id:token" format (e.g. 123456789:AAH…).',
-        'Telegram 机器人令牌须为 id:token 格式（例如 123456789:AAH…）。',
+        'Bot token must use the "id:token" format (e.g. 123456789:AAH…).',
+        '机器人令牌须为 id:token 格式（例如 123456789:AAH…）。',
       ));
       return;
     }
@@ -271,7 +267,7 @@ export function InlineSecretControl({
           class="mono inline-secret-input"
           autocomplete="off" spellcheck="false"
           aria-label=${t(`Secret value for ${trimmedName}`, `${trimmedName} 密钥值`)}
-          placeholder=${secretPlaceholder(trimmedName, tokenFormat)}
+          placeholder=${placeholder ? t(placeholder.en, placeholder.zh) : t('Paste secret value…', '粘贴密钥…')}
           value=${value}
           disabled=${Boolean(busy)}
           onInput=${event => {
@@ -296,7 +292,7 @@ export function InlineSecretControl({
         </button>
       </div>
       ${draft && html`<${BotChecks} draft=${draft} token=${value} disabled=${Boolean(busy)} paused=${secretCtx.paused} />`}
-      ${tokenFormat === 'id-token' ? html`<div class="small muted">${t('Use <bot_id>:<token> from @BotFather. Saved in the local credential file and masked after saving.', '使用 @BotFather 提供的 <机器人数字ID>:<密钥>。存入本地凭据文件，保存后不显示完整密钥。')}</div>`
+      ${tokenFormat === 'id-token' ? html`<div class="small muted">${t('Use <bot_id>:<token>. Saved in the local credential file and masked after saving.', '使用 <机器人数字ID>:<密钥>。存入本地凭据文件，保存后不显示完整密钥。')}</div>`
         : html`<div class="small muted">${t(`Stored as ${trimmedName} in the local credential file and masked in the panel.`, `以 ${trimmedName} 存入本地凭据文件，保存后不显示完整密钥。`)}</div>`}
       ${err ? html`<div class="row wrap small error app-row-compact" role="alert">
         <span>${err}</span>

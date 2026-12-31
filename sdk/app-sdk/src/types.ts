@@ -1,3 +1,5 @@
+import type { AppResourceCall, AppResources } from './resources.js';
+import type { AppMessages, MessageContext, QuerySources } from './messages.js';
 import type {
   ActionDisplayProjection,
   DisplayImageUrlResolver,
@@ -131,6 +133,8 @@ export interface AppCredentialTrait {
   precedence?: AppCredentialPrecedence;
   /** Whether a credential is required when enabling an instance (`'optional'`, `'essential'`, or `'required'`). */
   policy?: AppCredentialPolicy;
+  /** Static diagnostic for missing optional credentials. A map selects by providerField. */
+  missingDiagnostic?: 'warning' | 'error' | Record<string, 'warning' | 'error'>;
 }
 
 /** Declarative runtime traits governing instantiation, reloadability, startup criticality, and identity. */
@@ -168,6 +172,8 @@ export interface AppPermissions {
 
 /** Static `app.json` contract readable offline without executing app code (ADR-0020). */
 export interface AppManifest {
+  /** Static management text. No setup code, request templates or credentials. */
+  management?: import('./management.js').AppManagement;
   /** Optional offline conversation display rules for a chat App. */
   chatPresentation?: AppChatPresentation;
   id: string;
@@ -256,6 +262,8 @@ export interface AppNativeCatalog {
     | { type: ConversationType; id: string }
     | { possibleTypes: readonly ConversationType[]; id?: string }
     | undefined;
+  /** Explicit evidence for recordResult:false. Only existing, scoped sources are accepted. */
+  querySources?(operation: string, args: Record<string, unknown>, result: unknown): QuerySources;
   /** Identify the messages carried by one read result or by one item in a list of results. */
   messageReferences?(operation: string, args: Record<string, unknown>, item: unknown):
     readonly { type: ConversationType; id: string; messageId: string }[];
@@ -276,6 +284,7 @@ export interface AppEvent {
  * - Omit `origin` on an account-bound instance to publish a canonical platform event (`message`, `notice:*`, `request:*`, etc.).
  */
 export interface AppPublishEvent {
+  message?: MessageContext;
   key: string;
   kind: string;
   at?: number;
@@ -330,6 +339,8 @@ export interface EventMedia {
 
 /** Resolved local media asset passed to platform apps for native encoding (e.g. multipart upload or base64 URI). */
 export interface AppMediaAsset {
+  /** The original resource reference, supplied only at dispatch to an App encoder. */
+  readonly ref?: string;
   readonly data: Uint8Array;
   readonly mimeType: string;
   readonly path?: string;
@@ -508,15 +519,27 @@ export interface AppInspector {
   capabilityTarget?(instanceId: string, capability: string, args: Record<string, unknown>): UserChatTarget | undefined;
 }
 
+export interface AppActivitySummary {
+  kind: 'reading' | 'browsing' | 'listening' | 'watching' | 'creating';
+  title: string;
+  /** True on a successful first page, never on a resumed page. */
+  firstPage?: boolean;
+}
+
 /** Execution context passed to an `AppTool.execute` callback. */
 export interface AppCall {
+  readonly resources?: AppResourceCall;
   readonly signal: AbortSignal;
   readonly reviewing: boolean;
+  /** Report actual progress in a sequential read. A null cursor explicitly ends continuation. */
+  continuation?(cursor: string | null): void;
   record(kind: string, result: unknown, options?: {
     sourceIds?: readonly string[];
     /** Events supplying cached data. Forgetting an origin removes this record, never the reverse. */
     derivedFrom?: readonly string[];
     origin?: 'self' | 'external';
+    /** A candidate summary. The host decides whether this record can be shown. */
+    activity?: AppActivitySummary;
   }): { sourceId: string; result: unknown };
   /** Attach actual images to this tool response. URLs must occur in a source recorded by this invocation. */
   attachImages(sourceId: string, urls: string[]): Promise<AttachImagesResult>;
@@ -626,10 +649,13 @@ export interface AppActionQuery {
 export interface AppHistory {
   event(idOrRef: string): AppEvent | undefined;
   messageById(conversation: { type: ConversationType; id: string } | string, messageId: string | number): AppEvent | undefined;
-  hasSentMessage(messageId: string | number): boolean;
+  hasSentMessage(messageId: string | number, conversation?: { type: ConversationType; id: string } | string): boolean;
+  /** Latest native message ID, preserved as an opaque string. */
+  latestMessageId?(conversation: { type: ConversationType; id: string } | string): string | undefined;
   /** Local receipt time (ms) of the last retained platform event for this account, before connecting. */
   lastReceivedAt?(): number | undefined;
-  latestConversationMessage(conversation: { type: ConversationType; id: string } | string): number | undefined;
+  /** @deprecated Use latestMessageId. Safe decimal integers retain the historical numeric result. */
+  latestConversationMessage(conversation: { type: ConversationType; id: string } | string): string | number | undefined;
   lastSuccessfulAction(operation: string): Action | undefined;
   actions(filter?: AppActionQuery): Action[];
   subscribeActions(listener: (action: Action) => void): () => void;
@@ -643,8 +669,10 @@ export interface AppHistory {
 export interface AppSemanticsConfig {
   readonly threshold: number;
   readonly searchThreshold: number;
-  readonly stickerThreshold: number;
-  readonly stickerLimit: number;
+  /** @deprecated Legacy override. Supply defaults and overrides in the consuming App. */
+  readonly stickerThreshold?: number;
+  /** @deprecated Legacy override. Supply defaults and overrides in the consuming App. */
+  readonly stickerLimit?: number;
 }
 
 /** Optional host semantic embedding capability supplied on `AppContext.semantics` when `embedding.enabled` is true. */
@@ -663,6 +691,7 @@ export interface AppManageOptions {
 
 /** Unified runtime context supplied to `AppDefinition.setup(ctx)`. */
 export interface AppContext {
+  readonly resources?: AppResources;
   readonly appId: string;
   readonly instanceId: string;
   readonly account?: AppAccount;
@@ -712,6 +741,7 @@ export interface AppContext {
   promptNote(note: string): void;
 
   // 2. Perception, media, and display hooks
+  messages?(projector: AppMessages): void;
   publish(event: AppPublishEvent): void;
   /** Atomically admit missed group/channel/thread messages using their live event keys. */
   publishBacklog?(messages: readonly AppPublishEvent[]): void;

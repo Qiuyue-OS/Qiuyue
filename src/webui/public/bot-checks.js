@@ -1,3 +1,4 @@
+import { forms } from '#app-management';
 import { api, Badge, html, t, useAsync, useLayoutEffect, useRef, useState } from './lib.js';
 
 // Keep the origin of an ID so replacing a token never carries over an inferred
@@ -13,25 +14,15 @@ export function useAccountDraft(initial = '') {
   };
 }
 
-function PermissionSummary({ platform, result }) {
-  if (platform === 'telegram') {
-    if (result.groupPrivacy === 'on') return html`<p>${t(
-      'Group privacy is on. In @BotFather, send /setprivacy → Disable, then re-add the bot. Group admins are exempt.',
-      '群隐私模式已开启。向 @BotFather 发送 /setprivacy → Disable，再重新拉群。群管理员不受此限制。',
-    )}</p>`;
-    return html`<p>${result.groupPrivacy === 'off'
-      ? t('Group privacy is off.', '群隐私模式已关闭。')
-      : t('Group privacy unknown.', '群隐私模式未知。')}</p>`;
-  }
-  const permission = result.messageContent === 'granted' ? t('Granted', '已授权')
-    : result.messageContent === 'limited' ? t('Granted for fewer than 100 servers', '已授权（少于 100 个服务器）')
-    : result.messageContent === 'off' ? t('Off', '未开启') : t('Unknown', '未知');
-  return html`<p>${t('Portal · Message Content', '开发者门户 · 消息内容权限')} · ${permission}</p>
-    <p>${t('Gateway · Bit 15', '本地 Gateway · 第 15 位')} · ${result.requested
-      ? t('Subscribed', '已订阅') : t('Not subscribed', '未订阅')}</p>`;
+function PermissionSummary({ form, result }) {
+  return Object.entries(form.checks).map(([key, statuses]) => {
+    const status = String(result[key]);
+    const words = Object.hasOwn(statuses, status) ? statuses[status] : statuses.unknown;
+    return words && html`<p key=${key}>${t(...words)}</p>`;
+  });
 }
 
-export function deliveryNotice({ outcome, code }, discord) {
+export function deliveryNotice({ outcome, code }, channel) {
   if (outcome === 'success') return t('Test message sent.', '测试消息已发送。');
   if (outcome === 'failed') {
     switch (code) {
@@ -45,14 +36,15 @@ export function deliveryNotice({ outcome, code }, discord) {
     }
   }
   // Includes unconfirmed receipts and transport interruptions.
-  return discord
+  return channel
     ? t('Delivery unknown. Check the channel before sending again.', '发送结果未知，请先到频道核实再决定是否重发。')
     : t('Delivery unknown. Check the chat before sending again.', '发送结果未知，请先到目标会话核实再决定是否重发。');
 }
 
 export function BotChecks({ draft, token, paused, disabled }) {
   const { platform, account, instanceId, settings, enabled, essentialMode, configHash } = draft;
-  const discord = platform === 'discord';
+  const form = forms[platform];
+  if (!form?.checks) return null;
   const [result, setResult] = useState(null);
   const [target, setTarget] = useState('');
   const [receipt, setReceipt] = useState(null);
@@ -84,8 +76,8 @@ export function BotChecks({ draft, token, paused, disabled }) {
   const accountId = account.accountId.trim();
   const targetId = target.trim();
   const mismatch = Boolean(result?.accountId && result.accountId !== accountId);
-  const canSend = suspended === false && !mismatch && result?.auth === 'valid' && /^\d+$/.test(accountId)
-    && (discord ? /^[1-9]\d{0,20}$/ : /^-?[1-9]\d{0,19}$/).test(targetId);
+  const canSend = suspended === false && !mismatch && result?.auth === 'valid' && accountId && accountId.length <= 256
+    && new RegExp(form.targetPattern).test(targetId);
 
   const run = async action => {
     const sending = action === 'test-message';
@@ -97,7 +89,7 @@ export function BotChecks({ draft, token, paused, disabled }) {
     if (!sending) setResult(null);
     const body = { token: token.trim() };
     if (sending) Object.assign(body, { accountId, targetId });
-    else if (discord) body.intents = settings.intents ?? 65025;
+    else for (const [key, fallback] of Object.entries(form.options ?? {})) body[key] = settings[key] ?? fallback;
     try {
       const data = await api(`/api/apps/${platform}/${action}`, {
         method: 'POST', body, sensitive: true, timeout: 30_000, signal: request.signal,
@@ -106,10 +98,10 @@ export function BotChecks({ draft, token, paused, disabled }) {
       if (sending) {
         setReceipt({ outcome: data?.outcome, code: data?.code });
       } else {
-        const id = typeof data?.accountId === 'string' && /^\d+$/.test(data.accountId) ? data.accountId : '';
+        const id = typeof data?.accountId === 'string' && data.accountId.length <= 256 ? data.accountId : '';
         if (data?.auth === 'valid' && id) account.fill(id);
-        setResult({ auth: data?.auth, accountId: id, groupPrivacy: data?.groupPrivacy,
-          messageContent: data?.messageContent, requested: data?.requested });
+        const checks = Object.fromEntries(Object.keys(form.checks).map(key => [key, data?.[key]]));
+        setResult({ auth: data?.auth, accountId: id, ...checks });
       }
     } catch {
       if (active.current !== request) return;
@@ -123,7 +115,7 @@ export function BotChecks({ draft, token, paused, disabled }) {
     }
   };
 
-  const label = discord ? t('Discord channel ID', 'Discord 频道 ID') : t('Telegram chat_id', 'Telegram 会话 chat_id');
+  const label = t(...form.targetLabel);
   return html`<div ref=${panel} class="bot-checks small">
     <div class="row wrap">
       <button type="button" class="tiny" disabled=${disabled || !!busy || !token.trim()} onClick=${() => run('diagnose')}>
@@ -135,7 +127,7 @@ export function BotChecks({ draft, token, paused, disabled }) {
           ? t('Invalid token.', '令牌无效。') : t('Could not verify token.', '未能验证令牌。')}</span>`}
     </div>
     ${result?.auth === 'valid' && html`
-      <div role="status"><${PermissionSummary} platform=${platform} result=${result} /></div>
+      <div role="status"><${PermissionSummary} form=${form} result=${result} /></div>
       ${mismatch && html`<p class="warn-text">${t('Account ID does not match this token.', '账号 ID 与令牌不匹配。')}</p>`}
       <div class="row wrap">
         <input class="mono" type="text" autocomplete="off" spellcheck="false" aria-label=${label} placeholder=${label}
@@ -146,7 +138,7 @@ export function BotChecks({ draft, token, paused, disabled }) {
       </div>
       ${suspended && receipt?.code !== 'paused' && html`<p class="warn-text">${t('Test messages are disabled while paused.', '暂停期间无法试发。')}</p>`}
       ${offline && tasks.error && html`<p class="warn-text">${t('Pause status unavailable.', '无法确认暂停状态。')}</p>`}
-      ${receipt && html`<p class=${receipt.outcome === 'success' ? '' : 'warn-text'} role="status">${deliveryNotice(receipt, discord)}</p>`}
+      ${receipt && html`<p class=${receipt.outcome === 'success' ? '' : 'warn-text'} role="status">${deliveryNotice(receipt, form.channel)}</p>`}
     `}
   </div>`;
 }

@@ -1,3 +1,5 @@
+import type { MessageContext } from './messages.js';
+
 export interface PlatformIdentity {
   platform: string;
   accountId: string;
@@ -15,6 +17,7 @@ export interface EventSource extends PlatformIdentity {
   actorName?: string;
   /** Platform-native message identifier when this event represents a message, normalized as a string. */
   messageId?: string;
+  message?: MessageContext;
   own: boolean;
   addressed: boolean;
   /** Recovered after a connection gap. The host batches these messages as chat records. */

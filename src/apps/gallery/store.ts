@@ -182,32 +182,33 @@ export function parseDrawingEvent(event: { kind: string; payload: Record<string,
 
 /** App-owned persistence for generated images. Construction and all read methods also work with a read-only connection. */
 export class DrawingLibrary {
-  constructor(readonly db: DatabaseSync, readonly dir: string) {}
+  readonly #db: DatabaseSync;
+  constructor(db: DatabaseSync, readonly dir: string) { this.#db = db; }
 
   initialize() {
-    registerDrawingWriter(this.db, this.dir);
-    initializeDrawingOwners(this.db);
-    this.db.exec(`CREATE TABLE IF NOT EXISTS gallery_drawings(id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    registerDrawingWriter(this.#db, this.dir);
+    initializeDrawingOwners(this.#db);
+    this.#db.exec(`CREATE TABLE IF NOT EXISTS gallery_drawings(id TEXT PRIMARY KEY, data TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS gallery_vectors(drawing_id TEXT PRIMARY KEY, model TEXT NOT NULL, content TEXT NOT NULL, vector BLOB NOT NULL);`);
-    this.db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('galleryDirectory', JSON.stringify(this.dir));
+    this.#db.prepare('INSERT INTO settings(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run('galleryDirectory', JSON.stringify(this.dir));
   }
 
   exists() {
-    return Boolean(this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gallery_drawings'").get());
+    return Boolean(this.#db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='gallery_drawings'").get());
   }
 
   get(id: string): GalleryDrawing | undefined {
     if (!drawingIdPattern.test(id) || !this.exists()) return;
-    const row = this.db.prepare('SELECT data FROM gallery_drawings WHERE id=?').get(id);
+    const row = this.#db.prepare('SELECT data FROM gallery_drawings WHERE id=?').get(id);
     return row ? parse<GalleryDrawing>(row.data) : undefined;
   }
 
   all(): GalleryDrawing[] {
-    return this.exists() ? this.db.prepare('SELECT data FROM gallery_drawings').all().map(row => parse<GalleryDrawing>(row.data)) : [];
+    return this.exists() ? this.#db.prepare('SELECT data FROM gallery_drawings').all().map(row => parse<GalleryDrawing>(row.data)) : [];
   }
 
   private put(item: GalleryDrawing) {
-    this.db.prepare('INSERT INTO gallery_drawings VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(item.id, JSON.stringify(item));
+    this.#db.prepare('INSERT INTO gallery_drawings VALUES (?,?) ON CONFLICT(id) DO UPDATE SET data=excluded.data').run(item.id, JSON.stringify(item));
   }
 
   private file(id: string, extension: string) {
@@ -263,10 +264,10 @@ export class DrawingLibrary {
 
   /** Recover only a tracked generation interrupted between committing its file and catalog entry. */
   async recoverGeneration(id: string, info: Parameters<DrawingLibrary['save']>[3]) {
-    if (drawingForgotten(this.db, id)) return false;
+    if (drawingForgotten(this.#db, id)) return false;
     const existing = this.get(id);
     if (existing?.deletedAt) return false;
-    const image = verifiedDrawingOriginal(this.db, id, this.dir, Object.keys(formats));
+    const image = verifiedDrawingOriginal(this.#db, id, this.dir, Object.keys(formats));
     if (!image) return false;
     if (existing) return existing.id === id && existing.extension === image.extension;
     await this.catalog(id, image.bytes, image.extension, info);
@@ -277,16 +278,15 @@ export class DrawingLibrary {
     return [...new Set(ids)].map((id, index) => {
       // ID-only beyond the display budget. save() splits complete lineage from the preview.
       if (index >= 20) return { id };
-      const row = this.db.prepare('SELECT * FROM events WHERE id=?').get(id);
+      const row = this.#db.prepare('SELECT * FROM events WHERE id=?').get(id);
       if (!row) return { id };
-      const payload = parse<Record<string, any>>(row.payload);
       const source = row.source ? parse<EventSource>(row.source) : undefined;
       return {
         id,
         at: Number(row.at),
         ...(source?.actor ? { person: source.actor } : {}),
         ...(source?.conversation ? { conversation: source.conversation } : {}),
-        name: source?.actorName || payload.sender?.card || payload.sender?.nickname || undefined,
+        name: source?.actorName || undefined,
         text: String(row.text).slice(0, 400),
       };
     });
@@ -308,15 +308,15 @@ export class DrawingLibrary {
       aspectRatio?: string;
     },
   ) {
-    if (drawingForgotten(this.db, id)) return;
+    if (drawingForgotten(this.#db, id)) return;
     this.initialize();
     if (this.get(id)) return;
-    ownDrawing(this.db, id, this.dir);
+    ownDrawing(this.#db, id, this.dir);
     const path = this.file(id, extension);
     const temporary = `${path}.${crypto.randomUUID()}.tmp`;
     try {
       writeFileSync(temporary, data, { flag: 'wx' });
-      recordDrawingFile(this.db, id, temporary, data, id.slice(8) + '.' + extension);
+      recordDrawingFile(this.#db, id, temporary, data, id.slice(8) + '.' + extension);
       renameSync(temporary, path);
     } finally {
       rmSync(temporary, { force: true });
@@ -328,7 +328,7 @@ export class DrawingLibrary {
   private async catalog(id: string, data: Buffer, extension: string, info: Parameters<DrawingLibrary['save']>[3]) {
     const { references, transparentBackground, size, aspectRatio, ...base } = info;
     const directIds = base.sourceIds ?? base.sources.map(source => source.id);
-    const parents = drawingParents(this.db, [...directIds, ...(references ?? []).flatMap(ref => ref.eventId ?? [])]);
+    const parents = drawingParents(this.#db, [...directIds, ...(references ?? []).flatMap(ref => ref.eventId ?? [])]);
     const item: GalleryDrawing = {
       id,
       title: '',
@@ -364,14 +364,14 @@ export class DrawingLibrary {
         .toBuffer();
       // A management deletion may have happened while sharp was working.
       const latest = this.get(item.id);
-      if (!latest || latest.deletedAt || drawingForgotten(this.db, item.id)) return;
-      prepareThumbnail(this.db, item.id, this.dir);
+      if (!latest || latest.deletedAt || drawingForgotten(this.#db, item.id)) return;
+      prepareThumbnail(this.#db, item.id, this.dir);
       writeFileSync(this.thumb(item.id), thumbnail, { flag: 'wx' });
-      recordDrawingFile(this.db, item.id, this.thumb(item.id), thumbnail);
+      recordDrawingFile(this.#db, item.id, this.thumb(item.id), thumbnail);
       this.put({ ...latest, width: metadata.width, height: metadata.height, previewError: undefined });
     } catch {
       const latest = this.get(item.id);
-      if (latest && !latest.deletedAt && !drawingForgotten(this.db, item.id)) this.put({ ...latest, previewError: 'Preview unavailable' });
+      if (latest && !latest.deletedAt && !drawingForgotten(this.#db, item.id)) this.put({ ...latest, previewError: 'Preview unavailable' });
     }
   }
 
@@ -398,12 +398,12 @@ export class DrawingLibrary {
       revision: item.revision + 1,
     };
     this.put(updated);
-    if (drawingText(item) !== drawingText(updated)) this.db.prepare('DELETE FROM gallery_vectors WHERE drawing_id=?').run(id);
+    if (drawingText(item) !== drawingText(updated)) this.#db.prepare('DELETE FROM gallery_vectors WHERE drawing_id=?').run(id);
     return updated;
   }
 
   private removeFiles(item: GalleryDrawing) {
-    if (!matchesDrawingDirectory(this.db, item.id, this.dir)) return;
+    if (!matchesDrawingDirectory(this.#db, item.id, this.dir)) return;
     for (const extension of Object.keys(formats)) rmSync(this.file(item.id, extension), { force: true });
     rmSync(this.thumb(item.id), { force: true });
   }
@@ -413,7 +413,7 @@ export class DrawingLibrary {
     if (!item) throw new Error('Drawing does not exist.');
     if (!item.deletedAt && revision !== item.revision) throw new GalleryConflict('The drawing changed. Reload it before deleting.');
     this.put({ ...item, deletedAt: item.deletedAt ?? Date.now(), revision: item.deletedAt ? item.revision : item.revision + 1 });
-    this.db.prepare('DELETE FROM gallery_vectors WHERE drawing_id=?').run(id);
+    this.#db.prepare('DELETE FROM gallery_vectors WHERE drawing_id=?').run(id);
     this.removeFiles(item);
     return { id, deleted: true };
   }
@@ -422,8 +422,12 @@ export class DrawingLibrary {
   private usages(ids: string[]) {
     const found = new Map<string, { id: string; kind: string; status: string; at: number; target: string }[]>(ids.map(id => [id, []]));
     if (ids.length) {
-      for (const row of this.db.prepare("SELECT id,kind,args,status,created_at,conversation FROM actions WHERE instr(args,'drawing:')>0 ORDER BY created_at DESC").iterate()) {
-        for (const id of drawingMedia(parse(row.args))) {
+      const typed = this.#db.prepare("PRAGMA table_info('actions')").all().some(col => col.name === 'media_refs');
+      const refs = typed ? 'media_refs' : 'NULL';
+      for (const row of this.#db.prepare(`SELECT id,kind,args,status,created_at,conversation,${refs} AS refs
+          FROM actions WHERE instr(coalesce(${refs},args),'drawing:')>0 ORDER BY created_at DESC`).iterate()) {
+        // Pre-SDK rows can only be identified by their known legacy media slots.
+        for (const id of row.refs ? parse<string[]>(row.refs) : drawingMedia(parse(row.args))) {
           found.get(id)?.push({
             id: String(row.id),
             kind: String(row.kind),
@@ -541,23 +545,23 @@ export class DrawingLibrary {
   unindexed(model: string) {
     if (!this.exists()) return [];
     const indexed = new Map(
-      this.db.prepare('SELECT drawing_id, content FROM gallery_vectors WHERE model=?').all(model).map(row => [String(row.drawing_id), String(row.content)]),
+      this.#db.prepare('SELECT drawing_id, content FROM gallery_vectors WHERE model=?').all(model).map(row => [String(row.drawing_id), String(row.content)]),
     );
     return this.all().filter(item => !item.deletedAt && drawingText(item).trim() && indexed.get(item.id) !== drawingText(item));
   }
 
   saveVector(item: GalleryDrawing, model: string, vector: Float32Array) {
     const latest = this.get(item.id);
-    if (!latest || latest.deletedAt || drawingForgotten(this.db, item.id) || drawingText(latest) !== drawingText(item)) return;
+    if (!latest || latest.deletedAt || drawingForgotten(this.#db, item.id) || drawingText(latest) !== drawingText(item)) return;
     const normalizedVector = unit(vector);
-    this.db.prepare('INSERT INTO gallery_vectors VALUES (?,?,?,?) ON CONFLICT(drawing_id) DO UPDATE SET model=excluded.model,content=excluded.content,vector=excluded.vector')
+    this.#db.prepare('INSERT INTO gallery_vectors VALUES (?,?,?,?) ON CONFLICT(drawing_id) DO UPDATE SET model=excluded.model,content=excluded.content,vector=excluded.vector')
       .run(item.id, model, drawingText(item), new Uint8Array(normalizedVector.buffer));
   }
 
   similar(model: string, query: Float32Array, threshold: number) {
     const scores = new Map<string, number>();
     if (!this.exists()) return scores;
-    for (const row of this.db.prepare('SELECT * FROM gallery_vectors WHERE model=?').all(model)) {
+    for (const row of this.#db.prepare('SELECT * FROM gallery_vectors WHERE model=?').all(model)) {
       const vector = new Float32Array(Uint8Array.from(row.vector as Uint8Array).buffer);
       const score = closestLine([unit(query)], [{ line: '', vector }]).similarity;
       if (score >= threshold) scores.set(String(row.drawing_id), score);

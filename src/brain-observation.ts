@@ -12,7 +12,7 @@ import { parseConversationRef } from './identity.js';
 import type { Store } from './store.js';
 import { prepareModelImage } from './image.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
-import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX } from './context.js';
+import { estimateTokens, IMAGE_TOKENS, OBSERVATION_PREFIX, rememberImageViewer } from './context.js';
 import { actionSummary, developmentBudgets, runtimeActions, rankRuntimeImpressions, trimRuntime, serializedRuntimeTokens, type RuntimeSnapshot } from './runtime-context.js';
 import { ChatRecord, type RecordEvidence, DEFAULT_TIME_ZONE, observationText, recordOffset, recordTime } from './record.js';
 import { memoriesInView, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
@@ -487,7 +487,10 @@ export async function buildObservationMessage(params: {
     try { picture = await image.load(signal); } catch { signal.throwIfAborted(); }
     if (!picture) { count--; if (image.unavailable) content.push({ type: 'text', text: image.unavailable }); continue; }
     const prepared = await prepareModelImage(picture.data, picture.mimeType, model);
-    content.push({ type: 'text', text: image.label }, { type: 'image', data: prepared.data.toString('base64'), mimeType: prepared.mimeType });
+    content.push({ type: 'text', text: image.label }, rememberImageViewer(
+      { type: 'image', data: prepared.data.toString('base64'), mimeType: prepared.mimeType },
+      tools.plugins.imageViewer(image.label),
+    ));
     // A later copy can have a working download even if the first copy failed.
     if (key !== undefined) seenImages.add(key);
     image.onShown?.();

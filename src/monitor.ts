@@ -1,3 +1,4 @@
+import type { AppLabel } from './app-sdk.js';
 import { subscription } from './oauth-store.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { ui } from './ui-language.js';
@@ -44,7 +45,7 @@ export interface DisplayItem {
   type: 'environment' | 'observation' | 'assistant' | 'tool' | 'action' | 'system' | 'run';
   kind?: 'embodiment';
   title: string; text: string; state?: string; details?: string; source?: string;
-  sender?: string; actionKind?: string;
+  sender?: string; actionKind?: string; operationLabel?: string;
   quiet?: boolean; runId?: string;
   eventKind?: string; eventIds?: string[]; messageId?: string; observationId?: string; receivedAt?: number;
   startedAt?: number; durationMs?: number; summary?: string;
@@ -141,16 +142,22 @@ export class Monitor {
   private lastEmbodiment!: EmbodimentState;
   private readonly extraProjectors?: () => readonly DisplayProjector[];
   private readonly previewUrl?: MediaPreviewResolver;
+  private readonly operationLabel?: (name: string) => AppLabel | undefined;
   constructor(
     private config: Config,
     private store: Store,
     private capacity = 2000,
     credential: CredentialReader = environmentCredential,
-    display?: { projectors?: () => readonly DisplayProjector[]; previewUrl?: MediaPreviewResolver },
+    display?: {
+      projectors?: () => readonly DisplayProjector[];
+      previewUrl?: MediaPreviewResolver;
+      operationLabel?: (name: string) => AppLabel | undefined;
+    },
     private readonly secrets: RedactionSecrets = redactionSecrets(config, credential),
   ) {
     this.extraProjectors = display?.projectors;
     this.previewUrl = display?.previewUrl;
+    this.operationLabel = display?.operationLabel;
     this.secretsSignature = JSON.stringify(readRedactionSecrets(this.secrets));
     this.loadHistory();
     this.syncEmbodiment(Date.now(), false);
@@ -283,7 +290,9 @@ export class Monitor {
     }
   }
   private put(raw: DisplayItem, live = true) {
-    const item = this.safe(raw) as DisplayItem;
+    const op = raw.type === 'tool' ? raw.title : raw.actionKind;
+    const label = op && this.operationLabel?.(op);
+    const item = this.safe(label ? { ...raw, operationLabel: ui(label.en, label.zh) } : raw) as DisplayItem;
     const bytes = Buffer.byteLength(JSON.stringify(item));
     this.totalItemBytes += bytes - (this.itemBytes.get(item.id) ?? 0); this.itemBytes.set(item.id, bytes);
     this.items.set(item.id, item);

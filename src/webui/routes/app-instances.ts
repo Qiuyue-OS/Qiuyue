@@ -1,6 +1,6 @@
 import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
-import { assertValidInstanceId, manifestCredentialFields, normalizeToolPermissions } from '../../app-manifest.js';
+import { assertValidInstanceId, manifestCredentialFields, mergeSettingsDefaults, normalizeToolPermissions } from '../../app-manifest.js';
 import type { AppRegistryEntry } from '../../app-registry.js';
 import { credentialTarget, requiresCredentialToEnable } from '../public/credential-target.js';
 import { type OperatorFiles, hash } from '../files.js';
@@ -12,17 +12,7 @@ export function mergeAppSettings(
   defaults: Record<string, unknown> | undefined,
   rawSettings: Record<string, unknown> | undefined,
 ): Record<string, unknown> {
-  const merged: Record<string, unknown> = {
-    ...structuredClone(defaults ?? {}),
-    ...structuredClone(rawSettings ?? {}),
-  };
-  if (isPlainObject(defaults?.features) && isPlainObject(rawSettings?.features)) {
-    merged.features = {
-      ...structuredClone(defaults.features),
-      ...structuredClone(rawSettings.features),
-    };
-  }
-  return merged;
+  return mergeSettingsDefaults(defaults, rawSettings);
 }
 
 export function resolveInstanceTokenEnv(
@@ -33,7 +23,7 @@ export function resolveInstanceTokenEnv(
 ): string | null {
   const target = credentialTarget(appId, entry?.manifest, rawObj.tokenEnv, mergedSettings, entry?.manifest.traits?.credential?.providerDefaultEnvs);
   if (target.effective) return target.effective;
-  if (entry) {
+  if (entry && !entry.traits.credential) {
     for (const field of manifestCredentialFields(entry.manifest)) {
       const value = mergedSettings[field];
       if (typeof value === 'string' && value.trim()) return value.trim();
@@ -61,7 +51,8 @@ function assertEssentialInstanceCredentials(
     appId: entry.id,
     effectiveEssential: essential,
     effectiveTokenEnv: tokenEnv,
-  }) || !tokenEnv) return;
+  })) return;
+  if (!tokenEnv) throw new HttpError(400, `Configure a credential name before enabling "${instanceId}".`);
 
   const token = credentials.get(tokenEnv)?.trim() ?? '';
   const appLabel = entry.manifest.name ?? entry.id;

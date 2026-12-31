@@ -74,8 +74,8 @@ export class ChatHistory {
 export class ToolLoops {
   /** Tool calls already completed since the latest observation in this thought, to stop in-thought repeat loops. */
   private readonly repeatedCalls = new Set<string>();
-  /** Last observed advancing cursor for sequential read-only stateful readers, keyed by call signature. */
-  private readonly callCursors = new Map<string, string>();
+  /** Block stationary and cycling cursors, scoped to one observation and tool signature. */
+  private readonly callCursors = new Map<string, Set<string>>();
   /** Stateful continuation keys already executed in the current assistant batch, blocking same-batch duplicates. */
   private readonly batchContinuationKeys = new Set<string>();
   private readonly inFlightCalls = new Set<string>();
@@ -137,9 +137,11 @@ export class ToolLoops {
       this.thoughtSnowballTools.add(tool);
     }
     if (!this.repeatable(tool, args, result.details)) {
-      const nextCursor = this.continuationCursor(tool, args, result);
-      if (nextCursor !== undefined && this.callCursors.get(key) !== nextCursor) {
-        this.callCursors.set(key, nextCursor);
+      const nextCursor = this.continuationCursor(tool, result.details);
+      const cursors = this.callCursors.get(key);
+      if (nextCursor !== undefined && !cursors?.has(nextCursor)) {
+        if (cursors) cursors.add(nextCursor);
+        else this.callCursors.set(key, new Set([nextCursor]));
         this.batchContinuationKeys.add(key);
       } else {
         this.repeatedCalls.add(key);
@@ -169,50 +171,11 @@ export class ToolLoops {
       || (tool === 'read_chat_record' && !!this.getThought().reviewing && !(args as { from?: unknown } | undefined)?.from);
   }
   /** Extract an advancing cursor from a sequential read-only stateful reader so same-args continuation can proceed across turns without loosening write or same-batch dedup. */
-  private continuationCursor(toolName: string, args: unknown, result: { content: unknown; details?: unknown }): string | undefined {
+  private continuationCursor(toolName: string, details: unknown): string | undefined {
     const tool = this.tools.current().find(item => item.name === toolName) as PluginTool | undefined;
     if (!tool || tool.readOnly !== true || tool.executionMode === 'parallel') return undefined;
-    const explicit = (result.details as { continuationCursor?: unknown } | undefined)?.continuationCursor;
-    if (explicit !== undefined) {
-      return typeof explicit === 'string' && explicit.length > 0 ? `explicit:${explicit}` : undefined;
-    }
-    const props = (tool.parameters as { properties?: Record<string, unknown> } | undefined)?.properties;
-    if (!props || !Object.prototype.hasOwnProperty.call(props, 'restart')) return undefined;
-    if (args && typeof args === 'object') {
-      const a = args as Record<string, unknown>;
-      if (a.restart === true || a.offset !== undefined || a.page !== undefined || a.cursor !== undefined) return undefined;
-    }
-    const content = Array.isArray(result.content) ? result.content : [];
-    const block = content.find((item): item is { type: 'text'; text: string } =>
-      Boolean(item) && typeof item === 'object' && (item as { type?: unknown }).type === 'text' && typeof (item as { text?: unknown }).text === 'string');
-    if (!block) return undefined;
-    let parsed: unknown;
-    try { parsed = JSON.parse(block.text); } catch { return undefined; }
-    if (!parsed || typeof parsed !== 'object') return undefined;
-    const outer = parsed as Record<string, unknown>;
-    const payload = outer.result && typeof outer.result === 'object' ? (outer.result as Record<string, unknown>) : outer;
-    if (Object.prototype.hasOwnProperty.call(payload, 'nextCursor')) {
-      if (payload.nextCursor === null || payload.nextCursor === undefined) return undefined;
-      if (payload.partReadingComplete === true && payload.reachedLastPart === true) return undefined;
-      if (Object.prototype.hasOwnProperty.call(payload, 'subtitles') && payload.subtitles && typeof payload.subtitles === 'object') {
-        const subs = payload.subtitles as { status?: unknown; lines?: unknown };
-        if (subs.status !== 'available') return undefined;
-        if (Array.isArray(subs.lines) && subs.lines.length === 0) return undefined;
-      }
-      return `cursor:${stableJson(payload.nextCursor)}`;
-    }
-    if (Object.prototype.hasOwnProperty.call(payload, 'nextOffset')) {
-      if (payload.nextOffset === null || payload.nextOffset === undefined || payload.complete === true) return undefined;
-      if (typeof payload.offset === 'number' && typeof payload.nextOffset === 'number' && payload.nextOffset <= payload.offset) return undefined;
-      return `offset:${String(payload.nextOffset)}`;
-    }
-    if (payload.captions && typeof payload.captions === 'object') {
-      const captions = payload.captions as { status?: unknown; complete?: unknown; offset?: unknown; nextOffset?: unknown };
-      if (captions.status !== 'available' || captions.complete === true || typeof captions.nextOffset !== 'number') return undefined;
-      if (typeof captions.offset === 'number' && captions.nextOffset <= captions.offset) return undefined;
-      return `captions:${captions.nextOffset}`;
-    }
-    return undefined;
+    const cursor = (details as { continuationCursor?: unknown } | undefined)?.continuationCursor;
+    return typeof cursor === 'string' && cursor ? cursor : undefined;
   }
   /** Pi prepares every parallel call before starting any of them. Reserve now, remember only successes (ADR-0024). */
   private skipRepeated(callId: string, tool: string, args: unknown): BeforeToolCallResult | undefined {

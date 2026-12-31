@@ -1,6 +1,7 @@
+import { forms } from '#app-management';
 import { Icon } from '../../icons.js';
 import { api, Badge, confirmAction, EmptyState, failed, html, Loading, t, toast, useOperation, useState } from '../../lib.js';
-import { externalServiceHint, categoryLabel, categoryIcon, APP_ZH_META, ParticipationLink } from './shared.js';
+import { externalServiceHint, categoryLabel, categoryIcon, localizeApp, ParticipationLink } from './shared.js';
 
 export function useCatalog({ templates, info, packages, refresh, reloadAllData, blocked }) {
   const [installingPkg, install] = useOperation();
@@ -48,12 +49,10 @@ export function useCatalog({ templates, info, packages, refresh, reloadAllData, 
     ...availablePkgs
       .filter(pkg => !templateIds.has(pkg.id) && !installedPkgMap.has(pkg.id))
       .map(pkg => {
-        const zhMeta = APP_ZH_META[pkg.id];
         return {
           kind: 'package',
           id: pkg.id,
-          name: t(pkg.name || pkg.id, zhMeta?.[0] ?? pkg.name ?? pkg.id),
-          description: t(pkg.description || '', zhMeta?.[1] ?? pkg.description ?? ''),
+          ...localizeApp(pkg.id, pkg.name || pkg.id, pkg.description || '', pkg.management),
           category: pkg.category,
           origin: 'external',
           pkg,
@@ -181,7 +180,7 @@ export function PackageNotices({ catalog }) {
   `;
 }
 
-export function AppCatalog({ catalog, instances, category, needle, clearFilters, scanQq, setAddingAppId, handleConfigureSingleton }) {
+export function AppCatalog({ catalog, instances, category, needle, clearFilters, scanAccount, setAddingAppId, handleConfigureSingleton }) {
   const {
     unifiedCatalog, packages, pkgData, data, installingPkg, upgradingPkg, uninstallingPkg, writePending,
     handleUpgradePackages, handleUninstallPackage, installSource, customPkgSource, setCustomPkgSource,
@@ -197,7 +196,7 @@ export function AppCatalog({ catalog, instances, category, needle, clearFilters,
     ${packages.error ? html`<${Loading} state=${packages} />` : null}
     ${filteredCatalog.length ? html`<div class="apps-template-grid">
       ${filteredCatalog.map(item => {
-        const extHint = externalServiceHint(item.id, item.category);
+        const extHint = externalServiceHint(item.id, item.category, item.tpl?.manifest.management ?? item.pkg?.management);
         if (item.kind === 'template') {
           const tpl = item.tpl;
           const instanceCount = instances.filter(inst => inst.appId === tpl.id && !inst.removedFromConfig).length;
@@ -228,8 +227,8 @@ export function AppCatalog({ catalog, instances, category, needle, clearFilters,
                   onClick=${() => handleUninstallPackage(tpl.id, item.name, instanceCount)}>
                   ${uninstallingPkg === tpl.id ? t('Removing…', '卸载中…') : t('Uninstall', '卸载应用包')}
                 </button>` : null}
-                ${tpl.id === 'qq-bot' && html`<button type="button" class="tiny" disabled=${writePending}
-                  onClick=${() => scanQq()}>${t('Scan QR', '扫码接入')}</button>`}
+                ${forms[tpl.id]?.scan && html`<button type="button" class="tiny" disabled=${writePending}
+                  onClick=${() => scanAccount(item.id)}>${t('Scan QR', '扫码接入')}</button>`}
                 ${tpl.traits.multiInstance
                   ? html`<button type="button" class="primary tiny" disabled=${writePending} onClick=${() => setAddingAppId(tpl.id)}><${Icon} name="plus" />${t('Add instance', '添加实例')}</button>`
                   : html`<button type="button" class="ghost tiny" disabled=${writePending} onClick=${() => handleConfigureSingleton(tpl)}>${instanceCount ? t('Configure', '配置') : t('Enable', '启用')}</button>`}
@@ -252,8 +251,8 @@ export function AppCatalog({ catalog, instances, category, needle, clearFilters,
           <p class="small muted clamp app-template-description">${item.description || t('Official Qiuyue OS App package.', '秋月 OS 官方应用包。')}</p>
           <div class="row between wrap app-package-actions">
             <span class="mono small muted">${pkg.id}</span>
-            ${pkg.id === 'qq-bot' && pkgData?.bundledOffline && html`<button type="button" class="tiny" disabled=${writePending}
-              onClick=${() => scanQq()}>${t('Scan QR', '扫码接入')}</button>`}
+            ${forms[pkg.id]?.scan && pkgData?.bundledOffline && html`<button type="button" class="tiny" disabled=${writePending}
+              onClick=${() => scanAccount(item.id)}>${t('Scan QR', '扫码接入')}</button>`}
             ${pkgData?.bundledOffline
               ? html`<button type="button" class="primary tiny" disabled=${Boolean(installingPkg)} onClick=${() => installSource(pkg.id)}>
                   ${installingPkg === pkg.id ? t('Installing…', '安装中…') : t('Install', '一键安装')}

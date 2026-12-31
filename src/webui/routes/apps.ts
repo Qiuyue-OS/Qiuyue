@@ -1,6 +1,5 @@
 import { BUILTIN_APP_IDS } from '../../apps/index.js';
-import { declaredFallbackCredentialNames } from './credentials.js';
-import { appCredentialReferences } from '../../credentials.js';
+import { appCredentialReferences, declaredFallbackCredentialNames } from '../../credentials.js';
 import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
 import { errorText } from '../../domain.js';
@@ -204,6 +203,7 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
         name: regEntry?.manifest.name ?? live?.name ?? appId,
         version: regEntry?.manifest.version ?? live?.version ?? (regEntry?.origin === 'builtin' ? 'built-in' : null),
         description: regEntry?.manifest.description ?? '',
+        management: regEntry?.manifest.management,
         category: regEntry?.manifest.category ?? live?.category ?? 'utility',
         configured,
         autoEnabled,

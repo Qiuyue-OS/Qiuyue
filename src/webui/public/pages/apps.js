@@ -21,9 +21,9 @@ export {
 const forms = dialogModule(suffix => import('./apps/instance-form.js' + suffix));
 const AddInstanceModal = forms.dialog('AddInstanceModal');
 const InstanceEditorModal = forms.dialog('InstanceEditorModal');
-const qr = dialogModule(suffix => import('../qq-qr.js' + suffix));
-const QqScanModal = qr.dialog('QqScanModal', { suspendParent: true });
-const QqSavedModal = qr.dialog('QqSavedModal');
+const qr = dialogModule(suffix => import('../account-qr.js' + suffix));
+const ScanModal = qr.dialog('ScanModal', { suspendParent: true });
+const ScanSavedModal = qr.dialog('ScanSavedModal');
 const DeleteInstanceModal = dialogModule(suffix => import('./apps/delete.js' + suffix)).dialog('DeleteInstanceModal');
 const AppView = dialogModule(suffix => import('./apps/view.js' + suffix)).dialog('AppView');
 
@@ -51,7 +51,7 @@ export function AppLibrary({ overview, live, stale, accessLost, refresh }) {
   <div class="app-library">
     <a href="/life">${tile('moon', t('Companion view', '陪伴视图'), t('Room, shared stories and alerts', '房间、共同作品与提醒'))}</a>
     ${!accessLost && available.map(app => {
-      const name = localizeApp(app.appId, app.name, app.description).name;
+      const name = localizeApp(app.appId, app.name, app.description, app.management).name;
       const caption = app.account?.alias || (counts.get(app.appId) > 1
         ? app.instanceId : app.views.map(view => t(view.title, view.titleZh || view.title)).filter(Boolean).join(' · '));
       if (app.appId === 'local-chat' && app.instanceId === primary?.instanceId) {
@@ -79,7 +79,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
   const [editing, setEditing] = useState(null); // { instance, initialError? }
   const [addingAppId, setAddingAppId] = useState(null); // string | '' (open wizard) | null
   const [scan, setScan] = useState(null);
-  const [qqSaved, setQqSaved] = useState(null);
+  const [scanSaved, setScanSaved] = useState(null);
   const [permInstance, setPermInstance] = useState(null);
   const [viewingInstance, setViewingInstance] = useState(null);
   const [deleting, setDeleting] = useState(null);
@@ -112,7 +112,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
       toast(t('This app view is no longer available.', '当前应用已无法打开此视图。'), 'warn');
       return;
     }
-    const loc = localizeApp(match.appId, match.name, match.description);
+    const loc = localizeApp(match.appId, match.name, match.description, match.management);
     openedSubtabRef.current = subtab;
     setViewingInstance({ ...match, name: loc.name, description: loc.description });
   }, [subtab, info.data]);
@@ -140,7 +140,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
 
   const data = info.data;
   const instances = (data.instances ?? []).map(inst => {
-    const loc = localizeApp(inst.appId, inst.name, inst.description);
+    const loc = localizeApp(inst.appId, inst.name, inst.description, inst.management);
     return { ...inst, name: loc.name, description: loc.description };
   });
   const diagnostics = data.diagnostics ?? [];
@@ -149,7 +149,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
   const secretEntries = secrets.data?.entries ?? [];
   const secretMap = new Map(secretEntries.map(entry => [entry.name, entry]));
   const paused = (live?.connected ? live.status?.paused : undefined) ?? overview?.status?.paused;
-  const scanQq = (instanceId, hash = data.configHash) => setScan({ instanceId, hash, secretRevision: secrets.data?.revision });
+  const scanAccount = (appId, instanceId, hash = data.configHash) => setScan({ appId, instanceId, hash, secretRevision: secrets.data?.revision });
 
   const needle = search.trim().toLowerCase();
   const clearFilters = () => { setCategory('all'); setSearch(''); };
@@ -297,7 +297,7 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
       handleToggleEnabled=${handleToggleEnabled} setEditing=${setEditing} setViewingInstance=${setViewingInstance}
       setPermInstance=${setPermInstance} handleReload=${handleReload} reloadingTarget=${reloadingTarget} setDeleting=${setDeleting} />`
       : html`<${AppCatalog} catalog=${catalog} instances=${instances} category=${category} needle=${needle}
-          clearFilters=${clearFilters} scanQq=${scanQq} setAddingAppId=${setAddingAppId}
+          clearFilters=${clearFilters} scanAccount=${scanAccount} setAddingAppId=${setAddingAppId}
           handleConfigureSingleton=${handleConfigureSingleton} />`}
 
     <div class="app-notes">
@@ -327,10 +327,10 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
       }}
       configHash=${data.configHash}
       onClose=${() => setAddingAppId(null)}
-      onScan=${scanQq}
+      onScan=${scanAccount}
       onCreated=${reloadAllData} />` : null}
 
-    ${scan && html`<${QqScanModal} initial=${scan} onClose=${verify => {
+    ${scan && html`<${ScanModal} initial=${scan} onClose=${verify => {
         setScan(null);
         // The catalog shortcut can install a bundled package before scanning.
         if (verify || !scan.instanceId) void reloadAllData();
@@ -338,11 +338,11 @@ export function AppsPage({ sections, overview, live, refresh, subtab, stale, acc
       onSaved=${saved => {
         setScan(null);
         setAddingAppId(null);
-        setQqSaved(saved);
+        setScanSaved({ ...saved, appId: scan.appId });
         void reloadAllData();
       }} />`}
-    ${qqSaved && html`<${QqSavedModal} saved=${qqSaved} apps=${data} overview=${overview} live=${live}
-      stale=${stale || Boolean(info.error)} refresh=${reloadAllData} onClose=${() => setQqSaved(null)} />`}
+    ${scanSaved && html`<${ScanSavedModal} saved=${scanSaved} apps=${data} overview=${overview} live=${live}
+      stale=${stale || Boolean(info.error)} refresh=${reloadAllData} onClose=${() => setScanSaved(null)} />`}
 
     ${editing ? html`<${InstanceEditorModal}
       instance=${editing.instance}

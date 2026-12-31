@@ -104,7 +104,9 @@ export function presentItem(item, options) {
   // Older daemons still provide readable text and action arguments, without rich media.
   if (!message && item.type === 'environment' && kind === 'message') message = { direction: 'incoming', parts: [{ kind: 'text', text: item.text }] };
   if (!message && item.type === 'action' && sendsText(op, options?.instanceMeta)) {
-    const text = typeof data.content === 'string' ? data.content : typeof data.message === 'string' ? data.message : typeof data.text === 'string' ? data.text : Array.isArray(data.message) ? data.message.map(part => part.type === 'text' ? part.data?.text ?? '' : `[${part.type}]`).join('') : '';
+    // Older packets expose plain captions. Structured content requires
+    // the originating App's display projection, even on replay.
+    const text = [data.content, data.message, data.text].find(value => typeof value === 'string');
     if (text) message = { direction: 'outgoing', parts: [{ kind: 'text', text }] };
   }
   if (message) {

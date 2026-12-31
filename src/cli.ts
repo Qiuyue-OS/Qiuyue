@@ -26,6 +26,7 @@ import { createTools, forReview } from './tools.js';
 import { PiBrain } from './brain.js';
 import { LifeRuntime } from './runtime.js';
 import type { ControlProfile } from './control-connection.js';
+import { galleryResources } from './store/gallery-resources.js';
 import { retryDrawingCleanup } from './store/drawing-files.js';
 import { configureForget, controlCommands, daemonStatus, handleControl, requestControl, serveControl } from './control.js';
 import { errorText } from './domain.js';
@@ -677,13 +678,12 @@ async function runDaemon(config: Config, configPath: string, credentials: Creden
   cleanup.defer(() => recall?.stop());
   const registry = new AppRegistry({
     builtins: createBuiltinAppRegistrations({
-      store,
+      store: galleryResources(store),
       host,
       semantics: recall,
       embedding: config.embedding,
       baseDir: configDir,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(activeConfig, configDir),
-      getThoughtContext: () => brain?.thought,
       timeZone: config.timeZone,
       actionsPerHour: config.limits.actionsPerHour,
     }),
@@ -715,6 +715,7 @@ async function runDaemon(config: Config, configPath: string, credentials: Creden
   });
   const monitor = new Monitor(config, store, 2000, credentials.get, {
     projectors: () => host.displayProjectors(),
+    operationLabel: name => host.operationLabel(name),
     previewUrl: value => host.mediaPreviewUrl(value),
   }, liveSecrets);
   cleanup.defer(() => monitor.close());

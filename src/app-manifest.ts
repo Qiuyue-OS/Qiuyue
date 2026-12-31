@@ -23,6 +23,8 @@ import {
   VIEW_ID_PATTERN,
   VIEW_MANAGE_COMMAND_PATTERN,
   formatAppToolName,
+  isCredentialRequired,
+  resolveAppCredential,
   permitsOperation,
   validAppId,
   validateAppCatalog,
@@ -52,6 +54,8 @@ export {
   VIEW_ID_PATTERN,
   VIEW_MANAGE_COMMAND_PATTERN,
   formatAppToolName,
+  isCredentialRequired,
+  resolveAppCredential,
   permitsOperation,
   validAppId,
   validateAppCatalog,
@@ -302,15 +306,18 @@ function validateAgainstSchema(schema: JsonSchema, value: unknown, path: string,
         );
       }
     }
-    if (schema.format === 'http-url') {
+    if (schema.format === 'http-url' || schema.format === 'http-url-with-query') {
       let parsed: URL | undefined;
       try {
         parsed = new URL(value);
       } catch {
         errors.push(`${path} must be a valid http:// or https:// URL.`);
       }
-      if (parsed && (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.search || parsed.hash)) {
-        errors.push(`${path} must use http:// or https:// without embedded credentials, query parameters, or a fragment.`);
+      if (parsed && (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password
+        || (schema.format === 'http-url' && parsed.search) || parsed.hash)) {
+        errors.push(schema.format === 'http-url'
+          ? `${path} must use http:// or https:// without credentials, query parameters, or a fragment.`
+          : `${path} must use http:// or https:// without credentials or a fragment.`);
       }
     }
   }
@@ -395,6 +402,10 @@ function validateAgainstSchema(schema: JsonSchema, value: unknown, path: string,
     }
   }
 
+  if (isPlainObject(schema.if)) {
+    const branch = validateSettings(schema.if, value, path).valid ? schema.then : schema.else;
+    if (isPlainObject(branch)) validateAgainstSchema(branch, value, path, errors);
+  }
   if (Array.isArray(schema.allOf)) {
     for (const branch of schema.allOf) {
       if (isPlainObject(branch)) validateAgainstSchema(branch as JsonSchema, value, path, errors);
@@ -444,6 +455,40 @@ export function assertValidSettings(schema: JsonSchema, settings: unknown, label
   if (!result.valid) {
     throw new Error(`Invalid ${label}: ${result.errors.join(' ')}`);
   }
+}
+
+/** Shared settings interpretation for offline validation and replacement instances. */
+export function appSettings(
+  manifest: AppManifest, raw: Record<string, unknown>, label: string, enabled: boolean, base?: string,
+): Record<string, unknown> {
+  const settings = mergeSettingsDefaults(manifest.defaults, raw);
+  const schema = manifest.configSchema;
+  if (!schema) return settings;
+  const properties = (schema.properties ?? {}) as Record<string, JsonSchema>;
+  if (enabled || Object.keys(raw).length) {
+    const candidate = { ...settings };
+    if (!enabled) {
+      for (const [key, property] of Object.entries(properties)) {
+        if (property.allowEmptyWhenDisabled === true && candidate[key] === '') candidate[key] = manifest.defaults?.[key];
+      }
+    }
+    assertValidSettings(schema, candidate, label);
+  }
+  for (const field of manifestCredentialFields(manifest)) {
+    const name = settings[field];
+    if (name !== undefined && (typeof name !== 'string' || !CREDENTIAL_ENV_PATTERN.test(name))) {
+      throw new Error(`${label}.${field} must be an environment variable name.`);
+    }
+  }
+  if (base) {
+    for (const [key, property] of Object.entries(properties)) {
+      const value = settings[key];
+      if (property.format === 'profile-directory' && typeof value === 'string' && value.trim()) {
+        settings[key] = resolve(base, value.trim());
+      }
+    }
+  }
+  return settings;
 }
 
 /** Normalize optional `tools: { allow, deny }` configuration into a canonical object. */

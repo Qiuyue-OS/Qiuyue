@@ -7,6 +7,10 @@
  * ADR-0023 deferred tools, ADR-0029 multimodal media hooks, scoped storage (`app:<instanceId>:*`),
  * instance-isolated data directories, and working-context fingerprinting.
  */
+import { chatSegmentQuotes, type AppMessages } from './app-sdk.js';
+import { bindMessage, messageContext, wrappedQuotes, type MessageDispatch } from './store/messages.js';
+import { rememberImageViewer } from './context.js';
+import { appResources, linkMediaUses } from './app-resources.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { mkdirSync } from 'node:fs';
 import { Check } from 'typebox/value';
@@ -46,6 +50,7 @@ import {
 import { fetchImage, publicFetch } from './web.js';
 import type {
   AppAccount,
+  AppLabel,
   AppActionResult,
   AppActivity,
   AppCall,
@@ -83,10 +88,12 @@ import {
   matchesNetworkPermission,
   normalizeToolPermissions,
   permitsOperation,
+  resolveAppCredential,
   resolveAppTraits,
   validateToolPermissions,
   type ResolvedAppTraits,
 } from './app-manifest.js';
+import { legacyAppCursor } from './app-legacy-cursor.js';
 import { bindNativeCatalog, type BoundNativeCatalog } from './app-native.js';
 
 export type { ActivityPrompt } from './prompts.js';
@@ -100,6 +107,32 @@ export interface OnlineActivity extends AppActivity {
 
 export type MediaEncoder = (media: ResolvedMedia) => unknown;
 export const encodeBase64Uri: MediaEncoder = media => `base64://${media.data.toString('base64')}`;
+
+// A sharing tool can rename its action or transform the returned value. Bind
+// message IDs to the sending account's native response, never the wrapper's id.
+class Delivery {
+  conversation?: string;
+  private message?: MessageDispatch;
+  private response?: unknown;
+
+  capture(target: { resolvedConversation(): string | undefined; message?: MessageDispatch }, response: unknown) {
+    if (target.message) {
+      this.conversation = target.resolvedConversation();
+      this.message = target.message;
+      this.response = response;
+    }
+    return response;
+  }
+
+  binding(result: unknown) {
+    const message = this.message;
+    if (!message || this.response === result) return message;
+    return { ...message, receipt: () => {
+      const receipt = message.receipt?.(structuredClone(this.response));
+      return { ids: receipt?.ids, quotes: wrappedQuotes(receipt?.quotes, this.response, result) };
+    } };
+  }
+}
 
 const LOCAL_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
 const TOOL_NAME_PATTERN = /^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/;
@@ -169,6 +202,7 @@ export interface AppRuntimeInstance {
   reviewTools(): readonly string[];
   chatActions(): readonly string[];
   chatAction?(toolName: string): boolean | undefined;
+  messageAction?(operation: string, args: Record<string, unknown>): MessageDispatch | undefined;
   staleActions(): readonly string[];
   chatTarget(toolName: string, args: unknown, policies?: PoliciesConfig): string | undefined;
   endsThought(toolName: string, details: unknown): boolean;
@@ -178,10 +212,12 @@ export interface AppRuntimeInstance {
   observation(events: EnvironmentEvent[], thought: ThoughtContext): string[];
   images(event: EnvironmentEvent): ToolImage[];
   media(event: EnvironmentEvent): ToolMedia[];
+  operationLabel?(toolName: string): AppLabel | undefined;
   displayProjectors(): readonly DisplayProjector[];
   recordFormatters(): readonly ChatRecordFormatter[];
   encodeMedia(toolName: string, media: ResolvedMedia): unknown | undefined;
   resolveMedia(ref: string): string | ResolvedMedia | undefined;
+  mediaFields?(toolName: string): ReadonlySet<string> | undefined;
   imageViewer(label: string): string | undefined;
   mediaPreviewUrl(ref: string): string | undefined;
   emojiNames(events?: EnvironmentEvent[], signal?: AbortSignal): Record<string, string> | Promise<Record<string, string>>;
@@ -373,7 +409,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const traits = options.traits ?? resolveAppTraits(definition);
   const essential = options.essential ?? traits.essential;
   const isEnabled = typeof options.enabled === 'function' ? options.enabled : () => options.enabled ?? true;
-  const tokenEnv = options.tokenEnv ?? traits.account?.defaultTokenEnv;
+  const tokenEnv = resolveAppCredential({ traits, defaults: definition.defaults }, options.tokenEnv, options.settings).effective || undefined;
   const permissions = normalizeToolPermissions(options.permissions);
   const frozenPermissions: Readonly<AppPermissions> = Object.freeze({
     allow: permissions.allow === '*' ? '*' : Object.freeze([...permissions.allow]),
@@ -418,8 +454,9 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         config: Object.freeze({
           threshold: options.embedding?.threshold ?? 0.65,
           searchThreshold: options.embedding?.searchThreshold ?? 0.55,
-          stickerThreshold: options.embedding?.stickerThreshold ?? 0.65,
-          stickerLimit: options.embedding?.stickerLimit ?? 3,
+          // Old configurations supplied these values to v3 Apps. New Apps own their own settings.
+          ...(options.embedding?.stickerThreshold === undefined ? {} : { stickerThreshold: options.embedding.stickerThreshold }),
+          ...(options.embedding?.stickerLimit === undefined ? {} : { stickerLimit: options.embedding.stickerLimit }),
         }),
         embed: (texts, signal) => options.semantics!.embed(texts, signal),
         queries: events => options.semantics!.queries(events as EnvironmentEvent[]),
@@ -684,6 +721,16 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     return undefined;
   };
 
+  let messages: AppMessages | undefined;
+  const messageAction = (operation: string, args: Record<string, unknown>): MessageDispatch | undefined => {
+    if (!account || !messages?.action) return;
+    const action = messages.action(operation, structuredClone(args));
+    if (!action) return;
+    const binding = { ...action, instance: instanceId, account };
+    bindMessage(binding);
+    return binding;
+  };
+
   const publish = (event: AppPublishEvent, recovered = false) => {
     assertActive();
     if (controller.signal.aborted) throw new Error(`App instance "${instanceId}" is stopped.`);
@@ -717,6 +764,10 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       attention = 'normal',
       ephemeral,
     } = event;
+    const projection = event.message ?? messages?.event?.(event);
+    const quotes = !projection && event.kind === 'message' && chatSegmentQuotes(definition.chatPresentation, event.payload);
+    const message = projection ?? (quotes ? { type: 'message' as const, quotes } : undefined);
+    if (message && !conversation) throw new Error('Message relations require a conversation.');
     store.receive({
       key: `adapter:${account.platform}:${account.accountId}:${event.key}`,
       kind: event.kind,
@@ -730,6 +781,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         addressed,
         attention,
         ...(recovered && { recovered: true }),
+        ...(message && { message: messageContext(message, messageId) }),
         ...(actor === undefined ? {} : { actor: personRef(account.platform, actor), ...(actorName === undefined ? {} : { actorName }) }),
         ...(messageId === undefined ? {} : { messageId }),
         ...(ephemeral ? { ephemeral: true } : {}),
@@ -744,7 +796,26 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     });
   };
 
+  const resources = appResources({
+    store, appId: definition.id, instanceId, signal: controller.signal,
+    active: assertActive, staged: assertStaged, history: assertHistoryAllowed, scoped: historySelfOnly,
+    accessible: event => !historySelfOnly || ownsHistoryEvent(event),
+    writable: () => {
+      assertActive();
+      if (invocation.getStore() === 'read-only') throw new Error('Read-only tools cannot finish resource jobs.');
+    },
+    fetchImage: (url, signal) => fetchImage(url, signal, guardedFetch),
+    subscribe: listener => {
+      const off = store.subscribe(notice => {
+        if (state !== 'active' || suspended || notice.kind !== 'environment') return;
+        try { listener(notice.event); } catch (error) { log('error', errorText(error)); }
+      });
+      storeSubscriptions.add(off);
+    },
+  });
+
   const context: AppContext = {
+    resources: resources.context,
     appId: definition.id,
     instanceId,
     ...(account ? { account } : {}),
@@ -802,10 +873,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         if (!ref || (historySelfOnly && !ownsConversationRef(ref))) return undefined;
         return store.messageById(ref, messageId) as AppEvent | undefined;
       },
-      hasSentMessage: messageId => {
+      hasSentMessage: (messageId, conversation) => {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
-        return account ? store.sentMessage(messageId, account) : false;
+        const ref = conversation === undefined ? undefined : resolveConversationArg(conversation);
+        return !!account && (conversation === undefined || !!ref && ownsConversationRef(ref)) && store.sentMessage(messageId, account, ref);
       },
       lastReceivedAt: () => {
         assertHistoryAllowed();
@@ -813,6 +885,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         return store.lastReceivedAt(account, instanceId);
       },
       latestConversationMessage: conversation => {
+        const id = context.history.latestMessageId!(conversation);
+        const num = Number(id);
+        return Number.isSafeInteger(num) && String(num) === id ? num : id;
+      },
+      latestMessageId: conversation => {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
         const ref = resolveConversationArg(conversation);
@@ -907,8 +984,9 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       const conversation = target ?? actionOptions.conversation;
       const thought = scope?.runtime.context();
       const key = actionOptions.key ?? `${kind}:${crypto.randomUUID()}`;
+      const message = messageAction(operation, args);
       const attempt = store.beginAction(key, kind, args, [...thought?.sources ?? []], [...thought?.triggers ?? []],
-        scope ? scope.runtime.config.limits.actionsPerHour : actionsPerHour, conversation, chatAction(kind));
+        scope ? scope.runtime.config.limits.actionsPerHour : actionsPerHour, conversation, chatAction(kind) || undefined, message, resources.slots.size ? resources.slots : undefined);
       if (attempt.fresh) {
         let dispatched = false;
         const finish = trackToolAction(store, attempt.action.id, () => dispatched);
@@ -917,7 +995,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           callSignal.throwIfAborted();
           dispatched = true;
           const result = await dispatch(callSignal);
-          finish('success', result, conversation);
+          finish('success', result, conversation, message);
         } catch (error) {
           const status = !dispatched || isActionNotDispatched(error) || definitelyFailed(error, operation)
             ? 'failed'
@@ -1187,6 +1265,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       }
       notes.push(note.trim());
     },
+    messages: projector => {
+      assertStaged();
+      if (!account || messages || !projector) throw new Error('A bound account can register one message projector.');
+      messages = projector;
+    },
     publish: event => publish(event),
     publishBacklog: messages => {
       assertActive();
@@ -1366,14 +1449,10 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     if (account && event.source?.platform === account.platform && event.source.accountId === account.accountId) return true;
     return event.kind.startsWith(`app:${instanceId}:`);
   };
-  // Account-bound and multi-instance apps only inspect events they own so instances never cross-talk.
-  // Singleton apps never receive another app instance's `app:<other>:*` events (except `gallery`,
-  // which explicitly indexes `app:drawing:drawing` alongside legacy `drawing` events).
+  // A peer observation must match the exact producer and kind registered in setup.
   const acceptsEvent = (event: EnvironmentEvent): boolean => {
-    if (account || traits.multiInstance) return ownsEvent(event);
-    if (event.kind.startsWith('app:') && !event.kind.startsWith(`app:${instanceId}:`) && definition.id !== 'gallery') {
-      return false;
-    }
+    if (resources.accepts(event)) return true;
+    if (account || traits.multiInstance || event.kind.startsWith('app:')) return ownsEvent(event);
     return true;
   };
 
@@ -1395,12 +1474,17 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     adaptDisplayProjector(projector, instanceId, account, bareOpForTool),
   );
 
+  type AppToolOutput = {
+    images: { type: 'image'; data: string; mimeType: string }[];
+    labels: string[];
+    continuationCursor?: string | null;
+  };
   const executeToolEntry = async (
     entry: RegisteredTool,
     args: unknown,
     runtime: ToolRuntime,
     signal: AbortSignal | undefined,
-    attachImagesCollector?: { images: { type: 'image'; data: string; mimeType: string }[]; labels: string[] },
+    output?: AppToolOutput,
   ): Promise<unknown> => {
     assertActive();
     if (!permitsOperation(permissions, entry.bareName)) {
@@ -1443,13 +1527,25 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
 
     const inspector = makeInspector();
     const call: AppCall = {
+      resources: resources.call(runtime, check, write),
       signal: combined,
       reviewing: thought.reviewing ?? false,
+      ...(entry.tool.readOnly && !parallelQuery(entry.tool) && output ? {
+        continuation(cursor: string | null) {
+          check();
+          if (cursor !== null && (typeof cursor !== 'string' || !cursor.trim() || cursor.length > 4096)) {
+            throw new Error('Continuation requires a non-empty cursor up to 4096 characters, or null.');
+          }
+          // Keep opaque platform cursors out of the model response and tool details.
+          output.continuationCursor = cursor === null ? null : digest(cursor);
+        },
+      } : {}),
       record: (kind, value, options) => {
         check();
-        const record = () => runtime.record(`app:${instanceId}:${kind}`, value, options?.origin);
         const sourceIds = options?.sourceIds?.filter(id => typeof id === 'string' && id);
         const derivedFrom = options?.derivedFrom?.filter(id => typeof id === 'string' && id);
+        const record = () => runtime.record(`app:${instanceId}:${kind}`, value, options?.origin, undefined,
+          options?.activity, options?.activity ? [...(sourceIds ?? []), ...(derivedFrom ?? [])] : undefined);
         // Publish the event only after its evidence is part of the same commit.
         const recorded = sourceIds?.length || derivedFrom?.length ? store.transaction(() => {
           const event = record();
@@ -1496,8 +1592,8 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           }
           imageBytes += image.data.length;
           delivery.attached.push(url);
-          attachImagesCollector?.labels.push(`Image from ${sourceId}: ${url}`);
-          attachImagesCollector?.images.push({ type: 'image', data: image.data.toString('base64'), mimeType: image.type });
+          output?.labels.push(`Image from ${sourceId}: ${url}`);
+          output?.images.push({ type: 'image', data: image.data.toString('base64'), mimeType: image.type });
         }
         return delivery;
       },
@@ -1525,12 +1621,13 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         localImageBytes += image.data.byteLength;
         const mimeType = image.mimeType.trim().toLowerCase();
         const base64 = Buffer.from(image.data.buffer, image.data.byteOffset, image.data.byteLength).toString('base64');
-        attachImagesCollector?.labels.push(label);
-        attachImagesCollector?.images.push({ type: 'image', data: base64, mimeType });
+        output?.labels.push(label);
+        output?.images.push({ type: 'image', data: base64, mimeType });
       },
       action: async (kind, parameters, dispatch): Promise<AppActionResult> => {
         write();
         const actionKind = `app:${instanceId}:${kind}`;
+        const message = messageAction(kind, parameters);
         const target = entry.tool.chatTarget ? resolveUserTarget(entry.tool.chatTarget(args, inspector)) : undefined;
         const attempt = store.beginAction(
           `${actionKind}:${crypto.randomUUID()}`,
@@ -1540,7 +1637,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           [...thought.triggers],
           runtime.config.limits.actionsPerHour,
           target,
-          chatAction(entry.toolName),
+          chatAction(entry.toolName), message, resources.slots.size ? resources.slots : undefined,
         );
         if (attempt.fresh) {
           let dispatched = false;
@@ -1549,7 +1646,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             check();
             dispatched = true;
             const result = await dispatch(combined);
-            finish('success', result, target);
+            finish('success', result, target, message);
           } catch (error) {
             const status = !dispatched || definitelyFailed(error, actionKind) ? 'failed' : 'unknown';
             finish(status, nativeErrorResult(error), target);
@@ -1610,6 +1707,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
           );
           if (attempt.fresh) {
             let dispatched: string | undefined;
+            const delivery = new Delivery();
             const finish = trackToolAction(store, attempt.action.id, () => dispatched !== undefined);
             try {
               if (sourceIds.length) store.linkEventSources(attempt.action.id, sourceIds);
@@ -1619,14 +1717,17 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
                   throw new Error('apps.perform may dispatch at most one operation per recorded action.');
                 }
                 const resolved = hostRef!.prepareDispatch(targetInstanceId, operation, actionArgs, runtime);
-                if (hostRef!.chatAction(resolved.toolName)) store.markChatDispatch(attempt.action.id);
+                resolved.markMediaUses(attempt.action.id);
+                if (resolved.message || hostRef!.chatAction(resolved.toolName)) {
+                  store.markChatDispatch(attempt.action.id, resolved.message, resolved.conversation, actionArgs);
+                }
                 dispatched = operation;
-                return resolved.run(combined);
+                return delivery.capture(resolved, await resolved.run(combined));
               }, combined);
-              finish('success', result, conversation);
+              finish('success', result, delivery.conversation ?? conversation, delivery.binding(result));
             } catch (error) {
               const status = dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown';
-              finish(status, nativeErrorResult(error), conversation);
+              finish(status, nativeErrorResult(error), dispatched ? undefined : conversation);
             }
           }
           return { outcome: receipt(store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -1673,6 +1774,15 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   const contextVersion = definition.contextVersion
     ?? (boundCatalogs.length ? boundCatalogs.map(catalog => catalog.version).join(',') : '1');
 
+  const viewerForImage = (label: string) => {
+    for (const viewer of imageViewers) {
+      try {
+        const result = viewer(label);
+        if (typeof result === 'string' && result) return result;
+      } catch (error) { log('error', errorText(error)); }
+    }
+    return undefined;
+  };
   const reviewToolsList = [
     ...registeredTools.filter(item => item.tool.review).map(item => item.toolName),
     ...boundCatalogs.flatMap(catalog => catalog.reviewTools),
@@ -1865,17 +1975,25 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         const executionMode = parallelQuery(entry.tool) ? 'parallel' : 'sequential';
         return {
           ...runtime.tool(entry.toolName, entry.tool.description, entry.schema, async (args, signal) => {
-            const collector = { images: [] as { type: 'image'; data: string; mimeType: string }[], labels: [] as string[] };
+            const collector: AppToolOutput = { images: [], labels: [] };
             const result = await executeToolEntry(entry, args, runtime, signal, collector);
             const response = result === undefined && collector.images.length > 0
               ? { content: [] as ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[], details: {} }
               : jsonResult(result);
+            if (entry.tool.readOnly && executionMode === 'sequential') {
+              let cursor = collector.continuationCursor;
+              if (cursor === undefined) {
+                const legacy = legacyAppCursor(entry.tool.parameters, args, result);
+                if (legacy !== undefined) cursor = digest(legacy);
+              }
+              if (cursor) response.details = { ...response.details, continuationCursor: cursor };
+            }
             for (const [index, image] of collector.images.entries()) {
               const label = collector.labels[index];
               if (label && label.trim()) {
                 response.content.push({ type: 'text', text: label });
               }
-              response.content.push(image);
+              response.content.push(rememberImageViewer(image, label ? viewerForImage(label) : undefined));
             }
             return response;
           }, { executionMode }),
@@ -1897,6 +2015,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     reviewTools: () => reviewToolsList,
     chatActions: () => chatActionsList,
     chatAction,
+    messageAction,
     staleActions: () => staleActionsList,
     chatTarget: (toolName, args, policies) => {
       const custom = registeredToolsByName.get(toolName);
@@ -1981,6 +2100,11 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         }
       });
     },
+    operationLabel: name => {
+      const key = bareOpForTool(name);
+      const labels = manifestMeta.management?.operations;
+      return key && labels && Object.hasOwn(labels, key) ? labels[key] : undefined;
+    },
     displayProjectors: () => projectors,
     recordFormatters: () => formatters,
     encodeMedia: (toolName, media) => {
@@ -1988,20 +2112,16 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       if (!registeredToolsByName.has(toolName) && !findCatalogByTool(toolName)) return undefined;
       return mediaEncoders[0]!(media);
     },
+    mediaFields: name => resources.slots.size && bareOpForTool(name) ? resources.slots : undefined,
     resolveMedia: ref => {
+      if (ref.startsWith('resource:')) return resources.resolve(ref);
       for (const resolver of mediaResolvers) {
         const resolved = resolver(ref);
         if (resolved !== undefined) return resolved;
       }
       return undefined;
     },
-    imageViewer: label => {
-      for (const viewer of imageViewers) {
-        const result = viewer(label);
-        if (result !== undefined) return result;
-      }
-      return undefined;
-    },
+    imageViewer: viewerForImage,
     mediaPreviewUrl: ref => {
       for (const resolver of mediaPreviewResolvers) {
         const result = resolver(ref);
@@ -2376,6 +2496,9 @@ export class AppHost implements ToolExtensions {
     const actionKind = meta.actionKind ?? `cap:${instanceId}:${capability}`;
     const recordedArgs = meta.actionArgs ?? args;
     const targetConversation = this.capabilityConversation(instanceId, capability, args);
+    const provider = this.get(instanceId);
+    const declared = provider?.enabled() && provider.hasCapability(capability) && provider.capabilityAllowed(capability)
+      ? provider.messageAction?.(capability, recordedArgs) : undefined;
     const attempt = runtime.store.beginAction(
       `${actionKind}:${crypto.randomUUID()}`,
       actionKind,
@@ -2384,11 +2507,12 @@ export class AppHost implements ToolExtensions {
       [...thought.triggers],
       runtime.config.limits.actionsPerHour,
       targetConversation,
-      ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'].includes(capability),
+      ['messaging.sendText', 'messaging.sendLink', 'messaging.sendMedia', 'messaging.sendVoice'].includes(capability), declared,
     );
     if (attempt.fresh) {
       let entered = false;
       let dispatchedOp: string | undefined;
+      const delivery = new Delivery();
       const finish = trackToolAction(runtime.store, attempt.action.id, () => entered);
       try {
         runtime.check(signal);
@@ -2419,18 +2543,26 @@ export class AppHost implements ToolExtensions {
           dispatch: async (operation, params) => {
             runtime.check(capSignal);
             const prepared = this.prepareDispatch(instanceId, operation, params, runtime);
-            if (this.chatAction(prepared.toolName)) runtime.store.markChatDispatch(attempt.action.id);
+            prepared.markMediaUses(attempt.action.id);
+            if (prepared.message || this.chatAction(prepared.toolName)) {
+              runtime.store.markChatDispatch(attempt.action.id, prepared.message, prepared.conversation, params);
+            }
             dispatchedOp = operation;
-            return prepared.run(capSignal);
+            return delivery.capture(prepared, await prepared.run(capSignal));
           },
-          resolveMedia: value => this.resolveMedia(value),
+          resolveMedia: value => {
+            const uses = new Set<string>();
+            const resolved = this.resolveMedia(value, undefined, uses);
+            linkMediaUses(runtime.store, attempt.action.id, uses);
+            return resolved;
+          },
         };
         entered = true;
         const result = await targetInstance.executeCapability(capability, args, capCall);
-        finish('success', result, conversation);
+        finish('success', result, delivery.conversation ?? conversation, delivery.binding(result) ?? declared);
       } catch (error) {
         const status = !entered || definitelyFailed(error, dispatchedOp ?? capability) ? 'failed' : 'unknown';
-        finish(status, nativeErrorResult(error), targetConversation);
+        finish(status, nativeErrorResult(error), dispatchedOp ? undefined : targetConversation);
       }
     }
     return { outcome: receipt(runtime.store.actionById(attempt.action.id)!), reused: !attempt.fresh };
@@ -2485,7 +2617,7 @@ export class AppHost implements ToolExtensions {
     operation: string,
     args: Record<string, unknown>,
     runtime: ToolRuntime,
-  ): { toolName: string; run: (signal: AbortSignal) => Promise<unknown> } {
+  ): { toolName: string; conversation?: string; resolvedConversation(): string | undefined; message?: MessageDispatch; markMediaUses(id: string): void; run: (signal: AbortSignal) => Promise<unknown> } {
     const instance = this.get(instanceId);
     if (!instance || !instance.enabled()) {
       throw new ActionNotDispatchedError(`App instance "${instanceId}" is unavailable or disabled.`);
@@ -2504,21 +2636,28 @@ export class AppHost implements ToolExtensions {
     const toolName = instance.operationToolName(operation)!;
     // An observe-only conversation takes no outgoing action however the send reaches it (ADR-0030): one App sending
     // through another is checked here against the chat the sending App itself resolves, whatever the calling tool declared.
+    const message = instance.messageAction?.(operation, args);
+    const conversation = instance.chatTarget(toolName, args, runtime.config.policies);
+    bindMessage(message, conversation);
     if (!instance.operationReadOnly(operation)) {
-      const conversation = instance.chatTarget(toolName, args, runtime.config.policies);
       if (conversation && conversationPolicyMode(runtime.config.policies, conversation) === 'observe-only') {
         throw new ActionNotDispatchedError(`Blocked by operator conversation policy: ${conversation} is configured as observe-only, so outgoing social actions there are not permitted.`);
       }
     }
-    const resolvedArgs = this.resolveMedia(args, toolName) as Record<string, unknown>;
+    const uses = new Set<string>();
+    const resolvedArgs = this.resolveMedia(args, toolName, uses) as Record<string, unknown>;
+    const markMediaUses = (id: string) => linkMediaUses(runtime.store, id, uses);
+    // The platform may only learn a room's canonical ID when the first send
+    // returns. The policy check above still applies before any network write.
+    const resolvedConversation = () => instance.chatTarget(toolName, args) ?? conversation;
     if (instance.nativeDefinition(toolName)) {
       return {
-        toolName,
+        toolName, markMediaUses, conversation, resolvedConversation, message,
         run: signal => instance.nativeExecute(toolName, resolvedArgs, signal),
       };
     }
     return {
-      toolName,
+      toolName, markMediaUses, conversation, resolvedConversation, message,
       run: signal => instance.executeCustomOperation(operation, resolvedArgs, runtime, signal, false),
     };
   }
@@ -2540,6 +2679,7 @@ export class AppHost implements ToolExtensions {
     }
     const actionKind = targetInstance?.operationToolName(operation) ?? `${instanceId}__${operation}`;
     const targetConversation = targetInstance?.chatTarget(actionKind, args);
+    const message = targetInstance?.messageAction?.(operation, args);
     const attempt = runtime.store.beginAction(
       `${actionKind}:${crypto.randomUUID()}`,
       actionKind,
@@ -2548,7 +2688,7 @@ export class AppHost implements ToolExtensions {
       [...thought.triggers],
       runtime.config.limits.actionsPerHour,
       targetConversation,
-      targetInstance?.chatAction?.(actionKind),
+      targetInstance?.chatAction?.(actionKind), message, targetInstance?.mediaFields?.(actionKind),
     );
     if (attempt.fresh) {
       let dispatched: string | undefined;
@@ -2556,9 +2696,10 @@ export class AppHost implements ToolExtensions {
       try {
         runtime.check(signal);
         const prepared = this.prepareDispatch(instanceId, operation, args, runtime);
+        prepared.markMediaUses(attempt.action.id);
         dispatched = operation;
         const result = await prepared.run(signal);
-        finish('success', result, targetConversation);
+        finish('success', result, prepared.resolvedConversation() ?? targetConversation, message);
       } catch (error) {
         const status = dispatched === undefined || definitelyFailed(error, dispatched) ? 'failed' : 'unknown';
         finish(status, nativeErrorResult(error), targetConversation);
@@ -2713,6 +2854,14 @@ export class AppHost implements ToolExtensions {
     return this.instances.some(instance => instance.enabled() && instance.reviewTools().includes(tool));
   }
 
+  messageAction(tool: string, args: Record<string, unknown>): MessageDispatch | undefined {
+    for (const instance of this.instances) {
+      const operation = instance.enabled() && instance.nativeDefinition(tool)?.name;
+      if (operation) return instance.messageAction?.(operation, args);
+    }
+    return undefined;
+  }
+
   chatAction(tool: string): boolean | undefined {
     for (const instance of this.instances) {
       if (!instance.enabled()) continue;
@@ -2790,6 +2939,14 @@ export class AppHost implements ToolExtensions {
     return notes;
   }
 
+  operationLabel(toolName: string) {
+    for (const item of this.instances) {
+      const label = item.enabled() && item.operationLabel?.(toolName);
+      if (label) return label;
+    }
+    return undefined;
+  }
+
   displayProjectors(): DisplayProjector[] {
     return this.instances.filter(item => item.enabled()).flatMap(item => item.displayProjectors());
   }
@@ -2857,24 +3014,37 @@ export class AppHost implements ToolExtensions {
     return encodeBase64Uri;
   }
 
-  resolveMedia(value: unknown, actionName?: string): unknown {
-    return this.resolveMediaWith(value, this.mediaEncoder(actionName));
+  mediaFields(toolName: string): ReadonlySet<string> | undefined {
+    for (const instance of this.instances) {
+      if (!instance.enabled()) continue;
+      const fields = instance.mediaFields?.(toolName);
+      if (fields) return fields;
+    }
   }
 
-  private resolveMediaWith(value: unknown, encode: MediaEncoder): unknown {
-    if (typeof value === 'string') {
-      for (const instance of this.instances) {
-        if (!instance.enabled()) continue;
-        const resolved = instance.resolveMedia(value);
-        if (resolved !== undefined) return typeof resolved === 'string' ? resolved : encode(resolved);
+  resolveMedia(value: unknown, actionName?: string, uses?: Set<string>): unknown {
+    const encode = this.mediaEncoder(actionName);
+    const fields = actionName ? this.mediaFields(actionName) : undefined;
+    const visit = (node: unknown, path: string): unknown => {
+      if (typeof node === 'string') {
+        if (path && (fields ? !fields.has(path) : node.startsWith('resource:'))) return node;
+        for (const instance of this.instances) {
+          if (!instance.enabled()) continue;
+          const resolved = instance.resolveMedia(node);
+          if (resolved === undefined) continue;
+          if (/^(?:drawing|resource):[0-9a-f-]{36}$/.test(node)) uses?.add(node);
+          return typeof resolved === 'string' ? resolved : encode({ ...resolved, ref: node });
+        }
+        if (/^resource:[0-9a-f-]{36}$/.test(node)) throw new ActionNotDispatchedError('Resource unavailable.');
+        return node;
       }
-      return value;
-    }
-    if (Array.isArray(value)) return value.map(item => this.resolveMediaWith(item, encode));
-    if (value && typeof value === 'object') {
-      return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, this.resolveMediaWith(item, encode)]));
-    }
-    return value;
+      if (Array.isArray(node)) return node.map(item => visit(item, path + '.*'));
+      if (node && typeof node === 'object') {
+        return Object.fromEntries(Object.entries(node).map(([key, item]) => [key, visit(item, path ? path + '.' + key : key)]));
+      }
+      return node;
+    };
+    return visit(value, '');
   }
 
   /**

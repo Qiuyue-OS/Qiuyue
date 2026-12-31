@@ -1,9 +1,33 @@
 {
   "id": "youtube",
   "apiVersion": 3,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "name": "YouTube",
   "description": "Browse public channels, read descriptions, chapters and captions, bookmark videos locally and share links. Search, comments and video playback are optional.",
+  "management": {
+    "nameZh": "YouTube",
+    "descriptionZh": "浏览公开频道，阅读视频简介、章节与字幕，在本地收藏并分享链接。可选启用搜索、热评和分段观看。",
+    "label": { "en": "YouTube", "zh": "YouTube" },
+    "operations": {
+      "browse": { "en": "Browse videos", "zh": "浏览视频" },
+      "read": { "en": "Read video details", "zh": "查看视频详情" },
+      "history": { "en": "View history", "zh": "查看历史" },
+      "keep": { "en": "Update favorites", "zh": "更新收藏" },
+      "share": { "en": "Share link", "zh": "分享链接" }
+    },
+    "fieldsZh": {
+      "channels": { "title": "公开频道列表", "description": "填写 24 位以 UC 开头的 YouTube 频道 ID，名称可选。" },
+      "apiKeyEnv": { "title": "YouTube API 凭据名称（可选）", "description": "仅搜索和公开评论需要，普通浏览频道与字幕无需填写。" },
+      "preferredCaptionLangs": { "title": "字幕优先语言列表" },
+      "enableYtDlp": { "title": "允许调用 yt-dlp 分段观看视频", "description": "仅 view_event_media 调用 PATH 中的 yt-dlp，需另行安装 yt-dlp 与 ffmpeg。" },
+      "channels.id": { "title": "频道 ID", "description": "24 位 UC 开头的频道 ID" },
+      "channels.title": { "title": "频道名称（可选）", "description": "便于辨认的频道名称" },
+      "timeoutMs": { "title": "请求超时（毫秒）", "description": "" },
+      "requestGapMs": { "title": "最小请求间隔（毫秒）", "description": "" },
+      "requestsPerDay": { "title": "每日请求上限（UTC）", "description": "" },
+      "cooldownMs": { "title": "限流冷却时间（毫秒）" }
+    }
+  },
   "category": "social",
   "catalogFile": "catalog.json",
   "defaultEnabled": false,

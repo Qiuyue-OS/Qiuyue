@@ -3,6 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import * as management from '../bundled-management.mjs';
 import { StaticAssets } from '../static.js';
 import type { ResponseHandler, Routes } from './registry.js';
 import { decoded, htmlType, send } from './http.js';
@@ -27,6 +28,11 @@ export function workbenchCss() {
   return Buffer.concat(workbenchStyles.map(name => readFileSync(resolve(publicDir, name + '.css'))));
 }
 
+// Only data imported by the distribution at build time. Nothing under the
+// operator's apps directory is ever serialized into an executable module.
+const bundledManagement = Buffer.from(Object.entries(management)
+  .map(([key, value]) => `export const ${key} = ${JSON.stringify(value)};`).join('\n'));
+
 export function registerAssets(routes: Routes) {
   const staticAssets = new StaticAssets();
 
@@ -36,6 +42,10 @@ export function registerAssets(routes: Routes) {
     send(response, status, body, type, headers);
   }
   function asset(pathname: string, response: ServerResponse) {
+    if (pathname === '/app/bundled-management.js') return sendAsset(response, bundledManagement, types['.js']!);
+    if (pathname === '/app/sdk-credential.js') {
+      return sendAsset(response, readFileSync(new URL(import.meta.resolve('@qiuyue-os/app-sdk/credential'))), types['.js']!);
+    }
     if (pathname === '/app/workbench.css') return sendAsset(response, workbenchCss(), types['.css']!);
     if (pathname === '/life' || pathname === '/life/') return indexPage(response, 'life/index.html');
     if (pathname === '/' || pathname === '/index.html') return indexPage(response, 'index.html');

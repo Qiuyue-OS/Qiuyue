@@ -5,19 +5,15 @@ import http from 'node:http';
 import dns from 'node:dns/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { once } from 'node:events';
-import { preferJpeg, publicFetch } from '../src/web.js';
+import { fetchImage, publicFetch } from '../src/web.js';
 import { WebReader, extractHtmlArticle, createWebReaderApp } from '../src/apps/web-reader/index.js';
 import { WebSearch } from '../src/apps/web-search/index.js';
 import { config, fixture } from './helpers.js';
 
-test('Qzone image URLs drop the format selector and keep everything else as written', () => {
-  // Synthetic URLs retain Qzone punctuation and parameters without identifying a real account or image.
-  const url = 'https://m.qpic.cn/psc?/TEST_ALBUM/SAMPLE*IMAGE!/b&ek=1&kp=1&pt=0&bo=SAMPLE!&t=8&tl=17&vuin=123456789#sce=5-1-1&rf=v1_ht5';
-  assert.equal(preferJpeg(url), 'https://m.qpic.cn/psc?/TEST_ALBUM/SAMPLE*IMAGE!/b&ek=1&kp=1&pt=0&bo=SAMPLE!&tl=17&vuin=123456789#sce=5-1-1&rf=v1_ht5');
-  assert.equal(preferJpeg('https://a1.qpic.cn/psc?/SAMPLE_B!/c&t=5'), 'https://a1.qpic.cn/psc?/SAMPLE_B!/c');
-  assert.equal(preferJpeg('https://a1.qpic.cn/psc?/SAMPLE_B!/c&ek=1&tl=1'), 'https://a1.qpic.cn/psc?/SAMPLE_B!/c&ek=1&tl=1');
-  for (const unchanged of ['https://example.com/a.png?t=8', 'https://notqpic.cn/a?t=8', 'https://qpic.cn.example.com/a?t=8', 'base64://aGVsbG8=', 'file:///tmp/a.png', 'not a url'])
-    assert.equal(preferJpeg(unchanged), unchanged);
+test('the shared image fetcher preserves the exact URL supplied by the App', async () => {
+  const url = 'https://m.qpic.cn/psc?/SAMPLE*IMAGE!/b&ek=1&t=8&tl=17#sce=5-1-1';
+  const response = await fetchImage(url, undefined, async requested => ({ url: requested, type: 'image/jpeg', data: Buffer.alloc(1) }));
+  assert.equal(response.url, url);
 });
 
 test('a redirect to an address that cannot be parsed fails the request, not the process', async t => {
@@ -36,7 +32,7 @@ test('a redirect to an address that cannot be parsed fails the request, not the 
   } finally { t.mock.restoreAll(); syncBuiltinESMExports(); server.close(); }
 });
 
-test('view_event_image reads an image URL found in a tool result, asking Qzone for JPEG', async t => {
+test('view_event_image reads the exact App-provided URL found in a tool result', async t => {
   const requests: string[] = [];
   await using server = http.createServer((request, response) => {
     requests.push(request.url!);
@@ -54,7 +50,7 @@ test('view_event_image reads an image URL found in a tool result, asking Qzone f
   t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
   const f = fixture();
   f.brain.thought.lifeOnly = false;
-  const image = `http://m.qpic.cn:${address.port}/psc?/SAMPLE_A!/b&ek=1&t=8&tl=17#sce=5-1-1`;
+  const image = `http://m.qpic.cn:${address.port}/psc?/SAMPLE_A!/b&ek=1&tl=17#sce=5-1-1`;
   const page = `http://m.qpic.cn:${address.port}/psc?/SAMPLE_B!/c&ek=1&tl=1`;
   const feeds = f.store.receive(qqEvent({ key: 'tool:feeds', kind: 'adapter:qq_main:get_qzone_public_feeds', at: Date.now(), text: '{}', payload: { result: { feeds: [{ cell_media: { media_items: [{ image: { default_url: { url: image } } }] }, html: `<img src="${page.replaceAll('&', '&amp;')}">` }] } } }, f.store), true)!;
   const view = f.tools.current().find(tool => tool.name === 'view_event_image')!;

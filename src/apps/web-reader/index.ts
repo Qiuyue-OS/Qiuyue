@@ -13,6 +13,17 @@ export const DEFAULT_WEB_READER_CHUNK_CHARS = 12_000;
 const MAX_IMAGES = 50;
 
 export const WEB_READER_MANIFEST: AppManifest = {
+  management: {
+    nameZh: "网页阅读 (Web Reader)",
+    descriptionZh: "提取公开网页的正文、元数据和图片链接，按页阅读 Markdown。",
+    operations: {
+      read_webpage: { en: "Read webpage", zh: "阅读网页" }
+    },
+    fieldsZh: {
+      timeoutMs: { title: "请求超时（毫秒）", description: "" },
+      maxBytes: { title: "单次最大响应字节数", description: "" }
+    }
+  },
   id: 'web-reader',
   apiVersion: 3,
   name: 'Web Reader',
@@ -338,8 +349,13 @@ export function createWebReaderApp(deps?: WebReaderAppDeps): AppDefinition {
         readOnly: true,
         executionMode: 'parallel',
         experienceKind: 'reading',
-        execute: async (args: { url: string; offset?: number }, call) =>
-          call.record('reading', await web.read(args.url, call.signal, args.offset ?? 0)),
+        async execute(args: { url: string; offset?: number }, call) {
+          const page = await web.read(args.url, call.signal, args.offset ?? 0);
+          return call.record('reading', page, {
+            activity: page.title.trim()
+              ? { kind: 'reading', title: page.title, firstPage: page.offset === 0 && page.totalChars > 0 } : undefined,
+          });
+        },
       });
 
       ctx.activity({

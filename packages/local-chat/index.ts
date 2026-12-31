@@ -610,7 +610,7 @@ class LocalChatRecordSession implements ChatRecordSession {
       const body = quote ? event.text.replace(/\s+/g, ' ').trim() : '';
       return `${eventRef(event.id)} (${who}${body ? `: ${body.length > RECORD_QUOTE_LIMIT ? `${body.slice(0, RECORD_QUOTE_LIMIT)}…` : body}` : ''})`;
     }
-    if (this.ctx.store.sentMessage(messageId, requireConversationRef(this.ctx.conversation))) return 'my message';
+    if (this.ctx.store.sentMessage(messageId, requireConversationRef(this.ctx.conversation), this.ctx.conversation)) return 'my message';
     return `message ${messageId}`;
   }
 
@@ -631,17 +631,21 @@ class LocalChatRecordSession implements ChatRecordSession {
     ].sort((a, b) => a.at - b.at);
 
     const lines: string[] = [];
+    const sources: string[][] = [];
     let date = today;
     for (const item of items) {
+      const source = item.event?.id ?? item.action!.id;
       if (recordDay(item.at, tz) !== date) {
         date = recordDay(item.at, tz);
+        sources.push([]);
         lines.push(`— ${date} —`);
       }
+      sources.push([source]);
       lines.push(`${recordClock(item.at, tz)} ${this.line(item)}`);
     }
 
     const times = [...events.map(event => event.at), ...actions.map(action => action.createdAt)];
-    return { lines, last: times.length ? Math.max(...times) : undefined };
+    return { lines, sources, last: times.length ? Math.max(...times) : undefined };
   }
 
   private line(item: RecordItem): string {
@@ -790,7 +794,7 @@ export function createLocalChatApp(): AppDefinition {
           return exists;
         }
         if (typeof history.hasSentMessage !== 'function') return undefined;
-        const exists = history.hasSentMessage(msg.id);
+        const exists = history.hasSentMessage(msg.id, conversation);
         if (exists) hasRealHistory = true;
         return exists;
       };
@@ -935,7 +939,36 @@ export function createLocalChatApp(): AppDefinition {
         return raw.trim();
       };
 
+      ctx.resources?.fields(['media.*', 'media.*.ref']);
+      ctx.messages?.({
+        event(event) {
+          if (event.kind !== 'message' || !event.conversation) return;
+          const target = event.payload?.replyTo;
+          return { type: 'message', quotes: typeof target === 'string' ? [{ messageId: target, copies: [['replyTo']] }] : [] };
+        },
+        action(operation, args) {
+          if (operation !== 'send_message') return;
+          // The opaque reply_to is also the recipient binding for limited Life sessions.
+          // It contains no copied text. Keep it so a missing parent hides the reply.
+          const reply = typeof args.reply_to === 'string' ? args.reply_to.trim() : undefined;
+          return {
+            effect: 'send', quotes: reply ? [{ messageId: reply }] : [],
+            receipt(result) {
+              const id = (result as { message_id?: string })?.message_id;
+              return { ids: id ? [id] : [] };
+            },
+          };
+        },
+      });
       ctx.catalog({
+        querySources(operation, _args, result) {
+          if (operation !== 'list_messages') return {};
+          const { conversation, messages } = result as { conversation: string; messages: { event_id?: string; direction: string; id: string }[] };
+          return {
+            eventIds: messages.flatMap(msg => msg.event_id ? [msg.event_id] : []),
+            sent: messages.flatMap(msg => msg.direction === 'outgoing' ? [{ conversation, messageId: msg.id }] : []),
+          };
+        },
         version: LOCAL_CHAT_API_VERSION,
         ...(staticCatalog.source ? { source: staticCatalog.source } : {}),
         actions: staticCatalog.actions,
@@ -1058,6 +1091,7 @@ export function createLocalChatApp(): AppDefinition {
 
       ctx.encodeMedia(media => {
         const encoded: EncodedMediaPayload = {
+          ...(media.ref ? { ref: media.ref } : {}),
           mimeType: media.mimeType,
           bytes: media.data.byteLength,
           ...(media.filename ? { filename: media.filename } : {}),

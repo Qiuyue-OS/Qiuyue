@@ -1,3 +1,4 @@
+import { receiptReader } from '../store/receipts.js';
 import { CHATGPT, subscription } from '../oauth-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
@@ -14,6 +15,7 @@ import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js'
 import { DEFAULT_TIME_ZONE, dayStartMs, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
 import { withoutSecrets } from './life/share-text.js';
+import { legacyActivityItem } from './app-activity.js';
 import { lastInteraction, readLifeHistory, type Target } from './life/history.js';
 import { readLifeCard, savedAccountIds, type CardRequest } from './life/cards.js';
 import {
@@ -609,10 +611,10 @@ export class LifeReader {
   }
 
   exportChronicle(options: ChronicleExportOptions = {}) {
-    return this.withChronicle(options, (report, language, library) => formatChronicle(report, options, language, library));
+    return this.withChronicle(options, (report, language, library, db) => formatChronicle(report, options, language, library, db));
   }
 
-  private withChronicle<T>(options: ChronicleOptions, view: (report: ChronicleReport, language: Config['uiLanguage'], library?: DrawingLibrary) => T, preview = false): T {
+  private withChronicle<T>(options: ChronicleOptions, view: (report: ChronicleReport, language: Config['uiLanguage'], library?: DrawingLibrary, db?: DatabaseSync) => T, preview = false): T {
     using guard = databaseGuard(this.path);
     const { timeZone, identityName, directory, uiLanguage } = this.chronicleSettings();
     const date = calendar(timeZone);
@@ -657,7 +659,7 @@ export class LifeReader {
       stats.restHoursEstimate = report.partial ? null : restHours(items, range);
       report.lifeEnabled = readSetting(db, 'lifeEnabled', false);
       const library = new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? directory);
-      return { value: view(report, uiLanguage, library) };
+      return { value: view(report, uiLanguage, library, db) };
     }, undefined);
     return snapshot ? snapshot.value : view(report, uiLanguage);
   }
@@ -1766,9 +1768,9 @@ function onlineEntry(kind: string, text: string, payload: Record<string, any>) {
   // App calls record the result, whereas published observations put their metadata under data.
   // Never expose a JSON dump, workspace contents, media bytes or a tool's private parameters.
   const data = payload.result ?? payload.data ?? payload;
-  const item = data.item ?? data.track ?? data.video ?? data.note ?? data;
+  const item = legacyActivityItem(data);
   const url = safeExternalUrl(item.url ?? item.link ?? data.url ?? data.link);
-  const label = [item.title, item.name, data.title, data.query, data.path, payload.title,
+  const label = [payload.activity?.title, item.title, item.name, data.title, data.query, data.path, payload.title,
     !/^\s*[\[{]/.test(text) && !payload.result && !payload.data ? text : undefined]
     .find((value): value is string => typeof value === 'string' && Boolean(value.trim()));
   const title = label?.trim().replace(/\s+/g, ' ').slice(0, 240) || (url ? new URL(url).hostname : operation);
@@ -1925,6 +1927,7 @@ function visitEventDays(db: DatabaseSync, date: Calendar, remaining: number, cou
 }
 
 function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, visit: Visit, range: DayRange) {
+  const ledger = receiptReader(db);
   const bounds = [range.start, range.end];
   // A capability can record its caller's operation instead of the underlying send. Project only
   // delivery evidence, never the receipt payload. A bare "ok" also occurs on reactions.
@@ -1969,6 +1972,12 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
       else window.notices++;
     } else if (row.outcome !== 'success') window.unconfirmed++;
     else {
+      const message = ledger.metadata(id);
+      if (message) {
+        if (message.effect === 'send') window.repliesSent++;
+        else window.otherActions++;
+        continue;
+      }
       const operation = kind.split(/__|[.:]/).at(-1)!.replace(/_/g, '');
       const send = /^(reply|createMessage|share|send((?:.+)?(?:msg|message)|media(?:group)?|text|link|photo|image|video|voice|audio|file|document|sticker|animation)?)$/i;
       if (send.test(operation) || /(?:^|:)messaging\.send\w+$/i.test(kind)
@@ -2335,7 +2344,7 @@ function chronicleThumbnail(library: DrawingLibrary, id: string, remaining: numb
 }
 
 /** A whitelist of visible journal text. Evidence, watch values, raw chat, IDs and App payloads stay in the management page. */
-function formatChronicle(report: ChronicleReport, options: ChronicleExportOptions, language: Config['uiLanguage'], library?: DrawingLibrary) {
+function formatChronicle(report: ChronicleReport, options: ChronicleExportOptions, language: Config['uiLanguage'], library?: DrawingLibrary, db?: DatabaseSync) {
   const { day, timeZone, identityName, stats } = report.summary;
   const html = options.format !== 'markdown';
   const t = (en: string, zh: string) => language === 'zh' ? zh : en;
@@ -2353,7 +2362,7 @@ function formatChronicle(report: ChronicleReport, options: ChronicleExportOption
     for (const secret of secrets) value = value.replaceAll(secret, '<REDACTED>');
     return value;
   };
-  const anonymize = options.anonymize === false ? undefined : shareText(report, language, library?.db);
+  const anonymize = options.anonymize === false ? undefined : shareText(report, language, db);
   const clean = (value: string) => {
     const text = redact(withoutSecrets(value));
     return anonymize ? anonymize(text) : text;

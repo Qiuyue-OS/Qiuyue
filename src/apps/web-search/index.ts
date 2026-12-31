@@ -170,6 +170,26 @@ function normalizeHit(raw: {
 }
 
 export const WEB_SEARCH_MANIFEST: AppManifest = {
+  management: {
+    nameZh: "联网搜索 (Web Search)",
+    descriptionZh: "通过 DeepSeek、自建 SearXNG、Tavily、博查或 Brave 搜索公开网页，可设置请求频率和每日限额。",
+    operations: {
+      search_web: { en: "Search the web", zh: "搜索网页" }
+    },
+    fieldsZh: {
+      cooldownMs: { title: "限流冷却时间（毫秒）", description: "收到 HTTP 403、412 或 429 时暂停请求。" },
+      maxResults: { title: "单次最多返回条数", description: "可填 1 至 20，同时作为每次搜索的默认条数。" },
+      provider: { title: "搜索后端", description: "可选 deepseek（默认）、searxng（自建 JSON API）、tavily、bocha 或 brave。" },
+      searchUrl: { title: "DeepSeek 搜索接口 URL", description: "仅 provider 为 deepseek 时使用（公开 HTTP/HTTPS 搜索接口）。" },
+      baseUrl: { title: "SearXNG 服务地址", description: "仅 provider 为 searxng 时使用（支持本机或内网地址，不跟随重定向）；tavily、bocha、brave 固定请求官方 HTTPS 接口。" },
+      language: { title: "默认语言（可选）", description: "例如 zh-CN 或 en-US（用于 searxng 与 brave）；留空表示不限定语言。" },
+      searchKeyEnv: { title: "搜索凭据名称（可选回退）", description: "未设置顶层 tokenEnv 时的回退凭据名；留空按后端默认（DEEPSEEK_API_KEY / SEARXNG_API_KEY / TAVILY_API_KEY / BOCHA_API_KEY / BRAVE_API_KEY）。" },
+      timeoutMs: { title: "请求超时（毫秒）", description: "" },
+      requestGapMs: { title: "最小请求间隔（毫秒）", description: "" },
+      requestsPerDay: { title: "每日请求上限（UTC）", description: "" },
+      maxBytes: { title: "单次最大响应字节数", description: "" }
+    }
+  },
   id: 'web-search',
   apiVersion: 3,
   name: 'Web Search',
@@ -189,6 +209,7 @@ export const WEB_SEARCH_MANIFEST: AppManifest = {
       providerDefaultEnvs: { ...WEB_SEARCH_PROVIDER_TOKEN_ENVS },
       precedence: 'token-first',
       policy: 'optional',
+      missingDiagnostic: { deepseek: 'warning', tavily: 'warning', bocha: 'warning', brave: 'warning' },
     },
   },
   defaults: {
@@ -206,6 +227,12 @@ export const WEB_SEARCH_MANIFEST: AppManifest = {
   configSchema: {
     type: 'object',
     additionalProperties: false,
+    allOf: [
+      { if: { properties: { provider: { const: 'deepseek' } } },
+        then: { properties: { searchUrl: { format: 'http-url-with-query' } } } },
+      { if: { required: ['provider'], properties: { provider: { const: 'searxng' } } },
+        then: { properties: { baseUrl: { format: 'http-url' } } } },
+    ],
     properties: {
       provider: {
         type: 'string',
