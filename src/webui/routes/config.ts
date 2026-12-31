@@ -12,6 +12,7 @@ import { LOCAL_NO_AUTH } from '../../model-config.js';
 import { errorText } from '../../domain.js';
 import { ConflictError, hash, historyKinds, type HistoryKind } from '../files.js';
 import { allowsSetupEnvironment } from '../providers.js';
+import { addsModelCredentialUse } from '../public/credential-target.js';
 import { LifeReader } from '../reader.js';
 import type { Routes } from './registry.js';
 import { HttpError } from './http.js';
@@ -48,10 +49,10 @@ export function registerConfig(routes: Routes, ctx: ConfigContext) {
     for (const [index, model] of [candidate.model, candidate.review?.model, candidate.compaction.model].entries()) {
       if (!model || model.apiKeyEnv === LOCAL_NO_AUTH || accountSource(model.apiKeyEnv) || !credentials.get(model.apiKeyEnv)) continue;
       if (ctx.providers().hasBinding(raw, model)) continue;
-      // A repair may remove the conflicting role, but may not switch this role
-      // to a stale provider just because the proposed result would be unique.
+      // Retaining an existing conflict is safe only when the key gets no new use.
+      // Removing the conflict may also restore inheritance from an unchanged role.
       if (config?.credentialsFile === candidate.credentialsFile && isDeepStrictEqual(model, previous[index])
-        && ctx.providers().hasBinding(candidate, model)) continue;
+        && (!addsModelCredentialUse(config, candidate, model.apiKeyEnv) || ctx.providers().hasBinding(candidate, model))) continue;
       if (ctx.providers().hasSavedKey(raw, model.apiKeyEnv) || !await allowsSetupEnvironment(model)) throw new ConflictError(bindingConflict);
     }
   }

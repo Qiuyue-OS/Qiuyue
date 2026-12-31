@@ -1,4 +1,7 @@
 import type { AppCredentialPolicy, AppManifest, AppTraits } from '@qiuyue-os/app-sdk';
+import type { Config } from '../../config.js';
+
+export function addsModelCredentialUse(before: Config, after: Config, name: string): boolean;
 
 export const CREDENTIAL_ENV_RE: RegExp;
 

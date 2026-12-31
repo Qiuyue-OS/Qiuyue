@@ -6,7 +6,7 @@ import { ChatGPTPanel, PlanModels, UsageLink, independentKeyMessage } from '../c
 import { useChatGPT } from '../chatgpt-session.js';
 import { DeepSeekPanel } from '../deepseek-oauth.js';
 import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSeek } from '../deepseek-session.js';
-import { credentialTarget } from '../credential-target.js';
+import { addsModelCredentialUse, credentialTarget } from '../credential-target.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
 import { api, Badge, Card, confirmAction, ConfigField, failed, FieldLabel, getPath, html, jsonError, Loading, PageHeader, Modal, SaveBar, setPath, Tabs, t, toast, Toggle, useAsync, useConfigDraft, useEffect, useMemo, useOperation, useRef, useState } from '../lib.js';
@@ -919,7 +919,8 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   const savedTargets = savedModelTargets(form.raw, profiles.data.providers);
   form.discovery = discovery;
   form.wallet = model => walletTarget(model, savedTargets, form.credentials);
-  form.binding = model => credentialBinding(savedTargets, { apiKeyEnv: 'MODEL_API_KEY', provider: 'openai', ...model });
+  const modelTarget = model => ({ apiKeyEnv: 'MODEL_API_KEY', provider: 'openai', ...model });
+  form.binding = model => credentialBinding(savedTargets, modelTarget(model));
   form.environment = model => canUseEnvironment(discovery, catalogMeta.data?.visionProviders, model, form.binding(model));
   const bound = model => {
     if (isDeepSeekOAuth(model)) return model.provider === 'deepseek' && !model.api && !model.baseUrl;
@@ -932,16 +933,24 @@ function ConfiguredModels({ subtab, refresh, overview, stale }) {
   // be used with its persisted target, including when saving without a test.
   form.canSave = model => !revisionReview.blocked && (bound(model) || (!isDeepSeekOAuth(model) && !!model.apiKeyEnv?.trim()
     && form.binding(model) !== 'conflict' && !form.credentials.some(entry => entry.name === model.apiKeyEnv && entry.set)));
+  // Retaining a role in a whole-file save does not authorize its key for tests or new selections.
   const blockedPath = paths.find(path => {
     const model = form.get(path);
     if (!model || form.canSave(model)) return false;
-    // A repair can retain an unchanged role while removing a conflicting one.
-    return form.binding(model) !== 'conflict' || JSON.stringify(model) !== JSON.stringify(getPath(form.raw, path))
-      || credentialBinding(savedModelTargets(form.draft, profiles.data.providers), model) !== 'matched';
+    if (form.binding(model) !== 'conflict' || JSON.stringify(model) !== JSON.stringify(getPath(form.raw, path))) return true;
+    const target = modelTarget(model);
+    return addsModelCredentialUse(form.raw, form.draft, target.apiKeyEnv)
+      && credentialBinding(savedModelTargets(form.draft, profiles.data.providers), target) !== 'matched';
   });
   for (const path of paths) form.blocked ||= samplingIssue(form.get(path), getPath(form.raw, path));
-  if (blockedPath) form.blocked ||= form.binding(form.get(blockedPath)) === 'conflict' ? bindingConflict()
-    : t('Choose a matching credential or a new name for the endpoint.', '请为此接口选择匹配的凭据或指定新凭据名。');
+  if (blockedPath) {
+    const model = modelTarget(form.get(blockedPath));
+    const role = {
+      model: t('Primary', '主模型'), 'review.model': t('Review', '记忆复盘'), 'compaction.model': t('Compaction', '上下文压缩'),
+    }[blockedPath];
+    form.blocked ||= form.binding(model) === 'conflict' ? `${role} · ${model.apiKeyEnv} · ${bindingConflict()}`
+      : t('Choose a matching credential or a new name for the endpoint.', '请为此接口选择匹配的凭据或指定新凭据名。');
+  }
   const assignments = resolved.data;
   const available = id => session?.ready() && session.view.entries?.some(entry => entry.slug === id);
   Object.assign(form, { session, version, activePath, visionProviders: catalogMeta.data?.visionProviders, overview, stale, available,

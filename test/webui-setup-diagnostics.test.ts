@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { loadConfig } from '../src/config.js';
 import { modelReadiness } from '../src/model.js';
@@ -137,6 +137,56 @@ test('model listing, testing, probing and saving cannot move a saved key between
   assert.deepEqual(await checks(switched), [409, 409, 409]);
   assert.deepEqual(a.headers, []);
   assert.equal((await put('/api/config', { raw: { ...raw, model: switched }, secretRevision, hash: (await call('/api/config')).body.hash })).status, 409);
+});
+
+test('an existing review key conflict allows unrelated saves but cannot authorize new model uses', async t => {
+  const { call, put, path, raw, credentials } = await setup(t);
+  const review = { provider: 'gateway', api: 'anthropic-messages', baseUrl: 'https://gateway.example', apiKeyEnv: 'REVIEW_TEST_KEY',
+    id: 'vision', input: ['text', 'image'], contextWindow: 262144, maxTokens: 8192 };
+  const profile = { id: 'chat', name: review.provider, api: 'openai-completions', baseUrl: review.baseUrl + '/v1', apiKeyEnv: review.apiKeyEnv };
+  assert.equal((await put('/api/providers', { providers: [profile] })).status, 200);
+  const drawing = { app: 'drawing', enabled: true, tokenEnv: 'DRAW_TEST_KEY', settings: { baseUrl: 'https://drawing.example/v1', model: 'image' } };
+  raw.review = { model: review };
+  raw.compaction.model = raw.model;
+  raw.apps.drawing = drawing;
+  writeFileSync(path, JSON.stringify(raw));
+  const keys = JSON.stringify({ version: 1, credentials: { REVIEW_TEST_KEY: secret }, changes: [] });
+  writeFileSync(credentials, keys);
+  const { revision: secretRevision } = (await call('/api/secrets')).body;
+  const before = (await call('/api/config')).body;
+  const next = { ...raw, apps: { ...raw.apps, drawing: { ...drawing, enabled: false } } };
+  let requests = 0;
+  t.mock.method(globalThis, 'fetch', async () => { requests++; throw new Error('Unexpected upstream request'); });
+  const check = async (candidate: unknown) => (await call('/api/config/check', { raw: candidate })).body;
+  const checked = await check(next);
+  assert.equal(checked.valid, true, checked.error);
+  const saved = await put('/api/config', { hash: before.hash, raw: next, secretRevision });
+  assert.equal(saved.status, 200);
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), next);
+
+  const hash = saved.body.hash;
+  writeFileSync(join(dirname(path), 'alternate.json'), keys);
+  const embedding = { enabled: true, baseUrl: profile.baseUrl, apiKeyEnv: review.apiKeyEnv, model: 'embed' };
+  for (const candidate of [
+    { ...next, review: { model: { ...review, id: 'changed' } } },
+    { ...next, review: { model: { ...review, baseUrl: 'https://other.example' } } },
+    { ...next, compaction: { ...raw.compaction, model: review } },
+    { ...next, compaction: {} }, // Review summaries would newly inherit the ambiguous key.
+    { ...next, apps: { ...next.apps, drawing: { ...drawing, tokenEnv: review.apiKeyEnv } } },
+    { ...next, embedding },
+    { ...next, embedding: { rerank: { ...embedding, model: 'rerank' } } },
+    { ...next, embedding: { searchRerank: { enabled: true, url: profile.baseUrl + '/rerank', apiKeyEnv: review.apiKeyEnv, model: 'search' } } },
+    { ...next, credentialsFile: 'alternate.json' },
+  ]) {
+    assert.equal((await check(candidate)).valid, false);
+    const denied = await put('/api/config', { hash, raw: candidate, secretRevision });
+    assert.equal(denied.status, 409, denied.body.error);
+    assert.equal(denied.body.code, 'credential_binding_mismatch');
+  }
+  assert.equal((await call('/api/test/model', { model: review, secretRevision })).status, 409);
+  assert.equal((await call('/api/config')).body.hash, hash);
+  assert.equal(readFileSync(credentials, 'utf8'), keys);
+  assert.equal(requests, 0);
 });
 
 test('local discovery starts both loopback requests together, limits IDs and returns only environment booleans', async () => {

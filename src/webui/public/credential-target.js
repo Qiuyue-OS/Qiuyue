@@ -88,3 +88,29 @@ export function credentialTarget(id, manifest, tokenEnv, settings, providerKeys)
     key: JSON.stringify([id, provider ?? '', override, fallback, effective]),
   };
 }
+
+// Explicit model edits are checked per role. Keeping a role can still give its
+// key to a new consumer when an override is removed or another endpoint is enabled.
+export function addsModelCredentialUse(before, after, name) {
+  const uses = model => model && (model.apiKeyEnv ?? 'MODEL_API_KEY') === name;
+  if (before.review?.model && !after.review?.model && uses(after.model)) return true;
+  if (before.compaction?.model && !after.compaction?.model && (uses(after.model) || uses(after.review?.model))) return true;
+
+  const endpoints = config => {
+    const drawing = config.apps?.drawing;
+    const embedding = config.embedding;
+    const rerank = embedding?.rerank;
+    const search = embedding?.searchRerank;
+    return {
+      drawing: drawing && drawing.enabled !== false
+        && credentialTarget('drawing', undefined, drawing.tokenEnv, drawing.settings).effective === name
+        ? drawing.settings?.baseUrl ?? '' : null,
+      embedding: embedding?.enabled && uses(embedding) ? embedding.baseUrl : null,
+      rerank: rerank?.enabled && firstCredentialName(rerank.apiKeyEnv, embedding.apiKeyEnv, 'MODEL_API_KEY') === name
+        ? rerank.baseUrl ?? embedding.baseUrl : null,
+      search: search?.enabled && search.apiKeyEnv === name ? JSON.stringify([search.api ?? 'standard', search.url]) : null,
+    };
+  };
+  const previous = endpoints(before);
+  return Object.entries(endpoints(after)).some(([role, target]) => target !== null && target !== previous[role]);
+}

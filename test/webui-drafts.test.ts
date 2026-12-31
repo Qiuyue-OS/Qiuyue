@@ -676,6 +676,37 @@ test('new embedding drafts list and test with the default key or the current exp
 });
 
 
+test('turning off drawing can be saved without reauthorizing a conflicting review key', async t => {
+  const review = { ...raw.model, api: 'anthropic-messages', baseUrl: 'https://gateway.example', apiKeyEnv: 'REVIEW_KEY' };
+  const profile = { id: 'chat', name: review.provider, api: 'openai-completions', baseUrl: review.baseUrl + '/v1', apiKeyEnv: review.apiKeyEnv };
+  const drawing = { app: 'drawing', enabled: true, tokenEnv: 'DRAW_KEY', settings: { baseUrl: 'https://drawing.example/v1', model: 'image' } };
+  const initial = { ...raw, review: { model: review }, apps: { drawing } };
+  const submissions: unknown[] = [];
+  const { root, field, update, click, enter } = await editor(t, ModelsPage, async (url, init) => {
+    if (url === '/api/config/check' || url === '/api/config') {
+      submissions.push(JSON.parse(String(init.body)).raw);
+      return Response.json(url === '/api/config/check' ? { valid: true } : { hash: 'saved' });
+    }
+    return Response.json({});
+  }, {}, initial, [profile]);
+  await update(() => {
+    const toggle = field('#drawing-app-enabled');
+    toggle.checked = false;
+    toggle.dispatchEvent(new window.Event('change'));
+  });
+  assert.ok(!field('.savebar .primary').disabled, field('.savebar').textContent!);
+  await click('.savebar .primary');
+  await click('.modal-foot .primary');
+  const expected = { ...initial, apps: { drawing: { ...drawing, enabled: false } } };
+  assert.deepEqual(submissions, [expected, expected]);
+  assert.ok(!root.querySelector('.savebar'));
+  const reviewCard = field('#review-model-models-id').closest('.model-editor')!;
+  assert.ok(reviewCard.querySelector<HTMLButtonElement>('button.primary')!.disabled);
+  await enter('#review-model-models-id', 'another-model');
+  assert.ok(field('.savebar .primary').disabled);
+  assert.match(field('.savebar').textContent!, /Review.*REVIEW_KEY.*conflicting endpoints/i);
+});
+
 test('the drawing model picker drops a cleared override and lists using the settings name or default', async t => {
   for (const apiKeyEnv of ['NEW_DRAW', undefined]) await t.test(apiKeyEnv ?? 'default', async st => {
     const sent: string[] = [];
