@@ -10,7 +10,7 @@ For an active memory, **stability** is its half-life in days. **Retrievability**
 
 Use [half-life decay](https://aclanthology.org/P16-1174/) as a starting point. For elapsed days `t` since formation or the last effective reinforcement and stability `H`, use `R = 2^(-t/H)`. Count elapsed time across pauses and restarts. Calculate strength at the time being replayed, using only information available then. This needs no periodic rewrite, re-embedding or extra model call.
 
-Use replay to tune the initial half-lives, weights, cap and presentation thresholds below. These estimates guide retrieval and have no calibration as human recall probabilities.
+Use replay to tune the initial half-lives, weights, cap and presentation thresholds below. Each profile can override these defaults through [`memory.fading`](../usage.md#tuning-the-curve-memoryfading). Replay applies the selected curve to the strength earned by the time being examined. Changing the cap affects the effective duration without overwriting recorded changes. These estimates guide retrieval and have no calibration as human recall probabilities.
 
 | Initial importance | Example | Initial half-life | Strength after 30 days without reinforcement |
 | --- | --- | ---: | ---: |

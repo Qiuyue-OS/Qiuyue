@@ -10,6 +10,7 @@ import { memoryKinds, type Memory } from '../src/domain.js';
 import { handleControl, requestControl } from '../src/control.js';
 import { recallDetail, retrievability, reinforcedStability } from '../src/memory-strength.js';
 import { runCli } from '../src/cli.js';
+import { readMemoryFading } from '../src/config.js';
 import { event, config, fixture } from './helpers.js';
 
 const day = 86_400_000;
@@ -35,7 +36,7 @@ test('strength uses elapsed time, not access counts, and stable impressions diff
   assert.equal(retrievability({ ...base, kind: 'impression', standing: true }, 9999 * day), 1);
   assert.equal(retrievability({ ...base, kind: 'habit' }, 9999 * day), 1);
   assert.equal(retrievability(base, -1), 1);
-  assert.deepEqual([0.65, 0.3, 0.08, 0.079].map(recallDetail), ['full', 'summary', 'cue', 'dormant']);
+  assert.deepEqual([0.65, 0.3, 0.08, 0.079].map(r => recallDetail(r)), ['full', 'summary', 'cue', 'dormant']);
   assert.equal(reinforcedStability({ ...base, stabilityDays: 3500 }, 'confirm', 4000 * day), 3650);
 });
 
@@ -288,11 +289,49 @@ test('older databases start with original strength and only verifiable retiremen
   } finally { store.close(); }
 });
 
+test('effective weights and reinforcement gap are local to each Store', t => {
+  const start = Date.now();
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const curve = readMemoryFading({ normalHalfLifeDays: 7, useWeight: 0.5, confirmationWeight: 0.75, reinforcementGapHours: 4 });
+  const store = new Store(':memory:', true, undefined, curve);
+  const disabled = new Store(':memory:', true, undefined, readMemoryFading({ useWeight: 0, confirmationWeight: 0 }));
+  t.after(() => { store.close(); disabled.close(); });
+  const entries = [store, disabled].map(s => {
+    const memory = write(s, event(s).id);
+    const cite = (confirm: boolean) => {
+      const source = event(s, 'Another trip');
+      s.writeMemory({ kind: 'note', title: 'Garden', content: 'Another trip', importance: 5, sources: [memory.id, source.id] }, false, undefined, false, {
+        reinforced: new Set(), observed: new Set([source.id]), deliberate: new Set([memory.id]), confirms: confirm ? memory.id : undefined,
+      });
+      return s.memory(memory.id)!;
+    };
+    return cite;
+  });
+  t.mock.timers.tick(7 * day);
+  assert.equal(entries[0]!(false).stabilityDays, 10.5);
+  assert.equal(entries[1]!(false).lastReinforcedAt, undefined);
+  t.mock.timers.tick(3 * 3_600_000);
+  assert.equal(entries[0]!(true).lastReinforcedAt, start + 7 * day);
+  t.mock.timers.tick(11 * day);
+  assert.equal(entries[0]!(true).stabilityDays, 10.5 * 1.75);
+  assert.equal(entries[1]!(true).lastReinforcedAt, undefined);
+});
+
+test('a large familiarity weight preserves a more precise phrase match in text lookup', () => {
+  const store = new Store(':memory:', true, undefined, readMemoryFading({ deliberateWeight: 1 }));
+  try {
+    const exact = write(store, event(store).id);
+    store.db.prepare('UPDATE memories SET created_at=?').run(Date.now() - 90 * day);
+    store.writeMemory({ title: 'Jasmine tea', kind: 'experience', content: 'Tasting jasmine tea', importance: 5, sources: [event(store).id] }, false);
+    assert.equal(store.search('jasmine garden')[0]?.id, exact.id);
+  } finally { store.close(); }
+});
+
 test('offline CLI edits retain history and reject the obsolete operation before any offline writes', async t => {
   const { dir, path } = sandbox(t);
   const cfgPath = join(dir,'config.json');
   writeFileSync(join(dir,'persona.md'),'Fixture');
-  writeFileSync(cfgPath, JSON.stringify({personaFile:'persona.md', database:'life.sqlite', socket:'control.sock',
+  writeFileSync(cfgPath, JSON.stringify({personaFile:'persona.md', database:'life.sqlite', socket:'control.sock', memory: { fading: { weakenFactor: 0.4 } },
     model:{provider:'openai',id:'gpt-4o-mini',apiKeyEnv:'MODEL_API_KEY'}}));
   const store = new Store(path);
   const note = write(store, event(store, 'Garden').id);
@@ -305,7 +344,7 @@ test('offline CLI edits retain history and reject the obsolete operation before 
   await assert.rejects(run('forget',note.id,'--yes'), /removed|移除/);
   const cfg = config();
   await assert.rejects(requestControl(cfg,{args:['memory','forget',note.id]}), /removed|移除/);
-  assert.equal((await run('weaken',note.id)).strengthScale,0.2);
+  assert.equal((await run('weaken',note.id)).strengthScale,0.4);
   assert.equal((await run('retire',note.id)).active,false);
   assert.equal((await run('restore',note.id)).active,true);
   assert.equal((await run('show',note.id)).content,note.content);

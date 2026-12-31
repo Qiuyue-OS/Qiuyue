@@ -646,7 +646,7 @@ export class PiBrain implements Brain {
     const key = run.observations.map(event => event.id).join(',');
     if (run.rerankCache?.key === key) {
       const now = Date.now();
-      const recalled = run.rerankCache.recalled.filter(item => stillEligible(this.store, item.memory, now));
+      const recalled = run.rerankCache.recalled.filter(item => stillEligible(this.store, item.memory, now, this.config.memory.fading));
       const current = memoriesInView(this.config, this.store, undefined, run.observations, now);
       const recalledIds = new Set(recalled.map(item => item.memory.id));
       return { ...current, recalled, listed: current.listed.filter(memory => !recalledIds.has(memory.id)) };

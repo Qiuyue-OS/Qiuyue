@@ -87,7 +87,7 @@ const tabs = {
 };
 const configSections = {
   identity: 'Identity & language', life: 'Autonomous life', policies: 'Conversation policies', desktop: 'Desktop',
-  limits: 'Pace and limits', budgets: 'Context & memory budgets', webui: 'WebUI & apps runtime', files: 'File paths',
+  limits: 'Pace and limits', budgets: 'Context & memory budgets', fading: 'Memory fading', webui: 'WebUI & apps runtime', files: 'File paths',
 };
 const promptViews = { edit: 'Preferences', preview: 'Final prompt preview', context: 'Working Context', history: 'Versions' };
 

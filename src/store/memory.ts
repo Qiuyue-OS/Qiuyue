@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isDevelopment, isMemoryKind, type EnvironmentEvent, type LifeSettings, type Memory, type MemoryKind, type Pursuit, type Wake } from '../domain.js';
 import { parseConversationRef, parsePersonRef } from '../identity.js';
 import { readEvent, readMemory, readMemoryRow, readStrength } from './queries.js';
-import { reinforcedStability, retrievability, type MemoryStrength } from '../memory-strength.js';
+import { defaultFading, reinforcedStability, retrievability, type FadingConfig, type MemoryStrength } from '../memory-strength.js';
 import {
   characters,
   entryTitle,
@@ -140,7 +140,7 @@ export function tokenizeSearchQuery(query: string): string[] {
 
 /** Memory writes, development scopes, recall vectors and review revisits. */
 export class MemoryStore {
-  constructor(private readonly host: StoreMemoryHost) {}
+  constructor(private readonly host: StoreMemoryHost, private readonly fading: FadingConfig = defaultFading) {}
   private get db() { return this.host.db; }
   private write<T>(work: () => T): T {
     return this.db.isTransaction ? work() : this.host.transaction(work);
@@ -274,6 +274,7 @@ export class MemoryStore {
     for (const id of sources) {
       if (!id.startsWith('m:') || use.reinforced.has(id)) continue;
       const operation = use.confirms === id ? 'confirm' : 'use';
+      if ((operation === 'confirm' ? this.fading.confirmationWeight : this.fading.useWeight) === 0) continue;
       if (operation === 'use' && !use.deliberate?.has(id)) continue;
       const entry = this.memory(id);
       if (!entry?.active || entry.fictional) continue;
@@ -293,8 +294,8 @@ export class MemoryStore {
         if (!fresh.changes) continue;
       }
       // Coalesce a conversational burst even across multiple thoughts or a restart.
-      if (entry.lastReinforcedAt != null && now - entry.lastReinforcedAt < 3_600_000) continue;
-      const stability = reinforcedStability(entry, operation, now);
+      if (entry.lastReinforcedAt != null && now - entry.lastReinforcedAt < this.fading.reinforcementGapHours * 3_600_000) continue;
+      const stability = reinforcedStability(entry, operation, now, this.fading);
       this.db.prepare('UPDATE memories SET stability_days=?, last_reinforced_at=?, strength_scale=NULL WHERE id=?').run(stability, now, id);
       this.recordChange(id, operation, now);
       updated.push(id);
@@ -380,7 +381,7 @@ export class MemoryStore {
       } else {
         const result = operation === 'retire'
           ? this.db.prepare('UPDATE memories SET active=0,retired=1 WHERE id=? AND active=1').run(id)
-          : this.db.prepare('UPDATE memories SET strength_scale=coalesce(strength_scale,1)*0.2 WHERE id=? AND active=1').run(id);
+          : this.db.prepare('UPDATE memories SET strength_scale=coalesce(strength_scale,1)*? WHERE id=? AND active=1').run(this.fading.weakenFactor, id);
         if (!result.changes) throw new Error(`Only a current memory can be ${operation === 'retire' ? 'retired' : 'weakened'}: ${id}`);
       }
       this.recordChange(id, operation);
@@ -435,6 +436,8 @@ export class MemoryStore {
       for (const row of rows) candidates.set(String(row.id), row);
     }
     const now = Date.now();
+    // Keep familiarity below the three-point exact phrase bonus even at the largest weight.
+    const familiarityBonus = historical ? 0 : Math.min(2, this.fading.deliberateWeight / defaultFading.deliberateWeight);
     return [...candidates.values()].map(row => {
       const memory = readMemoryRow(this.db, row);
       const text = `${memory.title} ${memory.description ?? ''} ${memory.content}`.normalize('NFKC').toLowerCase();
@@ -445,7 +448,7 @@ export class MemoryStore {
       }
       if (lexical > 0 && normalizedQuery.length >= 2 && (text.includes(normalizedQuery) || normSubjects.some(subject => subject.includes(normalizedQuery)))) lexical += 3;
       const person = memory.subjects.some(x => subjects.includes(x)) ? 8 : 0;
-      const familiarity = historical ? 0 : retrievability(memory, now);
+      const familiarity = familiarityBonus * retrievability(memory, now, this.fading);
       return { memory, score: lexical + person + memory.importance / 3 + familiarity, relevant: !normalizedQuery || lexical > 0 || person > 0 };
     }).filter(x => x.relevant).sort((a, b) => b.score - a.score).slice(0, limit).map(x => x.memory);
   }

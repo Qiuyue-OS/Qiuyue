@@ -22,6 +22,7 @@ import { AppRegistry } from '../src/app-registry.js';
 import { createBuiltinAppRegistrations } from '../src/apps/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { Store } from '../src/store.js';
+import { defaultFading } from '../src/memory-strength.js';
 import { installStaticMockQqApp } from './mock-qq-app.js';
 import { installStaticPackageApp } from './packaged-apps.js';
 
@@ -33,6 +34,34 @@ function runCli(args: string[], env: Record<string, string | undefined> = {}) {
     env: { ...process.env, ...env },
   });
 }
+
+test('memory.fading overlays profile-local numeric defaults and validates the resulting curve', t => {
+  const example = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  assert.deepEqual(example.memory.fading, defaultFading);
+  const dir = mkdtempSync(join(tmpdir(), 'fading-config-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, example.personaFile), 'Synthetic persona');
+  const path = join(dir, 'config.json');
+  const load = (fading?: unknown) => {
+    writeFileSync(path, JSON.stringify({ ...example, memory: { retentionDays: 37, fading } }));
+    return loadConfig(path).memory;
+  };
+  assert.deepEqual(load().fading, defaultFading);
+  const custom = load({ normalHalfLifeDays: 4.5, reinforcementGapHours: 0, useWeight: 0, fullThreshold: 1 });
+  assert.equal(custom.retentionDays, 37);
+  assert.equal(custom.fading.normalHalfLifeDays, 4.5);
+  assert.equal(custom.fading.confirmationWeight, 0.5);
+  assert.equal(custom.fading.reinforcementGapHours, 0);
+  custom.fading.cueThreshold = 0.01;
+  assert.deepEqual(load({}).fading, defaultFading);
+  for (const invalid of [null, [], 'slow', { typo: 1 }, { lowHalfLifeDays: 0 }, { normalHalfLifeDays: '7' },
+    { highHalfLifeDays: 10 }, { understandingMultiplier: 0.5 }, { maxHalfLifeDays: 729 },
+    { fullThreshold: 1.1 }, { summaryThreshold: 0.65 }, { cueThreshold: 0.31 }, { cueThreshold: 0 },
+    { reinforcementGapHours: -1 }, { useWeight: 2 }, { confirmationWeight: -0.1 }, { weakenFactor: 0 },
+    { weakenFactor: 1 }, { recallWeightFloor: -1 }, { deliberateWeight: 1.1 }]) {
+    assert.throws(() => load(invalid), /memory\.fading/, JSON.stringify(invalid));
+  }
+});
 
 test('loadConfig strictly rejects all 6 legacy top-level keys with apps migrate guidance', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-legacy-reject-'));

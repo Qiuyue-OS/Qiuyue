@@ -12,7 +12,7 @@ The Agent can change its mind, rediscover an old experience or form a similar ju
 
 | Operation | Effect on current understanding | History |
 | --- | --- | --- |
-| Weaken | Multiply current retrievability by 0.2 until the next effective reinforcement. A specific cue or later use can bring the entry back to mind. | Keep the active entry and its evidence. |
+| Weaken | Multiply current retrievability by `memory.fading.weakenFactor` (default 0.2) until the next effective reinforcement. A specific cue or later use can bring the entry back to mind. | Keep the active entry and its evidence. |
 | Retire | Exclude this entry from ordinary recall, development supplied to the model and lists of current impressions. | Keep the entry available for explicit historical inspection. |
 | Revise | Replace the current judgment with a corrected version. | Keep previous versions and their sources. |
 | Restore | Return a retired entry to current use after checking its version. | Preserve subsequent corrections. Reinstating an older judgment over a newer one requires a new revision. |

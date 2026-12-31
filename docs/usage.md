@@ -179,9 +179,26 @@ The management page's Models section offers all three assignments, inheritance c
 
 ### How memories fade
 
-An ordinary experience starts with a 14-day half-life. Passing details fade faster. Important moments and lasting impressions stay familiar longer. Recall can bring up a summary or a short cue. A distinctive reference can surface one otherwise dormant memory. A deliberate lookup can still retrieve the full entry. Automatic display alone never strengthens a memory. Using a deliberate lookup in a new memory or independently confirming it with a fresh experience can make it last longer.
+By default an ordinary experience starts with a 14-day half-life. Passing details fade faster. Important moments and lasting impressions stay familiar longer. Recall can bring up a summary or a short cue. A distinctive reference can surface one otherwise dormant memory. A deliberate lookup can still retrieve the full entry. Automatic display alone never strengthens a memory. Using a deliberate lookup in a new memory or independently confirming it with a fresh experience can make it last longer.
 
 Use **Weaken** to reduce how often a memory comes to mind. **Retire** moves it out of everyday use. **Restore** brings back a retired entry. **Correct** creates a new version. History, original messages, commitments, drawings and App files remain available under their own retention rules. The same fact can be learned again. The former `memory forget` command has been removed. Older releases may still perform destructive deletion.
+
+### Tuning the curve (`memory.fading`)
+
+Open **Configuration → Advanced → Memory fading** or set individual keys in `config.json`. To give ordinary experiences a 30-day half-life, add `"fading": { "normalHalfLifeDays": 30 }` inside the existing `memory` object. Unspecified fields keep their defaults. Restart the daemon to apply changes. The inspector and offline replay use the saved settings.
+
+| Setting under `memory.fading` | Default | Effect |
+| --- | --- | --- |
+| `lowHalfLifeDays`, `normalHalfLifeDays`, `highHalfLifeDays`, `veryHighHalfLifeDays` | 2, 14, 90, 365 | Initial half-lives for importance 1–3, 4–6, 7–8 and 9–10. Use positive, nondecreasing days. Fractions are allowed. |
+| `understandingMultiplier` | 2 | Multiply the initial duration for understandings and ordinary impressions by this factor (at least 1). Habits and standing boundaries stay available over time. |
+| `maxHalfLifeDays` | 3650 | Upper bound. Set it at least as high as the longest initial duration times the multiplier. |
+| `useWeight`, `confirmationWeight` | 0.2, 0.5 | Maximum fractional growth after deliberate use or independent confirmation. Each accepts 0–1. Zero disables that kind of reinforcement. |
+| `reinforcementGapHours` | 1 | Minimum time between updates, in hours. Zero still permits only one reinforcement per memory per thought. |
+| `cueThreshold`, `summaryThreshold`, `fullThreshold` | 0.08, 0.30, 0.65 | Increasing thresholds for a cue, a short account and a full entry. Each must be above 0 and at most 1. |
+| `weakenFactor` | 0.2 | Fraction of strength retained on each manual weakening. Use a value strictly between 0 and 1. |
+| `recallWeightFloor`, `deliberateWeight` | 0.2, 0.05 | Both accept 0–1. Raising the first reduces the ranking penalty for faint spontaneous matches. Raising the second favors familiar entries during deliberate search. |
+
+Changing initial durations affects entries without an earned half-life. Previously reinforced entries keep their earned duration, subject to the configured cap. Changing weights or the manual weakening factor affects future updates. No change rewrites history or adjusts the raw record retention period.
 
 ### Semantic memory (`embedding`)
 

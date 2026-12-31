@@ -1,4 +1,5 @@
 import { requireIndependentKey } from './subscription.js';
+import { defaultFading, type FadingConfig } from './memory-strength.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
@@ -136,7 +137,7 @@ export interface Config {
   };
   limits: { batchSize: number; debounceMs: number; maxDelayMs: number; groupDebounceMs?: number; groupMaxDelayMs?: number; ambientDelayMs: number; maxPreemptions: number; tickMs: number; modelCallsPerDay: number | null; actionsPerHour: number | null; runTimeoutMs: number | null; modelIdleTimeoutMs: number | null; toolTimeoutMs: number | null; maxTurnsPerRun: number | null; maxImages: number; maxMedia: number; maxMediaBytes: number; maxMediaSeconds: number; maxVideoStills: number; contextTokens: number; outputReserveTokens: number; contextSafetyTokens: number };
   compaction: { strategy?: 'auto' | 'summary'; model?: ModelConfig; contextTokens?: number; keepRecentTokens: number; summaryMaxTokens: number; retries: number; idleRatio: number; idleAfterMs: number };
-  memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number };
+  memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number; fading: FadingConfig };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
   /** Recall by meaning, through an OpenAI-compatible /embeddings endpoint, optionally refined by a fast Stage-2 reranker. */
   embedding: { enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string; threshold: number; searchThreshold: number; limit: number; stickerThreshold?: number; stickerLimit?: number; timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig; searchRerank?: SearchRerankConfig };
@@ -147,6 +148,36 @@ const MAX_IDENTITY_NAME_CHARS = 80;
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function readMemoryFading(raw: unknown = {}): FadingConfig {
+  if (!isPlainObject(raw)) throw new Error(ui('memory.fading must be an object.', 'memory.fading 必须是对象。'));
+  for (const [key, value] of Object.entries(raw)) {
+    if (!Object.hasOwn(defaultFading, key)) throw new Error(ui(`Unknown memory.fading.${key}.`, `未知配置项 memory.fading.${key}。`));
+    if (!Number.isFinite(value)) throw new Error(ui(`memory.fading.${key} must be a finite number.`, `memory.fading.${key} 必须是有限数字。`));
+  }
+  const curve: FadingConfig = { ...defaultFading, ...raw };
+  const { lowHalfLifeDays, normalHalfLifeDays, highHalfLifeDays, veryHighHalfLifeDays,
+    understandingMultiplier, maxHalfLifeDays, cueThreshold, summaryThreshold, fullThreshold } = curve;
+  if (!(0 < lowHalfLifeDays && lowHalfLifeDays <= normalHalfLifeDays && normalHalfLifeDays <= highHalfLifeDays && highHalfLifeDays <= veryHighHalfLifeDays)) {
+    throw new Error(ui('memory.fading requires 0 < lowHalfLifeDays <= normalHalfLifeDays <= highHalfLifeDays <= veryHighHalfLifeDays.',
+      'memory.fading 中的四档半衰期须为正数，且重要度越高，半衰期应相同或更长。'));
+  }
+  if (understandingMultiplier < 1) throw new Error(ui('memory.fading.understandingMultiplier must be at least 1.', 'memory.fading.understandingMultiplier 不能小于 1。'));
+  if (maxHalfLifeDays < veryHighHalfLifeDays * understandingMultiplier) {
+    throw new Error(ui('memory.fading.maxHalfLifeDays must cover veryHighHalfLifeDays × understandingMultiplier.',
+      'memory.fading.maxHalfLifeDays 至少为最高重要度的半衰期与长期理解倍数的乘积。'));
+  }
+  if (!(0 < cueThreshold && cueThreshold < summaryThreshold && summaryThreshold < fullThreshold && fullThreshold <= 1)) {
+    throw new Error(ui('memory.fading requires 0 < cueThreshold < summaryThreshold < fullThreshold <= 1.',
+      'memory.fading 的清晰度阈值应满足 0 < 线索 < 大意 < 全文 ≤ 1。'));
+  }
+  if (curve.reinforcementGapHours < 0) throw new Error(ui('memory.fading.reinforcementGapHours must be non-negative.', 'memory.fading.reinforcementGapHours 不能为负数。'));
+  if (!(0 < curve.weakenFactor && curve.weakenFactor < 1)) throw new Error(ui('memory.fading.weakenFactor must be greater than 0 and less than 1.', 'memory.fading.weakenFactor 必须大于 0 且小于 1。'));
+  for (const key of ['useWeight', 'confirmationWeight', 'recallWeightFloor', 'deliberateWeight'] as const) {
+    if (curve[key] < 0 || curve[key] > 1) throw new Error(ui(`memory.fading.${key} must be in [0, 1].`, `memory.fading.${key} 必须在 0 到 1 之间，含两端。`));
+  }
+  return curve;
 }
 
 /** Display name of the running digital life, decoupled from the Qiuyue OS brand. */
@@ -586,6 +617,7 @@ export function loadConfig(path: string): Config {
       experienceChars: 600,
       revisitBatch: 4,
       ...raw.memory,
+      fading: readMemoryFading(raw.memory?.fading),
     },
     development: {
       entryChars: 200,
@@ -657,7 +689,7 @@ export function loadConfig(path: string): Config {
   if (!Number.isSafeInteger(maxVideoStills) || maxVideoStills < 0) throw new Error('maxVideoStills must be a non-negative integer; 0 shows no stills of a video to a model that takes none.');
 
   const { enabled: _freeTime, ...freeTime } = config.life.freeTime;
-  const { revisitBatch, reflectionMaxHours, ...memory } = config.memory;
+  const { revisitBatch, reflectionMaxHours, fading: _fading, ...memory } = config.memory;
   if (!Number.isSafeInteger(revisitBatch) || revisitBatch < 0) throw new Error('revisitBatch must be a non-negative integer; 0 stops going back over old memories.');
   if (!Number.isSafeInteger(reflectionMaxHours) || reflectionMaxHours < 0) throw new Error('reflectionMaxHours must be a non-negative integer; 0 disables time-based review fallback.');
   for (const values of [runLimits, memory, config.development, { minWakeMs: config.life.minWakeMs }, freeTime]) {

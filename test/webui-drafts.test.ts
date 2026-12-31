@@ -5,6 +5,7 @@ import { parseHTML } from 'linkedom';
 import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { html, setLang } from '../src/webui/public/lib.js';
+import { defaultFading } from '../src/memory-strength.js';
 import { canLeavePage } from '../src/webui/public/navigation.js';
 import { GalleryPage } from '../src/webui/public/pages/gallery.js';
 import { AppsPage } from '../src/webui/public/pages/apps.js';
@@ -103,6 +104,45 @@ test('configuration search includes desktop controls and clears unrelated select
   assert.ok(field('[id="field-limits.tickMs"]').closest('section:not([hidden])'));
   await enter('.config-search input', '');
   assert.match(field('.toc .active').textContent!, /Identity/);
+});
+
+test('memory fading has a bilingual settings group and saves only edited overrides', async t => {
+  const initial = { ...raw, memory: { retentionDays: 45, fading: { highHalfLifeDays: 125 } } };
+  const saved: unknown[] = [];
+  const { root, enter, field, click, update } = await editor(t, ConfigPage, async (url, init) => {
+    const draft = JSON.parse(String(init.body)).raw;
+    if (url === '/api/config/check') return Response.json({ valid: true });
+    assert.equal(url, '/api/config');
+    assert.equal(init.method, 'PUT');
+    saved.push(draft);
+    return Response.json({ hash: 'saved' });
+  }, {}, initial);
+  const tab = Array.from(root.querySelectorAll<HTMLButtonElement>('.toc-advanced button')).find(button => button.textContent === 'Memory fading');
+  assert.ok(tab);
+  await update(() => tab.click());
+  const selector = (name: string) => `[id="field-memory.fading.${name}"]`;
+  const section = field(selector('normalHalfLifeDays')).closest('section:not([hidden])')!;
+  assert.equal(section.querySelectorAll('input').length, Object.keys(defaultFading).length);
+  for (const key of Object.keys(defaultFading)) assert.equal(field(selector(key)).type, 'number');
+  assert.ok(field('[id="field-memory.retentionDays"]').closest('section[hidden]'));
+  assert.match(section.textContent!, /cue to summary to full entry/);
+  try {
+    setLang('zh');
+    await enter('.config-search input', '记忆曲线');
+    assert.match(section.textContent!, /线索、大意、全文/);
+    await enter('.config-search input', 'memory.fading.summaryThreshold');
+    assert.equal(section.querySelectorAll('input').length, 1);
+    assert.match(section.textContent!, /回忆清晰度/);
+    await enter(selector('summaryThreshold'), '0.325');
+    await enter('.config-search input', '');
+    await enter(selector('lowHalfLifeDays'), '1.5');
+    await enter(selector('useWeight'), '0');
+    await click('.savebar button.primary');
+    await click('.modal-foot button.primary');
+  } finally { setLang('en'); }
+  assert.deepEqual(saved, [{ ...initial, memory: { retentionDays: 45, fading: {
+    highHalfLifeDays: 125, summaryThreshold: 0.325, lowHalfLifeDays: 1.5, useWeight: 0,
+  } } }]);
 });
 
 test('a conflict cannot discard back to a stale configuration or authorize a second write', async t => {

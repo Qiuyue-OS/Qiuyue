@@ -1257,7 +1257,7 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
     const started = Date.now();
     const caseRole = item.role ?? role;
     const evalConfig = buildEvalConfig(options.config, selectedModel);
-    const store = new Store(':memory:', true, evalConfig.timeZone);
+    const store = new Store(':memory:', true, evalConfig.timeZone, evalConfig.memory.fading);
     store.bindPlatformAccount(EVAL_ADAPTER_ID, { platform: EVAL_PLATFORM, accountId: EVAL_ACCOUNT_ID });
     const sentActions: EvalActionRecord[] = [];
     const toolCalls: EvalToolCallRecord[] = [];

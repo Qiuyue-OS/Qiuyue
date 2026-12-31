@@ -98,7 +98,7 @@ function MemoryInspector({ id, onClose, onSelectMemory, onAction }) {
         ${data.recallDetail ? html`<div>
           <span>${t('Spontaneous recall', '自然回忆')}</span>
           <strong>${detailLabels()[data.recallDetail]}</strong>
-          ${mem.stabilityDays && html`<span class="muted">${t(`Half-life ${Number(mem.stabilityDays.toFixed(1))} days`, `半衰期 ${Number(mem.stabilityDays.toFixed(1))} 天`)}</span>`}
+          ${data.halfLifeDays && html`<span class="muted">${t(`Half-life ${Number(data.halfLifeDays.toPrecision(4))} days`, `半衰期 ${Number(data.halfLifeDays.toPrecision(4))} 天`)}</span>`}
         </div>` : null}
         <div><span>${t('Recall counts', '回忆次数')}</span><strong>${t(`Spontaneous ${data.recallStats?.spontaneous ?? 0} · Deliberate ${data.recallStats?.deliberate ?? 0}`, `自然想起 ${data.recallStats?.spontaneous ?? 0} · 主动检索 ${data.recallStats?.deliberate ?? 0}`)}${data.recallStats?.lastAt ? ` · ${time(data.recallStats.lastAt, false)}` : ''}</strong></div>
         ${subjects.length ? html`<div><span>${t('People', '相关人物')}</span><span>${subjects.map(ref => person(ref, subjectName(ref))).join(' / ')}</span></div>` : null}

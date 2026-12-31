@@ -43,6 +43,7 @@ import { databaseGuard, lockDatabase } from './store/database-lock.js';
 import { databaseIdentity } from './store/drawing-files.js';
 import { admitted, isMessageForgotten } from './store/quotes.js';
 import { MemoryStore, type MemoryUse, type RecallMeta } from './store/memory.js';
+import type { FadingConfig } from './memory-strength.js';
 import { ConversationStore, readQuarantinedEvents, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
 import { PersonLinkStore, type PersonLink, type PersonLinkEdge, type PersonLinkProvenance } from './store/person-links.js';
 
@@ -245,7 +246,7 @@ export class Store {
   private readonly conversations: ConversationStore;
   private readonly personLinks: PersonLinkStore;
 
-  constructor(path: string, lifeEnabled = false, private timeZone = DEFAULT_TIME_ZONE) {
+  constructor(path: string, lifeEnabled = false, private timeZone = DEFAULT_TIME_ZONE, fading?: FadingConfig) {
     this.file = path === ':memory:' ? path : resolve(path);
     if (this.file !== ':memory:') mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     using guard = databaseGuard(this.file);
@@ -256,7 +257,7 @@ export class Store {
       initStoreSchema(this.db, lifeEnabled);
       databaseIdentity(this.db);
     } finally { unlock(); }
-    this.memories = new MemoryStore(this);
+    this.memories = new MemoryStore(this, fading);
     this.personLinks = new PersonLinkStore(this);
     this.conversations = new ConversationStore({
       db: this.db,

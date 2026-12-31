@@ -333,7 +333,7 @@ export function buildRuntimeSnapshot(params: {
     })),
     ...(budgets.length ? { developmentBudgets: budgets } : {}),
   };
-  rankRuntimeImpressions(runtime, development, listed);
+  rankRuntimeImpressions(runtime, development, listed, config.memory.fading);
   return runtime;
 }
 

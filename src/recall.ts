@@ -1,6 +1,6 @@
 import { legacyFace, legacyReplyId, legacyUnquotedText, queryText } from './legacy-recall.js';
 import { chooseImpressions, presentMemory, recallWeight, specificCue, type PresentedMemory } from './memory-visibility.js';
-import { recallDetail, retrievability } from './memory-strength.js';
+import { recallDetail, retrievability, type FadingConfig } from './memory-strength.js';
 import type { Config } from './config.js';
 import { SearchRerankError, type SearchReranker } from './search-rerank.js';
 import type { EnvironmentEvent, Memory } from './domain.js';
@@ -127,9 +127,9 @@ export interface SearchWithStatusResult {
 export interface Recollection { memory: PresentedMemory; line: string; similarity: number }
 type Candidate = RerankCandidate & { memory: PresentedMemory };
 /** An async selection or a cached result cannot restore a retired or newly weakened memory. */
-export function stillEligible(store: Store, memory: PresentedMemory, now: number) {
+export function stillEligible(store: Store, memory: PresentedMemory, now: number, curve: FadingConfig) {
   const current = store.memory(memory.id);
-  return current?.active && recallDetail(retrievability(current, now)) === (memory.detail ?? 'full');
+  return current?.active && recallDetail(retrievability(current, now, curve), curve) === (memory.detail ?? 'full');
 }
 
 export interface MemoryView {
@@ -341,7 +341,7 @@ export class SemanticRecall implements SemanticSource {
       let notes = 0;
       for (const id of new Set(result.selectedIds)) {
         const picked = byId.get(id);
-        if (!picked || !stillEligible(this.store, picked.memory, now)) continue;
+        if (!picked || !stillEligible(this.store, picked.memory, now, this.config.memory.fading)) continue;
         if ((picked.memory.kind === 'note' || picked.memory.fictional) && ++notes > MAX_SPONTANEOUS_NOTES) continue;
         out.push({ memory: picked.memory, line: picked.snippet, similarity: picked.similarity ?? 0 });
         if (out.length >= this.config.embedding.limit) break;
@@ -361,6 +361,7 @@ export class SemanticRecall implements SemanticSource {
   private stage1Candidates(events: EnvironmentEvent[], suppliedIds: ReadonlySet<string>, totalCap: number, now: number): Candidate[] {
     const queries = this.recallQueries(events);
     const context = this.buildContext(events);
+    const curve = this.config.memory.fading;
     const cues = this.cueQueries(events);
     const named = specificCue(cues);
     const rawQuery = cues.join(' ').trim();
@@ -376,9 +377,9 @@ export class SemanticRecall implements SemanticSource {
         const best = closestLine(queries, lines);
         const relevance = best.similarity + contextBoost(meta, context);
         if (relevance < STAGE1_VECTOR_FLOOR) continue;
-        const r = retrievability(meta, now);
-        if (recallDetail(r) === 'dormant' && !named(meta.title ?? '', best.line)) continue;
-        scored.push({ id, ...best, score: relevance * recallWeight(r) });
+        const r = retrievability(meta, now, curve);
+        if (recallDetail(r, curve) === 'dormant' && !named(meta.title ?? '', best.line)) continue;
+        scored.push({ id, ...best, score: relevance * recallWeight(r, curve) });
       }
       scored.sort((a, b) => b.score - a.score || b.similarity - a.similarity);
     }
@@ -387,7 +388,7 @@ export class SemanticRecall implements SemanticSource {
     let dormant = false;
     const add = (entry: Memory, snippet: string, similarity?: number) => {
       if (picked.size >= totalCap || !entry.active || suppliedIds.has(entry.id)) return;
-      const memory = presentMemory(entry, now);
+      const memory = presentMemory(entry, now, curve);
       if (memory.detail === 'dormant') {
         if (dormant || !named(entry.title, entry.content)) return;
         dormant = true;
@@ -542,7 +543,13 @@ export class SemanticRecall implements SemanticSource {
     const found = new Map<string, Memory & { matchedLine?: string }>([...lexical.map(memory => [memory.id, memory] as const), ...semantic.map(({ memory, line }) => [memory.id, { ...memory, matchedLine: line }] as const)]);
     // Familiarity breaks close matches, without suppressing old matches or changing explicit history searches.
     const now = Date.now();
-    if (!historical) for (const [id, score] of scores) scores.set(id, score * (0.95 + 0.05 * retrievability(found.get(id)!, now)));
+    if (!historical) {
+      const curve = this.config.memory.fading;
+      for (const [id, score] of scores) {
+        const strength = retrievability(found.get(id)!, now, curve);
+        scores.set(id, score * (1 - curve.deliberateWeight + curve.deliberateWeight * strength));
+      }
+    }
     const hits = [...scores].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([id]) => found.get(id)!);
     if (!this.searchReranker || !query.trim() || hits.length < 2) {
       return { hits, unindexedHistoricalCount, historicalProgressed };
@@ -582,13 +589,14 @@ export class SemanticRecall implements SemanticSource {
     now: number,
     named: ReturnType<typeof specificCue>,
   ): Recollection[] {
+    const curve = this.config.memory.fading;
     const candidates: { id: string; lines: Line[]; meta: RecallMeta; r: number }[] = [];
     for (const [id, lines] of this.lines) {
       const meta = metadata.get(id);
       if (!meta) continue;
-      const r = retrievability(meta, now);
+      const r = retrievability(meta, now, curve);
       // Active impressions normally come by scope. A named, dormant episode can bring one back as a cue.
-      if (meta.kind === 'impression' && recallDetail(r) !== 'dormant') continue;
+      if (meta.kind === 'impression' && recallDetail(r, curve) !== 'dormant') continue;
       candidates.push({ id, lines, meta, r });
     }
     if (!candidates.length) return [];
@@ -598,10 +606,10 @@ export class SemanticRecall implements SemanticSource {
       const scored = candidates.map(({ id, lines, meta, r }) => {
         const best = closestLine([query], lines);
         const relevance = best.similarity + contextBoost(meta, context);
-        return { id, ...best, relevance, score: relevance * recallWeight(r), r, title: meta.title };
+        return { id, ...best, relevance, score: relevance * recallWeight(r, curve), r, title: meta.title };
       });
       const floor = adaptive ? Math.max(threshold, adaptiveThreshold(scored.map(item => item.similarity), threshold)) : threshold;
-      const eligible = scored.filter(item => item.relevance >= floor && (recallDetail(item.r) !== 'dormant' || named(item.title ?? '', item.line)));
+      const eligible = scored.filter(item => item.relevance >= floor && (recallDetail(item.r, curve) !== 'dormant' || named(item.title ?? '', item.line)));
       let top1 = -1;
       for (const item of eligible) if (item.relevance > top1) top1 = item.relevance;
       for (const item of eligible) {
@@ -617,7 +625,7 @@ export class SemanticRecall implements SemanticSource {
     for (const { id, line, similarity } of ranked) {
       const entry = this.store.memory(id);
       if (!entry?.active) continue;
-      const memory = presentMemory(entry, now);
+      const memory = presentMemory(entry, now, curve);
       if (memory.detail === 'dormant' && dormant) continue;
       if ((memory.kind === 'note' || memory.fictional) && ++notes > MAX_SPONTANEOUS_NOTES) continue;
       if (memory.detail === 'dormant') dormant = true;
@@ -1000,6 +1008,7 @@ function developmentInView(
   observations: EnvironmentEvent[],
   now: number,
 ): Omit<MemoryView, 'recalled'> & { suppliedPeople: string[] } {
+  const curve = config.memory.fading;
   const chats = observations.filter(event => event.kind === 'memory_maintenance').flatMap(event => (event.payload.backlog ?? []) as { conversation: string; since: number; until?: number }[]);
   const present = new Set(observations.filter(event => !ownEvent(event)).flatMap(event => event.source?.actor ? [event.source.actor] : []).reverse());
   const personLinks: PersonLinkEdge[] = [];
@@ -1022,7 +1031,7 @@ function developmentInView(
     if (people >= config.development.people) break;
     const scopes = new Set(group.map(ref => `person:${ref}`));
     const known = held.filter(memory => memory.scope !== undefined && scopes.has(memory.scope));
-    const choice = chooseImpressions(known, config.development.personChars, now);
+    const choice = chooseImpressions(known, config.development.personChars, now, curve);
     if (!choice.whole.size && !choice.listed.size) continue;
     for (const id of choice.whole) whole.add(id);
     for (const id of choice.listed) indexed.add(id);
@@ -1031,7 +1040,7 @@ function developmentInView(
   const development: PresentedMemory[] = [], listed: PresentedMemory[] = [];
   const shortened = new Set<string>();
   for (const entry of held) {
-    const memory = presentMemory(entry, now);
+    const memory = presentMemory(entry, now, curve);
     if (memory.detail && memory.scope) shortened.add(memory.scope);
     if (memory.detail === 'dormant') continue;
     if (entry.kind !== 'impression' || whole.has(entry.id)) development.push(memory);

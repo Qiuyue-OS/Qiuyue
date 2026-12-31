@@ -66,7 +66,7 @@ export function cachedEmbedder(inner: Embedder, path: string): Embedder {
  */
 export async function replay(databasePath: string, config: Config, embedder: Embedder, cases: ReplayCase[], reranker?: RecallReranker, searchReranker?: SearchReranker): Promise<ReplayReport> {
   const live = new DatabaseSync(databasePath, { readOnly: true });
-  const store = new Store(':memory:');
+  const store = new Store(':memory:', false, config.timeZone, config.memory.fading);
   const replayConfig = reranker && config.embedding.rerank
     ? { ...config, embedding: { ...config.embedding, rerank: { ...config.embedding.rerank, generateDescriptions: false } } }
     : config;

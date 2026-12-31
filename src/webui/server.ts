@@ -13,7 +13,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net';
 import { dirname, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { controlSocketProblem, loadConfig, webuiSettings } from '../config.js';
+import { controlSocketProblem, loadConfig, readMemoryFading, webuiSettings } from '../config.js';
 import { modelReadiness, modelUse } from '../model.js';
 import { assertIdleEndpoint, ControlProfileError } from '../control-connection.js';
 import { callControl, daemonStatus, type ControlRequest } from '../control.js';
@@ -274,8 +274,12 @@ export class WebUi {
     const display = (): ChronicleConfig => {
       // The chronicle only needs display settings. It also works with a stopped daemon or a broken App configuration.
       let raw: Record<string, any> = {};
-      try { raw = this.files.raw(); } catch { /* defaults until the configuration is repaired */ }
-      return { timeZone: raw.timeZone, uiLanguage: raw.uiLanguage === 'zh' ? 'zh' : 'en',
+      let memory: ChronicleConfig['memory'];
+      try {
+        raw = this.files.raw();
+        memory = { fading: readMemoryFading(raw.memory?.fading) };
+      } catch { /* defaults until the configuration is repaired */ }
+      return { memory, timeZone: raw.timeZone, uiLanguage: raw.uiLanguage === 'zh' ? 'zh' : 'en',
         identity: { name: identityName(undefined, raw) }, drawingDirectory: drawingDirectory(this.files) };
     };
     const reader = new LifeReader(paths.database, display);

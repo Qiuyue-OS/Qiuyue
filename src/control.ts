@@ -332,7 +332,7 @@ export async function requestControl(config: Config, request: ControlRequest, co
   // Online replies already use the daemon's redaction secrets. Prompt for a
   // local vault password only when falling back, before taking the lease.
   await beforeOffline?.();
-  const store = new Store(config.database, config.life.enabled, config.timeZone);
+  const store = new Store(config.database, config.life.enabled, config.timeZone, config.memory.fading);
   try {
     const release = store.acquireDaemon();
     try {

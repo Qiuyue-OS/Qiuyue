@@ -26,6 +26,10 @@ const generalSections = () => [
   ]],
 ];
 
+function fadingGroup(heading, description, fields) {
+  return fields.map(field => ({ heading, description, type: 'number', min: 0, ...field }));
+}
+
 const advancedSections = () => [
   ['limits', t('Pace and limits', '节奏与限额'), [
     { path: 'limits.batchSize', type: 'int', label: t('Events per observation', '每次观察的事件数') },
@@ -69,6 +73,44 @@ const advancedSections = () => [
     { path: 'development.personChars', type: 'int', label: t('Characters about a person in a thought', '每人随思考提供的印象字数') },
     { path: 'development.people', type: 'int', label: t('Impressions in view', '同时提供的印象数') },
     { path: 'development.recordLines', type: 'int', label: t('Chat record lines per read', '每次读取的聊天记录行数') },
+  ]],
+  ['fading', t('Memory fading', '记忆曲线'), [
+    ...fadingGroup(t('Half-life by importance', '按重要度设置半衰期'), t(
+      'After one half-life, memory strength falls to half. Use positive days, including fractions. Higher importance must have the same or a longer half-life. Fading leaves original records intact.',
+      '经过一个半衰期，经历的记忆强度降至一半。天数须为正数，可以填小数。重要度越高，半衰期应相同或更长。淡忘会保留原始记录。'), [
+      { path: 'memory.fading.lowHalfLifeDays', label: t('Importance 1–3 (days)', '重要度 1–3（天）') },
+      { path: 'memory.fading.normalHalfLifeDays', label: t('Importance 4–6 (days)', '重要度 4–6（天）') },
+      { path: 'memory.fading.highHalfLifeDays', label: t('Importance 7–8 (days)', '重要度 7–8（天）') },
+      { path: 'memory.fading.veryHighHalfLifeDays', label: t('Importance 9–10 (days)', '重要度 9–10（天）') },
+      { path: 'memory.fading.understandingMultiplier', min: 1, label: t('Understanding and impression multiplier', '长期理解和人物印象的半衰期倍数'),
+        help: t('Multiply the duration above by at least 1.', '将对应的半衰期乘以此值，最小为 1。') },
+      { path: 'memory.fading.maxHalfLifeDays', label: t('Maximum half-life (days)', '半衰期上限（天）'),
+        help: t('At least the longest initial half-life times the multiplier.', '至少为最长初始半衰期与倍数的乘积。') },
+    ]),
+    ...fadingGroup(t('Reinforcement', '记忆强化'), t(
+      'Larger weights increase the half-life more after a spaced reminder. Automatic display alone has no effect.',
+      '间隔一段时间后，同一条记忆得到强化时，权重越大，半衰期延长得越多。仅自动展示不会强化记忆。'), [
+      { path: 'memory.fading.useWeight', max: 1, label: t('Deliberate use weight (0–1)', '主动查阅后引用的权重（0–1）') },
+      { path: 'memory.fading.confirmationWeight', max: 1, label: t('New evidence weight (0–1)', '独立新证据的权重（0–1）') },
+      { path: 'memory.fading.reinforcementGapHours', label: t('Minimum gap (hours)', '最短强化间隔（小时）') },
+      { path: 'memory.fading.weakenFactor', max: 1, label: t('Strength kept after manual weakening', '手动淡化后的剩余强度比例'),
+        help: t('Between 0 and 1, exclusive. For example, 0.2 keeps 20%.', '大于 0 且小于 1。例如 0.2 表示保留当前强度的 20%。') },
+    ]),
+    ...fadingGroup(t('Recall detail', '回忆清晰度'), t(
+      'Set increasing thresholds above 0 up to 1, from cue to summary to full entry. Below the cue threshold a memory stays dormant until a specific reminder or deliberate lookup.',
+      '线索、大意、全文的阈值须依次升高，均大于 0 且不超过 1。低于线索阈值时，记忆会沉寂，仍可由具体提示唤起或主动查阅。'), [
+      { path: 'memory.fading.cueThreshold', max: 1, label: t('Cue threshold', '线索阈值') },
+      { path: 'memory.fading.summaryThreshold', max: 1, label: t('Summary threshold', '大意阈值') },
+      { path: 'memory.fading.fullThreshold', max: 1, label: t('Full entry threshold', '全文阈值') },
+    ]),
+    ...fadingGroup(t('Ranking', '回忆排序'), t(
+      'These weights affect how relevant matches are ordered. Memories remain available by ID.',
+      '以下权重影响相关记忆的排列顺序，仍可按 ID 直接查阅。'), [
+      { path: 'memory.fading.recallWeightFloor', max: 1, label: t('Spontaneous recall weight floor (0–1)', '自然回忆权重下限（0–1）'),
+        help: t('Higher values reduce the ranking penalty for faint memories.', '数值越高，淡忘对排序的影响越小。') },
+      { path: 'memory.fading.deliberateWeight', max: 1, label: t('Familiarity in deliberate search (0–1)', '主动检索时的熟悉度权重（0–1）'),
+        help: t('Higher values favor familiar entries.', '数值越高，越优先展示熟悉的记忆。') },
+    ]),
   ]],
   ['webui', t('WebUI & apps runtime', '管理网页与应用目录'), [
     { path: 'webui.host', label: t('Listening address', '监听地址'), help: t('127.0.0.1 keeps it on this machine; reach it through an SSH tunnel.', '127.0.0.1 只在本机可访问，远程请用 SSH 隧道。') },
@@ -155,7 +197,7 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
   const setSection = next => { setSearch(''); navigate(next); };
   const matches = (...terms) => terms.some(value => value?.toLowerCase().includes(needle));
   const groups = all.map(([id, title, fields]) => [id, title, fields.filter(field =>
-    !needle || matches(title, field.path, field.label, field.help, field.warn))]);
+    !needle || matches(title, field.heading, field.description, field.path, field.label, field.help, field.warn))]);
   const showDesktop = hasDesktop && (needle ? matches(
     t('Desktop settings', '桌面设置'), t('Network proxy', '网络代理'), t('Check for updates', '检查更新'),
     'proxyMode', 'manualProxyUrl', 'ffmpeg', t('Data folder', '数据目录'),
@@ -202,7 +244,13 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
             <${Card} title=${title} actions=${id === 'policies' && html`
               <a class="button ghost" href="#/participation"><${Icon} name="people" />${t('Group participation', '群聊参与')}</a>`}>
               <div class="fields">${filtered.sort((a, b) => Number(b.type === 'bool') - Number(a.type === 'bool'))
-                .map(field => html`<${ConfigField} key=${field.path} form=${form} ...${field} />`)}
+                .flatMap((field, index, fields) => {
+                  const input = html`<${ConfigField} key=${field.path} form=${form} ...${field} />`;
+                  if (!field.heading || field.heading === fields[index - 1]?.heading) return [input];
+                  return [html`<div key=${field.heading} class="field wide">
+                    <strong>${field.heading}</strong><span class="field-help">${field.description}</span>
+                  </div>`, input];
+                })}
               </div>
             <//>
           </section>`;

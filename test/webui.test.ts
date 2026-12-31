@@ -1590,6 +1590,26 @@ test('both WebUI eval endpoints use the effective key and hide overridden and ro
   }
 }));
 
+test('WebUI applies memory fading defaults to sparse profiles and rejects inverted thresholds before saving', () => page(async (call, dir) => {
+  const config = (await call('/api/config')).body;
+  const memory = { ...config.raw.memory, retentionDays: 57, fading: { normalHalfLifeDays: 16.5 } };
+  const raw = { ...config.raw, memory };
+  const update = await call('/api/config', { method: 'PUT', body: { raw, hash: config.hash } });
+  assert.equal(update.status, 200);
+  const saved = (await call('/api/config')).body;
+  assert.deepEqual(saved.raw, raw);
+  assert.equal(saved.effective.memory.fading.normalHalfLifeDays, 16.5);
+  assert.equal(saved.effective.memory.fading.fullThreshold, 0.65);
+  assert.deepEqual(update.body.effective.memory.fading, saved.effective.memory.fading);
+  const invalid = { ...raw, memory: { ...memory, fading: { cueThreshold: 0.8, fullThreshold: 0.3 } } };
+  const review = await call('/api/config/check', { method: 'POST', body: { raw: invalid } });
+  assert.equal(review.body.valid, false);
+  assert.match(review.body.error, /memory\.fading/);
+  const rejected = await call('/api/config', { method: 'PUT', body: { raw: invalid, hash: saved.hash } });
+  assert.ok(rejected.status >= 400);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'config.json'), 'utf8')), raw);
+}));
+
 test('overview and config APIs surface identityName and validate identity.name edits', () => page(async (call, dir) => {
   // Default config.example.json ships with identity.name = "Qiuyue".
   const overview = await call('/api/overview');

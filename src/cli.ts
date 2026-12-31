@@ -648,7 +648,7 @@ async function runDaemon(config: Config, configPath: string, credentials: Creden
     return stop.signal.aborted;
   };
   if (await stopping()) return;
-  const store = new Store(config.database, config.life.enabled, config.timeZone);
+  const store = new Store(config.database, config.life.enabled, config.timeZone, config.memory.fading);
   cleanup.defer(() => store.close());
   if (await stopping()) return;
   cleanup.defer(store.acquireDaemon());

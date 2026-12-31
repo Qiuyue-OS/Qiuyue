@@ -10,7 +10,7 @@ import { inspectChronicleMedia, unrelatedHeader } from './chronicle-media.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 import { alive } from './process.js';
 import { developmentKinds, isDevelopment, isMemoryKind, OPENING_LIFE_WAKES, type DevelopmentKind, type Memory, type RestWatch, type Wake } from '../domain.js';
-import { retrievability, recallDetail } from '../memory-strength.js';
+import { effectiveStability, fadesWithTime, retrievability, recallDetail } from '../memory-strength.js';
 import { chooseImpressions, impressionPriority } from '../memory-visibility.js';
 import { residentDisplayName, type Config } from '../config.js';
 import { rehydrateContext, type ContextCheckpoint, type StoredContext } from '../context.js';
@@ -150,7 +150,7 @@ export interface ChronicleReport {
   lifeEnabled: boolean;
 }
 
-export type ChronicleConfig = Partial<Pick<Config, 'timeZone' | 'identity' | 'uiLanguage'>> & { drawingDirectory?: string };
+export type ChronicleConfig = Partial<Pick<Config, 'timeZone' | 'identity' | 'uiLanguage'>> & { drawingDirectory?: string; memory?: Pick<Config['memory'], 'fading'> };
 type ChronicleArchive = { dbId: string; forgetSeq: number; ids: Set<string>; activities: Set<string>; excluded?: Set<string> };
 
 export interface PersonSummary {
@@ -542,8 +542,11 @@ export class LifeReader {
       if (data) return { data, mimeType: 'image/webp' };
     }, undefined);
   }
+  private displayConfig() {
+    return typeof this.chronicleConfig === 'function' ? this.chronicleConfig() : this.chronicleConfig;
+  }
   private chronicleSettings() {
-    const config = typeof this.chronicleConfig === 'function' ? this.chronicleConfig() : this.chronicleConfig;
+    const config = this.displayConfig();
     const uiLanguage = config.uiLanguage ?? 'en';
     return {
       timeZone: config.timeZone && isValidTimeZone(config.timeZone) ? config.timeZone : DEFAULT_TIME_ZONE,
@@ -735,8 +738,11 @@ export class LifeReader {
         const conversationName = previewText(source.conversationName, secrets) ?? (conversation && chat(conversation));
         return { ...src, actorRef, conversation, conversationName, actorName };
       });
-      const strength = base.memory.active ? retrievability(base.memory) : undefined;
-      return { ...base, recallDetail: strength === undefined ? undefined : recallDetail(strength), scopeName: previewText(base.scopeName, secrets), sources, subjectNames, conversationNames, supersededBy, dependents, recallStats };
+      const curve = this.displayConfig().memory?.fading;
+      const strength = base.memory.active ? retrievability(base.memory, Date.now(), curve) : undefined;
+      const halfLifeDays = base.memory.active && fadesWithTime(base.memory) ? effectiveStability(base.memory, curve) : undefined;
+      return { ...base, halfLifeDays, recallDetail: strength === undefined ? undefined : recallDetail(strength, curve),
+        scopeName: previewText(base.scopeName, secrets), sources, subjectNames, conversationNames, supersededBy, dependents, recallStats };
     }, undefined);
   }
 
@@ -940,6 +946,7 @@ export class LifeReader {
   /** Aggregated People directory combining impressions, folded impressionIndex counts, related memories, and event activity. */
   people(options: { query?: string; personChars?: number; scopeChars?: number } = {}) {
     return this.read(db => {
+      const curve = this.displayConfig().memory?.fading;
       const personChars = options.personChars ?? 600;
       const scopeChars = options.scopeChars ?? 2000;
       const needle = options.query?.trim().toLowerCase() || '';
@@ -997,7 +1004,7 @@ export class LifeReader {
         let choice = choices.get(personRef);
         if (!choice) {
           const accounts = [personRef, ...linkedRefs];
-          choice = chooseImpressions(accounts.flatMap(ref => impressionsByPerson.get(ref) ?? []), personChars, now);
+          choice = chooseImpressions(accounts.flatMap(ref => impressionsByPerson.get(ref) ?? []), personChars, now, curve);
           for (const ref of accounts) choices.set(ref, choice);
         }
         const { whole: inView, listed } = choice;
@@ -1006,7 +1013,7 @@ export class LifeReader {
         const platform = personRef.split(':')[0] ?? 'unknown';
         const activity = interactions.get(personRef);
         const topImpressions = activeList.filter(entry => inView.has(entry.id) || listed.has(entry.id))
-          .sort((a, b) => impressionPriority(b, now) - impressionPriority(a, now) || b.createdAt - a.createdAt)
+          .sort((a, b) => impressionPriority(b, now, curve) - impressionPriority(a, now, curve) || b.createdAt - a.createdAt)
           .slice(0, 3)
           .map(entry => entry.title);
 
@@ -1050,6 +1057,7 @@ export class LifeReader {
   /** Full person profile: active impressions, folded impressionIndex, historical impressions, related memories, and interaction summary. */
   personDetail(personRef: string, options: { personChars?: number; scopeChars?: number } = {}) {
     return this.read(db => {
+      const curve = this.displayConfig().memory?.fading;
       const personChars = options.personChars ?? 600;
       const scopeChars = options.scopeChars ?? 2000;
       const scope = `person:${personRef}`;
@@ -1068,7 +1076,7 @@ export class LifeReader {
         else historicalImpressions.push(mem);
       }
 
-      const { whole: inView, listed } = chooseImpressions(activeImpressions, personChars);
+      const { whole: inView, listed } = chooseImpressions(activeImpressions, personChars, Date.now(), curve);
       const personCharsUsed = activeImpressions.reduce((sum, entry) => sum + (inView.has(entry.id) ? CHAR_COUNT(entry.content) : 0), 0);
       const local = activeImpressions.filter(entry => entry.scope === scope);
       const scopeCharsUsed = local.reduce((sum, entry) => sum + CHAR_COUNT(entry.content), 0);

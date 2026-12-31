@@ -54,7 +54,24 @@
     "reflectionEveryEvents": 100,
     "reflectionMaxHours": 24,
     "experienceChars": 600,
-    "revisitBatch": 4
+    "revisitBatch": 4,
+    "fading": {
+      "lowHalfLifeDays": 2,
+      "normalHalfLifeDays": 14,
+      "highHalfLifeDays": 90,
+      "veryHighHalfLifeDays": 365,
+      "understandingMultiplier": 2,
+      "maxHalfLifeDays": 3650,
+      "useWeight": 0.2,
+      "confirmationWeight": 0.5,
+      "reinforcementGapHours": 1,
+      "fullThreshold": 0.65,
+      "summaryThreshold": 0.3,
+      "cueThreshold": 0.08,
+      "weakenFactor": 0.2,
+      "recallWeightFloor": 0.2,
+      "deliberateWeight": 0.05
+    }
   },
   "development": {
     "entryChars": 200,

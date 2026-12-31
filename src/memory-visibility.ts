@@ -1,26 +1,26 @@
 import type { Memory } from './domain.js';
-import { recallDetail, retrievability } from './memory-strength.js';
+import { defaultFading, recallDetail, retrievability, type FadingConfig } from './memory-strength.js';
 
 /** Only these copies can be offered for spontaneous recall. Deliberate reads use the original entry. */
 export type PresentedMemory = Memory & { detail?: 'summary' | 'cue' | 'dormant' };
 
-export function recallWeight(strength: number): number {
-  return 0.2 + 0.8 * strength;
+export function recallWeight(strength: number, curve: FadingConfig): number {
+  return curve.recallWeightFloor + (1 - curve.recallWeightFloor) * strength;
 }
 
-export function impressionPriority(entry: Memory, now: number): number {
+export function impressionPriority(entry: Memory, now: number, curve: FadingConfig = defaultFading): number {
   // Among eligible full impressions preserve an explicit standing request before a competing fact.
-  return (entry.standing ? 10 : 0) + entry.importance * recallWeight(retrievability(entry, now));
+  return (entry.standing ? 10 : 0) + entry.importance * recallWeight(retrievability(entry, now, curve), curve);
 }
 
 /** One character budget for all linked accounts. A dormant entry consumes neither a slot nor a title. */
-export function chooseImpressions(entries: readonly Memory[], personChars: number, now = Date.now()) {
+export function chooseImpressions(entries: readonly Memory[], personChars: number, now = Date.now(), curve: FadingConfig = defaultFading) {
   const whole = new Set<string>(), listed = new Set<string>();
   const ranked = entries.filter(entry => entry.active && entry.kind === 'impression')
-    .sort((a, b) => impressionPriority(b, now) - impressionPriority(a, now) || b.createdAt - a.createdAt);
+    .sort((a, b) => impressionPriority(b, now, curve) - impressionPriority(a, now, curve) || b.createdAt - a.createdAt);
   let used = 0;
   for (const entry of ranked) {
-    const detail = recallDetail(retrievability(entry, now));
+    const detail = recallDetail(retrievability(entry, now, curve), curve);
     if (detail === 'dormant') continue;
     const length = [...entry.content].length;
     if (detail === 'full' && (!whole.size || used + length <= personChars)) {
@@ -41,8 +41,8 @@ function brief(text: string, limit: number) {
 }
 
 /** Keep the retrieval description or a short supported excerpt. Never pass the longer matched line alongside a cue. */
-export function presentMemory(memory: Memory, now: number): PresentedMemory {
-  const detail = recallDetail(retrievability(memory, now));
+export function presentMemory(memory: Memory, now: number, curve: FadingConfig): PresentedMemory {
+  const detail = recallDetail(retrievability(memory, now, curve), curve);
   if (detail === 'full') return memory;
   const { description, ...rest } = memory;
   const title = brief(memory.title.trim() || description?.trim() || memory.content, detail === 'summary' ? 60 : 32);

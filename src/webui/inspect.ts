@@ -24,7 +24,7 @@ const offline = () => { throw new Error('Offline inspection takes no action.'); 
  * and which working context identity it would continue.
  */
 export function inspectConfig(config: Config, credential: CredentialReader = environmentCredential) {
-  const store = new Store(':memory:');
+  const store = new Store(':memory:', false, config.timeZone, config.memory.fading);
   let host: AppHost | undefined;
   try {
     host = new AppHost([]);
