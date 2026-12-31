@@ -241,7 +241,7 @@ test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resu
   assert.doesNotMatch(JSON.stringify(received), /thought_xray|Private title/);
 });
 
-test('the open Local Chat X-Ray clears cards and memory details on daemon and SSE disconnects until a fresh snapshot', async t => {
+test('the fallback Local Chat X-Ray clears cards and memory details on daemon and SSE disconnects until a fresh snapshot', async t => {
   const { document, window } = parseHTML('<html><body><div id="app"></div></body></html>');
   const app = document.getElementById('app')!;
   const root = document.body;
@@ -266,19 +266,13 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
       else Reflect.deleteProperty(globalThis, key);
     }
   });
-  const conversation = {
-    key: 'desk', platform: 'local', accountId: 'main', instanceId: 'local_main', chatType: 'private',
-    roomId: 'main', conversationRef: 'local:main:private:main', pinned: true, readOnly: false,
-    capabilities: { canSend: true, canXray: true },
-  };
   let historyTitle = 'Initial message';
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/overview') return Response.json({
       lang: 'en', daemon: { running: true, changed: [] }, config: { valid: true }, activity: {}, status: { ready: true },
       onboarding: { ready: true, hasEvents: true, localChatInstalled: true, localChatInstances: [{ enabled: true, instanceId: 'local_main', accountId: 'main' }] },
     });
-    if (url.startsWith('/api/conversations?')) return Response.json({ revision: 'r', platforms: [], items: [conversation] });
-    if (url.startsWith('/api/conversations/desk/messages?')) return Response.json({ revision: 'r', conversation, items: [] });
+    if (url.startsWith('/api/conversations?')) return Response.json({}, { status: 404 });
     if (url.startsWith('/api/memory/')) return Response.json({ sources: [], memory: { id: 'm1', kind: 'note', title: 'Private detail', content: 'Details' } });
     if (url.includes('/view/messages')) return Response.json({ data: { items: [{ id: 'e1', title: historyTitle }] } });
     return Response.json({ data: { items: [] } });
@@ -291,7 +285,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
   });
   const snapshot = (title: string) => push({ type: 'snapshot', connected: true, items: [trace(title)], status: { activity: 'Live activity marker' } });
   await snapshot('Initial title');
-  const rooms = '.thread-head [aria-label="Local rooms and group simulation"]';
+  const rooms = '.conversation-rows > button';
   await t.waitFor(() => assert.ok(root.querySelector(rooms)));
   await act(() => { root.querySelector<HTMLElement>(rooms)!.click(); });
   await t.waitFor(() => assert.equal(root.querySelector('.app-view-item-title')?.textContent, historyTitle));
@@ -307,7 +301,7 @@ test('the open Local Chat X-Ray clears cards and memory details on daemon and SS
     () => act(() => { source.onerror(); }),
   ]) {
     await push({ type: 'change', change: { type: 'item', item: trace('Private title') } });
-    assert.doesNotMatch(root.querySelector('.thread-stream')!.textContent!, /Private title|Live activity marker/);
+    assert.doesNotMatch(root.querySelector('.local-chat-stream')!.textContent!, /Private title|Live activity marker/);
     assert.match(root.querySelector('.thought-xray-card')!.textContent!, /Private title/);
     await act(() => { root.querySelector<HTMLElement>('.thought-xray-recall button')!.click(); });
     await act(() => setImmediate());

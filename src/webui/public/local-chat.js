@@ -16,9 +16,10 @@ function readChatImage(file) {
 }
 
 export function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError, drafts, onDirty, reading, setReading, draftKey = roomId,
-  starter, blocked = false, compact = false, editSender = false, showSender = false, canUpload = true, conversationRef, onInvalid, verifyTarget }) {
+  starter, blocked = false, compact = false, privateName, showSender = false, canUpload = true, conversationRef, onInvalid, verifyTarget }) {
   const saved = drafts.get(draftKey);
-  const [senderName, setSenderName] = useState(saved?.senderName ?? instance.settings?.defaultSenderName ?? '');
+  const [nicknameInput, setSenderName] = useState(saved?.senderName ?? instance.settings?.defaultSenderName ?? '');
+  const senderName = privateName ?? nicknameInput;
   const [speaker, setSpeaker] = useState(saved?.speaker ?? 0);
   const [people, setPeople] = useState(() => saved?.people ?? [
     { senderId: 'alice', senderName: 'Alice' }, { senderId: 'bob', senderName: 'Bob' },
@@ -149,7 +150,6 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
       <${Icon} name="persona" />
       <input type="text" value=${senderName} maxlength="64" disabled=${disabled}
         placeholder=${t('Sender', '昵称')} aria-label=${t('Sender name', '发送者昵称')}
-        onKeyDown=${event => { if (compact && event.key === 'Enter' && !event.isComposing) event.preventDefault(); }}
         onInput=${event => setSenderName(event.currentTarget.value)} />
     </label>`;
   const sendButton = html`<button type="submit" class="primary tiny local-chat-send-btn"
@@ -209,9 +209,9 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
       </div>`)}
     </div>` : null}
     ${compact ? html`
-      ${!group && (editSender ? nickname : (showSender || customName) ? html`<span class="current-sender">
+      ${!group && (showSender || customName) && html`<span class="current-sender">
         ${t('Sending as', '发言人')} · ${senderName.trim() || instance.settings?.defaultSenderName || t('You', '我')}
-      </span>` : null)}
+      </span>`}
       <div class="composer-line">${attachButton}${message}${sendButton}</div>` : html`
     ${message}
     <div class="local-chat-composer-bar">

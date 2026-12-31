@@ -45,11 +45,19 @@ details.record-row > summary:hover, details.record-row[open] > summary { color: 
   grid-template-rows: minmax(0, 1fr); min-height: 0; border-radius: var(--radius-card);
   background: var(--panel); border: 1px solid var(--line); box-shadow: var(--shadow-card); overflow: hidden;
 }
+@media (min-width: 761px) {
+  .conversation-layout:lang(en) { grid-template-columns: clamp(320px, 25%, 350px) minmax(0, 1fr); }
+}
 .conversation-list { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: 1px solid var(--line); }
 .conversation-filters { display: grid; gap: var(--space-field); padding: var(--space-panel) var(--space-group) var(--space-field); border-bottom: 1px solid var(--line); }
 .conversation-filters h1 { font-size: var(--type-heading); line-height: 1.35; margin: 0; }
-.conversation-filters .choice { max-width: 52%; }
-.conversation-filters .choice > select { width: 100%; border-radius: var(--radius-control); font-size: var(--type-caption); min-height: 30px; padding: var(--space-tight) var(--space-control); }
+.new-group-toggle { color: var(--accent); flex: none; padding-inline: var(--space-small); }
+.new-group-toggle[aria-expanded=true] { background: var(--accent-soft); }
+.new-local-group { display: grid; gap: var(--space-control); }
+.new-local-group .row { justify-content: flex-end; }
+.conversation-search { gap: var(--space-compact); }
+.conversation-search .choice { max-width: 48%; flex: none; }
+.conversation-filters .choice > select { width: 100%; border-radius: var(--radius-control); font-size: var(--type-caption); min-height: 38px; padding: var(--space-tight) var(--space-control); }
 .conversation-filters .search-field { width: 100%; min-width: 0; }
 .conversation-filters input { background: var(--panel-2); border-color: transparent; }
 .conversation-types { display: flex; gap: var(--space-small); }
@@ -166,8 +174,9 @@ button.message-card:hover { border-color: var(--accent); }
 .thread-dock .local-chat-speakers .speaker-id { display: none; }
 .thread-dock .speaker-editor summary { margin: 0; }
 .thread-dock .local-chat-identity { margin-top: var(--space-small); }
-.thread-dock .local-chat-sender-pill, .current-sender { align-self: flex-start; margin: var(--space-item) var(--space-field) 0; }
-.current-sender { color: var(--muted); font-size: var(--type-caption); overflow-wrap: anywhere; }
+.thread-nickname { display: grid; gap: var(--space-small); padding-block: var(--space-control); color: var(--muted); font-size: var(--type-caption); }
+.thread-nickname input { min-width: 0; max-width: 22em; }
+.current-sender { display: block; margin: var(--space-item) var(--space-field) 0; color: var(--muted); font-size: var(--type-caption); overflow-wrap: anywhere; }
 .composer-line { display: flex; gap: var(--space-compact); align-items: end; padding: var(--space-compact); }
 .composer-line button { flex: none; width: 42px; height: 42px; min-height: 42px; border-radius: var(--radius-card); padding: 0; }
 .composer-line button .ui-icon { width: 21px; height: 21px; }
@@ -183,7 +192,6 @@ button.message-card:hover { border-color: var(--accent); }
   .thread-head { padding: var(--space-item) var(--space-row); gap: var(--space-compact); }
   .thread-dock { padding: var(--space-control) var(--space-field) var(--space-field); }
   .conversation-filters h1 { font-size: var(--type-lead); }
-  .conversation-filters .choice { max-width: 48%; }
 }
 @media (max-width: 760px) {
   .conversation-workspace .content { padding: 0; }
@@ -208,8 +216,6 @@ button.message-card:hover { border-color: var(--accent); }
   .autonomous-feed .moment-icon { width: 30px; height: 30px; }
   .autonomous-feed .moment .record-row > summary { padding-block: var(--space-field); }
   .conversation-message.joined { margin-top: -4px; }
-  .thread-dock .local-chat-sender-pill { min-width: 0; }
-  .thread-dock .local-chat-sender-pill input { width: 100%; min-width: 0; }
   .thread-body .local-chat-status {
     max-width: calc(100% - 2 * var(--space-item));
     margin-top: var(--space-control);

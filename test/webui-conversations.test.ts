@@ -281,6 +281,47 @@ for (const cause of ['forget', 'database', 'config', 'live']) {
   });
 }
 
+test('a new group uses the selected local account and opens only its returned key, even with matching names', async t => {
+  const second = { instanceId: 'studio', accountId: 'work', enabled: true, defaultRoom: 'main' };
+  const group = { ...room, ...second, key: 'new-key', roomId: 'club', displayName: 'Book club', pinned: false,
+    chatType: 'group', conversationRef: 'local:work:group:club' };
+  const writes: unknown[] = [];
+  let created = false;
+  const { chat, root, window, click } = mount(t, (path, options) => {
+    if (options.method === 'POST') {
+      writes.push([path, JSON.parse(String(options.body))]);
+      created = true;
+      return Response.json({ key: group.key });
+    }
+    if (path.startsWith('/api/conversations?')) return Response.json(created
+      ? { ...list, items: [room, { ...other, displayName: group.displayName }, group] } : list);
+    if (path.startsWith('/api/conversations/new-key/messages')) return Response.json({ revision: 'r', conversation: group, items: [] });
+    return Response.json(history);
+  });
+  const setup = { ...overview.onboarding, localChatInstances: [...overview.onboarding.localChatInstances, second] };
+  await chat({ ...overview, onboarding: setup });
+  await click('.new-group-toggle');
+  const form = root.querySelector('form.new-local-group')!;
+  await act(() => {
+    const account = form.querySelector('select')!;
+    account.options[1]!.selected = true;
+    account.dispatchEvent(new window.Event('change'));
+    const title = form.querySelector('input')!;
+    title.value = '  Book club  ';
+    title.dispatchEvent(new window.Event('input'));
+  });
+  await act(async () => {
+    for (let i = 0; i < 2; i++) form.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await setImmediate();
+  });
+  await act(() => setImmediate());
+  assert.deepEqual(writes, [['/api/apps/studio/local-chat/groups', { accountId: 'work', title: 'Book club' }]]);
+  assert.equal(root.querySelector('.thread-head h2')?.textContent, group.displayName);
+  await act(() => setImmediate());
+  assert.ok(root.querySelector('.thread-dock .local-chat-speakers'));
+  assert.equal(root.querySelector('.local-chat-modal, .new-local-group'), null);
+});
+
 test('the legacy Local Chat fallback is offered only when the directory API is absent', async t => {
   let available = false;
   const { chat, root, click } = mount(t, path => !available || !path.startsWith('/api/conversations?')

@@ -95,6 +95,8 @@ async function run(width, lang, colorScheme) {
     ['owner', txt('I will walk over after work.', '下班后我从河边走过来。')],
     ['resident', rooms[0].snippet.text],
   ];
+  const groupPath = '/api/apps/local_private/local-chat/groups';
+  const groupMessages = [];
   const moments = ['read', 'create', 'diary', 'rest'].map((category, index) => ({
     id: 'private-record-' + index, category, at: now - (index + 1) * 3600000,
     title: [txt('Reading about tides', '读了一篇关于潮汐的文章'), txt('A rainy alley', '雨后的小巷'),
@@ -124,8 +126,18 @@ async function run(width, lang, colorScheme) {
     const reply = (json, status = 200) => route.fulfill({ status, json });
     if (req.method() !== 'GET') {
       writes.push([path, req.postDataJSON()]);
+      if (path === groupPath) {
+        rooms.push({ ...rooms.at(-1), key: 'new-room', roomId: 'new-group', displayName: req.postDataJSON().title,
+          conversationRef: 'local:desk:group:new-group', snippet: null });
+        return reply({ key: 'new-room' });
+      }
       if (path === '/api/apps/local_private/local-chat/uploads') return reply({ token: 'local-photo.png' });
       if (path !== '/api/apps/local_private/local-chat') { failures.push('unexpected write'); return reply({}, 400); }
+      if (req.postDataJSON().roomType === 'group') {
+        const { senderName, text } = req.postDataJSON();
+        groupMessages.push({ id: 'g1', speakerRole: 'peer', at: now, speakerName: senderName, text });
+        return reply({ ok: true, conversation: 'local:desk:group:new-group', roomType: 'group', roomId: 'new-group', messageId: 'g1' });
+      }
       localMessages.push(['owner', req.postDataJSON().text]);
       return reply({ ok: true, conversation: rooms[0].conversationRef, roomType: 'private', roomId: 'main', messageId: 'sent' });
     }
@@ -175,6 +187,7 @@ async function run(width, lang, colorScheme) {
       return reply({ code: 'revision_mismatch' }, 409);
     }
     if (room.key === slow) { stalled(); await release.promise; }
+    if (room.key === 'new-room') return reply({ revision, conversation: room, items: groupMessages });
     if (home && room.key === 'home') return reply({ revision, conversation: room, items: [
       { id: 'm1', speakerRole: 'resident', at: now, delivery: { status: 'success' },
         media: [{ kind: 'drawing', available: true, url: thumbnail }] },
@@ -378,10 +391,10 @@ async function run(width, lang, colorScheme) {
     await page.locator('.thread-head summary').press('Enter');
     await page.locator('.message-record time').first().waitFor();
     assert.equal(await page.locator('.message-record time').count(), localMessages.length);
+    assert.equal(await page.locator('.thread-head > button').count(), 3); // Back, search, X-Ray
+    const nickname = page.getByLabel(txt('My nickname in this chat', '我在本次对话中的昵称'));
+    await nickname.fill('Sunny');
     await page.locator('.thread-head summary').press('Space');
-    await page.locator('.sender-toggle').click();
-    await dock.locator('input[type=text]').fill('Sunny');
-    await page.locator('.sender-toggle').click();
     await visible(txt('Sending as', '发言人') + ' · Sunny');
     await input.fill('First');
     await input.press('Shift+Enter');
@@ -390,9 +403,9 @@ async function run(width, lang, colorScheme) {
     await input.fill('More words '.repeat(80));
     assert.ok((await input.boundingBox()).height <= 168);
     await input.fill('');
-    await page.locator('.sender-toggle').click();
-    await dock.locator('input[type=text]').fill(txt('Sky', '云舟'));
-    await page.locator('.sender-toggle').click();
+    await page.locator('.thread-head summary').press('Enter');
+    await nickname.fill(txt('Sky', '云舟'));
+    await page.locator('.thread-head summary').press('Space');
     assert.equal((await dock.boundingBox()).height, initialHeight);
     if (mobile) await back();
     await row(5).click();
@@ -479,6 +492,33 @@ async function run(width, lang, colorScheme) {
     await page.locator('.conversation-bubble').filter({ hasText: 'draft only' }).waitFor();
     assert.equal(writes.length, 2);
     assert.equal(writes[1][1].roomId, 'main');
+    await input.fill('private draft');
+    if (mobile) await back();
+    const newGroup = page.getByRole('button', { name: txt('New local group', '新建本地群聊') });
+    const groupName = page.getByLabel(txt('Group name', '群聊名称'), { exact: true });
+    await newGroup.click();
+    await groupName.press('Escape');
+    assert.equal(writes.length, 2);
+    await newGroup.click();
+    await groupName.fill('果园小组');
+    await capture('new-group');
+    await groupName.press('Enter');
+    await page.locator('.thread-head').getByText('果园小组').waitFor();
+    await dock.locator('.local-chat-speakers button').nth(1).click();
+    assert.equal(await page.locator('.local-chat-modal, .thread-nickname').count(), 0);
+    assert.equal(await input.inputValue(), '');
+    assert.deepEqual(writes[2], [groupPath, { accountId: 'desk', title: '果园小组' }]);
+    await capture('group');
+    await dock.locator('input[name=addressed]').check();
+    await input.fill('Hello');
+    await input.press('Enter');
+    await page.locator('.conversation-bubble').filter({ hasText: 'Hello' }).waitFor();
+    assert.deepEqual(writes[3][1], { roomId: 'new-group', roomType: 'group', senderId: 'bob', senderName: 'Bob', text: 'Hello', addressed: true });
+    if (mobile) await back();
+    await row(0).click();
+    await input.waitFor();
+    assert.equal(await input.inputValue(), 'private draft');
+    await input.fill('');
     if (mobile) await back();
     await row(3).click();
     await page.locator('.thread-readonly').waitFor();

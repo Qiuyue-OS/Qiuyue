@@ -36,10 +36,10 @@ export function numberedFields(label, values = []) {
 
 // Named disclosure groups let the browser keep one record open per list.
 // Keep actions and message bodies outside the summary so they never toggle it.
-export function TechnicalDetails({ fields, children, summary, group, onExpand, class: extra = '' }) {
+export function TechnicalDetails({ fields, children, beforeFields, summary, group, onExpand, class: extra = '' }) {
   const [open, setOpen] = useState(false);
   const rows = fields.filter(([, value]) => typeof value === 'string' && value);
-  if (!rows.length && !children) return null;
+  if (!rows.length && !children && !beforeFields) return null;
   const keepSelection = event => {
     const selection = window.getSelection?.();
     if (event.detail && selection && !selection.isCollapsed && event.currentTarget.contains(selection.anchorNode)) {
@@ -53,6 +53,7 @@ export function TechnicalDetails({ fields, children, summary, group, onExpand, c
     }}>
     <summary onClick=${group ? keepSelection : undefined}>${summary ?? t('Technical details', '技术详情')}</summary>
     ${open ? html`<div class="tech-fields">
+      ${beforeFields}
       ${rows.map(([label, value]) => html`<${TechnicalField} key=${label} label=${label} value=${value} />`)}
       ${children}
     </div>` : null}

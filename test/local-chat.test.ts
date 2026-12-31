@@ -717,6 +717,45 @@ async function localWebUi(t: TestContext) {
   return { origin, path, request, store, host, frames, manager, config, configPath, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
 }
 
+test('creating a named local group opens an empty conversation without publishing a message', async t => {
+  const { request, path, store, manager, frames, configPath } = await localWebUi(t);
+  const endpoint = path + '/groups';
+  const body = { accountId: 'desk', title: '  周末读书会  ' };
+  assert.equal((await request(endpoint, body, { Authorization: '' })).status, 401);
+  assert.equal((await request(endpoint, { ...body, accountId: 'other' })).status, 409);
+  assert.equal((await request(endpoint, { ...body, title: ' ' })).status, 400);
+  assert.equal((await request(endpoint, { ...body, title: 'a'.repeat(65) })).status, 400);
+  const created = await request(endpoint, body);
+  assert.equal(created.status, 200);
+  const { key } = await created.json();
+  assert.ok(key);
+  assert.equal(frames.filter(frame => frame.includes('create_group') && frame.includes('--expect-binding')).length, 1);
+  assert.equal(allEvents(store).length, 0);
+  assert.equal((await manager.reload('local_main')).status, 'done');
+  const groups = async () => (await (await request('/api/conversations?platform=local&type=group&q=读书')).json()).items;
+  const [group] = await groups();
+  assert.equal(group.key, key);
+  assert.equal(group.displayName, '周末读书会');
+  assert.equal(group.capabilities.canSend, true);
+  assert.equal(group.snippet, null);
+  const history = async () => (await request('/api/conversations/' + key + '/messages')).json();
+  assert.deepEqual((await history()).items, []);
+  assert.equal((await history()).conversation.displayName, group.displayName);
+  const sent = await request(path, { roomId: group.roomId, roomType: 'group', senderId: 'bob', senderName: 'Bob', text: 'Hi' });
+  assert.equal((await sent.json()).conversation, group.conversationRef);
+  assert.equal(allEvents(store)[0]!.source?.conversationName, group.displayName);
+  assert.equal((await history()).items[0].speakerName, 'Bob');
+  assert.deepEqual((await groups()).map((item: any) => item.key), [key]);
+  assert.equal((await (await request('/api/life')).json()).messages.length, 0);
+  const second = await (await request(endpoint, body)).json();
+  assert.notEqual(second.key, key);
+  const raw = JSON.parse(readFileSync(configPath, 'utf8'));
+  raw.apps.local_main.accountId = 'changed';
+  writeFileSync(configPath, JSON.stringify(raw));
+  assert.equal((await request(endpoint, { ...body, accountId: 'changed' })).status, 409);
+  assert.deepEqual(await groups(), []);
+});
+
 test('welcome and default away time follow only the primary Local Chat participant', async t => {
   const { request, host, store } = await localWebUi(t);
   const welcome = async () => (await request('/api/life/welcome')).json();

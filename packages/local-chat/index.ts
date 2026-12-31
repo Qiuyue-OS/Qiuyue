@@ -87,7 +87,9 @@ type RoomType = 'private' | 'group';
 interface RoomMeta {
   roomType: RoomType;
   createdAt: number;
+  accountId?: string;
   title?: string;
+  empty?: boolean;
 }
 
 export interface LocalChatMessage {
@@ -768,6 +770,10 @@ export function createLocalChatApp(): AppDefinition {
         roomsMeta.set(roomId, { roomType, createdAt });
         saveRooms();
       };
+      const roomTitle = (roomId: string) => {
+        const room = roomsMeta.get(roomId);
+        return room?.accountId === accountId ? room.title : undefined;
+      };
       const resolveRoomType = (roomId: string, requested?: unknown): RoomType => {
         const known = roomsMeta.get(roomId)?.roomType;
         if (requested !== undefined && requested !== 'private' && requested !== 'group') {
@@ -925,6 +931,12 @@ export function createLocalChatApp(): AppDefinition {
 
       const appendMessage = (message: LocalChatMessage): void => {
         rememberRoom(message.roomId, message.roomType ?? 'private', message.at);
+        // The conversation directory now has an event or a send receipt.
+        const room = roomsMeta.get(message.roomId);
+        if (room?.empty && room.accountId === accountId) {
+          delete room.empty;
+          saveRooms();
+        }
         const current = readMessages(false);
         const next = [...current, message];
         const trimmed = next.length > settings.maxHistory ? next.slice(next.length - settings.maxHistory) : next;
@@ -1208,6 +1220,16 @@ export function createLocalChatApp(): AppDefinition {
         },
       });
 
+      // Opening a group does not publish a message or wake the resident.
+      ctx.manage?.('create_group', (args: Record<string, unknown>) => {
+        const title = typeof args?.title === 'string' ? args.title.trim() : '';
+        if (!title || title.length > 64 || /[\x00-\x1f]/.test(title)) throw new Error('Invalid group name.');
+        const roomId = 'group_' + randomUUID();
+        roomsMeta.set(roomId, { roomType: 'group', accountId, title, createdAt: Date.now(), empty: true });
+        try { saveRooms(); } catch (error) { roomsMeta.delete(roomId); throw error; }
+        return { roomId };
+      });
+
       // Operator-only incoming social message bridge (strictly an ordinary social request, NOT runtime control; ADR-0003).
       ctx.manage?.('send', (args: Record<string, unknown> = {}): LocalChatManageSendResult => {
         if (!isPlainObject(args)) {
@@ -1277,7 +1299,7 @@ export function createLocalChatApp(): AppDefinition {
               ...(images.length ? { images } : {}),
             },
             conversation: { type: roomType, id: roomId },
-            conversationName: roomId,
+            conversationName: roomTitle(roomId) ?? roomId,
             actor: senderId,
             actorName: senderName,
             messageId,

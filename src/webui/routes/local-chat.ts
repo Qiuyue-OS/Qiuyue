@@ -3,8 +3,10 @@ import { lstatSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setPrivateMode } from '../../platform-io.js';
 import { dirname, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { appInstanceBinding } from '../../app-manager.js';
 import { createConfigAppRegistry } from '../../config.js';
 import { readSetting } from '../../store/queries.js';
+import { encodeConversationKey } from '../conversations-life.js';
 import {
   BinaryMedia,
   LOCAL_VOICE_REF_RE,
@@ -92,6 +94,31 @@ export function registerLocalChat(routes: Routes, ctx: LocalChatContext) {
       typeof raw.appsDataDirectory === 'string' && raw.appsDataDirectory.trim() ? raw.appsDataDirectory : 'data/apps');
     return { instanceId, entry, root, config, raw };
   };
+
+  routes.on('POST', '/api/apps/:instanceId/local-chat/groups', async ({ params, body }) => {
+    const { instanceId, entry, config } = localChat(params[0]!);
+    const accountId = config?.apps[instanceId]?.accountId;
+    if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    if (!title || title.length > 64 || /[\x00-\x1f]/.test(title)) throw new HttpError(400, 'Invalid group name.');
+    if (!config || !accountId || accountId !== body.accountId) throw new HttpError(409, 'Local Chat account changed.');
+    try {
+      const result = await ctx.callDaemon({
+        args: ['apps', 'manage', '--expect-app', entry.id, '--expect-binding', appInstanceBinding(config, instanceId),
+          instanceId, 'create_group', JSON.stringify({ title })],
+      });
+      if (!isPlainObject(result) || typeof result.roomId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(result.roomId)) {
+        throw new HttpError(502, 'Invalid Local Chat group.');
+      }
+      return { key: encodeConversationKey(['local', instanceId, accountId, 'group', result.roomId]) };
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('Unknown management command "create_group"')) {
+        throw new HttpError(501, 'Update and reload Local Chat to create groups.');
+      }
+      if (isDaemonOfflineError(error)) throw new HttpError(503, 'The daemon is offline.');
+      rethrowManageConflict(error);
+    }
+  });
 
   routes.on('POST', '/api/apps/:instanceId/local-chat/uploads', ({ params, body }) => {
     const { root, instanceId } = localChat(params[0]!);

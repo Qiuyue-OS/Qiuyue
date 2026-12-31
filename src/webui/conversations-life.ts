@@ -573,6 +573,20 @@ function readPeerNickname(db: DatabaseSync, inst: ConfiguredChatInstance, peerRe
   return typeof row?.nickname === 'string' ? row.nickname.trim() : undefined;
 }
 
+// Only operator-created, named groups have a directory entry before their
+// first message. Historical room types alone must not resurface deleted chats.
+function namedLocalGroups(db: DatabaseSync, inst: ConfiguredChatInstance) {
+  type Group = { roomType: string; accountId: string; title: string; createdAt: number; empty?: boolean };
+  const groups = new Map<string, Group>();
+  if (inst.appId !== DEFAULT_LOCAL_CHAT_APP_ID) return groups;
+  const rooms = readSetting<Record<string, Group>>(db, `app:${inst.instanceId}:roomsMeta`);
+  for (const [id, room] of Object.entries(rooms ?? {})) {
+    if (room?.roomType === 'group' && room.accountId === inst.accountId && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
+      && typeof room.title === 'string' && room.title && Number.isFinite(room.createdAt)) groups.set(id, room);
+  }
+  return groups;
+}
+
 function resolveConversationNames(
   db: DatabaseSync,
   chatRef: string,
@@ -580,8 +594,9 @@ function resolveConversationNames(
   chatType: ConversationType,
   roomId: string,
   secrets: readonly string[],
+  groupTitle?: string,
 ): { displayName: string | null; peerRef?: string } {
-  let rawName = readConversationName(db, chatRef)?.trim();
+  let rawName = groupTitle ?? readConversationName(db, chatRef)?.trim();
   let peerRef: string | undefined;
   if (inst.platform !== 'local' && chatType === 'private') {
     if (!rawName || rawName === roomId) rawName = readScopedExternalDmPeerName(db, chatRef, inst);
@@ -730,6 +745,10 @@ export function listConversationsReadOnly(
       for (const row of actionRoomsStmt.all(prefix, upper)) {
         if (typeof row.ref === 'string') refs.add(row.ref);
       }
+      const groups = namedLocalGroups(db, inst);
+      for (const [id, room] of groups) {
+        if (room.empty === true) refs.add(conversationRef(inst, 'group', id));
+      }
       if (inst.platform === 'local' && inst.defaultRoom) {
         refs.add(conversationRef({ platform: inst.platform, accountId: inst.accountId }, 'private', inst.defaultRoom));
       }
@@ -766,12 +785,13 @@ export function listConversationsReadOnly(
           }
         }
 
-        if (!latestEv && !latestAct && !isPinned) continue;
+        const group = parsed.type === 'group' ? groups.get(parsed.id) : undefined;
+        if (!latestEv && !latestAct && !isPinned && group?.empty !== true) continue;
 
-        const { displayName, peerRef } = resolveConversationNames(db, ref, inst, parsed.type, parsed.id, secrets);
+        const { displayName, peerRef } = resolveConversationNames(db, ref, inst, parsed.type, parsed.id, secrets, group?.title);
 
         const project = conversationProjector(db, ref, inst, config, secrets);
-        let lastAt: number | null = null;
+        let lastAt: number | null = group?.createdAt ?? null;
         let snippet: ConversationSnippet | null = null;
         const evAt = latestEv ? Number(latestEv.at) : -1;
         const actAt = latestAct ? Number(latestAct.created_at) : -1;
@@ -962,7 +982,8 @@ export function readConversationMessagesReadOnly(
       }
     }
 
-    const { displayName, peerRef } = resolveConversationNames(db, chatRef, inst, chatType, roomId, secrets);
+    const group = chatType === 'group' ? namedLocalGroups(db, inst).get(roomId) : undefined;
+    const { displayName, peerRef } = resolveConversationNames(db, chatRef, inst, chatType, roomId, secrets, group?.title);
     const project = conversationProjector(db, chatRef, inst, config, secrets);
     // Per-request, strictly scoped actor-name cache (including negative cache).
     // Created and discarded within this single read snapshot; NEVER shared across requests/sessions/forgets.

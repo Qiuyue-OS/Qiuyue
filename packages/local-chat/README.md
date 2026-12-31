@@ -65,11 +65,11 @@ Start the WebUI (`npm start -- webui --config config.json`) and add an instance 
 
 ## Try it in the WebUI
 
-With the daemon running, open **Apps → Local Chat → View**.
+With the daemon running, open **Conversations**. If upgrading, first update and reload `local-chat` to version 1.1.0 or later in **Apps & accounts**.
 
-1. In `main`, choose, drop or paste a picture. Tell the Agent about a small preference. You can send images without a caption.
-2. Switch to `lounge` and ask a follow-up. Both private rooms use the same memory.
-3. Choose **+ New simulated group**. Switch between Alice, Bob and Me, or edit their names and distinct sender IDs. Send a few lines with **@Mention** off, then switch it on and ask a question.
+1. Open the pinned private chat. Select its title to temporarily change your nickname. Send a message or choose, drop or paste an image.
+2. Select **New local group** in the conversation list. Choose an account if you have several, enter a name and select **Create group**. The empty group stays in the list without sending a message.
+3. Above the composer, switch between Alice, Bob and Me, or edit their names and distinct sender IDs. Send a few lines with **@Mention** off, then switch it on and ask a question.
 4. Open **Thought X-Ray** for up to five recent thoughts across rooms. Inspect spontaneous recall, active habits, practices, impressions, pursuits, tools and newly written memories. Select a memory title for its evidence. The drawer uses structured summaries and omits model reasoning, raw tool arguments and image bytes.
 
 Group chatter waits for `limits.groupDebounceMs` or `limits.groupMaxDelayMs`. A completed thought may stay silent. Rest holds ordinary group messages for a later `rest_backlog`. An addressed message can preempt an unfinished decision in an Engaged Conversation. The status distinguishes silence, pause, an error and an unconfirmed action. Verify uncertain outcomes before retrying.

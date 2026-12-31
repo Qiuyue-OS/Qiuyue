@@ -8,7 +8,7 @@ import { MessagePart } from '../message-part.js';
 import { useUnsavedChanges } from '../navigation.js';
 import { useCurrentLive, useForgetRevision } from './chronicle.js';
 import { runtimeState } from '../runtime-state.js';
-import { AppViewModal, buildLocalChatInstance } from './apps.js';
+import { buildLocalChatInstance } from './apps.js';
 import { LocalChatComposer, ReplyStatus, ThoughtXray, useChatScroll } from '../local-chat.js';
 import { computeRoomReplyStatus } from '../reply-status.js';
 import { MemoryDetailModal } from '../memory-modals.js';
@@ -85,12 +85,20 @@ function describe(room, platform, identity, roomNumbers, duplicated) {
   return { room, title, resident, group, platform, meta };
 }
 
+function localAccounts(onboarding) {
+  const accounts = new Map();
+  for (const item of onboarding.localChatInstances) {
+    if (item.enabled && item.accountId) accounts.set(item.accountId, accounts.has(item.accountId) ? null : item);
+  }
+  return [...accounts.values()].filter(Boolean);
+}
+
 function localTarget(overview, room) {
   if (room.platform !== 'local' || room.readOnly !== false || room.capabilities?.canSend !== true
     || !['private', 'group'].includes(room.chatType) || !/^[a-zA-Z0-9_-]{1,64}$/.test(room.roomId)) return null;
   const instance = buildLocalChatInstance(overview.onboarding, room.instanceId);
   if (!instance || instance.accountId !== room.accountId
-    || overview.onboarding.localChatInstances.filter(i => i.enabled && i.accountId === room.accountId).length !== 1) return null;
+    || !localAccounts(overview.onboarding).some(i => i.instanceId === instance.instanceId)) return null;
   return instance;
 }
 
@@ -107,35 +115,98 @@ function ConversationsHeading() {
   return html`<${PageTitle}>${t('Conversations', '对话')}<//>`;
 }
 
+function NewLocalGroup({ accounts, locked, setCreating, cancel, created }) {
+  const [title, setTitle] = useState('');
+  const [id, setId] = useState(accounts[0].instanceId);
+  const [error, setError] = useState('');
+  const account = accounts.find(item => item.instanceId === id);
+  const pending = useRef(null);
+  const name = useRef(null);
+  useLayoutEffect(() => {
+    name.current?.focus();
+    return () => pending.current?.abort();
+  }, []);
+  const submit = async event => {
+    event.preventDefault();
+    if (!account || !title.trim() || locked || pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setCreating(true);
+    setError('');
+    try {
+      const result = await api(`/api/apps/${encodeURIComponent(id)}/local-chat/groups`, {
+        method: 'POST', signal: controller.signal, sensitive: true,
+        body: { accountId: account.accountId, title: title.trim() },
+      });
+      if (!nonempty(result?.key)) throw new Error();
+      if (!controller.signal.aborted) created(result.key);
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(failure.status === 501
+        ? t('Update and reload Local Chat in Apps & accounts to create groups.', '请在「应用与账号」更新并重载本地对话后再建群。')
+        : t('Could not confirm creation. Check the conversation list before trying again.', '未能确认建群结果，请先查看会话列表再重试。'));
+    } finally {
+      pending.current = null;
+      setCreating(false);
+    }
+  };
+  return html`<form class="new-local-group" onSubmit=${submit}
+    onKeyDown=${event => { if (!locked && event.key === 'Escape' && !event.isComposing) cancel(); }}>
+    ${accounts.length > 1 && html`<${Choice} mode="search" compact disabled=${locked} value=${id}
+      aria-label=${t('Local account', '本地账号')} onChange=${event => setId(event.currentTarget.value)}>
+      ${accounts.map(item => html`<option key=${item.instanceId} value=${item.instanceId}>${item.accountId}</option>`)}
+    <//>`}
+    <input type="text" ref=${name} maxlength="64" autocomplete="off" value=${title} disabled=${locked}
+      aria-label=${t('Group name', '群聊名称')} placeholder=${t('Group name', '群聊名称')}
+      onInput=${event => setTitle(event.currentTarget.value)} />
+    ${error && html`<div role="alert" class="error small">${error}</div>`}
+    <div class="row">
+      <button type="button" class="ghost tiny" disabled=${locked} onClick=${cancel}>${t('Cancel', '取消')}</button>
+      <button type="submit" class="primary tiny" disabled=${locked || !title.trim() || !account}>${t('Create group', '创建群聊')}</button>
+    </div>
+  </form>`;
+}
+
 function ConversationList({ showHeading, filters, update, platforms, rows, selected, select, data, drafts, identity, locked,
-  listRef, onOpenLocalChat, localReady }) {
+  listRef, onOpenLocalChat, localReady, accounts, setCreating, created }) {
   const { q, type, platform } = filters;
   const filtered = q || type !== 'all' || platform !== 'all';
+  const [adding, setAdding] = useState(false);
+  const trigger = useRef(null);
+  const canAdd = accounts.length > 0 && Boolean(data.page);
+  const cancel = () => { setAdding(false); trigger.current?.focus(); };
   return html`<aside class="conversation-list" aria-label=${t('Conversations', '对话')}>
     <div class="conversation-filters">
-      <div class="row between">
+      <div class="row between wrap">
         ${showHeading && html`<${ConversationsHeading} />`}
+        ${canAdd && html`<button class="ghost tiny new-group-toggle" type="button" ref=${trigger}
+          disabled=${locked} aria-expanded=${adding} onClick=${() => setAdding(!adding)}>
+          <${Icon} name="plus" />${t('New local group', '新建本地群聊')}
+        </button>`}
+      </div>
+      ${adding && canAdd ? html`<${NewLocalGroup} accounts=${accounts} locked=${locked} setCreating=${setCreating}
+        cancel=${cancel} created=${key => { setAdding(false); created(key); }} />` : html`
+      <div class="row conversation-search">
+        <label class="search-field"><${Icon} name="search" />
+          <input type="search" maxlength="100" autocomplete="off" value=${q} disabled=${locked}
+            aria-label=${t('Find conversations', '搜索会话')} placeholder=${t('Search', '搜索会话')}
+            onInput=${event => update({ ...filters, q: event.currentTarget.value })} />
+        </label>
         <${Choice} mode="search" compact value=${platform} aria-label=${t('Platform', '筛选平台')} disabled=${locked}
           onChange=${e => update({ ...filters, platform: e.currentTarget.value })}>
           <option value="all">${t('All platforms', '全部平台')}</option>
           ${platforms.map(item => html`<option key=${item.platform} value=${item.platform}>${platformName(item)}</option>`)}
         <//>
       </div>
-      <label class="search-field"><${Icon} name="search" />
-        <input type="search" maxlength="100" autocomplete="off" value=${q} disabled=${locked}
-          aria-label=${t('Find conversations', '搜索会话')} placeholder=${t('Find conversations', '搜索会话')}
-          onInput=${event => update({ ...filters, q: event.currentTarget.value })} />
-      </label>
       <div class="conversation-types" role="group" aria-label=${t('Chat type', '会话类型')}>
         ${['all', 'private', 'group'].map(id => html`<button key=${id} class="ghost" type="button" aria-pressed=${type === id}
           disabled=${locked} onClick=${() => update({ ...filters, type: id })}>${id === 'all' ? t('All', '全部') : chatType(id)}</button>`)}
-      </div>
+      </div>`}
     </div>
     <div ref=${listRef} class="conversation-rows">
       ${!data.page ? html`<${ReadNotice} error=${data.error} retry=${data.reload} />` : rows.length ? rows.map(row => {
         const { room, title, meta } = row;
         return html`<button key=${room.key} type="button" class="conversation-row" aria-pressed=${selected === room.key}
-          disabled=${locked} onClick=${() => select(room.key)}>
+          disabled=${locked} onClick=${() => { setAdding(false); select(room.key); }}>
           <${Face} name=${title} resident=${row.resident} group=${row.group} room=${room} />
           <span class="conversation-lines">
             <span class="conversation-title"><strong dir="auto">${title}</strong>
@@ -311,21 +382,20 @@ function Message({ onPerson, item, previous, identity, group, room, compactNames
 
 const defaults = { q: '', platform: 'all', type: 'all' };
 
-function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focusHeader, row, revision, back, overview, live, refresh, reloadList, drafts, positions, identity,
+function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focusHeader, row, revision, back, overview, live, reloadList, drafts, positions, identity,
   onDirty, locks, invalidate, loaded }) {
   const { title, meta, room, platform } = row;
   const group = useId();
   const info = useId();
   const [xray, setXray] = useState(false);
-  const [manage, setManage] = useState(false);
   const [inspecting, setInspecting] = useState(false);
-  const [editSender, setEditSender] = useState(false);
+  const [privateName, setPrivateName] = useState(() => drafts.get(draftKey(room))?.senderName);
   const [memoryId, setMemoryId] = useState('');
   const [error, setError] = useState('');
   const [sent, setSent] = useState(null);
   const header = useRef(null);
   const { sending, reading } = locks;
-  const locked = sending || reading;
+  const locked = sending || reading || locks.blocked;
   // A fresh thread can mount before a previous editor receives its receipt.
   const pendingAtEntry = useRef(sending);
   if (!sending) pendingAtEntry.current = false;
@@ -395,14 +465,21 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
     ...(item.parts ?? []).flatMap(part => [part.kind === 'mention' && part.id ? '@' + part.id : part.id, part.name]),
     ...(item.cards ?? []).flatMap(card => [card.source, card.title, card.description])].some(text =>
     text?.toLowerCase().includes(query.trim().toLowerCase()))) : items;
+  const nickname = canChat && !row.group && !preview && html`<label class="thread-nickname">
+    ${t('My nickname in this chat', '我在本次对话中的昵称')}
+    <input type="text" maxlength="64" autocomplete="off" disabled=${locked}
+      value=${privateName ?? instance.settings.defaultSenderName} placeholder=${instance.settings.defaultSenderName || t('You', '我')}
+      onInput=${event => setPrivateName(event.currentTarget.value)} />
+  </label>`;
   return html`<section data-primary-chat=${primaryChat && !preview ? '' : undefined} class=${`conversation-thread${xray && canInspect ? ' inspecting' : ''}`} aria-label=${title}>
     ${!preview && html`<header class="thread-head">
       <button class="icon ghost conversation-back" aria-label=${t('Back to conversations', '返回对话列表')}
         disabled=${locked} onClick=${back}><${Icon} name="previous" /></button>
       <${Face} name=${title} resident=${row.resident} group=${row.group} room=${room} />
       <div class="conversation-lines" ref=${header} tabindex="-1"
-        title=${t('Conversation details, timestamps and receipts', '对话信息、消息时间与回执')}>
-        <${TechnicalDetails} group=${info} onExpand=${setInspecting}
+        title=${nickname ? t('My nickname, conversation details and receipts', '我的昵称、对话信息与回执')
+          : t('Conversation details, timestamps and receipts', '对话信息、消息时间与回执')}>
+        <${TechnicalDetails} group=${info} onExpand=${setInspecting} beforeFields=${nickname}
           summary=${html`${mobileThread ? html`<h1 tabindex="-1" dir="auto" onKeyDown=${keepHeadingClosed}>${title}</h1>` : html`<h2 dir="auto">${title}</h2>`}<small>${meta}</small>`}
           fields=${[[t('Instance', '实例标识'), room.instanceId], [t('Account', '账号标识'), room.accountId],
             [t('Conversation', '会话标识'), room.conversationRef]]} />
@@ -413,12 +490,6 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
         aria-label=${t('Thought X-Ray', '思考透视')} onClick=${() => setXray(!xray)}>
         <${Icon} name="pulse" /><span>${t('Thought X-Ray', '思考透视')}</span>
       </button>`}
-      ${canChat && !row.group && html`<button class="icon ghost sender-toggle" type="button" disabled=${locked}
-        aria-expanded=${editSender} title=${t('Sender name', '发送者昵称')} aria-label=${t('Sender name', '发送者昵称')}
-        onClick=${() => { setXray(false); setEditSender(!editSender); }}><${Icon} name="persona" /></button>`}
-      ${canChat && html`<button class="icon ghost" type="button" disabled=${locked}
-        title=${t('Local rooms and group simulation', '本地房间与模拟群聊')} aria-label=${t('Local rooms and group simulation', '本地房间与模拟群聊')}
-        onClick=${() => setManage(true)}><${Icon} name="people" /></button>`}
     </header>`}
     <div class="thread-body">
       ${search && html`<input type="search" class="thread-search" autoFocus value=${query}
@@ -435,25 +506,25 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
               ${shown.length ? shown.map((item, index) => html`<${Message} onPerson=${onPerson} key=${item.id} item=${item} previous=${shown[index - 1]}
                 identity=${identity} group=${group} room=${room} compactNames=${compactNames} inspecting=${inspecting} />`)
                 : preview ? html`<p class="muted">${t(`Say hello to ${identity}.`, `和${identity}打个招呼吧。`)}</p>`
-                : html`<div class="read-notice">${query ? t('No matches in loaded messages', '已加载的消息中没有匹配内容') : t('No messages yet', '暂无消息')}</div>`}
+                : html`<div class="read-notice">${query ? t('No matches in loaded messages', '已加载的消息中没有匹配内容')
+                  : canChat && row.group ? t(`Switch speakers below to chat with ${identity} as different group members.`, `在下方切换发言人，扮演不同群友和${identity}聊天。`)
+                  : t('No messages yet', '暂无消息')}</div>`}
             </div>
           </div>
           ${scroll.away && html`<button class="thread-latest tiny" onClick=${scroll.latest}>↓ ${t('Latest', '回到最新')}</button>`}
         </div>`}
       ${pendingAtEntry.current ? html`<p class="read-notice" role="status">${t('Waiting for the send result…', '正在等待发送结果…')}</p>`
         : canChat ? html`<div class="thread-dock">
-        <${LocalChatComposer} compact starter=${discussion?.starter} editSender=${editSender} showSender=${!compactNames} roomId=${room.roomId} group=${row.group} instance=${instance}
+        <${LocalChatComposer} compact starter=${discussion?.starter} privateName=${privateName} showSender=${!compactNames} roomId=${room.roomId} group=${row.group} instance=${instance}
           draftKey=${draftKey(room)} drafts=${drafts} onDirty=${onDirty} ...${locks}
           canUpload=${room.capabilities.canUpload === true} conversationRef=${room.conversationRef} verifyTarget=${verifyTarget}
-          blocked=${manage} onInvalid=${invalidate} onSent=${sentMessage} error=${error} setError=${setError} />
+          onInvalid=${invalidate} onSent=${sentMessage} error=${error} setError=${setError} />
       </div>` : page ? html`<footer class="thread-readonly"><${Icon} name="memory" />
         ${instance ? t('Start the service to chat', '启动服务后即可聊天') : t(`Read only · ${platform}`, `仅供查看 · ${platform}`)}
       </footer>` : null}
     </div>
     ${canInspect && xray && html`<${ThoughtXray} live=${live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />`}
     ${inspectingLive && memoryId && html`<${MemoryDetailModal} id=${memoryId} onSelectMemory=${setMemoryId} onClose=${() => setMemoryId('')} />`}
-    ${canChat && manage && html`<${AppViewModal} instance=${instance} overview=${overview} live=${live} refresh=${refresh}
-      onClose=${() => { setManage(false); reloadList(); }} />`}
   </section>`;
 }
 
@@ -512,11 +583,13 @@ function DraftScope({ stale, draftSession: session, ...props }) {
     locks=${{ sending, setSending, reading, setReading }} />`;
 }
 
-function Directory({ preview, discussion, onPerson, overview, live, refresh, subtab, onOpenLocalChat, invalidate, loaded, preferences,
+function Directory({ preview, discussion, onPerson, overview, live, subtab, onOpenLocalChat, invalidate, loaded, preferences,
   drafts, onDirty, checkDrafts, locks }) {
   const [filters, update] = useState(preferences.filters);
   const [choice, choose] = useState(preferences.choice);
-  const locked = locks.sending || locks.reading;
+  const [creating, setCreating] = useState(false);
+  const [createdKey, setCreatedKey] = useState('');
+  const locked = locks.sending || locks.reading || creating;
   const positions = useRef(new Map()).current;
   const roomNumbers = useRef(new Map()).current;
   const listRef = useRef(null);
@@ -531,7 +604,7 @@ function Directory({ preview, discussion, onPerson, overview, live, refresh, sub
     ? { platform: 'local', type: 'private', limit: String(overview.onboarding.localChatInstances.length) } : { platform, type, limit: '40' });
   if (q.trim()) params.set('q', q.trim());
   const data = useProjection({
-    path: '/api/conversations?' + params, overview, delay: q ? 180 : 0,
+    path: '/api/conversations?' + params, overview, delay: q ? 180 : 0, generation: createdKey,
     validate: page => Array.isArray(page.platforms) && page.platforms.every(item => nonempty(item?.platform))
       && page.items.every(room => validConversation(room) && (room.lastAt == null || validTime(room.lastAt)))
       && new Set(page.items.map(room => room.key)).size === page.items.length,
@@ -562,8 +635,16 @@ function Directory({ preview, discussion, onPerson, overview, live, refresh, sub
     if (previous.current && !mobileThread) listRef.current?.querySelector('[aria-pressed=true]')?.focus?.({ preventScroll: true });
     previous.current = mobileThread;
   }, [mobileThread]);
-  const select = key => {
-    if (locked) return;
+  const select = (key, justCreated = false) => {
+    if (locked && !justCreated) return;
+    if (justCreated) {
+      // Supersede any pre-creation poll and reveal the new group even if
+      // the current search or platform filter would hide it.
+      preferences.filters = defaults;
+      update(defaults);
+      setCreatedKey(key);
+      if (listRef.current) listRef.current.scrollTop = 0;
+    }
     preferences.choice = key;
     choose(key);
     if (narrow) location.hash = '#/conversations/thread';
@@ -593,10 +674,11 @@ function Directory({ preview, discussion, onPerson, overview, live, refresh, sub
     return () => window.removeEventListener('qiuyue:open-private-chat', openPrimary);
   }, [preview, locked]);
   const localReady = primary && runtimeState(overview, live).ready;
+  const accounts = localReady && !preview ? localAccounts(overview.onboarding) : [];
   const detail = Boolean(open);
   // Check before the list is hidden. On a phone the thread heading replaces
   // the focused list heading when a deep link finishes loading.
-  const focusHeader = document.activeElement?.matches?.('.conversation-row')
+  const focusHeader = (choice && choice === createdKey) || document.activeElement?.matches?.('.conversation-row')
     || (mobileThread && document.activeElement?.matches?.('.conversation-filters h1'));
   if (preview && !detail) return data.page
     ? html`<a href="#/apps">${t('Check Local Chat settings', '检查本地对话设置')}</a>`
@@ -604,12 +686,13 @@ function Directory({ preview, discussion, onPerson, overview, live, refresh, sub
   return html`<div class=${preview ? 'now-preview' : `conversation-layout${detail ? ' has-detail' : ''}`}>
     ${!preview && html`<${ConversationList} showHeading=${!mobileThread || !detail} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
       selected=${selected?.room.key} select=${select} data=${data} drafts=${drafts} identity=${identity} locked=${locked}
-      listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady} />`}
+      listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady}
+      accounts=${accounts} setCreating=${setCreating} created=${key => select(key, true)} />`}
     ${detail ? html`<${Thread} primaryChat=${selected === pinned} preview=${preview} discussion=${discussion} onPerson=${onPerson} mobileThread=${mobileThread} focusHeader=${focusHeader} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
       selected.room.readOnly, selected.room.capabilities?.canSend, selected.room.capabilities?.canUpload])}
-      row=${selected} revision=${data.page.revision} overview=${overview} live=${live} refresh=${refresh}
+      row=${selected} revision=${data.page.revision} overview=${overview} live=${live}
       reloadList=${data.reload} identity=${identity} back=${back} drafts=${drafts} positions=${positions}
-      locks=${locks} onDirty=${onDirty} invalidate=${invalidate} loaded=${loaded} />`
+      locks=${{ ...locks, blocked: creating }} onDirty=${onDirty} invalidate=${invalidate} loaded=${loaded} />`
       : html`<div class="thread-placeholder"><${Icon} name="chat" />${t('Select a conversation', '选择一个对话')}</div>`}
   </div>`;
 }
