@@ -16,13 +16,6 @@ export function Estimate({ result }) {
 export const independentKeyMessage = () => t('Embeddings, reranking and images need separate API keys. Set a key or turn the feature off.',
   '向量检索、重排、生图与修图需要独立 API 密钥，请另配密钥或停用。');
 
-export function PlanMethod({ selected, onChange, disabled }) {
-  return html`<div class="plan-method" role="group" aria-label=${t('OpenAI connection', 'OpenAI 连接方式')}>
-    <button type="button" aria-pressed=${!selected} disabled=${disabled} onClick=${() => !selected || onChange(false)}>API Key</button>
-    <button type="button" aria-pressed=${selected} disabled=${disabled} onClick=${() => selected || onChange(true)}>${t('Sign in with ChatGPT', '使用 ChatGPT 订阅登录')}</button>
-  </div>`;
-}
-
 export function PlanModels({ session, id, value, onChange, disabled, catalog, requireVision = true }) {
   const entries = session?.view.entries;
   const placeholder = session?.view.loading ? t('Loading models…', '正在获取模型…')

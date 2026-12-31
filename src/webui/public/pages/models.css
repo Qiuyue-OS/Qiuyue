@@ -76,11 +76,26 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 .model-editor .advanced-model { margin-top: var(--space-card); padding-top: var(--space-group); border-top: 1px solid var(--line); }
 .model-editor .advanced-model summary { font-weight: 550; font-size: var(--type-label); }
 .advanced-model summary span { font-size: var(--type-caption); margin-left: var(--space-item); color: var(--muted); font-weight: 400; }
-.model-choice { gap: var(--space-compact) var(--space-panel); }
-.model-choice .check { min-height: 38px; font-size: var(--type-label); }
-.model-choice .check:has(:checked) { color: var(--accent); }
-.model-choice .check input { margin-inline: 0; }
-.model-choice select { min-height: 0; font-size: var(--type-label); padding-block: var(--space-inline); }
+.model-choice { gap: var(--space-item); margin-bottom: var(--space-group); }
+.model-choice select { font-size: var(--type-label); }
+.model-sources { max-width: 100%; flex-wrap: wrap; }
+.model-sources label {
+  position: relative;
+  padding: var(--space-inline) var(--space-field);
+  border-radius: var(--radius-chip);
+  color: var(--muted);
+  font-size: var(--type-label);
+  text-align: center;
+}
+.model-sources input[type=radio] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.model-sources label:hover { color: var(--text); }
+.model-sources label:has(:checked) { background: var(--panel); color: var(--accent); font-weight: 600; box-shadow: var(--shadow-sm); }
+.model-sources label:has(:focus-visible) { outline: 2px solid var(--accent); }
+@media (max-width: 540px) {
+  .model-sources { display: grid; width: 100%; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .model-sources label { padding: var(--space-control) var(--space-small); }
+  .model-choice select { width: 100%; }
+}
 .model-choices.plan-method {
   width: 100%;
   display: grid;

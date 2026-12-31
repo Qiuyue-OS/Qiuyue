@@ -238,7 +238,10 @@ async function run(lang, width) {
     for (const button of [test(ambiguous), btn(ambiguous, 'List', '获取列表'), btn(ambiguous, 'Probe capabilities', '探测能力')]) {
       assert.ok(await button.isDisabled());
     }
-    await btn(ambiguous, 'DeepSeek official API', 'DeepSeek 官方 API').click();
+    await ambiguous.getByRole('radio', { name: pick('Built-in catalog', '内置模型') }).check();
+    await ambiguous.locator('#model-models-provider option[value=deepseek]').waitFor({ state: 'attached' });
+    assert.equal(await ambiguous.locator('#model-models-provider').inputValue(), 'deepseek');
+    await ambiguous.locator('#model-models-id').selectOption(direct.id);
     assert.ok(await test(ambiguous).isDisabled() && await review(ambiguous).isDisabled());
     await shot(ambiguous, 'shared-key');
     const setup = await newTab();

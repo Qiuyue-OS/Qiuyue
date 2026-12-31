@@ -361,7 +361,12 @@ function dom(t: TestContext, handler: Handler = () => undefined) {
     element.dispatchEvent(new window.Event('change'));
   });
   const show = (content: ReturnType<typeof html>) => update(() => render(content, mount));
-  return { document, window, mount, click, select, show, update, calls, settings, writes, opens: () => opens };
+  const source = (value: string) => update(() => {
+    const input = mount.querySelector<HTMLInputElement>(`input[name="model-models-source"][value="${value}"]`);
+    assert.ok(input && !input.disabled);
+    input.dispatchEvent(new window.Event('change'));
+  });
+  return { document, window, mount, click, select, source, show, update, calls, settings, writes, opens: () => opens };
 }
 
 test('manual paste is opt-in, cleared synchronously, redacted on failure and abandoned on unmount', async t => {
@@ -415,8 +420,35 @@ test('wizard isolates unsaved API keys, uses display labels in order and saves t
   assert.equal(calls.filter(c => c.path === modelTest).length, 1);
 });
 
-test('primary shortcuts use the catalog default and preview ChatGPT from a non-OpenAI draft', async t => {
-  const { show, mount, click, calls } = dom(t, path => {
+test('the primary editor leads with custom endpoints and restores the gateway after a plan selection', async t => {
+  const model = { provider: 'gateway', api: 'openai-responses', baseUrl: 'https://gateway.example/v1',
+    id: 'vision', apiKeyEnv: 'GATEWAY_KEY', input: ['text', 'image'], contextWindow: 131072, maxTokens: 32768 };
+  const { show, mount, source, select, calls } = dom(t, path => {
+    if (path === '/api/config') return { raw: { model }, effective: { model }, hash: 'h' };
+  });
+  await show(html`<${ModelsPage} />`);
+  const editor = mount.querySelector('.model-editor')!;
+  const sources = [...editor.querySelectorAll<HTMLInputElement>('input[name="model-models-source"]')];
+  assert.deepEqual(sources.map(input => input.value), ['custom', 'catalog', 'local', 'plan']);
+  const selected = () => sources.filter(input => input.hasAttribute('checked')).map(input => input.value);
+  assert.deepEqual(selected(), ['custom']);
+  assert.equal(editor.querySelector('.model-choices, .chatgpt-panel, .deepseek-panel'), null);
+  assert.equal(editor.querySelector('.fields input')?.id, 'field-model.baseUrl');
+  assert.ok(!calls.some(c => c.path === statusPath || c.path === directory));
+  await source('plan');
+  await select('#model-models-id', 'z-new');
+  assert.deepEqual(selected(), ['plan']);
+  await source('custom');
+  assert.deepEqual(selected(), ['custom']);
+  assert.equal(editor.querySelector<HTMLInputElement>('[id="field-model.baseUrl"]')!.value, model.baseUrl);
+  assert.equal(editor.querySelector<HTMLInputElement>('#model-models-id')!.value, model.id);
+  assert.equal(editor.querySelector<HTMLInputElement>('#model-models-key')!.value, model.apiKeyEnv);
+  assert.equal(editor.querySelector('.chatgpt-panel'), null);
+  assert.ok(!calls.some(c => c.method === 'PUT' || c.path === modelTest));
+});
+
+test('selecting DeepSeek in the catalog uses its default and survives a ChatGPT preview', async t => {
+  const { show, mount, click, source, select, calls } = dom(t, path => {
     if (path === '/api/setup/local-probes') return { env: { DEEPSEEK_API_KEY: true }, probes: [] };
     if (path === '/api/catalog') return { providers: ['openai', 'deepseek'], visionProviders: [
       { id: 'deepseek', defaultModel: 'catalog-vision', apiKeyEnv: 'DEEPSEEK_API_KEY' },
@@ -427,18 +459,18 @@ test('primary shortcuts use the catalog default and preview ChatGPT from a non-O
     if (path === modelTest) return { ok: true, vision: 'accepted', toolCalling: 'verified', latencyMs: 31, billingMode: 'api' };
   });
   await show(html`<${ModelsPage} />`);
-  await click('DeepSeek official API');
+  await select('#model-models-provider', 'deepseek');
   assert.match(mount.querySelector('#model-models-id')!.textContent!, /Current vision model/);
   await click('Send a test request');
   assert.deepEqual(calls.find(c => c.path === modelTest)?.body, {
     model: { id: 'catalog-vision', provider: 'deepseek', apiKeyEnv: 'DEEPSEEK_API_KEY' },
     requireVision: true, useEnvironment: true, configHash: 'h', secretRevision: 's',
   });
-  await click('Sign in with ChatGPT');
+  await source('plan');
   assert.equal(document.querySelectorAll('[role="dialog"]').length, 0);
   assert.equal(mount.querySelectorAll('.chatgpt-panel').length, 1);
   assert.ok(mount.querySelector('.plan-models option[value="a-known"]'));
-  await click('API Key');
+  await source('catalog');
   assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, 'DEEPSEEK_API_KEY');
   assert.ok(!calls.some(c => c.method === 'PUT'));
 });
@@ -446,13 +478,13 @@ test('primary shortcuts use the catalog default and preview ChatGPT from a non-O
 test('model editor retains the API draft and discards test results that cross accounts, with no credential writes', async t => {
   let active = signed('a');
   const late = deferred<any>();
-  const { show, mount, click, select, calls, update } = dom(t, path => {
+  const { show, mount, click, source, select, calls, update } = dom(t, path => {
     if (path === statusPath) return active;
     if (path === modelTest) return late.promise;
     if (path === '/api/probe/model') return { billingMode: 'subscription', ok: true, checks: {} };
   });
   await show(html`<${ModelsPage} />`);
-  await click('Sign in with ChatGPT');
+  await source('plan');
   await select('#model-models-id', 'z-new');
   await click('Probe capabilities');
   assert.match(mount.textContent!, /Capability probe passed/);
@@ -461,7 +493,7 @@ test('model editor retains the API draft and discards test results that cross ac
   await click('Refresh status');
   await update(() => late.resolve({ ...estimate, ms: 10101 }));
   assert.doesNotMatch(mount.textContent!, /10101|Capability probe passed/);
-  await click('API Key');
+  await source('catalog');
   assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')?.value, 'SAVED_KEY');
   assert.ok(!calls.some(c => c.method === 'PUT' || c.path === '/api/onboarding/model'));
   assert.equal(calls.filter(c => c.path === modelTest).length, 1);
@@ -664,7 +696,7 @@ test('the operator can retry a pending registration with an empty body and reope
 });
 
 test('a failed desktop opener cannot expose sensitive data to a toast or a log', async t => {
-  const { document, window, show, click, calls, writes, update } = dom(t, path => {
+  const { document, window, show, click, source, calls, writes, update } = dom(t, path => {
     if (path === statusPath) return out;
     if (path === root + 'start') return login();
   });
@@ -677,7 +709,7 @@ test('a failed desktop opener cannot expose sensitive data to a toast or a log',
   shell.__TAURI_INTERNALS__ = { invoke: () => { opens++; throw new Error(login().authUrl); } };
   t.after(() => { delete shell.__TAURI_INTERNALS__; });
   await show(html`<div><${ModelsPage} /><${Toasts} /></div>`);
-  await click('Sign in with ChatGPT');
+  await source('plan');
   await update(() => {});
   await click('Continue with ChatGPT');
   assert.equal(opens, 1);
@@ -690,16 +722,16 @@ test('leaving the OpenAI method invalidates a late start even when another role 
   const late = deferred<any>();
   const raw = { model: { provider: 'openai', id: 'a-known', apiKeyEnv: 'SAVED_KEY' },
     review: { model: { provider: 'openai', id: 'a-known', apiKeyEnv: CHATGPT } } };
-  const { show, click, calls, update, opens, mount } = dom(t, path => {
+  const { show, click, source, calls, update, opens, mount } = dom(t, path => {
     if (path === '/api/config') return { raw, effective: raw, hash: 'h' };
     if (path === statusPath) return out;
     if (path === root + 'start') return late.promise;
   });
   await show(html`<${ModelsPage} />`);
-  await click('Sign in with ChatGPT');
+  await source('plan');
   await update(() => {});
   await click('Continue with ChatGPT');
-  await click('API Key');
+  await source('catalog');
   await update(() => late.resolve(login()));
   assert.equal(calls.filter(c => c.path === root + 'start').length, 1);
   assert.equal(opens(), 0);
@@ -738,7 +770,7 @@ test('a plan draft or pending restart cannot masquerade as the running model rol
 
 for (const when of ['before', 'during', 'waiting']) test('pending registration disappears ' + when + ' start without retargeting the current account', async t => {
   const status = { ...signed(), registrationPending: true };
-  const { click, show, mount, calls, opens, update } = dom(t, path => {
+  const { click, source, show, mount, calls, opens, update } = dom(t, path => {
     if (path === statusPath) return status;
     if (path === root + 'start') {
       if (when === 'during') status.registrationPending = false;
@@ -746,7 +778,7 @@ for (const when of ['before', 'during', 'waiting']) test('pending registration d
     }
   });
   await show(html`<${ModelsPage} />`);
-  await click('Sign in with ChatGPT');
+  await source('plan');
   await update(() => {});
   if (when === 'before') status.registrationPending = false;
   await click('Restart pending sign-in');
@@ -767,12 +799,12 @@ for (const when of ['before', 'during', 'waiting']) test('pending registration d
 for (const [id, transition] of [['a', 'revoking'], ['a', 'signed_out'], ['b', 'signed_out'], ['b', 'revoking']] as const) {
   test('logout invalidates a waiting attempt and its detached controls: ' + id + ' ' + transition, async t => {
     let status = signed();
-    const { click, select, show, mount, calls, opens, update } = dom(t, path => {
+    const { click, source, select, show, mount, calls, opens, update } = dom(t, path => {
       if (path === statusPath) return status;
       if (path === root + 'start') return login();
     });
     await show(html`<${ModelsPage} />`);
-    await click('Sign in with ChatGPT');
+    await source('plan');
     await update(() => {});
     if (id === 'b') await select('.plan-actions select', id);
     await click(id === 'a' ? 'Sign in again' : 'Switch account');
@@ -925,14 +957,14 @@ for (const mode of ['key', 'plan', 'account']) for (const first of ['probe', 'te
   test('new target accepts exactly one click while an old ' + first + ' is pending: ' + mode, async t => {
     const old = deferred<any>(), next = deferred<any>();
     let active = signed(), requests = 0;
-    const { show, mount, click, select, update, calls } = dom(t, path => {
+    const { show, mount, click, source, select, update, calls } = dom(t, path => {
       if (path === statusPath) return active;
       if (path === '/api/catalog?provider=openai') return { models: models.map(row => ({ id: row.slug, input: ['text', 'image'] })) };
       if (path === modelTest || path === '/api/probe/model') return ++requests === 1 ? old.promise : next.promise;
     });
     await show(html`<${ModelsPage} />`);
     if (mode !== 'key') {
-      await click('Sign in with ChatGPT');
+      await source('plan');
       await update(() => {});
       await select('#model-models-id', 'a-known');
     }

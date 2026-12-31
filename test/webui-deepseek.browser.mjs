@@ -1,10 +1,12 @@
-// Optional regression with Playwright and a loopback-only fixture. No provider
+// Run with node_modules/.bin/tsx, Playwright and a loopback-only fixture. No provider
 // traffic, installed profile, model service, or real browser hand-off.
 import assert from 'node:assert/strict';
-import { readFile, mkdir } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { registerAssets } from '../src/webui/routes/assets.ts';
+import { Routes } from '../src/webui/routes/registry.ts';
 
 const { chromium } = await import(process.env.PLAYWRIGHT_MODULE || 'playwright-core');
 const output = process.env.PROOF_DIR;
@@ -14,7 +16,8 @@ const keyModel = { provider: 'deepseek', id: 'deepseek-flash', apiKeyEnv: 'DEEPS
 const oauthModel = { ...keyModel, apiKeyEnv: 'DEEPSEEK_PLATFORM_OAUTH' };
 const other = { provider: 'openai', id: 'example', apiKeyEnv: 'OTHER_KEY' };
 const auth = '/api/oauth/deepseek/';
-const contentTypes = { html: 'text/html', js: 'text/javascript', mjs: 'text/javascript', css: 'text/css', webp: 'image/webp', svg: 'image/svg+xml' };
+const assets = new Routes();
+registerAssets(assets);
 
 function mock(lang) {
   const state = {
@@ -48,6 +51,7 @@ function mock(lang) {
       case '/api/overview': return { lang, daemon: { running: false, changed: [] }, config: { valid: true, hash: state.hash },
         onboarding: { configExists: true, modelReady: Boolean(state.saves.length), personaExists: true } };
       case '/api/persona/starters': return { starters: [] };
+      case '/api/life/welcome': return { phase: 'unavailable' };
       case '/api/setup/local-probes': return { env: {}, probes: [] };
       case '/api/providers': return { providers: [{ id: 'ds', name: 'deepseek', api: 'openai-completions',
         baseUrl: 'https://api.deepseek.com', apiKeyEnv: keyModel.apiKeyEnv }] };
@@ -141,12 +145,10 @@ function mock(lang) {
         res.setHeader('content-type', 'application/json');
         return res.end(JSON.stringify(result));
       }
-      const asset = path === '/' ? '/app/index.html' : path;
-      assert.match(asset, /^\/(app|vendor\/(?:preact|htm|markdown-it))\/[\w./-]+$/);
-      assert.ok(!asset.includes('..'));
-      const file = asset.replace(/^\/app\//, 'src/webui/public/').replace(/^\/vendor\//, 'node_modules/');
-      res.setHeader('content-type', contentTypes[file.split('.').pop()]);
-      res.end(await readFile(file));
+      const url = new URL(path, 'http://localhost');
+      const asset = assets.match(req.method, url.pathname);
+      assert.equal(asset?.route.kind, 'response', path);
+      await asset.route.handler({ url, params: asset.params, request: req, response: res });
     } catch (error) {
       state.errors.push(error);
       res.writeHead(500);
@@ -300,6 +302,8 @@ async function run(browser, lang, width, theme) {
     await page.goto(base + '/#/models');
     await page.reload();
     await wait('8.20', '8.20');
+    const catalog = page.getByRole('radio', { name: pick('Built-in catalog', '内置模型') });
+    assert.ok(await catalog.isChecked());
     await button('Send a test request', '发送测试请求').click();
     await page.locator('.model-editor:visible .note.ok').waitFor();
     assert.deepEqual(state.tests.at(-1), { model: oauthModel, requireVision: true, configHash: 'hx', secretRevision: 'r' + state.revision });
@@ -313,6 +317,7 @@ async function run(browser, lang, width, theme) {
     await capture('logout');
     await key.click();
     await wait('5.21', '5.21');
+    assert.ok(await catalog.isChecked());
     await button('Replace key', '更换密钥').click();
     await page.getByRole('dialog').waitFor();
     await capture('key-dialog');
