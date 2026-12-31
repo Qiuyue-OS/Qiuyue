@@ -5,6 +5,7 @@ import { getCurrentSystemMessage, isContextOverflow, isRecoverableLength, normal
 import type { Config } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import { errorText } from './domain.js';
+import { classifyError, contentRefusal, SUMMARY_FAILURE } from './failure-policy.js';
 import { RUNTIME_FRAMES, renderCompactionTaskPrompt } from './prompts/runtime-frames.js';
 import type { Store } from './store.js';
 import { ensureCurrent, type ThoughtContext } from './tools.js';
@@ -140,6 +141,8 @@ const GATEWAY_OVERFLOW = /ContextWindowExceededError|context window exceeded for
 /** HTTP 413 / request body byte-size overflow from gateways, proxies, or providers (distinct from token-window overflow). */
 const PAYLOAD_TOO_LARGE = /^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))|request_too_large|request entity too large|payload too large|entity too large/i;
 const OMITTED_PAYLOAD_TOO_LARGE: string = RUNTIME_FRAMES.omittedPayloadTooLargePrefix;
+const REFUSED_SUMMARY = 'This part could not be summarized because the provider refused it.';
+class SummaryRequestFailure extends Error {}
 
 export function isPayloadTooLarge(message: AssistantMessage): boolean {
   return message.stopReason === 'error' && PAYLOAD_TOO_LARGE.test(message.errorMessage ?? '');
@@ -155,6 +158,9 @@ function serializedPayloadBytes(messages: readonly AgentMessage[]): number {
 export class ContextCompactor {
   readonly policy = new SubscriptionPolicy();
   private background?: BackgroundCompaction;
+  // Retain only archive IDs. A later thought can extend the refused prefix
+  // while the working context still has room for ordinary requests.
+  private refusedPrefix?: { identity: string; generation: number; route: string; ids: string[] };
   constructor(private readonly host: CompactionHost) {}
 
   get hasReadySummary(): boolean { return Boolean(this.background?.summary); }
@@ -409,6 +415,17 @@ export class ContextCompactor {
       }
     });
     const carriedList = [...carriedSources];
+    const identity = this.host.getIdentity(), route = modelRoute(model);
+    const prior = this.refusedPrefix;
+    let filtered = prior?.identity === identity && prior.generation === thought.generation
+      && prior.route === route && prior.ids.every((id, index) => id === ids[index]);
+    const refusedContent = (error: unknown) => {
+      if (!contentRefusal(error) || classifyError(error) !== 'rejected') return false;
+      this.refusedPrefix = { identity, generation: thought.generation, route, ids };
+      store.log('context_summary_refused', { removedMessages: removed.length, keptMessages: kept.length });
+      filtered = true;
+      return true;
+    };
     // `removed` skips system messages, such as a tool loaded mid-history; count the prefix by position so it ends on a whole exchange.
     if (background) background.prefix = background.original.slice(0, messages.indexOf(removed.at(-1)!) + 1).map(contextRecordId);
     const { framing, references, reserve } = summaryEnvelope(ids);
@@ -459,15 +476,23 @@ export class ContextCompactor {
     };
     let result: ReturnType<typeof replacement>; let truncated = false; let transient = false;
     let failure = 'The history to consolidate exceeds the context budget; a continuity summary cannot be generated safely.';
-    const session = sized ? bindModelSession(this.host.credential, use.compaction.apiKeyEnv,
-      background ? undefined : this.host.getSubscription()) : undefined;
-    if (background) background.session = session;
-    const refused = session && this.policy.blocked(this.host.credential, use.compaction);
-    if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
-    for (let attempt = 0; sized && !result && attempt <= config.compaction.retries; attempt++) {
-      if (session) await session.wait(signal);
-      ensureCurrent(store, thought, signal);
-      session?.ready();
+    let session: BoundModelSession | undefined;
+    for (let attempt = 0; sized && !filtered && !result && attempt <= config.compaction.retries; attempt++) {
+      try {
+        if (attempt === 0) {
+          session = bindModelSession(this.host.credential, use.compaction.apiKeyEnv, background ? undefined : this.host.getSubscription());
+          if (background) background.session = session;
+          const refused = session && this.policy.blocked(this.host.credential, use.compaction);
+          if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
+        }
+        if (session) await session.wait(signal);
+        ensureCurrent(store, thought, signal);
+        session?.ready();
+      } catch (error) {
+        // Admission can fail before model_request_started identifies the caller.
+        if (!background) store.log('context_summary_unavailable', { runId, owner });
+        throw new SummaryRequestFailure(SUMMARY_FAILURE + errorText(error), { cause: error });
+      }
       let requestInfo: ModelRequest;
       if (background) {
         if (config.limits.maxTurnsPerRun !== null && attempt >= config.limits.maxTurnsPerRun) throw new Error('The compaction call limit has been reached.');
@@ -501,15 +526,21 @@ export class ContextCompactor {
         response = await (background && signal ? waitFor(responseWork, signal) : responseWork);
         if (session) await session.wait(signal);
         finish(response);
-      } catch (error) { finish(); throw error; }
+      } catch (error) {
+        finish();
+        ensureCurrent(store, thought, signal);
+        if (refusedContent(error)) break;
+        throw new SummaryRequestFailure(SUMMARY_FAILURE + errorText(error), { cause: error });
+      }
       ensureCurrent(store, thought, signal);
       store.log('context_summary_completed', { ...subscription(use.compaction.apiKeyEnv), runId, callId: requestInfo.callId, owner, attempt, usage: response.usage, stopReason: response.stopReason });
+      if (response.stopReason === 'error' && refusedContent(response.errorMessage)) break;
       transient = response.stopReason === 'error' || response.stopReason === 'aborted';
       const written = transient || response.content.some(item => item.type === 'toolCall') ? '' : response.content.filter((item): item is TextContent => item.type === 'text').map(item => item.text).join('\n').trim();
       const text = fitLines(written, outputLimit, response.stopReason === 'stop');
       result = text ? replacement(text) : undefined;
       truncated = text !== written;
-      failure = result ? '' : text ? 'The continuity summary did not reduce the context or still exceeds the budget.' : `The continuity summary was not generated completely: ${response.errorMessage ?? response.stopReason}`;
+      failure = result ? '' : text ? 'The continuity summary did not reduce the context or still exceeds the budget.' : SUMMARY_FAILURE + (response.errorMessage ?? response.stopReason);
       // The subscription transport owns its authentication retry. A stall has already spent the full idle interval.
       if (transient && (session || response.rawStopReason === 'model_idle_timeout')) break;
       if (!result && transient && isOverflow(response, window) && (includedRecentContext || inlineBinaryBytes(request) > 0)) {
@@ -518,7 +549,15 @@ export class ContextCompactor {
         if (fits(reduced)) request = reduced;
       }
     }
-    if (!result && !transient) { result = replacement(setAsideSummary(removed, ids, outputLimit, failure, this.host.config.timeZone)); truncated = false; }
+    if (filtered) {
+      // Idle maintenance cannot spend history to make room ahead of time.
+      if (background) return messages;
+      result = replacement(REFUSED_SUMMARY);
+      if (!result) throw new SummaryRequestFailure('The refusal note does not fit the context budget.');
+      failure = '';
+      truncated = false;
+    } else if (transient) throw new SummaryRequestFailure(failure);
+    else if (!result) { result = replacement(setAsideSummary(removed, ids, outputLimit, failure, this.host.config.timeZone)); truncated = false; }
     if (!result) throw new Error(failure);
     ensureCurrent(store, thought, signal);
     const record = { runId, owner, provider: model.provider, model: model.id, beforeTokens: result.before, afterTokens: result.after, removedMessages: removed.length, includedRecentContext, ...(truncated ? { truncated } : {}), ...(failure ? { setAside: failure } : {}), ...(unloaded.length ? { unloadedTools: unloaded } : {}), firstKeptRecordId: kept[0] ? contextRecordId(kept[0]) : undefined, summaryRecordId: contextRecordId(result.summary) };
@@ -588,7 +627,7 @@ export class ContextCompactor {
       try {
         shrunk = await this.compact(pruned, this.host.runtimeContext(false), budget, model, signal, undefined, 0, { excludeRecent: payloadTooLarge });
       } catch (error) {
-        if (signal.aborted) throw error;
+        if (signal.aborted || error instanceof SummaryRequestFailure) throw error;
         ensureCurrent(store, this.host.getThought(), signal);
       }
     }
@@ -652,6 +691,7 @@ export class ContextCompactor {
         return;
       }
       await this.compact(pruned, runtime, budget, model, job.controller.signal, job);
+      if (this.background === job && !job.summary) this.background = undefined;
       // A running request owns its transcript until its next boundary. Idle completion can commit now.
       if (this.background === job && !params.isBusy()) {
         const records: Record<string, unknown>[] = [];

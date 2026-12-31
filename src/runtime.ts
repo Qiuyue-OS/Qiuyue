@@ -6,7 +6,7 @@ import { loadConfig, type Config } from './config.js';
 import { Credentials } from './credentials.js';
 import type { AttentionHealth, FailureCategory } from './attention-health.js';
 import { stableJson } from './brain-observation.js';
-import { classifyError, contentRefusal, providerRetryAt, retryDelay } from './failure-policy.js';
+import { classifyError, contentRefusal, providerRetryAt, retryDelay, summaryDiagnostic } from './failure-policy.js';
 import { dayStartMs } from './record-format.js';
 import type { Brain } from './brain.js';
 import { Store, digest, isolationThreshold, type FailureStreak, type PendingTiming } from './store.js';
@@ -251,17 +251,21 @@ export class LifeRuntime {
         const identity = this.modelIdentity();
         const entered = new Set([observation.batchId]);
         let preempted = false;
+        let runId: string | undefined;
         let summarizing = false;
         // Steering can be queued or still downloading when a call fails. Only count batches that entered.
         const unsubscribe = this.store.subscribe(notice => {
           if (notice.kind !== 'trace') return;
           if (notice.name === 'thought_preempted') preempted = true;
-          if (notice.name === 'model_request_started') {
-            const { owner, purpose } = notice.data as { owner: string; purpose: string };
-            if (owner === 'main') summarizing = purpose === 'compaction';
+          if (notice.name === 'model_request_started' || notice.name === 'context_summary_unavailable') {
+            // A background summary or review can start alongside this thought.
+            const request = notice.data as { runId: string; purpose?: string };
+            if (request.runId === runId) summarizing = notice.name === 'context_summary_unavailable' || request.purpose === 'compaction';
           }
           if (notice.name !== 'observation_entered') return;
-          const { batchId } = notice.data as { batchId: string };
+          const { batchId, runId: enteredRun } = notice.data as { batchId: string; runId: string };
+          if (batchId === observation.batchId) runId = enteredRun;
+          if (runId !== enteredRun) return;
           entered.add(batchId);
         });
         const { runTimeoutMs } = this.config.limits;
@@ -322,18 +326,21 @@ export class LifeRuntime {
           this.store.log('thought_error', { message: errorText(error) });
           if (this.brain.subscriptionRefusal?.('thinking')) return;
           if (errorText(error).includes('The daily model call budget has been exhausted.') && this.budgetSpent(Date.now())) return;
-          const category = classifyError(error);
+          const diagnostic = summarizing ? summaryDiagnostic(error) : error;
+          const category = classifyError(diagnostic);
           const failedAt = Date.now();
           if (category === 'auth' || category === 'not_found') {
             this.wait = { category, identity };
             return;
           }
-          if (category === 'rejected' || category === 'unknown' || category === 'timeout') {
+          // A summary failure says nothing about the waiting observations.
+          // Leave their claims for releaseClaims and wait on the provider.
+          if (!summarizing && (category === 'rejected' || category === 'unknown' || category === 'timeout')) {
             this.recordInputFailure(entered, category, failedAt, identity, fresh, category === 'rejected' && contentRefusal(error));
             return;
           }
           this.failures++;
-          const retryAt = category === 'quota_or_rate_limit' ? providerRetryAt(error, failedAt) : undefined;
+          const retryAt = category === 'quota_or_rate_limit' ? providerRetryAt(diagnostic, failedAt) : undefined;
           this.wait = { category, until: retryAt ?? failedAt + retryDelay(this.failures, this.random) };
         }).finally(() => {
           unsubscribe();
