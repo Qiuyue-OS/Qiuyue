@@ -301,14 +301,20 @@ export function chooseOption(select, option) {
 // navigation. Pointer users can choose a value in one click.
 export function Segments({ children, class: extra = '', ...props }) {
   const field = useRef(null);
+  const [pointerFocus, setPointerFocus] = useState(false);
   const options = toChildArray(children);
   const choose = (event, index) => {
     event.preventDefault();
     const select = field.current;
+    if (select.matches(':disabled')) return;
+    // Keep arrow keys working after a click. A focused select can match
+    // :focus-visible even when the user chose a segment with the pointer.
+    setPointerFocus(true);
     select.focus({ preventScroll: true });
     chooseOption(select, select.options[index]);
   };
-  return html`<span class=${`choice-segments ${extra}`.trim()}>
+  return html`<span class=${`choice-segments ${extra}`.trim()} data-pointer-focus=${pointerFocus ? '' : undefined}
+    onKeyDown=${() => setPointerFocus(false)} onFocusOut=${() => setPointerFocus(false)}>
     <select ref=${field} ...${props}>${options}</select>
     ${options.map(({ props: option }, i) => html`<span key=${option.value} aria-hidden="true"
       class=${String(option.value) === String(props.value) ? 'selected' : ''}

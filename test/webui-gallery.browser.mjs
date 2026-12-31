@@ -55,6 +55,21 @@ try {
   };
   await page.goto(base + '/#/gallery');
   await check(24, 24, 'Lake 1', '1 / 3');
+
+  const collection = page.locator('.gallery-filters .choice-segments');
+  const outline = () => collection.evaluate(el => getComputedStyle(el).outlineStyle);
+  await collection.locator('span').filter({ hasText: '已归档' }).click();
+  assert.equal(await outline(), 'none');
+  await page.getByText('没有找到匹配的作品').waitFor();
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await collection.locator('.selected').textContent(), '收藏');
+  assert.equal(await outline(), 'solid');
+  await collection.locator('span').filter({ hasText: '未归档' }).click();
+  assert.equal(await outline(), 'none');
+  await page.getByRole('searchbox', { name: '搜索作品' }).press('Tab');
+  assert.equal(await outline(), 'solid');
+  await check(24, 24, 'Lake 1', '1 / 3');
+
   await pager.getByText('下一页').click();
   await check(24, 24, 'Lake 25', '2 / 3');
   await change(48);

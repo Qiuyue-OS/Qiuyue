@@ -280,7 +280,7 @@
   border-color: var(--line);
   box-shadow: var(--shadow-sm);
 }
-.choice-segments:has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.choice-segments:not([data-pointer-focus]):has(select:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .choice-segments:has([aria-invalid=true]) { border-color: var(--bad); }
 .choice-segments > span[data-disabled], .choice-segments:has(select:disabled) > span {
   opacity: .5;
