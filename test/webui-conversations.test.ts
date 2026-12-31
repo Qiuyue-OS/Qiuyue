@@ -432,3 +432,39 @@ test('the conversation inspector drops its open memory on disconnect and never r
   assert.doesNotMatch(window.document.body.textContent!, /Private title|Private detail/);
   assert.equal(root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')?.value, 'Unsent');
 });
+
+test('QQ group and private portraits, previews and fallbacks stay with the selected room', async t => {
+  const qqRoom = (key: string, chatType: string, roomId: string) => ({
+    ...other, key, platform: 'qq', accountId: '12345', instanceId: 'qq_main', chatType, roomId,
+    conversationRef: 'qq:12345:' + chatType + ':' + roomId,
+    avatarUrl: '/api/conversations/' + key + '/images/' + (chatType === 'group' ? 'group-' : 'user-') + roomId + '-' + 'a'.repeat(32),
+  });
+  const group = qqRoom('groupkey', 'group', '23456');
+  const dm = qqRoom('privatekey', 'private', '34567');
+  const peer = '/api/conversations/groupkey/images/user-34567-' + 'a'.repeat(32);
+  const photo = '/api/conversations/groupkey/images/event-7-0-' + 'b'.repeat(32);
+  const { chat, root, click, window } = mount(t, path => {
+    if (path.startsWith('/api/conversations?')) return Response.json({ ...list, items: [group, dm] });
+    const conversation = path.includes('groupkey') ? group : dm;
+    return Response.json({ ...history, conversation, items: [{
+      ...message, speakerRole: 'peer', speakerName: 'Lin', speakerRef: 'qq:user:34567',
+      avatarUrl: conversation === group ? peer : dm.avatarUrl, text: '[image]',
+      media: [photo, photo.replace('groupkey', 'otherkey'), 'https://example.invalid/image', photo + '?token=private']
+        .map(url => ({ kind: 'image', url, available: true })),
+    }] });
+  });
+  await chat();
+  const sources = (selector: string) => [...root.querySelectorAll(selector)].map(el => el.getAttribute('src'));
+  assert.deepEqual(sources('.conversation-row img'), [group.avatarUrl, dm.avatarUrl]);
+  assert.deepEqual(sources('.thread-head img, .conversation-message .conversation-face img'), [group.avatarUrl, peer]);
+  assert.deepEqual(sources('.local-chat-media img'), [photo]);
+  assert.equal(root.querySelectorAll('.conversation-bubble').length, 0);
+  assert.doesNotMatch(root.innerHTML, /example.invalid|otherkey|token=private/);
+  await act(() => { root.querySelector('.conversation-message .conversation-face img')!.dispatchEvent(new window.Event('error')); });
+  assert.equal(root.querySelector('.conversation-message .conversation-face')?.textContent?.trim(), 'L');
+  await click('.local-chat-image');
+  assert.equal(window.document.querySelector('.feed-lightbox img')?.getAttribute('src'), photo);
+  await click('.conversation-row:nth-child(2)');
+  assert.deepEqual(sources('.thread-head img, .conversation-message .conversation-face img'), [dm.avatarUrl, dm.avatarUrl]);
+  assert.equal(window.document.querySelector('.local-chat-media img, .feed-lightbox'), null);
+});

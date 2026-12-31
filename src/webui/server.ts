@@ -28,6 +28,7 @@ import { databaseGuard, RESTORE_LOCK_SUFFIX, RestoreUnavailable } from '../store
 import { actionResolutionConflict, redactActionRecord, redactActionText, redactStatusActions, validateActionResolution } from '../store/conversations.js';
 import { canonicalLinkPair } from '../store/person-links.js';
 import { readSetting } from '../store/queries.js';
+import { publicFetch } from '../web.js';
 import { errorText } from '../domain.js';
 import type { ActivityPrompt } from '../app-host.js';
 import { appInstanceBinding, type AppManagerStatus, type AppReloadResult } from '../app-manager.js';
@@ -113,6 +114,7 @@ import {
   readAutonomousLifeFeed,
   readConversationMessagesReadOnly,
 } from './conversations-life.js';
+import { checkConversationImageUrl, conversationImageTarget, imageScope } from './conversation-images.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
 import { lifeActivity, lifePhase, primaryChat } from './life/preview.js';
@@ -587,6 +589,7 @@ function buildAppInstancePayload(
 }
 
 export interface WebUiOptions {
+  readonly fetchConversationImage?: typeof publicFetch;
   readonly applyProxy?: (url: string | null) => void;
   readonly managed?: boolean;
   readonly desktop?: boolean;
@@ -639,6 +642,7 @@ export class WebUi {
   private readonly onTrayRefresh?: () => void;
   private overviewFailed = false;
   private readonly applyProxy?: (url: string | null) => void;
+  private readonly fetchConversationImage: typeof publicFetch;
   private routes: { method: string; pattern: RegExp; handler: Handler; local: boolean }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
   private page?: { html: string; csp: string };
@@ -671,6 +675,7 @@ export class WebUi {
     });
     this.desktopSettings = new DesktopSettingsStore(this.desktopMeta.dataDir);
     this.applyProxy = options.applyProxy;
+    this.fetchConversationImage = options.fetchConversationImage ?? publicFetch;
     this.applyProxy?.(this.proxyFor(this.desktopSettings.read()));
     this.updateChecker = options.updateChecker ?? new ReleaseUpdateChecker(this.desktopMeta.version);
     this.startupTokenEnv = options.tokenEnv;
@@ -1722,6 +1727,24 @@ export class WebUi {
           throw new HttpError(404, error.message);
         }
         throw error;
+      }
+    });
+    this.on('GET', '/api/conversations/:key/images/:token', async ({ params }) => {
+      const missing = new HttpError(404, 'Image unavailable.');
+      const resolveImage = () => conversationImageTarget(this.paths.database,
+        imageScope(hash(this.files.configText()), this.reader.forgetRevision()), params[0]!, params[1]!);
+      try {
+        const target = resolveImage();
+        if (!target) throw missing;
+        const { data } = await this.fetchConversationImage(target, {
+          checkUrl: checkConversationImageUrl, timeoutMs: 10_000, maxBytes: LOCAL_IMAGE_LIMIT,
+        });
+        const mime = localImageType(data);
+        if (!mime || resolveImage() !== target) throw missing;
+        return new BinaryMedia(data, mime);
+      } catch {
+        // Upstream errors can contain the signed URL.
+        throw missing;
       }
     });
     this.on('GET', '/api/life-feed', ({ url }) => {
@@ -3747,6 +3770,7 @@ export class WebUi {
         method !== 'GET'
         && (url.pathname === '/api/conversations'
           || /^\/api\/conversations\/[^/]+\/messages$/.test(url.pathname)
+          || /^\/api\/conversations\/[^/]+\/images\/[^/]+$/.test(url.pathname)
           || url.pathname === '/api/life-feed')
       ) {
         return send(response, 405, JSON.stringify({ error: 'Method not allowed.' }), 'application/json; charset=utf-8', { Allow: 'GET' });

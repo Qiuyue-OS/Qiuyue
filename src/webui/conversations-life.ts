@@ -10,6 +10,7 @@ import { redactActionText } from '../store/conversations.js';
 import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
 import { parse } from '../store/schema.js';
 import { LOCAL_VOICE_REF_RE } from './app-media.js';
+import { imageScope, peerAvatar, qqImages, qqMedia, roomAvatar } from './conversation-images.js';
 
 export type ConversationKeyTuple = readonly [
   platform: string,
@@ -47,6 +48,7 @@ export interface ConversationSnippet {
 
 export interface ConversationListItem {
   key: string;
+  avatarUrl?: string;
   conversationRef: string;
   platform: string;
   instanceId: string;
@@ -65,6 +67,7 @@ export interface ConversationListItem {
 
 export interface ConversationMessageItem {
   id: string;
+  avatarUrl?: string;
   at: number;
   speakerRole: SpeakerRole;
   speakerRef: string | null;
@@ -247,7 +250,7 @@ function computeRevision(
   dbPath: string,
   configHash: string | undefined,
   instances: readonly ConfiguredChatInstance[],
-): { revision: string; fp: SqliteDbFingerprint } {
+): { revision: string; fp: SqliteDbFingerprint; images: string } {
   const fp = readDbFingerprint(db, dbPath);
   const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
   const generation = readSetting<number>(db, 'generation', 0);
@@ -266,7 +269,7 @@ function computeRevision(
     generation,
     instancesSig,
   ]), 24);
-  return { revision, fp };
+  return { revision, fp, images: imageScope(configHash, { dbId: fp.dbId, forgetSeq, lastForgetTraceId }) };
 }
 
 interface PaginationCursor {
@@ -412,10 +415,13 @@ function extractActionMessageId(result: unknown): string | undefined {
   return undefined;
 }
 
-function extractActionText(args: Record<string, unknown>): string {
+function extractActionText(args: Record<string, unknown>, platform: string): string {
   for (const field of ['text', 'content', 'caption', 'message']) {
     const v = args[field];
     if (typeof v === 'string' && v.trim()) return v;
+  }
+  if (platform === 'qq' && Array.isArray(args.message)) {
+    return args.message.map(part => part?.type === 'text' && typeof part.data?.text === 'string' ? part.data.text : '').join('');
   }
   if (typeof args.url === 'string' && args.url.trim()) {
     return typeof args.title === 'string' && args.title.trim() ? `${args.title.trim()}\n${args.url.trim()}` : args.url.trim();
@@ -530,6 +536,17 @@ function localIncomingMedia(
   return result;
 }
 
+function drawingPreview(gallery: DrawingLibrary, ref: unknown): SafeMediaDescriptor[] {
+  if (typeof ref !== 'string' || !drawingIdPattern.test(ref)) return [];
+  const drawing = gallery.get(ref);
+  if (!drawing || drawing.id !== ref || drawing.deletedAt != null) return [];
+  return [{
+    kind: 'drawing',
+    url: `/api/gallery/${encodeURIComponent(ref)}/image?thumbnail=true`,
+    available: gallery.available(drawing),
+  }];
+}
+
 function localOutgoingMedia(
   db: DatabaseSync,
   instanceId: string,
@@ -547,14 +564,7 @@ function localOutgoingMedia(
     const ref = part?.ref;
     if (typeof ref !== 'string') continue;
     if (drawingIdPattern.test(ref)) {
-      const drawing = gallery.get(ref);
-      if (drawing && drawing.id === ref && drawing.deletedAt == null) {
-        items.push({
-          kind: 'drawing',
-          url: `/api/gallery/${encodeURIComponent(ref)}/image?thumbnail=true`,
-          available: gallery.available(drawing),
-        });
-      }
+      items.push(...drawingPreview(gallery, ref));
       continue;
     }
     // Match outgoing voice strictly by verified success receipt + account + conversation + message ID + media ref.
@@ -739,7 +749,7 @@ export function listConversationsReadOnly(
   try {
     db.exec('PRAGMA busy_timeout=2000');
     db.exec('BEGIN');
-    const { revision, fp } = computeRevision(db, dbPath, configHash, instances);
+    const { revision, fp, images } = computeRevision(db, dbPath, configHash, instances);
 
     if (options.revision && options.revision !== revision) {
       throw new RevisionMismatchError(revision);
@@ -843,13 +853,14 @@ export function listConversationsReadOnly(
             : rawStatus === 'pending' ? 'pending' : 'unknown';
           const text = deliveryState === 'unknown'
             ? null
-            : result?.redacted ? null : scrubText(extractActionText(args), secrets, 160) || null;
+            : result?.redacted ? null : scrubText(extractActionText(args, inst.platform), secrets, 160) || null;
           snippet = {
             text,
             speakerRole: 'resident',
             speakerName: null,
             deliveryState,
-            hasMedia: Array.isArray(result?.media) && result.media.length > 0,
+            hasMedia: (Array.isArray(result?.media) && result.media.length > 0)
+              || (inst.platform === 'qq' && deliveryState === 'success' && !result?.redacted && qqImages(args).length > 0),
           };
         } else if (latestEv) {
           lastAt = evAt;
@@ -864,6 +875,7 @@ export function listConversationsReadOnly(
             : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
           const hasMedia = (Array.isArray(evPayload.images) && evPayload.images.length > 0)
+            || (inst.platform === 'qq' && qqImages(evPayload).length > 0)
             || externalAttachmentDescriptors(inst.platform, evPayload).length > 0;
           snippet = {
             text: scrubText(String(latestEv.text ?? ''), secrets, 160) || null,
@@ -890,6 +902,7 @@ export function listConversationsReadOnly(
         seenKeys.add(key);
         collected.push({
           key,
+          avatarUrl: roomAvatar(images, key, inst.platform, parsed.type, parsed.id),
           conversationRef: ref,
           platform: inst.platform,
           instanceId: inst.instanceId,
@@ -1042,7 +1055,7 @@ export function readConversationMessagesReadOnly(
   try {
     db.exec('PRAGMA busy_timeout=2000');
     db.exec('BEGIN');
-    const { revision, fp } = computeRevision(db, dbPath, configHash, instances);
+    const { revision, fp, images } = computeRevision(db, dbPath, configHash, instances);
 
     if (options.revision && options.revision !== revision) {
       throw new RevisionMismatchError(revision);
@@ -1123,7 +1136,7 @@ export function readConversationMessagesReadOnly(
         if (row && isChatSendAction(String(row.kind), row.chat_action)) {
           const args = safeParse<Record<string, any>>(row.args, {});
           const result = row.result ? safeParse<Record<string, any>>(row.result, {}) : {};
-          const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
+          const text = result?.redacted ? '' : scrubText(extractActionText(args, platform), secrets, 4000);
           anchorRowid = Number(row.rowid);
           anchorFp = messageItemFingerprint({
             id: String(row.id),
@@ -1359,9 +1372,11 @@ export function readConversationMessagesReadOnly(
         const msgId = extractActionMessageId(result);
         const status = String(row.status);
         const deliveryStatus = deliveryStatusOf(status);
-        const text = result?.redacted ? '' : scrubText(extractActionText(args), secrets, 4000);
+        const text = result?.redacted ? '' : scrubText(extractActionText(args, platform), secrets, 4000);
         const media = inst.platform === 'local'
           ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
+          : platform === 'qq' && status === 'success' && msgId
+          ? qqImages(args).flatMap(part => drawingPreview(gallery, part.data?.file))
           : [];
         const replyInfo = extractReplyInfo(platform, {}, args, roomId);
         recordPageMessage(msgId, entry.at, null, text);
@@ -1403,6 +1418,7 @@ export function readConversationMessagesReadOnly(
         const text = scrubText(String(row.text ?? ''), secrets, 4000);
         const media = inst.platform === 'local'
           ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
+          : inst.platform === 'qq' ? qqMedia(images, rawKey, entry.rowid, entry.id, evPayload)
           : externalAttachmentDescriptors(inst.platform, evPayload);
         const replyInfo = extractReplyInfo(inst.platform, evPayload, undefined, roomId);
         recordPageMessage(msgId, entry.at, speakerName, text);
@@ -1411,6 +1427,7 @@ export function readConversationMessagesReadOnly(
           at: entry.at,
           speakerRole,
           speakerRef: actorRef,
+          avatarUrl: platform === 'qq' && speakerRole === 'peer' ? peerAvatar(images, rawKey, actorRef) : undefined,
           speakerName,
           text,
           replyTo: replyInfo ? { id: replyInfo.id, speakerName: null, text: '' } : null,
@@ -1496,7 +1513,7 @@ export function readConversationMessagesReadOnly(
         best = {
           at,
           speakerName: null,
-          text: scrubText(extractActionText(args), secrets, 4000).slice(0, 120),
+          text: scrubText(extractActionText(args, platform), secrets, 4000).slice(0, 120),
         };
         break;
       }
@@ -1542,7 +1559,8 @@ export function readConversationMessagesReadOnly(
 
     return {
       revision,
-      conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName, readOnly: inst.readOnly },
+      conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName,
+        avatarUrl: roomAvatar(images, rawKey, platform, chatType, roomId), readOnly: inst.readOnly },
       items,
       nextBefore,
       hasMore,
