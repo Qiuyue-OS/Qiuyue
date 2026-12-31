@@ -99,14 +99,12 @@ export class LifeAccess {
   }
 }
 
-const sharedAssets = new Set([
+export const sharedAssets: ReadonlySet<string> = new Set([
   '/life', '/life/', '/app/lib.js', '/app/navigation.js', '/app/desktop-bridge.js', '/app/icons.js',
   '/vendor/preact/dist/preact.module.js', '/vendor/preact/hooks/dist/hooks.module.js',
   '/vendor/htm/dist/htm.module.js', '/vendor/htm/preact/index.module.js',
 ]);
-export function lifeAsset(path: string) {
-  return sharedAssets.has(path) || /^\/app\/life\/[a-z-]+\.(?:js|css|webp)$/.test(path);
-}
+export const lifeAssetPattern = /^\/app\/life\/[a-z-]+\.(?:js|css|webp)$/;
 
 export const lifeMediaPath = (url: string) => '/api/life/media/' + hash(url);
 
