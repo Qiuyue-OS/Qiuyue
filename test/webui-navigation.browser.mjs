@@ -136,6 +136,13 @@ async function visitAll() {
       }
       const daily = ['now', 'conversations', 'chronicle', 'gallery', 'memories'].includes(id);
       if (daily && route === id) {
+        const { gap, fontSize } = await page.locator('.daily-nav [aria-current]').evaluate(link => {
+          const label = document.createRange();
+          label.selectNodeContents(link);
+          const lineTop = link.getBoundingClientRect().top + parseFloat(getComputedStyle(link, '::after').top);
+          return { gap: lineTop - label.getBoundingClientRect().bottom, fontSize: parseFloat(getComputedStyle(link).fontSize) };
+        });
+        assert.ok(gap >= 0 && gap < fontSize, `${route} underline should sit just below the label (gap ${gap}px)`);
         const { x, y, width } = await page.locator('main > :is(.now-page, .conversation-layout, h1, .page-head)').boundingBox();
         dailyFrame ??= { x, y, width };
         assert.deepEqual({ x, y, width }, dailyFrame, route);

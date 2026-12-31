@@ -3,6 +3,7 @@
    ========================================================================== */
 @media (max-width: 1180px) {
   .daily-nav { gap: var(--space-panel); }
+  .daily-nav a { font-size: var(--type-body); }
   .area-link { padding-inline: var(--space-tight); }
   .topbar .live-notice-text { display: none; }
   .shell { --side-width: 196px; }
@@ -67,8 +68,6 @@
   .topbar { --topbar-pad-x: 12px; column-gap: var(--space-compact); }
   .topbar-right { gap: var(--space-tight); }
   .daily-nav { gap: var(--space-control); overflow-x: auto; }
-  .daily-nav a { font-size: var(--type-body); }
-  .daily-nav a[aria-current]::after { bottom: 0; }
   .area-link { min-width: 32px; justify-content: center; }
   .topbar:has(.nav-trigger, .restart-badge) .area-link span, .area-link:lang(en) span { display: none; }
   .panel-identity { --identity-gap: var(--space-inline); }
