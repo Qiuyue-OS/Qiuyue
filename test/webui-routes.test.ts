@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { preProcessFile } from 'typescript';
 import { loadConfig } from '../src/config.js';
 import { Store } from '../src/store.js';
+import { Routes } from '../src/webui/routes/registry.js';
 import { deferCleanup } from './cleanup.js';
 import { installStaticPackageApp } from './packaged-apps.js';
 import { startTestWebUi } from './webui-server.js';
@@ -218,12 +221,9 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
   assert.equal(pair.status, 303);
   const cookie = pair.headers.get('set-cookie')!.split(';')[0]!;
 
-  // The old table contains only regular handlers. Include the individually
-  // dispatched paths and static rules below, checked through HTTP as well.
-  const patterns = app['routes'].map(route => route.method + ' ' + route.pattern.source);
-  const regular = routes.slice(0, 133).map(({ method, path }) =>
-    method + ' ' + new RegExp('^' + path.replace(/:\w+/g, '([^/]+)') + '$').source);
-  assert.deepEqual(patterns.sort(), regular.sort());
+  const label = ({ method, path, access }: { method: string; path: string; access: string }) =>
+    [method, path, access].join(' ');
+  assert.deepEqual(app.listRoutes().map(label).sort(), routes.map(label).sort());
 
   for (const { method, path, access, statuses } of routes) {
     const request = async (headers: Record<string, string>) => {
@@ -242,5 +242,42 @@ test('WebUI route inventory and access responses for anonymous, paired Life and 
       await request({ ...(access === 'public' ? {} : operator), Origin: 'https://other.invalid' }),
     ];
     assert.deepEqual(actual, statuses, method + ' ' + path);
+  }
+});
+
+test('WebUI routes without declared access require the operator', () => {
+  const table = new Routes();
+  table.on('POST', '/api/ordinary', () => {});
+  table.direct('GET', '/download', () => {});
+  assert.deepEqual(table.list().map(route => route.access), ['operator', 'operator']);
+});
+
+test('WebUI modules never import the server or participate in an import cycle', () => {
+  const root = fileURLToPath(new URL('../src/', import.meta.url));
+  const files = new Set(readdirSync(root, { recursive: true, encoding: 'utf8' })
+    .filter(name => /\.[jt]s$/.test(name) && !name.endsWith('.d.ts')));
+  const graph = new Map<string, string[]>();
+  for (const name of files) {
+    // Include type-only dependencies and follow paths through the kernel too.
+    const { importedFiles } = preProcessFile(readFileSync(join(root, name), 'utf8'), true, true);
+    const imports = importedFiles.filter(ref => ref.fileName.startsWith('.')).map(ref => {
+      const path = join(dirname(name), ref.fileName);
+      return files.has(path) ? path : path.replace(/\.js$/, '.ts');
+    });
+    graph.set(name, imports);
+  }
+  for (const name of files) {
+    if (!name.startsWith('webui' + sep)) continue;
+    assert.ok(!graph.get(name)!.includes(join('webui', 'server.ts')), name + ' imports server.ts');
+    const visited = new Set<string>();
+    function visit(file: string) {
+      if (visited.has(file)) return;
+      visited.add(file);
+      for (const next of graph.get(file) ?? []) {
+        assert.notEqual(next, name, 'Import cycle from ' + name + ' back through ' + file);
+        visit(next);
+      }
+    }
+    visit(name);
   }
 });
