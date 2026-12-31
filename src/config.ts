@@ -42,7 +42,7 @@ import {
   type PoliciesConfig,
 } from './domain.js';
 import { parseConversationRef, parsePersonRef, type ConversationType } from './identity.js';
-import { atModelPath, independentModelUses, modelReadiness, validateModelConfig, type ModelConfig, type ModelPath } from './model.js';
+import { DEFAULT_MODEL_IDLE_TIMEOUT_MS, atModelPath, independentModelUses, modelReadiness, validateModelConfig, type ModelConfig, type ModelPath } from './model.js';
 import { createCredentialGuard, readOperatorText } from './credential-guard.js';
 import { checkSystemPrompt } from './prompts.js';
 import { DEFAULT_TIME_ZONE, isValidTimeZone } from './record-format.js';
@@ -145,7 +145,7 @@ export interface Config {
     minWakeMs: number;
     freeTime: { enabled: boolean; quietMinMs: number; quietMaxMs: number; gapMs: number; perDay: number };
   };
-  limits: { batchSize: number; debounceMs: number; maxDelayMs: number; groupDebounceMs?: number; groupMaxDelayMs?: number; ambientDelayMs: number; maxPreemptions: number; tickMs: number; modelCallsPerDay: number | null; actionsPerHour: number | null; runTimeoutMs: number | null; maxTurnsPerRun: number | null; maxImages: number; maxMedia: number; maxMediaBytes: number; maxMediaSeconds: number; maxVideoStills: number; contextTokens: number; outputReserveTokens: number; contextSafetyTokens: number };
+  limits: { batchSize: number; debounceMs: number; maxDelayMs: number; groupDebounceMs?: number; groupMaxDelayMs?: number; ambientDelayMs: number; maxPreemptions: number; tickMs: number; modelCallsPerDay: number | null; actionsPerHour: number | null; runTimeoutMs: number | null; modelIdleTimeoutMs: number | null; toolTimeoutMs: number | null; maxTurnsPerRun: number | null; maxImages: number; maxMedia: number; maxMediaBytes: number; maxMediaSeconds: number; maxVideoStills: number; contextTokens: number; outputReserveTokens: number; contextSafetyTokens: number };
   compaction: { model?: ModelConfig; contextTokens?: number; keepRecentTokens: number; summaryMaxTokens: number; retries: number; idleRatio: number; idleAfterMs: number };
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
@@ -458,6 +458,26 @@ export function policyPath(configPath: string, raw: Record<string, unknown>, pre
   return path;
 }
 
+export function resolveControlSocket(base: string, socket?: string) {
+  return resolve(base, socket ?? 'data/control.sock');
+}
+
+export function controlSocketProblem(path: string, platform: NodeJS.Platform = process.platform) {
+  if (platform === 'win32') return;
+  // sockaddr_un.sun_path also needs room for the terminating byte.
+  const max = platform === 'darwin' || platform === 'freebsd' || platform === 'openbsd' || platform === 'netbsd' ? 103 : 107;
+  const bytes = Buffer.byteLength(path);
+  if (bytes > max) return ui(
+    `The management socket path is too long (${bytes} bytes, maximum ${max}): ${path}. Set a shorter "socket" path in the configuration.`,
+    `管理入口路径过长（${bytes} 字节，最多 ${max} 字节）：${path}。请在配置中将 socket 改为更短的路径。`,
+  );
+}
+
+export function checkControlSocket(path: string) {
+  const problem = controlSocketProblem(path);
+  if (problem) throw new Error(problem);
+}
+
 export function loadConfig(path: string): Config {
   const parsed = JSON.parse(readFileSync(path, 'utf8'));
   if (!isPlainObject(parsed)) throw new Error('Configuration must be a JSON object.');
@@ -471,6 +491,8 @@ export function loadConfig(path: string): Config {
   }
 
   const base = dirname(resolve(path));
+  const socket = resolveControlSocket(base, raw.socket);
+  checkControlSocket(socket);
   if (typeof raw.personaFile !== 'string' || !raw.personaFile.trim()) {
     throw new Error('The personaFile configuration must be a non-empty file path.');
   }
@@ -538,7 +560,7 @@ export function loadConfig(path: string): Config {
     uiLanguage: raw.uiLanguage ?? 'en',
     timeZone: raw.timeZone ?? DEFAULT_TIME_ZONE,
     database: resolve(base, raw.database ?? 'data/life.sqlite'),
-    socket: resolve(base, raw.socket ?? 'data/control.sock'),
+    socket,
     persona,
     ...(raw.systemPromptFile === undefined ? {} : { systemPrompt: readOperatorText(resolve(base, raw.systemPromptFile), protectedFile) }),
     ...(policy === undefined ? {} : { systemPolicy: readOperatorText(policy, protectedFile) }),
@@ -582,6 +604,8 @@ export function loadConfig(path: string): Config {
       modelCallsPerDay: null,
       actionsPerHour: null,
       runTimeoutMs: null,
+      modelIdleTimeoutMs: DEFAULT_MODEL_IDLE_TIMEOUT_MS,
+      toolTimeoutMs: 300_000,
       maxTurnsPerRun: 16,
       maxImages: 4,
       maxMedia: 4,
@@ -669,9 +693,12 @@ export function loadConfig(path: string): Config {
     }
   }
 
-  const { modelCallsPerDay, actionsPerHour, runTimeoutMs, maxTurnsPerRun, debounceMs, groupDebounceMs, groupMaxDelayMs, maxPreemptions, maxMedia, maxVideoStills, ...runLimits } = config.limits;
-  for (const [key, value] of Object.entries({ modelCallsPerDay, actionsPerHour, runTimeoutMs, maxTurnsPerRun })) {
-    if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) throw new Error(`${key} must be a positive integer or null (unlimited).`);
+  const { modelCallsPerDay, actionsPerHour, runTimeoutMs, modelIdleTimeoutMs, toolTimeoutMs, maxTurnsPerRun, debounceMs, groupDebounceMs, groupMaxDelayMs, maxPreemptions, maxMedia, maxVideoStills, ...runLimits } = config.limits;
+  for (const [key, value] of Object.entries({ modelCallsPerDay, actionsPerHour, runTimeoutMs, modelIdleTimeoutMs, toolTimeoutMs, maxTurnsPerRun })) {
+    if (value !== null && (!Number.isSafeInteger(value) || value <= 0)) throw new Error(ui(
+      `limits.${key} must be a positive integer or null (unlimited).`,
+      `limits.${key} 请填正整数，或填 null 表示不限制。`,
+    ));
   }
   if (!Number.isSafeInteger(debounceMs) || debounceMs < 0) throw new Error('debounceMs must be a non-negative integer; 0 starts thinking without waiting for quiet.');
   if (groupDebounceMs !== undefined && (!Number.isSafeInteger(groupDebounceMs) || groupDebounceMs < 0)) throw new Error('groupDebounceMs must be a non-negative integer.');

@@ -510,8 +510,8 @@ export class ContextCompactor {
       result = text ? replacement(text) : undefined;
       truncated = text !== written;
       failure = result ? '' : text ? 'The continuity summary did not reduce the context or still exceeds the budget.' : `The continuity summary was not generated completely: ${response.errorMessage ?? response.stopReason}`;
-      // The subscription transport owns the single pre-stream authentication retry.
-      if (session && transient) break;
+      // The subscription transport owns its authentication retry. A stall has already spent the full idle interval.
+      if (transient && (session || response.rawStopReason === 'model_idle_timeout')) break;
       if (!result && transient && isOverflow(response, window) && (includedRecentContext || inlineBinaryBytes(request) > 0)) {
         includedRecentContext = false;
         const reduced = foldImages([system, ...pinned, ...removed, directive], this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;

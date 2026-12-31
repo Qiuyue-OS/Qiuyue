@@ -16,7 +16,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
+import { checkControlSocket, controlSocketProblem, createConfigAppRegistry, loadConfig, residentDisplayName, webuiSettings, type Config } from '../config.js';
 import { modelBudget, modelReadiness, modelUse, resolveModel } from '../model.js';
 import { LOCAL_NO_AUTH, localModelBaseUrl } from '../model-config.js';
 import { probeModel } from '../probe.js';
@@ -1107,10 +1107,12 @@ export class WebUi {
     }
   }
 
-  private async probeDaemon(requireOfflineProof = false) {
+  private async probeDaemon(requireOfflineProof = false, allowServiceRebind = false) {
     // A daemon can answer across container PID namespaces, including while
     // starting up (ready=false). A local PID alone may belong to the WebUI.
-    const status = await daemonStatus(this.paths.socket, this.profile.owner).catch(error => {
+    // An overlong old address cannot host a listener. Repair still requires idle databases and an idle destination.
+    const repairing = allowServiceRebind && controlSocketProblem(this.paths.socket);
+    const status = repairing ? null : await daemonStatus(this.paths.socket, this.profile.owner).catch(error => {
       if (error instanceof ControlProfileError) throw error;
       if (requireOfflineProof && !isDaemonOfflineError(error)) throw new HttpError(409, 'Could not verify that the daemon is stopped.');
       return null;
@@ -1125,7 +1127,7 @@ export class WebUi {
   private async requireStopped(allowServiceRebind = false) {
     using guards = new DisposableStack();
     this.guardRequestProfile(guards, allowServiceRebind);
-    const daemon = await this.probeDaemon(true);
+    const daemon = await this.probeDaemon(true, allowServiceRebind);
     const service = await this.resolveServiceBackend(this.current().raw)?.state();
     const stopped = !service || ('ActiveState' in service && ['inactive', 'failed'].includes(String(service.ActiveState)));
     if (daemon.running || this.jobs.pending || !stopped) {
@@ -1649,6 +1651,7 @@ export class WebUi {
       if (!serviceBackend) throw new HttpError(409, 'webui.service is not set and managed daemon mode is disabled, so the page cannot start or stop the daemon.');
       if (starting) {
         const target = this.files.runtimePaths();
+        checkControlSocket(target.socket);
         if (!this.matchesProfile(target)) await this.switchProfile(target, () => this.files.check(raw));
       }
       const { status } = await this.probeDaemon(true);

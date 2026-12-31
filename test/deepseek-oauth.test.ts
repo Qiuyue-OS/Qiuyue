@@ -1134,3 +1134,25 @@ test('removing a conflicting role restores a retained target without authorizing
   await f.call('/api/test/model', { model: keyModel, secretRevision });
   assert.deepEqual(calls, [{ url: API + '/chat/completions', authorization: 'Bearer ' + key }]);
 });
+
+test('a stalled Messages subscription aborts once and reports the model idle interval', { timeout: 5000 }, async t => {
+  const f = fixture(t);
+  f.login();
+  const backend = createModelBackend(model, f.credential, { modelIdleTimeoutMs: 300 });
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'test', timestamp: 1 }] });
+  let calls = 0, signal: AbortSignal | null | undefined;
+  const result = await backend.stream(backend.model, context, {
+    fetch: async (_input, init) => {
+      calls++;
+      signal = init?.signal;
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Buffer.from('event: message_start\ndata: ')); },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+  }).result();
+  assert.equal(result.stopReason, 'error');
+  assert.match(result.errorMessage!, /model stopped sending data.*300 ms/i);
+  assert.equal(calls, 1);
+  assert.equal(signal?.aborted, true);
+  assert.equal(f.grant()?.status, 'ok');
+});

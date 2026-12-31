@@ -1146,3 +1146,23 @@ for (const transition of ['logout', 'switch', 'reauthorize']) test(`a delivery w
   assert.equal(requests, 1);
   assert.equal(oauthStatus(f.file).quotaExceeded, false);
 });
+
+test('a stalled subscription response preserves the model idle diagnostic and cancels the upstream body', { timeout: 5000 }, async t => {
+  const { credential } = await setup(t);
+  const backend = createModelBackend(selected, credential, { modelIdleTimeoutMs: 300 });
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'test', timestamp: 1 }] });
+  let calls = 0, cancelled = false;
+  const result = await backend.stream(backend.model, context, {
+    fetch: async () => {
+      calls++;
+      return new Response(new ReadableStream({
+        start(controller) { controller.enqueue(Buffer.from('event: response.created\ndata: ')); },
+        cancel() { cancelled = true; },
+      }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+  }).result();
+  assert.equal(result.stopReason, 'error');
+  assert.match(result.errorMessage!, /model stopped sending data.*300 ms/i);
+  assert.equal(calls, 1);
+  assert.equal(cancelled, true);
+});

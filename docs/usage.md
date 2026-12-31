@@ -148,14 +148,18 @@ To let the digital life generate or edit images with `imagen`, including photore
 
 ### Limits (`limits`)
 
-The example leaves the daily, hourly and timeout limits off (`null`). Each run defaults to 16 model calls, including on older installations that omit `maxTurnsPerRun`. An explicit `null` keeps that limit off. A positive integer sets a custom limit.
+The example leaves daily, hourly and whole-thought limits off. Each limit in this table accepts a positive integer or `null` to turn it off. Older configurations inherit the defaults for omitted fields, including 16 model calls per run.
 
 | Key | When set |
 | --- | --- |
 | `modelCallsPerDay` | Thinking stops for the rest of the day (from 00:00 in `timeZone`, default `Asia/Shanghai`) after this many model calls, counting compaction and memory review. Events are still received and wait. |
 | `actionsPerHour` | A further external action within the hour is refused, and the digital life is told so. |
 | `runTimeoutMs` | A thought is aborted after this long. |
+| `modelIdleTimeoutMs` | Main, review and compaction models, including subscriptions, can go up to `120000` ms (2 minutes) without data by default. The clock starts before the first byte and resets with each chunk. Raise it if a local model takes longer to produce its first token. |
+| `toolTimeoutMs` | Each App tool call has `300000` ms (5 minutes) by default, shared with any calls to other Apps. On expiry the thought can continue. An unconfirmed dispatch is recorded as unknown until a definite receipt arrives or you verify the outcome. Check before retrying. Background drawing continues independently. |
 | `maxTurnsPerRun` | Each thought or review has its own allowance. Foreground summaries and retries count toward it. The final tool batch can finish, and its action receipts are retained. |
+
+For a model that sends no data, the longest wait per call is one idle interval (2 minutes by default), including provider retries and backoff. Neither `maxRetries` nor `compaction.retries` retries an idle timeout. A stream that keeps sending data has no total time limit from this setting. A shorter `runTimeoutMs` or a provider's own timeout can end a wait sooner.
 
 `debounceMs` (default 1200) and `maxDelayMs` (default 4000) control how long chats stay quiet before a thought starts (0 starts at once). Optional `groupDebounceMs` and `groupMaxDelayMs` default to `debounceMs` and `maxDelayMs` when omitted; setting higher values (such as `8000` and `20000`) batches unaddressed group chatter while keeping private chats and directly addressed mentions responsive. `maxPreemptions` (default 2) is how many times in a row a newer message addressed to the digital life may make it decide again; 0 turns that off.
 
@@ -248,6 +252,8 @@ In WebUI, stop the daemon, wait for the stop job to finish, then preview and con
 Both the CLI and WebUI check the destination control endpoint at preview and confirmation. If it is busy, verify which configuration owns it. Replace missing or empty policy and template files before migrating. Use separate paths if a file serves as a policy in one configuration and a full template in the other, then preview again so the safety backup can be restored.
 
 Upgrade the daemon and management clients together. Each connection and reconnection checks the configuration and database paths. If an older daemon cannot identify its profile, stop it through the service manager that started it and launch the matching version.
+
+The absolute `socket` path can use up to 107 UTF-8 bytes on Linux or 103 on macOS. If the configuration directory is long, set a shorter absolute path in a private directory. Windows named pipes are unaffected.
 
 Stop the daemon before changing `database` or `socket` in WebUI. Wait for the stop job to finish, save the new paths, then start the daemon. WebUI reconnects its readers and live stream and checks the paths again before starting. If an address or database is occupied, check its owner before retrying. Reopen WebUI if it cannot switch safely.
 

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { Credentials, credentialPaths } from '../credentials.js';
-import { loadConfig, policyPath, type Config } from '../config.js';
+import { loadConfig, policyPath, resolveControlSocket, type Config } from '../config.js';
 import { createCredentialGuard, readOperatorText } from '../credential-guard.js';
 import { replaceFileAtomic } from '../platform-io.js';
 import { MAX_CARD_BYTES, readPortraitPng } from '../persona-card-container.js';
@@ -46,10 +46,10 @@ export class OperatorFiles {
   runtimePaths() {
     let raw: Record<string, unknown> = {};
     try { raw = this.raw(); } catch { /* same defaults as a first installation */ }
-    const path = (value: unknown, fallback: string) => resolve(this.base,
-      typeof value === 'string' && value.trim() && !value.includes('\0') ? value : fallback);
-    const database = path(raw.database, 'data/life.sqlite');
-    return { database, socket: path(raw.socket, 'data/control.sock'), log: resolve(dirname(database), 'runtime.log') };
+    const path = (value: unknown) => typeof value === 'string' && value.trim() && !value.includes('\0') ? value : undefined;
+    const database = resolve(this.base, path(raw.database) ?? 'data/life.sqlite');
+    // Keep the configured address visible even when too long. check() reports it and allows repair.
+    return { database, socket: resolveControlSocket(this.base, path(raw.socket)), log: resolve(dirname(database), 'runtime.log') };
   }
   get dataDir() { return resolve(dirname(this.runtimePaths().database), 'webui'); }
   configText() { return readFileSync(this.configPath, 'utf8'); }

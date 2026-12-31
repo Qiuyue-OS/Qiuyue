@@ -78,11 +78,13 @@ test('the image client asks for one picture and explains a refusal', async () =>
 test('imagen generates an image apart from the thought and returns an observation with its picture', async () => {
   const { f, paint, run, done, close } = setup();
   try {
+    f.cfg.limits.toolTimeoutMs = 30;
     f.brain.thought.triggers = new Set(['e:asked']);
     const started = text(await run('imagen', { prompt: 'An orange cat asleep on a sunny windowsill, photorealistic photo with natural lighting' }));
     assert.match(started.drawingId, /^drawing:[0-9a-f-]{36}$/); assert.equal(started.status, 'drawing');
     assert.deepEqual(paint.calls, ['An orange cat asleep on a sunny windowsill, photorealistic photo with natural lighting']);
-    // Nothing comes back until the picture does.
+    // The tool has returned. Its deadline must not cancel the background drawing.
+    await new Promise(resolve => setTimeout(resolve, 60));
     assert.equal(f.store.pending(), 0);
     const finished = done(); paint.finish(png); await finished;
     const observation = f.store.claim(20)!;

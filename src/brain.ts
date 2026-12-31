@@ -387,13 +387,13 @@ export class PiBrain implements Brain {
         WHEN NEW.kind = 'memory_forgotten' BEGIN DELETE FROM trace WHERE kind = 'thought_xray'; END`);
     }
     const use = modelUse(config, owner);
-    const { model, stream: transport } = backend ?? createModelBackend(use.thinking, credential);
+    const { model, stream: transport } = backend ?? createModelBackend(use.thinking, credential, { modelIdleTimeoutMs: config.limits.modelIdleTimeoutMs });
     // Transports that load tools dynamically are told which tool loads the others (ADR-0023).
     // Audio, video and documents in the context leave as each model's transport takes them (ADR-0029).
     const loading = (send: StreamFn): StreamFn => withMedia(tools.loading.enabled ? withToolLoader(send, FIND_TOOLS) : send);
     const stream = loading(transport);
     this.stream = stream;
-    const summary = compactionBackend ?? (config.compaction.model ? createModelBackend(use.compaction, credential, { requireVision: false }) : undefined);
+    const summary = compactionBackend ?? (config.compaction.model ? createModelBackend(use.compaction, credential, { requireVision: false, modelIdleTimeoutMs: config.limits.modelIdleTimeoutMs }) : undefined);
     this.summaryBackend = summary && { model: summary.model, stream: loading(summary.stream) };
     if (!model.input.includes('image')) throw new Error('Select a model that supports image input.');
     tools.perceiveWith(model);

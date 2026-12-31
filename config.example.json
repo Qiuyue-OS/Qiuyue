@@ -36,6 +36,8 @@
     "modelCallsPerDay": null,
     "actionsPerHour": null,
     "runTimeoutMs": null,
+    "modelIdleTimeoutMs": 120000,
+    "toolTimeoutMs": 300000,
     "maxTurnsPerRun": 16,
     "maxImages": 4,
     "maxMedia": 4,
