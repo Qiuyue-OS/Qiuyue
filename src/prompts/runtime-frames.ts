@@ -2,6 +2,7 @@ import { loadPromptTemplate, parsePromptSections, renderPromptTemplate } from '.
 
 /** Centralized runtime framing templates and short LLM-facing messages. */
 export const RUNTIME_FRAMES = {
+  lastThoughtStep: 'This is the last step in this thought. If you want to reply, use a chat tool to send it now.',
   openingLifeWakes: {
     firstStart: 'Consider what you want to do and schedule your next activity; you may also rest.',
     switchedOn: 'Plan your own life according to your current persona and interests.',

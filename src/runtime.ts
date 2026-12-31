@@ -217,7 +217,8 @@ export class LifeRuntime {
       } else {
         const thoughtState = { startedAt: Date.now(), cancelled: false };
         this.activeThought = thoughtState;
-        const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => this.brain.abort(), this.config.limits.runTimeoutMs);
+        const { runTimeoutMs } = this.config.limits;
+        const timeout = runTimeoutMs === null ? undefined : setTimeout(() => this.brain.cancelThought({ timeoutMs: runTimeoutMs }), runTimeoutMs);
         this.work = this.brain.run(observation).catch(error => {
           // A thought the operator's change ended did not fail: its events are observed again at once, with nothing to wait out.
           const now = this.store.settings();
@@ -325,7 +326,8 @@ export class LifeRuntime {
   private review(reviewer: Brain, event: EnvironmentEvent, kind: 'review' | 'revisit', finished?: () => void) {
     const reviewState = { kind, startedAt: Date.now(), cancelled: false };
     this.activeReview = reviewState;
-    const timeout = this.config.limits.runTimeoutMs === null ? undefined : setTimeout(() => reviewer.abort(), this.config.limits.runTimeoutMs);
+    const { runTimeoutMs } = this.config.limits;
+    const timeout = runTimeoutMs === null ? undefined : setTimeout(() => reviewer.cancelThought({ timeoutMs: runTimeoutMs }), runTimeoutMs);
     this.reviewing = reviewer.review({ batchId: `review:${event.id}`, events: [event] }).then(() => {
       if (reviewState.cancelled) throw new Error('Review cancelled.');
       finished?.();

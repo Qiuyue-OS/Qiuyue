@@ -152,8 +152,8 @@ The example leaves the daily, hourly and timeout limits off (`null`). Each run d
 | --- | --- |
 | `modelCallsPerDay` | Thinking stops for the rest of the day (from 00:00 in `timeZone`, default `Asia/Shanghai`) after this many model calls, counting compaction and memory review. Events are still received and wait. |
 | `actionsPerHour` | A further external action within the hour is refused, and the digital life is told so. |
-| `runTimeoutMs` | A thought is aborted after this long. |
-| `maxTurnsPerRun` | Each thought or review has its own allowance. Foreground summaries and retries count toward it. The final tool batch can finish, and its action receipts are retained. |
+| `runTimeoutMs` | After this many milliseconds, the current call stops. Completed turns and their action receipts stay. Only messages still awaiting a decision come back. Reviews keep what they have read and saved. |
+| `maxTurnsPerRun` | Each thought or review has its own allowance, including foreground summaries and retries. On the last call of a thought, the digital life gets a reminder to send now if it wants to reply. The final tools finish and their receipts stay. Reaching the limit is recorded separately from choosing silence. |
 
 `debounceMs` (default 1200) and `maxDelayMs` (default 4000) control how long chats stay quiet before a thought starts (0 starts at once). Optional `groupDebounceMs` and `groupMaxDelayMs` default to `debounceMs` and `maxDelayMs` when omitted; setting higher values (such as `8000` and `20000`) batches unaddressed group chatter while keeping private chats and directly addressed mentions responsive. `maxPreemptions` (default 2) is how many times in a row a newer message addressed to the digital life may make it decide again; 0 turns that off.
 

@@ -6,6 +6,7 @@ import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, ty
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
 import { createInitialSystemMessage, getCurrentSystemPrompt, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model, type ToolResultMessage } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
+import { ThoughtTimeoutError } from './attention-health.js';
 import { systemInstructions } from './prompts.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { startsRunAction, toolExecution, type Monitor } from './monitor.js';
@@ -17,7 +18,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
-import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, type MemoryView, type Recollection, type SemanticRecall } from './recall.js';
 import { recalledEntries, type RecallEntry } from './recall-presentation.js';
@@ -84,8 +85,8 @@ export interface Brain {
   consolidate(): Promise<void>;
   /** Cancel only the active background compaction without interrupting an active thought (ADR-0002 / ADR-0034). */
   cancelCompaction(): boolean;
-  /** Cancel only the active primary thought, leaving independent background compaction intact (ADR-0002 / ADR-0034). */
-  cancelThought(): void;
+  /** Stop only the active thought or review. A timeout keeps completed turns. Operator cancellation discards the thought. */
+  cancelThought(deadline?: { timeoutMs: number }): void;
   /** Abort both the active thought and any background compaction (pause, deletion, shutdown). */
   abort(): void;
 }
@@ -267,13 +268,13 @@ class ThoughtXray {
     }
   }
 
-  settle(result: 'done' | 'error' | 'interrupted') {
+  settle(result: 'done' | 'error' | 'interrupted', turnLimit: boolean) {
     this.unsubscribe();
     if (this.forgotten) return;
     const states = [...this.actions.values()];
     const outcome = states.some(state => state === 'unknown' || state === 'pending') ? 'unknown'
       : result !== 'done' ? result : this.preemptedByEventId ? 'preempted'
-      : states.includes('failed') ? 'error' : states.includes('success') ? 'acted' : 'silent';
+      : states.includes('failed') ? 'error' : states.includes('success') ? 'acted' : turnLimit ? 'turn_limit' : 'silent';
     const memoriesWritten = [...this.written].slice(0, 40).flatMap(id => {
       const memory = this.store.memory(id);
       return memory ? [{ id: memory.id, kind: memory.kind, title: this.summary(memory.title) }] : [];
@@ -554,9 +555,16 @@ export class PiBrain implements Brain {
         // Main thoughts use the full budget while idle compaction runs separately.
         // Reviews have no idle period, so still make room on their first request.
         const limit = owner === 'review' && first ? Math.floor(budget * config.compaction.idleRatio) : budget;
-        const shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
+        let shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
+        // A foreground summary can itself spend the penultimate call. Only the outgoing request gets this delta.
+        const hint = !this.thought.reviewing && this.remainingCalls() === 1
+          ? runtimeMessage({ format: 'delta', lastStep: RUNTIME_FRAMES.lastThoughtStep }) : undefined;
+        const available = budget - (hint ? messageTokens(hint) : 0);
+        if (hint && shrunk.measured.tokens > available) {
+          shrunk = await this.compactor.shrink(shrunk.messages, available, available, currentModel, runtime, signal);
+        }
         messages = shrunk.messages;
-        if (shrunk.measured.tokens > budget) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
+        if (shrunk.measured.tokens > available) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
         const selection = this.runtimeSnapshot !== view ? this.runtimeSnapshot : visible;
         // Re-selected memories already present in the prefix are still relevant to this thought.
         this.requestSources.clear();
@@ -582,7 +590,9 @@ export class PiBrain implements Brain {
           if (recalled.has(memory.id) && !this.broughtToMind.has(memory.id)) this.pendingRecalls.set(memory.id, similarity);
         }
         this.xray?.prepare(selection, this.observations, this.pendingRecalls);
-        store.log('context_budget', { runId: this.runId, owner, ...shrunk.measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
+        const request = hint ? [...messages, hint] : messages;
+        const measured = hint ? this.meter.measure(request, route) : shrunk.measured;
+        store.log('context_budget', { runId: this.runId, owner, ...measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
         if (this.subscriptionSession) await this.subscriptionSession.wait(signal);
         ensureCurrent(store, this.thought, signal);
         // A preemption that came during preparation ends the thought before its call; what preparation did is kept.
@@ -592,7 +602,7 @@ export class PiBrain implements Brain {
         this.agent.state.messages = messages.slice();
         this.phase = 'calling'; this.callStartedAt = Date.now();
         if (!this.preempted) this.display(monitor => monitor.requestStarted());
-        return { context: { ...context, messages } };
+        return { context: { ...context, messages: request } };
       },
       finishTurn: ({ message }) => {
         if (!['error', 'aborted'].includes(message.stopReason)) {
@@ -650,8 +660,9 @@ export class PiBrain implements Brain {
         this.inFlightCalls.clear();
         this.inFlightKeys.clear();
         this.batchContinuationKeys.clear();
-        if (this.subscriptionSession && !['error', 'aborted'].includes(event.message.stopReason)) {
-          await this.subscriptionSession.wait(this.controller.signal);
+        if (!['error', 'aborted'].includes(event.message.stopReason)) {
+          if (this.timeoutError) throw this.timeoutError;
+          if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
         }
         this.lastAssistant = event.message;
         this.finishRequest(event.message);
@@ -681,7 +692,11 @@ export class PiBrain implements Brain {
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
         const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
-        try { if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal); }
+        try {
+          // Pi can report an aborted tool as a finished result. A partial batch commits only dispatched actions.
+          if (this.timeoutError) throw this.timeoutError;
+          if (this.subscriptionSession) await this.subscriptionSession.wait(this.controller.signal);
+        }
         catch (error) {
           // Pi has settled the batch, but has not admitted queued steering yet.
           // Preserve only actual actions, never skipped calls or stale model text.
@@ -749,7 +764,14 @@ export class PiBrain implements Brain {
   get streaming() { return this.agent.state.isStreaming && !this.preempted; }
   private display(update: (monitor: Monitor) => void) { if (this.monitor) { try { update(this.monitor); } catch {} } }
   cancelCompaction(): boolean { return this.compactor.cancelBackground(); }
-  cancelThought() { this.controller.abort(); this.agent.abort(); }
+  cancelThought(deadline?: { timeoutMs: number }) {
+    this.controller.abort(deadline && new ThoughtTimeoutError(deadline.timeoutMs));
+    this.agent.abort();
+  }
+  private get timeoutError(): ThoughtTimeoutError | undefined {
+    const reason = this.controller.signal.reason;
+    return reason instanceof ThoughtTimeoutError ? reason : undefined;
+  }
   abort() { this.compactor.cancelBackground(); this.cancelThought(); }
   private instructions() { return systemInstructions(this.config, this.activityPrompts(), this.tools.deferred(), this.tools.plugins.platformNotes()); }
   /** Read-only management preview, using this brain's actual tool permissions. */
@@ -757,6 +779,14 @@ export class PiBrain implements Brain {
 
   private remainingCalls() {
     return Math.max(0, (this.config.limits.maxTurnsPerRun ?? Infinity) - this.turns);
+  }
+  private recordTurnLimit(actedChat = false): boolean {
+    const last = this.lastAssistant;
+    if (this.remainingCalls() > 0 || !last || this.preempted) return false;
+    // A normal no-tool reply is the model's own decision to stop, even on the last call.
+    if (last.stopReason !== 'length' && !last.content.some(block => block.type === 'toolCall' && isValidToolName(block.name))) return false;
+    this.store.log('thought_turn_limit', { runId: this.runId, owner: this.owner, calls: this.turns, actedChat });
+    return true;
   }
   private chargeCall() {
     if (!this.remainingCalls()) throw new Error('The turn limit for this reasoning run has been reached.');
@@ -1225,17 +1255,20 @@ export class PiBrain implements Brain {
     if (this.owner === 'main') this.xray = new ThoughtXray(this.store, this.runId, this.secrets);
     this.display(monitor => monitor.startRun(this.runId, observation));
     let outcome: 'done' | 'error' | 'interrupted' = 'done';
+    let turnLimit = false;
+    // Unlike the loop breaker, the trace covers the whole run, including actions before a steered observation.
+    let actedChat = false;
     let unsubscribe: (() => void) | undefined;
     try {
       this.subscriptionSession = bindModelSession(this.credential, modelUse(this.config, this.owner).thinking.apiKeyEnv);
-      if (this.subscriptionSession) {
-        this.thought.checkTool = this.subscriptionSession.check;
-        unsubscribe = this.store.subscribe(notice => {
-          if (notice.kind !== 'action' || !['success', 'unknown'].includes(notice.action.status)) return;
-          const tool = toolExecution.getStore();
-          if (tool?.runId === this.runId) this.actionCalls.add(tool.callId);
-        });
-      }
+      if (this.subscriptionSession) this.thought.checkTool = this.subscriptionSession.check;
+      unsubscribe = this.store.subscribe(notice => {
+        if (notice.kind !== 'action' || !['success', 'unknown'].includes(notice.action.status)) return;
+        const tool = toolExecution.getStore();
+        if (tool?.runId !== this.runId) return;
+        this.actionCalls.add(tool.callId);
+        if (notice.action.status === 'success' && this.isPrimaryChatAction(notice.action)) actedChat = true;
+      });
       const message = await this.message(observation);
       this.controller.signal.throwIfAborted();
       await this.agent.prompt(message);
@@ -1254,14 +1287,16 @@ export class PiBrain implements Brain {
       // Commit any final-turn tool declarations before folding, background compaction, and checkpointing.
       this.agent.state.messages = this.withDeclaredToolUpdate(this.agent.state.messages);
       this.agent.state.tools = this.declaredTools();
+      turnLimit = this.recordTurnLimit(actedChat);
       // The next thought decides again, so a preempted one leaves what it was looking at for it to fold.
-      this.fold(!this.preempted, !this.preempted);
+      this.fold(!this.preempted, !this.preempted && !turnLimit);
       if (this.compactor.hasReadySummary) this.agent.state.messages = this.compactor.applyBackground(this.agent.state.messages, this.runtimeContext(), undefined, this.budget(this.agent.state.model).budget);
       this.store.saveContext(this.checkpoint(), [...this.seen], this.compactions);
       this.seen.clear();
     }
     catch (error) {
-      outcome = this.controller.signal.aborted ? 'interrupted' : 'error';
+      const timeout = this.timeoutError;
+      outcome = this.controller.signal.aborted && !timeout ? 'interrupted' : 'error';
       // An operator's stop discards the thought (ADR-0002); a failed call undoes nothing the thought already did (ADR-0024).
       const committed = outcome === 'interrupted' ? undefined : this.keepCompleted(generation);
       if (!committed) this.revert(rollback, generation);
@@ -1272,7 +1307,7 @@ export class PiBrain implements Brain {
           try { session.check(); } catch { throw new DeepSeekTurnInterrupted(this.runId, pending); }
         }
       }
-      throw error;
+      throw timeout ?? error;
     }
     finally {
       unsubscribe?.();
@@ -1287,7 +1322,7 @@ export class PiBrain implements Brain {
       this.inFlightKeys.clear();
       this.batchContinuationKeys.clear();
       this.agent.clearAllQueues(); this.phase = 'idle'; this.preempted = false;
-      this.xray?.settle(outcome);
+      this.xray?.settle(outcome, turnLimit);
       this.xray = undefined;
     }
   }
@@ -1329,9 +1364,11 @@ export class PiBrain implements Brain {
       if (this.invalidToolError) throw new Error(this.invalidToolError);
       this.controller.signal.throwIfAborted();
       ensureCurrent(this.store, this.thought);
+      this.recordTurnLimit();
       this.requireCompletedReview();
       this.store.log('review_finished', { runId: this.runId, calls: this.turns });
     }
+    catch (error) { throw this.timeoutError ?? error; }
     finally {
       delete this.thought.checkTool;
       this.subscriptionSession = undefined;

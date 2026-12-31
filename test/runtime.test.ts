@@ -12,9 +12,11 @@ for (const deadline of [null, 50]) {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const cfg = config(); cfg.limits.runTimeoutMs = deadline;
     const store = new Store(':memory:'); const release = deferred(); let aborts = 0;
+    const timeouts: number[] = [];
     const brain: Brain = {
       streaming: true, thought: { generation: 0, sources: new Set(), triggers: new Set(), lifeOnly: false },
-      run: async () => { await release.promise; }, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => { aborts++; }, cancelCompaction: () => false, cancelThought: () => {},
+      run: async () => { await release.promise; }, review: async () => {}, steer: async () => false, consolidate: async () => {}, abort: () => { aborts++; }, cancelCompaction: () => false,
+      cancelThought: reason => { assert.ok(reason); timeouts.push(reason.timeoutMs); },
     };
     const runtime = new LifeRuntime(cfg, store, brain);
     try {
@@ -23,8 +25,8 @@ for (const deadline of [null, 50]) {
         t.mock.timers.tick(120001); assert.equal(aborts, 0);
         runtime.control('pause'); assert.equal(aborts, 1);
       } else {
-        t.mock.timers.tick(deadline - 1); assert.equal(aborts, 0);
-        t.mock.timers.tick(1); assert.equal(aborts, 1);
+        t.mock.timers.tick(deadline - 1); assert.equal(aborts, 0); assert.deepEqual(timeouts, []);
+        t.mock.timers.tick(1); assert.equal(aborts, 0); assert.deepEqual(timeouts, [deadline]);
       }
       release.resolve(); await runtime.idle();
       assert.equal(store.pending(), 1);
