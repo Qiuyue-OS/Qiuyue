@@ -14,7 +14,7 @@
 
 - **应用（App）：** 由静态清单（`app.json`，`apiVersion: 3`）、可选静态接口目录（`catalog.json`）与可执行 `AppDefinition` 入口（外部应用为 `index.mjs`）组成的用户态自包含平台或能力包。
 - **应用实例（App Instance）：** 某个应用的一份具名配置与运行实体（例如 `qq_main`、`telegram_main`、`discord_main`、`bili_main`、`bili_alt` 或 `drawing`）。多实例应用可同时运行多个独立账号或端点，拥有各自独立的工具命名空间与 `data/apps/<instanceId>/` 数据目录；单例应用只有一个键名等于应用 ID 的实例。
-- **平台账号（Platform Account）：** 由声明了 `traits.account` 的应用实例承载的外部平台身份。任一已启用实例配置 `accountId` 时，宿主会跨所有已配置实例强制校验**全局 `${platform}:${accountId}` 唯一性**（即使由不同应用实现访问同一平台也同样生效）；规范会话与人物标识均独立于具体应用实现。
+- **平台账号（Platform Account）：** 由声明了 `traits.account` 的应用实例承载的外部平台身份。同一个 `${platform}:${accountId}` 只能由一个已启用的实例使用，即使这些实例来自不同应用。停用的备用实例可以保留相同的 `accountId`。规范会话与人物标识均独立于具体应用实现。
 
 运行时行为差异全部通过静态 `traits`（`multiInstance`、`reload`、`essential`、`account`）声明，而非硬编码运行时分类。
 
@@ -276,7 +276,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 | `multiInstance` | `boolean` | `false` | 为 `true` 时，`config.apps` 可声明任意数量具名实例，且**所有工具强制命名为 `<instanceId>__<op>`**；为 `false` 时，实例键名必须等于应用 ID，工具名不加前缀。 |
 | `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` 允许通过 `apps reload` 在思考间隙热重载（[ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)）；`'restart'` 标记持有持久连接、长轮询或独占消费流的应用（`qq-bot`、`telegram`、`discord`），拒绝热重载以避免新旧实例争抢事件流。 |
 | `essential` | `boolean` | 声明 `account` 且 `reload === 'restart'` 时默认 `true`，否则 `false` | 为 `true` 时，实例启动失败会干净中止常驻进程启动，避免在缺失主社交账号的情况下继续运行并意外重置工作上下文；为 `false` 时，启动错误隔离在该实例内。可在 `config.json` 按实例覆写 `essential`。 |
-| `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional?, tokenFormat? }` | `undefined` | 将实例绑定到外部或本地平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）；`tokenOptional: true` 标记无需凭据的本地账号（如 `local-chat`）。已启用实例填写 `accountId` 时，`${platform}:${accountId}` 全局必须唯一。 静态校验可通过 `tokenFormat` 要求非空值（`non-empty`）或数字 ID、冒号和 URL 安全令牌（`id-token`）。 |
+| `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional?, tokenFormat? }` | `undefined` | 将实例绑定到外部或本地平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）；`tokenOptional: true` 标记无需凭据的本地账号（如 `local-chat`）。`${platform}:${accountId}` 在所有已启用实例中必须唯一。静态校验可通过 `tokenFormat` 要求非空值（`non-empty`）或数字 ID、冒号和 URL 安全令牌（`id-token`）。 |
 | `credential` | `{ aliasField?, defaultEnv?, providerField?, providerDefaultEnvs?, precedence?, policy?, missingDiagnostic? }` | `undefined` | 正式声明 WebUI 与校验逻辑如何解析实例凭据键名与启用策略，避免按应用 ID 硬编码：`aliasField` 将顶层 `credential: true` 设置字段关联为 `tokenEnv` 别名；`defaultEnv` 或 `providerField` + `providerDefaultEnvs` 声明默认凭据名；`precedence` 指定 `'token-first'`（默认）、`'settings-first'` 或 `'settings-over-default-token'` 优先级；`policy` 声明 `'optional'`、`'essential'` 或 `'required'` 启用策略。 |
 
 ### `catalog.json`

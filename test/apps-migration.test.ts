@@ -20,7 +20,9 @@ import {
   migrateConfigObject,
   validateMigratedConfigShape,
 } from '../src/apps-migration.js';
+import { loadConfig } from '../src/config.js';
 import { Store, actionFingerprint } from '../src/store.js';
+import { installStaticPackageApp } from './packaged-apps.js';
 
 function createTempDir(prefix = 'qiuyue-apps-migration-'): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -913,6 +915,29 @@ test('legacy single-account snowluma block, unprefixed QQ companion switches, an
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('migration preserves a disabled standby for the same platform account', async t => {
+  const dir = createTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  installStaticPackageApp(join(dir, 'apps'), 'telegram');
+  writeFileSync(join(dir, 'persona.md'), 'Resident');
+  const path = join(dir, 'config.json');
+  const { apps: _, ...base } = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  const accountId = '123456789';
+  writeFileSync(path, JSON.stringify({ ...base, adapters: [
+    { id: 'tg_main', driver: 'telegram', accountId },
+    { id: 'tg_standby', driver: 'telegram', accountId, enabled: false },
+  ] }));
+
+  const preview = await migrateApps(path, { dryRun: true });
+  await migrateApps(path);
+  assert.deepEqual(readJson(path).apps, preview.candidateConfig!.apps);
+  const { tg_main, tg_standby } = loadConfig(path).apps;
+  assert.equal(tg_main?.enabled, true);
+  assert.equal(tg_standby?.enabled, false);
+  assert.equal(tg_main?.accountId, accountId);
+  assert.equal(tg_standby?.accountId, accountId);
 });
 
 test('pure migrateConfigObject, dryRun preview, config.example.json compatibility, and edge cases', async () => {

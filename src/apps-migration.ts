@@ -1094,7 +1094,7 @@ export function validateMigratedConfigShape(
         throw new Error(`apps["${instanceId}"].accountId must be a non-empty string of at most 256 characters.`);
       }
       const platform = manifest?.traits?.account?.platform ?? KNOWN_APP_PLATFORMS[appId];
-      if (platform) {
+      if (platform && rawEntry.enabled !== false) {
         const accountKey = `${platform}:${rawEntry.accountId}`;
         if (seenAccounts.has(accountKey)) {
           throw new Error(`Duplicate platform account "${accountKey}" in migrated apps configuration.`);
