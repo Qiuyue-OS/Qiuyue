@@ -202,12 +202,7 @@ export function registerEvents(routes: Routes, ctx: EventsContext) {
   });
   routes.on('GET', '/api/health', async () => {
     const current = ctx.current();
-    const report = ctx.reader().health(current.config, Date.now(), ctx.allKnownSecrets(current));
-    // The workbench shows this first page before it requests any further pages.
-    if (report.unknownActions.count) {
-      const page = await liveUnknownActions({ limit: 30, offset: 0 });
-      if (page) report.unknownActions = { items: page.items, count: page.total };
-    }
+    const report = ctx.reader().health(current.config);
     try {
       const liveHealth = await ctx.callDaemon({ args: ['health'] });
       if (isPlainObject(liveHealth) && isHealthAppsReport(liveHealth.apps)) {

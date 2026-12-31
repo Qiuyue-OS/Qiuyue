@@ -283,6 +283,7 @@ Use these commands with `npm start -- <command> --config config.json` after buil
 | `apps reload [ID\|all]` | Hot-reload reloadable app instances between thoughts without restarting the daemon |
 | `apps migrate [--dry-run]` | Offline one-time migration from legacy `adapters`/`plugins`/`extensions` configs to unified `apps` |
 | `status` / `logs` / `health` | Inspect continuing state, live/historical logs (including `embodiment` phase items), or runtime, memory, and app health diagnostics |
+| `actions unknown` / `actions show <ID>` | List unconfirmed actions or inspect one receipt. CLI and WebUI health reports include only the count (`unknownActions.count`). A missing receipt alone does not mark the instance unhealthy. |
 | `events quarantined` | List quarantined events with redacted previews |
 | `events retry <ID>` / `events dismiss <ID>` | Try a quarantined event again or skip it |
 | `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | Inspect active kernel tasks, queues, rest/wake status, and background app jobs, or cancel an active kernel task |

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LifeReader } from '../src/webui/reader.js';
 import { inspectHealth } from '../src/health.js';
 import { Store } from '../src/store.js';
 import { callControl, handleControl, requestControl, serveControl } from '../src/control.js';
@@ -27,6 +28,39 @@ test('inspectHealth reports healthy clean state on a fresh store', () => {
     assert.deepEqual(report.behaviorAnomalies.repeatedSilentNotes, []);
     assert.deepEqual(report.warnings, []);
   } finally { store.close(); }
+});
+
+test('health distinguishes receipts and paused queues from a stalled runtime in both interfaces', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-shared-health-'));
+  const cfg = config();
+  cfg.database = join(dir, 'state.sqlite');
+  cfg.development.scopeChars = 100;
+  cfg.embedding.enabled = false;
+  const store = new Store(cfg.database);
+  const reader = new LifeReader(cfg.database);
+  try {
+    const now = Date.now();
+    const check = (ok: boolean, status: string) => {
+      const cli = inspectHealth(cfg, store, { now }), web = reader.health(cfg, now);
+      assert.deepEqual([cli.ok, web.status], [ok, status]);
+      assert.deepEqual(cli.unknownActions, { count: 1 });
+      assert.deepEqual(web.unknownActions, cli.unknownActions);
+    };
+    const attempt = store.beginAction('one', 'like', {}, []);
+    store.finishAction(attempt.action.id, 'unknown', { message: 'No receipt' });
+    check(true, 'ok');
+    const source = event(store);
+    store.db.prepare('UPDATE events SET received_at=? WHERE id=?').run(now - 600_000, source.id);
+    check(false, 'bad');
+    store.setSetting('paused', true);
+    check(true, 'ok');
+    store.setSetting('paused', false);
+    store.acknowledge(store.claim(1)!.batchId);
+    store.writeMemory({ kind: 'habit', title: 'One', content: 'a'.repeat(92), scope: 'global', importance: 6, sources: [source.id] }, false);
+    check(true, 'warn');
+    store.writeMemory({ kind: 'habit', title: 'Two', content: 'more', scope: 'global', importance: 6, sources: [source.id] }, false);
+    check(false, 'bad');
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('inspectHealth flags dominant non-send tools and repeated silent notes in working context', () => {
@@ -127,7 +161,7 @@ test('inspectHealth reports DB size, backlog, scopes >= 75% cap, unknown actions
     assert.equal(report.scopesNearCap[1]!.percent, 82);
 
     assert.equal(report.unknownActions.count, 1);
-    assert.equal(report.unknownActions.items[0]!.id, unknown.action.id);
+    assert.equal(store.listUnknownActions().items[0]!.id, unknown.action.id);
 
     assert.equal(report.embeddings.enabled, true);
     assert.equal(report.embeddings.indexedMemories, 2);

@@ -251,14 +251,13 @@ function activeIssues(overview, live, { health, issue: attention }) {
 
 function Attention({ overview, hiddenSetup, issues, mainFailure, state }) {
   const group = useId();
-  const { config, daemon, status, context, service, onboarding } = overview;
-  const unknown = (status?.actions ?? []).filter(action => action.status === 'unknown').length;
+  const { config, daemon, context, service, onboarding } = overview;
   const { issue, health } = state;
   const count = health.quarantined ?? 0;
   const credentials = health.category === 'auth' || issues.some(issue => issue.category === 'auth') ? [] : context?.credentials?.problems ?? [];
   const changed = daemon.running && daemon.changed.length > 0;
   const invalid = !config.valid && (hiddenSetup || !onboarding);
-  if (!issue && !count && !issues.length && !invalid && !unknown && !credentials.length && !changed && (daemon.running || !service?.lastError)) return null;
+  if (!issue && !count && !issues.length && !invalid && !credentials.length && !changed && (daemon.running || !service?.lastError)) return null;
   return html`<section class="attention-list" aria-label=${t('Needs attention', '需要处理')}>
     ${issue ? html`<div class=${`attention-item ${issue.tone}`}>
       <${Icon} name="alert" />
@@ -288,16 +287,6 @@ function Attention({ overview, hiddenSetup, issues, mainFailure, state }) {
     </div>` : null}
     ${credentials.length ? html`<div class="attention-item bad"><${Icon} name="key" />
       <span>${t('Some credentials need attention.', '部分凭据需要检查。')}</span><a href="#/models/credentials">${t('Check keys', '检查凭据')}</a>
-    </div>` : null}
-    ${unknown ? html`<div class="attention-item"><${Icon} name="alert" />
-      <${TechnicalDetails} group=${group}
-        summary=${t(`${unknown} recent actions need verification. Check receipts before retrying.`, `近期有 ${unknown} 项行动待确认，请先核对结果再决定是否重试。`)}
-        fields=${status.actions.filter(action => action.status === 'unknown').flatMap((action, index) => [
-          [t(`Action ID ${index + 1}`, `行动编号 ${index + 1}`), action.id],
-          [t(`Tool ${index + 1}`, `工具名 ${index + 1}`), action.kind],
-          [t(`Conversation ${index + 1}`, `会话标识 ${index + 1}`), action.conversation],
-        ])} />
-      <a href="#/workbench/health">${t('Inspect receipts', '核对记录')}</a>
     </div>` : null}
     ${changed ? html`<div class="attention-item"><${Icon} name="refresh" /><${TechnicalDetails} group=${group}
       summary=${t('Restart to apply changes to ', '以下修改将在重启后生效：') + daemon.changed.map(fileLabel).join(t(', ', '、'))}

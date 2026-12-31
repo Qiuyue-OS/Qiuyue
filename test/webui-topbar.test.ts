@@ -273,7 +273,7 @@ test('a shared provider failure and a quarantine have separate remedies alongsid
   }
 });
 
-test('diagnostics verifies actions first, then retries and confirms dismissal without losing failed rows', async t => {
+test('diagnostics keeps receipts separate from messages that need attention', async t => {
   const base = '/api/events/quarantined';
   const initial = makeOverview();
   const makeItem = (id: string, category: string) => ({
@@ -288,8 +288,8 @@ test('diagnostics verifies actions first, then retries and confirms dismissal wi
     onFetch: async (url, init) => {
       if (url === '/api/overview') return Response.json(initial);
       if (url === '/api/health') return Response.json({
-        status: unknown ? 'bad' : 'ok', checkedAt: 100, db: {}, memorySummary: {}, pendingEvents: {},
-        unknownActions: { count: unknown ? 1 : 0, items: [] }, scopeUsage: { nearCapCount: 0, scopes: [] },
+        status: 'ok', checkedAt: 100, db: {}, memorySummary: {}, pendingEvents: {},
+        unknownActions: { count: unknown ? 1 : 0 }, scopeUsage: { nearCapCount: 0, scopes: [] },
         embeddingIndex: { rejectedMemories: [], unindexedSamples: [] }, agingExperiences: { samples: [] },
       });
       if (url === base) return unavailable ? Response.json({ error: 'hidden-error' }, { status: 503 }) : Response.json({ items });
@@ -305,7 +305,8 @@ test('diagnostics verifies actions first, then retries and confirms dismissal wi
   });
   const banner = () => root.querySelector('.alert-banner .primary')!;
   const rows = () => root.querySelectorAll('.quarantine .compact-list-item');
-  assert.equal(banner().textContent, '核对行动');
+  assert.equal(banner().textContent, '查看消息');
+  assert.ok(!root.querySelector('.receipts[open]'));
   assert.doesNotMatch(root.querySelector('.alert-banner')!.textContent!, /热备份/);
   assert.match(root.querySelector('.quarantine [role=alert]')!.textContent!, /读取搁置消息失败/);
   unavailable = false;

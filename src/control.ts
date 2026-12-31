@@ -7,7 +7,7 @@ import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
 import { retryDrawingCleanup } from './store/drawing-files.js';
 import { Store, entryTitle } from './store.js';
-import { redactActionText, redactStatusActions } from './store/conversations.js';
+import { redactStatusActions } from './store/conversations.js';
 import { Credentials, redactionSecrets } from './credentials.js';
 import { canonicalLinkPair, normalizePersonRef } from './store/person-links.js';
 import { checkControlSocket, type Config } from './config.js';
@@ -137,18 +137,7 @@ export function handleControl(store: Store, request: ControlRequest, runtime?: L
   if (command === 'health') {
     if (!context?.config) throw new Error('Health inspection requires configuration context.');
     const appHealth = context.appHealth?.();
-    const report = inspectHealth(context.config, store, appHealth !== undefined ? { apps: appHealth } : undefined);
-    if (report.unknownActions.items.length) {
-      try {
-        const secrets = controlSecrets(context);
-        for (const action of report.unknownActions.items) {
-          if (action.conversation) action.conversation = redactActionText(action.conversation, secrets);
-        }
-      } catch {
-        for (const action of report.unknownActions.items) delete action.conversation;
-      }
-    }
-    return report;
+    return inspectHealth(context.config, store, { apps: context.appHealth?.() });
   }
   if (command === 'tasks') {
     if (sub === undefined || sub === 'list') {

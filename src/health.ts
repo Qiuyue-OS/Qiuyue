@@ -1,13 +1,14 @@
 import { subscription } from './oauth-store.js';
 import { existsSync, statSync } from 'node:fs';
+import type { DatabaseSync } from 'node:sqlite';
 import type { Config } from './config.js';
 import { developmentKinds, type DevelopmentKind } from './domain.js';
 import type { Store } from './store.js';
 import { legacyChatDelivery } from './store/conversations.js';
-import { readScopeName } from './store/queries.js';
+import { readScopeName, readSetting } from './store/queries.js';
 import { drawingCleanupPending } from './store/drawing-files.js';
 import { pendingLegacyAppCleanup } from './store/legacy-cleanup.js';
-import { characters, recallableSql } from './store/schema.js';
+import { characters, recallableSql, transportEventSql } from './store/schema.js';
 
 export interface ScopeCapWarning {
   kind: DevelopmentKind;
@@ -18,14 +19,6 @@ export interface ScopeCapWarning {
   capChars: number;
   ratio: number;
   percent: number;
-}
-
-export interface UnknownActionItem {
-  id: string;
-  kind: string;
-  conversation?: string;
-  createdAt: number;
-  ageMs: number;
 }
 
 export interface AgingMemoryItem {
@@ -96,10 +89,7 @@ export interface HealthReport {
     oldestPendingAgeMs: number;
   };
   scopesNearCap: ScopeCapWarning[];
-  unknownActions: {
-    count: number;
-    items: UnknownActionItem[];
-  };
+  unknownActions: { count: number };
   embeddings: {
     enabled: boolean;
     model: string;
@@ -130,31 +120,19 @@ export interface HealthOptions {
   apps?: readonly HealthAppInstanceSummary[];
 }
 
-/**
- * Inspect database size, pending backlog, development scopes approaching scopeChars (>= 75%),
- * unresolved unknown actions, rejected/unindexed embeddings, and 0-recall aging memories.
- */
-export function inspectHealth(config: Config, store: Store, options: HealthOptions = {}): HealthReport {
-  const now = options.now ?? Date.now();
-  const scopeWarningRatio = options.scopeWarningRatio ?? 0.75;
-  const agingDays = options.agingDays ?? 14;
-  const db = store.db;
+export const WARNING_SCOPE_RATIO = 0.75;
+export const CRITICAL_SCOPE_RATIO = 0.95;
 
-  const pageCount = Number(db.prepare('PRAGMA page_count').get()?.page_count ?? 0);
-  const pageSize = Number(db.prepare('PRAGMA page_size').get()?.page_size ?? 0);
-  const freelistPages = Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count ?? 0);
-  const hasFile = config.database !== ':memory:' && existsSync(config.database);
-  const bytes = hasFile ? statSync(config.database).size : pageCount * pageSize;
-  const walPath = `${config.database}-wal`;
-  const walBytes = hasFile && existsSync(walPath) ? statSync(walPath).size : 0;
-
+/** Common CLI and WebUI diagnostics. Receipt details are read only on demand. */
+export function readHealthState(db: DatabaseSync, now: number, capChars: number) {
   const pendingRow = db.prepare(`SELECT
     sum(CASE WHEN status='pending' THEN 1 ELSE 0 END) AS total,
     sum(CASE WHEN status='pending' AND ambient_flag=0 THEN 1 ELSE 0 END) AS waking,
     sum(CASE WHEN status='pending' AND ambient_flag=1 THEN 1 ELSE 0 END) AS ambient,
     sum(CASE WHEN status='processing' THEN 1 ELSE 0 END) AS processing,
-    min(CASE WHEN status='pending' THEN coalesce(received_at, at) END) AS oldest
-    FROM events WHERE status IN ('pending', 'processing')`).get()!;
+    min(CASE WHEN status='pending' THEN coalesce(received_at, at) END) AS oldest,
+    min(CASE WHEN status='pending' AND ambient_flag=0 THEN coalesce(received_at, at) END) AS oldestWaking
+    FROM events WHERE status IN ('pending', 'processing') AND NOT ${transportEventSql}`).get()!;
   const oldestPendingAt = pendingRow.oldest == null ? null : Number(pendingRow.oldest);
   const pendingBacklog = {
     total: Number(pendingRow.total ?? 0),
@@ -165,7 +143,6 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     oldestPendingAgeMs: oldestPendingAt === null ? 0 : Math.max(0, now - oldestPendingAt),
   };
 
-  const capChars = config.development.scopeChars;
   const devRows = db.prepare(`SELECT kind, scope, content FROM memories WHERE active=1 AND scope IS NOT NULL AND kind IN (${developmentKinds.map(() => '?').join(',')})`).all(...developmentKinds);
   const buckets = new Map<string, { kind: DevelopmentKind; scope: string; entries: number; usedChars: number }>();
   for (const row of devRows) {
@@ -177,7 +154,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     bucket.usedChars += characters(String(row.content));
     buckets.set(key, bucket);
   }
-  const scopesNearCap: ScopeCapWarning[] = [...buckets.values()]
+  const scopes: ScopeCapWarning[] = [...buckets.values()]
     .map(bucket => {
       const ratio = capChars > 0 ? bucket.usedChars / capChars : 0;
       const scopeName = readScopeName(db, bucket.scope);
@@ -192,19 +169,35 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
         percent: Math.round(ratio * 1000) / 10,
       };
     })
-    .filter(item => item.ratio >= scopeWarningRatio)
     .sort((a, b) => b.ratio - a.ratio || b.usedChars - a.usedChars);
 
-  const unknownCount = Number(db.prepare("SELECT count(*) AS n FROM actions WHERE status='unknown'").get()!.n);
-  const unknownItems: UnknownActionItem[] = db.prepare("SELECT id, kind, conversation, created_at FROM actions WHERE status='unknown' ORDER BY created_at DESC LIMIT 20")
-    .all()
-    .map(row => ({
-      id: String(row.id),
-      kind: String(row.kind),
-      ...(row.conversation ? { conversation: String(row.conversation) } : {}),
-      createdAt: Number(row.created_at),
-      ageMs: Math.max(0, now - Number(row.created_at)),
-    }));
+  const stalled = pendingRow.oldestWaking != null && now - Number(pendingRow.oldestWaking) >= 300_000
+    && !readSetting(db, 'paused', false);
+  const criticalCount = scopes.filter(scope => scope.ratio >= CRITICAL_SCOPE_RATIO).length;
+  const unknownActions = { count: Number(db.prepare("SELECT count(*) AS n FROM actions WHERE status='unknown'").get()!.n) };
+  return { pendingBacklog, stalled, scopes, criticalCount, unknownActions };
+}
+
+/**
+ * Inspect database size, pending backlog, development scopes approaching scopeChars (>= 75%),
+ * unresolved unknown actions, rejected/unindexed embeddings, and 0-recall aging memories.
+ */
+export function inspectHealth(config: Config, store: Store, options: HealthOptions = {}): HealthReport {
+  const now = options.now ?? Date.now();
+  const scopeWarningRatio = options.scopeWarningRatio ?? WARNING_SCOPE_RATIO;
+  const agingDays = options.agingDays ?? 14;
+  const db = store.db;
+
+  const pageCount = Number(db.prepare('PRAGMA page_count').get()?.page_count ?? 0);
+  const pageSize = Number(db.prepare('PRAGMA page_size').get()?.page_size ?? 0);
+  const freelistPages = Number(db.prepare('PRAGMA freelist_count').get()?.freelist_count ?? 0);
+  const hasFile = config.database !== ':memory:' && existsSync(config.database);
+  const bytes = hasFile ? statSync(config.database).size : pageCount * pageSize;
+  const walPath = `${config.database}-wal`;
+  const walBytes = hasFile && existsSync(walPath) ? statSync(walPath).size : 0;
+
+  const { pendingBacklog, stalled, scopes, criticalCount, unknownActions } = readHealthState(db, now, config.development.scopeChars);
+  const scopesNearCap = scopes.filter(item => item.ratio >= scopeWarningRatio);
 
   const totalMemories = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=1').get()!.n);
   const embeddingModel = config.embedding.model;
@@ -294,7 +287,6 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   if (pendingLegacyAppCleanup(db) !== undefined) {
     warnings.push('Legacy App cleanup is pending. Start or reload the owning Apps to finish cleanup before backing up their data.');
   }
-  if (unknownCount > 0) warnings.push(`${unknownCount} unresolved unknown action(s) awaiting verification (ADR-0008).`);
   for (const tool of dominantNonSendTools) {
     warnings.push(`Non-send tool ${tool.kind} accounted for ${Math.round(tool.share * 100)}% of actions in the last 24h (${tool.count}/${tool.totalActions}).`);
   }
@@ -304,7 +296,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   for (const scope of scopesNearCap) {
     warnings.push(`Development scope ${scope.kind}:${scope.scope} is at ${scope.percent}% of scopeChars (${scope.usedChars}/${scope.capChars}).`);
   }
-  if (pendingBacklog.oldestPendingAgeMs >= 300_000 && pendingBacklog.waking > 0) {
+  if (stalled) {
     warnings.push(`${pendingBacklog.waking} waking event(s) pending for ${Math.round(pendingBacklog.oldestPendingAgeMs / 60_000)}m.`);
   }
   if (rejectedMemoryIds.length > 0) {
@@ -350,11 +342,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     appsReport = { total: items.length, running, failed, restartRequired, items };
   }
 
-  const ok = unknownCount === 0
-    && !scopesNearCap.some(scope => scope.ratio >= 0.95)
-    && !(pendingBacklog.waking > 0 && pendingBacklog.oldestPendingAgeMs >= 300_000)
-    && rejectedMemoryIds.length === 0
-    && !essentialAppFailed;
+  const ok = !stalled && criticalCount === 0 && !essentialAppFailed;
 
   return {
     ok,
@@ -372,7 +360,7 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
     },
     pendingBacklog,
     scopesNearCap,
-    unknownActions: { count: unknownCount, items: unknownItems },
+    unknownActions,
     embeddings: {
       enabled: config.embedding.enabled,
       model: embeddingModel,

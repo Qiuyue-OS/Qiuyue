@@ -1,3 +1,4 @@
+import { CRITICAL_SCOPE_RATIO, readHealthState, WARNING_SCOPE_RATIO } from '../health.js';
 import { receiptReader } from '../store/receipts.js';
 import { CHATGPT, subscription } from '../oauth-store.js';
 import { createHash } from 'node:crypto';
@@ -273,7 +274,7 @@ export interface HealthReport {
   status: 'ok' | 'warn' | 'bad';
   checkedAt: number;
   db: { exists: boolean; path: string; bytes: number; walBytes: number; shmBytes: number; totalBytes: number };
-  pendingEvents: { pending: number; processing: number; oldestPendingAt: number | null; oldestPendingAgeMs: number | null };
+  pendingEvents: { pending: number; processing: number; oldestPendingAt: number | null; oldestPendingAgeMs: number | null; stalled: boolean };
   scopeUsage: {
     limit: number;
     totalScopes: number;
@@ -281,10 +282,7 @@ export interface HealthReport {
     criticalCount: number;
     scopes: { scope: string; scopeName?: string; kind: string; charsUsed: number; limit: number; ratio: number; entryCount: number; status: 'ok' | 'warn' | 'bad' }[];
   };
-  unknownActions: {
-    count: number;
-    items: { id: string; kind: string; conversation?: string; conversationName?: string; createdAt: number; resultSummary: string }[];
-  };
+  unknownActions: { count: number };
   embeddingIndex: {
     enabled: boolean;
     model: string | null;
@@ -1543,7 +1541,7 @@ export class LifeReader {
   }
 
   /** Read-only health inspection of life.sqlite: DB size, scopeCaps, unknown actions, unindexed/rejected embeddings, 0-recall aging experiences, pending backlog. */
-  health(config?: Config, now = Date.now(), secrets?: readonly string[]): HealthReport {
+  health(config?: Config, now = Date.now()): HealthReport {
     using guard = databaseGuard(this.path);
     const scopeLimit = config?.development.scopeChars ?? 2000;
     const embeddingEnabled = Boolean(config?.embedding.enabled);
@@ -1557,48 +1555,23 @@ export class LifeReader {
       status: 'ok',
       ...subscription(config?.model?.apiKeyEnv), checkedAt: now,
       db: dbMeta,
-      pendingEvents: { pending: 0, processing: 0, oldestPendingAt: null, oldestPendingAgeMs: null },
+      pendingEvents: { pending: 0, processing: 0, oldestPendingAt: null, oldestPendingAgeMs: null, stalled: false },
       scopeUsage: { limit: scopeLimit, totalScopes: 0, nearCapCount: 0, criticalCount: 0, scopes: [] },
-      unknownActions: { count: 0, items: [] },
+      unknownActions: { count: 0 },
       embeddingIndex: { enabled: embeddingEnabled, model: embeddingModel, recallableTotal: 0, indexedCount: 0, unindexedCount: 0, unindexedSamples: [], rejectedMemories: [], recentRecallErrors: 0 },
       agingExperiences: { thresholdDays: 14, zeroRecallTotal: 0, agingZeroRecallCount: 0, samples: [] },
       memorySummary: { activeTotal: 0, historicalTotal: 0, byKind: {} },
     };
 
     return this.read(db => {
-      // 1. Pending event backlog
-      const pendingRow = db.prepare(`SELECT count(*) AS n, min(coalesce(received_at, at)) AS oldest FROM events WHERE status='pending' AND NOT ${transportEventSql}`).get();
-      const processingRow = db.prepare("SELECT count(*) AS n FROM events WHERE status='processing'").get();
-      const pendingCount = Number(pendingRow?.n ?? 0);
-      const processingCount = Number(processingRow?.n ?? 0);
-      const oldestPendingAt = pendingCount > 0 && pendingRow?.oldest != null ? Number(pendingRow.oldest) : null;
-      const oldestPendingAgeMs = oldestPendingAt !== null ? Math.max(0, now - oldestPendingAt) : null;
+      const { pendingBacklog, stalled, scopes, criticalCount, unknownActions } = readHealthState(db, now, scopeLimit);
+      const nearCapCount = scopes.filter(scope => scope.ratio >= WARNING_SCOPE_RATIO).length;
+      const scopeRows = scopes.slice(0, 40).map(({ entries, usedChars, capChars, ratio, ...scope }) => ({
+        ...scope, entryCount: entries, charsUsed: usedChars, limit: capChars, ratio,
+        status: ratio >= CRITICAL_SCOPE_RATIO ? 'bad' as const : ratio >= WARNING_SCOPE_RATIO ? 'warn' as const : 'ok' as const,
+      }));
 
-      // 2. Scopes approaching scopeChars cap
-      const devRows = db.prepare(`SELECT scope, kind, content FROM memories WHERE active=1 AND kind IN (${developmentKinds.map(() => '?').join(',')}) AND scope IS NOT NULL`).all(...developmentKinds);
-      const bucketMap = new Map<string, { scope: string; kind: string; charsUsed: number; entryCount: number }>();
-      for (const row of devRows) {
-        const scope = String(row.scope);
-        const kind = String(row.kind);
-        const key = `${kind}\0${scope}`;
-        const cur = bucketMap.get(key) ?? { scope, kind, charsUsed: 0, entryCount: 0 };
-        cur.charsUsed += CHAR_COUNT(String(row.content));
-        cur.entryCount++;
-        bucketMap.set(key, cur);
-      }
-      const scopes = [...bucketMap.values()].map(item => {
-        const ratio = scopeLimit > 0 ? Math.round((item.charsUsed / scopeLimit) * 1000) / 1000 : 0;
-        const status: 'ok' | 'warn' | 'bad' = ratio >= 0.9 ? 'bad' : ratio >= 0.75 ? 'warn' : 'ok';
-        const scopeName = readScopeName(db, item.scope);
-        return { ...item, ...(scopeName ? { scopeName } : {}), limit: scopeLimit, ratio, status };
-      }).sort((a, b) => b.ratio - a.ratio || b.charsUsed - a.charsUsed);
-      const nearCapCount = scopes.filter(s => s.ratio >= 0.75).length;
-      const criticalCount = scopes.filter(s => s.ratio >= 0.9).length;
-
-      // 3. Unresolved unknown actions (ADR-0008)
-      const { total: unknownCount, items: unknownItems } = readUnknownActions(db, { limit: 30 }, secrets);
-
-      // 4. Unindexed & rejected memories
+      // Unindexed & rejected memories
       const recallableRows = db.prepare(`SELECT id, kind, title, created_at FROM memories WHERE active=1 AND kind NOT IN (${developmentKinds.map(() => '?').join(',')}) ORDER BY created_at DESC`).all(...developmentKinds);
       const indexedSet = new Set(
         (embeddingModel
@@ -1633,7 +1606,7 @@ export class LifeReader {
         if (rejectedMemories.length === 20) break;
       }
 
-      // 5. 0-recall aging experiences
+      // 0-recall aging experiences
       const thresholdDays = 14;
       const agingCutoff = now - thresholdDays * 86_400_000;
       const zeroRecallRows = db.prepare(`
@@ -1654,19 +1627,19 @@ export class LifeReader {
         fictional: Boolean(row.fictional),
       }));
 
-      // 6. Memory summary
+      // Memory summary
       const byKind = readMemoryCounts(db);
       const activeTotal = Object.values(byKind).reduce((a, b) => a + b, 0);
       const historicalTotal = Number(db.prepare('SELECT count(*) AS n FROM memories WHERE active=0').get()?.n ?? 0);
 
       let status: 'ok' | 'warn' | 'bad' = 'ok';
-      if (unknownCount > 0 || criticalCount > 0 || (oldestPendingAgeMs !== null && oldestPendingAgeMs > 3_600_000)) {
+      if (criticalCount > 0 || stalled) {
         status = 'bad';
       } else if (
         nearCapCount > 0
         || rejectedMemories.some(r => r.active !== false)
         || (embeddingEnabled && unindexed.length > 0)
-        || pendingCount > 20
+        || pendingBacklog.total > 20
         || agingRows.length > 25
       ) {
         status = 'warn';
@@ -1676,9 +1649,10 @@ export class LifeReader {
         status,
         ...subscription(config?.model?.apiKeyEnv), checkedAt: now,
         db: dbMeta,
-        pendingEvents: { pending: pendingCount, processing: processingCount, oldestPendingAt, oldestPendingAgeMs },
-        scopeUsage: { limit: scopeLimit, totalScopes: scopes.length, nearCapCount, criticalCount, scopes: scopes.slice(0, 40) },
-        unknownActions: { count: unknownCount, items: unknownItems },
+        pendingEvents: { pending: pendingBacklog.total, processing: pendingBacklog.processing, stalled,
+          oldestPendingAt: pendingBacklog.oldestPendingAt, oldestPendingAgeMs: pendingBacklog.total ? pendingBacklog.oldestPendingAgeMs : null },
+        scopeUsage: { limit: scopeLimit, totalScopes: scopes.length, nearCapCount, criticalCount, scopes: scopeRows },
+        unknownActions,
         embeddingIndex: {
           enabled: embeddingEnabled,
           model: embeddingModel,

@@ -448,6 +448,7 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
     if (url === '/api/tasks') return Response.json({});
     if (url === '/api/events/quarantined') return Response.json({ items: [] });
     if (url === '/api/backups') return Response.json({ backupsDir: '', items: [] });
+    if (url.startsWith('/api/actions/unknown?')) return Response.json(reader.listUnknownActions());
     const id = decodeURIComponent(url.slice('/api/actions/'.length));
     reads.detail++;
     const detail = reader.actionDetail(id);
@@ -462,6 +463,12 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
     const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
     await act(() => { render(html`<${WorkbenchPage} overview=${overview} live=${live} subtab="health" />`, mountNode); });
     await act(() => setImmediate());
+    const receipts = root.querySelector<HTMLDetailsElement>('.health-fold.receipts');
+    if (receipts && !receipts.open) {
+      assert.doesNotMatch(receipts.textContent!, /Private receipt|Later receipt/);
+      await act(() => { receipts.open = true; receipts.dispatchEvent(new window.Event('toggle')); });
+      await act(() => setImmediate());
+    }
   };
   const open = async (id: string) => {
     await act(() => { [...root.querySelectorAll('button')].find(button => button.textContent === id)!.click(); });
@@ -914,7 +921,8 @@ test('WebUI and the running daemon filter both generations of model and MCP cred
       const result = await call(url);
       assert.equal(result.status, 200);
       const text = JSON.stringify(result.body);
-      assert.ok(text.includes('Ticket 41') && !text.includes('opaque') && !text.includes(token), `unsafe receipt at ${url}`);
+      assert.equal(text.includes('Ticket 41'), url !== '/api/health');
+      assert.ok(!text.includes('opaque') && !text.includes(token), `unsafe receipt at ${url}`);
     }
     const paused = await call('/api/control', { method: 'POST', body: { args: ['pause'] } });
     assert.equal(paused.body.paused, true);

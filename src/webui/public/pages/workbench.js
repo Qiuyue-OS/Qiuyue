@@ -771,25 +771,21 @@ function ActionDetailModal({ id, daemonRunning, onClose, onRefresh }) {
   <//>`;
 }
 
-function UnknownActionsCard({ summary, daemonRunning, onRefresh, embedded = false }) {
+function UnknownActionsCard({ summary, daemonRunning, onRefresh }) {
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState(null);
   const [lookup, setLookup] = useState('');
   const limit = 20;
-  const page = useAsync(signal => offset
-    ? api(`/api/actions/unknown?limit=${limit}&offset=${offset}`, { signal })
-    : Promise.resolve({ items: summary.items.slice(0, limit), total: summary.count, offset }), [offset, summary]);
+  const page = useAsync(signal => api(`/api/actions/unknown?limit=${limit}&offset=${offset}`, { signal }), [offset, summary]);
   const data = page.data?.offset === offset ? page.data : null;
   useEffect(() => {
     if (offset && summary.count <= offset) setOffset(Math.max(0, Math.ceil(summary.count / limit) - 1) * limit);
   }, [summary.count, offset]);
-  return html`<${Card} title=${embedded ? undefined : t('Unresolved unknown actions', '未确认外部行动')}
-    subtitle=${embedded ? undefined : t('Check the result on the target platform before retrying.', '重试前请先在目标平台核实结果。')}>
-    ${embedded ? html`<div class="health-fold-toolbar"><span class="muted small">${t('Check the result on the target platform before retrying.', '重试前请先在目标平台核实结果。')}</span></div>` : null}
+  return html`<${Card}>
     ${!data ? html`<${Loading} state=${page} />` : data.items.length ? html`<div class="compact-list">
       ${data.items.map(action => html`<div key=${action.id} class="compact-list-item">
         <div class="row between wrap">
-          <span class="row wrap"><${Badge} kind="bad">unknown<//><strong class="mono small">${action.kind}</strong></span>
+          <span class="row wrap"><${Badge} kind="warn">unknown<//><strong class="mono small">${action.kind}</strong></span>
           <span class="muted small mono">${fullDate(action.createdAt)}</span>
         </div>
         <div class="small muted receipt-summary">${action.conversationName ?? action.conversation ?? '—'} · ${action.resultSummary}</div>
@@ -924,6 +920,7 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
   const messages = useAsync(signal => api(quarantinePath, { signal, sensitive: true }), [quarantined, daemonRunning]);
   const tasksState = useAsync(signal => api('/api/tasks', { signal }));
   const backupsState = useAsync(signal => api('/api/backups', { signal, timeout: 0 }));
+  const [receiptsOpen, setReceiptsOpen] = useState(false);
   const [inspectMemoryId, setInspectMemoryId] = useState(null);
   const [backupOpen, setBackupOpen] = useState(false);
   const [lastBackup, setLastBackup] = useState(null);
@@ -947,15 +944,13 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
 
   const recheckAll = () => Promise.all([state.reload(), tasksState.reload(), backupsState.reload(), messages.reload()]);
   const appsHealth = data.apps;
-  const hasUnknown = data.unknownActions.count > 0;
   const hasAppIssue = Boolean(appsHealth && (appsHealth.failed > 0 || appsHealth.restartRequired > 0));
   const hasScopeWarn = data.scopeUsage.nearCapCount > 0;
   const action = [
-    hasUnknown && ['receipts', t('Check actions', '核对行动')],
     (hasMessages || messages.error) && ['quarantine', t('View messages', '查看消息')],
     hasAppIssue && ['app-health', t('Check apps', '检查应用')],
     hasScopeWarn && ['scopes', t('Check capacity', '检查容量')],
-    (data.pendingEvents.pending > 20 || data.pendingEvents.oldestPendingAgeMs > 3_600_000) && ['tasks', t('Check queue', '查看队列')],
+    (data.pendingEvents.stalled || data.pendingEvents.pending > 20) && ['tasks', t('Check queue', '查看队列')],
     status !== 'ok' && ['index-health', t('Check memories', '检查记忆')],
   ].find(Boolean);
   const reveal = event => {
@@ -1019,13 +1014,13 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
       <${StatTile} label=${t('Database footprint', '数据库体积')} value=${formatBytes(data.db.totalBytes)}
         sub=${t(`DB ${formatBytes(data.db.bytes)} · WAL ${formatBytes(data.db.walBytes)}`, `主库 ${formatBytes(data.db.bytes)} · WAL ${formatBytes(data.db.walBytes)}`)} />
       <${StatTile} label=${t('Pending event backlog', '待处理事件积压')}
-        kind=${data.pendingEvents.pending > 20 ? 'warn' : ''}
+        kind=${data.pendingEvents.stalled ? 'bad' : data.pendingEvents.pending > 20 ? 'warn' : ''}
         value=${number(data.pendingEvents.pending)}
         sub=${data.pendingEvents.oldestPendingAgeMs != null
           ? t(`Oldest waiting ${duration(data.pendingEvents.oldestPendingAgeMs)} · ${data.pendingEvents.processing} in flight`, `最早积压 ${duration(data.pendingEvents.oldestPendingAgeMs)} · ${data.pendingEvents.processing} 处理中`)
           : t(`${data.pendingEvents.processing} processing · backlog clear`, `${data.pendingEvents.processing} 处理中 · 无积压`)} />
       <${StatTile} label=${t('Unconfirmed actions', '未确认行动')}
-        kind=${data.unknownActions.count > 0 ? 'bad' : 'ok'}
+        kind=${data.unknownActions.count > 0 ? '' : 'ok'}
         value=${number(data.unknownActions.count)}
         sub=${data.unknownActions.count > 0 ? t('Verify before repeating', '请先核实外部结果') : t('All confirmed', '无未确认行动')} />
       <${StatTile} label=${t('Scopes near char cap', '接近容量上限的范围')}
@@ -1081,12 +1076,12 @@ function HealthDiagnostics({ daemonRunning, quarantined, refresh, lastRestore, o
           <//></div>
         </details>` : null}
 
-        <details class="health-fold receipts" open=${hasUnknown}>
+        <details class="health-fold receipts" onToggle=${event => setReceiptsOpen(event.currentTarget.open)}>
           <summary class="card health-fold-summary">
             <strong>${t('Unconfirmed actions', '未确认行动')}</strong>
-            <${Badge} kind=${hasUnknown ? 'bad' : 'ok'}>${data.unknownActions.count}<//>
+            <${Badge}>${data.unknownActions.count}<//>
           </summary>
-          <div class="health-fold-body"><${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} embedded /></div>
+          ${receiptsOpen ? html`<div class="health-fold-body"><${UnknownActionsCard} summary=${data.unknownActions} daemonRunning=${daemonRunning} onRefresh=${state.reload} /></div>` : null}
         </details>
 
         <details class="health-fold scopes" open=${hasScopeWarn}>

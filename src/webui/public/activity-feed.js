@@ -86,13 +86,11 @@ function FeedEntry({ view, onPreview, onSaveReplay }) {
   const outgoing = message?.direction === 'outgoing';
   const long = view.text.length > 500;
   const seed = replaySeedFor(view);
-  const verify = view.state === 'unknown' || (item.type === 'tool' && view.state === 'error') ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null;
+  const verify = view.state === 'unknown' ? html`<a href="#/workbench/health">${t('Check receipts', '核查回执')}</a>` : null;
   const timestamp = html`<time dateTime=${new Date(item.at).toISOString()} title=${time(item.at)}>${time(item.at, false)}</time>`;
   const replayBtn = seed ? html`<button type="button" class="feed-replay-btn" onClick=${() => onSaveReplay(seed)} title=${t('Save this moment to your private replay dataset', '将此刻保存为私密回放样本')}><${Icon} name="bookmark" />${t('Save as replay case', '存为回放用例')}</button>` : null;
   // An ordinary ending needs no badge; only what is unfinished or went wrong is named.
-  const stateLabel = item.type === 'tool' && view.state === 'error'
-    ? t('Tool error or unconfirmed outcome', '调用出错或结果未确认') : outcomeLabel(view.state);
-  const stateBadge = isSettled(view.state) ? null : html`<${Badge} kind=${view.tone}>${stateLabel}<//>`;
+  const stateBadge = isSettled(view.state) ? null : html`<${Badge} kind=${view.tone}>${outcomeLabel(view.state)}<//>`;
 
   if (view.level === 'primary') {
     const sent = outgoing && (item.state === 'success' || item.type === 'environment');

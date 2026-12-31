@@ -350,11 +350,11 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
   // 1. Health diagnostics (read-only)
   const health = await call('/api/health');
   assert.equal(health.status, 200);
-  assert.equal(health.body.status, 'bad', 'unknown action and near-cap scope elevate health status');
+  assert.equal(health.body.status, health.body.scopeUsage.criticalCount ? 'bad' : 'warn');
   assert.ok(health.body.db.bytes > 0);
   assert.equal(health.body.pendingEvents.pending, 1);
   assert.equal(health.body.unknownActions.count, 1);
-  assert.equal(health.body.unknownActions.items[0].kind, 'qq_main__send_group_msg');
+  assert.equal((await call('/api/actions/unknown')).body.items[0].kind, 'qq_main__send_group_msg');
   assert.ok(health.body.scopeUsage.nearCapCount >= 1, 'Lin impressions exceed 75% of scopeChars=140');
   assert.equal(health.body.embeddingIndex.rejectedMemories.length, 1);
   assert.equal(health.body.embeddingIndex.rejectedMemories[0].memoryId, seeded.expOld.id);

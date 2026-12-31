@@ -283,6 +283,7 @@ TA 可以用 `schedule_activity` 的 `rest: true` 暂缓空闲唤醒和未点名
 | `apps reload [ID\|all]` | 在思考间隙热重载可热重载的应用实例，无需重启常驻进程 |
 | `apps migrate [--dry-run]` | 停机一次性将旧版 `adapters`/`plugins`/`extensions` 配置迁移为统一 `apps` 格式 |
 | `status` / `logs` / `health` | 查看持续状态、实时/历史运行记录（含 `embodiment` 状态项）或运行、记忆与应用健康诊断 |
+| `actions unknown` / `actions show <ID>` | 查看未确认行动列表或单条回执。CLI 和 WebUI 健康报告只返回数量（`unknownActions.count`）。单凭回执缺失不会将实例标为异常。 |
 | `events quarantined` | 查看已搁置的消息和脱敏预览 |
 | `events retry <ID>` / `events dismiss <ID>` | 重新处理或跳过一条已搁置的消息 |
 | `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | 查看当前内核任务、事件队列、休息/唤醒状态与后台应用任务，或取消正在运行的内核任务 |
