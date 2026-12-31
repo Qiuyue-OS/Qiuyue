@@ -159,8 +159,7 @@ interface ResolvedInstancePlan {
 
 interface InstalledRecord {
   readonly instance: AppRuntimeInstance;
-  readonly legacyCleanupListeners?: Set<() => void>;
-  cleanedThrough?: number;
+  readonly legacyCleanup?: { listeners: Set<() => void>; done: boolean };
   readonly origin: AppOrigin;
   readonly loadedAt: number;
   readonly fingerprint: string;
@@ -184,8 +183,7 @@ export class AppManager {
 
   private readonly installed = new Map<string, InstalledRecord>();
   private readonly errors = new Map<string, string>();
-  private readonly legacyCleanupQueue: { seq: number; records: InstalledRecord[] }[] = [];
-  private unsubscribeForgotten?: () => void;
+  private legacyCleanupSeq?: number;
   private gate?: AppMaintenanceGate;
   private refresh?: () => boolean;
   private prompts?: () => ActivityPrompt[];
@@ -493,10 +491,8 @@ export class AppManager {
       }
     }
 
-    // An older release may have committed a deletion while this App was offline.
-    // Each new instance starts without credit for any outstanding cleanup.
-    const cleanedThrough = 0;
-    const legacyCleanupListeners = new Set<() => void>();
+    const legacyCleanup = this.legacyCleanupSeq === undefined
+      ? undefined : { listeners: new Set<() => void>(), done: false };
     const instance = await createAppInstance({
       definition,
       instanceId: plan.instanceId,
@@ -513,12 +509,12 @@ export class AppManager {
       credential,
       setupSignal: signal,
       host: this.host,
-      subscribeForgotten: listener => {
+      subscribeForgotten: legacyCleanup && (listener => {
         // Multiple registrations of the same function have independent lifetimes.
         const subscription = () => listener();
-        legacyCleanupListeners.add(subscription);
-        return () => { legacyCleanupListeners.delete(subscription); };
-      },
+        legacyCleanup.listeners.add(subscription);
+        return () => { legacyCleanup.listeners.delete(subscription); };
+      }),
       ...(this.semantics ? { semantics: this.semantics } : {}),
       ...(this.embedding ? { embedding: this.embedding } : {}),
       ...(this.timeZone !== undefined ? { timeZone: this.timeZone } : {}),
@@ -530,8 +526,7 @@ export class AppManager {
 
     return {
       instance,
-      legacyCleanupListeners,
-      cleanedThrough,
+      legacyCleanup,
       origin: entry.origin,
       loadedAt: Date.now(),
       fingerprint: plan.fingerprint,
@@ -561,49 +556,35 @@ export class AppManager {
     this.store.log('app_error', { instance: instanceId, message });
   }
 
+  // Only an older installation can leave work. Start and reload run serially,
+  // and a replacement must reconcile its own cache before it can count as clean.
   private async resumeLegacyCleanup(records: Iterable<InstalledRecord>): Promise<void> {
-    if (!this.ready || this.stopped) return;
-    const seq = pendingLegacyAppCleanup(this.store.db);
-    if (seq === undefined) return;
-    // Keep legacy acknowledgments ordered while asynchronous callbacks drain.
-    this.legacyCleanupQueue.push({ seq, records: [...records] });
-    if (this.legacyCleanupQueue.length > 1) return;
-    try {
-      for (const batch of this.legacyCleanupQueue) {
-        for (const record of batch.records) {
-          if (!record.instance.enabled() || record.cleanedThrough === batch.seq) continue;
-          let complete = true;
-          for (const listener of record.legacyCleanupListeners ?? []) {
-            try {
-              // Keep synchronous SDK callbacks synchronous for an immediate hot backup.
-              const result: unknown = listener();
-              if (result instanceof Promise) await waitFor(result, record.instance.signal);
-            } catch {
-              complete = false;
-            }
-          }
-          if (complete) record.cleanedThrough = batch.seq;
-          else if (!this.stopped) this.store.log('app_error', {
-            instance: record.instance.instanceId, message: 'Memory forget cleanup failed.',
-          });
+    if (this.legacyCleanupSeq === undefined) return;
+    for (const { instance, legacyCleanup } of records) {
+      if (!legacyCleanup || !instance.enabled()) continue;
+      let complete = true;
+      for (const listener of legacyCleanup.listeners) {
+        try {
+          const result: unknown = listener();
+          if (result instanceof Promise) await waitFor(result, instance.signal);
+        } catch {
+          complete = false;
         }
-        this.finishLegacyCleanup();
       }
-    } finally {
-      this.legacyCleanupQueue.length = 0;
+      legacyCleanup.done = complete;
+      if (!complete && !this.stopped) this.store.log('app_error', {
+        instance: instance.instanceId, message: 'Legacy App cleanup failed.',
+      });
     }
   }
 
   private finishLegacyCleanup(): void {
-    // A replacement can still write state it read before the old instance handled a forget.
-    if (this.stopped || this.activeReload) return;
-    const seq = pendingLegacyAppCleanup(this.store.db);
-    if (seq === undefined) return;
+    if (this.stopped || this.activeReload || this.legacyCleanupSeq === undefined) return;
     const owners = this.store.setting<Record<string, string>>('appInstanceOwners', {});
     const cleaned = new Set<string>();
-    for (const { instance, cleanedThrough } of this.installed.values()) {
+    for (const { instance, legacyCleanup } of this.installed.values()) {
       if (!instance.enabled()) continue;
-      if (cleanedThrough !== seq) return;
+      if (!legacyCleanup?.done) return;
       if (owners[instance.instanceId] === instance.appId) cleaned.add(instance.instanceId);
     }
     try {
@@ -613,8 +594,9 @@ export class AppManager {
       this.store.log('app_error', { instance: 'all', message: 'Cannot verify App data after memory forget.' });
       return;
     }
-    if (releaseLegacyAppCleanup(this.store.db, seq)) {
-      for (const record of this.installed.values()) record.cleanedThrough = 0;
+    if (releaseLegacyAppCleanup(this.store.db, this.legacyCleanupSeq)) {
+      this.legacyCleanupSeq = undefined;
+      for (const record of this.installed.values()) record.legacyCleanup?.listeners.clear();
     }
   }
 
@@ -631,6 +613,10 @@ export class AppManager {
     this.registry.refresh();
     const plans = this.collectPlans(this.config);
     this.assertGlobalAccountUniqueness(plans);
+
+    // Retire already acknowledged counters without registering any callbacks.
+    this.legacyCleanupSeq = pendingLegacyAppCleanup(this.store.db);
+    if (this.legacyCleanupSeq === undefined) releaseLegacyAppCleanup(this.store.db);
 
     const staged: InstalledRecord[] = [];
     const started: InstalledRecord[] = [];
@@ -696,19 +682,16 @@ export class AppManager {
       this.installed.set(record.instance.instanceId, record);
     }
     this.refresh?.();
-    this.ready = true;
-    // Retire a completed pair left by a previous version. An outstanding
-    // sequence stays in place until every owning instance has acknowledged it.
-    releaseLegacyAppCleanup(this.store.db);
-    this.unsubscribeForgotten = this.store.subscribe(notice => {
-      if (notice.kind === 'trace' && notice.name === 'memory_forgotten') {
-        void this.resumeLegacyCleanup(this.installed.values()).catch(() => { /* leave cleanup pending */ });
-      }
-    });
     const pending = this.resumeLegacyCleanup(this.installed.values());
-    if (!signal) return pending;
-    try { await waitFor(pending, signal); }
-    catch (error) { if (error !== signal.reason) throw error; }
+    if (signal) {
+      try { await waitFor(pending, signal); }
+      catch (error) {
+        if (error !== signal.reason) throw error;
+        return abortStartup();
+      }
+    } else await pending;
+    this.finishLegacyCleanup();
+    this.ready = !this.stopped;
   }
 
   /** List status for every configured, running, or failed App Instance. */
@@ -1083,17 +1066,14 @@ export class AppManager {
         await Promise.allSettled(
           [...candidates.values()].map(record => waitFor(record.instance.stop(), AbortSignal.timeout(5000))),
         );
-        // Rolling back the roster cannot undo a candidate's writes. If it raced
-        // a forget, the retained instance's earlier notification no longer suffices.
+        // Rolling back the roster cannot undo a candidate's writes to pending legacy data.
         for (const [id, candidate] of candidates) {
           const retained = this.installed.get(id);
           if (retained?.instance.enabled() && retained.instance.appId !== candidate.instance.appId) {
             // Reclaim an empty namespace, but never a failed candidate's writes.
             this.recordInstanceOwner(retained.instance);
           }
-          if (retained?.cleanedThrough !== undefined && candidate.cleanedThrough !== undefined) {
-            retained.cleanedThrough = Math.min(retained.cleanedThrough, candidate.cleanedThrough);
-          }
+          if (retained?.legacyCleanup && candidate.legacyCleanup) retained.legacyCleanup.done = false;
         }
       }
     }
@@ -1102,7 +1082,6 @@ export class AppManager {
   async stop(): Promise<void> {
     this.stopped = true;
     this.ready = false;
-    this.unsubscribeForgotten?.();
     this.reloadController?.abort(new Error('AppManager is shutting down.'));
     if (this.activeReload) {
       await this.activeReload.catch(() => {});

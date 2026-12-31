@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -500,14 +499,13 @@ test('apps manage --read-only allows only read-only named commands and rejects m
   );
 });
 
-test('guardedFetch passes a cloned URL to caller checkUrl and singleton history scopes actions & subscribeForgotten', async t => {
+test('guardedFetch passes a cloned URL to caller checkUrl and singleton history scopes actions', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
   t.after(() => store.close());
 
   const seenUrls: string[] = [];
   let capturedCtx: any;
-  let forgetEvents = 0;
 
   const host = new AppHost();
   const inst = await createAppInstance({
@@ -524,7 +522,6 @@ test('guardedFetch passes a cloned URL to caller checkUrl and singleton history 
           parameters: { type: 'object', properties: {} },
           execute: () => ({ ok: true }),
         });
-        ctx.history.subscribeForgotten?.(() => { forgetEvents++; });
       },
     }),
     settings: {},
@@ -561,10 +558,4 @@ test('guardedFetch passes a cloned URL to caller checkUrl and singleton history 
   assert.equal(capturedCtx.history.lastSuccessfulAction('other_inst__send'), undefined);
   assert.deepEqual(capturedCtx.history.actions({ operations: ['other_inst__send'] }), []);
   assert.equal(capturedCtx.history.actions({ operations: ['solo_op', 'other_inst__send'] }).length, 1);
-
-  // H9: subscribeForgotten fires synchronously when a legacy deletion commits
-  const ev = store.receive({ key: 'ev-1', kind: 'app:solo-app:note', at: Date.now(), text: 'hello', payload: {} }, true)!;
-  assert.equal(forgetEvents, 0);
-  legacyV04(store).forget(ev.id);
-  assert.equal(forgetEvents, 1);
 });

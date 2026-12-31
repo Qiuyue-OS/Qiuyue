@@ -1,11 +1,11 @@
 import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import type { AddressInfo } from 'node:net';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import sharp from 'sharp';
 import {
@@ -502,7 +502,7 @@ async function localSandbox(t: TestContext, settings: Record<string, unknown> = 
   deferCleanup(t, () => manager.stop());
   const send = (args: Record<string, unknown>) => host.manage('local_main', 'send', args) as LocalChatManageSendResult;
   const view = (roomId = '*') => host.manage('local_main', 'view', { roomId }) as LocalChatViewResult;
-  return { store, manager, host, send, view, dataDirectory: join(dir, 'data', 'local_main') };
+  return { store, manager, host, send, view, config: cfg, registry, dataDirectory: join(dir, 'data', 'local_main') };
 }
 
 test('local group actors, addressing and stable room types survive history eviction and reload', async t => {
@@ -634,7 +634,7 @@ test('local-chat sweeps expired drafts on startup and periodically without touch
   assert.deepEqual(readFileSync(uploaded), data);
 });
 
-test('image-only local messages use native event images and stay viewable after eviction until their evidence is forgotten', async t => {
+test('image-only local messages use native event images and stay viewable after eviction and memory retirement', async t => {
   const { store, manager, host, send, view, dataDirectory } = await localSandbox(t, { maxHistory: 1 });
   const staging = join(dataDirectory, '.staging');
   mkdirSync(staging, { recursive: true });
@@ -663,12 +663,9 @@ test('image-only local messages use native event images and stay viewable after 
   assert.equal(view().items[0]?.media, undefined);
   assert.equal((await manager.reload('local_main')).status, 'done');
   assert.deepEqual((await host.images(event)[0]!.load())?.data, data);
-  const stale = host.images(event)[0]!;
-  legacyV04(store).forget(memory.id);
-  assert.equal(existsSync(uploaded), false);
-  assert.equal(await stale.load(), undefined);
-  assert.ok(!JSON.stringify(view()).includes(token));
-  assert.ok(!JSON.stringify(store.setting('app:local_main:uploadOwners', {})).includes(token));
+  handleControl(store, { args: ['memory', 'retire', memory.id] });
+  assert.deepEqual((await host.images(event)[0]!.load())?.data, data);
+  assert.deepEqual(readFileSync(uploaded), data);
 });
 
 async function localWebUi(t: TestContext) {
@@ -746,7 +743,7 @@ test('welcome and default away time follow only the primary Local Chat participa
 });
 
 test('Life browser grants isolate controls, media, staging tokens, logout and profile changes', async t => {
-  const { origin, request, configPath, store, host, root } = await localWebUi(t);
+  const { origin, request, configPath, store, host, root, manager } = await localWebUi(t);
   const issue = async () => {
     const response = await request('/api/life-access/issue', { label: 'A tablet' });
     assert.equal(response.status, 200);
@@ -811,6 +808,7 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
   assert.equal((await a('/api/gallery/' + encodeURIComponent(drawing) + '/image')).status, 403);
   assert.equal((await a('/api/apps/local_main/local-chat/media/' + token)).status, 403);
   assert.equal((await a('/api/life/media/' + '0'.repeat(64))).status, 404);
+  await manager.stop();
   legacyV04(store).forget(event.id, { deleteDrawings: true });
   assert.equal(gallery.get(drawing), undefined);
   assert.equal((await a(snapshot.messages[0].media[0].url)).status, 404);
@@ -869,7 +867,7 @@ test('Life refuses a new sender under the same account until Local Chat loads th
   assert.equal(allEvents(store).length, 0);
 });
 
-test('Life binds uploads and social sends to one private room, then invalidates data and drafts on forget', async t => {
+test('Life binds uploads and social sends to one private room, then invalidates stale data and drafts after an offline legacy deletion', async t => {
   const { request, host, store, frames, root, manager } = await localWebUi(t);
   for (const route of ['/life', '/api/life', '/app/life/main.js', '/app/life/studio.webp']) {
     assert.equal((await request(route, undefined, { Authorization: '' })).status, 401);
@@ -915,6 +913,7 @@ test('Life binds uploads and social sends to one private room, then invalidates 
   const url = life.messages[0].media[0].url;
   assert.equal((await request(url)).status, 200);
   assert.equal((await request(life.messages[1].media[0].url)).status, 200);
+  await manager.stop();
   legacyV04(store).forget(event.id, { deleteDrawings: true });
   assert.equal(gallery.get(id), undefined);
   assert.equal((await request(url)).status, 404);
@@ -927,7 +926,7 @@ test('Life binds uploads and social sends to one private room, then invalidates 
   assert.equal((await upload()).status, 409);
 });
 
-test('authenticated WebUI stages four image formats, sends only tokens, previews retained images and purges them on forget', async t => {
+test('authenticated WebUI stages four image formats, sends only tokens and previews retained images', async t => {
   const { path, request, store, host, frames, dataDirectory } = await localWebUi(t);
   const tokens: string[] = [];
   const images = await Promise.all([picture().png().toBuffer(), picture().jpeg().toBuffer(), picture().webp().toBuffer(), picture().gif().toBuffer()]);
@@ -967,10 +966,6 @@ test('authenticated WebUI stages four image formats, sends only tokens, previews
     assert.equal((await request(route, undefined, { Authorization: '' })).status, 401);
     assert.equal(existsSync(join(dataDirectory, '.staging', token)), false);
   }
-  legacyV04(store).forget(event.id);
-  assert.deepEqual(readdirSync(join(dataDirectory, 'uploads')), []);
-  assert.equal((await request(path + '/media/' + tokens[0])).status, 404);
-  assert.equal((host.manage('local_main', 'view', { roomId: '*' }) as LocalChatViewResult).items.length, 0);
 });
 
 test('offline forget revokes access before startup reconciles the cache, uploads and missing-file ownership', async t => {
@@ -1118,43 +1113,27 @@ test('offline forget blocks snapshots and pre-restore safety backups until packa
   assertCleanSnapshot(createBackup(configPath, config).backupDir);
 });
 
-test('online forget cleans packaged Local Chat before an immediate hot backup', async t => {
-  const { configPath, config, store, manager, event, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+test('a failed Local Chat unlink at startup blocks backups until reload completes legacy cleanup', async t => {
+  const { dir, configPath, config, store, manager, registry, event, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t);
+  const old = createBackup(configPath, config, join(dir, 'old'), undefined, store);
+  await manager.stop();
+  legacyV04(store).forget(event.id);
+  const restarted = new AppManager({ config, registry, host: new AppHost(), store });
   try {
-    legacyV04(store).forget(event.id);
-    assertLegacyCleanupFinished(store);
-    assert.deepEqual(store.setting('app:local:messages'), []);
-    assert.equal(existsSync(uploaded), false);
-    assertCleanSnapshot(createBackup(configPath, config, undefined, undefined, store).backupDir);
-  } finally {
-    await manager.stop();
-    store.close();
-  }
-});
-
-test('a failed Local Chat unlink blocks hot and pre-restore backups until reload deletes the forgotten image', async t => {
-  const { dir, configPath, config, store, manager, event, uploaded, assertCleanSnapshot } = await packagedChatWithPhoto(t);
-  try {
-    const old = createBackup(configPath, config, join(dir, 'old'), undefined, store);
-    const image = manager.host.images(event)[0]!;
-    const uploads = dirname(uploaded);
-    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
-      chmodSync(uploads, 0o500);
-      try { legacyV04(store).forget(event.id); } finally { chmodSync(uploads, 0o700); }
-    } else {
-      // Windows and root can still unlink in a read-only directory.
-      const unlink = fs.unlinkSync;
-      t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
-        if (file === uploaded) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
-        unlink(file);
-      });
-      syncBuiltinESMExports();
-      try { legacyV04(store).forget(event.id); } finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
-    }
+    const target = fs.realpathSync(uploaded);
+    const unlink = fs.unlinkSync;
+    let denied = false;
+    const mock = t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
+      if (file !== target) return unlink(file);
+      denied = true;
+      throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+    });
+    syncBuiltinESMExports();
+    try { await restarted.start(); } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+    assert.ok(denied);
     assert.ok(existsSync(uploaded));
     assert.deepEqual(store.setting('app:local:uploadOwners'), {});
     assert.deepEqual(store.setting('app:local:messages'), []);
-    assert.equal(await image.load(), undefined);
     assert.ok(store.logs().some(log => log.kind === 'app_error' && (log.data as { instance: string }).instance === 'local'));
     assert.ok(store.setting('appsForgetCleanupSeq', 0) < store.setting('forgetSeq', 0));
     const pending = /forget cleanup.*pending/i;
@@ -1163,12 +1142,12 @@ test('a failed Local Chat unlink blocks hot and pre-restore backups until reload
       assert.throws(() => restoreBackup(old.backupDir, configPath, { dryRun }), pending);
     }
     assert.equal(existsSync(join(dir, 'data', 'backups')), false);
-    assert.equal((await manager.reload('local')).status, 'done');
+    assert.equal((await restarted.reload('local')).status, 'done');
     assert.equal(existsSync(uploaded), false);
     assertLegacyCleanupFinished(store);
     assertCleanSnapshot(createBackup(configPath, config, undefined, undefined, store).backupDir);
   } finally {
-    await manager.stop();
+    await restarted.stop();
     store.close();
   }
 });
@@ -1286,8 +1265,7 @@ async function instanceReplacement(t: TestContext, ids: string[], start: (ctx: A
 
 test('instance ownership follows stored settings and files but excludes only top-level drafts', async t => {
   const { dir, manager, store } = await instanceReplacement(t, ['main_1', 'mainx1', 'files'], ctx => ctx.storage.set('initialized', true));
-  const source = store.receive({ key: 'source', kind: 'app:old:note', at: Date.now(), text: 'forgotten', payload: {} }, true)!;
-  store.setSetting('app:mainx1:cache', source.text);
+  store.setSetting('app:mainx1:cache', 'existing data');
   for (const path of [join('main_1', '.staging'), join('files', 'nested', '.staging')]) {
     const folder = join(dir, 'data', path);
     mkdirSync(folder, { recursive: true });
@@ -1296,8 +1274,6 @@ test('instance ownership follows stored settings and files but excludes only top
   assert.equal((await manager.reload('all')).status, 'done');
   // The underscore is literal. The new App may initialize its own empty namespace.
   assert.deepEqual(store.setting('appInstanceOwners'), { main_1: 'new', mainx1: 'old', files: 'old' });
-  legacyV04(store).forget(source.id);
-  assert.equal(store.setting('appsForgetCleanupSeq', 0), 0);
 });
 
 test('a failed cross-App reload returns instance ownership only when the candidate left no data', async t => {
@@ -1312,16 +1288,18 @@ test('a failed cross-App reload returns instance ownership only when the candida
   assert.deepEqual(store.setting('appInstanceOwners'), { empty: 'old', written: 'new' });
 });
 
-test('startup replays offline forget for an App that only cleans its cache in subscribeForgotten', async t => {
+test('startup waits for an App that only clears legacy data in subscribeForgotten', async t => {
   const { configPath, config, store, manager, event, text, assertCleanSnapshot, withProbe } = await packagedChatWithPhoto(t);
   await manager.stop();
-  let notified = 0;
+  const cleaning = deferred();
+  const resume = deferred();
   const probe = defineApp({
     id: 'probe', apiVersion: 3,
     setup(ctx) {
       ctx.manage?.('cache', () => ctx.storage.set('cache', ctx.history.event(event.id)!.text));
-      ctx.history.subscribeForgotten?.(() => {
-        notified++;
+      ctx.history.subscribeForgotten?.(async () => {
+        cleaning.resolve();
+        await resume.promise;
         ctx.storage.set('cache', '');
       });
     },
@@ -1334,22 +1312,27 @@ test('startup replays offline forget for an App that only cleans its cache in su
     await running.stop();
     const offline = new Store(config.database);
     try { legacyV04(offline).forget(event.id); } finally { offline.close(); }
-    assert.equal(notified, 0);
+    const startup = restarted.start();
+    await Promise.race([cleaning.promise, startup]);
+    assert.equal(restarted.status().ready, false);
+    await assert.rejects(restarted.reload('probe'), /not ready/);
     assert.equal(store.setting('app:probe:cache'), text);
     assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
 
-    await restarted.start();
-    assert.equal(notified, 1);
+    resume.resolve();
+    await startup;
+    assert.equal(restarted.status().ready, true);
     assert.equal(store.setting('app:probe:cache'), '');
     assertLegacyCleanupFinished(store);
     assertCleanSnapshot(createBackup(configPath, config).backupDir);
   } finally {
+    resume.resolve();
     await restarted.stop();
     store.close();
   }
 });
 
-test('a failed forget listener leaves backups blocked until reload retries it without interrupting other Apps or later listeners', async t => {
+test('a failed legacy cleanup listener leaves backups blocked until reload retries it without interrupting other Apps or listeners', async t => {
   const { configPath, config, store, manager, event, text, uploaded, assertCleanSnapshot, withProbe } = await packagedChatWithPhoto(t);
   await manager.stop();
   let attempts = 0;
@@ -1357,7 +1340,6 @@ test('a failed forget listener leaves backups blocked until reload retries it wi
   const probe = defineApp({
     id: 'probe', apiVersion: 3,
     setup(ctx) {
-      ctx.manage?.('cache', () => ctx.storage.set('cache', ctx.history.event(event.id)!.text));
       ctx.history.subscribeForgotten?.(() => {
         if (++attempts === 1) throw new Error('cleanup failed');
         ctx.storage.set('cache', '');
@@ -1368,11 +1350,11 @@ test('a failed forget listener leaves backups blocked until reload retries it wi
       unsubscribe?.();
     },
   });
+  store.setSetting('app:probe:cache', text);
+  legacyV04(store).forget(event.id);
   const restarted = withProbe(probe);
   try {
     await restarted.start();
-    restarted.host.manage('probe', 'cache', {});
-    legacyV04(store).forget(event.id);
     assert.equal(attempts, 1);
     assert.equal(notified, 1);
     assert.equal(store.setting('app:probe:cache'), text);
@@ -1427,71 +1409,37 @@ test('a failed startup with only App files cannot acknowledge cleanup, even whil
   }
 });
 
-test('a second forget cannot acknowledge an earlier cleanup that is still in progress', async t => {
-  const { configPath, config, store, manager, event, withProbe, assertCleanSnapshot } = await packagedChatWithPhoto(t);
-  await manager.stop();
-  const gate = deferred();
-  let calls = 0;
-  const restarted = withProbe(defineApp({
-    id: 'probe', apiVersion: 3,
-    setup(ctx) {
-      ctx.history.subscribeForgotten?.(() => { if (++calls === 1) return gate.promise; });
-    },
-  }));
-  try {
-    await restarted.start();
-    const other = store.receive({ key: 'other', kind: 'app:probe:note', at: Date.now(), text: 'other', payload: {} }, true)!;
-    legacyV04(store).forget(event.id);
-    legacyV04(store).forget(other.id);
-    assert.equal(store.setting('appsForgetCleanupSeq', 0), 0);
-    assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
-    gate.resolve();
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(calls, 2);
-    assertLegacyCleanupFinished(store);
-    assertCleanSnapshot(createBackup(configPath, config).backupDir);
-  } finally {
-    gate.resolve();
-    await restarted.stop();
-    store.close();
-  }
-});
-
-for (const fail of [false, true]) test(`a forget during ${fail ? 'failed' : 'successful'} hot reload stays pending until the replacement cache is clean`, async t => {
+test('an async legacy cleanup keeps backups blocked until the owning App finishes a successful reload', async t => {
   const { configPath, config, store, manager, event, text, withProbe, assertCleanSnapshot } = await packagedChatWithPhoto(t);
   await manager.stop();
-  const starting = deferred();
+  store.setSetting('app:probe:cache', text);
+  legacyV04(store).forget(event.id);
+  const cleaning = deferred();
   const resume = deferred();
   let starts = 0;
   const restarted = withProbe(defineApp({
     id: 'probe', apiVersion: 3,
     setup(ctx) {
-      ctx.onStart(async () => {
-        const cached = ctx.history.event(event.id)?.text;
-        if (++starts === 2) {
-          starting.resolve();
-          await resume.promise;
-        }
-        ctx.storage.set('cache', cached ?? '');
-        if (starts === 2 && fail) throw new Error('failed after writing cache');
+      ctx.onStart(() => { if (++starts === 2) throw new Error('failed reload'); });
+      ctx.history.subscribeForgotten?.(async () => {
+        if (starts === 1) throw new Error('cleanup unavailable');
+        cleaning.resolve();
+        await resume.promise;
+        ctx.storage.set('cache', '');
       });
-      ctx.history.subscribeForgotten?.(() => ctx.storage.set('cache', ''));
     },
   }));
   try {
     await restarted.start();
-    assert.equal(store.setting('app:probe:cache'), text);
+    assert.equal((await restarted.reload('probe')).status, 'failed');
+    assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
+
     const reload = restarted.reload('probe');
-    await starting.promise;
-    legacyV04(store).forget(event.id);
+    await Promise.race([cleaning.promise, reload]);
+    assert.equal(store.setting('app:probe:cache'), text);
     assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
     resume.resolve();
-    assert.equal((await reload).status, fail ? 'failed' : 'done');
-    if (fail) {
-      assert.equal((await restarted.reload('local')).status, 'done');
-      assert.throws(() => createBackup(configPath, config), /forget cleanup.*pending/i);
-      assert.equal((await restarted.reload('probe')).status, 'done');
-    }
+    assert.equal((await reload).status, 'done');
     assert.equal(store.setting('app:probe:cache'), '');
     assertLegacyCleanupFinished(store);
     assertCleanSnapshot(createBackup(configPath, config).backupDir);
@@ -1567,7 +1515,9 @@ test('local-chat refuses symlinked staging, image files and preview paths', { sk
   symlinkSync(outside, target);
   assert.equal((await request(path + '/media/' + token)).status, 404);
   assert.equal(await host.images(allEvents(store)[0]!)[0]!.load(), undefined);
-  legacyV04(store).forget(allEvents(store)[0]!.id);
+  const orphan = join(dataDirectory, 'uploads', crypto.randomUUID() + '.png');
+  symlinkSync(outside, orphan);
+  assert.deepEqual(host.manage('local_main', 'purge_orphan_uploads', {}), { removed: 1 });
   assert.deepEqual(readFileSync(outside), bytes);
 });
 
@@ -1652,7 +1602,7 @@ test('local-chat media preview and upload loader distinguish 64-bit NTFS-style i
 });
 
 test('local-chat resolves drawing thumbnails and previews only sent, unredacted voice clips', async t => {
-  const { path, request, host, store, root } = await localWebUi(t);
+  const { path, request, host, store, root, manager } = await localWebUi(t);
   const id = crypto.randomUUID();
   const voice = 'voice:' + id;
   const drawing = 'drawing:' + crypto.randomUUID();
@@ -1675,6 +1625,7 @@ test('local-chat resolves drawing thumbnails and previews only sent, unredacted 
   assert.equal(res.status, 200);
   assert.equal(res.headers.get('Content-Type'), 'audio/wav');
   assert.deepEqual(Buffer.from(await res.arrayBuffer()), bytes);
+  await manager.stop();
   legacyV04(store).forget(source.id);
   assert.equal((await request(route)).status, 404);
 });
@@ -2099,10 +2050,10 @@ test('local-chat honors ADR-0030 observe-only policies: perceives incoming messa
 });
 
 // ============================================================================
-// 5. ADR-0003 memory forget hygiene (reconciling & physically erasing ctx.storage)
+// 5. Local Chat source tracking and legacy cache recovery (ADR-0042)
 // ============================================================================
 
-test('local-chat drops and physically erases forgotten incoming events, memory-linked events, and redacted outgoing replies (ADR-0003)', async t => {
+test('Local Chat reconciles old deletions and redacted replies before serving the first view', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-forget-');
   const store = new Store(':memory:');
   deferCleanup(t, () => store.close());
@@ -2204,45 +2155,24 @@ test('local-chat drops and physically erases forgotten incoming events, memory-l
     assert.equal(entry.trackedInHistory, true, `expected ${id} to be trackedInHistory before any read`);
   }
 
-  // 1. Forget the incoming event -> deletes evSecret and redacts both replying actions.
+  await manager.stop();
   legacyV04(store).forget(evSecret.id);
-  h.thought.generation = store.settings().generation;
-
-  const secretListed = await h.run('local_main__list_messages', { room_id: 'secret_room' });
-  assert.equal(secretListed.result.total, 0);
-  assert.deepEqual(secretListed.result.messages, []);
-
-  // Raw ctx.storage must physically erase the forgotten incoming message and both redacted replies.
-  const storedAfterEventForget = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
-  const serializedAfterEventForget = JSON.stringify(storedAfterEventForget);
-  assert.equal(storedAfterEventForget.length, 3);
-  assert.ok(!serializedAfterEventForget.includes('ALPHA-999'));
-  assert.ok(!serializedAfterEventForget.includes(secretIn.messageId));
-  assert.ok(!serializedAfterEventForget.includes(secretOutId));
-  assert.ok(!serializedAfterEventForget.includes(secretCapOutId));
-  assert.ok(!serializedAfterEventForget.includes('secret_room'));
-
-  const viewAfterEventForget = host.manage('local_main', 'view', { roomId: '*' }) as LocalChatViewResult;
-  assert.equal(viewAfterEventForget.total, 3);
-  assert.deepEqual(viewAfterEventForget.rooms, ['main']);
-  assert.ok(!JSON.stringify(viewAfterEventForget).includes('ALPHA-999'));
-
-  // 2. Forget the derived memory -> cascades to evMem; calling manage('view') first also prunes & persists.
   legacyV04(store).forget(linkedMemory.id);
-  h.thought.generation = store.settings().generation;
+  const restarted = new AppManager({ config: cfg, registry, host: new AppHost(), store });
+  deferCleanup(t, () => restarted.stop());
+  await restarted.start();
+  assertLegacyCleanupFinished(store);
 
-  const viewAfterMemoryForget = host.manage('local_main', 'view', { roomId: '*' }) as LocalChatViewResult;
-  assert.equal(viewAfterMemoryForget.total, 2);
-  assert.deepEqual(viewAfterMemoryForget.items.map(item => item.id), [keepOutId, keepIn.messageId]);
-  assert.ok(!JSON.stringify(viewAfterMemoryForget).includes('BETA-888'));
-
-  const storedAfterMemoryForget = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
-  assert.equal(storedAfterMemoryForget.length, 2);
-  assert.ok(!JSON.stringify(storedAfterMemoryForget).includes('BETA-888'));
-  assert.ok(!JSON.stringify(storedAfterMemoryForget).includes(memIn.messageId));
-
-  const mainListed = await h.run('local_main__list_messages', { room_id: 'main' });
-  assert.equal(mainListed.result.total, 2);
+  const kept = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
+  assert.deepEqual(kept.map(m => m.id), [keepIn.messageId, keepOutId]);
+  assert.doesNotMatch(JSON.stringify(kept), /ALPHA-999|BETA-888|secret_room/);
+  const view = restarted.host.manage('local_main', 'view', { roomId: '*' }) as LocalChatViewResult;
+  assert.deepEqual(view.items.map(item => item.id), [keepOutId, keepIn.messageId]);
+  assert.deepEqual(view.rooms, ['main']);
+  const { run } = bindAppHost(store, restarted.host);
+  const secretListed = await run('local_main__list_messages', { room_id: 'secret_room' });
+  assert.deepEqual(secretListed.result.messages, []);
+  const mainListed = await run('local_main__list_messages', { room_id: 'main' });
   assert.deepEqual(mainListed.result.messages.map((m: any) => m.id), [keepIn.messageId, keepOutId]);
 });
 
@@ -2330,54 +2260,10 @@ test('local-chat keeps untracked messages on an empty stub ctx.history and promo
   controller.abort();
 });
 
-test('local-chat immediately purges forgotten messages from storage when a legacy deletion commits and prunes pre-flag legacy entries (ADR-0003)', async t => {
-  const dir = makeTempDir(t, 'qiuyue-local-forget-now-');
-  const store = new Store(':memory:');
-  deferCleanup(t, () => store.close());
-
-  const makeManager = () => {
-    const cfg = makeAppTestConfig({
-      appsDirectory: join(dir, 'apps'),
-      appsDataDirectory: join(dir, 'data'),
-      apps: {
-        local_main: {
-          app: 'local-chat',
-          enabled: true,
-          accountId: 'desk',
-          settings: { defaultRoom: 'main' },
-        },
-      },
-    });
-    const host = new AppHost();
-    const manager = new AppManager({
-      config: cfg,
-      registry: new AppRegistry({ builtins: [createLocalChatRegistration()] }),
-      host,
-      store,
-    });
-    return { host, manager };
-  };
-
-  const first = makeManager();
-  await first.manager.start();
-  const h = bindAppHost(store, first.host);
-
-  const keepIn = first.host.manage('local_main', 'send', { text: 'Keep immediately' }) as LocalChatManageSendResult;
-  const secretIn = first.host.manage('local_main', 'send', { text: 'Immediate secret GAMMA-777' }) as LocalChatManageSendResult;
-  const evSecret = allEvents(store).find(e => e.source?.messageId === secretIn.messageId)!;
-  assert.ok(evSecret);
-
-  h.thought.sources.add(evSecret.id);
-  const secretOut = await h.run('local_main__send_message', { text: 'Reply leaking GAMMA-777' });
-  assert.equal(secretOut.outcome.status, 'success');
-
-  // Forget and inspect raw storage IMMEDIATELY without calling list_messages or manage('view').
-  legacyV04(store).forget(evSecret.id);
-  const afterForget = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
-  assert.equal(afterForget.length, 1);
-  assert.equal(afterForget[0]!.id, keepIn.messageId);
-  assert.ok(!JSON.stringify(afterForget).includes('GAMMA-777'));
-  await first.manager.stop();
+test('Local Chat reconciles legacy entries predating trackedInHistory on startup', async t => {
+  const { store, manager, send, config, registry } = await localSandbox(t);
+  const keepIn = send({ text: 'Retained message' });
+  await manager.stop();
 
   // Seed pre-flag legacy entries (no trackedInHistory) ahead of the backed entry; restarting
   // discovers real history on the backed entry and prunes both unbacked legacy rows on onStart().
@@ -2400,12 +2286,12 @@ test('local-chat immediately purges forgotten messages from storage when a legac
       text: 'Legacy forgotten outgoing DELTA-222',
       at: Date.now() - 1_000,
     },
-    ...afterForget,
+    ...store.setting<LocalChatMessage[]>('app:local_main:messages'),
   ]);
 
-  const second = makeManager();
-  await second.manager.start();
-  deferCleanup(t, () => second.manager.stop());
+  const restarted = new AppManager({ config, registry, host: new AppHost(), store });
+  deferCleanup(t, () => restarted.stop());
+  await restarted.start();
 
   const afterRestart = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
   assert.equal(afterRestart.length, 1);
@@ -2413,7 +2299,7 @@ test('local-chat immediately purges forgotten messages from storage when a legac
   assert.ok(!JSON.stringify(afterRestart).includes('DELTA-'));
 });
 
-test('local-chat list_messages skips duplicate tool event recording, exposes canonical event_id, and leaves zero trace after a legacy deletion (H9, ADR-0003)', async t => {
+test('list_messages exposes canonical event IDs without duplicates and retains the source of a retired memory', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-h9-');
   const store = new Store(':memory:');
   deferCleanup(t, () => store.close());
@@ -2483,34 +2369,15 @@ test('local-chat list_messages skips duplicate tool event recording, exposes can
   }, false);
   assert.ok(store.memory(savedMemory.id));
 
-  legacyV04(store).forget(evSecret.id);
-
-  assert.equal(store.event(evSecret.id), undefined);
-  assert.equal(store.memory(savedMemory.id), undefined);
-  assert.deepEqual(store.search('OMEGA-4242', 10, [], true), []);
+  store.retireMemory(savedMemory.id);
+  assert.equal(store.memory(savedMemory.id)?.retired, true);
   assert.equal(store.recallableIds().has(savedMemory.id), false);
-
-  const storedMessages = store.setting<LocalChatMessage[]>('app:local_main:messages', []);
-  assert.equal(JSON.stringify(storedMessages).includes('OMEGA-4242'), false);
-  assert.equal(JSON.stringify(allEvents(store)).includes('OMEGA-4242'), false);
-  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM events').all()).includes('OMEGA-4242'), false);
-  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM memories').all()).includes('OMEGA-4242'), false);
-  assert.equal(
-    store.db.prepare("SELECT id FROM events WHERE kind = 'app:local_main:list_messages'").all().length,
-    0,
-  );
-
-  // Unrelated message remains intact.
-  assert.equal(store.event(evKeep.id)?.text, keepText);
+  assert.equal(store.event(evSecret.id)?.text, secretText);
   h.thought.generation = store.settings().generation;
   const listedAfter = await h.run('local_main__list_messages', { limit: 10 });
-  assert.equal(listedAfter.sourceId, undefined);
-  assert.deepEqual(listedAfter.result.messages.map((m: any) => m.id), [keepIn.messageId, outMsgId]);
-  assert.equal(listedAfter.result.messages[0].event_id, evKeep.id);
-  assert.equal(
-    allEvents(store).some(e => e.kind === 'app:local_main:list_messages'),
-    false,
-  );
+  assert.deepEqual(listedAfter.result.messages.map((m: any) => m.id), [secretIn.messageId, keepIn.messageId, outMsgId]);
+  assert.equal(listedAfter.result.messages[0].event_id, evSecret.id);
+  assert.equal(allEvents(store).some(e => e.kind === 'app:local_main:list_messages'), false);
 });
 
 test('local-chat list_messages registers verified event_id into thought.sources (normal, truncated, cross-app query) and apps.action/perform reject readOnly (ADR-0003)', async t => {
@@ -2597,7 +2464,7 @@ test('local-chat list_messages registers verified event_id into thought.sources 
   const evOtherFirst = allEvents(store).find(e => e.text.startsWith('filler-0-'))!;
   assert.ok(evSecret && evKeep && evOtherFirst);
 
-  // 1. Fresh thought reads old room via list_messages -> event_ids enter thought.sources, so reply + activity + wake cascade on forget.
+  // 1. A fresh thought uses the old room as evidence for its reply, activity and commitment.
   let thought = makeThought(store);
   const runtimeCfg = makeBaseConfig();
   runtimeCfg.apps = {};
@@ -2643,13 +2510,10 @@ test('local-chat list_messages registers verified event_id into thought.sources 
   assert.match(JSON.stringify(performRes.outcome.result), /read-only/i);
   assert.equal(JSON.stringify(performRes).includes(secretText), false);
 
-  // 4. Forgetting evSecret cascades to activity, wake, reply action, and local-chat outgoing cache while leaving evKeep intact.
-  legacyV04(store).forget(evSecret.id);
-  assert.equal(store.setting<string>('activity', ''), '');
-  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM wakes').all()).includes(secretText), false);
-  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM actions').all()).includes(secretText), false);
-  assert.equal(JSON.stringify(store.setting<LocalChatMessage[]>('app:local_main:messages', [])).includes(secretText), false);
-  assert.equal(store.event(evKeep.id)?.text, keepText);
+  assert.ok(store.actionById(replyRes.outcome.id)?.sources.includes(evSecret.id));
+  for (const id of ['state:activity', store.wakes()[0]!.id]) {
+    assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(id, evSecret.id));
+  }
 });
 
 test('local-chat list_messages(limit=1) reading only an outgoing reply merges its verified send-action sources into thought.sources (H1, ADR-0003)', async t => {
@@ -2713,12 +2577,10 @@ test('local-chat list_messages(limit=1) reading only an outgoing reply merges it
   const replyB = await runTool('local_main__send_message', { room_id: 'main', text: `Reply B referencing ${secretText}` });
   assert.equal(replyB.outcome.status, 'success');
 
-  // Forgetting E must erase activity, wake, both actions A & B, and both cached outgoing messages.
-  legacyV04(store).forget(evE.id);
-  assert.equal(store.setting<string>('activity', ''), '');
-  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM wakes').all()).includes(secretText), false);
-  assert.equal(JSON.stringify(store.db.prepare('SELECT * FROM actions').all()).includes(secretText), false);
-  assert.equal(JSON.stringify(store.setting<LocalChatMessage[]>('app:local_main:messages', [])).includes(secretText), false);
+  for (const reply of [replyA, replyB]) assert.ok(store.actionById(reply.outcome.id)?.sources.includes(evE.id));
+  for (const id of ['state:activity', store.wakes()[0]!.id]) {
+    assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(id, evE.id));
+  }
 });
 
 test('Store.sentMessageSources without conversation matches account prefix literally and case-sensitively (no SQLite LIKE wildcard leak)', () => {

@@ -57,8 +57,6 @@ async function harness(
 ) {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-youtube-'));
   const appsDirectory = join(dir, 'apps');
-  const store = new Store(join(dir, 'life.sqlite'));
-  const host = new AppHost();
   const cfg = makeAppTestConfig({
     appsDirectory, appsDataDirectory: join(dir, 'data'),
     apps: {
@@ -69,26 +67,42 @@ async function harness(
   cfg.policies.conversations['local:default:private:silent'] = { mode: 'observe-only' };
   await installPackagedApp(appsDirectory, 'youtube');
   if (options.chat) await installPackagedApp(appsDirectory, 'local-chat');
-  const registry = new AppRegistry({ appsDirectory });
-  const manager = new AppManager({ config: cfg, registry, host, store, fetchUrl, credential: options.credential ?? (() => undefined) });
+  function open() {
+    const store = new Store(join(dir, 'life.sqlite'));
+    const host = new AppHost();
+    const registry = new AppRegistry({ appsDirectory });
+    const manager = new AppManager({ config: cfg, registry, host, store, fetchUrl, credential: options.credential ?? (() => undefined) });
+    const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
+    const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
+    const tools = host.bind(runtime);
+    async function run(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
+      const tool = tools([]).find(tool => tool.name === (name.includes('__') ? name : `yt_main__${name}`));
+      assert.ok(tool, JSON.stringify(manager.status().apps));
+      const result = await tool.execute('test', args, signal);
+      return JSON.parse((result.content[0] as { text: string }).text);
+    }
+    return { run, registry, manager, store, host, runtime, thought, cfg };
+  }
+  const h = {
+    ...open(),
+    async restartAfterLegacyDeletion(...sources: string[]) {
+      await h.manager.stop();
+      for (const source of sources) legacyV04(h.store).forget(source);
+      h.store.close();
+      Object.assign(h, open());
+      await h.manager.start();
+      assert.equal(h.store.setting('forgetSeq', null), null);
+    },
+  };
   t.after(async () => {
-    await manager.stop();
-    store.close();
+    await h.manager.stop();
+    if (h.store.db.isOpen) h.store.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  await manager.start();
+  await h.manager.start();
   let now = Date.now();
   t.mock.method(Date, 'now', () => now += 2000);
-  const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-  const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
-  const tools = host.bind(runtime);
-  async function run(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
-    const tool = tools([]).find(tool => tool.name === (name.includes('__') ? name : `yt_main__${name}`));
-    assert.ok(tool, JSON.stringify(manager.status().apps));
-    const result = await tool.execute('test', args, signal);
-    return JSON.parse((result.content[0] as { text: string }).text);
-  }
-  return { run, registry, manager, store, host, runtime, thought, cfg };
+  return h;
 }
 
 test('YouTube static contract, anonymous Atom channel previews, key guidance and free-time activity', async t => {
@@ -344,8 +358,8 @@ test('a sign-in wall keeps the public channel preview distinct from a fresh desc
   assert.equal(result.cover, preview.cover);
   assert.match(result.warnings.join(' '), /sign-in.*preview.*Captions unavailable/);
   assert.equal(result.captions.complete, false);
-  legacyV04(h.store).forget(discovery.sourceId);
-  assert.equal(h.store.event(sourceId), undefined);
+  assert.deepEqual(h.store.db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?')
+    .all(sourceId).map(row => row.origin_id), [discovery.sourceId]);
 });
 
 test('forgetting a YouTube description removes the sign-in fallback that reused it and its cached preview', async t => {
@@ -374,11 +388,9 @@ test('forgetting a YouTube description removes the sign-in fallback that reused 
   const repeated = await h.run('read', { id });
   assert.equal(repeated.result.description, description);
   assert.ok(h.thought.sources.has(first.sourceId));
-  legacyV04(h.store).forget(first.sourceId);
+  await h.restartAfterLegacyDeletion(first.sourceId);
   assert.equal(h.store.event(fallback.sourceId), undefined);
   assert.equal(h.store.event(repeated.sourceId), undefined);
-  h.thought.generation = h.store.settings().generation;
-  h.thought.sources.clear();
   assert.equal((await h.run('history')).total, 0);
   assert.equal((h.host.manage('yt_main', 'view', {}, true) as any).total, 0);
   const fresh = await h.run('read', { id });
@@ -483,11 +495,10 @@ test('YouTube local bookmarks, cards, canonical capability shares and observe-on
   await h.run('keep', { id, saved: false, note: '  ' });
   assert.doesNotMatch(JSON.stringify(h.store.setting('app:yt_main:history')), /Evening sketch|noteSourceIds/);
   assert.equal((await h.run('history', { savedOnly: true })).total, 0);
-  legacyV04(h.store).forget(read.sourceId);
-  assert.equal((h.host.manage('yt_main', 'view', {}, true) as any).total, 0);
+  assert.ok(action.sources.includes(read.sourceId));
 });
 
-test('forgetting a YouTube read clears its note but keeps the bookmarked replacement video across reload', async t => {
+test('YouTube startup clears a legacy note with a deleted source and keeps the bookmarked replacement video across reload', async t => {
   const original = 'Words exclusive to the original video';
   const replacement = { title: 'New video title', shortDescription: 'Revised description' };
   let details = { title: 'Original video title', shortDescription: original };
@@ -502,10 +513,8 @@ test('forgetting a YouTube read clears its note but keeps the bookmarked replace
   assert.equal(before.note, original);
   assert.equal(before.noteSourceIds, undefined);
 
-  legacyV04(h.store).forget(first.sourceId);
+  await h.restartAfterLegacyDeletion(first.sourceId);
   assert.doesNotMatch(JSON.stringify(h.store.setting('app:yt_main:history')), /Words exclusive|noteSourceIds/);
-  h.thought.generation = h.store.settings().generation;
-  h.thought.sources.clear();
   assert.equal((await h.manager.reload('yt_main')).status, 'done');
   assert.equal((await h.run('history', { query: original })).total, 0);
   const [saved] = (await h.run('history', { savedOnly: true })).items;
@@ -529,11 +538,12 @@ test('a YouTube note keeps its original discovery across another browse and an i
   h.thought.sources.clear();
   const fresh = await h.run('read', { id });
   const view = () => h.host.manage('yt_main', 'view', { savedOnly: true }, true) as any;
-  legacyV04(h.store).forget(second.sourceId);
+  assert.notEqual(first.sourceId, second.sourceId);
+  assert.deepEqual(h.store.setting<{ noteSourceIds: string[] }[]>('app:yt_main:history')[0]!.noteSourceIds, [first.sourceId]);
   assert.ok(h.store.event(fresh.sourceId));
   assert.equal(view().total, 1);
   assert.match(view().items[0].meta, /Early preview/);
-  legacyV04(h.store).forget(first.sourceId);
+  await h.restartAfterLegacyDeletion(first.sourceId);
   assert.equal(view().items[0].title, videoTitle);
   assert.doesNotMatch(view().items[0].meta, /Early preview/);
 });
@@ -558,9 +568,7 @@ test('forgetting a YouTube read redacts a later share from history and removes i
   assert.equal(h.store.event(sent.sourceId)?.kind, 'app:yt_main:share');
   assert.equal((await list()).messages[0].text, watch);
   assert.equal(view().items[0].title, watch);
-  legacyV04(h.store).forget(read.sourceId);
-  h.thought.generation = h.store.settings().generation;
-  h.thought.sources.clear();
+  await h.restartAfterLegacyDeletion(read.sourceId);
   assert.equal((await h.run('history')).total, 0);
   assert.deepEqual((await list()).messages, []);
   assert.deepEqual(view().items, []);

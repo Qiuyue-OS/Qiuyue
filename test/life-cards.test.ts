@@ -212,7 +212,7 @@ async function drawingFixture(t: TestContext) {
     assert.deepEqual(new Set(store.memory(id)!.sources), thought.triggers);
     return id as string;
   };
-  return { ...f, host, thought, observe, call, claim, draw, remember };
+  return { ...f, manager, registry, host, thought, observe, call, claim, draw, remember };
 }
 
 async function expectExcluded(f: Awaited<ReturnType<typeof webFixture>>, ids: string[]) {
@@ -228,7 +228,7 @@ async function expectExcluded(f: Awaited<ReturnType<typeof webFixture>>, ids: st
   assert.doesNotMatch(JSON.stringify({ week, away }), /雾港 H7/);
 }
 
-test('explicit forget removes separate drawing batches, notes, pursuits and edits through restart and backup', async t => {
+test('legacy drawing cleanup survives App restart and leaves no deleted content in cards or snapshots', async t => {
   const f = await drawingFixture(t);
   const { host, claim, draw, remember, call, store, source } = f;
   const marker = '雾港 H7';
@@ -253,9 +253,11 @@ test('explicit forget removes separate drawing batches, notes, pursuits and edit
   store.log('recall_error', { memoryId: diary, message: marker });
   const fts = 'SELECT id FROM memories_fts WHERE memories_fts MATCH ?';
   assert.ok(store.db.prepare(fts).get('"' + marker + '"'));
-  const preview = legacyV04(store).forgetPreview(message.id);
-  assert.equal(preview.drawings.total, 3);
-  assert.deepEqual(legacyV04(store).forget(message.id, { deleteDrawings: true }), preview.affectedIds);
+  await f.manager.stop();
+  legacyV04(store).forget(message.id, { deleteDrawings: true });
+  const restarted = new AppManager({ store, host: new AppHost(), config: f.config, registry: f.registry });
+  deferCleanup(t, () => restarted.stop());
+  await restarted.start();
   assert.equal(store.event(message.id), undefined);
   for (const id of ids) assert.equal(store.memory(id), undefined);
   for (const work of [first, second, edit]) {
