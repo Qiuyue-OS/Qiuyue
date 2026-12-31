@@ -115,6 +115,7 @@ import {
 } from './conversations-life.js';
 import { EvalHistoryStore, PricingStore, ReplayDraftStore, toReplayCases } from './workbench.js';
 import { loginPage } from './login.js';
+import { StaticAssets } from './static.js';
 import { lifeActivity, lifePhase, primaryChat } from './life/preview.js';
 import { welcomeState } from './life/cards.js';
 import { DEFAULT_TIME_ZONE } from '../record-format.js';
@@ -641,8 +642,7 @@ export class WebUi {
   private readonly applyProxy?: (url: string | null) => void;
   private routes: { method: string; pattern: RegExp; handler: Handler; local: boolean }[] = [];
   private inspected?: { key: string; result: ReturnType<typeof inspectConfig> };
-  private page?: { html: string; csp: string };
-  private lifePage?: { html: string; csp: string };
+  private readonly staticAssets = new StaticAssets();
   private readonly logins = new OpenAILogins();
   private readonly deepSeek = new DeepSeekLogins();
   private deepSeekTarget() {
@@ -3900,15 +3900,14 @@ export class WebUi {
     const heartbeat = setInterval(() => response.write(': keep-alive\n\n'), 25_000);
     response.on('close', () => { this.streams.delete(response); clearInterval(heartbeat); unsubscribe(); });
   }
+  private async sendAsset(response: ServerResponse, source: Buffer, type: string, csp?: string) {
+    const { status, body, headers } = await this.staticAssets.get(source, type, response.req.headers);
+    if (csp) headers['Content-Security-Policy'] = csp;
+    send(response, status, body, type, headers);
+  }
   private asset(pathname: string, response: ServerResponse) {
-    if (pathname === '/life' || pathname === '/life/') {
-      const page = this.lifePage ??= this.indexPage('life/index.html');
-      return send(response, 200, page.html, types['.html'], { 'Content-Security-Policy': page.csp });
-    }
-    if (pathname === '/' || pathname === '/index.html') {
-      const page = this.page ??= this.indexPage();
-      return send(response, 200, page.html, types['.html'], { 'Content-Security-Policy': page.csp });
-    }
+    if (pathname === '/life' || pathname === '/life/') return this.indexPage(response, 'life/index.html');
+    if (pathname === '/' || pathname === '/index.html') return this.indexPage(response, 'index.html');
     let root: string; let relative: string;
     if (pathname.startsWith('/app/')) { root = publicDir; relative = pathname.slice(5); }
     else if (pathname.startsWith('/vendor/')) {
@@ -3921,14 +3920,15 @@ export class WebUi {
     const path = resolve(root, file);
     const type = types[extname(path)];
     if (!path.startsWith(root + sep) || !type || !existsSync(path) || !statSync(path).isFile()) return send(response, 404, 'Not found.', 'text/plain; charset=utf-8');
-    send(response, 200, readFileSync(path), type, { 'Cache-Control': 'no-cache' });
+    return this.sendAsset(response, readFileSync(path), type);
   }
   /** The page allows its own scripts and the import map inlined in it, by the map's hash. */
-  private indexPage(file = 'index.html') {
-    const html = readFileSync(resolve(publicDir, file), 'utf8');
-    const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? '';
+  private indexPage(response: ServerResponse, file: string) {
+    const html = readFileSync(resolve(publicDir, file));
+    const map = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html.toString('utf8'))?.[1] ?? '';
     const digest = createHash('sha256').update(map).digest('base64');
-    return { html, csp: `default-src 'self'; script-src 'self' 'sha256-${digest}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'` };
+    const csp = `default-src 'self'; script-src 'self' 'sha256-${digest}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https: http:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`;
+    return this.sendAsset(response, html, types['.html']!, csp);
   }
   listen(host: string, port: number): Promise<Server> {
     const server = createServer((request, response) => { void this.handle(request, response, host).catch(error => { if (!response.headersSent) send(response, 500, JSON.stringify({ error: errorText(error) })); else response.destroy(); }); });
