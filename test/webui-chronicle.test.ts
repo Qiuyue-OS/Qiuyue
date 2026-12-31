@@ -25,7 +25,8 @@ import { deferred } from './helpers.js';
 import { startTestWebUi, TestWebUi } from './webui-server.js';
 
 const day = '2026-07-02';
-const midnight = Date.parse('2026-07-01T16:00:00Z');
+const timeZone = 'Asia/Shanghai';
+const midnight = Date.parse(day + 'T00:00:00+08:00');
 const halfPast = midnight + 30 * 60_000;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAJCAIAAACJ2loDAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQYlWOQ2rOaIGIYVcRATBAAAG2Gom0NCguDAAAAAElFTkSuQmCC', 'base64');
 const chat = 'chat:987654321:group:1122334455';
@@ -35,9 +36,9 @@ function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'life-chronicle-'));
   deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
   const database = join(dir, 'life.sqlite');
-  const store = new Store(database, true);
+  const store = new Store(database, true, timeZone);
   deferCleanup(t, () => { if (store.db.isOpen) store.close(); });
-  const reader = new LifeReader(database, { identity: { name: 'Luna' }, uiLanguage: 'zh' });
+  const reader = new LifeReader(database, { identity: { name: 'Luna' }, uiLanguage: 'zh', timeZone });
   const library = new DrawingLibrary(store.db, join(dir, 'art'));
   const message = (at: number, text = 'A private message', own = false, conversation = chat) => store.receive({
     key: randomUUID(), kind: 'message', at, text, payload: {},
@@ -931,7 +932,7 @@ test('a mounted chronicle resets both counters after restore and removes the nex
   const configPath = join(dir, 'config.json');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   writeFileSync(join(dir, raw.personaFile), 'Test persona');
-  writeFileSync(configPath, JSON.stringify({ ...raw, database: 'life.sqlite' }));
+  writeFileSync(configPath, JSON.stringify({ ...raw, database: 'life.sqlite', timeZone }));
   const config = loadConfig(configPath);
   const article = (title: string) => store.receive({ key: title, at: halfPast, kind: 'app:rss:reading', text: '',
     payload: { result: { title } } }, true)!;
@@ -986,7 +987,7 @@ test('a mounted offline chronicle sees a legacy deletion of a single reading eve
   const configPath = join(dir, 'config.json');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
   writeFileSync(join(dir, raw.personaFile), 'Test persona');
-  writeFileSync(configPath, JSON.stringify({ ...raw, database }));
+  writeFileSync(configPath, JSON.stringify({ ...raw, database, timeZone }));
   const config = loadConfig(configPath);
   const event = store.receive({ key: 'reading', at: halfPast, kind: 'app:rss:reading', text: '',
     payload: { result: { title: 'Private article' } } }, true)!;
@@ -1124,7 +1125,7 @@ test('short IDs and names that overlap canonical references are replaced once', 
 
 test('anonymous journals match Latin names at word boundaries and keep unspaced Chinese names and full references', t => {
   const { store, database } = fixture(t);
-  const reader = new LifeReader(database);
+  const reader = new LifeReader(database, { timeZone });
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   const sources = [['Alice', 'Li'], ['Bob', '小明'], ['Cam', 'Éva']].map(([id, actorName]) => store.receive({
     key: 'local-' + id, kind: 'message', text: 'Hi', at: halfPast, payload: {},
@@ -1162,7 +1163,7 @@ test('an account named user does not split an unseen conversation into a person 
 
 test('anonymous journals distinguish conversations from people followed by a colon and prose', t => {
   const { database, store, message } = fixture(t);
-  const reader = new LifeReader(database);
+  const reader = new LifeReader(database, { timeZone });
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   store.writeMemory({ kind: 'note', title: 'Journal', importance: 4, sources: [message(midnight - 1).id],
     content: 'local:user:group:SunlitRoom local:user:Amber:收到 local:user:Alice:hello local:user:Amber:again' }, true);
@@ -1324,7 +1325,7 @@ test('authenticated exports redact bare session, overridden file and short crede
   process.env = { ...previous, ...env };
   t.after(() => { process.env = previous; });
   const configPath = join(dir, 'config.json');
-  writeFileSync(configPath, JSON.stringify({ database, identity: { name: `Nova ${token}` },
+  writeFileSync(configPath, JSON.stringify({ database, timeZone, identity: { name: `Nova ${token}` },
     model: { apiKeyEnv: 'MODEL_API_KEY' }, review: { model: { apiKeyEnv: 'CHRONICLE_REVIEW_KEY' } },
     apps: { offline: { tokenEnv: 'CHRONICLE_APP_KEY', settings: { cookieEnv: 'CHRONICLE_APP_COOKIE' } } } }));
   const event = message(halfPast);

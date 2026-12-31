@@ -1,7 +1,6 @@
 import type { PlatformIdentity, requireConversationRef } from './identity.js';
 import type { Action, EnvironmentEvent } from './types.js';
 
-export const DEFAULT_TIME_ZONE = 'Asia/Shanghai';
 export const RECORD_LINE_LIMIT = 300;
 export const RECORD_QUOTE_LIMIT = 40;
 
@@ -35,6 +34,10 @@ export function isValidTimeZone(timeZone: string): boolean {
     return false;
   }
 }
+
+// Some hosts report an unusable zone such as Etc/Unknown.
+const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+export const DEFAULT_TIME_ZONE = isValidTimeZone(systemTimeZone) ? systemTimeZone : 'UTC';
 
 export interface ZonedParts {
   year: string;

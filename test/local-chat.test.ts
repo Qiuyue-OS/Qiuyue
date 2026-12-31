@@ -725,7 +725,7 @@ test('welcome and default away time follow only the primary Local Chat participa
   const greeting = await welcome();
   assert.equal(greeting.name, 'Leaf');
   assert.equal(greeting.tagline, 'A leaf.');
-  assert.equal(greeting.timeZone, 'Asia/Shanghai');
+  assert.equal(greeting.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
   assert.equal(greeting.configured, true);
   assert.equal(greeting.firstEncounter, true);
   assert.equal(greeting.avatarUrl, null);

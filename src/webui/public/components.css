@@ -251,7 +251,7 @@
   opacity: .5;
   cursor: default;
 }
-.field-control > .choice-segments { width: 100%; }
+.field-control > .choice-segments, .field-control > .choice { width: 100%; }
 .field-control .time-unit { flex: 1 1 auto; }
 .field-control:has(.time-unit) .num { flex: 1 1 96px; min-width: 0; max-width: none; }
 .time-unit > span { font-size: var(--type-caption); padding-inline: var(--space-control); }

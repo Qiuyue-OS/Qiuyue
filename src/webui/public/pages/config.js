@@ -1,10 +1,25 @@
 import { useSection, useUnsavedChanges } from '../navigation.js';
+import { Choice } from '../choice.js';
 import { Icon } from '../icons.js';
 import { DesktopSettings } from '../desktop-settings.js';
 import { api, Card, confirmAction, ConfigField, html, jsonError, Loading, PageHeader, SaveBar, t, Tabs, toast, useConfigDraft, useState } from '../lib.js';
 
+const timeZones = Intl.supportedValuesOf?.('timeZone') ?? ['Asia/Shanghai', 'Asia/Tokyo', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'America/Los_Angeles'];
+
+function timeZoneOptions(form) {
+  const system = form.state.data?.systemTimeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+  // UTC and aliases already in the configuration may be absent from the browser's list.
+  const zones = new Set(['UTC', system, ...timeZones]);
+  const current = form.get('timeZone');
+  if (typeof current === 'string' && current) zones.add(current);
+  return [
+    ['', t(`System (${system})`, `跟随系统（${system}）`)],
+    ...Array.from(zones, zone => [zone, zone]),
+  ];
+}
+
 /** The configuration sections that have no page of their own; apps, accounts, and model endpoints live on theirs. */
-const generalSections = () => [
+const generalSections = form => [
   ['identity', t('Identity & language', '主体身份与语言'), [
     {
       path: 'identity.name',
@@ -13,7 +28,8 @@ const generalSections = () => [
       help: t('Shown across the panel. The core persona is managed separately.', '在控制面板中显示，核心人格可单独编辑。'),
     },
     { path: 'uiLanguage', type: 'select', label: t('Interface language', '界面语言'), options: [['en', 'English'], ['zh', '中文']] },
-    { path: 'timeZone', label: t('Time zone (IANA)', '时区（IANA）'), placeholder: 'Asia/Shanghai', help: t('Used for chat timestamps, calendar rhythm, and daily call limits.', '用于聊天时间、日程节律与每日调用上限统计。') },
+    { path: 'timeZone', type: 'select', select: Choice, defaultValue: '', options: timeZoneOptions(form), label: t('Time zone (IANA)', '时区（IANA）'),
+      help: t('Used for chat timestamps, calendar rhythm, and daily call limits.', '用于聊天时间、日程节律与每日调用上限统计。') },
   ]],
   ['life', t('Autonomous life', '自主生活'), [
     { path: 'life.allowFiction', type: 'bool', label: t('Allow fictional daily life', '允许虚构日常'), warn: t('Changing this starts a fresh working context.', '修改后将重建工作上下文。') },
@@ -186,7 +202,7 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
   useUnsavedChanges(form.dirty);
 
   const hasDesktop = Boolean(overview?.desktop?.managed || overview?.desktop?.desktop);
-  const general = generalSections();
+  const general = generalSections(form);
   const advanced = advancedSections();
   const all = [...general, ...advanced];
   const [search, setSearch] = useState('');

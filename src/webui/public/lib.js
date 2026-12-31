@@ -554,9 +554,9 @@ export function ContextNote({ context }) {
 }
 
 /** One field of the configuration: shows the default in grey until set, and can go back to it. */
-export function ConfigField({ form, path, type = 'string', label, help, nullable, options, min, max, step, warn, placeholder, wide }) {
+export function ConfigField({ form, path, type = 'string', label, help, nullable, options, select: Select = Segments, defaultValue, min, max, step, warn, placeholder, wide }) {
   const value = form.get(path);
-  const fallback = value === undefined && getPath(form.raw, path) !== undefined ? undefined : getPath(form.effective, path);
+  const fallback = defaultValue ?? (value === undefined && getPath(form.raw, path) !== undefined ? undefined : getPath(form.effective, path));
   const unset = value === undefined;
   const shown = unset ? fallback : value;
   const set = next => form.set(path, next);
@@ -567,7 +567,7 @@ export function ConfigField({ form, path, type = 'string', label, help, nullable
   const displayLabel = type === 'ms' ? label.replace(/\s*\(ms\)|（毫秒）/g, '') : label;
   let control;
   if (type === 'bool') control = html`<${Toggle} id=${`field-${path}`} value=${shown} onChange=${set} />`;
-  else if (type === 'select') control = html`<${Segments} id=${`field-${path}`} value=${shown ?? ''} onChange=${event => set(event.currentTarget.value || undefined)}>${options.map(([id, name]) => html`<option value=${id}>${name}</option>`)}<//>`;
+  else if (type === 'select') control = html`<${Select} id=${`field-${path}`} value=${shown ?? ''} onChange=${event => set(event.currentTarget.value || undefined)}>${options.map(([id, name]) => html`<option value=${id}>${name}</option>`)}<//>`;
   else if (type === 'int' || type === 'number' || type === 'ms') {
     const isNull = shown === null;
     const scale = type === 'ms' ? unit : 1;

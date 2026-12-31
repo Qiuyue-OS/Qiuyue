@@ -441,7 +441,7 @@ test('packageApp builds discord, telegram, and qq-bot as external SDK v3 bundles
 test('installed discord and telegram bundles write chat records in the configured time zone', async t => {
   const dir = makeTempDir('qiuyue-chat-zone-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  // 12:59 UTC is 08:59 in New York and 20:59 in the default Asia/Shanghai.
+  // 12:59 UTC is 08:59 in New York and 20:59 in Shanghai.
   const at = Date.parse('2026-10-01T12:59:00Z');
   const cases = [
     { id: 'discord', formatter: 'discordChatRecordFormatter', accountId: DISCORD_MAIN_ID, conversation: { type: 'channel' as const, id: '3456789012345678901' } },

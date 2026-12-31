@@ -823,7 +823,7 @@ test('Telegram chat records format replies, media, reactions, echo dedup, and co
     store.finishAction(react.id, 'success', true);
     store.db.prepare('UPDATE actions SET created_at=? WHERE id=?').run(t + 2500, react.id);
 
-    const page = new ChatRecord(store, conv, {}, undefined, undefined, [telegramChatRecordFormatter]).page(t, 50).text;
+    const page = new ChatRecord(store, conv, {}, undefined, undefined, [telegramChatRecordFormatter], 'Asia/Shanghai').page(t, 50).text;
     assert.match(page, /^Chat record of group -100555 \(Stargazers\), from 2026-10-28T21:00:00\.000\+08:00:/);
     assert.match(page, /People: Lin=telegram:user:7; "me" is you/);
     assert.match(page, /Lin: \[image\] Look at the sky\n  ↳ me reacted 👍/);

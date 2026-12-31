@@ -29,6 +29,8 @@ const scratch = join(tmpdir(), `qiuyue-fixture-${process.pid}-${crypto.randomUUI
 
 export function config() {
   const value = loadConfig(fileURLToPath(new URL('../config.example.json', import.meta.url)));
+  // Fixed wall-clock expectations in chat records and life wakes.
+  value.timeZone = 'Asia/Shanghai';
   // Prompt-pressure fixtures must not depend on the length of the editable example persona.
   value.persona = 'Qiuyue, a virtual singer with her own interests and daily life.';
   value.apps.discord_main = {
@@ -145,7 +147,7 @@ export function fixture(
   extensions?: FixtureExtensionFactory,
 ) {
   const cfg = config();
-  const store = existingStore ?? new Store(':memory:');
+  const store = existingStore ?? new Store(':memory:', false, cfg.timeZone);
   const drawingDir = join(tmpdir(), `qiuyue-fixture-images-${crypto.randomUUID()}`);
   cfg.apps.drawing!.settings.dir = drawingDir;
   cfg.apps.gallery!.settings.dir = drawingDir;

@@ -9,6 +9,7 @@ import { sameConfigPath } from '../../platform-io.js';
 import { residentDisplayName, type Config } from '../../config.js';
 import { modelUse } from '../../model.js';
 import { LOCAL_NO_AUTH } from '../../model-config.js';
+import { DEFAULT_TIME_ZONE } from '../../record-format.js';
 import { errorText } from '../../domain.js';
 import { ConflictError, hash, historyKinds, type HistoryKind } from '../files.js';
 import { allowsSetupEnvironment } from '../providers.js';
@@ -73,6 +74,7 @@ export function registerConfig(routes: Routes, ctx: ConfigContext) {
       hash: hash(text),
       raw,
       effective: config ? effective : null,
+      systemTimeZone: DEFAULT_TIME_ZONE,
       identityName: identityName(config, raw ?? undefined),
       error: error ?? null,
     };

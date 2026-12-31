@@ -4,6 +4,7 @@ import type { CredentialReader } from './credentials.js';
 import type { Memory } from './domain.js';
 import { tokenizeSearchTerms } from './store/memory.js';
 import { loadPromptTemplate } from './prompts/registry.js';
+import { DEFAULT_TIME_ZONE } from './record-format.js';
 
 const environmentCredential: CredentialReader = name => process.env[name];
 
@@ -98,7 +99,7 @@ export function rerankErrorMessage(error: unknown) {
     ? `The rerank request failed: HTTP ${status}.` : 'The rerank request failed.';
 }
 
-function formatMonthDay(ms: number, timeZone = 'Asia/Shanghai'): string {
+function formatMonthDay(ms: number, timeZone = DEFAULT_TIME_ZONE): string {
   try {
     const parts = Object.fromEntries(
       new Intl.DateTimeFormat('en-US', { timeZone, month: '2-digit', day: '2-digit' })
@@ -110,7 +111,7 @@ function formatMonthDay(ms: number, timeZone = 'Asia/Shanghai'): string {
   return new Date(ms).toISOString().slice(5, 10);
 }
 
-function formatLocalDateTime(ms: number, timeZone = 'Asia/Shanghai'): string {
+function formatLocalDateTime(ms: number, timeZone = DEFAULT_TIME_ZONE): string {
   try {
     const parts = Object.fromEntries(
       new Intl.DateTimeFormat('en-US', { timeZone, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })

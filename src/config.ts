@@ -103,7 +103,7 @@ export interface Config {
   identity?: IdentityConfig;
   credentialsFile: string;
   uiLanguage: 'en' | 'zh';
-  /** IANA timezone used for chat records, life rhythm, and daily call budgets (default Asia/Shanghai). */
+  /** IANA time zone for chat records, life rhythm, and daily call budgets. Defaults to the host system zone. */
   timeZone: string;
   database: string;
   socket: string;

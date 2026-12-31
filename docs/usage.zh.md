@@ -15,7 +15,9 @@
 
 ## 内核设置、凭据与界面语言
 
-`credentials.example.json` 默认以空的 `"credentials": {}` 起步。在管理页或未加密的 `credentials.json` 中填写实际启用功能对应的凭据——例如主模型凭据（`model.apiKeyEnv`，如 `OPENAI_API_KEY`、`MODEL_API_KEY` 或自定义服务商凭据名）、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，腾讯官方 QQ 机器人用 `QQ_BOT_SECRET`）、启用 `apps["web-search"]` 后所选搜索后端的密钥，以及独立运行管理网页时可选的 `WEBUI_TOKEN`（桌面版由客户端自动生成每次启动的临时会话令牌，无需设置 `WEBUI_TOKEN`）；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。明文兼容模式在 POSIX 上以 `0600` 权限保护文件。启用加密后请通过管理页编辑。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会显式停用该凭据，已停用或无引用的凭据文件条目也可在「模型与凭据 → 凭据」页直接移除。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识；中文界面设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
+`credentials.example.json` 默认以空的 `"credentials": {}` 起步。在管理页或未加密的 `credentials.json` 中填写实际启用功能对应的凭据——例如主模型凭据（`model.apiKeyEnv`，如 `OPENAI_API_KEY`、`MODEL_API_KEY` 或自定义服务商凭据名）、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，腾讯官方 QQ 机器人用 `QQ_BOT_SECRET`）、启用 `apps["web-search"]` 后所选搜索后端的密钥，以及独立运行管理网页时可选的 `WEBUI_TOKEN`（桌面版由客户端自动生成每次启动的临时会话令牌，无需设置 `WEBUI_TOKEN`）；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。明文兼容模式在 POSIX 上以 `0600` 权限保护文件。启用加密后请通过管理页编辑。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会显式停用该凭据，已停用或无引用的凭据文件条目也可在「模型与凭据 → 凭据」页直接移除。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识。中文界面设置 `uiLanguage: "zh"`。
+
+秋月 OS 默认在启动时读取所在电脑的系统时区，无法识别时使用 UTC。在「运行配置 → 主体身份与语言」中搜索并选择 IANA 时区可固定 `timeZone`，选择「跟随系统」可移除固定设置。时区用于聊天时间、每日调用预算和生活日历提示。修改这些设置后，重启常驻进程和查看界面。
 
 ### 凭据库
 
@@ -252,7 +254,7 @@ TA 可以用 `schedule_activity` 的 `rest: true` 暂缓空闲唤醒和未点名
 
 | 键 | 启用后 |
 | --- | --- |
-| `modelCallsPerDay` | 当天（按配置的 `timeZone` 自然日 0 点起算，默认 `Asia/Shanghai`）模型调用达到该次数后停止思考，压缩与记忆复盘的调用也计入；事件照常接收并等待。 |
+| `modelCallsPerDay` | 当天（按所选时区或系统时区的自然日 0 点起算）模型调用达到该次数后停止思考，压缩与记忆复盘的调用也计入；事件照常接收并等待。 |
 | `actionsPerHour` | 一小时内超出的对外行动会被拒绝，并告知数字生命。 |
 | `runTimeoutMs` | 超过设定的毫秒数就停止当前调用。已完成的步骤和行动回执会保留，只有尚未处理的消息会留到下次。复盘会保留阅读进度和已保存的记忆。 |
 | `modelIdleTimeoutMs` | 主模型、复盘和压缩模型（含订阅渠道）默认最多等 `120000` 毫秒（2 分钟）。从等待首个数据开始，每收到一段数据就重新计时。本地模型开始输出较慢时可调大。 |

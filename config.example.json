@@ -4,7 +4,6 @@
   },
   "credentialsFile": "credentials.json",
   "uiLanguage": "en",
-  "timeZone": "Asia/Shanghai",
   "database": "data/life.sqlite",
   "socket": "data/control.sock",
   "personaFile": "persona.md",

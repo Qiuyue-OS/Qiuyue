@@ -56,7 +56,7 @@ export function recordParts(at: number, timeZone = activeTimeZone): ZonedParts {
   return sdkRecordParts(at, timeZone);
 }
 
-/** Local wall-clock time; the record is read in the same zone as runtime_data (default Asia/Shanghai). */
+/** Local wall-clock time in the same zone as runtime_data. */
 export const recordTime = (at: number, timeZone = activeTimeZone) => sdkRecordTime(at, timeZone);
 export const recordClock = (at: number, timeZone = activeTimeZone) => sdkRecordClock(at, timeZone);
 export const recordDay = (at: number, timeZone = activeTimeZone) => sdkRecordDay(at, timeZone);

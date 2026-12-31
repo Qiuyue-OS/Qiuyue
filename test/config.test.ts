@@ -519,7 +519,7 @@ test('free time defaults on within life, merges partial settings, and rejects a 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('timeZone, tiered group debounce, reflectionMaxHours, and conversation policies validate cleanly with backwards-compatible defaults', () => {
+test('timeZone defaults to the host and validates alongside group debounce, reflectionMaxHours, and conversation policies', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-new-config-'));
   try {
     const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
@@ -527,9 +527,8 @@ test('timeZone, tiered group debounce, reflectionMaxHours, and conversation poli
     const path = join(dir, 'config.json');
     const load = (override: Record<string, unknown>) => { writeFileSync(path, JSON.stringify({ ...base, ...override })); return loadConfig(path); };
 
-    // Defaults preserve existing behavior when omitted.
     const defaults = load({});
-    assert.equal(defaults.timeZone, 'Asia/Shanghai');
+    assert.equal(defaults.timeZone, Intl.DateTimeFormat().resolvedOptions().timeZone);
     assert.equal(defaults.limits.groupDebounceMs, undefined);
     assert.equal(defaults.limits.groupMaxDelayMs, undefined);
     assert.equal(defaults.memory.reflectionMaxHours, 24);

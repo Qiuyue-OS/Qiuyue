@@ -39,7 +39,8 @@ async function editor(t: TestContext, page: typeof ConfigPage | typeof ModelsPag
   });
   let reads = 0;
   t.mock.method(globalThis, 'fetch', async (url: string, init: RequestInit) => {
-    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw: initial, effective: { ...initial, embedding: { ...initial.embedding, apiKeyEnv: '' } }, hash: 'before' });
+    if (url === '/api/config' && init.method === 'GET' && !reads++) return Response.json({ raw: initial, systemTimeZone: 'Pacific/Auckland',
+      effective: { timeZone: 'Pacific/Auckland', ...initial, embedding: { ...initial.embedding, apiKeyEnv: '' } }, hash: 'before' });
     if (url === '/api/secrets') return Response.json({ entries: providers.map(p => ({ name: p.apiKeyEnv, set: true, usedBy: [] })), revision: 'rev' });
     if (url === '/api/providers') return Response.json({ providers });
     if (url === '/api/catalog') return Response.json({ providers: [], models: [] });
@@ -105,6 +106,44 @@ test('configuration search includes desktop controls and clears unrelated select
   assert.ok(field('[id="field-limits.tickMs"]').closest('section:not([hidden])'));
   await enter('.config-search input', '');
   assert.match(field('.toc .active').textContent!, /Identity/);
+});
+
+test('time zone picker saves a fixed zone and removes the override to follow the host again', async t => {
+  const saved: unknown[] = [];
+  const { root, update, click } = await editor(t, ConfigPage, async (url, init) => {
+    if (url === '/api/config/check') return Response.json({ valid: true });
+    assert.equal(url, '/api/config');
+    assert.equal(init.method, 'PUT');
+    saved.push(JSON.parse(String(init.body)).raw);
+    return Response.json({ hash: 'saved' });
+  });
+  const picker = root.querySelector<HTMLSelectElement>('.choice select#field-timeZone')!;
+  assert.match(picker.options[0]!.textContent!, /System \(Pacific\/Auckland\)/);
+  assert.ok(picker.querySelector('option[value="UTC"]'));
+  assert.equal(picker.querySelectorAll('option[value="Pacific/Auckland"]').length, 1);
+  assert.ok(!root.querySelector('.savebar'));
+  const choose = (zone: string) => update(() => {
+    picker.querySelector<HTMLOptionElement>(`option[value="${zone}"]`)!.selected = true;
+    picker.dispatchEvent(new window.Event('change'));
+  });
+  const save = async () => {
+    await click('.savebar button.primary');
+    await click('.modal-foot button.primary');
+  };
+  await choose('America/New_York');
+  await save();
+  await choose('');
+  await save();
+  assert.deepEqual(saved, [{ ...raw, timeZone: 'America/New_York' }, raw]);
+});
+
+test('the time zone picker retains a saved alias outside the standard list until reset', async t => {
+  const initial = { ...raw, timeZone: 'US/Eastern' };
+  const { root, click } = await editor(t, ConfigPage, async () => assert.fail('Unexpected request'), {}, initial);
+  assert.ok(root.querySelector('#field-timeZone option[value="US/Eastern"]'));
+  assert.ok(!root.querySelector('.savebar'));
+  await click('[aria-label="Reset Time zone (IANA)"]');
+  assert.deepEqual(JSON.parse(root.querySelector<HTMLTextAreaElement>('textarea.editor')!.value), raw);
 });
 
 test('memory fading has a bilingual settings group and saves only edited overrides', async t => {
