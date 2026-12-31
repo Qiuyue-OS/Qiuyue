@@ -1,3 +1,4 @@
+import { decodeSecret, encodeSecret } from './vault.js';
 import { rejectOAuthPath } from './credential-guard.js';
 import { GRANT, changed, deepSeekReserved, deepSeekStore, registerDeepSeek, validGrant, type DeepSeekProfile, type DeepSeekGrant } from './deepseek-store.js';
 import { CHATGPT, oauthFile, oauthSecrets, readOAuth, withCredentialLock } from './oauth-store.js';
@@ -71,6 +72,53 @@ export function oauthProfile(path: string, requireConfig = false): { file: strin
   return { file: oauthFile(credentialPaths(path, raw.credentialsFile).file) };
 }
 
+export function parseCredentials(text: string, file?: string) {
+  try {
+    const data = JSON.parse(text);
+    if (
+      data?.version !== 1
+      || !data.credentials
+      || typeof data.credentials !== 'object'
+      || Array.isArray(data.credentials)
+      || !Array.isArray(data.changes)
+    ) {
+      throw new Error();
+    }
+    if (data[GRANT] !== undefined) {
+      const stat = file ? lstatSync(file) : undefined;
+      if ((stat && (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)))
+        || !validGrant(data[GRANT])) throw new Error();
+    }
+    for (const [name, value] of Object.entries(data.credentials)) {
+      checkCredentialName(name);
+      if (value !== null && (typeof value !== 'string' || /[\r\n\0]/.test(value))) throw new Error();
+    }
+    if (
+      data.changes.some(
+        (change: Change) =>
+          !change
+          || typeof change.name !== 'string'
+          || !Number.isSafeInteger(change.at)
+          || !['set', 'disable', 'remove', 'migrate'].includes(change.action),
+      )
+    ) {
+      throw new Error();
+    }
+    const saved: SavedCredentials = {
+      version: 1,
+      credentials: data.credentials,
+      changes: data.changes.map(({ name, at, action, removed }: Change) => ({
+        name, at, action, ...(action === 'disable' && removed === true ? { removed } : {}),
+      })),
+    };
+    return { saved, grant: data[GRANT] as DeepSeekGrant | undefined };
+  } catch {
+    throw new Error(
+      `Invalid credential file: ${file ?? 'archive'}. Expected version 1, credentials and changes; values are not included in this error.`,
+    );
+  }
+}
+
 /** One immutable view of credentials. Only names, sources and masked values leave the management API. */
 export class Credentials {
   #environment: NodeJS.ProcessEnv;
@@ -85,51 +133,11 @@ export class Credentials {
     this.#environment = { ...environment };
     this.#fileText = readText(paths.file);
     this.#saved = { version: 1, credentials: {}, changes: [] };
-    if (this.#fileText) {
-      try {
-        const data = JSON.parse(this.#fileText);
-        if (
-          data?.version !== 1
-          || !data.credentials
-          || typeof data.credentials !== 'object'
-          || Array.isArray(data.credentials)
-          || !Array.isArray(data.changes)
-        ) {
-          throw new Error();
-        }
-        if (data[GRANT] !== undefined) {
-          const stat = lstatSync(paths.file);
-          if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)
-            || !validGrant(data[GRANT])) throw new Error();
-          this.#grant = data[GRANT];
-        }
-        for (const [name, value] of Object.entries(data.credentials)) {
-          checkCredentialName(name);
-          if (value !== null && (typeof value !== 'string' || /[\r\n\0]/.test(value))) throw new Error();
-        }
-        if (
-          data.changes.some(
-            (change: Change) =>
-              !change
-              || typeof change.name !== 'string'
-              || !Number.isSafeInteger(change.at)
-              || !['set', 'disable', 'remove', 'migrate'].includes(change.action),
-          )
-        ) {
-          throw new Error();
-        }
-        this.#saved = {
-          version: 1,
-          credentials: data.credentials,
-          changes: data.changes.map(({ name, at, action, removed }: Change) => ({
-            name, at, action, ...(action === 'disable' && removed === true ? { removed } : {}),
-          })),
-        };
-      } catch {
-        throw new Error(
-          `Invalid credential file: ${paths.file}. Expected version 1, credentials and changes; values are not included in this error.`,
-        );
-      }
+    const text = decodeSecret(paths.file, 'credentials', this.#fileText);
+    if (text) {
+      const { saved, grant } = parseCredentials(text, paths.file);
+      this.#saved = saved;
+      this.#grant = grant;
     } else if (existsSync(paths.file)) {
       throw new Error(`The credential file is empty: ${paths.file}.`);
     }
@@ -227,16 +235,17 @@ export class Credentials {
       ? { name: change.name, at: change.at, action: 'disable', removed: true }
       : change);
     const text = JSON.stringify({ version: 1, credentials, changes, [GRANT]: grant }, null, 2) + '\n';
-    const publish = () => {
+    const written = withCredentialLock(this.paths.file, () => {
       if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
       }
       beforeWrite?.();
-      writePrivate(this.paths.file, text);
-    };
-    withCredentialLock(this.paths.file, publish);
+      const encoded = encodeSecret(this.paths.file, 'credentials', text);
+      writePrivate(this.paths.file, encoded);
+      return encoded;
+    });
     // A caller compensating a later config failure must compare against our own write.
-    return createHash('sha256').update(text).digest('hex');
+    return createHash('sha256').update(written).digest('hex');
   }
 
   /** Convert early v1 deletion records without requiring an unrelated secret change. */

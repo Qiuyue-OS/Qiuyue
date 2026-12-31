@@ -31,8 +31,12 @@ services:
           chmod 0700 /data
           chown node:node /data
         fi
-        exec setpriv --reuid=node --regid=node --clear-groups --reset-env \
-          node dist/cli.js init --lang "$$QIUYUE_LANG" --config /data/config.json
+        set -- node dist/cli.js init --lang "$$QIUYUE_LANG" --config /data/config.json
+        # The optional vault overlay passes only a mount path across --reset-env.
+        if [ -n "$$QIUYUE_VAULT_KEY_FILE" ]; then
+          set -- env "QIUYUE_VAULT_KEY_FILE=$$QIUYUE_VAULT_KEY_FILE" "$$@"
+        fi
+        exec setpriv --reuid=node --regid=node --clear-groups --reset-env "$$@"
 
   qiuyue-daemon:
     <<: *qiuyue

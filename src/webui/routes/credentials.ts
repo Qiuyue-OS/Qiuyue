@@ -1,5 +1,6 @@
 import { setupEnvironmentKeys } from '../providers.js';
 import { CHATGPT } from '../../oauth-store.js';
+import { readHeader } from '../../vault.js';
 import { CredentialConflictError, appCredentialReferences, coreCredentialFields, explicitAppCredentialNames } from '../../credentials.js';
 import { dirname, resolve } from 'node:path';
 import { createConfigAppRegistry } from '../../config.js';
@@ -116,6 +117,7 @@ export function registerCredentials(routes: Routes, ctx: CredentialsContext) {
     }
     return {
       file: credentials.paths.file,
+      vaultProvider: readHeader(credentials.paths.file)?.provider,
       revision: credentials.revision,
       entries: credentials.list([...displayNames]).filter(item => (item.name !== CHATGPT && item.name !== LOCAL_NO_AUTH || item.source === 'file') && !hidden.has(item.name)).map(item => ({
         ...item,

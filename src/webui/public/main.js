@@ -12,6 +12,7 @@ import { awaitingLifeStartup, openLifeAtLaunch, rememberSetupLanguage, setupLang
 import { OnboardingWizard } from './onboarding-wizard.js';
 import { AppViewModal, buildLocalChatInstance } from './pages/apps.js';
 import { ConfigPage } from './pages/config.js';
+import { VaultPanel } from './vault.js';
 import { useConversationDrafts } from './pages/conversations.js';
 import { groups, parseRoute } from './routes.js';
 
@@ -503,6 +504,10 @@ async function start(autoOpen = false) {
     document.title = t('Qiuyue OS · Operator Workbench', '秋月 OS · 系统工作台');
     render(html`<${App} initial=${initial} />`, root);
   } catch (error) {
+    if (error.desktopVault) {
+      if (error.desktopVault.lang) setLang(error.desktopVault.lang);
+      return render(html`<${VaultPanel} vault=${error.desktopVault} refresh=${() => start(true)} />`, root);
+    }
     render(html`<${OpenFailure} error=${error} />`, root);
   } finally {
     if (launch) {

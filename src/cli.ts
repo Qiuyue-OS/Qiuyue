@@ -4,6 +4,7 @@ import { resumeVerification } from './oauth-openai.js';
 import { credentialReady, logout, oauthStatus } from './oauth-store.js';
 import { Credentials, createRedactionSecretSource, credentialPaths, oauthProfile } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
+import { prepareCliVault, vaultCommand, vaultUsage } from './vault-cli.js';
 import { parseArgs } from 'node:util';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { dirname, join, posix, resolve, win32 } from 'node:path';
@@ -80,6 +81,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       lang: { type: 'string' },
       name: { type: 'string' },
       provider: { type: 'string' },
+      'password-stdin': { type: 'boolean', default: false },
       model: { type: 'string' },
       'no-local-chat': { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
@@ -145,10 +147,11 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   }
 
   if (command === 'help') {
+    if (positionals[0] === 'vault') return print(vaultUsage());
     print(ui(
       `Qiuyue OS (qiuyue-digital-life)\n\n  npm run dev -- <command> --config config.json\n\nCore\n  init [--lang en|zh] [--name <name>] [--provider <p>] [--model <m>] [--no-local-chat] [--force] [--json]\n                          Create starter config, persona, credentials, and install local-chat\n  run                     Start the daemon\n  webui                   Start the management web UI\n  tui                     Open the live terminal\n  status [--online]       Inspect runtime state (--online checks live socket)\n  logs [--follow]         Show recent logs or stream live NDJSON events\n  health                  Inspect runtime and memory health\n  pause | resume          Pause or resume thinking\n  life on | life off      Toggle autonomous life\n\nMemory & People\n  memory search <query>   Search memories and diary notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while keeping history\n  memory retire <ID> [ID...]     Retire active habits, practices, or impressions\n  memory forget <ID> [--yes]     Preview or confirm memory deletion\n    With drawings, review first. --yes --delete-drawings --plan-version <planVersion> permanently deletes originals and thumbnails and cancels pending drawings.\n  person link|unlink <A> <B>     Link or unlink cross-platform person IDs\n  person list [ref]       List cross-platform person links\n  replay <cases.json>     Replay past recall snapshots offline\n\nApps & Models\n  apps list|status|jobs   Inspect app instances, catalog status, and background jobs\n  apps reload [ID|all]    Hot-reload app instances\n  apps install <source...> [--dir <dir>] [--allow-missing-catalog]  Install App packages\n  apps upgrade [ID...|all] [--dir <dir>]  Upgrade installed App packages\n  apps remove <ID> [--dir <dir>] [--force]  Remove an App package\n  apps packages [--dir <dir>]  List installed and available App packages\n  auth openai login [--no-browser] [--port <port>] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]\n  models [provider]       List built-in models and vision support\n  models probe [role]     Probe model/gateway capabilities (main|review|compaction)\n  models eval [main|review] [--cases <file>] [--case <id,...>] [--runs <1..5>] [--format json|markdown] [--out <path>]\n                          Run isolated behavioral benchmark\n\nMaintenance\n  validate                Check config, apps, model, and credentials offline\n  tasks [list]            Inspect active kernel tasks and queues\n  tasks cancel <thought|review|compaction>  Cancel an active kernel task\n  events quarantined      List quarantined events\n  events retry <ID>       Return a quarantined event to the queue\n  events dismiss <ID>     Skip a quarantined event\n  actions unknown [--limit N] [--offset N]  List unconfirmed actions\n  actions show <ID>       Inspect an action receipt and audit trail\n  actions resolve <ID>    Record a verified outcome (see: actions resolve --help)\n  backup [--out <dir>] [--keep <N>]  Create an online hot backup\n  backup inspect <dir>    Verify a backup snapshot offline\n  restore <dir> [--dry-run] [--yes]  Preview or restore a backup offline\n  apps migrate [--dry-run]  Migrate legacy adapters/plugins config offline\n  identities migrate      Migrate v1 platform identities offline`,
       `秋月 OS (qiuyue-digital-life)\n\n  npm run dev -- <命令> --config config.json\n\n常用\n  init [--lang en|zh] [--name <名称>] [--provider <厂商>] [--model <模型>] [--no-local-chat] [--force] [--json]\n                          初始化配置、人设、凭据并安装 local-chat\n  run                     启动常驻服务\n  webui                   启动管理网页\n  tui                     连接实时终端\n  status [--online]       查看运行状态（--online 探测实时控制通道）\n  logs [--follow]         查看日志或订阅实时事件流\n  health                  查看运行与记忆健康诊断\n  pause | resume          暂停或恢复思考\n  life on | life off      开关自主生活\n\n记忆与人物\n  memory search <查询>    检索记忆与日记\n  memory show <ID>        查看记忆及依据来源\n  memory correct <ID> <内容>  修正记忆并保留历史版本\n  memory retire <ID> [ID...]  停用当前习惯、惯例或印象\n  memory forget <ID> [--yes]  预览或确认遗忘记忆\n    含画作时先核对预览，使用 --yes --delete-drawings --plan-version <planVersion> 永久删除原图和缩略图并取消在途绘图。\n  person link|unlink <A> <B>  关联或解除跨平台人物标识\n  person list [ref]       查看跨平台人物关联\n  replay <cases.json>     离线回放记忆召回\n\n应用与模型\n  apps list|status|jobs   查看应用实例、状态与后台作业\n  apps reload [ID|all]    热重载应用实例\n  apps install <来源...> [--dir <目录>] [--allow-missing-catalog]  安装应用包\n  apps upgrade [ID...|all] [--dir <目录>]  升级已安装应用包\n  apps remove <ID> [--dir <目录>] [--force]  卸载应用包\n  apps packages [--dir <目录>]  查看已安装与可用应用包\n  auth openai login [--no-browser] [--port <port>] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]\n  models [provider]       列出内置模型及看图能力\n  models probe [角色]     探测模型与网关能力（main|review|compaction）\n  models eval [main|review] [--cases <文件>] [--case <ID,...>] [--runs <1..5>] [--format json|markdown] [--out <路径>]\n                          运行隔离行为评测\n\n维护与备份\n  validate                离线校验配置、应用、模型与凭据\n  tasks [list]            查看内核任务与队列\n  tasks cancel <thought|review|compaction>  取消正在运行的内核任务\n  events quarantined      查看已搁置的消息\n  events retry <ID>       重新处理这条消息\n  events dismiss <ID>     跳过这条消息\n  actions unknown [--limit N] [--offset N]  查看未确认外部行动\n  actions show <ID>       查看行动收据与审计记录\n  actions resolve <ID>    核实并结案行动（详见：actions resolve --help）\n  backup [--out <目录>] [--keep <N>]  创建在线热备份\n  backup inspect <目录>   离线校验备份快照\n  restore <目录> [--dry-run] [--yes]  离线预览或恢复备份\n  apps migrate [--dry-run]  迁移旧版 adapters/plugins 配置\n  identities migrate      迁移早期平台标识`,
-    ));
+    ) + '\n\n' + vaultUsage());
     return;
   }
   if (values.dir !== undefined && !isOfflineAppPkg) {
@@ -162,9 +165,12 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   }
   if (
     command !== 'init'
-    && (values.lang !== undefined || values.name !== undefined || values.provider !== undefined || values.model !== undefined || values['no-local-chat'] || values.json)
+    && (values.lang !== undefined || values.name !== undefined || values.model !== undefined || values['no-local-chat'] || values.json)
   ) {
-    throw new Error('--lang, --name, --provider, --model, --no-local-chat, and --json are only available for init.');
+    throw new Error('--lang, --name, --model, --no-local-chat, and --json are only available for init.');
+  }
+  if (values.provider !== undefined && command !== 'init' && !(command === 'vault' && subcommand === 'enable')) {
+    throw new Error('--provider is only available for init and vault enable.');
   }
   if (values.follow && command !== 'logs') {
     throw new Error('--follow is only available for logs.');
@@ -182,8 +188,8 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     throw new Error('--status, --reason and --evidence are only available for actions resolve.');
   }
   const isBackup = command === 'backup' && subcommand !== 'inspect';
-  if (values.out !== undefined && !isBackup && !isModelEval) {
-    throw new Error(ui('--out is only available for backup and models eval.', '--out 仅适用于 backup 和 models eval。'));
+  if (values.out !== undefined && !isBackup && !isModelEval && !(command === 'vault' && subcommand === 'export')) {
+    throw new Error(ui('--out is only available for backup, models eval and vault export.', '--out 仅适用于 backup、models eval 和 vault export。'));
   }
   if (values.keep !== undefined && !isBackup) {
     throw new Error(ui('--keep is only available for backup.', '--keep 仅适用于 backup。'));
@@ -202,11 +208,25 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   ) {
     throw new Error('--managed, --desktop, --portable, --auto-start, --host, --port, and --bundled-apps are only available for webui.');
   }
+  if (command === 'vault') {
+    print(JSON.stringify(await vaultCommand(configPath, positionals.slice(1), values), null, 2));
+    return;
+  }
+  // Status and pause can already omit sensitive receipts while locked. Only
+  // detailed offline inspections require an unlock before opening the store.
+  const offlineSecrets = command === 'actions' || command === 'events';
+  const localSecrets = ['auth', 'run', 'validate', 'replay'].includes(command)
+    || (command === 'webui' && !values.desktop) || isModelEval || (command === 'models' && subcommand === 'probe');
+  if (values['password-stdin'] && !offlineSecrets && !localSecrets) {
+    throw new Error(ui('This command does not use --password-stdin.', '此命令不使用 --password-stdin。'));
+  }
+  const unlock = async () => { await prepareCliVault(configPath, command, values['password-stdin']); };
   if (command === 'auth') {
     const action = positionals[2];
     if (subcommand !== 'openai' || positionals.length !== 3 || !['login', 'status', 'logout'].includes(action!)) {
       throw new Error('Usage: auth openai login [--port <port>] [--no-browser] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]');
     }
+    await unlock();
     const { file, setupId } = oauthProfile(configPath, openaiLogout && !values.account);
     if (openaiLogin) {
       const status = oauthStatus(file);
@@ -242,6 +262,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       installLocalChat: !values['no-local-chat'],
       force: values.force === true,
     });
+    const encrypted = await prepareCliVault(configPath, 'init');
     if (values.json) {
       print(JSON.stringify(result, null, 2));
     } else {
@@ -251,7 +272,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
         zh
           ? `秋月 OS 初始化完成，已写入 ${createdCount} 个文件。`
           : `Qiuyue OS initialized · ${createdCount} ${createdCount === 1 ? 'file' : 'files'} written`,
-        zh
+        encrypted ? (zh
+          ? '1. 在管理页「模型与凭据」设置视觉模型和密钥。'
+          : '1. Set the vision model and its API key in WebUI → Models & keys.') : zh
           ? `1. 在 ${result.configPath} 设置视觉模型，在 ${result.credentialsPath} 填写密钥。也可在管理页的「模型与凭据」中设置。`
           : `1. Set the vision model in ${result.configPath} and the API key in ${result.credentialsPath}, or use WebUI → Models & keys.`,
         zh
@@ -274,6 +297,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
       }
       portOverride = parsed;
     }
+    if (!values.desktop) await unlock();
     const { runWebUi } = await import('./webui/server.js');
     await runWebUi(configPath, {
       managed: values.managed === true || values.desktop === true,
@@ -410,6 +434,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (!['main', 'review', 'compaction'].includes(role)) {
       throw new Error(ui('models probe accepts main, review, or compaction.', 'models probe 仅支持 main、review 或 compaction。'));
     }
+    await unlock();
     const credentials = new Credentials(credentialPaths(configPath, config.credentialsFile));
     const selected = role === 'main' ? modelUse(config, 'main').thinking : role === 'review' ? modelUse(config, 'review').thinking : modelUse(config, 'main').compaction;
     const report = await probeModel(selected, { credential: credentials.get, requireVision: role !== 'compaction' });
@@ -429,6 +454,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (destination && existsSync(destination)) {
       throw new Error(ui('--out file already exists. Choose a new path.', '--out 文件已存在，请选择新路径。'));
     }
+    await unlock();
     const credentials = new Credentials(credentialPaths(configPath, config.credentialsFile));
     const customCases = values.cases ? JSON.parse(readFileSync(resolve(values.cases), 'utf8')) : undefined;
     if (customCases !== undefined && !Array.isArray(customCases)) {
@@ -500,6 +526,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     if (!positionals[1]) throw new Error(ui('replay needs the path of a cases file.', 'replay 需要样本文件的路径。'));
     const casesPath = resolve(positionals[1]);
     const { replay, cachedEmbedder } = await import('./replay.js');
+    await unlock();
     const key = new Credentials(credentialPaths(configPath, config.credentialsFile)).get;
     const embedder = cachedEmbedder(new EmbeddingClient(config.embedding, fetch, key), `${casesPath}.vectors.json`);
     const reranker = config.embedding.rerank?.enabled ? new ChatRerankClient(config.embedding.rerank, fetch, key) : undefined;
@@ -524,7 +551,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     const result = await requestControl(config, {
       args: controlArgs, yes: values.yes,
       planVersion: values['plan-version'], deleteDrawings: values['delete-drawings'],
-    }, configPath);
+    }, configPath, offlineSecrets ? unlock : undefined);
     if (command === 'apps' && positionals[1] === 'reload') {
       const reload = result as AppReloadResult;
       if (reload.status === 'failed') process.exitCode = 1;
@@ -533,6 +560,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     return;
   }
 
+  await unlock();
   const credentials = new Credentials(credentialPaths(configPath, config.credentialsFile));
   if (command === 'validate') {
     const registry = createConfigAppRegistry(config.appsDirectory);

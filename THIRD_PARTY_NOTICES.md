@@ -24,6 +24,10 @@ Third-party community or source-available apps (such as a standalone `qiuyue-app
 
 [`src/apps/web-reader/index.ts`](src/apps/web-reader/index.ts) uses `@mozilla/readability` 0.6.0 (Apache-2.0), `linkedom` 0.18.15 (ISC), and `turndown` 7.2.5 (MIT) as standard npm dependencies to extract main article content and convert HTML to Markdown. Their transitive dependencies use MIT, ISC, Apache-2.0, and BSD-2-Clause licenses.
 
+## System credential storage
+
+[`src/vault-system.ts`](src/vault-system.ts) uses [`@primno/dpapi`](https://github.com/primno/dpapi) (MIT) for Windows DPAPI and [`@napi-rs/keyring`](https://github.com/Brooooooklyn/keyring-node) (MIT) for macOS Keychain and Linux Secret Service. The platform-specific keyring packages include `LICENSE.third-party.md` with the native dependencies' notices, including those for libdbus on Linux.
+
 ## Other dependencies
 
 `package-lock.json` records the installed dependency versions. Their own license and notice files remain authoritative. Apart from the attributed generated Telegram catalog, the project does not vendor dependency source or build a bundled JavaScript release.

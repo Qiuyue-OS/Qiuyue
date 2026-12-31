@@ -40,6 +40,8 @@ Run the command for your platform in the download folder. Compare the SHA-256 va
 
 The desktop client starts the local management service and signs in automatically. Ready profiles with Local Chat open in **Now**. Select **Manage** for the runtime overview. To start there instead, change the launch preference in **Configuration → Desktop settings**. If startup or sign-in is interrupted, select **Retry** or **Retry sign-in**. The startup screen also offers technical details.
 
+On first launch the installed edition protects credentials with the system account. The portable edition asks for a vault password. Confirm migration for existing plaintext credentials. Lost passwords cannot be recovered. [Export credentials separately](usage.md#credential-vault) before moving to another computer. Life Snapshots exclude credentials.
+
 1. Choose a language, persona and name. Write your own persona, preview an imported card or text file, or choose **Open backups** to migrate an existing life. **Continue** prepares starter files and Local Chat, preserving existing credentials and persona files.
 2. In **Model**, select a provider and a model with image input. Use **More providers** for additional catalog entries. For a custom endpoint, specify the URL and API format before entering your key. **Fetch models** reads the endpoint’s list. Switching endpoints clears an unsaved key. Ollama requires a successful image probe via **Test connection**. Select **Save & continue**.
 3. In **Start**, check the name, model and service status. **Start & open Now** checks both service readiness and Local Chat availability. Retry if needed, or use **Overview → Logs & trace** for diagnostics. **Open panel** goes directly to the panel.

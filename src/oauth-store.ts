@@ -1,3 +1,4 @@
+import { decodeSecret, encodeSecret } from './vault.js';
 import { DEEPSEEK, deepSeekStore } from './deepseek-store.js';
 import { ISSUER, revokeSession } from './oauth-identity.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -143,11 +144,11 @@ function tryLock(path: string) {
 }
 
 /** Serialize the revision check and rename across WebUI and daemon writers. */
-export function withCredentialLock(file: string, write: () => void) {
+export function withCredentialLock<T>(file: string, write: () => T): T {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
   const lock = tryLock(oauthFile(file) + '.deepseek.lock');
   if (!lock) throw new Error('Credentials are being updated. Reload before saving.');
-  try { lock.assertOwner(); write(); } finally { lock.release(); }
+  try { lock.assertOwner(); return write(); } finally { lock.release(); }
 }
 
 export async function withFileLock<T>(path: string, fn: (assertOwner: () => void) => T | Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -235,13 +236,18 @@ function parseDocument(doc: any): Document {
   return doc;
 }
 
+export function validateOAuthText(text: string): Document {
+  try { return parseDocument(JSON.parse(text)); }
+  catch { throw new Error('Invalid private ChatGPT OAuth document.'); }
+}
+
 export function readOAuth(file: string): Document {
   try {
-    const stat = lstatSync(file);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    if (!stat) return { version: 2, accounts: {}, saved: [] };
     if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
-    return parseDocument(JSON.parse(readFileSync(file, 'utf8')));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 2, accounts: {}, saved: [] };
+    return validateOAuthText(decodeSecret(file, 'oauth', readFileSync(file, 'utf8')));
+  } catch {
     throw new Error('Cannot read the private ChatGPT OAuth file. Check the file and owner-only permissions.');
   }
 }
@@ -260,7 +266,7 @@ function cleanStaged(file: string, host: string | undefined) {
     if (stat.isFile() && stat.nlink === 1 && /^[a-f0-9-]{36}$/.test(id)
       && (process.platform === 'win32' || (stat.uid === process.getuid?.() && (stat.mode & 0o777) === 0o600))) {
       try {
-        const data = JSON.parse(readFileSync(path, 'utf8'));
+        const data = JSON.parse(decodeSecret(file, 'oauth', readFileSync(path, 'utf8')));
         owned = data?.version === 2 && data.writeId === id && parseDocument(data).extAgentHostId === host;
       } catch { /* Never print partially written credentials. */ }
     }
@@ -282,7 +288,7 @@ export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint:
       if (original === JSON.stringify(doc)) return;
       assertOwner();
       parseDocument(doc);
-      writePrivate(file, writeId => JSON.stringify({ ...doc, writeId }, null, 2) + '\n');
+      writePrivate(file, writeId => encodeSecret(file, 'oauth', JSON.stringify({ ...doc, writeId }, null, 2) + '\n'));
       original = JSON.stringify(doc);
     };
     const result = await change(doc, checkpoint);

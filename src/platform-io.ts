@@ -4,6 +4,7 @@ import {
   chmodSync,
   closeSync,
   existsSync,
+  fsyncSync,
   linkSync,
   mkdirSync,
   openSync,
@@ -237,15 +238,27 @@ export function isFfmpegAvailable(): boolean {
 }
 
 /** Credential writes always create a private file, including when replacing a permissive one. */
-export function writePrivate(path: string, text: string | ((writeId: string) => string)) {
+export function writePrivate(path: string, text: string | ((writeId: string) => string), options: { durable?: boolean } = {}) {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const writeId = randomUUID();
   const temp = `${path}.${writeId}.tmp`;
   const fd = openSync(temp, 'wx', 0o600);
   try {
-    try { writeFileSync(fd, typeof text === 'function' ? text(writeId) : text); } finally { closeSync(fd); }
+    try {
+      writeFileSync(fd, typeof text === 'function' ? text(writeId) : text);
+      if (options.durable) fsyncSync(fd);
+    } finally { closeSync(fd); }
     setPrivateMode(temp, 0o600);
     replaceFileAtomic(temp, path);
+    // Before migrating the next document, persist the recovery journal's
+    // directory entry on filesystems supporting directory fsync.
+    if (options.durable && process.platform !== 'win32') {
+      const dir = openSync(dirname(path), 'r');
+      try { fsyncSync(dir); }
+      catch (error) {
+        if (!['EINVAL', 'ENOTSUP'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+      } finally { closeSync(dir); }
+    }
   } finally {
     rmSync(temp, { force: true });
   }

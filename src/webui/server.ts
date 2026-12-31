@@ -4,6 +4,8 @@ import { CHATGPT } from '../oauth-store.js';
 import { OpenAILogins } from '../oauth-openai.js';
 import { QqOnboarding } from './qq-onboarding.js';
 import { CredentialConflictError, oauthProfile } from '../credentials.js';
+import { requireVaultForWrites } from '../vault.js';
+import { DesktopVault, vaultEndpoint } from './vault.js';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { sameConfigPath } from '../platform-io.js';
@@ -143,6 +145,7 @@ export interface WebUiOptions {
   readonly tokenEnv?: string;
   readonly onShutdown?: () => void;
   readonly onTrayRefresh?: () => void;
+  readonly onVaultOpen?: () => void;
   readonly managedDaemon?: ManagedDaemon;
   readonly updateChecker?: ReleaseUpdateChecker;
 }
@@ -180,6 +183,7 @@ export class WebUi {
   readonly desktopSettings: DesktopSettingsStore;
   readonly managedDaemon?: ManagedDaemon;
   readonly updateChecker: ReleaseUpdateChecker;
+  readonly vault?: DesktopVault;
   private readonly startupTokenEnv?: string;
   private readonly onShutdown?: () => void;
   private readonly onTrayRefresh?: () => void;
@@ -227,7 +231,16 @@ export class WebUi {
       invalidate: this.inspection.invalidate, managementTokenEnvNames: this.managementTokenEnvNames.bind(this),
       desktop: this.desktopMeta.desktop, token: this.token,
     });
-    try { credentials.allKnownSecrets(); } catch { /* The page must still open to repair broken configuration. */ }
+    const rememberCredentials = () => {
+      try { credentials.allKnownSecrets(); } catch { /* The page must still open to repair broken configuration. */ }
+    };
+    if (options.desktop && options.onVaultOpen) {
+      this.vault = new DesktopVault(this.files, !!options.portable, () => this.requireStopped(), () => {
+        rememberCredentials();
+        options.onVaultOpen!();
+      });
+      this.routes.on('POST', vaultEndpoint, ({ body }) => this.vault!.submit(body), { local: true });
+    } else rememberCredentials();
     if (options.managedDaemon) {
       this.managedDaemon = options.managedDaemon;
     } else if (this.desktopMeta.managed) {
@@ -612,6 +625,9 @@ export class WebUi {
     const url = new URL(request.url ?? '/', 'http://localhost');
     if (!this.allowedHost(request, host)) return send(response, 421, 'Unknown host.', 'text/plain; charset=utf-8');
     const match = this.routes.match(request.method, url.pathname);
+    if (this.vault?.locked && (url.pathname.startsWith('/life') || url.pathname.endsWith('/callback'))) {
+      return send(response, 423, '{}');
+    }
     if (match?.route.kind === 'response' && match.route.access === 'public') {
       return match.route.handler({ request, response, url, params: match.params });
     }
@@ -627,6 +643,10 @@ export class WebUi {
       return send(response, 403, JSON.stringify({ error: 'Operator access required.' }));
     }
     if (url.pathname.startsWith('/api/')) {
+      if (this.vault?.locked) {
+        const blocked = await this.vault.block(request.method, url.pathname);
+        if (blocked) return send(response, blocked.status, JSON.stringify(blocked.body));
+      }
       const independent = profileIndependent.has(`${request.method} ${url.pathname}`);
       const diagnostic = request.method === 'GET' && url.pathname === '/api/diagnostics/bundle';
       // Keep the same guard through asynchronous projections, direct SQLite
@@ -758,6 +778,7 @@ export class WebUi {
         // A cross-site form cannot send JSON, and a cross-site script cannot pass the origin check.
         if (!request.headers['content-type']?.includes('application/json')) throw new HttpError(415, 'Requests must send JSON.');
         const origin = request.headers.origin;
+        if (url.pathname === vaultEndpoint && origin !== 'http://' + request.headers.host) throw new HttpError(403, 'Local origin required.');
         if (origin && new URL(origin).host !== request.headers.host) throw new HttpError(403, 'Cross-site requests are refused.');
       }
       const requestedPath = url.pathname;
@@ -780,7 +801,8 @@ export class WebUi {
       const { route, params } = match;
       if (route.kind === 'response') return route.handler({ request, response, url, params, session });
       if (route.local) requireLocalSetup(request);
-      const limit = url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
+      const limit = url.pathname === vaultEndpoint ? 8192
+        : url.pathname === '/api/persona/import-card' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 8192
         : url.pathname === '/api/persona' && method === 'PUT' ? Math.ceil(MAX_CARD_BYTES / 3) * 4 + 2_000_000
         : LOCAL_UPLOAD_ROUTE.test(url.pathname) ? 8 * 1024 * 1024 : undefined;
       const body = method === 'GET' ? {} : await readBody(request, limit);
@@ -877,6 +899,7 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
   let token: string;
   let configured: string | undefined;
   if (options.desktop) {
+    requireVaultForWrites();
     // Desktop shell uses its own dedicated per-launch session credential so custom
     // `webui.tokenEnv` in imported configs cannot desync the shell, and removes it
     // from `process.env` immediately so child processes never inherit it (ADR-0020).
@@ -903,8 +926,23 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
     })();
   };
 
+  const autoStart = () => {
+    if (shuttingDown || !app?.managedDaemon || !existsSync(files.configPath)
+      || !(options.autoStart || (options.desktop && app.desktopSettings.read().autoStartDaemon))) return;
+    try {
+      const cfg = loadConfig(files.configPath);
+      const readiness = modelReadiness(cfg, files.credentials().get);
+      if (readiness.problems.length === 0) {
+        void app.managedDaemon.start().catch(error => {
+          console.error(ui(`Auto-start daemon skipped: ${errorText(error)}`, `自动启动常驻进程失败：${errorText(error)}`));
+        });
+      }
+    } catch {
+      // Invalid or incomplete config waits for onboarding / operator repair.
+    }
+  };
   app = new WebUi(configPath, token, WebUi.paths(configPath), {
-    ...(options.desktop ? { applyProxy: desktopProxyController() } : {}),
+    ...(options.desktop ? { applyProxy: desktopProxyController(), onVaultOpen: autoStart } : {}),
     managed: options.managed === true || options.desktop === true,
     desktop: options.desktop === true,
     portable: options.portable === true,
@@ -943,24 +981,8 @@ export async function runWebUi(configPath: string, options: RunWebUiOptions = {}
       : ui(`${settings.tokenEnv} is not set; this start's access token: ${token}`, `未设置 ${settings.tokenEnv}；本次启动的访问令牌：${token}`));
   }
 
-  const shouldAutoStart = Boolean(
-    app.managedDaemon
-    && (options.autoStart || (options.desktop && app.desktopSettings.read().autoStartDaemon)),
-  );
-  if (shouldAutoStart && existsSync(files.configPath)) {
-    try {
-      const cfg = loadConfig(files.configPath);
-      const readiness = modelReadiness(cfg, files.credentials().get);
-      if (readiness.problems.length === 0) {
-        void app.managedDaemon!.start().catch(error => {
-          console.error(ui(`Auto-start daemon skipped: ${errorText(error)}`, `自动启动常驻进程失败：${errorText(error)}`));
-        });
-      }
-    } catch {
-      // Invalid or incomplete config waits for onboarding / operator repair.
-    }
-  }
-
   process.once('SIGINT', shutdown);
   process.once('SIGTERM', shutdown);
+  if (app.vault) app.vault.start();
+  else autoStart();
 }

@@ -15,7 +15,31 @@
 
 ## 内核设置、凭据与界面语言
 
-`credentials.example.json` 默认以空的 `"credentials": {}` 起步。只需在 `credentials.json` 中填写实际启用功能对应的凭据——例如主模型凭据（`model.apiKeyEnv`，如 `OPENAI_API_KEY`、`MODEL_API_KEY` 或自定义服务商凭据名）、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，腾讯官方 QQ 机器人用 `QQ_BOT_SECRET`）、启用 `apps["web-search"]` 后所选搜索后端的密钥，以及独立运行管理网页时可选的 `WEBUI_TOKEN`（桌面版由客户端自动生成每次启动的临时会话令牌，无需设置 `WEBUI_TOKEN`）；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。文件仍是明文，以 `0600` 权限保护。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会显式停用该凭据，已停用或无引用的凭据文件条目也可在「模型与凭据 → 凭据」页直接移除。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识；中文界面设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
+`credentials.example.json` 默认以空的 `"credentials": {}` 起步。在管理页或未加密的 `credentials.json` 中填写实际启用功能对应的凭据——例如主模型凭据（`model.apiKeyEnv`，如 `OPENAI_API_KEY`、`MODEL_API_KEY` 或自定义服务商凭据名）、已启用聊天应用的平台凭据（Discord 用 `DISCORD_BOT_TOKEN`，Telegram 用 `TELEGRAM_BOT_TOKEN`，腾讯官方 QQ 机器人用 `QQ_BOT_SECRET`）、启用 `apps["web-search"]` 后所选搜索后端的密钥，以及独立运行管理网页时可选的 `WEBUI_TOKEN`（桌面版由客户端自动生成每次启动的临时会话令牌，无需设置 `WEBUI_TOKEN`）；保留示例中的 `version` 和 `changes`。`credentialsFile` 默认指向配置旁的 `credentials.json`，可设为绝对路径放在仓库外。明文兼容模式在 POSIX 上以 `0600` 权限保护文件。启用加密后请通过管理页编辑。读取顺序为：外部环境变量 → 凭据文件；空的外部变量或文件中的 `null` 会显式停用该凭据，已停用或无引用的凭据文件条目也可在「模型与凭据 → 凭据」页直接移除。模型与 `embedding` 中的 `apiKeyEnv`、各 `apps.<instanceId>` 上的实例 `tokenEnv`，以及应用 Schema 中标记了 `credential: true` 的字段（如 `searchKeyEnv`）都是凭据名称，切勿直接填入密钥值。程序不再读取 `.env`。在 `config.json` 中，可按需设置 `identity.name` 以在 TUI 和 WebUI 中区分显示数字生命个体名称与秋月 OS 平台标识；中文界面设置 `uiLanguage: "zh"`，`timeZone` 可设为任意 IANA 时区（默认 `"Asia/Shanghai"`），用于观察时间戳、每日调用预算与生活日历提示；修改后重启常驻进程和查看界面。
+
+### 凭据库
+
+在**模型与凭据 → 凭据**中保存 API Key 和 Cookie，页面会显示存储方式。新安装的桌面版由系统账号解锁，便携版首次启动时需设置至少 12 个字符的密码。升级已有桌面配置时，确认迁移后才会加密原文件。命令行和服务器部署保留明文兼容模式，可手动启用凭据库，也可在新装时指定密钥文件。
+
+**迁移前**请停止常驻进程及其他正在写入凭据的程序。每个实例使用独立的凭据目录。已有明文凭据可以先直接导出为带密码的凭据包，再迁移。以下命令在已构建的项目目录执行，按需替换配置路径。
+
+```sh
+node dist/cli.js vault status --config config.json
+node dist/cli.js vault export --config config.json --out transfer.qvault
+node dist/cli.js vault enable --config config.json --provider system
+```
+
+创建时选择一种解锁方式。
+
+- `system` 使用 Windows 当前用户的 DPAPI、macOS 钥匙串或 Linux Secret Service。需要原系统账号及已解锁的钥匙串。若系统服务不可用，可在迁移前选择其他方式。
+- `password` 启动时提示输入密码。非交互运行时加 `--password-stdin`，从管道逐行读取所需密码。导入或导出时，如需解锁，先输入凭据库密码，再输入凭据包密码。避免将密码写入命令行参数、环境变量或命令历史。
+- `file` 从 `QIUYUE_VAULT_KEY_FILE` 指定的绝对路径读取密钥。常驻进程、管理页和 CLI 都要能读取同一把密钥。请把密钥文件放在配置目录及凭据目录之外的私有目录中，**只生成一次**，另行妥善备份。文件内容为 32 个随机字节的 64 位十六进制表示。可在独立私有目录执行 `(umask 077 && set -C && openssl rand -hex 32 > qiuyue-vault.key)`，再将 `QIUYUE_VAULT_KEY_FILE` 设为生成文件的绝对路径。空配置可自动启用，已有凭据需明确执行 `vault enable --provider file`。
+
+Linux 容器可配合主 Compose 文件使用[凭据库扩展配置](../docker-compose.vault.yml)。在宿主机将 `QIUYUE_VAULT_SECRET_PATH` 设为密钥文件的绝对路径，确保容器的 node 用户（UID 1000）可读。使用已支持凭据库的镜像。新装运行 `docker compose -f docker-compose.yml -f docker-compose.vault.yml up -d qiuyue-webui`，后续 Compose 命令也要指定这两个文件。已有实例先停止两个服务，再运行 `docker compose -f docker-compose.yml -f docker-compose.vault.yml run --rm --no-deps qiuyue-webui vault enable --provider file --config /data/config.json`，完成后重新启动。
+
+**恢复和换机。** 请将 `credentials.vault.json`、主凭据文件（默认 `credentials.json`，含 DeepSeek 授权）及存在时的 `credentials.oauth.json` 放在一起。复制到 Linux 或 macOS 后将文件权限设为仅本人可读写（`chmod 600`）。不要手改密文。若迁移或导入中断，使用原方式再次执行 `vault enable` 即可续接。若文件在中途被修改，先恢复匹配的原件。用 `vault status` 查看是否有待完成的迁移，其中 `unlocked` 只表示本次 CLI 进程的解锁状态。
+
+生命快照不包含凭据库和 `.qvault` 凭据包。换机或更换解锁方式时，先导出到新文件，在目标位置启用空凭据库，再执行 `node dist/cli.js vault import transfer.qvault --config config.json`。导出包含已保存的登录授权，排除仅由环境变量提供的凭据。刷新令牌可能轮换，使用迁移后的登录前请停用原实例，必要时重新登录。丢失原密钥或密码后，只能用独立凭据包恢复或重新配置。迁移不会擦除旧备份中的明文。旧版程序无法读取加密文件，下面的回退步骤仅适用于明文模式。
 
 ### 凭据文件回退
 
@@ -96,7 +120,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 所有可解析的模型默认按需加载低频原生工具（`model.deferredTools: "auto"`）：低频工具仅在指令中按名称与简介列出，模型通过 `find_tools` 请求后再声明（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)）。操作者的允许和拒绝规则不变。每次查找只加载下一次请求放得下的声明。工具较多时，可参阅[输入预算与按需加载](apps.zh.md#输入预算与按需加载)。在 `compat` 声明支持对话中增量工具的路由（`supportsMidConvoSystemMessages` 配合对应 API 开关）或 `google-interactions` 上，Pi 会在对话中原地追加工具定义而不破坏前缀缓存；在其他路由上则按需刷新顶层工具列表。可将 `model.deferredTools` 设为 `"in-place-only"` 或 `"never"` 来调整策略。所有声明的工具 Schema 都会自动做跨供应商清洗；瞬时 429/5xx 错误会自动重试（`maxRetries`，默认 `2`），同时启用持久会话缓存亲和（`cacheRetention`，默认 `"short"`）、确定性图片缩放，以及上下文溢出的有界自动压缩恢复。
 
-在管理页「凭据」或 `credentials.json` 中保存 `GEMINI_API_KEY`。原生适配器使用 `x-goog-api-key` 鉴权，调用 `models/{id}:streamGenerateContent`；`baseUrl` 必须包含 API 版本路径（通常为 `/v1beta`），也可包含网关的路径前缀。Gemini 的 `compat` 请留空，Pi 会将 `thinkingLevel` 映射为模型原生的思考等级或 token 预算。模型列表按原生格式翻页，并排除明确只支持 embedding 等其他方法的模型。参见 Google 的 [API 参考](https://ai.google.dev/api)和[模型列表参考](https://aistudio.google.com/api-reference/models/list-models)。原生支持适用于思考、复盘和压缩；`embedding` 与 `apps.drawing` 仍使用各自文档说明的 OpenAI 兼容接口。
+在管理页「凭据」或未加密的 `credentials.json` 中保存 `GEMINI_API_KEY`。原生适配器使用 `x-goog-api-key` 鉴权，调用 `models/{id}:streamGenerateContent`；`baseUrl` 必须包含 API 版本路径（通常为 `/v1beta`），也可包含网关的路径前缀。Gemini 的 `compat` 请留空，Pi 会将 `thinkingLevel` 映射为模型原生的思考等级或 token 预算。模型列表按原生格式翻页，并排除明确只支持 embedding 等其他方法的模型。参见 Google 的 [API 参考](https://ai.google.dev/api)和[模型列表参考](https://aistudio.google.com/api-reference/models/list-models)。原生支持适用于思考、复盘和压缩；`embedding` 与 `apps.drawing` 仍使用各自文档说明的 OpenAI 兼容接口。
 
 ### 继承与压缩
 

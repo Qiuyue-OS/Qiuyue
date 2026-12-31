@@ -1,6 +1,8 @@
+import { readHeader } from './vault.js';
+import { credentialPaths } from './credentials.js';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validInstanceId } from './app-manifest.js';
 import { installAppPackage } from './app-pkg.js';
@@ -298,7 +300,11 @@ export async function initializeInstallation(options: InitOptions): Promise<Init
     ? effectiveSource.credentialsFile.trim()
     : 'credentials.json';
   const personaPath = resolve(baseDir, personaFile);
-  const credentialsPath = resolve(baseDir, credentialsFile);
+  const credentialsPath = credentialPaths(configPath, credentialsFile).file;
+  const encrypted = readHeader(credentialsPath);
+  if (encrypted && (!existsSync(credentialsPath) || encrypted.primary !== basename(credentialsPath))) {
+    throw new Error('Restore the encrypted credential file before initialization.');
+  }
   const appsDir = resolveAppsDirectory(baseDir, effectiveSource);
 
   // Install local-chat before writing a new config.json so a failed install never leaves a broken config.
@@ -395,7 +401,10 @@ export async function initializeInstallation(options: InitOptions): Promise<Init
       `在 ${configPath} 中填写 model.provider 与 model.id（或打开 WebUI「模型与凭据」设置；可运行 "npm run dev -- models <provider>" 查看模型列表）。`,
     ));
   }
-  nextSteps.push(msg(
+  nextSteps.push(encrypted || process.env.QIUYUE_VAULT_KEY_FILE !== undefined ? msg(
+    `Save ${apiKeyEnv} through Models & keys in WebUI.`,
+    `在 WebUI「模型与凭据」中保存 ${apiKeyEnv}。`,
+  ) : msg(
     `Add ${apiKeyEnv} in ${credentialsPath} (or in WebUI -> Models & keys).`,
     `在 ${credentialsPath} 中填入 ${apiKeyEnv}（或在 WebUI「模型与凭据」中保存）。`,
   ));

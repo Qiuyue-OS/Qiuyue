@@ -18,6 +18,11 @@ credentials.json
 credentials.json.*.tmp
 credentials.oauth.json
 credentials.oauth.json.*
+credentials.vault.json
+credentials.vault.json.*
+*.qvault
+*.qvault.*.tmp
+qiuyue-vault.key
 # Left beside the configuration only if the management page is killed mid-save.
 config.json.*.tmp
 persona.md.*.tmp

@@ -38,7 +38,7 @@ export function loginPage(failed: boolean, tokenEnv: string) {
         <details class="login-help"${failed ? ' open' : ''}>
           <summary>${ui('Where do I find my token?', '访问令牌在哪里？')}<span aria-hidden="true">＋</span></summary>
           <div class="login-help-content"><ul>
-            <li>${ui(`Check <code>${name}</code> in <code>credentials.json</code>.`, `查看 <code>credentials.json</code> 中的 <code>${name}</code> 字段。`)}</li>
+            <li>${ui(`Use the token saved as <code>${name}</code>. If you use an unencrypted file, check <code>credentials.json</code>.`, `使用你为 <code>${name}</code> 设置的令牌。若凭据文件未加密，可在 <code>credentials.json</code> 中查看。`)}</li>
             <li>${ui('Or copy the temporary token printed in your terminal.', '若未设置，复制启动终端里打印的临时令牌。')}</li>
           </ul></div>
         </details>

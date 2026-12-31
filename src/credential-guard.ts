@@ -6,15 +6,20 @@ export function isOAuthFilename(name: string): boolean {
   return /^credentials\.oauth\.json(?:\..*)?$/i.test(name);
 }
 
+function isVaultFilename(name: string) {
+  return /^(?:qiuyue-vault\.key|credentials\.vault\.json(?:\..*)?|.*\.qvault(?:\.[\da-f-]+\.tmp)?)$/i.test(name);
+}
+
 /** Also used on normalized snapshot paths before any target files are touched. */
 export function rejectOAuthPath(path: string) {
+  if (isVaultFilename(win32.basename(path))) throw new Error('Choose a file separate from the credential vault and its archives.');
   if (isOAuthFilename(win32.basename(path))) {
     throw new Error('credentials.oauth.json and its sidecars are reserved for OAuth. Move the ordinary file and update the configuration first.');
   }
 }
 
 export function isSensitiveFilename(name: string): boolean {
-  return isOAuthFilename(name) || /^(?:credentials(?:\.[^/\\]+)?\.json(?:\.lock|\.[\da-f-]+\.tmp)?|\.env(?:\..+)?)$/i.test(name);
+  return isOAuthFilename(name) || isVaultFilename(name) || /^(?:credentials(?:\.[^/\\]+)?\.json(?:\.lock|\.[\da-f-]+\.tmp)?|\.env(?:\..+)?)$/i.test(name);
 }
 
 function resolveThroughExistingAncestor(resolved: string): string {
@@ -64,8 +69,9 @@ export function createCredentialGuard(
   const paths = platform === 'win32' ? win32 : posix;
   const files = inputs.filter(Boolean).flatMap(file => {
     const oauth = paths.join(paths.dirname(file), 'credentials.oauth.json');
-    return [file, file + '.lock', oauth, oauth + '.lock'];
+    return [file, file + '.lock', oauth, oauth + '.lock', paths.join(paths.dirname(file), 'credentials.vault.json')];
   });
+  if (onHostPlatform && process.env.QIUYUE_VAULT_KEY_FILE) files.push(process.env.QIUYUE_VAULT_KEY_FILE);
   for (const credFile of new Set(files)) {
     const resolvedCred = resolvePath(credFile);
     protectedPaths.add(pathKey(resolvedCred));
@@ -104,6 +110,10 @@ export function assertNotCredentialDocument(text: string): void {
   if (!trimmed.startsWith('{')) return;
   let value: unknown;
   try { value = JSON.parse(trimmed); } catch { return; }
+  if (value && typeof value === 'object' && ('qiuyueVault' in value || 'qiuyueArchive' in value
+    || ('wrapped' in value && 'state' in value && 'primary' in value && 'provider' in value))) {
+    throw new Error('Choose a text file separate from the credential vault.');
+  }
   if (value && typeof value === 'object' && 'version' in value && (value.version === 1 || value.version === 2) &&
     (('credentials' in value && value.credentials && typeof value.credentials === 'object' && !Array.isArray(value.credentials))
       || ('accounts' in value && value.accounts && typeof value.accounts === 'object' && ('openai-chatgpt' in value.accounts || 'extAgentHostId' in value)))) {

@@ -1,0 +1,17 @@
+# Optional overlay for Linux containers. Set QIUYUE_VAULT_SECRET_PATH on
+# the host to an absolute path outside docker-data, readable by UID 1000.
+# docker compose -f docker-compose.yml -f docker-compose.vault.yml up -d qiuyue-webui
+x-vault: &vault
+  environment:
+    QIUYUE_VAULT_KEY_FILE: /run/secrets/qiuyue-vault.key
+  secrets:
+    - qiuyue-vault.key
+
+services:
+  qiuyue-init: *vault
+  qiuyue-webui: *vault
+  qiuyue-daemon: *vault
+
+secrets:
+  qiuyue-vault.key:
+    file: ${QIUYUE_VAULT_SECRET_PATH:?Set QIUYUE_VAULT_SECRET_PATH to a private key file outside docker-data}

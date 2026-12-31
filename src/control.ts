@@ -350,11 +350,14 @@ export function daemonStatus(socket: string, profile?: ControlProfile) {
 }
 
 /** Ask the daemon, or with none running, answer from the database under the daemon lease as the daemon would. */
-export async function requestControl(config: Config, request: ControlRequest, configPath?: string): Promise<unknown> {
+export async function requestControl(config: Config, request: ControlRequest, configPath?: string, beforeOffline?: () => Promise<void>): Promise<unknown> {
   try { return await callControl(config.socket, request, configPath ? { configPath, database: config.database } : undefined); }
   catch (error) { if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
   // Only a life that already exists answers: opening the store would otherwise create one and use up its first-start settings.
   if (!existsSync(config.database)) throw new Error(ui('No daemon is running and no life database exists yet; start the daemon first.', '没有运行中的常驻进程，也还没有数字生命的数据库；请先启动常驻进程。'));
+  // Online replies already use the daemon's redaction secrets. Prompt for a
+  // local vault password only when falling back, before taking the lease.
+  await beforeOffline?.();
   const store = new Store(config.database, config.life.enabled, config.timeZone);
   try {
     const release = store.acquireDaemon();

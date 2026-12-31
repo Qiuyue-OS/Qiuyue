@@ -35,6 +35,11 @@ docker-data/
 **/credentials.json.*
 **/credentials.oauth.json
 **/credentials.oauth.json.*
+**/credentials.vault.json
+**/credentials.vault.json.*
+**/*.qvault
+**/*.qvault.*.tmp
+**/qiuyue-vault.key
 **/providers.json
 **/providers.json.*
 **/persona.md

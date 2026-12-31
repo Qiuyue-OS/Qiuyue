@@ -28,7 +28,7 @@ Qiuyue OS is designed as a **local-first** Digital Life Operating System with ex
 
 - **Control Plane vs. Social Plane ([ADR-0003](docs/adr/0003-separate-runtime-control-from-social-requests.md)):** All chat messages—including messages from the operator in `local-chat`, Discord, Telegram, or QQ—are treated strictly as `Social Request`s. Pause/resume, core persona edits, configuration, and memory deletion are available only through the local Management Shell (WebUI, TUI, CLI).
 - **Process Isolation ([ADR-0020](docs/adr/0020-a-management-page-apart-from-the-daemon.md)):** The Management WebUI runs in a separate OS process from the Kernel daemon, never executes third-party App code, and listens on loopback (`127.0.0.1`) by default.
-- **Credential Hygiene:** Secrets live in `credentials.json` (mode `0600`) and are strictly excluded from **Life Snapshot** backups, display logs, and action receipts.
+- **Credential Hygiene:** Desktop profiles use an [encrypted vault](docs/usage.md#credential-vault). Server and CLI profiles can opt in or keep legacy plaintext files. Life Snapshots exclude credential files and vault archives. Protect key files separately. Encryption at rest cannot protect secrets from code running inside an unlocked daemon.
 - **Cascading Memory Deletion:** Executing `memory forget` clears dependent indexes, summaries, impressions, cached media, and live replay buffers so explicitly forgotten content does not reappear through recall.
 - **Unknown Action Outcomes ([ADR-0008](docs/adr/0008-preserve-unknown-action-outcomes.md)):** Timeouts, disconnects, or ambiguous remote errors are recorded as `unknown` and block blind retries until externally verified.
 

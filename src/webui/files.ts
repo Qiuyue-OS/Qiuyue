@@ -1,3 +1,4 @@
+import { readHeader } from '../vault.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -60,12 +61,13 @@ export class OperatorFiles {
   }
   /** Load a configuration the way the daemon will, without touching the real file. */
   check(raw: Record<string, any>, overrides: { persona?: string; prompt?: string } = {}): Config {
-    credentialPaths(this.configPath, raw.credentialsFile);
-    if (raw.systemPolicyFile !== undefined) {
-      let previous: unknown;
-      try { previous = this.raw().credentialsFile; } catch { /* repairing invalid JSON */ }
-      policyPath(this.configPath, raw, typeof previous === 'string' ? resolve(this.base, previous) : undefined);
+    const next = credentialPaths(this.configPath, raw.credentialsFile).file;
+    let old: string | undefined;
+    try { old = credentialPaths(this.configPath, this.raw().credentialsFile).file; } catch { /* repair a broken config */ }
+    if (old && next !== old && readHeader(old) && !readHeader(next)) {
+      throw new Error('Enable a vault at the new credentialsFile before switching profiles.');
     }
+    if (raw.systemPolicyFile !== undefined) policyPath(this.configPath, raw, old);
     const temp = (suffix: string) => join(this.base, `.webui-check-${randomUUID()}${suffix}`);
     const files: string[] = [];
     const candidate = { ...raw };

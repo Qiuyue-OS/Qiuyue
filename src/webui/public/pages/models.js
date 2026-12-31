@@ -608,8 +608,13 @@ function Secrets({ secrets, refresh, active, editing, setOpen, review }) {
     } catch (err) { setReveal(false); if (!review.reject(err)) setError(err); }
   });
   const warning = error ? html`<div role="alert" class="note error">${error.message}</div>` : null;
+  const storage = {
+    system: t('Encrypted locally with your system account.', '已加密保存在本地，由系统账号解锁。'),
+    password: t('Encrypted locally with your vault password.', '已加密保存在本地，由凭据库密码解锁。'),
+    file: t('Encrypted locally with an external key file.', '已加密保存在本地，由外部密钥文件解锁。'),
+  }[secrets.data.vaultProvider] ?? t('Saved in a local plaintext file.', '保存在本地明文文件中。');
   return html`${active ? html`<${Card} title=${t('Credentials', '凭据')} actions=${html`<button onClick=${() => setEditing({ name: '', fresh: true })}>${t('Add credential', '添加凭据')}</button>`}>
-    <p class="muted small">${t('Keys saved here are stored locally and available for testing immediately.', '密钥存入本地凭据文件后，测试会立即使用新值。')}</p>
+    <p class="muted small">${storage} ${t('Tests use new keys as soon as you save them.', '测试会立即使用新保存的密钥。')}</p>
     <details class="file-location"><summary>${t('Credential file', '凭据文件')}</summary><code>${secrets.data.file}</code></details>
     ${!editing ? warning : null}
     <div class="table-wrap credential-table-wrap"><table class="table credential-table"><thead><tr><th>${t('Name', '名称')}</th><th>${t('Used by', '用于')}</th><th>${t('Status', '状态')}</th><th>${t('Source', '来源')}</th><th></th></tr></thead><tbody>

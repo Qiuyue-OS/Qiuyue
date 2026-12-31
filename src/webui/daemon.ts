@@ -1,3 +1,4 @@
+import { managedVault } from '../vault-management.js';
 import { execFile, spawn, type ChildProcess } from 'node:child_process';
 import { createWriteStream, existsSync, mkdirSync, type WriteStream } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -420,12 +421,14 @@ export class ManagedDaemon {
 
     let child: ChildProcess;
     try {
+      const sendVault = managedVault(this.options.configPath);
       child = spawn(execPath, args, {
         cwd: dirname(this.options.configPath),
-        env: { ...spawnEnv.env, QIUYUE_MANAGED_IPC: '1' },
+        env: { ...spawnEnv.env, QIUYUE_MANAGED_IPC: '1', QIUYUE_MANAGED_VAULT: sendVault ? '1' : undefined },
         stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
         windowsHide: true,
       });
+      sendVault?.(child);
     } catch (error) {
       stream?.end();
       this.logStream = undefined;
