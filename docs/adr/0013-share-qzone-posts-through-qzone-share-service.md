@@ -1,5 +1,7 @@
 # Share Qzone posts through Qzone's share service
 
+> **Note of 2027-01-01:** [ADR-0035](0035-remove-snowluma-and-add-official-qq-bot.md) moved SnowLuma out of this repository. The SnowLuma details below apply to it as an independent third-party App. The first-party QQ App is `qq-bot`.
+
 SnowLuma's `send_tuwen_ark` sends OIDB 0xdc2_34 and reports success whenever the response envelope carries no error, even when the discarded response body carries 901501 "消息下发失败" ("rule type not match appid") and nothing arrives in chat. No other raw SnowLuma send interface produces the card QQ itself sends when a Qzone post is shared: an unsigned `share` segment arrives as "发送者版本过低，无法展示内容", and a mini-app card from `get_mini_app_ark` presents the post as Bilibili.
 
 Qzone's web page shares a post by asking `trpc.qq.share.Service/CreateShare` (OIDB 0x9409_1) for a card signed for that post, using the share resource each post carries; QQ then sends the card as a json segment. Sent through SnowLuma, that card arrives exactly as a person's own share does, with a message receipt.

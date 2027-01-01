@@ -2,6 +2,8 @@
 
 Reviewed: 2026-11-02. This investigation reviewed this repository's design and implementation alongside official external documentation and source code. None of these products was deployed, no comparative retrieval benchmark was run, and no production data was migrated. External capabilities describe the versions examined at that time; vendor benchmarks are not evidence of performance in Qiuyue's actual group chats. This is a historical research snapshot, not a current migration plan.
 
+Status: historical research. [ADR-0042](../adr/0042-revise-and-retire-memories-without-erasing-history.md) later withdrew permanent memory erasure: memories are weakened, retired, revised or restored, and keep their history. The explicit forgetting, deletion and deletion-propagation requirements below are therefore not current acceptance criteria.
+
 ## Assessment
 
 **The recommendation at the review date was to avoid a wholesale migration. Keep this project's domain memory model and SQLite as the authoritative record, address measurable retrieval problems first, and introduce an external retrieval engine as a rebuildable auxiliary index when a clear gap warrants it.** This does not establish that the existing implementation performs better. There is no comparative evidence yet that replacement would address actual failures, while replacement would require rebuilding provenance, revision, social scope, and deletion propagation semantics.
@@ -19,7 +21,7 @@ These are migration acceptance criteria, not capabilities exclusive to a particu
 - One Agent retains a unified identity, relationships, and long-term memory across groups while preserving the original social scope. [ADR-0001](../adr/0001-one-agent-across-group-environments.md)
 - Experience records, long-term understanding, and continuing state remain separate. Commitments, activities, and other continuing state are restored directly rather than depending on a retrieval hit. Long-term understanding retains provenance and revision history; repeated recall is not new evidence. [ADR-0006](../adr/0006-experience-understanding-and-continuing-state.md)
 - Actual experiences, others' statements, the Agent's own inferences, and fictional daily life must remain distinct. [ADR-0005](../adr/0005-configurable-life-with-experience-provenance.md)
-- The same digital life reviews memory in a separate working context, in parallel with primary thinking, but cannot participate in conversations or send messages from that review. The earlier research claim that consolidation must occur in the primary context no longer applies. [ADR-0012, revision of 2026-11-02](../adr/0012-self-maintained-development-alongside-the-operator-persona.md)
+- The same digital life reviews memory in a separate working context, in parallel with primary thinking, but cannot participate in conversations or send messages from that review. The earlier research claim that consolidation must occur in the primary context no longer applies. [ADR-0012, Continuity and limits](../adr/0012-self-maintained-development-alongside-the-operator-persona.md#continuity-and-limits)
 - The retrieval implementation is replaceable; the stack at the review date was TypeScript, Pi Agent Core, and SQLite. [ADR-0009](../adr/0009-embedded-pi-with-local-state-and-cli.md)
 
 ### Implementation and limitations at the review date

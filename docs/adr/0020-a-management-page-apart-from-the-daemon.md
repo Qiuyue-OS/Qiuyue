@@ -1,5 +1,7 @@
 # A management page apart from the daemon
 
+> **Note of 2027-01-01:** the model configuration is no longer part of the working-context identity described below: changing the model hands the existing working context over to it (see [Models](../usage.md#models)). [ADR-0039](0039-protect-local-credentials-with-a-vault.md) revises the plaintext credential storage described in the later revisions.
+
 Plugin configuration and user code can now be reloaded through daemon control operations, as revised by [ADR-0021](0021-reload-scoped-plugins-between-thoughts.md). The page remains a separate process and never executes user plugins or writes the life database.
 
 [ADR-0009](0009-embedded-pi-with-local-state-and-cli.md) made a local CLI the first management interface. By 2026-11-02 the operator's routine work had outgrown it: editing `config.json` and the persona file by hand, tuning the system prompt, switching models and endpoints, keeping credentials in `.env`, watching what the digital life is doing, and restarting the daemon only once a thought and a memory review were both finished, which took reading the `trace` table by hand. The operator also needed to see which edits would discard the working context, since its identity covers the instructions (persona included), the model configuration, the account, and the tool set.

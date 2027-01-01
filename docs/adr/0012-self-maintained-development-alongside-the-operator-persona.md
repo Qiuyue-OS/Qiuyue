@@ -1,5 +1,7 @@
 # Let the digital life maintain its own development alongside the operator's persona
 
+> **Note of 2027-01-01:** this record was rewritten in place on 2026-12-31, so the dated revisions that other documents cite, including those of 2026-11-02, are only in git history. Review in its own working context is described under [Continuity and limits](#continuity-and-limits).
+
 ## Decision
 
 The operator controls the [core persona](0003-separate-runtime-control-from-social-requests.md), including identity, values and initial preferences. The Agent develops its own habits, practices and impressions through experience. It cannot edit the persona. If they conflict, the persona takes precedence. The operator can inspect, weaken, retire, correct or restore what the Agent has learned ([ADR-0042](0042-revise-and-retire-memories-without-erasing-history.md)).

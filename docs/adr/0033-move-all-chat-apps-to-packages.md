@@ -4,6 +4,8 @@
 
 Accepted. Amends [ADR-0031](0031-unify-adapters-and-plugins-as-apps.md) and [ADR-0032](0032-extract-snowluma-as-optional-external-app.md); amended by [ADR-0034](0034-digital-life-operating-system-architecture.md).
 
+Note of 2027-01-01: [ADR-0035](0035-remove-snowluma-and-add-official-qq-bot.md) also amends this record. `packages/snowluma/` has left the repository, and `packages/qq-bot/` is the first-party QQ App.
+
 ## Context
 
 After [ADR-0032](0032-extract-snowluma-as-optional-external-app.md) moved `snowluma` out of `src/apps/` into `packages/snowluma/`, `discord` and `telegram` remained pre-installed inside `src/apps/`, `config.example.json` defaulted to enabling `discord_main`, and `src/eval.ts` hardcoded a mock Discord catalog. Meanwhile:

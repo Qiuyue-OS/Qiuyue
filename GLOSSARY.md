@@ -9,12 +9,20 @@ The system's sole acting subject, with its own identity, persona, memory, and co
 _Avoid_: one Agent per group, group chatbot instance
 
 **Kernel**:
-The platform-neutral operating-system runtime (Qiuyue OS) that hosts one unified Agent, providing canonical identity, evidence-backed memory and recall, single-attention cognitive scheduling, working-context continuity, action-outcome accounting, conversation policies, App hosting, and snapshot backup/restore. The Kernel is the local runtime infrastructure, distinct from the resident Agent configured via `persona.md`; hosting multiple digital lives runs separate isolated OS instances rather than sharing one Kernel.
+The platform-neutral runtime of Qiuyue OS that hosts one Agent and keeps its identity, memory, attention, working context, and record of actions. It is the software the Agent lives on, not the character; each digital life runs its own instance.
 _Avoid_: the character itself, a platform-specific bot core, a multi-Agent shared runtime
+
+**Profile**:
+The local state of one digital life, such as its configuration, persona, database, credentials, and App data. Each digital life has its own profile and runs apart from the others.
+_Avoid_: a platform account, a person's impression page, a second Agent in the same database
 
 **Attention**:
 What the digital life currently prioritizes and focuses its thinking on; there is only one primary focus of attention at a time.
 _Avoid_: independent thinking subject per group
+
+**Thought**:
+One run of the digital life's primary thinking, started by an observation, which may be a life wake. It may take several model calls and actions, and ends when there is nothing more to do or it is cut short. A memory review is not a thought.
+_Avoid_: one model call, one reply, a chat session
 
 **Engaged Conversation**:
 A group or private chat that the digital life's current thought has acted in, or that an event starting the thought came from. A message addressed to the digital life there can stop the thought early, so the digital life decides again with that message in view.
@@ -33,7 +41,7 @@ A group of environment events that the digital life reads and understands togeth
 _Avoid_: one event necessarily requiring one independent thought
 
 **Working Context**:
-What the model reads in a thought includes the instructions, the observations since the last compaction with the actions taken and their results, what it noted when it ended a thought without acting, and a summary of what came before. What a reply said beside its actions is not part of it. The Kernel saves the working context between thoughts and continues it after a restart. On model changes it strips provider-specific signatures, resets the token meter and rebuilds any incompatible native summary as text from local records. Changes to instructions, social accounts or tools start a fresh working context.
+What the model reads in a thought: the instructions, the observations since the last compaction with the actions taken and their results, what the digital life noted when it ended a thought without acting, and a summary of what came before. It carries over between thoughts and restarts, and is separate from long-term memory.
 _Avoid_: long-term memory, chat history, model session
 
 **Media**:
@@ -91,6 +99,26 @@ _Avoid_: only waiting for others to repeat the background
 **Fading**:
 The gradual departure of trivial matters from everyday recall and compression of details of old experiences. It does not mean explicitly deleting experience records.
 _Avoid_: automatic expiration of unfinished commitments, deletion of all old records
+
+**Retrievability**:
+How readily a memory comes to mind now. It falls as time passes, and deliberate use or independent confirmation makes it last longer. Habits and standing impressions do not fade with time.
+_Avoid_: importance, confidence that the memory is true
+
+**Dormant Memory**:
+A memory that has faded so far that not even its title comes to mind unless a specific cue brings it back. It can still be looked up deliberately.
+_Avoid_: deleted memory, retired memory
+
+**Weakening**:
+The operator's decision to make a memory come to mind less readily until it is next used or confirmed. The memory and its evidence stay as they are.
+_Avoid_: natural fading, retirement, deletion
+
+**Memory Revision**:
+Replacing a memory with a corrected version while keeping the earlier versions and their sources.
+_Avoid_: overwriting, rewriting history
+
+**Retired Memory**:
+A memory the digital life or the operator has taken out of everyday use. It no longer comes to mind, stays available with its history for explicit lookup, and can be restored by the operator.
+_Avoid_: deleted memory, forgotten memory, dormant memory
 
 **Social Context**:
 The environment, participants, and original sharing scope of a social experience.
@@ -169,7 +197,7 @@ A life wake the program offers when the digital life's chats have been quiet for
 _Avoid_: a fixed-frequency timer, a reminder to do a particular activity
 
 **Rest**:
-A period the digital life chooses until a scheduled activity. Free-time wakes stop, and ordinary group chat waits. A direct address or a match for optional `watch` cues (people, conversations, or keywords) can wake it temporarily in that conversation. It can follow the exchange, go back to resting, or get up early by ending the plan. A fresh wake or the end of rest brings the waiting chat together as a record.
+A period the digital life chooses, lasting until a planned activity. Free-time wakes stop and ordinary group chat waits to be read later, while being addressed, or something it chose to watch for, can still wake it in that conversation.
 _Avoid_: quiet hours fixed by the operator, Agent pause
 
 **Generated Image**:
@@ -179,6 +207,10 @@ _Avoid_: an image-generation service for group members, an automatic reply
 **Gallery**:
 The digital life's lasting collection of its own generated images, with their creation context, its descriptions and notes, and where it has used them. Archiving a work keeps it in the collection while setting it aside from ordinary browsing.
 _Avoid_: a collection of other people's images, a separate gallery identity for each group, temporary chat attachments
+
+**Life Chronicle**:
+The management page's dated account of the digital life's days, drawn from stored records such as plans, social activity, diary entries, and drawings, with actual experience and fictional daily life marked apart.
+_Avoid_: a separate memory store, the diagnostic log, the diary alone
 
 **Action**:
 An external behavior autonomously selected by the digital life, including sending messages, reacting with emoji, and poking someone.
@@ -199,6 +231,10 @@ _Avoid_: receiving messages only after a reply finishes
 **Operator**:
 The person responsible for administering Qiuyue OS and managing the resident digital life's operation, configuration, installed Apps, policies, and state through the local management shell (WebUI, TUI, or CLI). This management identity is distinct from their social identity in group chats and external environments.
 _Avoid_: a group member whose every statement must be obeyed
+
+**Linked Browser**:
+Another browser the operator has paired to their own private chat. It can read that conversation and send as the same participant, without management access, until the access expires or is revoked.
+_Avoid_: Limited Life session, a second participant, an operator login
 
 **Agent Pause**:
 An operational state in which the digital life stops thinking, self-directed wake-ups, and new external actions while continuing to receive and save environment events.
@@ -229,7 +265,7 @@ A social setting in which messages and other interactions take place, identified
 _Avoid_: model session, app instance
 
 **Conversation Policy**:
-An operator-configured boundary (`normal`, `addressed-only`, or `observe-only`) for a canonical conversation or pattern, together with optional ignored actor references. Events in constrained conversations remain perceived and persisted, while unaddressed chatter does not wake thinking and outgoing social actions are blocked in `observe-only` settings without altering the core persona.
+The operator's limit on a conversation or an actor, which is to think about a conversation only when addressed, to observe it without sending, or to let an actor's events never wake thinking. The events concerned are still perceived and kept, and the core persona is unchanged.
 _Avoid_: muting event perception, persona instruction to ignore a group
 
 **Person Link**:
@@ -237,5 +273,5 @@ A reversible connection between two canonical person references that the Agent o
 _Avoid_: matching by display name alone, merging profiles, overwriting platform IDs
 
 **Life Snapshot**:
-A portable, integrity-verified backup of a digital life's local state—capturing the SQLite life database, configuration, persona, custom system prompt, gallery drawings, per-instance App data directories, and a static inventory of installed Apps—while strictly excluding `credentialsFile` and secret values. It enables safe backup, migration, and offline restoration without leaking credentials.
+A portable, integrity-checked backup of a digital life's local state, without its credentials, used to restore it or move it to another machine.
 _Avoid_: a raw directory copy containing secrets, a database-only dump that omits App data or persona

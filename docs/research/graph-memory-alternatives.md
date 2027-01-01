@@ -2,6 +2,8 @@
 
 Reviewed: 2026-11-02. This investigation examined the authors' papers, official repositories, and official documentation. None of these systems was deployed, and no comparative product benchmark used Qiuyue's real group chats. Paper results describe particular experiments and do not directly establish the benefits of migrating Qiuyue. See the [earlier investigation](memory-system-options.md) for the context of a wholesale migration. Capabilities and recommendations below are a dated research snapshot, not a freshly verified product assessment.
 
+Status: historical research. [ADR-0042](../adr/0042-revise-and-retire-memories-without-erasing-history.md) later withdrew permanent memory erasure: memories are weakened, retired, revised or restored, and keep their history. The explicit forgetting, deletion and deletion-propagation requirements below are therefore not current acceptance criteria.
+
 ## Follow-up selection — 2026-11-05
 
 For the immediate goal of a locally deployable graph engine for associative memory, **start with Graphiti plus local Neo4j as a derived temporal relationship index; keep Hindsight as the main comparison candidate.** This is an architectural fit judgment, not a measured recall winner or an accepted implementation decision. The original investigation below remains a dated snapshot; this section records the follow-up checks.

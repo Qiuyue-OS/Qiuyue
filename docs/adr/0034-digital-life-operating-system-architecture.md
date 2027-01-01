@@ -4,6 +4,8 @@
 
 Accepted. Amends [ADR-0031](0031-unify-adapters-and-plugins-as-apps.md) (expanding `AppCategory` from 4 to 8 values and adding optional `provides`, `requires`, `permissions`, and `views` manifest fields) and [ADR-0033](0033-move-all-chat-apps-to-packages.md) (expanding the built-in platform-neutral singleton apps in `src/apps/` from 4 to 5 by adding `workspace`). Builds on [ADR-0001](0001-one-agent-across-group-environments.md), [ADR-0002](0002-single-attention-with-continuous-perception.md), [ADR-0003](0003-separate-runtime-control-from-social-requests.md), [ADR-0008](0008-preserve-unknown-action-outcomes.md), [ADR-0020](0020-a-management-page-apart-from-the-daemon.md), and [ADR-0030](0030-conversation-action-policies-and-ignored-actors.md).
 
+Note of 2027-01-01: [ADR-0035](0035-remove-snowluma-and-add-official-qq-bot.md) and [ADR-0042](0042-revise-and-retire-memories-without-erasing-history.md) also amend this record. The app lists below are those of the time of the decision: `snowluma` has left the repository, and `qq-bot`, `rss` and `youtube` have joined `packages/`.
+
 ## Context
 
 Earlier architecture decisions progressively decoupled Qiuyue from its initial QQ-only chatbot origins:

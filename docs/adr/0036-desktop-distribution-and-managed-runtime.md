@@ -1,5 +1,7 @@
 # Desktop distribution and cross-platform managed runtime
 
+> **Note of 2027-01-01:** [ADR-0039](0039-protect-local-credentials-with-a-vault.md) revises the startup flow below: for a profile with a credential vault, the management process holds back normal operations and auto-start until the vault is unlocked.
+
 ## Status
 
 Accepted. Builds on [ADR-0003](0003-separate-runtime-control-from-social-requests.md), [ADR-0020](0020-a-management-page-apart-from-the-daemon.md), and [ADR-0034](0034-digital-life-operating-system-architecture.md).

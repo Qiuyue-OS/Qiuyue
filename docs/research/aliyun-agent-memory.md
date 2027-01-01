@@ -2,6 +2,8 @@
 
 Reviewed: 2026-11-05. This document records checks against official documentation and design inferences, not an accepted architecture change. No cloud resources were created, paid services called, or project runtime data uploaded. Vendor capability descriptions are not treated as measured results for this project.
 
+Status: historical research. [ADR-0042](../adr/0042-revise-and-retire-memories-without-erasing-history.md) later withdrew permanent memory erasure: memories are weakened, retired, revised or restored, and keep their history. The explicit forgetting, deletion and deletion-propagation requirements below are therefore not current acceptance criteria.
+
 ## Assessment
 
 This assessment evaluates whether Alibaba Cloud's memory offerings can implement the **memory graph** discussed earlier. For that goal, **Polar Agent Memory in PolarDB for AI is worth considering as a graph candidate; the Mem0-compatible PolarDB Agent Memory service is better suited to an initial managed-retrieval experiment. A wholesale replacement of the project's Memory is not recommended at present.** Capabilities and prices from these two paths must not be conflated. Keep the local memory model and authoritative SQLite records, compare associative recall on the same examples first, and initially treat cloud structures as a rebuildable auxiliary layer.
