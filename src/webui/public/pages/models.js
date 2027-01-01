@@ -8,7 +8,7 @@ import { PiPanel, usePiAccounts } from '../pi-login.js';
 import { piCredential, piForModel, piModel, piProvider, piProviders } from '../pi-providers.js';
 import { DeepSeekPanel } from '../deepseek-oauth.js';
 import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSeek } from '../deepseek-session.js';
-import { addsModelCredentialUse, appModelEndpoint, searchRerankFormat } from '../credential-target.js';
+import { addsModelCredentialUse, appModelEndpoint } from '../credential-target.js';
 import { ContributedFields } from './apps/contributed-fields.js';
 import { useSection, useUnsavedChanges } from '../navigation.js';
 import { Icon } from '../icons.js';
@@ -752,7 +752,6 @@ function RerankSettings({ form, profiles, role }) {
           : t('Required. This endpoint does not inherit the embedding key.', '必填，此接口不会继承 Embedding 凭据。') })}
         ${chat ? field('candidates', t('Candidate memories', '候选记忆数'), { type: 'int', min: 4, max: 40, help: t('4–40 before selection.', '筛选前的候选数量，范围 4～40。') })
           : field('api', t('API format', '接口格式'), {
-            form: { ...form, get: key => searchRerankFormat(form.get(key)) },
             type: 'select', options: [['flat', t('Flat', '扁平格式')], ['nested', t('Nested', '嵌套格式')]],
             help: t('Flat uses query, documents and results at the top level. Nested uses input, parameters and output.results.',
               '扁平格式把 query、documents 和返回的 results 放在顶层。嵌套格式使用 input、parameters 和 output.results。'),

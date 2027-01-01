@@ -756,9 +756,7 @@ export function loadConfig(path: string): Config {
     if (!isPlainObject(raw.embedding.searchRerank)) throw new Error('embedding.searchRerank must be an object.');
     const search = { enabled: false, api: 'flat', url: '', model: '', apiKeyEnv: '', timeoutMs: 2_000, ...raw.embedding.searchRerank };
     if (typeof search.enabled !== 'boolean') throw new Error('embedding.searchRerank.enabled must be a boolean.');
-    // Accept the original names on input without rewriting the operator's file.
-    const api = search.api === 'standard' ? 'flat' : search.api === 'dashscope' ? 'nested' : search.api;
-    if (api !== 'flat' && api !== 'nested') {
+    if (search.api !== 'flat' && search.api !== 'nested') {
       throw new Error('embedding.searchRerank.api must be "flat" or "nested".');
     }
     if (!Number.isSafeInteger(search.timeoutMs) || search.timeoutMs <= 0) {
@@ -783,7 +781,7 @@ export function loadConfig(path: string): Config {
       throw new Error('embedding.searchRerank.apiKeyEnv must be an environment variable name.');
     }
     if (search.enabled) requireIndependentKey(search.apiKeyEnv, 'search reranking');
-    embedding.searchRerank = { ...search, api };
+    embedding.searchRerank = search;
   }
   const rerank = embedding.rerank!;
   for (const [key, value] of Object.entries({ enabled: rerank.enabled, disableThinking: rerank.disableThinking, generateDescriptions: rerank.generateDescriptions })) {

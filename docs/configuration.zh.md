@@ -316,7 +316,7 @@
 | 配置项 | 默认值 | 取值 | 作用 |
 | --- | --- | --- | --- |
 | `embedding.searchRerank.enabled` | `false` | 布尔值 | 开启。 |
-| `embedding.searchRerank.api` | `"flat"` | `flat`、`nested`（也接受别名 `standard`、`dashscope`） | 请求格式。 |
+| `embedding.searchRerank.api` | `"flat"` | `flat`、`nested` | 请求格式。 |
 | `embedding.searchRerank.url` | `""` | 完整的 HTTP/HTTPS 地址，开启时必填 | 重排接口。 |
 | `embedding.searchRerank.model` | `""` | 开启时必填 | 重排模型。 |
 | `embedding.searchRerank.apiKeyEnv` | `""` | 凭据名，开启时必填 | API 密钥。 |

@@ -316,7 +316,7 @@ Reorders the results of deliberate searches. Nothing is inherited from `embeddin
 | Key | Default | Values | Meaning |
 | --- | --- | --- | --- |
 | `embedding.searchRerank.enabled` | `false` | boolean | Turns it on. |
-| `embedding.searchRerank.api` | `"flat"` | `flat`, `nested` (`standard` and `dashscope` are accepted as aliases) | Request format. |
+| `embedding.searchRerank.api` | `"flat"` | `flat`, `nested` | Request format. |
 | `embedding.searchRerank.url` | `""` | full HTTP/HTTPS URL, required when enabled | Rerank endpoint. |
 | `embedding.searchRerank.model` | `""` | required when enabled | Rerank model. |
 | `embedding.searchRerank.apiKeyEnv` | `""` | credential name, required when enabled | API key. |

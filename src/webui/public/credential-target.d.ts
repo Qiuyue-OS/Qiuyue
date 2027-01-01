@@ -11,7 +11,6 @@ export function appModelEndpoint(raw: Record<string, any>, item: AppModelEntry):
   model: string;
 };
 export function addsModelCredentialUse(before: Config, after: Config, name: string, appModels: AppModelEntry[]): boolean;
-export function searchRerankFormat(api: string | undefined): string | undefined;
 
 export const CREDENTIAL_ENV_RE: RegExp;
 

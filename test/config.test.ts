@@ -372,14 +372,13 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     const search = load({ ...on, apiKeyEnv: 'EMBED_KEY', searchRerank: searchOn }).embedding;
     assert.deepEqual(search.searchRerank, { ...searchOn, api: 'flat', timeoutMs: 2000 });
     assert.equal(search.rerank?.enabled, false);
-    for (const [api, expected] of [['flat', 'flat'], ['nested', 'nested'], ['standard', 'flat'], ['dashscope', 'nested']]) {
+    for (const api of ['flat', 'nested']) {
       const searchRerank = { ...searchOn, api, timeoutMs: 3500 };
-      assert.deepEqual(load({ ...on, searchRerank }).embedding.searchRerank, { ...searchRerank, api: expected });
-      assert.equal(JSON.parse(readFileSync(path, 'utf8')).embedding.searchRerank.api, api);
+      assert.deepEqual(load({ ...on, searchRerank }).embedding.searchRerank, searchRerank);
     }
     assert.throws(() => load({ ...on, searchRerank: true }), /embedding\.searchRerank must be an object/);
     assert.throws(() => load({ ...on, searchRerank: { ...searchOn, enabled: 'yes' } }), /searchRerank\.enabled/);
-    for (const api of ['cohere', 'openai', '', null]) assert.throws(() => load({ ...on, searchRerank: { ...searchOn, api } }), /searchRerank\.api must be "flat" or "nested"/);
+    for (const api of ['cohere', 'openai', 'standard', 'dashscope', '', null]) assert.throws(() => load({ ...on, searchRerank: { ...searchOn, api } }), /searchRerank\.api must be "flat" or "nested"/);
     for (const url of [undefined, '', ' ', 'ftp://rerank.example/rerank', 'https://user:pass@rerank.example/rerank', 'https://rerank.example/rerank?k=1', 'https://rerank.example/rerank#x', ' https://rerank.example/rerank', 42]) {
       assert.throws(() => load({ ...on, searchRerank: { ...searchOn, url } }), /searchRerank\.url/);
     }

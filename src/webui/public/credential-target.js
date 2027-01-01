@@ -40,11 +40,6 @@ export function credentialTarget(id, manifest, tokenEnv, settings, providerKeys)
   return { field, fallback, effective, key: JSON.stringify([id, provider ?? '', override, fallback, effective]) };
 }
 
-// Drafts retain the spelling from disk. Compare and display the same formats as loadConfig.
-export function searchRerankFormat(api) {
-  return api === 'standard' ? 'flat' : api === 'dashscope' ? 'nested' : api;
-}
-
 const reservedModelKeys = new Set(['OPENAI_CHATGPT_OAUTH', 'DEEPSEEK_PLATFORM_OAUTH', 'QIUYUE_DSH_GRANT', 'QIUYUE_LOCAL_NO_AUTH',
   ...piProviders.map(item => item.apiKeyEnv)]);
 
@@ -87,7 +82,7 @@ export function addsModelCredentialUse(before, after, name, appModels = []) {
       embedding: embedding?.enabled && uses(embedding) ? embedding.baseUrl : null,
       rerank: rerank?.enabled && firstCredentialName(rerank.apiKeyEnv, embedding.apiKeyEnv, 'MODEL_API_KEY') === name
         ? rerank.baseUrl ?? embedding.baseUrl : null,
-      search: search?.enabled && search.apiKeyEnv === name ? JSON.stringify([searchRerankFormat(search.api) ?? 'flat', search.url]) : null,
+      search: search?.enabled && search.apiKeyEnv === name ? JSON.stringify([search.api ?? 'flat', search.url]) : null,
     };
   };
   const previous = endpoints(before);

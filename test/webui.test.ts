@@ -1027,7 +1027,7 @@ test('reranker checks use synthetic examples and the saved endpoint, protocol an
   const secretRevision = saved.body.revision;
   raw.embedding = { enabled: true, baseUrl, model: 'vector',
     rerank: { enabled: true, model: 'select', maxTokens: 123, temperature: 0.25 },
-    searchRerank: { enabled: true, url: baseUrl + '/rerank', api: 'dashscope', model: 'rank', apiKeyEnv: 'SEARCH_RERANK_TEST_KEY' } };
+    searchRerank: { enabled: true, url: baseUrl + '/rerank', api: 'nested', model: 'rank', apiKeyEnv: 'SEARCH_RERANK_TEST_KEY' } };
   const updated = await call('/api/config', { method: 'PUT', body: { raw, hash, secretRevision } });
   assert.equal(updated.status, 200);
   const probe = (role: string, patch = {}) => call('/api/test/rerank', { method: 'POST',
