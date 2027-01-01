@@ -76,8 +76,8 @@ jobs:
         run: |
           npm run website:build
           npm run website:check
-          node --import tsx --test test/website.test.ts test/website-guides.test.ts
-          node --test test/website-publish.test.mjs
+          npm run test:website
+          node --test test/website/website-publish.test.mjs
       - name: Write generated assets to the Pages source if changed
         id: commit
         env:

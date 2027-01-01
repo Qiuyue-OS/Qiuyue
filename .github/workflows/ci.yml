@@ -24,9 +24,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           npm run website:check
-          node --test test/website-publish.test.mjs
+          node --test test/website/website-publish.test.mjs
       - run: npm run check
-      - run: npm test
+      - run: npm run test:all
         timeout-minutes: 10
       - run: npm run build
       - run: npm run test:built-prompts

@@ -29,7 +29,7 @@ nvm use
 npm ci
 npm run check:release
 npm run check
-npm test
+npm run test:all
 npm run build
 npm run test:built-prompts
 npm run build:apps
@@ -44,12 +44,12 @@ CI runs on Linux and Windows. It also runs these checks, which you need locally 
 
 | Changed | Command |
 | --- | --- |
-| `website/`, `scripts/website-guides/` or the website scripts | `npm run website:check` and `node --test test/website-publish.test.mjs` |
+| `website/`, `scripts/website-guides/` or the website scripts | `npm run website:check` and `node --test test/website/website-publish.test.mjs` |
 | `desktop/src-tauri/` | `cargo test --manifest-path desktop/src-tauri/Cargo.toml` (see the [desktop prerequisites](desktop/README.md#local-development)) |
 
 All first-party chat and online-life apps live under `packages/` (MIT-licensed, zero isolated runtime dependencies), are type-checked by `npm run check`, bundled by `npm run build:apps`, and installed locally into `apps/` with `npm run app:install -- <id...>`. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/apps.md`](docs/apps.md) for external third-party apps built on `@qiuyue-os/app-sdk`.
 
-Run tests relevant to your change before the full checks. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.
+For daily checks, `npm test` runs the Kernel and App SDK suites. Run the affected suite with `npm run test:apps`, `test:integration`, `test:webui`, `test:desktop`, `test:release`, or `test:website`. For one package, use `node --import tsx --test "packages/telegram/test/**/*.test.ts"` with its directory name. CI runs all TypeScript suites together with `npm run test:all`. The compiled prompt, website publishing and Rust checks remain separate. If you cannot complete a check, state the command, reason, and impact in the PR. Update generated API catalogs through the repository's synchronization scripts and check for unrelated changes.
 
 ## Codex PR review
 

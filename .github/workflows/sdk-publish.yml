@@ -63,7 +63,7 @@ jobs:
         run: npm run build:sdk
 
       - name: Test @qiuyue-os/app-sdk package
-        run: ./node_modules/.bin/tsx --test test/app-sdk-package.test.ts
+        run: ./node_modules/.bin/tsx --test test/sdk/app-sdk-package.test.ts
 
       - name: Check whether SDK version is already published on npm
         id: check_npm

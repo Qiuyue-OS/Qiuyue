@@ -1,0 +1,480 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createModels, fauxAssistantMessage as answer, type Model } from '@earendil-works/pi-ai';
+import { config, createTools, fixture, makeTestAppInstance, qqEvent } from '../helpers/runtime.js';
+import { PiBrain } from '../../src/brain.js';
+import { loadConfig } from '../../src/config.js';
+import { contextRecordId, persistableMessage, TokenMeter } from '../../src/context.js';
+import { deflateSync } from 'node:zlib';
+import { mediaSeconds, mediaTokens, mp3Seconds, mp4Seconds, pdfPages, type MediaContent } from '../../src/media.js';
+import { AppHost, createAppInstance } from '../../src/app-host.js';
+import { defineApp, type MediaLocation } from '../../src/app-sdk.js';
+import { loadExternalAppModule } from '../../src/app-loader.js';
+import type { SocialAdapter } from '../../src/platform.js';
+import { Store } from '../../src/store.js';
+import { clock, loadEventMedia, stillViewer, watchEventMedia, watchedLabel, watchVideoStills, type ThoughtContext, type ToolMedia } from '../../src/tool-runtime.js';
+import { cutVideo, videoStills, type StillTaker, type VideoInput, type VideoCutter } from '../../src/media-cut.js';
+import { foldImages } from '../../src/context.js';
+import { labelsEventMedia } from '../../src/media.js';
+import type { publicFetch } from '../../src/web.js';
+import { spawnSync } from 'node:child_process';
+import http from 'node:http';
+import { once } from 'node:events';
+
+/** A constant-rate MPEG-1 Layer III stream at 44.1 kHz: `rate` is the header's bit-rate index, 9 for 128 kbit/s and 5 for 64. */
+function mp3(frames: number, rate = 9, lead: number[] = []): Buffer {
+  const kbps = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128][rate]!;
+  const frame = Buffer.alloc(Math.floor(144_000 * kbps / 44_100)); frame.set([0xff, 0xfb, rate << 4, 0]);
+  return Buffer.concat([Buffer.from(lead), ...Array.from({ length: frames }, () => frame)]);
+}
+function box(type: string, ...content: Buffer[]): Buffer {
+  const body = Buffer.concat(content); const head = Buffer.alloc(8); head.writeUInt32BE(body.length + 8); head.write(type, 4, 'latin1');
+  return Buffer.concat([head, body]);
+}
+/** An MP4 that says how long it plays and holds nothing to play. */
+function mp4(timescale: number, duration: number, wide = false): Buffer {
+  const header = Buffer.alloc(wide ? 112 : 100);
+  if (wide) { header[0] = 1; header.writeUInt32BE(timescale, 20); header.writeBigUInt64BE(BigInt(duration), 24); }
+  else { header.writeUInt32BE(timescale, 12); header.writeUInt32BE(duration, 16); }
+  return Buffer.concat([box('ftyp', Buffer.from('isom\0\0\x02\0', 'latin1')), box('mdat', Buffer.alloc(64)), box('moov', box('mvhd', header))]);
+}
+const VOICE = mp3(100);
+const voiceSource = (overrides: Partial<ToolMedia> = {}): ToolMedia => ({ kind: 'voice', load: async () => ({ data: VOICE, mimeType: 'audio/mpeg' }), ...overrides });
+const limits = { maxMediaBytes: 1_000_000, maxMediaSeconds: 60 };
+
+test('how long audio and video play is read from their own bytes', () => {
+  // 100 frames of 1152 samples at 44.1 kHz play 2.61 seconds.
+  assert.ok(Math.abs(mp3Seconds(VOICE)! - 2.61) < 0.02);
+  // An encoder's first frame may hold information at another rate; the audio's rate is the second frame's.
+  const led = Buffer.concat([mp3(1, 5), VOICE]);
+  assert.ok(Math.abs(mp3Seconds(led)! - 2.62) < 0.03);
+  // An ID3v2 tag gives its own length and is stepped over, whatever its bytes look like.
+  const tagged = Buffer.concat([Buffer.from([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 20]), Buffer.alloc(20, 0xff), VOICE]);
+  assert.ok(Math.abs(mp3Seconds(tagged)! - 2.61) < 0.02);
+  assert.equal(mp3Seconds(Buffer.from('not audio at all')), undefined);
+  assert.equal(mp4Seconds(mp4(1000, 5016)), 5.016);
+  assert.equal(mp4Seconds(mp4(600, 12_000, true)), 20);
+  assert.equal(mp4Seconds(Buffer.from('not a movie')), undefined);
+  assert.equal(mp4Seconds(box('moov', Buffer.alloc(4))), undefined);
+  assert.equal(mediaSeconds(mp4(1000, 5016), 'video/mp4'), 5.016);
+  assert.equal(mediaSeconds(VOICE, 'audio/ogg'), undefined);
+});
+
+test('media is fetched within the operator\'s limits and comes back as the block a model perceives', async () => {
+  const voice = await loadEventMedia(limits, voiceSource());
+  assert.deepEqual({ ...voice, data: '' }, { type: 'media', mimeType: 'audio/mpeg', data: '', seconds: 2.6 });
+  assert.equal(voice.data, VOICE.toString('base64'));
+  // What the platform says of the length is believed before the bytes are asked.
+  assert.equal((await loadEventMedia(limits, voiceSource({ seconds: 7 }))).seconds, 7);
+  assert.equal((await loadEventMedia(limits, voiceSource({ load: async () => ({ data: Buffer.alloc(100), mimeType: 'audio/ogg' }) }))).seconds, undefined);
+  // Anything a platform already says is too large or too long is refused before a byte is fetched.
+  let fetched = 0; const counted = (overrides: Partial<ToolMedia>) => voiceSource({ load: async () => { fetched++; return { data: VOICE, mimeType: 'audio/mpeg' }; }, ...overrides });
+  await assert.rejects(loadEventMedia(limits, counted({ bytes: 2_000_000 })), /This voice is 2\.0 MB; at most 1\.0 MB can be perceived/);
+  await assert.rejects(loadEventMedia(limits, counted({ seconds: 600 })), /This voice runs 600s; at most 60s can be perceived/);
+  await assert.rejects(loadEventMedia(limits, counted({ missingReason: 'The voice message has no readable file.' })), /no readable file/);
+  assert.equal(fetched, 0);
+  await assert.rejects(loadEventMedia({ ...limits, maxMediaBytes: 1000 }, voiceSource()), /at most 0\.0 MB/);
+  await assert.rejects(loadEventMedia({ ...limits, maxMediaSeconds: 2 }, voiceSource()), /runs 3s; at most 2s/);
+  await assert.rejects(loadEventMedia(limits, voiceSource({ load: async () => ({ data: VOICE, mimeType: 'application/octet-stream' }) })), /Unsupported media format: application\/octet-stream/);
+});
+
+/** A thinking process with a minimal voice-media App whose model answers from the fixture's script as declared by `model`. */
+function listening(model: Partial<Model<any>>, social: SocialAdapter) {
+  const voiceApp = defineApp({
+    id: 'voice-fixture',
+    apiVersion: 3,
+    setup(ctx) {
+      ctx.media(event => {
+        const message = (event.payload as { message?: { type?: string; data?: { file?: string } }[] } | null)?.message ?? [];
+        return message.filter(seg => seg?.type === 'record').map(seg => ({
+          kind: 'voice' as const,
+          load: async () => {
+            const out = await social.execute('get_record', { file: seg.data?.file, out_format: 'mp3' }) as { base64?: string };
+            return { data: Buffer.from(out.base64 ?? '', 'base64'), mimeType: 'audio/mpeg' };
+          },
+        }));
+      });
+    },
+  });
+  const f = fixture(social, undefined, undefined, (store, _cfg, { host }) => [
+    makeTestAppInstance(voiceApp, { store, host }),
+  ]);
+  const models = createModels(); models.setProvider(f.faux.provider);
+  let brain!: PiBrain;
+  const tools = createTools(f.cfg, f.store, social, () => brain.thought, undefined, f.plugins);
+  const restart = () => brain = new PiBrain(f.cfg, f.store, tools, { model: { ...f.faux.getModel(), ...model } as Model<any>, stream: (_target: any, context: any, options: any) => models.streamSimple(f.faux.getModel(), context, { ...options, cacheRetention: 'none' }) });
+  restart();
+  const said = (file: string) => f.store.receive(qqEvent({ key: `qq:voice:${file}`, kind: 'message', at: Date.now(), text: '[voice 0]', groupId: 100, actorId: 7, payload: { message: [{ type: 'record', data: { file, url: 'https://example.com/voice' } }] } }, f.store))!;
+  return { cfg: f.cfg, store: f.store, faux: f.faux, tools, said, get brain() { return brain; } };
+}
+const hearing = { api: 'google-generative-ai', input: ['text', 'image', 'audio'] } as unknown as Partial<Model<any>>;
+const converting = () => {
+  const converted: unknown[] = [];
+  const social: SocialAdapter = { execute: async (action, args) => { if (action !== 'get_record') return { message_id: -1 }; converted.push(args.file); return { base64: VOICE.toString('base64') }; } };
+  return { social, converted };
+};
+
+test('a model that takes audio hears a voice message with the line that brought it, and hears it again when asked', async () => {
+  const { social, converted } = converting(); const f = listening(hearing, social);
+  try {
+    const voice = f.said('spoken.amr');
+    let read: any[] = [];
+    f.faux.setResponses([context => { read = structuredClone(context.messages.findLast(message => message.role === 'user' && Array.isArray(message.content))!.content as any[]); return answer('Quiet'); }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.deepEqual(converted, ['spoken.amr']);
+    assert.match(read[0].text, /\[voice 0\]/);
+    const at = read.findIndex(block => block.type === 'image');
+    assert.match(read[at - 1].text, /^The following is voice 0 from #[0-9a-f]+$/);
+    // The inline carriage sends audio as the inline data an image is, under its own type.
+    assert.deepEqual(read[at], { type: 'image', data: VOICE.toString('base64'), mimeType: 'audio/mpeg' });
+    const kept = JSON.stringify(f.brain.agent.state.messages);
+    assert.ok(!kept.includes(VOICE.toString('base64')));
+    assert.match(kept, /\[Folded when the thought ended; it was 3s audio; view_event_media brings it back\]/);
+    const played = await f.tools.current().find(tool => tool.name === 'view_event_media')!.execute('again', { id: voice.id });
+    assert.deepEqual(played.content, [{ type: 'text', text: `Voice 0 from event ${voice.id}` }, { type: 'media', mimeType: 'audio/mpeg', data: VOICE.toString('base64'), seconds: 2.6 }]);
+    await assert.rejects(f.tools.current().find(tool => tool.name === 'view_event_media')!.execute('none', { id: voice.id, index: 1 }), /no voice message, audio, video, or document at this index/);
+  } finally { f.store.close(); }
+});
+
+test('voice messages beyond the limit wait to be asked for, and a model that takes no audio fetches none', async () => {
+  const { social, converted } = converting(); const f = listening(hearing, social);
+  try {
+    f.cfg.limits.maxMedia = 1;
+    f.said('first.amr'); f.said('second.amr');
+    let text = '';
+    f.faux.setResponses([context => { text = JSON.stringify(context.messages); return answer('Quiet'); }]);
+    await f.brain.run(f.store.claim(10)!);
+    assert.deepEqual(converted, ['first.amr']);
+    assert.match(text, /voice 0 from #[0-9a-f]+ was not loaded; use view_event_media to hear it/);
+  } finally { f.store.close(); }
+  const deaf = converting(); const g = listening({}, deaf.social);
+  try {
+    g.said('unheard.amr');
+    let text = '';
+    g.faux.setResponses([context => { text = JSON.stringify(context.messages); return answer('Quiet'); }]);
+    await g.brain.run(g.store.claim(10)!);
+    assert.deepEqual(deaf.converted, []);
+    assert.match(text, /\[voice 0\]/);
+    assert.ok(!text.includes('The following is voice'));
+    // The tool is declared whatever the model takes, so changing models does not begin the working context afresh.
+    assert.ok(g.tools.current().some(tool => tool.name === 'view_event_media'));
+  } finally { g.store.close(); }
+});
+
+test('the bytes of media are never archived, and a measured context holding media stays measured', () => {
+  const media: MediaContent = { type: 'media', mimeType: 'audio/mpeg', data: VOICE.toString('base64'), seconds: 2.6 };
+  const observation = { role: 'observation', batchId: 'b', eventIds: [], lifeOnly: false, content: [{ type: 'text', text: 'New' }, { type: 'text', text: 'The following is voice 0 from #abc123' }, media], timestamp: 1 } as never;
+  const result = { role: 'toolResult', toolCallId: 'c', toolName: 'hear', content: [{ type: 'text', text: 'A recording' }, media], details: { secret: 1 }, isError: false, timestamp: 2 } as never;
+  const saved = JSON.stringify([persistableMessage(observation), persistableMessage(result)]);
+  assert.ok(!saved.includes(media.data));
+  assert.match(saved, /it was 3s audio; view_event_media brings it back\]/);
+  assert.match(saved, /\[Folded when the thought ended; it was 3s audio\]/);
+  assert.ok(!saved.includes('secret'));
+  // A record is known by what is saved of it, so the message in memory and the one restored share an ID.
+  assert.equal(contextRecordId(observation), contextRecordId(persistableMessage(observation)));
+  const plain = { role: 'observation', batchId: 'b', eventIds: [], lifeOnly: false, content: [{ type: 'text', text: 'New' }], timestamp: 1 } as never;
+  assert.equal(persistableMessage(plain), plain);
+  const meter = new TokenMeter(); const usage = { input: 900, cacheRead: 0, cacheWrite: 0, output: 100, totalTokens: 1000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+  const system = { role: 'system', content: 'Instructions', timestamp: 0 } as never;
+  meter.observe([system, observation], { role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage, stopReason: 'stop', timestamp: 3 } as never, 'route');
+  assert.equal(meter.measure([system, observation, { role: 'assistant', content: [{ type: 'text', text: 'ok' }], usage, stopReason: 'stop', timestamp: 3 } as never], 'route').basis, 'usage');
+  // Other bytes are another surface.
+  const other = { ...(observation as any), content: [{ type: 'text', text: 'New' }, { type: 'text', text: 'The following is voice 0 from #abc123' }, { ...media, data: mp3(50).toString('base64') }] } as never;
+  assert.equal(meter.measure([system, other], 'route').basis, 'estimate');
+});
+
+test('media limits are set by the operator, and no voice messages unasked is a valid choice', () => {
+  const example = fileURLToPath(new URL('../../config.example.json', import.meta.url));
+  const loaded = loadConfig(example);
+  assert.deepEqual([loaded.limits.maxMedia, loaded.limits.maxMediaBytes, loaded.limits.maxMediaSeconds, loaded.limits.maxVideoStills], [4, 12_000_000, 300, 16]);
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-media-config-'));
+  try {
+    const base = JSON.parse(readFileSync(example, 'utf8')); writeFileSync(join(dir, base.personaFile), 'Qiuyue');
+    const withLimits = (limits: Record<string, number>) => { const path = join(dir, 'config.json'); writeFileSync(path, JSON.stringify({ ...base, limits })); return loadConfig(path).limits; };
+    assert.equal(withLimits({ maxMedia: 0 }).maxMedia, 0);
+    assert.throws(() => withLimits({ maxMedia: -1 }), /maxMedia must be a non-negative integer/);
+    // A configuration written before stills had a limit of their own gets the default, whatever its maxImages; none at all is a valid choice.
+    assert.equal(withLimits({ maxImages: 8 }).maxVideoStills, 16);
+    assert.equal(withLimits({ maxVideoStills: 0 }).maxVideoStills, 0);
+    assert.throws(() => withLimits({ maxVideoStills: 2.5 }), /maxVideoStills must be a non-negative integer/);
+    assert.throws(() => withLimits({ maxMediaBytes: 0 }), /maxMediaBytes must be a positive integer/);
+    assert.throws(() => withLimits({ maxMediaSeconds: 1.5 }), /maxMediaSeconds must be a positive integer/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+/** A PDF with a page tree of `pages` pages, written in the clear or inside a compressed object stream as newer writers do. */
+function pdf(pages: number, compressed = false): Buffer {
+  const tree = `<< /Type /Pages /Kids [${Array.from({ length: pages }, (_, index) => `${index + 3} 0 R`).join(' ')}] /Count ${pages} >>`;
+  if (!compressed) return Buffer.from(`%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n${tree}\nendobj\n%%EOF\n`, 'latin1');
+  const stream = deflateSync(Buffer.from(`2 0 ${tree}`, 'latin1'));
+  return Buffer.concat([Buffer.from(`%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n5 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /FlateDecode /Length ${stream.length} >>\nstream\n`, 'latin1'), stream, Buffer.from('\nendstream\nendobj\n%%EOF\n', 'latin1')]);
+}
+
+test('the pages of a PDF are counted from its page tree, in the clear or in a compressed object stream', () => {
+  assert.equal(pdfPages(pdf(1)), 1);
+  // The list of a node's kids stands between its type and its count, however long it is.
+  assert.equal(pdfPages(pdf(400)), 400);
+  assert.equal(pdfPages(pdf(95, true)), 95);
+  assert.equal(pdfPages(Buffer.from('%PDF-1.7 with nothing readable in it')), undefined);
+  // An outline's count belongs to another dictionary and is not taken for pages.
+  assert.equal(pdfPages(Buffer.from('<< /Type /Outlines /Count 900 >>\n<< /Type /Pages /Count 3 /Kids [] >>', 'latin1')), 3);
+});
+
+test('a PDF is read by the page, and one that would crowd the context is refused', async () => {
+  const document = (pages: number, overrides: Partial<ToolMedia> = {}): ToolMedia => ({ kind: 'document', load: async () => ({ data: pdf(pages), mimeType: 'application/pdf' }), ...overrides });
+  const read = await loadEventMedia(limits, document(12));
+  assert.deepEqual({ ...read, data: '' }, { type: 'media', mimeType: 'application/pdf', data: '', pages: 12 });
+  assert.equal(mediaTokens(read), 12 * 1100 + 8);
+  // What is fetched must be what the message said it was.
+  await assert.rejects(loadEventMedia(limits, document(1, { kind: 'video' })), /Unsupported media format: application\/pdf/);
+  await assert.rejects(loadEventMedia(limits, document(1, { load: async () => ({ data: VOICE, mimeType: 'audio/mpeg' }) })), /Unsupported media format: audio\/mpeg/);
+  await assert.rejects(loadEventMedia({ ...limits, contextTokens: 200_000 }, document(100)), /This document would take about 110008 tokens, more than a quarter of the context/);
+  assert.equal((await loadEventMedia({ ...limits, contextTokens: 500_000 }, document(100))).pages, 100);
+});
+
+/** A video whose address its platform gives when asked, on a public address that need not be looked up. */
+function locatedVideo(where: Partial<MediaLocation>, media: Partial<ToolMedia> = {}) {
+  const asked: number[] = [];
+  const source: ToolMedia = { kind: 'video', locate: async () => { asked.push(Date.now()); return { url: 'https://8.8.8.8/clip.mp4', mimeType: 'video/mp4', headers: { Referer: 'https://example.com/' }, ...where }; }, ...media };
+  return { source, asked };
+}
+function videoTools(fetchError?: string) {
+  const fetched: { url: string; headers?: Record<string, string>; maxBytes: number }[] = [];
+  const fetchUrl = (async (url: string, options: Parameters<typeof publicFetch>[1]) => {
+    fetched.push({ url, ...(options.headers ? { headers: options.headers } : {}), maxBytes: options.maxBytes });
+    if (fetchError) throw new Error(fetchError);
+    return { data: mp4(1000, 4000), type: 'application/octet-stream', url };
+  }) as typeof publicFetch;
+  const cuts: { url: string; from: number; seconds: number; maxBytes: number; headers?: Record<string, string> }[] = [];
+  const cut: VideoCutter = async (source, from, seconds, maxBytes) => { cuts.push({ url: source.url, from, seconds, maxBytes, ...(source.headers ? { headers: source.headers } : {}) }); return { data: mp4(1000, seconds * 1000), seconds }; };
+  return { fetched, fetchUrl, cuts, cut };
+}
+
+test('a video whose address is known is fetched whole within the limits, and otherwise watched in parts as long as they allow', async () => {
+  const limits = { maxMediaBytes: 1_000_000, maxMediaSeconds: 60 };
+  const { fetched, fetchUrl, cuts, cut } = videoTools();
+  // Within the limits it is fetched whole, with the headers its host asks for and under the type its platform gave.
+  const whole = await watchEventMedia(limits, locatedVideo({ seconds: 4, bytes: 500_000 }).source, { fetchUrl, cut });
+  assert.equal(whole.part, undefined); assert.equal(whole.media.mimeType, 'video/mp4'); assert.equal(whole.media.seconds, 4);
+  assert.deepEqual(fetched, [{ url: 'https://8.8.8.8/clip.mp4', headers: { Referer: 'https://example.com/' }, maxBytes: 1_000_000 }]); assert.equal(cuts.length, 0);
+  // Longer than the limit, a part is as long as the limit allows, and the last one stops at the end.
+  const first = await watchEventMedia(limits, locatedVideo({ seconds: 150, bytes: 900_000 }).source, { fetchUrl, cut });
+  assert.deepEqual(first.part, { from: 0, to: 60, of: 150 }); assert.equal(first.media.seconds, 60);
+  assert.deepEqual(cuts.at(-1), { url: 'https://8.8.8.8/clip.mp4', from: 0, seconds: 60, maxBytes: 1_000_000, headers: { Referer: 'https://example.com/' } });
+  const last = await watchEventMedia(limits, locatedVideo({ seconds: 150, bytes: 900_000 }).source, { from: 120, fetchUrl, cut });
+  assert.deepEqual(last.part, { from: 120, to: 150, of: 150 }); assert.equal(cuts.at(-1)!.seconds, 30);
+  // A short video at a rate that would carry a part past the byte limit is cut shorter: 4 MB in 40 s leaves 9 s for 0.9 MB.
+  const dense = await watchEventMedia(limits, locatedVideo({ seconds: 40, bytes: 4_000_000 }).source, { fetchUrl, cut });
+  assert.deepEqual(dense.part, { from: 0, to: 9, of: 40 });
+  // What the platform said when listing it stands in for what the address does not say.
+  await watchEventMedia(limits, locatedVideo({}, { seconds: 90 }).source, { fetchUrl, cut });
+  assert.deepEqual(cuts.at(-1)!.seconds, 60);
+  assert.equal(fetched.length, 1, 'nothing over the limits is fetched whole');
+  // A video larger than it said is cut instead.
+  const oversized = videoTools('The response exceeds the size limit.');
+  assert.deepEqual((await watchEventMedia(limits, locatedVideo({ seconds: 30 }).source, { fetchUrl: oversized.fetchUrl, cut: oversized.cut })).part, { from: 0, to: 30, of: 30 });
+  assert.equal(oversized.fetched.length, 1); assert.equal(oversized.cuts.length, 1);
+  const failing = videoTools('HTTP 404');
+  await assert.rejects(watchEventMedia(limits, locatedVideo({ seconds: 30 }).source, { fetchUrl: failing.fetchUrl, cut: failing.cut }), /HTTP 404/); assert.equal(failing.cuts.length, 0);
+  // Refused before anything is cut: a point past the end, a local address, and a type no model takes.
+  const before = cuts.length;
+  await assert.rejects(watchEventMedia(limits, locatedVideo({ seconds: 150 }).source, { from: 150, fetchUrl, cut }), /is 2:30 long; from must be under 150/);
+  await assert.rejects(watchEventMedia(limits, locatedVideo({ url: 'http://127.0.0.1/clip.mp4', seconds: 600 }).source, { fetchUrl, cut }), /local, private network/);
+  await assert.rejects(watchEventMedia(limits, locatedVideo({ mimeType: 'application/x-mpegurl', seconds: 600 }).source, { fetchUrl, cut }), /Unsupported media format/);
+  await assert.rejects(watchEventMedia(limits, locatedVideo({ seconds: 150 }, { missingReason: 'The video is gone.' }).source, { fetchUrl, cut }), /The video is gone/);
+  assert.equal(cuts.length, before);
+  // Media its platform hands over whole is taken whole, and a voice message has no point to start from.
+  await assert.rejects(watchEventMedia(limits, voiceSource(), { from: 5 }), /perceived whole; from applies to a long video/);
+  assert.equal((await watchEventMedia(limits, voiceSource())).media.seconds, 2.6);
+  // Audio that can only be located is fetched whole like any other.
+  const heard = await loadEventMedia(limits, { kind: 'audio', locate: async () => ({ url: 'https://8.8.8.8/song.mp3', mimeType: 'audio/mpeg' }) }, undefined, (async (url: string) => ({ data: VOICE, type: '', url })) as typeof publicFetch);
+  assert.equal(heard.mimeType, 'audio/mpeg'); assert.equal(heard.seconds, 2.6);
+});
+
+test('a part of a long video says where it lies and where the next begins, and can be brought back when folded', () => {
+  assert.equal(clock(65), '1:05'); assert.equal(clock(3729), '1:02:09'); assert.equal(clock(0), '0:00');
+  assert.equal(watchedLabel({ kind: 'video' }, 0, 'e1'), 'Video 0 from event e1');
+  assert.equal(watchedLabel({ kind: 'video' }, 0, 'e1', { from: 0, to: 300, of: 1099 }), 'Video 0 from event e1, 0:00 to 5:00 of 18:19; from=300 continues');
+  assert.equal(watchedLabel({ kind: 'video' }, 0, 'e1', { from: 900, to: 1099, of: 1099 }), 'Video 0 from event e1, 15:00 to 18:19 of 18:19, to its end');
+  assert.equal(watchedLabel({ kind: 'video' }, 1, 'e1', { from: 60, to: 120.4 }), 'Video 1 from event e1, 1:00 to 2:00; from=120 continues if it goes on');
+  assert.ok(labelsEventMedia(watchedLabel({ kind: 'video' }, 0, 'e1', { from: 0, to: 300, of: 1099 })));
+  const folded = persistableMessage({ role: 'toolResult', toolCallId: 'c', toolName: 'view_event_media', isError: false, timestamp: 0, content: [
+    { type: 'text', text: watchedLabel({ kind: 'video' }, 0, 'e1', { from: 300, to: 600, of: 1099 }) }, { type: 'media', mimeType: 'video/mp4', data: 'AAAA', seconds: 300 } as never,
+  ] } as never) as { content: { text: string }[] };
+  assert.deepEqual(folded.content.map(block => block.text), ['Video 0 from event e1, 5:00 to 10:00 of 18:19; from=600 continues', '[Folded when the thought ended; it was 300s video; view_event_media brings it back]']);
+});
+
+const ffmpeg = spawnSync('ffmpeg', ['-version']).status === 0;
+/** Twenty seconds of a 720p test pattern with a tone, made once by ffmpeg. */
+let made: Buffer | undefined;
+function testMovie(): Buffer {
+  if (made) return made;
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-movie-'));
+  try {
+    const result = spawnSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', 'testsrc=size=1280x720:rate=10', '-f', 'lavfi', '-i', 'sine=frequency=440', '-t', '20', '-c:v', 'mpeg4', '-b:v', '400k', '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', '-y', join(dir, 'movie.mp4')]);
+    assert.equal(result.status, 0, String(result.stderr));
+    return made = readFileSync(join(dir, 'movie.mp4'));
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+/** Width and height from a JPEG's frame header. */
+function jpegSize(data: Buffer): [number, number] | undefined {
+  for (let at = 2; at + 9 < data.length;) {
+    const marker = data[at + 1]!;
+    if (marker >= 0xc0 && marker <= 0xc2) return [data.readUInt16BE(at + 7), data.readUInt16BE(at + 5)];
+    at += 2 + data.readUInt16BE(at + 2);
+  }
+}
+test('ffmpeg cuts a part of a video read over HTTP by range, within the byte limit, and reads nothing but the network', { skip: !ffmpeg && 'ffmpeg is not installed' }, async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-cut-'));
+  const source = join(dir, 'source.mp4');
+  const movie = testMovie(); writeFileSync(source, movie);
+  const requests: { range?: string; referer?: string }[] = [];
+  const server = http.createServer((request, response) => {
+    requests.push({ ...(request.headers.range ? { range: request.headers.range } : {}), ...(request.headers.referer ? { referer: request.headers.referer } : {}) });
+    const range = /bytes=(\d+)-(\d*)/.exec(request.headers.range ?? '');
+    if (!range) { response.writeHead(200, { 'Content-Type': 'video/mp4', 'Content-Length': movie.length, 'Accept-Ranges': 'bytes' }); response.end(movie); return; }
+    const start = Number(range[1]); const end = range[2] ? Number(range[2]) : movie.length - 1;
+    response.writeHead(206, { 'Content-Type': 'video/mp4', 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${movie.length}`, 'Accept-Ranges': 'bytes' });
+    response.end(movie.subarray(start, end + 1));
+  });
+  server.listen(0, '127.0.0.1'); await once(server, 'listening');
+  t.after(async () => { await new Promise<void>(resolve => server.close(() => resolve())); rmSync(dir, { recursive: true, force: true }); });
+  const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/source.mp4`;
+  const part = await cutVideo({ url, headers: { Referer: 'https://example.com/' } }, 8, 6, 10_000_000);
+  assert.ok(Math.abs(part.seconds - 6) < 1, `a part of ${part.seconds}s`);
+  assert.equal(mp4Seconds(part.data), part.seconds);
+  assert.ok(requests.some(request => request.referer === 'https://example.com/'));
+  assert.ok(requests.some(request => request.range && request.range !== 'bytes=0-'), 'the part is read by range');
+  // A part that would pass the byte limit ends early, a little under it.
+  const capped = await cutVideo({ url }, 0, 20, 600_000);
+  assert.ok(capped.data.length <= 600_000 && capped.seconds < 15, `${capped.data.length} bytes, ${capped.seconds}s`);
+  // Only the network is read, a header cannot carry another, and a cut can be called off.
+  await assert.rejects(cutVideo({ url: `file://${source}` }, 0, 1, 1_000_000), /HTTP or HTTPS/);
+  await assert.rejects(cutVideo({ url, headers: { Referer: 'a\r\nX-Injected: b' } }, 0, 1, 1_000_000), /malformed/);
+  await assert.rejects(cutVideo({ url }, 0, 6, 1_000_000, AbortSignal.abort()), error => error instanceof Error && error.name === 'AbortError');
+  // Stills are sought one by one, no larger than 768 pixels a side, and a point past the end gives none.
+  const stills = await videoStills({ url, headers: { Referer: 'https://example.com/' } }, { start: 2.5, every: 7, count: 4 });
+  assert.deepEqual(stills.map(still => still.at), [2.5, 9.5, 16.5]);
+  for (const still of stills) { assert.deepEqual([...still.data.subarray(0, 2)], [0xff, 0xd8]); assert.deepEqual(jpegSize(still.data), [768, 432]); }
+  assert.deepEqual((await videoStills({ data: movie }, { start: 5, every: 10, count: 1 })).map(still => [still.at, jpegSize(still.data)]), [[5, [768, 432]]]);
+  await assert.rejects(videoStills({ url: `file://${source}` }, { start: 1, every: 1, count: 1 }), /HTTP or HTTPS/);
+});
+
+test('an external app lists the media in what it recorded and nowhere else, and a malformed listing is logged rather than thrown', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-media-app-')); const store = new Store(':memory:');
+  const appDir = join(dir, 'apps', 'clips');
+  mkdirSync(appDir, { recursive: true });
+  writeFileSync(join(appDir, 'app.json'), JSON.stringify({ id: 'clips', apiVersion: 3, name: 'Clips', version: '1.0.0' }));
+  writeFileSync(join(appDir, 'index.mjs'), `export default { id: 'clips', apiVersion: 3, setup(ctx) {
+    ctx.media(event => event.payload.result.broken ? [{ kind: 'film' }] : [{ kind: 'video', seconds: 90, locate: async signal => ({ url: 'https://8.8.8.8/' + event.payload.result.name, mimeType: 'video/mp4', headers: { live: String(!signal.aborted) } }) }]);
+  } };`);
+  const loaded = await loadExternalAppModule('clips', appDir, AbortSignal.timeout(5000));
+  const host = new AppHost();
+  const instance = await createAppInstance({
+    definition: loaded.definition,
+    instanceId: 'clips',
+    settings: {},
+    directory: appDir,
+    dataDirectory: join(dir, 'data', 'clips'),
+    store,
+    credential: () => undefined,
+    host,
+    onCleanup: loaded.cleanup,
+  });
+  await instance.start();
+  host.install([instance]);
+  t.after(async () => { await host.stop().catch(() => {}); store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const recorded = (kind: string, result: Record<string, unknown>) => store.receive({ key: crypto.randomUUID(), kind, at: Date.now(), text: '', payload: { result } }, true)!;
+  const own = recorded('app:clips:reading', { name: 'one.mp4' });
+  const [clip, ...more] = host.media(own);
+  assert.equal(more.length, 0); assert.equal(clip!.kind, 'video'); assert.equal(clip!.seconds, 90); assert.equal(clip!.load, undefined);
+  assert.deepEqual(await clip!.locate!(), { url: 'https://8.8.8.8/one.mp4', mimeType: 'video/mp4', headers: { live: 'true' } });
+  assert.deepEqual(host.media(recorded('app:other:reading', { name: 'two.mp4' })), []);
+  assert.deepEqual(host.media(recorded('app:clips:reading', { broken: true })), []);
+  assert.match(JSON.stringify(store.logs(5).filter(entry => entry.kind === 'app_log')), /media must return .*items with a kind and .*load or locate function/);
+  // Media an app listed is not fetched once that app has stopped.
+  await instance.stop();
+  await assert.rejects(clip!.locate!(), /not active|stopped/i);
+});
+
+test('stills of a video are spread over a part as long as the limits allow, a few seconds apart, as many as maxVideoStills', async () => {
+  const limits = { maxMediaBytes: 1_000_000, maxMediaSeconds: 300, maxVideoStills: 8 };
+  const asked: { input: VideoInput; times: number[] }[] = [];
+  const stills: StillTaker = async (input, at) => {
+    const times = Array.from({ length: at.count }, (_, i) => Math.round((at.start + at.every * i) * 10) / 10);
+    asked.push({ input, times });
+    return times.filter(time => time < 1099).map(time => ({ at: time, data: Buffer.from([0xff, 0xd8]) }));
+  };
+  const long = locatedVideo({ seconds: 1099, bytes: 90_000_000 });
+  const first = await watchVideoStills(limits, long.source, { stills });
+  assert.deepEqual(asked[0]!.input, { url: 'https://8.8.8.8/clip.mp4', headers: { Referer: 'https://example.com/' } });
+  assert.deepEqual(asked[0]!.times, [15, 52.5, 90, 127.5, 165, 202.5, 240, 277.5]);
+  assert.deepEqual(first.part, { from: 0, to: 300, of: 1099 }); assert.equal(first.every, 37.5);
+  // The last part is as long as what remains; a short video shows a still every three seconds at most.
+  assert.deepEqual((await watchVideoStills(limits, long.source, { from: 1000, stills })).part, { from: 1000, to: 1099, of: 1099 });
+  assert.equal((await watchVideoStills(limits, locatedVideo({ seconds: 7 }).source, { stills })).stills.length, 2);
+  // The limit is its own, whatever an observation may carry in images; stills never take more than a quarter of the context.
+  const many = await watchVideoStills({ ...limits, maxVideoStills: 40 }, long.source, { stills });
+  assert.equal(many.stills.length, 40); assert.equal(many.every, 7.5);
+  assert.equal((await watchVideoStills({ ...limits, maxVideoStills: 40, contextTokens: 100_000 }, long.source, { stills })).stills.length, 12);
+  assert.equal((await watchVideoStills({ ...limits, maxVideoStills: 40, contextTokens: 4000 }, long.source, { stills })).stills.length, 1);
+  // A video its platform hands over whole is fetched whole and its stills taken from its bytes, with its length read from them.
+  const whole = await watchVideoStills(limits, { kind: 'video', load: async () => ({ data: mp4(1000, 60_000), mimeType: 'video/mp4' }) }, { stills });
+  assert.ok('data' in asked.at(-1)!.input); assert.deepEqual(whole.part, { from: 0, to: 60, of: 60 });
+  // Refused before anything is taken.
+  const before = asked.length;
+  await assert.rejects(watchVideoStills({ ...limits, maxVideoStills: 0 }, long.source, { stills }), /maxVideoStills is 0/);
+  await assert.rejects(watchVideoStills(limits, long.source, { from: 1099, stills }), /from must be under 1099/);
+  await assert.rejects(watchVideoStills(limits, locatedVideo({ url: 'http://10.0.0.1/clip.mp4' }).source, { stills }), /local, private network/);
+  await assert.rejects(watchVideoStills(limits, { kind: 'video', bytes: 2_000_000, load: async () => { throw new Error('fetched'); } }, { stills }), /at most 1\.0 MB/);
+  await assert.rejects(watchVideoStills(limits, voiceSource(), { stills }), /not of this voice/);
+  assert.equal(asked.length, before);
+  await assert.rejects(watchVideoStills(limits, long.source, { stills: async () => [] }), /No stills could be taken/);
+});
+
+test('a model that takes no audio is told so when it asks for a voice message, and nothing is fetched for it', async () => {
+  const { social, converted } = converting();
+  const f = listening({ api: 'anthropic-messages', input: ['text', 'image'] } as unknown as Partial<Model<any>>, social);
+  try {
+    const voice = f.said('spoken.amr');
+    f.brain.thought.lifeOnly = false; f.brain.thought.generation = f.store.settings().generation;
+    await assert.rejects(f.tools.current().find(tool => tool.name === 'view_event_media')!.execute('ask', { id: voice.id }), /The model you are thinking with takes no audio, so this voice was not fetched/);
+    assert.deepEqual(converted, []);
+  } finally { f.store.close(); }
+});
+
+test('a model that takes no video is shown stills of it, which fold to a pointer back; one that takes video watches it', { skip: !ffmpeg && 'ffmpeg is not installed' }, async () => {
+  const cfg = config(); const store = new Store(':memory:'); const movie = testMovie();
+  const clips = defineApp({
+    id: 'clips',
+    apiVersion: 3,
+    setup(ctx) {
+      ctx.media(event => event.kind === 'clip' ? [{ kind: 'video', load: async () => ({ data: movie, mimeType: 'video/mp4' }) }] : []);
+    },
+  });
+  const host = new AppHost();
+  host.install([makeTestAppInstance(clips, { store, host })]);
+  const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
+  const tools = createTools(cfg, store, { execute: async () => ({}) }, () => thought, undefined, host);
+  try {
+    const clip = store.receive({ key: 'clip', kind: 'clip', at: Date.now(), text: '', payload: {} }, true)!;
+    const view = () => tools.current().find(tool => tool.name === 'view_event_media')!.execute('view', { id: clip.id });
+    tools.perceiveWith({ api: 'anthropic-messages', input: ['text', 'image'] } as never);
+    const shown = (await view()).content as any[];
+    const count = Math.min(cfg.limits.maxVideoStills, 6);
+    assert.equal(shown[0].text, `Video 0 from event ${clip.id}, 0:00 to 0:20 of 0:20, to its end; shown as ${count} stills, one every ${Math.round(20 / count)}s, without motion or sound, as the model you are thinking with takes no video`);
+    assert.equal(shown.length, 1 + count * 2);
+    assert.match(shown[1].text, new RegExp(`^Still at 0:0\\d of video 0 from event ${clip.id}$`));
+    assert.equal(shown[2].type, 'image'); assert.equal(shown[2].mimeType, 'image/jpeg');
+    assert.ok(thought.sources.has(clip.id));
+    const folded = foldImages([{ role: 'toolResult', toolCallId: 'view', toolName: 'view_event_media', isError: false, timestamp: 0, content: shown } as never], stillViewer).messages[0] as { content: { text: string }[] };
+    assert.equal(folded.content[2]!.text, '[Folded when the thought ended; view it again with view_event_media]');
+    tools.perceiveWith({ api: 'google-generative-ai', input: ['text', 'image', 'video'] } as never);
+    const watched = (await view()).content as any[];
+    assert.equal(watched[0].text, `Video 0 from event ${clip.id}`); assert.equal(watched[1].type, 'media'); assert.equal(watched[1].seconds, 20);
+  } finally { store.close(); }
+});

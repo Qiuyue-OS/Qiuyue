@@ -25,7 +25,7 @@ npm run --silent dev -- models eval review --config config.json --runs 3 --forma
 - 省略角色时默认选 `main`。每例默认运行 1 次，向标准输出打印 JSON。用 `--format markdown` 可输出包含分类汇总和逐例明细的报告。
 - `--out` 自动创建缺少的父目录和**新的**报告文件，终端只显示简短得分。已有文件不会被覆盖，重跑时请换一个文件名。
 - 只要有一次尝试失败，评测结束时退出码就是 1，报告仍会生成。比较模型前请先排查运行错误。
-- 可用 `npm run --silent dev -- models eval --case silence_chorus,banter_absurd_excuse` 快速检查两个用例。用 `node --import tsx --test test/eval.test.ts` 可在不访问外部模型的情况下，用脚本模型验证评测框架。
+- 可用 `npm run --silent dev -- models eval --case silence_chorus,banter_absurd_excuse` 快速检查两个用例。用 `node --import tsx --test test/kernel/eval.test.ts` 可在不访问外部模型的情况下，用脚本模型验证评测框架。
 
 管理网页也能运行同一套内置用例。在**诊断与评测 → 行为评测**中，选「主思考用例」后点「运行 28 个用例」，或选「记忆复盘用例」后点「运行 6 个用例」。「筛选评测用例…」用来缩小范围，「选择模型与配置」可以换一个模型评测，日常配置保持原样。网页里每个用例只运行一次，报告保存在「历史评测记录」中，可以挑两份对比。需要多次运行、Markdown 报告或自定义用例时，请用命令行。网页的打开方式见[管理网页](usage.zh.md#管理网页)。
 

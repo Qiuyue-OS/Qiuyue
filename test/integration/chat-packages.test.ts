@@ -1,0 +1,1000 @@
+import { Compile } from 'typebox/compile';
+import { compactCatalogSchema } from '../../src/app-native.js';
+import { sanitizeToolSchema } from '../../src/app-sdk.js';
+import test, { type TestContext } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { once } from 'node:events';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Check } from 'typebox/value';
+import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
+import {
+  defineApp, type AppDefinition
+} from '../../src/app-sdk.js';
+import {
+  loadAppCatalogFromFile,
+  validateAccountId,
+  validateSettings,
+} from '../../src/app-manifest.js';
+import { AppRegistry } from '../../src/app-registry.js';
+import { loadExternalAppModule } from '../../src/app-loader.js';
+import { packageApp } from '../../packages/build.mjs';
+import { installAppPackage } from '../../src/app-pkg.js';
+import { installApp } from '../../scripts/install-app.mjs';
+import { AppHost } from '../../src/app-host.js';
+import { AppManager, type AppsRuntimeConfig } from '../../src/app-manager.js';
+import { projectActionDisplay, projectEventDisplay } from '../../src/display-message.js';
+import { ChatRecord, observationText } from '../../src/record.js';
+import { Store } from '../../src/store.js';
+import { ToolRuntime, type ThoughtContext } from '../../src/tool-runtime.js';
+import {
+  createTelegramRegistration,
+  loadTelegramStaticCatalog,
+  TELEGRAM_MANIFEST
+} from '../../packages/telegram/index.js';
+import {
+  createDiscordRegistration,
+  DISCORD_API_VERSION,
+  DISCORD_FREQUENT_OPERATIONS,
+  DISCORD_MANIFEST,
+  DISCORD_OPERATIONS,
+  loadDiscordStaticCatalog,
+} from '../../packages/discord/index.js';
+import { loadQqBotStaticCatalog } from '../../packages/qq-bot/index.js';
+import { config as makeBaseConfig, toPublishedInboundEvent } from '../helpers/runtime.js';
+
+const DISCORD_MAIN_ID = '1234567890123456789';
+const DISCORD_ALT_ID = '2345678901234567890';
+const DISCORD_MAIN_TOKEN = 'MTIzNDU2Nzg5.MAIN_DISCORD_TOKEN.SECRET_MAIN';
+const DISCORD_ALT_TOKEN = 'MjM0NTY3ODkw.ALT_DISCORD_TOKEN.SECRET_ALT';
+const TELEGRAM_MAIN_ID = '1000000002';
+const TELEGRAM_MAIN_TOKEN = '1000000002:FAKE_TELEGRAM_BOT_SECRET_TOKEN';
+
+function makeTempDir(prefix = 'qiuyue-chat-builtins-'): string {
+  return mkdtempSync(join(tmpdir(), prefix));
+}
+
+function tgJsonResponse(result: unknown): Response {
+  return new Response(JSON.stringify({ ok: true, result }), {
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
+function bindAppHost(store: Store, host: AppHost) {
+  const cfg = makeBaseConfig();
+  cfg.apps = {};
+  const thought: ThoughtContext = {
+    generation: store.settings().generation,
+    sources: new Set(),
+    triggers: new Set(),
+    lifeOnly: false,
+  };
+  const runtime = new ToolRuntime(cfg, store, () => thought, host);
+  const tools = host.bind(runtime)([]);
+  const run = async (name: string, args: Record<string, unknown> = {}) => {
+    const tool = tools.find(item => item.name === name);
+    assert.ok(tool, `tool ${name} not found`);
+    const res = await tool.execute('test', args);
+    return JSON.parse((res.content[0] as { text: string }).text);
+  };
+  return { run, tools, thought, runtime };
+}
+
+function allEvents(store: Store) {
+  const rows = store.db.prepare('SELECT id FROM events ORDER BY rowid ASC').all() as { id: string }[];
+  return rows.map(row => store.event(row.id)!).filter(Boolean);
+}
+
+async function waitUntil(predicate: () => boolean, timeoutMs = 3000) {
+  const start = Date.now();
+  while (!predicate()) {
+    if (Date.now() - start > timeoutMs) throw new Error('Timed out waiting for condition.');
+    await new Promise(resolve => setTimeout(resolve, 15));
+  }
+}
+
+interface RecordedRestRequest {
+  method: string;
+  path: string;
+  headers: http.IncomingHttpHeaders;
+  bodyText: string;
+  bodyBuffer: Buffer;
+}
+
+async function createMockDiscordServer(t: TestContext, botId: string, botToken: string, username = 'qiuyue_bot') {
+  const restRequests: RecordedRestRequest[] = [];
+  const wsReceived: any[] = [];
+  const sockets = new Set<WsSocket>();
+  const state = {
+    meId: botId,
+    meUsername: username,
+    readyUserId: botId,
+    heartbeatInterval: 60,
+    closeCodeOnIdentify: 0,
+    restOverride: null as ((req: RecordedRestRequest) => { status: number; body?: unknown; drop?: boolean } | null) | null,
+    nextSeq: 1,
+    nextMsgId: 900001,
+  };
+
+  const server = http.createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const bodyBuffer = Buffer.concat(chunks);
+    const record: RecordedRestRequest = {
+      method: request.method ?? 'GET',
+      path: request.url ?? '/',
+      headers: request.headers,
+      bodyText: bodyBuffer.toString('utf8'),
+      bodyBuffer,
+    };
+    restRequests.push(record);
+
+    const override = state.restOverride?.(record);
+    if (override) {
+      if (override.drop) {
+        request.socket.destroy();
+        return;
+      }
+      if (override.status === 204) {
+        response.writeHead(204);
+        response.end();
+        return;
+      }
+      response.writeHead(override.status, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify(override.body ?? {}));
+      return;
+    }
+
+    if (record.headers.authorization !== `Bot ${botToken}`) {
+      response.writeHead(401, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ code: 0, message: '401: Unauthorized' }));
+      return;
+    }
+
+    if (record.method === 'GET' && record.path === '/api/v10/users/@me') {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ id: state.meId, username: state.meUsername, bot: true }));
+      return;
+    }
+
+    if (record.method === 'POST' && /^\/api\/v10\/channels\/\d+\/messages$/.test(record.path)) {
+      const channelId = record.path.split('/')[4]!;
+      const msgId = String(state.nextMsgId++);
+      let content = '';
+      if ((record.headers['content-type'] ?? '').includes('application/json')) {
+        try {
+          content = JSON.parse(record.bodyText).content ?? '';
+        } catch {
+          /* ignore */
+        }
+      }
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify({ id: msgId, channel_id: channelId, content, author: { id: botId, username: state.meUsername } }));
+      return;
+    }
+
+    if (record.method === 'GET' && /^\/api\/v10\/channels\/\d+\/messages/.test(record.path)) {
+      response.writeHead(200, { 'Content-Type': 'application/json' });
+      response.end(JSON.stringify([{ id: '800001', channel_id: '555', content: `History from ${username}` }]));
+      return;
+    }
+
+    if (record.method === 'PUT' && /\/reactions\/.+\/@me$/.test(record.path)) {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    if (record.method === 'DELETE' && /\/reactions\/.+\/@me$/.test(record.path)) {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    if (record.method === 'DELETE' && /^\/api\/v10\/channels\/\d+\/messages\/\d+$/.test(record.path)) {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+    if (record.method === 'POST' && /^\/api\/v10\/channels\/\d+\/typing$/.test(record.path)) {
+      response.writeHead(204);
+      response.end();
+      return;
+    }
+
+    response.writeHead(404, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ code: 10003, message: 'Unknown Channel' }));
+  });
+
+  const wss = new WebSocketServer({ server, path: '/gateway' });
+  wss.on('connection', socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.send(JSON.stringify({ op: 10, d: { heartbeat_interval: state.heartbeatInterval } }));
+    socket.on('message', bytes => {
+      const frame = JSON.parse(bytes.toString('utf8'));
+      wsReceived.push(frame);
+      if (frame.op === 1) {
+        socket.send(JSON.stringify({ op: 11, d: null }));
+        return;
+      }
+      if (frame.op === 2) {
+        if (state.closeCodeOnIdentify) {
+          socket.close(state.closeCodeOnIdentify, 'Rejected');
+          return;
+        }
+        const address = server.address();
+        const port = address && typeof address === 'object' ? address.port : 0;
+        socket.send(
+          JSON.stringify({
+            op: 0,
+            s: state.nextSeq++,
+            t: 'READY',
+            d: {
+              v: 10,
+              user: { id: state.readyUserId, username: state.meUsername, bot: true },
+              session_id: `sess-${botId}`,
+              resume_gateway_url: `ws://127.0.0.1:${port}/gateway`,
+            },
+          }),
+        );
+        return;
+      }
+      if (frame.op === 6) {
+        socket.send(JSON.stringify({ op: 0, s: state.nextSeq++, t: 'RESUMED', d: {} }));
+      }
+    });
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const port = address.port;
+
+  t.after(async () => {
+    for (const socket of sockets) socket.terminate();
+    await new Promise<void>(resolve => wss.close(() => server.close(() => resolve())));
+  });
+
+  const dispatch = (eventName: string, data: unknown) => {
+    const frame = JSON.stringify({ op: 0, s: state.nextSeq++, t: eventName, d: data });
+    for (const socket of sockets) if (socket.readyState === 1) socket.send(frame);
+  };
+  const sendOp = (op: number, d: unknown) => {
+    const frame = JSON.stringify({ op, d });
+    for (const socket of sockets) if (socket.readyState === 1) socket.send(frame);
+  };
+
+  return {
+    apiBaseUrl: `http://127.0.0.1:${port}/api/v10`,
+    gatewayUrl: `ws://127.0.0.1:${port}/gateway?v=10&encoding=json`,
+    state,
+    restRequests,
+    wsReceived,
+    sockets,
+    dispatch,
+    sendOp,
+  };
+}
+
+// ============================================================================
+// 1. Offline static manifest, catalog, accountIdPattern, and isolation checks
+// ============================================================================
+
+test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offline through AppRegistry (ADR-0020)', () => {
+  const registry = new AppRegistry({
+    builtins: [createTelegramRegistration(), createDiscordRegistration()],
+  });
+
+  assert.deepEqual(registry.diagnostics(), []);
+  assert.deepEqual(registry.list().map(entry => entry.id), ['telegram', 'discord']);
+
+  const tgEntry = registry.get('telegram')!;
+  assert.equal(tgEntry.origin, 'builtin');
+  assert.equal(tgEntry.manifest.apiVersion, 3);
+  assert.equal(tgEntry.manifest.category, 'chat');
+  assert.equal(tgEntry.manifest.defaultEnabled, false);
+  assert.equal(tgEntry.manifest.catalogFile, 'catalog.json');
+  assert.equal(tgEntry.traits.multiInstance, true);
+  assert.equal(tgEntry.traits.reload, 'restart');
+  assert.equal(tgEntry.traits.essential, true);
+  assert.equal(tgEntry.traits.account?.platform, 'telegram');
+  assert.equal(tgEntry.traits.account?.required, true);
+  assert.equal(tgEntry.traits.account?.defaultTokenEnv, 'TELEGRAM_BOT_TOKEN');
+
+  const dcEntry = registry.get('discord')!;
+  assert.equal(dcEntry.origin, 'builtin');
+  assert.equal(dcEntry.manifest.apiVersion, 3);
+  assert.equal(dcEntry.manifest.name, 'Discord');
+  assert.equal(dcEntry.manifest.category, 'chat');
+  assert.equal(dcEntry.manifest.apiVersionLabel, DISCORD_API_VERSION);
+  assert.equal(dcEntry.manifest.defaultEnabled, false);
+  assert.equal(dcEntry.manifest.catalogFile, 'catalog.json');
+  assert.equal(dcEntry.traits.multiInstance, true);
+  assert.equal(dcEntry.traits.reload, 'restart');
+  assert.equal(dcEntry.traits.essential, true);
+  assert.equal(dcEntry.traits.account?.platform, 'discord');
+  assert.equal(dcEntry.traits.account?.accountIdPattern, '^[1-9][0-9]{16,20}$');
+  assert.equal(dcEntry.traits.account?.required, true);
+  assert.equal(dcEntry.traits.account?.defaultTokenEnv, 'DISCORD_BOT_TOKEN');
+
+  // Verify static Telegram catalog matches @grammyjs/types ApiMethods and expands $ref schemas
+  const tgCatalog = registry.catalog('telegram')!;
+  assert.equal(tgCatalog.source?.name, '@grammyjs/types');
+  assert.equal(tgCatalog.source?.license, 'MIT');
+  const declarations = readFileSync(new URL('../../node_modules/@grammyjs/types/methods.d.ts', import.meta.url), 'utf8');
+  const methodNames = [...declarations.matchAll(/^    ([a-zA-Z0-9_]+)(?:\(|: ApiMethods<F>)/gm)].map(m => m[1]);
+  assert.ok(methodNames.length > 0);
+  assert.deepEqual(tgCatalog.actions.map(a => a.name).sort(), methodNames.sort());
+  assert.deepEqual(tgCatalog.frequent, ['getChat', 'sendMessage', 'sendPhoto', 'sendSticker', 'sendVoice', 'sendDocument', 'sendVideo', 'setMessageReaction']);
+  const sendMediaGroup = tgCatalog.actions.find(a => a.name === 'sendMediaGroup')!;
+  assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'photo', media: { file: '/tmp/photo.png' }, caption: 'ok' }] }), true);
+  assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'not_real', media: 'id' }] }), false);
+
+  // Verify static Discord catalog.json matches DISCORD_OPERATIONS & DISCORD_FREQUENT_OPERATIONS
+  const dcCatalog = registry.catalog('discord')!;
+  assert.equal(dcCatalog.source?.name, 'Discord REST API');
+  assert.equal(dcCatalog.source?.version, 'discord-rest-v10');
+  assert.equal(dcCatalog.actions.length, DISCORD_OPERATIONS.length);
+  assert.deepEqual(dcCatalog.actions.map(a => a.name), DISCORD_OPERATIONS.map(op => op.name));
+  assert.deepEqual(dcCatalog.frequent, DISCORD_FREQUENT_OPERATIONS);
+  assert.ok(dcCatalog.actions.every(a => typeof a.category === 'string' && a.category.length > 0));
+  assert.deepEqual(loadDiscordStaticCatalog(), dcCatalog);
+  assert.deepEqual(loadTelegramStaticCatalog(), tgCatalog);
+
+  // Settings schema validation
+  assert.equal(validateSettings(TELEGRAM_MANIFEST.configSchema!, TELEGRAM_MANIFEST.defaults).valid, true);
+  assert.equal(validateSettings(TELEGRAM_MANIFEST.configSchema!, { receive: 'webhook' }).valid, false);
+  assert.equal(validateSettings(TELEGRAM_MANIFEST.configSchema!, { unknownKey: true }).valid, false);
+
+  assert.equal(validateSettings(DISCORD_MANIFEST.configSchema!, DISCORD_MANIFEST.defaults).valid, true);
+  assert.equal(validateSettings(DISCORD_MANIFEST.configSchema!, { intents: -1 }).valid, false);
+  assert.equal(validateSettings(DISCORD_MANIFEST.configSchema!, { denyTools: ['deleteMessage'] }).valid, false);
+
+  // Credential reference discovery
+  const creds = registry.credentialReferences({
+    telegram_main: { app: 'telegram' },
+    discord_main: { app: 'discord', tokenEnv: 'DISCORD_MAIN_TOKEN' },
+    discord_alt: { app: 'discord', tokenEnv: 'DISCORD_ALT_TOKEN' },
+  });
+  assert.ok(creds.some(c => c.appId === 'telegram' && c.instanceId === 'telegram_main' && c.name === 'TELEGRAM_BOT_TOKEN'));
+  assert.ok(creds.some(c => c.appId === 'discord' && c.instanceId === 'discord_main' && c.name === 'DISCORD_MAIN_TOKEN'));
+  assert.ok(creds.some(c => c.appId === 'discord' && c.instanceId === 'discord_alt' && c.name === 'DISCORD_ALT_TOKEN'));
+});
+
+test('accountIdPattern accepts 64-bit Discord Snowflakes and valid Telegram IDs, rejecting malformed IDs', () => {
+  const dcAccount = DISCORD_MANIFEST.traits!.account!;
+  assert.equal(validateAccountId(DISCORD_MAIN_ID, dcAccount), DISCORD_MAIN_ID);
+  assert.equal(validateAccountId('98765432109876543210', dcAccount), '98765432109876543210');
+  assert.equal(validateAccountId('112233445566778899', dcAccount), '112233445566778899');
+  for (const bad of ['12345', '0123456789012345678', 'discord_bot', '', '-123456789012345678', '1234567890123456789012']) {
+    assert.throws(() => validateAccountId(bad, dcAccount), /does not match|non-empty/);
+  }
+  assert.throws(() => validateAccountId(1234567890123456789 as unknown as string, dcAccount), /non-empty string/);
+
+  const tgAccount = TELEGRAM_MANIFEST.traits!.account!;
+  for (const good of ['42', '900', '1000000002', '7123456789']) {
+    assert.equal(validateAccountId(good, tgAccount), good);
+  }
+  for (const bad of ['0', '0900', '-100', 'bot_user', '', '123456789012345678901']) {
+    assert.throws(() => validateAccountId(bad, tgAccount), /does not match|non-empty/);
+  }
+});
+
+test('packaged chat apps (discord, telegram, and qq-bot) strictly import only app-sdk, node:*, and relative modules', () => {
+  const importPattern = /(?:import|export)\s+(?:type\s+)?(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+  for (const dirName of ['telegram', 'discord', 'qq-bot']) {
+    const dir = fileURLToPath(new URL(`../../packages/${dirName}/`, import.meta.url));
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith('.ts')) continue;
+      const content = readFileSync(join(dir, file), 'utf8');
+      for (const match of content.matchAll(importPattern)) {
+        const spec = match[1] ?? match[2] ?? '';
+        const allowed = spec === '../../src/app-sdk.js' || spec === '@qiuyue-os/app-sdk' || spec.startsWith('node:') || spec.startsWith('./');
+        assert.ok(allowed, `packages/${dirName}/${file} has disallowed import "${spec}"`);
+      }
+    }
+  }
+});
+
+test('packageApp builds discord, telegram, and qq-bot as external SDK v3 bundles that discover offline and load cleanly', async t => {
+  const dir = makeTempDir('qiuyue-chat-pkg-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const appsDir = join(dir, 'apps');
+
+  for (const id of ['discord', 'telegram', 'qq-bot']) {
+    const outDir = join(appsDir, id);
+    await packageApp(id, outDir);
+    assert.ok(existsSync(join(outDir, 'index.mjs')), `${id}/index.mjs missing`);
+    assert.ok(existsSync(join(outDir, 'app.json')), `${id}/app.json missing`);
+    assert.ok(existsSync(join(outDir, 'catalog.json')), `${id}/catalog.json missing`);
+    if (id === 'telegram') {
+      assert.ok(existsSync(join(outDir, 'LICENSE')), 'telegram/LICENSE must be preserved in packaged output');
+    }
+  }
+
+  // These two have no catalog.json in source: the build writes the one their catalog.ts defines.
+  assert.deepEqual(loadAppCatalogFromFile(join(appsDir, 'discord', 'catalog.json')), loadDiscordStaticCatalog());
+  assert.deepEqual(loadAppCatalogFromFile(join(appsDir, 'qq-bot', 'catalog.json')), loadQqBotStaticCatalog());
+
+  const registry = new AppRegistry({ appsDirectory: appsDir });
+  assert.deepEqual(registry.diagnostics(), []);
+  for (const id of ['discord', 'telegram', 'qq-bot']) {
+    const entry = registry.get(id);
+    assert.ok(entry, `${id} should be discovered`);
+    assert.equal(entry.origin, 'external');
+    assert.equal(entry.manifest.apiVersion, 3);
+    assert.equal(entry.manifest.category, 'chat');
+    assert.equal(entry.traits.multiInstance, true);
+    assert.equal(entry.traits.reload, 'restart');
+    assert.equal(entry.traits.essential, true);
+
+    const loaded = await loadExternalAppModule(id, join(appsDir, id), new AbortController().signal);
+    try {
+      assert.equal(loaded.definition.id, id);
+      assert.equal(loaded.definition.apiVersion, 3);
+      assert.equal(typeof loaded.definition.setup, 'function');
+    } finally {
+      loaded.cleanup();
+    }
+  }
+});
+
+test('installed discord and telegram bundles write chat records in the configured time zone', async t => {
+  const dir = makeTempDir('qiuyue-chat-zone-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // 12:59 UTC is 08:59 in New York and 20:59 in Shanghai.
+  const at = Date.parse('2026-10-01T12:59:00Z');
+  const cases = [
+    { id: 'discord', formatter: 'discordChatRecordFormatter', accountId: DISCORD_MAIN_ID, conversation: { type: 'channel' as const, id: '3456789012345678901' } },
+    { id: 'telegram', formatter: 'telegramChatRecordFormatter', accountId: '777000111', conversation: { type: 'group' as const, id: '-100123' } },
+  ];
+  for (const item of cases) {
+    // An installed bundle carries its own copy of the SDK, so nothing the host holds in module state reaches it.
+    const outDir = join(dir, item.id);
+    await packageApp(item.id, outDir);
+    const bundle = await import(pathToFileURL(join(outDir, 'index.mjs')).href);
+    const store = new Store(':memory:', false, 'America/New_York');
+    t.after(() => store.close());
+    const event = store.receive(toPublishedInboundEvent({
+      key: `${item.id}-zone`, kind: 'message', at, text: 'Morning check-in', actor: '42', actorName: 'Ming', messageId: '9001', conversation: item.conversation,
+    }, { platform: item.id, accountId: item.accountId }, `${item.id}_main`), true)!;
+    const record = new ChatRecord(store, event.source!.conversation!, {}, undefined, undefined, [bundle[item.formatter]], 'America/New_York');
+    const page = record.page(at - 60_000, 10).text;
+    assert.match(page, /^— 2026-10-01 —$/m, `${item.id} date line`);
+    assert.match(page, /^08:59:00 .*Morning check-in/m, `${item.id} clock`);
+    assert.doesNotMatch(page, /20:59:00/, `${item.id} must not fall back to the default zone`);
+    assert.match(page, /Times are -04:00 \(America\/New_York\)\./);
+  }
+});
+
+test('installApp safely installs and overwrites in place, cleans stale files, preserves caches, and rejects symlinks', async t => {
+  const dir = makeTempDir('qiuyue-install-app-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const appsDir = join(dir, 'apps');
+
+  const first = await installApp('telegram', { appsDir, outputDir: join(dir, 'output', 'telegram') });
+  const targetDir = first.targetDir;
+  assert.equal(targetDir, join(appsDir, 'telegram'));
+  assert.ok(existsSync(join(targetDir, 'index.mjs')));
+  assert.ok(existsSync(join(targetDir, 'app.json')));
+  assert.ok(existsSync(join(targetDir, 'catalog.json')));
+  assert.ok(existsSync(join(targetDir, 'LICENSE')));
+
+  // Seed a stale file alongside preserved runtime directories.
+  writeFileSync(join(targetDir, 'stale.txt'), 'remove-me');
+  mkdirSync(join(targetDir, 'node_modules', 'dummy'), { recursive: true });
+  writeFileSync(join(targetDir, 'node_modules', 'dummy', 'marker.txt'), 'keep-nm');
+  mkdirSync(join(targetDir, '.qiuyue-cache', 'snap'), { recursive: true });
+  writeFileSync(join(targetDir, '.qiuyue-cache', 'snap', 'marker.txt'), 'keep-cache');
+
+  // Re-installing over an existing directory must stay flat (no telegram/telegram/), clean stale files, and preserve caches.
+  await installApp('telegram', { appsDir, outputDir: join(dir, 'output', 'telegram') });
+  assert.equal(existsSync(join(targetDir, 'telegram')), false, 're-install must not nest apps/telegram/telegram');
+  assert.equal(existsSync(join(targetDir, 'stale.txt')), false, 're-install must remove stale files');
+  assert.equal(readFileSync(join(targetDir, 'node_modules', 'dummy', 'marker.txt'), 'utf8'), 'keep-nm');
+  assert.equal(readFileSync(join(targetDir, '.qiuyue-cache', 'snap', 'marker.txt'), 'utf8'), 'keep-cache');
+
+  // Symlink target directory must be refused cleanly.
+  const realDir = join(dir, 'outside');
+  mkdirSync(realDir, { recursive: true });
+  const linkTarget = join(appsDir, 'discord');
+  symlinkSync(realDir, linkTarget, 'dir');
+  assert.equal(lstatSync(linkTarget).isSymbolicLink(), true);
+  await assert.rejects(() => installApp('discord', { appsDir, outputDir: join(dir, 'output', 'discord') }), /symlink/i);
+});
+
+test('installing a package source directory that has no catalog.json goes through the package build', async t => {
+  const dir = makeTempDir('qiuyue-install-source-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // A prebuilt copy, as a desktop bundle carries one, must not stand in for the source that was named.
+  const source = fileURLToPath(new URL('../../packages/qq-bot', import.meta.url));
+  const manifest = JSON.parse(readFileSync(join(source, 'app.json'), 'utf8'));
+  const prebuilt = join(dir, 'bundled', 'qq-bot');
+  mkdirSync(prebuilt, { recursive: true });
+  writeFileSync(join(prebuilt, 'app.json'), JSON.stringify({ ...manifest, version: '0.0.1' }));
+  writeFileSync(join(prebuilt, 'catalog.json'), JSON.stringify(loadQqBotStaticCatalog()));
+  writeFileSync(join(prebuilt, 'index.mjs'), 'export default {};\n');
+
+  const result = await installAppPackage(source, {
+    appsDir: join(dir, 'apps'),
+    outputDir: join(dir, 'output'),
+    bundledAppsDir: join(dir, 'bundled'),
+  });
+  assert.deepEqual(result.source, { kind: 'builtin-package', ref: 'qq-bot' });
+  assert.equal(result.manifest.version, manifest.version);
+  assert.deepEqual(loadAppCatalogFromFile(join(result.targetDir, 'catalog.json')), loadQqBotStaticCatalog());
+});
+
+test('installApp refuses a target that is not an earlier install of the App, or that is the build it copies from', async t => {
+  const dir = makeTempDir('qiuyue-install-guard-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  // A directory that merely shares the App's name (say ~/music with --dir ~) keeps its content.
+  const home = join(dir, 'home');
+  mkdirSync(join(home, 'music', 'albums'), { recursive: true });
+  writeFileSync(join(home, 'music', 'albums', 'song.flac'), 'not-an-app');
+  await assert.rejects(
+    () => installApp('music', { appsDir: home, outputDir: join(dir, 'output', 'music') }),
+    /not an earlier install of this App/,
+  );
+  assert.equal(readFileSync(join(home, 'music', 'albums', 'song.flac'), 'utf8'), 'not-an-app');
+  assert.equal(existsSync(join(dir, 'output', 'music')), false, 'a refused install builds nothing');
+
+  // Another App's install under the requested name is not replaced either.
+  mkdirSync(join(home, 'telegram'));
+  writeFileSync(join(home, 'telegram', 'app.json'), JSON.stringify({ id: 'discord', apiVersion: 3 }));
+  await assert.rejects(
+    () => installApp('telegram', { appsDir: home, outputDir: join(dir, 'output', 'telegram') }),
+    /not an earlier install of this App/,
+  );
+
+  // --dir output/apps would empty the fresh build and then copy from the emptied directory.
+  const output = join(dir, 'output');
+  await assert.rejects(
+    () => installApp('telegram', { appsDir: output, outputDir: join(output, 'telegram') }),
+    /overlaps the build output directory/,
+  );
+  mkdirSync(output, { recursive: true });
+  symlinkSync(output, join(dir, 'linked-output'), 'dir');
+  await assert.rejects(
+    () => installApp('telegram', { appsDir: join(dir, 'linked-output'), outputDir: join(output, 'telegram') }),
+    /overlaps the build output directory/,
+  );
+
+  // Only preserved runtime directories present: nothing would be lost, so the install proceeds.
+  const appsDir = join(dir, 'apps');
+  mkdirSync(join(appsDir, 'telegram', 'node_modules'), { recursive: true });
+  const installed = await installApp('telegram', { appsDir, outputDir: join(output, 'telegram') });
+  assert.ok(existsSync(join(installed.targetDir, 'index.mjs')));
+});
+
+test('Dual Discord bots (discord_main + discord_alt) and telegram_main coexist with independent Snowflakes, tokens, permissions, display, records, and ADR-0008 semantics', async t => {
+  const dir = makeTempDir('qiuyue-app-dual-discord-');
+  const store = new Store(':memory:');
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const mockMain = await createMockDiscordServer(t, DISCORD_MAIN_ID, DISCORD_MAIN_TOKEN, 'qiuyue_main');
+  const mockAlt = await createMockDiscordServer(t, DISCORD_ALT_ID, DISCORD_ALT_TOKEN, 'qiuyue_alt');
+
+  const drawingPath = join(dir, 'sketch.png');
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x02]);
+  writeFileSync(drawingPath, pngBytes);
+  const fakeDrawingId = 'drawing:aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+
+  const tgFetcher = (async url => {
+    const op = String(url).split('/').at(-1);
+    if (op === 'getMe') return tgJsonResponse({ id: Number(TELEGRAM_MAIN_ID), username: 'qiuyue_tg' });
+    if (op === 'getWebhookInfo') return tgJsonResponse({ url: '' });
+    return tgJsonResponse({ message_id: 501, chat: { id: 77, type: 'private' } });
+  }) as typeof fetch;
+
+  const drawingApp: AppDefinition = defineApp({
+    id: 'test-gallery',
+    apiVersion: 3,
+    traits: { multiInstance: false, reload: 'hot', essential: false },
+    setup(ctx) {
+      ctx.resolveMedia(ref =>
+        ref === fakeDrawingId
+          ? { data: pngBytes, mimeType: 'image/png', path: drawingPath, filename: 'sketch.png' }
+          : undefined,
+      );
+    },
+  });
+
+  const registry = new AppRegistry({
+    builtins: [
+      { manifest: drawingApp, definition: drawingApp },
+      createTelegramRegistration({ fetcher: tgFetcher }),
+      createDiscordRegistration({
+        reconnectBaseDelayMs: 25,
+      }),
+    ],
+  });
+
+  const host = new AppHost();
+  const cfg: AppsRuntimeConfig = {
+    appsDirectory: join(dir, 'apps'),
+    appsDataDirectory: join(dir, 'data'),
+    appReloadTimeoutMs: 5000,
+    apps: {
+      'test-gallery': true,
+      telegram_main: {
+        app: 'telegram',
+        enabled: true,
+        accountId: TELEGRAM_MAIN_ID,
+        tokenEnv: 'TELEGRAM_BOT_TOKEN',
+        settings: { receive: 'manual' },
+      },
+      discord_main: {
+        app: 'discord',
+        enabled: true,
+        accountId: DISCORD_MAIN_ID,
+        tokenEnv: 'DISCORD_MAIN_TOKEN',
+        tools: { allow: '*', deny: ['bulkDeleteMessages', 'deleteMessage'] },
+        settings: {
+          apiBaseUrl: mockMain.apiBaseUrl,
+          gatewayUrl: mockMain.gatewayUrl,
+          allowGuildIds: ['1001'],
+        },
+      },
+      discord_alt: {
+        app: 'discord',
+        enabled: true,
+        accountId: DISCORD_ALT_ID,
+        tokenEnv: 'DISCORD_ALT_TOKEN',
+        tools: { allow: '*', deny: ['createWebhook', 'executeWebhook'] },
+        settings: {
+          apiBaseUrl: mockAlt.apiBaseUrl,
+          gatewayUrl: mockAlt.gatewayUrl,
+        },
+      },
+    },
+  };
+
+  const credentials: Record<string, string> = {
+    TELEGRAM_BOT_TOKEN: TELEGRAM_MAIN_TOKEN,
+    DISCORD_MAIN_TOKEN: DISCORD_MAIN_TOKEN,
+    DISCORD_ALT_TOKEN: DISCORD_ALT_TOKEN,
+  };
+  const manager = new AppManager({
+    config: cfg,
+    registry,
+    host,
+    store,
+    credential: name => credentials[name],
+  });
+
+  await manager.start();
+  t.after(async () => {
+    await manager.stop();
+  });
+
+  const h = bindAppHost(store, host);
+
+  // Strict <instanceId>__<op> naming and independent per-instance tools.deny
+  assert.ok(h.tools.some(tool => tool.name === 'telegram_main__sendMessage'));
+  assert.ok(h.tools.some(tool => tool.name === 'discord_main__createMessage'));
+  assert.ok(h.tools.some(tool => tool.name === 'discord_alt__createMessage'));
+
+  // discord_main denies bulkDeleteMessages & deleteMessage, allows createWebhook
+  assert.ok(!h.tools.some(tool => tool.name === 'discord_main__bulkDeleteMessages'));
+  assert.ok(!h.tools.some(tool => tool.name === 'discord_main__deleteMessage'));
+  assert.ok(h.tools.some(tool => tool.name === 'discord_main__createWebhook'));
+
+  // discord_alt denies createWebhook & executeWebhook, allows bulkDeleteMessages & deleteMessage
+  assert.ok(h.tools.some(tool => tool.name === 'discord_alt__bulkDeleteMessages'));
+  assert.ok(h.tools.some(tool => tool.name === 'discord_alt__deleteMessage'));
+  assert.ok(!h.tools.some(tool => tool.name === 'discord_alt__createWebhook'));
+  assert.ok(!h.tools.some(tool => tool.name === 'discord_alt__executeWebhook'));
+
+  // ADR-0023 deferred vs frequent split
+  const mainCreate = h.tools.find(tool => tool.name === 'discord_main__createMessage') as { defer?: boolean };
+  const mainPin = h.tools.find(tool => tool.name === 'discord_main__pinMessage') as { defer?: boolean };
+  assert.equal(mainCreate.defer, undefined);
+  assert.equal(mainPin.defer, true);
+
+  // Read-only review tools & endsThought
+  assert.equal(host.reviewAllowed('discord_main__getChannelMessages'), true);
+  assert.equal(host.reviewAllowed('discord_main__createMessage'), false);
+  assert.equal(host.endsThought('discord_main__createMessage', { outcome: 'success' }), true);
+  assert.equal(host.endsThought('discord_main__createMessage', { outcome: 'failed' }), false);
+
+  // Gateway IDENTIFY used distinct tokens
+  assert.equal(mockMain.wsReceived.find(f => f.op === 2)?.d.token, DISCORD_MAIN_TOKEN);
+  assert.equal(mockAlt.wsReceived.find(f => f.op === 2)?.d.token, DISCORD_ALT_TOKEN);
+
+  // Register guild channels on discord_main and dispatch events
+  mockMain.dispatch('GUILD_CREATE', {
+    id: '1001',
+    channels: [{ id: '2001', type: 0, name: 'general' }],
+    threads: [{ id: '3001', type: 11, name: 'sketch-thread' }],
+  });
+
+  // Send message from discord_main (with multipart drawing:<uuid>) and from discord_alt
+  const mainUpload = await h.run('discord_main__createMessage', {
+    channel_id: '2001',
+    content: 'Here is my sketch',
+    files: [fakeDrawingId],
+  });
+  assert.equal(mainUpload.outcome.status, 'success');
+  const mainUploadReq = mockMain.restRequests.at(-1)!;
+  assert.match(String(mainUploadReq.headers['content-type']), /^multipart\/form-data;/);
+  assert.ok(mainUploadReq.bodyText.includes('name="payload_json"'));
+  assert.ok(mainUploadReq.bodyText.includes('"filename":"sketch.png"'));
+  assert.ok(mainUploadReq.bodyBuffer.includes(pngBytes));
+  assert.deepEqual(store.actionById(mainUpload.outcome.id)!.args.files, [fakeDrawingId]);
+
+  const altSent = await h.run('discord_alt__createMessage', {
+    channel_id: '7001',
+    content: 'Hello from alt bot',
+  });
+  assert.equal(altSent.outcome.status, 'success');
+  assert.ok(mockAlt.restRequests.some(r => r.path === '/api/v10/channels/7001/messages'));
+
+  // Read-only query routes independently to each bot
+  const altHistory = await h.run('discord_alt__getChannelMessages', { channel_id: '555', limit: 5 });
+  assert.equal(altHistory.result[0].content, 'History from qiuyue_alt');
+
+  // Gateway events on discord_main: channel msg + voice attachment + disallowed guild + mention + thread reply + reaction + typing
+  const botMsgId = mainUpload.outcome.result.id as string;
+  mockMain.dispatch('MESSAGE_CREATE', {
+    id: 'dm1',
+    channel_id: '2001',
+    guild_id: '1001',
+    content: 'hello general',
+    timestamp: '2026-12-01T12:00:00.000Z',
+    author: { id: '4001', username: 'alice', global_name: 'Alice G' },
+    member: { nick: 'AliceNick' },
+    attachments: [
+      { id: 'a1', filename: 'voice.ogg', content_type: 'audio/ogg', size: 12000, duration_secs: 5, url: 'https://cdn.discordapp.com/attachments/1/2/voice.ogg' },
+      { id: 'a2', filename: 'untrusted.ogg', content_type: 'audio/ogg', size: 1000, url: 'https://evil.example/untrusted.ogg' },
+    ],
+    flags: 1 << 13,
+  });
+  mockMain.dispatch('MESSAGE_CREATE', {
+    id: 'dm2',
+    channel_id: '3001',
+    guild_id: '1001',
+    content: 'replied in thread',
+    author: { id: '4002', username: 'bob' },
+    message_reference: { message_id: botMsgId, channel_id: '2001' },
+    referenced_message: { id: botMsgId, content: 'Here is my sketch', author: { id: DISCORD_MAIN_ID } },
+  });
+  mockMain.dispatch('MESSAGE_CREATE', {
+    id: 'dm3',
+    channel_id: '8001',
+    guild_id: '9999',
+    content: 'blocked by allowGuildIds',
+    author: { id: '4004', username: 'dave' },
+  });
+  mockMain.dispatch('MESSAGE_REACTION_ADD', {
+    channel_id: '2001',
+    guild_id: '1001',
+    message_id: botMsgId,
+    user_id: '4001',
+    emoji: { name: '🔥', id: null },
+  });
+  mockMain.dispatch('TYPING_START', {
+    channel_id: '2001',
+    guild_id: '1001',
+    user_id: '4001',
+    timestamp: 1764590400,
+  });
+
+  // Also dispatch a DM on discord_alt
+  mockAlt.dispatch('MESSAGE_CREATE', {
+    id: 'alt_m1',
+    channel_id: '9001',
+    content: 'hi alt dm',
+    author: { id: '4003', username: 'carol' },
+  });
+
+  await waitUntil(() => allEvents(store).some(ev => ev.kind === 'notice:typing') && allEvents(store).some(ev => ev.source?.messageId === 'alt_m1'));
+  const events = allEvents(store);
+  const byMsg = (id: string) => events.find(ev => ev.kind === 'message' && ev.source?.messageId === id);
+
+  const dm1 = byMsg('dm1')!;
+  assert.equal(dm1.source?.conversation, `discord:${DISCORD_MAIN_ID}:channel:2001`);
+  assert.equal(dm1.source?.conversationName, 'general');
+  assert.equal(dm1.source?.actor, 'discord:user:4001');
+  assert.equal(dm1.source?.actorName, 'AliceNick');
+  assert.equal(dm1.source?.addressed, false);
+
+  // Voice attachment on Discord CDN exposed via ADR-0029 media hook; untrusted host ignored
+  const voiceMedia = host.media(dm1);
+  assert.equal(voiceMedia.length, 1);
+  assert.equal(voiceMedia[0]!.kind, 'voice');
+  assert.equal(voiceMedia[0]!.seconds, 5);
+
+  const dm2 = byMsg('dm2')!;
+  assert.equal(dm2.source?.conversation, `discord:${DISCORD_MAIN_ID}:thread:3001`);
+  assert.equal(dm2.source?.conversationName, 'sketch-thread');
+  assert.equal(dm2.source?.addressed, true);
+  assert.equal(byMsg('dm3'), undefined, 'allowGuildIds filters disallowed guild');
+
+  const altMsg = byMsg('alt_m1')!;
+  assert.equal(altMsg.source?.conversation, `discord:${DISCORD_ALT_ID}:private:9001`);
+  assert.equal(altMsg.source?.addressed, true);
+
+  const typing = events.find(ev => ev.kind === 'notice:typing')!;
+  assert.equal(typing.source?.attention, 'ambient');
+  assert.equal(typing.source?.ephemeral, true);
+
+  // Display projection for both incoming & outgoing Discord messages
+  const projIn = projectEventDisplay(dm1, host.displayProjectors());
+  assert.equal(projIn.sender, 'AliceNick');
+  assert.equal(projIn.sourceName, 'general');
+  assert.equal(projIn.message?.direction, 'incoming');
+  assert.ok(projIn.message?.parts.some(p => p.kind === 'text' && p.text === 'hello general'));
+  assert.ok(projIn.message?.parts.some(p => p.kind === 'record' && p.text === 'voice.ogg'));
+
+  const mainAction = store.actionById(mainUpload.outcome.id)!;
+  const projOut = projectActionDisplay(mainAction, host.displayProjectors());
+  assert.equal(projOut.source, `discord:${DISCORD_MAIN_ID}:channel:2001`);
+  assert.equal(projOut.message?.direction, 'outgoing');
+  assert.ok(projOut.message?.parts.some(p => p.kind === 'text' && p.text === 'Here is my sketch'));
+  assert.ok(projOut.message?.parts.some(p => p.kind === 'image' && p.url === `/api/gallery/${encodeURIComponent(fakeDrawingId)}/image`));
+
+  // Record formatting via host.recordFormatters() (Discord formatter)
+  const discordConv = `discord:${DISCORD_MAIN_ID}:channel:2001`;
+  const dcRecord = new ChatRecord(store, discordConv, {}, undefined, undefined, host.recordFormatters()).page(0, 50).text;
+  assert.match(dcRecord, /Chat record of channel 2001 \(general\)/);
+  assert.match(dcRecord, /People: AliceNick=discord:user:4001; "me" is you/);
+  assert.match(dcRecord, /me: Here is my sketch \[attachment\]\n  ↳ AliceNick reacted 🔥/);
+  assert.match(dcRecord, /AliceNick: hello general \[voice: voice\.ogg\]/);
+  assert.ok(!dcRecord.includes('notice:typing'), 'ephemeral typing excluded from ChatRecord');
+
+  const dcObs = observationText(store, [dm1], {}, 300, host.recordFormatters());
+  assert.match(dcObs, /Channel 2001 \(general\): \[discord:1234567890123456789:channel:2001\]/);
+  assert.match(dcObs, /\[message_id dm1\] AliceNick\(4001\): hello general \[voice 0: voice\.ogg\]/);
+
+  // Reaction URL-encodes Unicode emoji and handles 204 No Content; deleteMessage forwards X-Audit-Log-Reason
+  const reacted = await h.run('discord_alt__createReaction', { channel_id: '7001', message_id: '800001', emoji: '🔥' });
+  assert.equal(reacted.outcome.status, 'success');
+  assert.equal(mockAlt.restRequests.at(-1)!.path, '/api/v10/channels/7001/messages/800001/reactions/%F0%9F%94%A5/@me');
+
+  const deleted = await h.run('discord_alt__deleteMessage', {
+    channel_id: '7001',
+    message_id: '800001',
+    audit_log_reason: 'cleanup test',
+  });
+  assert.equal(deleted.outcome.status, 'success');
+  assert.equal(mockAlt.restRequests.at(-1)!.headers['x-audit-log-reason'], 'cleanup%20test');
+
+  // Gateway lifecycle: Op 7 RECONNECT -> Op 6 RESUME, Op 9 INVALID_SESSION -> perception_gap, and close 4007/4009 reset
+  mockMain.sendOp(7, null);
+  await waitUntil(() => mockMain.wsReceived.some(f => f.op === 6));
+  assert.equal(mockMain.wsReceived.find(f => f.op === 6)?.d.session_id, `sess-${DISCORD_MAIN_ID}`);
+
+  const identifiesBefore = mockMain.wsReceived.filter(f => f.op === 2).length;
+  mockMain.sendOp(9, false);
+  await waitUntil(() => mockMain.wsReceived.filter(f => f.op === 2).length > identifiesBefore);
+  await waitUntil(() => allEvents(store).some(ev => ev.kind === 'perception_gap' && ev.text.includes('reconnected')));
+
+  for (const closeCode of [4007, 4009]) {
+    const idBefore = mockMain.wsReceived.filter(f => f.op === 2).length;
+    const resBefore = mockMain.wsReceived.filter(f => f.op === 6).length;
+    for (const socket of mockMain.sockets) socket.close(closeCode, 'Session reset');
+    await waitUntil(() => mockMain.wsReceived.filter(f => f.op === 2).length > idBefore);
+    assert.equal(mockMain.wsReceived.filter(f => f.op === 6).length, resBefore, `close code ${closeCode} must re-IDENTIFY`);
+  }
+
+  // ADR-0008 error handling on discord_main: pre-dispatch failure, 403 definite failure (token scrubbed), 503 unknown + dedup, dropped socket unknown
+  const countBeforeMissing = mockMain.restRequests.length;
+  const badUpload = await h.run('discord_main__createMessage', {
+    channel_id: '2001',
+    files: [{ file: join(dir, 'missing.png') }],
+  });
+  assert.equal(badUpload.outcome.status, 'failed');
+  assert.equal(mockMain.restRequests.length, countBeforeMissing);
+
+  mockMain.state.restOverride = () => ({ status: 403, body: { code: 50013, message: `Missing Permissions (${DISCORD_MAIN_TOKEN})` } });
+  const forbidden = await h.run('discord_main__createMessage', { channel_id: '2001', content: 'denied' });
+  assert.equal(forbidden.outcome.status, 'failed');
+  assert.ok(!JSON.stringify(forbidden).includes(DISCORD_MAIN_TOKEN));
+
+  mockMain.state.restOverride = () => ({ status: 503, body: { message: 'Service Unavailable' } });
+  const countBefore503 = mockMain.restRequests.length;
+  const unknown503 = await h.run('discord_main__createMessage', { channel_id: '2001', content: 'maybe-sent' });
+  assert.equal(unknown503.outcome.status, 'unknown');
+  const retry503 = await h.run('discord_main__createMessage', { channel_id: '2001', content: 'maybe-sent' });
+  assert.equal(retry503.reused, true);
+  assert.equal(mockMain.restRequests.length, countBefore503 + 1);
+
+  mockMain.state.restOverride = () => ({ status: 0, drop: true });
+  const dropped = await h.run('discord_main__createMessage', { channel_id: '2001', content: 'dropped' });
+  assert.equal(dropped.outcome.status, 'unknown');
+  assert.ok(!JSON.stringify(store.actions()).includes(DISCORD_MAIN_TOKEN));
+
+  // Clean shutdown drains all WebSockets
+  await manager.stop();
+  await waitUntil(() => mockMain.sockets.size === 0 && mockAlt.sockets.size === 0);
+});
+
+test('Discord essential startup verifies /users/@me, Gateway READY, fatal close 4004, and rejects duplicate platform:accountId', async t => {
+  const dir = makeTempDir('qiuyue-app-dc-fail-');
+  const store = new Store(':memory:');
+  t.after(() => {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const mock = await createMockDiscordServer(t, DISCORD_MAIN_ID, DISCORD_MAIN_TOKEN);
+
+  const makeManager = (apps: AppsRuntimeConfig['apps'], token: string | undefined) => {
+    const registry = new AppRegistry({ builtins: [createDiscordRegistration({ reconnectBaseDelayMs: 25 })] });
+    const host = new AppHost();
+    return new AppManager({
+      config: {
+        appsDirectory: join(dir, 'apps'),
+        appsDataDirectory: join(dir, 'data'),
+        appReloadTimeoutMs: 5000,
+        apps,
+      },
+      registry,
+      host,
+      store,
+      credential: () => token,
+    });
+  };
+
+  const singleInstance = {
+    discord_main: {
+      app: 'discord',
+      enabled: true,
+      accountId: DISCORD_MAIN_ID,
+      tokenEnv: 'DISCORD_BOT_TOKEN',
+      settings: { apiBaseUrl: mock.apiBaseUrl, gatewayUrl: mock.gatewayUrl },
+    },
+  };
+
+  // Duplicate platform:accountId across two instances is rejected before boot
+  await assert.rejects(
+    makeManager(
+      {
+        discord_main: singleInstance.discord_main,
+        discord_dup: singleInstance.discord_main,
+      },
+      DISCORD_MAIN_TOKEN,
+    ).start(),
+    /Duplicate platform account "discord:1234567890123456789"/,
+  );
+
+  // Missing token fails cleanly
+  await assert.rejects(makeManager(singleInstance, undefined).start(), /DISCORD_BOT_TOKEN/);
+
+  // Mismatched /users/@me fails startup
+  mock.state.meId = '9999999999999999999';
+  await assert.rejects(makeManager(singleInstance, DISCORD_MAIN_TOKEN).start(), /does not match configured accountId/);
+  mock.state.meId = DISCORD_MAIN_ID;
+
+  // Mismatched Gateway READY user ID fails startup
+  mock.state.readyUserId = '8888888888888888888';
+  await assert.rejects(makeManager(singleInstance, DISCORD_MAIN_TOKEN).start(), /READY user.*does not match/);
+  mock.state.readyUserId = DISCORD_MAIN_ID;
+
+  // Fatal close code 4004 fails without leaking bot token
+  mock.state.closeCodeOnIdentify = 4004;
+  await assert.rejects(
+    makeManager(singleInstance, DISCORD_MAIN_TOKEN).start(),
+    error => /4004/.test(String(error)) && !String(error).includes(DISCORD_MAIN_TOKEN),
+  );
+});
+
+test('Discord and Telegram schemas compile after model normalization', () => {
+  const audit = (schema: any, name: string) => {
+    const text = JSON.stringify(schema);
+    assert.doesNotMatch(text, /"\$ref":/, name);
+    assert.doesNotMatch(text, /"additionalProperties":true/, name);
+    Compile(schema);
+  };
+  for (const action of loadDiscordStaticCatalog().actions) audit(sanitizeToolSchema(compactCatalogSchema(action.inputSchema)), action.name);
+  for (const action of loadTelegramStaticCatalog().actions) audit(sanitizeToolSchema(compactCatalogSchema(action.inputSchema)), action.name);
+});

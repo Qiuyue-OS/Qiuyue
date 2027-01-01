@@ -1,0 +1,176 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import * as sdk from '@qiuyue-os/app-sdk';
+import * as hostManifest from '../../src/app-manifest.js';
+import * as hostSdk from '../../src/app-sdk.js';
+
+const sdkRoot = resolve(process.cwd(), 'sdk/app-sdk');
+
+test('@qiuyue-os/app-sdk package manifest is publishable with zero external runtime dependencies', () => {
+  const pkg = JSON.parse(readFileSync(join(sdkRoot, 'package.json'), 'utf8')) as Record<string, unknown>;
+  assert.equal(pkg.name, '@qiuyue-os/app-sdk');
+  assert.equal(pkg.license, 'MIT');
+  assert.equal((pkg.publishConfig as Record<string, unknown>)?.access, 'public');
+  assert.deepEqual(pkg.repository, {
+    type: 'git',
+    url: 'git+https://github.com/Qiuyue-OS/Qiuyue.git',
+    directory: 'sdk/app-sdk',
+  });
+  assert.equal(pkg.type, 'module');
+  assert.equal(pkg.private, undefined);
+  assert.equal(pkg.dependencies, undefined);
+  assert.equal((pkg.scripts as Record<string, unknown>)?.prepack, 'npm run build');
+  assert.ok(existsSync(join(sdkRoot, 'LICENSE')));
+  assert.ok(existsSync(join(sdkRoot, 'README.md')));
+  assert.ok(existsSync(join(sdkRoot, 'dist/index.js')));
+  assert.ok(existsSync(join(sdkRoot, 'dist/index.d.ts')));
+});
+
+test('@qiuyue-os/app-sdk sources import only relative modules and node:* built-ins', () => {
+  const srcDir = join(sdkRoot, 'src');
+  const files = readdirSync(srcDir).filter(name => name.endsWith('.ts'));
+  assert.ok(files.length >= 8);
+  const importPattern = /\b(?:import|export)\b[^'"]*?\bfrom\s+['"]([^'"]+)['"]/g;
+  for (const file of files) {
+    const content = readFileSync(join(srcDir, file), 'utf8');
+    for (const match of content.matchAll(importPattern)) {
+      const spec = match[1]!;
+      assert.ok(
+        spec.startsWith('./') || spec.startsWith('node:'),
+        `sdk/app-sdk/src/${file} must not import external or repo-internal specifier "${spec}"`,
+      );
+    }
+  }
+});
+
+test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', () => {
+  assert.deepEqual(Object.keys(hostSdk).sort(), Object.keys(sdk).sort());
+  assert.equal(hostSdk.defineApp, sdk.defineApp);
+  assert.equal(hostSdk.ActionNotDispatchedError, sdk.ActionNotDispatchedError);
+  assert.equal(hostSdk.NativeApiError, sdk.NativeApiError);
+  assert.equal(hostSdk.conversationRef, sdk.conversationRef);
+  assert.equal(hostSdk.personRef, sdk.personRef);
+  assert.equal(hostSdk.validateAppManifest, sdk.validateAppManifest);
+  assert.equal(hostManifest.validateAppManifest, sdk.validateAppManifest);
+  assert.equal(hostManifest.VALID_CREDENTIAL_POLICIES, sdk.VALID_CREDENTIAL_POLICIES);
+  assert.equal(hostManifest.VALID_CREDENTIAL_PRECEDENCES, sdk.VALID_CREDENTIAL_PRECEDENCES);
+  assert.deepEqual(sdk.VALID_CREDENTIAL_POLICIES, ['optional', 'essential', 'required']);
+  assert.deepEqual(sdk.VALID_CREDENTIAL_PRECEDENCES, ['token-first', 'settings-first']);
+  assert.equal(sdk.validateAppManifest({ id: 'sample-app', apiVersion: 3 }).id, 'sample-app');
+  assert.throws(() => sdk.validateAppManifest({ id: 'Bad_ID', apiVersion: 3 }), /must match/);
+  assert.equal(hostSdk.formatAppToolName, sdk.formatAppToolName);
+  assert.equal(hostSdk.permitsOperation, sdk.permitsOperation);
+  assert.equal(hostSdk.validateAppCatalog, sdk.validateAppCatalog);
+  assert.equal(hostSdk.catalogOperation, sdk.catalogOperation);
+  assert.equal(hostSdk.sanitizeToolSchema, sdk.sanitizeToolSchema);
+  assert.equal(hostSdk.recordClock, sdk.recordClock);
+  assert.equal(hostSdk.formatChatRecordLegend, sdk.formatChatRecordLegend);
+  assert.equal(hostSdk.displayImageUrl, sdk.displayImageUrl);
+  assert.equal(hostSdk.closestLine, sdk.closestLine);
+
+  const projected = sdk.catalogOperation({
+    actions: [{
+      name: 'lookup',
+      summary: 'Look up a record.',
+      readOnly: true,
+      review: true,
+      inputSchema: { type: 'object', properties: {} },
+    }],
+  }, 'lookup');
+  assert.deepEqual(projected, {
+    name: 'lookup',
+    description: 'Look up a record.',
+    parameters: { type: 'object', properties: {} },
+    readOnly: true,
+    review: true,
+  });
+  assert.throws(() => sdk.catalogOperation({ actions: [] }, 'missing'), /missing operation/);
+
+  const legend = sdk.formatChatRecordLegend({
+    conversation: 'local:room:demo',
+    people: ['me', 'Alice'],
+    timeZone: 'UTC',
+    referenceAt: Date.UTC(2026, 0, 1, 12, 0, 0),
+  });
+  assert.equal(
+    legend,
+    'Conversation: local:room:demo. People: me, Alice; "me" is you. Times are +00:00 (UTC). #xxxxxxxx refs can be cited as sources and opened with read_event or view_event_image.',
+  );
+
+  const credentialTrait: sdk.AppCredentialTrait = {
+    aliasField: 'apiKeyEnv',
+    defaultEnv: 'DEMO_API_KEY',
+    providerField: 'provider',
+    providerDefaultEnvs: { primary: 'DEMO_API_KEY', alt: 'DEMO_ALT_KEY' },
+    precedence: 'settings-first',
+    policy: 'essential',
+  };
+  const declarativeView: sdk.AppDeclarativeView = {
+    id: 'clips',
+    title: 'Audio Clips',
+    layout: 'audio',
+    manageCommand: 'view',
+    mediaCommand: 'read_media',
+  };
+  const manifestWithContracts = sdk.validateAppManifest({
+    id: 'media-demo',
+    apiVersion: 3,
+    traits: { credential: credentialTrait },
+    views: [declarativeView],
+    configSchema: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string', enum: ['primary', 'alt'] },
+        apiKeyEnv: { type: 'string', credential: true },
+      },
+    },
+  }, 'media-demo');
+  assert.deepEqual(manifestWithContracts.traits?.credential, credentialTrait);
+  assert.equal(manifestWithContracts.views?.[0]?.mediaCommand, 'read_media');
+
+  assert.throws(
+    () => sdk.validateAppManifest({
+      id: 'bad-media',
+      apiVersion: 3,
+      views: [{ id: 'clips', title: 'Clips', layout: 'audio', manageCommand: 'view', mediaCommand: 'delete_media' }],
+    }),
+    /mediaCommand must match/,
+  );
+  assert.throws(
+    () => sdk.validateAppManifest({
+      id: 'bad-cred',
+      apiVersion: 3,
+      traits: { credential: { aliasField: 'apiKeyEnv', policy: 'optional' } },
+      configSchema: { type: 'object', properties: { apiKeyEnv: { type: 'string' } } },
+    }),
+    /credential: true/,
+  );
+});
+
+test('chat presentation accepts identity and host policy and rejects removed message selectors', () => {
+  const manifest = { id: 'example', apiVersion: 3, category: 'chat', traits: { account: { platform: 'example' } } };
+  const rules = {
+    imageHosts: ['images.example.org'],
+    avatars: { user: 'https://images.example.org/{accountId}/{id}' },
+    refreshCommand: 'read_preview', linkHosts: ['example.org'],
+  };
+  const parsed = sdk.validateAppManifest({ ...manifest, chatPresentation: rules }).chatPresentation!;
+  assert.deepEqual(parsed, rules);
+  assert.equal(sdk.chatAvatarTarget(parsed, 'user', 'account', 'person', 'group'), 'https://images.example.org/account/person');
+  assert.equal(sdk.chatAvatarTarget(parsed, 'user', 'account', 'thread:one', 'private'), undefined);
+  for (const chatPresentation of [
+    { linkHosts: ['*.example.org'] },
+    { refreshCommand: 'send_image' },
+    { ...rules, imageHosts: ['*.example.org'] },
+    { ...rules, avatars: { user: 'https://{id}.example.org/file' } },
+    { ...rules, segments: { path: 'items', kindField: 'type' } },
+    { ...rules, sentDrawingFields: ['media'] },
+    { ...rules, avatars: { user: 'https://unlisted.example.org/{id}' } },
+    { ...rules, attachments: { path: 'post.blocks' } },
+    { ...rules, segments: { imageFields: ['__proto__.url'] } },
+    { ...rules, privatePeer: { groupNicknameField: 'invalid[0]' } },
+  ]) assert.throws(() => sdk.validateAppManifest({ ...manifest, chatPresentation }), /chatPresentation/);
+  assert.throws(() => sdk.validateAppManifest({ ...manifest, category: 'utility', chatPresentation: rules }), /chatPresentation/);
+});

@@ -1,0 +1,476 @@
+import { beginAction, finishSend } from '../helpers/runtime.js';
+import { normalizeQqInbound, qqEvent } from '../helpers/runtime.js';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
+import { join } from 'node:path';
+import { Store } from '../../src/store.js';
+import { tokenizeSearchQuery } from '../../src/store/memory.js';
+import { handleControl, requestControl } from '../../src/control.js';
+import { config } from '../helpers/runtime.js';
+import { event } from '../helpers/runtime.js';
+
+test('a tombstoned source key blocks replay and a late result cannot replace a redacted one', () => {
+  const store = new Store(':memory:', true);
+  try {
+    store.db.prepare('INSERT INTO tombstones VALUES (?)').run('deleted-event');
+    assert.equal(event(store, 'Secret code mooncake', 100, 'deleted-event'), undefined);
+    assert.equal(store.pending(), 0);
+    const { action } = beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, []);
+    store.db.prepare('UPDATE actions SET result=? WHERE id=?').run(JSON.stringify({ redacted: true }), action.id);
+    store.finishAction(action.id, 'success', { text: 'Secret code mooncake' });
+    assert.deepEqual(store.actions()[0]?.result, { redacted: true });
+  } finally { store.close(); }
+});
+
+test('persistence recovers claimed observations, commitments and uncertain side effects', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-store-'));
+  let store = new Store(join(dir, 'life.sqlite'));
+  try {
+    const source = event(store); store.claim(10);
+    store.setActivity('Reading a book', [source.id]);
+    const wake = store.schedule('Promised to return tomorrow', 'commitment', Date.now() + 100000, [source.id]);
+    const action = beginAction(store, 'send-1', "qq_main__send_group_msg", { group_id: 100, message: 'OK' }, [source.id]);
+    store.close(); store = new Store(join(dir, 'life.sqlite')); store.recover();
+    assert.equal(store.pending(), 1); assert.equal(store.settings().activity, 'Reading a book');
+    assert.equal(store.wakes()[0]?.id, wake.id); assert.equal(store.actions()[0]?.status, 'unknown');
+    assert.deepEqual(store.actions()[0]?.result, { reason: 'Process interrupted; the remote outcome is unconfirmed' });
+    assert.equal(beginAction(store, 'different-key', "qq_main__send_group_msg", { group_id: 100, message: 'OK' }, []).action.id, action.action.id);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('one local process owns one life database', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-lease-'));
+  const first = new Store(join(dir, 'life.sqlite')); const second = new Store(join(dir, 'life.sqlite'));
+  try {
+    const release = first.acquireDaemon(); assert.throws(() => second.acquireDaemon(), /already has a daemon/);
+    release(); second.acquireDaemon()();
+  } finally { first.close(); second.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('Chinese memories recall the same person across groups, and correction retires dependent conclusions', () => {
+  const store = new Store(':memory:');
+  try {
+    const source = event(store, 'I like oolong tea lately');
+    const memory = store.writeMemory({ kind: 'understanding', title: 'Tea preference', content: '小明说喜欢乌龙茶', importance: 8, subjects: ['7', '小明'], sources: [source.id] }, false);
+    const derived = store.writeMemory({ kind: 'understanding', title: 'Conversation topic', content: 'We can talk about tea', importance: 5, sources: [memory.id] }, false);
+    assert.equal(store.search('小明')[0]?.id, memory.id);
+    assert.equal(store.search('What to drink today', 5, ['7'])[0]?.id, memory.id);
+    const corrected = handleControl(store, { args: ['memory', 'correct', memory.id, 'Correction: now prefers coffee'] }) as { id: string };
+    assert.equal(store.memory(derived.id)?.active, false);
+    assert.equal(store.memory(memory.id)?.active, false);
+    assert.equal(store.search('coffee')[0]?.id, corrected.id);
+    assert.equal(store.search('乌龙茶').length, 0);
+    assert.equal(store.search('乌龙茶', 10, [], true)[0]?.id, memory.id);
+    assert.throws(() => store.writeMemory({ kind: 'understanding', title: 'Old understanding', content: 'Tea', importance: 1, sources: [derived.id] }, false), /has been revised/);
+    const next = handleControl(store, { args: ['memory', 'correct', corrected.id, 'Latest correction: prefers plain water'] }) as { id: string };
+    assert.ok(store.memory(next.id)?.active);
+  } finally { store.close(); }
+});
+
+test('revision reaches a plan that cites a memory without invalidating the diary of its wake', () => {
+  const store = new Store(':memory:');
+  try {
+    const note = (title: string, sources: string[]) => store.writeMemory({ kind: 'note', title, content: title, importance: 5, sources }, false);
+    const due = (wakeId: string) => { store.enqueueDue(); return store.db.prepare("SELECT id FROM events WHERE kind='wake' AND source_key=?").get(wakeId)!.id as string; };
+    const [secret, bystander] = [event(store, 'Secret'), event(store, 'Something else said at the time')];
+    const unrelated = note('Unrelated', [bystander.id]);
+    // The first plan was set with the secret, the bystander, and an unrelated memory in view; the second with only the first plan's wake event.
+    const first = store.schedule('Morning walk', 'commitment', Date.now() - 2, [secret.id, bystander.id, unrelated.id]); const firstDue = due(first.id);
+    const diary = note('Walked this morning', [firstDue]);
+    const second = store.schedule('Evening reading', 'commitment', Date.now() - 1, [firstDue, diary.id]); const secondDue = due(second.id);
+    const later = note('Read in the evening', [secondDue]);
+
+    // Revising the unrelated memory names the plan that cites it; the diary, which only rests on that plan's wake event, stays in everyday recall.
+    const reach = store.revisionReach(unrelated.id);
+    assert.deepEqual(reach.withdrawn, []); assert.deepEqual(reach.cites.map(item => item.id), [first.id]);
+    store.writeMemory({ kind: 'note', title: 'Unrelated', content: 'Revised', importance: 5, sources: [bystander.id], supersedes: unrelated.id }, false);
+    assert.equal(store.memory(diary.id)!.active, true); assert.equal(store.memory(later.id)!.active, true);
+  } finally { store.close(); }
+});
+
+test('retention preserves pending events and required evidence; processed watermark is monotonic', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = { kind: 'message', at: 1, text: 'Old experience', payload: {} };
+    const retained = store.receive(qqEvent({ ...old, key: 'retained' }, store))!;
+    store.writeMemory({ kind: 'experience', title: 'Important experience', content: 'Old experience', importance: 8, sources: [retained.id] }, false);
+    store.receive(qqEvent({ ...old, key: 'forgettable' }, store));
+    const claimed = store.claim(10)!; store.acknowledge(claimed.batchId); store.acknowledge(claimed.batchId);
+    const pending = store.receive(qqEvent({ ...old, key: 'pending' }, store))!;
+    assert.equal(store.processedCount(), 2); assert.equal(store.retain(90), 1);
+    assert.equal(store.processedCount(), 2); assert.ok(store.event(retained.id)); assert.ok(store.event(pending.id));
+  } finally { store.close(); }
+});
+
+test('one retention pass releases expired chains and repairs orphaned event dependencies', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = (key: string) => store.receive({ key, kind: 'read', at: 1, text: key, payload: {} }, true)!.id;
+    const root = old('root'), legacy = old('legacy'), latest = old('latest'), removed = old('removed');
+    store.linkEventSources(legacy, [root]);
+    store.linkEventDerivations(latest, [legacy]);
+    store.linkEventSources(removed, [root]);
+    store.linkEventDerivations(removed, [latest]);
+    // Simulate a previous retention pass that only deleted the event.
+    store.db.prepare('DELETE FROM events WHERE id=?').run(removed);
+    // A failure in a later layer must also roll back the earlier events and link cleanup.
+    store.db.exec("CREATE TRIGGER fail_retention BEFORE DELETE ON events WHEN old.source_key='root' BEGIN SELECT RAISE(ABORT,'blocked'); END");
+    assert.throws(() => store.retain(90), /blocked/);
+    assert.ok(store.event(legacy) && store.event(latest));
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM sources').get()!.n, 2);
+    assert.equal(store.db.prepare('SELECT count(*) AS n FROM event_derivations').get()!.n, 2);
+    store.db.exec('DROP TRIGGER fail_retention');
+    assert.equal(store.retain(90), 3);
+    for (const id of [root, legacy, latest]) assert.equal(store.event(id), undefined);
+    assert.deepEqual(store.db.prepare('SELECT * FROM sources').all(), []);
+    assert.deepEqual(store.db.prepare('SELECT * FROM event_derivations').all(), []);
+    assert.equal(store.retain(90), 0);
+  } finally { store.close(); }
+});
+
+test('only live citations and unsettled actions preserve expired source events and their origins', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = (key: string) => store.receive({ key, kind: 'read', at: 1, text: key, payload: {} }, true)!.id;
+    const root = old('root'), page = old('page'), unrelated = old('unrelated');
+    store.linkEventDerivations(page, [root]);
+    store.linkEventDerivations(unrelated, [root]);
+    const { action } = store.beginAction('share', 'share', {}, [page]);
+    store.linkEventSources(action.id, [page]);
+    assert.equal(store.retain(90), 1);
+    assert.ok(store.event(page) && store.event(root));
+    assert.equal(store.event(unrelated), undefined);
+    store.setActivity('Still reading', [page]);
+    store.finishAction(action.id, 'success', {});
+    assert.equal(store.retain(90), 0);
+    store.setActivity('', []);
+    assert.equal(store.retain(90), 2);
+    assert.equal(store.actionById(action.id)?.status, 'success');
+    assert.deepEqual(store.db.prepare('SELECT * FROM sources').all(), []);
+    assert.deepEqual(store.db.prepare('SELECT * FROM event_derivations').all(), []);
+  } finally { store.close(); }
+});
+
+test('a memory preserves a reading and its continuations without pinning a separate share forever', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = (key: string, kind: string) => store.receive({ key, kind, at: 1, text: key, payload: {} }, true)!.id;
+    const first = old('first', 'read'), last = old('last', 'read'), share = old('share', 'share');
+    store.linkEventDerivations(last, [first]);
+    store.linkEventDerivations(share, [first, last]);
+    store.writeMemory({ kind: 'experience', title: 'Kept', content: 'A reading', importance: 8, sources: [first] }, false);
+    assert.equal(store.retain(90), 1);
+    assert.ok(store.event(first) && store.event(last));
+    assert.equal(store.event(share), undefined);
+  } finally { store.close(); }
+});
+
+test('retention keeps what an unresolved action cites until its outcome is known', () => {
+  const store = new Store(':memory:');
+  try {
+    const old = { kind: 'message', at: 1, text: 'Old experience', payload: {} };
+    const [waiting, unconfirmed, settled, trigger] = ['waiting', 'unconfirmed', 'settled', 'trigger'].map(key => store.receive(qqEvent({ ...old, key }, store))!);
+    store.acknowledge(store.claim(10)!.batchId);
+    const pending = store.beginAction('k:waiting', 'send', { n: 1 }, [waiting!.id], [trigger!.id]).action;
+    store.finishAction(store.beginAction('k:unconfirmed', 'send', { n: 2 }, [unconfirmed!.id]).action.id, 'unknown', { reason: 'timeout' });
+    store.finishAction(store.beginAction('k:settled', 'send', { n: 3 }, [settled!.id]).action.id, 'success', {});
+    assert.equal(store.retain(90), 1);
+    assert.ok(store.event(trigger!.id));
+    assert.ok(store.event(waiting!.id)); assert.ok(store.event(unconfirmed!.id)); assert.equal(store.event(settled!.id), undefined);
+    store.finishAction(pending.id, 'success', {});
+    assert.equal(store.retain(90), 2);
+    assert.equal(store.event(trigger!.id), undefined);
+    assert.equal(store.event(waiting!.id), undefined); assert.ok(store.event(unconfirmed!.id));
+  } finally { store.close(); }
+});
+
+test('pursuits are bounded, keep fiction behind its switch, and retain their sources', () => {
+  const store = new Store(':memory:');
+  try {
+    const source = event(store, 'Let us both learn this song');
+    assert.throws(() => store.updatePursuit({ title: 'Drawing clouds', progress: 'Sketched one', fictional: true }, [], false), /Fictional daily life is disabled/);
+    const pursuit = store.updatePursuit({ title: 'Learning the song with a friend', progress: 'First verse', fictional: false }, [source.id], false);
+    for (let n = 1; n < 8; n++) store.updatePursuit({ title: `Pursuit ${n}`, progress: 'Started', fictional: false }, [], false);
+    assert.throws(() => store.updatePursuit({ title: 'One too many', progress: 'Started', fictional: false }, [], false), /Eight pursuits/);
+    store.finishPursuit(store.pursuits()[0]!.id, 'dropped');
+    assert.equal(store.pursuits().length, 7);
+    assert.throws(() => store.finishPursuit('p:missing', 'done'), /No active pursuit/);
+    assert.ok(store.status().pursuits.some(item => item.id === pursuit.id));
+    assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(pursuit.id, source.id));
+  } finally { store.close(); }
+});
+
+test('a diary entry about a fictional day is kept as fiction and needs no actual source', () => {
+  const store = new Store(':memory:');
+  try {
+    const input = { kind: 'note' as const, title: 'Rainy day', content: 'Stayed in and drew clouds', importance: 3, sources: [], fictional: true };
+    assert.throws(() => store.writeMemory(input, false), /Fictional daily life is disabled/);
+    assert.equal(store.writeMemory(input, true).fictional, true);
+    assert.throws(() => store.writeMemory({ ...input, fictional: false }, true), /must reference IDs/);
+  } finally { store.close(); }
+});
+
+test('a plan or pursuit that ended before the period leaves with what it had in view; what is under way keeps its events', () => {
+  const store = new Store(':memory:');
+  try {
+    const now = Date.now(); const long = now - 100 * 86_400_000;
+    const old = { kind: 'message', at: long, text: 'Old experience', payload: {} };
+    const [planned, pursued, underWay, remembered] = ['planned', 'pursued', 'under way', 'remembered'].map(key => store.receive(qqEvent({ ...old, key }, store))!);
+    store.acknowledge(store.claim(10)!.batchId);
+    const ended = store.schedule('Finished long ago', 'life', long, [planned!.id]); store.finishWake(ended.id, 'done');
+    const open = store.schedule('Still to come', 'commitment', long, [underWay!.id]);
+    const recent = store.schedule('Finished yesterday', 'life', now - 86_400_000, [underWay!.id]); store.finishWake(recent.id, 'done');
+    const pursuit = store.updatePursuit({ title: 'Learning the koto', progress: 'Dropped', fictional: false }, [pursued!.id], false); store.finishPursuit(pursuit.id, 'dropped');
+    store.db.prepare('UPDATE pursuits SET updated_at=? WHERE id=?').run(long, pursuit.id);
+    store.writeMemory({ kind: 'experience', title: 'Kept', content: 'Old experience', importance: 8, sources: [remembered!.id] }, false);
+    store.db.prepare('INSERT INTO trace(at,kind,data) VALUES (?,?,?)').run(long, 'old', '{}'); store.log('new', {});
+    store.db.prepare('INSERT INTO calls VALUES (?,?,?)').run('call:old', long, 'run'); store.chargeCall('run', null);
+    assert.equal(store.retain(90, now), 2);
+    assert.equal(store.event(planned!.id), undefined); assert.equal(store.event(pursued!.id), undefined);
+    assert.ok(store.event(underWay!.id)); assert.ok(store.event(remembered!.id));
+    assert.deepEqual(store.wakes().map(wake => wake.id), [open.id]); assert.deepEqual(store.pastLifePlans(0, 8).map(wake => wake.id), [recent.id]);
+    assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM pursuits').get()!.n), 0);
+    assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM sources WHERE owner_id IN (?,?)').get(ended.id, pursuit.id)!.n), 0);
+    assert.ok(!store.logs().some(log => log.kind === 'old')); assert.ok(store.logs().some(log => log.kind === 'new')); assert.equal(store.dailyCalls(now), 1);
+    assert.equal(Number(store.db.prepare('SELECT count(*) AS n FROM calls').get()!.n), 1);
+  } finally { store.close(); }
+});
+
+test('fiction retains provenance and cannot become real evidence', () => {
+  const store = new Store(':memory:');
+  try {
+    const input = { kind: 'experience' as const, title: 'Dream', content: 'Drinking tea on the Moon', importance: 5, sources: [] };
+    assert.throws(() => store.writeMemory({ ...input, fictional: true }, false), /Fictional daily life is disabled/);
+    const fiction = store.writeMemory({ ...input, fictional: true }, true);
+    assert.equal(fiction.fictional, true);
+    const derived = store.writeMemory({ ...input, kind: 'understanding', sources: [fiction.id] }, true);
+    assert.equal(derived.fictional, true);
+    const source = event(store);
+    const revise = { ...input, kind: 'experience' as const, fictional: false, sources: [source.id], supersedes: fiction.id };
+    assert.throws(() => store.writeMemory(revise, false), /must retain their fictional sources/);
+    assert.throws(() => store.writeMemory({ ...input, kind: 'experience', sources: [fiction.id] }, false), /Fictional daily life is disabled/);
+    const revised = store.writeMemory(revise, true);
+    assert.equal(revised.fictional, true);
+    assert.equal(store.memory(derived.id)?.active, false);
+    assert.ok(revised.sources.includes(fiction.id));
+    assert.equal(store.memory(fiction.id)?.fictional, true);
+  } finally { store.close(); }
+});
+
+test('success is deduplicated for replayed observations, but new events can produce the same action', () => {
+  const store = new Store(':memory:');
+  try {
+    const first = beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, [], ['e:1']);
+    store.finishAction(first.action.id, 'success', {});
+    assert.equal(beginAction(store, 'b', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, [], ['e:1']).fresh, false);
+    assert.equal(beginAction(store, 'c', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, [], ['e:2']).fresh, true);
+    assert.throws(() => beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: 'Different' }, []), /same action key/);
+  } finally { store.close(); }
+});
+
+test('whole pause stops wakes; life off keeps commitments and blocks life plans', () => {
+  const store = new Store(':memory:');
+  try {
+    store.schedule('reading', 'life', 1); store.schedule('Agreed to meet', 'commitment', 1);
+    store.setSetting('paused', true); store.enqueueDue(); assert.equal(store.pending(), 0);
+    store.setSetting('paused', false); store.enqueueDue(); assert.equal(store.pending(), 1);
+    assert.equal(store.claim(10, false)?.events[0]?.payload.wakeKind, 'commitment');
+    store.setSetting('lifeEnabled', true); store.enqueueDue(); assert.equal(store.pending(), 1);
+    store.setSetting('lifeEnabled', false); assert.equal(store.claim(10, false), undefined);
+  } finally { store.close(); }
+});
+
+test('events from before receive times were recorded count as overdue, and ambient events are timed separately', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'life-received-')); const path = join(dir, 'life.sqlite');
+  const store = new Store(path);
+  const old = store.receive(qqEvent({ key: 'old', kind: 'message', at: 1, groupId: 100, actorId: 7, text: 'Before receive timestamps', payload: {} }, store))!;
+  store.db.prepare('UPDATE events SET received_at=NULL WHERE id=?').run(old.id);
+  try {
+    assert.deepEqual(store.pendingTiming(), { first: 0, last: 0, ambient: undefined });
+    assert.equal(store.event(old.id)?.receivedAt, undefined);
+    const typing = store.receive(qqEvent({ key: 'typing', kind: 'notice:notify:input_status', at: 2000, actorId: 7, text: 'notify', payload: {} }, store))!;
+    assert.deepEqual(store.pendingTiming(), { first: 0, last: typing.receivedAt, ambient: typing.receivedAt });
+    assert.equal(store.event(typing.id)?.receivedAt, typing.receivedAt);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('while the digital life rests, group chat not addressed to it is neither claimed nor timed', () => {
+  const store = new Store(':memory:', true); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  try {
+    const { action } = beginAction(store, 'send-1', "qq_main__send_group_msg", { group_id: 100, message: 'Hi' }, []);
+    finishSend(store, action, { message_id: -42 });
+    const receive = (kind: string, payload: Record<string, unknown>, groupId: number | undefined = 100, actorId = 7) => store.receive(qqEvent({ key: crypto.randomUUID(), kind, at: Date.now(), groupId, actorId, text: kind, payload }, store))!;
+    const say = (...message: unknown[]) => receive('message', { message_type: 'group', message });
+    const chatter = say({ type: 'text', data: { text: 'Chatter' } });
+    const reaction = receive('notice:group_msg_emoji_like:add', { user_id: 8 }, 100, 8);
+    const pokeOther = receive('notice:notify:poke', { user_id: 7, target_id: 8 });
+    const mention = say({ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: ' Awake?' } });
+    const reply = say({ type: 'reply', data: { id: '-42' } }, { type: 'text', data: { text: 'Nice' } });
+    const poke = receive('notice:notify:poke', { user_id: 7, target_id: 900 });
+    const ban = receive('notice:group_ban:ban', { user_id: 900, operator_id: 7, duration: 60 }, 100, 900);
+    const whisper = receive('message', { message_type: 'private', message: [{ type: 'text', data: { text: 'Psst' } }] }, undefined);
+    const temporary = receive('message', { message_type: 'private', message: [{ type: 'text', data: { text: 'From the group' } }] });
+    assert.equal(store.resting(), false);
+    store.schedule('Get up', 'life', Date.now() + 3_600_000, [], true);
+    assert.equal(store.resting(), true);
+    assert.deepEqual(store.restHeld().map(item => item.id), [chatter.id, reaction.id, pokeOther.id]);
+    assert.deepEqual(store.claim(20, true, true)?.events.map(item => item.id), [mention.id, reply.id, poke.id, ban.id, whisper.id, temporary.id]);
+    assert.deepEqual(store.pendingTiming(true, true), { first: undefined, last: undefined, ambient: undefined });
+    assert.equal(store.pendingTiming(true, false).first, chatter.receivedAt);
+    // A rest belongs to autonomous life; with life mode off, nothing is held.
+    store.setSetting('lifeEnabled', false); assert.equal(store.resting(), false);
+  } finally { store.close(); }
+});
+
+test('with no daemon a management command answers from the life that exists and never creates one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-control-'));
+  try {
+    const cfg = config(); cfg.database = join(dir, 'data/life.sqlite'); cfg.socket = join(dir, 'data/control.sock'); cfg.life.enabled = true;
+    await assert.rejects(requestControl(cfg, { args: ['status'] }), /start the daemon first/);
+    assert.equal(existsSync(cfg.database), false);
+    new Store(cfg.database, cfg.life.enabled).close();
+    await requestControl(cfg, { args: ['pause'] });
+    const store = new Store(cfg.database);
+    try { assert.equal(store.settings().paused, true); assert.equal(store.settings().lifeEnabled, true); } finally { store.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('shared read-only store queries serve both Store and read-only LifeReader consistently', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { LifeReader } = await import('../../src/webui/reader.js');
+  const { readConversationName, readDevelopmentMemories, readLatestActorName, readMemoryCounts, readMemoryDetail } = await import('../../src/store/queries.js');
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-ro-queries-'));
+  const dbPath = join(dir, 'life.sqlite');
+  const store = new Store(dbPath);
+  try {
+    const conv = 'telegram:900:group:-100777';
+    const msg = store.receive({
+      key: 'tg:ro:1', kind: 'message', at: Date.now(), text: 'Hi from shared query test',
+      source: { platform: 'telegram', accountId: '900', instance: 'tg_main', conversation: conv, conversationType: 'group', conversationName: 'Book Club', actor: 'telegram:user:42', actorName: 'Mina', messageId: '1', own: false, addressed: true, attention: 'normal' },
+      payload: {},
+    }, true)!;
+    const habit = store.writeMemory({ kind: 'habit', title: 'Book notes', content: 'Keep notes brief.', importance: 4, sources: [msg.id], scope: `conversation:${conv}` }, false);
+    const updated = store.writeMemory({ kind: 'habit', title: 'Book notes', content: 'Keep notes brief and clear.', importance: 5, sources: [msg.id], scope: `conversation:${conv}`, supersedes: habit.id }, false);
+
+    const ro = new DatabaseSync(dbPath, { readOnly: true });
+    try {
+      assert.equal(readConversationName(ro, conv), 'Book Club');
+      assert.equal(readLatestActorName(ro, 'telegram:user:42'), 'Mina');
+      assert.deepEqual(readMemoryCounts(ro), { habit: 1 });
+      const dev = readDevelopmentMemories(ro);
+      assert.equal(dev.length, 1);
+      assert.equal(dev[0]!.scopeName, 'Book Club');
+      const detail = readMemoryDetail(ro, updated.id)!;
+      assert.equal(detail.versions.length, 1);
+      assert.equal(detail.versions[0]!.id, habit.id);
+      assert.equal(detail.scopeName, 'Book Club');
+    } finally { ro.close(); }
+
+    const reader = new LifeReader(dbPath);
+    assert.equal(reader.development()[0]?.scopeName, 'Book Club');
+    assert.equal(reader.memory(updated.id)?.versions[0]?.id, habit.id);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('multilingual Intl.Segmenter tokenizer improves Chinese lexical recall for names, slang, phrases, and 4+ char terms', () => {
+  // Pure punctuation/whitespace filtered out.
+  assert.deepEqual(tokenizeSearchQuery('，。！？、   '), []);
+  // Chinese multi-word phrases segmented cleanly without particle noise.
+  assert.deepEqual(tokenizeSearchQuery('昨天说的那家小笼包店'), ['昨天', '说的', '小笼包']);
+  assert.deepEqual(tokenizeSearchQuery('小明说喜欢乌龙茶'), ['小明', '喜欢', '乌龙茶']);
+  // Over-segmented Chinese names/slang recombined cleanly alongside ASCII/numeric tokens.
+  const slang = tokenizeSearchQuery('绝绝子 yyds 666');
+  assert.ok(slang.includes('绝绝子') && slang.includes('yyds') && slang.includes('666'));
+  const xhs = tokenizeSearchQuery('小红书笔记');
+  assert.ok(xhs.includes('小红书') && xhs.includes('笔记'));
+  // 4+ char unsegmented CJK terms include CJK bigram fallback.
+  const longTerm = tokenizeSearchQuery('乌鲁木齐');
+  assert.ok(longTerm.includes('乌鲁木齐') && longTerm.includes('乌鲁') && longTerm.includes('鲁木') && longTerm.includes('木齐'));
+  // Single-character standalone CJK queries still work.
+  assert.deepEqual(tokenizeSearchQuery('茶'), ['茶']);
+  assert.deepEqual(tokenizeSearchQuery('小明 茶'), ['小明', '茶']);
+
+  const store = new Store(':memory:');
+  try {
+    const src = event(store, 'chat');
+    const bun = store.writeMemory({ kind: 'experience', title: '春熙路探店', content: '寒火推荐了春熙路一家老字号小笼包', importance: 6, subjects: ['qq:user:7'], sources: [src.id] }, false);
+    const note = store.writeMemory({ kind: 'note', title: '小红书攻略', content: '在小红书刷到乌鲁木齐大巴扎攻略，绝绝子 yyds', importance: 5, sources: [src.id] }, false);
+    const friend = store.writeMemory({ kind: 'experience', title: '新朋友', content: '群里新来的张伟喜欢打羽毛球', importance: 5, sources: [src.id] }, false);
+
+    // Unspaced multi-word Chinese queries now hit cleanly via Intl.Segmenter.
+    assert.equal(store.search('老字号小笼包')[0]?.id, bun.id);
+    assert.equal(store.search('小红书旅游攻略')[0]?.id, note.id);
+    assert.equal(store.search('绝绝子攻略')[0]?.id, note.id);
+    assert.equal(store.search('我的朋友叫张伟')[0]?.id, friend.id);
+    // 4+ char bigram fallback finds partial matches.
+    assert.equal(store.search('乌鲁木齐市')[0]?.id, note.id);
+    // ASCII/numeric/ref tokens preserved.
+    assert.equal(store.search('yyds')[0]?.id, note.id);
+    assert.equal(store.search('qq:user:7')[0]?.id, bun.id);
+  } finally { store.close(); }
+});
+
+test('temporary attention keeps its original deadline across reopen and clears on life off and a new rest', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const dir = mkdtempSync(join(tmpdir(), 'life-rest-'));
+  const file = join(dir, 'life.sqlite');
+  let store = new Store(file, true);
+  const rest = () => store.schedule('Breakfast', 'life', Date.now() + 3_600_000, [], true, { keywords: ['awake'] });
+  const wake = () => {
+    event(store, 'Are you awake?');
+    store.acknowledge(store.claim(10, true, true)!.batchId);
+    assert.deepEqual(store.temporarilyAwakeIn(), ['qq:900:group:100']);
+  };
+  try {
+    const alarm = rest();
+    wake();
+    store.close();
+    t.mock.timers.tick(299_999);
+    store = new Store(file);
+    store.recover();
+    assert.deepEqual(store.temporarilyAwakeIn(), ['qq:900:group:100']);
+    t.mock.timers.tick(1);
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    wake();
+    store.setSetting('lifeEnabled', false);
+    store.setSetting('lifeEnabled', true);
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    wake();
+    store.finishWake(alarm.id, 'cancelled');
+    rest();
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+  } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('released and quarantined wake events cannot admit ordinary follow-ups', () => {
+  const store = new Store(':memory:', true);
+  try {
+    store.schedule('Breakfast', 'life', Date.now() + 3_600_000, [], true, { keywords: ['awake'] });
+    const trigger = event(store, 'Are you awake?');
+    const claim = () => store.claim(10, true, true)!.batchId;
+    store.releaseBatch(claim());
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    for (let i = 0; i < 2; i++) store.failObservations(new Set([claim()]), 'rejected', Date.now());
+    assert.equal(store.event(trigger.id)?.status, 'quarantined');
+    assert.deepEqual(store.temporarilyAwakeIn(), []);
+    event(store, 'Ordinary follow-up');
+    assert.equal(store.claim(10, true, true), undefined);
+  } finally { store.close(); }
+});
+
+test('canonical stores reject old identities at write and query boundaries', () => {
+  const store = new Store(':memory:');
+  try {
+    const event = normalizeQqInbound({ self_id: 100001, post_type: 'message', group_id: 100, user_id: 7, message: 'hello' }, '100001')!;
+    assert.throws(() => store.receive({ ...event, groupId: 100 } as any), /canonical/);
+    assert.throws(() => store.receive({ ...event, source: undefined }), /canonical/);
+    const source = store.receive(event)!;
+    for (const scope of ['group:100', 'conversation:qq:100001:group:%31%30%30']) assert.throws(() => store.writeMemory({ kind: 'practice', scope, title: 'Old', content: 'Old scope', importance: 3, sources: [source.id] }, false), /canonical/);
+    assert.throws(() => store.conversationRecord('group:100', 0, 10), /canonical/);
+    assert.throws(() => store.conversationMatches('qq:100001:group:100', 10, { person: '7' }), /canonical/);
+    assert.throws(() => store.beginAction('old', 'tool', {}, [], [], null, 'group:100'), /canonical/);
+  } finally { store.close(); }
+});

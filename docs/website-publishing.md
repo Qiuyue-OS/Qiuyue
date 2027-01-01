@@ -10,8 +10,8 @@ The sources of the generated pages live in [`scripts/website-guides/`](../script
 npm ci
 npm run website:build
 npm run website:check
-node --import tsx --test test/website.test.ts test/website-guides.test.ts test/website-stories.test.ts
-node --test test/website-publish.test.mjs
+node --import tsx --test test/website/website.test.ts test/website/website-guides.test.ts test/website/website-stories.test.ts
+node --test test/website/website-publish.test.mjs
 node scripts/publish-website.mjs
 ```
 

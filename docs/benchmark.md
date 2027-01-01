@@ -25,7 +25,7 @@ npm run --silent dev -- models eval review --config config.json --runs 3 --forma
 - Omitting the role selects `main`. Defaults are one run and JSON on stdout. Use `--format markdown` for a summary with category and case tables.
 - `--out` creates missing parent directories and a **new** report file. It refuses to overwrite a file and prints a short score summary. Choose a fresh filename on each run.
 - A completed evaluation exits with status 1 if any attempt failed. The report is still written. Inspect execution failures before comparing models.
-- For a fast check of two cases, use `npm run --silent dev -- models eval --case silence_chorus,banter_absurd_excuse`. For a scripted test of the harness with no external model, run `node --import tsx --test test/eval.test.ts`.
+- For a fast check of two cases, use `npm run --silent dev -- models eval --case silence_chorus,banter_absurd_excuse`. For a scripted test of the harness with no external model, run `node --import tsx --test test/kernel/eval.test.ts`.
 
 The management page can run the same built-in cases. Under **Health & evaluation → Evaluation & history**, pick **Main cases** and select **Run 28 cases**, or pick **Review cases** and select **Run 6 cases**. **Choose cases…** narrows the list, and **Choose model & settings** evaluates another model without changing your configuration. The page runs each case once and keeps reports under **Saved run history**, where you can compare two of them. Use the command line for repeated runs, Markdown reports and custom cases. [Management page](usage.md#management-page) explains how to open it.
 

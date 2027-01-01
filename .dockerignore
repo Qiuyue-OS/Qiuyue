@@ -6,6 +6,7 @@
 !sdk/
 !src/
 !packages/
+packages/*/test/
 !scripts/
 !test/compiled-prompts.test.mjs
 !config.example.json

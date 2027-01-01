@@ -1,5 +1,6 @@
 {
   "extends": "../tsconfig.json",
   "compilerOptions": { "rootDir": "..", "noEmit": true },
+  "exclude": ["*/test"],
   "include": ["./**/*.ts", "../src/app-sdk.ts", "../src/brain-observation.ts"]
 }
