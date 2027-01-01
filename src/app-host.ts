@@ -59,6 +59,7 @@ import type {
   AppEventImage,
   AppInspector,
   AppInstanceInfo,
+  AppActivityKind,
   AppJobInfo,
   AppManageOptions,
   AppMediaAsset,
@@ -577,6 +578,8 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     job.running = true;
     job.runs++;
     job.lastStartedAt = Date.now();
+    const signalsActivity = !existingJob && definition.contributes?.activities?.some(item => item.job === job.label);
+    if (signalsActivity) hostRef?.activityChanged?.();
     const task = Promise.resolve()
       .then(() => {
         controller.signal.throwIfAborted();
@@ -608,6 +611,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       })
       .finally(() => {
         job.running = false;
+        if (signalsActivity) hostRef?.activityChanged?.();
         work.delete(task);
         if (!existingJob) pruneFinishedBackgroundJobs();
       });
@@ -771,6 +775,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   };
 
   const resources = appResources({
+    collections: definition.contributes?.collections,
     store, appId: definition.id, instanceId, signal: controller.signal,
     active: assertActive, staged: assertStaged, history: assertHistoryAllowed, scoped: historySelfOnly,
     accessible: event => !historySelfOnly || ownsHistoryEvent(event),
@@ -1388,6 +1393,15 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     return cat?.definition(toolName)?.name;
   };
 
+  // Secondary writes and AppCall.action use ledger names rather than the outer tool.
+  const displayOperation = (name: string) => {
+    const tool = bareOpForTool(name);
+    if (tool) return tool;
+    for (const prefix of [`app:${instanceId}:`, `cap:${instanceId}:`, ...(traits.multiInstance ? [instanceId + '__'] : [])]) {
+      if (name.startsWith(prefix)) return name.slice(prefix.length);
+    }
+  };
+
   const makeInspector = (): Required<AppInspector> => ({
     list: filter => hostRef?.listInstances(filter) ?? [],
     allowed: (targetInstanceId, operation) => hostRef?.operationAllowed(targetInstanceId, operation) ?? false,
@@ -1429,7 +1443,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
   }));
 
   const projectors: DisplayProjector[] = displayRaw.map(projector =>
-    adaptDisplayProjector(projector, instanceId, account, bareOpForTool),
+    adaptDisplayProjector(projector, instanceId, account, displayOperation),
   );
 
   type AppToolOutput = {
@@ -2023,9 +2037,12 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       });
     },
     operationLabel: name => {
-      const key = bareOpForTool(name);
+      const key = displayOperation(name);
+      if (!key) return;
       const labels = manifestMeta.management?.operations;
-      return key && labels && Object.hasOwn(labels, key) ? labels[key] : undefined;
+      if (labels && Object.hasOwn(labels, key)) return labels[key];
+      // No description is preferable to interpreting private arguments in the host.
+      if (/^[a-zA-Z0-9_.-]{1,128}$/.test(key)) return { en: key, zh: key };
     },
     displayProjectors: () => projectors,
     recordFormatters: () => formatters,
@@ -2045,6 +2062,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     },
     imageViewer: viewerForImage,
     mediaPreviewUrl: ref => {
+      if (ref.startsWith('resource:')) return resources.preview(ref);
       for (const resolver of mediaPreviewResolvers) {
         const result = resolver(ref);
         if (result !== undefined) return result;
@@ -2314,6 +2332,7 @@ export class AppHost implements ToolExtensions {
     for (const item of this.instances) {
       item.attachHost(this);
     }
+    this.activityChanged?.();
   }
 
   /** Start all installed instances; essential failures stop already-started instances and rethrow. */
@@ -2359,6 +2378,23 @@ export class AppHost implements ToolExtensions {
     const conversation = toolName ? instance.chatTarget(toolName, args) : undefined;
     const ref = conversation ? parseConversationRef(conversation) : undefined;
     return ref ? { instance: instanceId, type: ref.type, id: ref.id } : undefined;
+  }
+
+  /** Only the active roster can signal presence. Do not interpret a private storage key as a job. */
+  activityChanged?: () => void;
+  appActivity(tool?: string): AppActivityKind | undefined {
+    let foreground: AppActivityKind | undefined;
+    for (const instance of this.instances) {
+      const signals = instance.manifest.contributes?.activities;
+      if (!signals?.length || !instance.enabled()) continue;
+      for (const signal of signals) {
+        if (signal.job && instance.jobs().some(job => job.running && job.kind === 'background' && job.label === signal.job)) {
+          return signal.kind;
+        }
+        if (tool && signal.operation && instance.operationToolName(signal.operation) === tool) foreground = signal.kind;
+      }
+    }
+    return foreground;
   }
 
   /** List all background and periodic jobs tracked across installed App Instances. */
@@ -2769,12 +2805,22 @@ export class AppHost implements ToolExtensions {
     return notes;
   }
 
-  operationLabel(toolName: string) {
+  /** Resolve a tool against its actual owner. Only that instance may describe its arguments. */
+  operationPresentation(toolName: string) {
     for (const item of this.instances) {
       const label = item.enabled() && item.operationLabel?.(toolName);
-      if (label) return label;
+      if (!label) continue;
+      const app = item.manifest.management?.label;
+      const operationTitle = item.traits.multiInstance ? {
+        en: label.en + ' · ' + (app?.en ?? item.appId),
+        zh: label.zh + ' · ' + (app?.zh ?? item.appId),
+      } : label;
+      return { appId: item.appId, operationTitle, projectors: item.displayProjectors() };
     }
-    return undefined;
+  }
+
+  operationLabel(toolName: string) {
+    return this.operationPresentation(toolName)?.operationTitle;
   }
 
   displayProjectors(): DisplayProjector[] {

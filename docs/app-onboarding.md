@@ -43,6 +43,97 @@ A chat App could include this fragment in its manifest.
   declare a token destination or add a WebUI endpoint. Runtime Apps use
   `ctx.display` to project messages and `ctx.manage` for instance commands.
 
+## Action log
+
+Supply a bilingual title for each operation in `app.json`. For example, a
+bookmarking App might have a tool called `star_post`.
+
+```json
+{
+  "contributes": {
+    "operations": [
+      { "id": "star_post", "title": { "en": "Star post", "zh": "收藏动态" } }
+    ]
+  }
+}
+```
+
+Use the bare operation name, without an instance prefix. Validation merges
+`contributes.operations` into `management.operations`. The combined map can
+hold 512 names. A name present in both places must have identical labels.
+Declaring a label leaves tool registration and permissions unchanged.
+
+To show which post an action concerns, register an instance-scoped display
+hook in `setup`. Here `publicTitles` is the App's local map of post IDs to
+titles approved for the operator's log. The callback runs synchronously.
+
+```ts
+ctx.display({
+  action(operation, args) {
+    if (operation !== 'star_post' || typeof args.postId !== 'string') return
+    const target = publicTitles.get(args.postId)
+    if (target) return { activity: { target } }
+  },
+})
+```
+
+The host keeps up to 120 characters per language for `activity.title`,
+256 for `target` and 1,000 for `summary`. It accepts up to eight `media`
+parts of kind `image`, `face`, `record`, `video`, `file`, `card` or
+`attachment`. Saved previews omit external URLs. For a chat send, return `message` with
+`direction: 'outgoing'` and the visible `parts`. Keep credentials, private
+quotes, native request objects and unverified delivery claims out of all
+display fields. The host supplies time and status from the action ledger.
+An unknown outcome remains unconfirmed. `ctx.actionCaption` formats chat
+records for the Agent, while `ctx.display` controls the operator presentation.
+
+The operator can review saved action summaries after a restart or while the
+daemon is offline. Viewing a saved entry requires no App code. In the live
+feed an explicit tool-call link lets the UI show an action once and retain
+the related tool information under technical details. The feed preserves
+separate receipts and a tool error following a successful action. Independent
+calls stay separate even when they have the same name and timestamp. Older records
+may lack both the link and a saved summary.
+
+## Text details
+
+A `list` view can open a paginated reader. Give each item a safe relative
+path as its `id`. This example uses a fixed list in memory.
+
+```json
+{
+  "contributes": {
+    "views": [{
+      "id": "notes", "title": "Notes", "titleZh": "笔记", "layout": "list",
+      "manageCommand": "view",
+      "detail": { "kind": "text", "manageCommand": "read" }
+    }]
+  }
+}
+```
+
+```ts
+const notes = new Map([['notes/first.md', '# First note']])
+ctx.manage?.('view', () => ({
+  items: [...notes.keys()].map(path => ({ id: path, title: path })),
+  total: notes.size,
+}), { readOnly: true })
+ctx.manage?.('read', ({ path, offset = 0, limit = 4096 }) => {
+  const text = notes.get(path)
+  if (text === undefined) throw new Error('Note unavailable')
+  const content = text.slice(offset, offset + limit)
+  const end = offset + content.length
+  return {
+    path, content, totalChars: text.length, bytes: Buffer.byteLength(text),
+    truncated: end < text.length, nextOffset: end < text.length ? end : null,
+  }
+}, { readOnly: true })
+```
+
+The reader calls `read` through the daemon and uses `nextOffset` for the
+next page. It renders `.md` as Markdown. Always verify the requested path
+belongs to this instance, including when the caller supplies it directly.
+
 ## Settings in English and Chinese
 
 WebUI uses the operator's `uiLanguage` for both new and existing instances.

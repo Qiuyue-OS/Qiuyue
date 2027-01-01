@@ -31,6 +31,7 @@ export const WEB_READER_MANIFEST: AppManifest = {
   description: 'Read public webpages as clean Markdown with metadata and article image URLs.',
   category: 'utility',
   defaultEnabled: true,
+  contributes: { activities: [{ id: 'read', kind: 'reading', operation: 'read_webpage' }] },
   traits: {
     multiInstance: false,
     reload: 'hot',

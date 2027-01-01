@@ -1,6 +1,10 @@
+import { recentActionPresentations } from '../store/action-presentations.js';
 import { HEALTHY, type AttentionHealth } from '../attention-health.js';
 import { assessHealth, type HealthAssessment, readHealthState, scopeUnderPressure, WARNING_SCOPE_RATIO } from '../health.js';
 import { receiptReader } from '../store/receipts.js';
+import { readResourcePreview, resourceCollection } from '../store/resource-works.js';
+import type { AppResourceQuery } from '../app-sdk.js';
+import type { AppCollectionLink } from './app-contributions.js';
 import { CHATGPT, subscription } from '../oauth-store.js';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
@@ -519,15 +523,21 @@ export class LifeReader {
       // Unlike the legacy chronicle, this view needs no scan of trace records.
       db.exec('BEGIN');
       const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
-      // An image task outlives the initiating tool call. Keep even its prompt
-      // and reference metadata out of the Life response.
-      const drawing = Boolean(db.prepare(`SELECT 1 FROM settings, json_each(settings.value) AS work
-        WHERE settings.key='app:drawing:drawingsUnderWay' AND work.key LIKE 'drawing:%' LIMIT 1`).get());
-      return { dbId, forgetSeq, drawing, history: target ? readLifeHistory(db, target) : empty };
-    }, { dbId, forgetSeq: 0, drawing: false, history: empty });
+      return { dbId, forgetSeq, history: target ? readLifeHistory(db, target) : empty };
+    }, { dbId, forgetSeq: 0, history: empty });
   }
   private gallery<T>(dir: string, work: (library: DrawingLibrary) => T, fallback: T) {
     return this.read(db => work(new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? dir)), fallback);
+  }
+  collection(dir: string, link: AppCollectionLink, query: AppResourceQuery) {
+    return this.read(db => {
+      db.exec('BEGIN');
+      if (link.gallery) return new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? dir).collection(query);
+      return resourceCollection(db, link, query);
+    }, { items: [], total: 0, nextOffset: null });
+  }
+  collectionMedia(dir: string, link: AppCollectionLink, id: string) {
+    return link.gallery ? this.drawingImage(dir, id, true) : this.read(db => readResourcePreview(db, id, link), undefined);
   }
   drawings(dir: string, query: DrawingQuery) {
     return this.gallery(dir, library => ({ ...library.search(query), stats: library.stats() }), { items: [], total: 0, nextOffset: null, stats: { total: 0, bytes: 0, archived: 0, missing: 0, needsDescription: 0 } });
@@ -1197,6 +1207,10 @@ export class LifeReader {
         };
       });
     }, []);
+  }
+
+  recentActions(limit: number, secrets: readonly string[]) {
+    return this.read(db => recentActionPresentations(db, limit, secrets), []);
   }
 
   /** Polling overview should not reconstruct model usage on every refresh. */

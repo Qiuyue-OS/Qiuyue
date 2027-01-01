@@ -43,7 +43,7 @@ const SEND_OPERATIONS = new Set([
 
 const isSend = (action?: Action) => !!action && SEND_OPERATIONS.has(actionOperation(action));
 
-function telegramReactionsText(reactions: unknown): string {
+export function telegramReactionsText(reactions: unknown): string {
   if (!Array.isArray(reactions) || !reactions.length) return '';
   return reactions
     .map((item: any) => {

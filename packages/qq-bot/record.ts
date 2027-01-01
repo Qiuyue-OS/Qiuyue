@@ -42,7 +42,7 @@ function qqBotActorId(event: EnvironmentEvent): string | undefined {
   return typeof id === 'string' && id ? id : undefined;
 }
 
-function formatEmoji(emoji: any): string {
+export function formatEmoji(emoji: any): string {
   const id = typeof emoji?.id === 'string' || typeof emoji?.id === 'number' ? String(emoji.id) : '';
   const type = typeof emoji?.type === 'string' || typeof emoji?.type === 'number' ? String(emoji.type) : '';
   if (type === '2' && /^\d+$/.test(id)) {

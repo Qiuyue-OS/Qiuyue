@@ -30,7 +30,7 @@ const AppView = dialogModule(suffix => import('./apps/view.js' + suffix)).dialog
 
 export function AppViewModal(props) {
   const { revision, live } = useCurrentLive(props.overview, props.live);
-  return html`<${AppView} key=${props.instance.instanceId} ...${props} live=${live} revision=${revision} />`;
+  return html`<${AppView} key=${props.instance.composer?.binding ?? props.instance.instanceId} ...${props} live=${live} revision=${revision} />`;
 }
 
 export function AppsPage({ subtab, ...props } = {}) {
@@ -422,7 +422,7 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, detail, sta
       onClose=${() => setPermInstance(null)}
       onSaved=${reloadAllData} />` : null}
 
-    ${viewingInstance && !(accessLost && viewingInstance.appId === 'local-chat') ? html`<${AppViewModal}
+    ${viewingInstance && !(accessLost && (viewingInstance.composer || viewingInstance.appId === 'local-chat')) ? html`<${AppViewModal}
       instance=${viewingInstance}
       stale=${stale}
       overview=${overview}

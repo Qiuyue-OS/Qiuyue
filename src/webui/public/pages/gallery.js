@@ -3,7 +3,7 @@ import { LifeStories } from '../chat/stories.js';
 import { Choice } from '../choice.js';
 import { actionLabel } from '../action-labels.js';
 import { distinctNames } from '../feed-model.js';
-import { TechnicalDetails } from '../technical-details.js';
+import { TechnicalDetails, numberedFields } from '../technical-details.js';
 import { useForgetRevision } from './chronicle.js';
 import { api, Badge, confirmAction, EmptyState, html, Loading, Modal, PageHeader, t, toast, useAsync, useEffect, useOperation, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
@@ -166,10 +166,86 @@ function SharedWorks() {
   </div>`;
 }
 
-export function GalleryPage({ overview, live, sections, subtab, accessLost }) {
+const collectionKey = item => item.instanceId + ':' + item.id;
+const collectionName = item => t(item.title.en, item.title.zh);
+
+function CollectionBrowser({ collection, sections }) {
+  const [input, edit] = useState('');
+  const [filter, search] = useState({ query: '', offset: 0 });
+  const [selected, select] = useState(null);
+  const base = '/api/collections/' + encodeURIComponent(collection.instanceId) + '/' + encodeURIComponent(collection.id);
+  const state = useAsync(signal => api(base + '?' + new URLSearchParams(filter), { signal }), [base, filter]);
+  const page = state.data;
+  const media = item => base + '/' + encodeURIComponent(item.id) + '/media';
+  const current = page?.items.find(item => item.id === selected);
+  return html`
+    <${PageHeader} title=${t('Gallery', '作品')}>
+      <button class="ghost" disabled=${state.loading} onClick=${state.reload}>${t('Refresh', '刷新')}</button><//>
+    ${sections}
+    <form class="gallery-filters row wrap" onSubmit=${event => {
+      event.preventDefault();
+      search({ query: input.trim(), offset: 0 });
+    }}>
+      <input class="gallery-search" type="search" aria-label=${t('Search works', '搜索作品')} maxLength="200"
+        value=${input} onInput=${event => edit(event.currentTarget.value)} placeholder=${t('Title or description', '标题或描述')} />
+      <button type="submit">${t('Search', '搜索')}</button>
+      ${page && html`<span class="muted small gallery-total">${page.total} ${t('works', '件作品')}</span>`}
+    </form>
+    ${!page ? html`<${Loading} state=${state} />` : html`
+      ${page.items.length ? html`<div class="gallery-grid">${page.items.map(item => html`
+        <button key=${item.id} class="gallery-card" type="button" onClick=${() => select(item.id)}>
+          ${item.preview === 'image' && html`<div class="gallery-card-image"><img loading="lazy" alt="" src=${media(item)} /></div>`}
+          <div class="gallery-card-copy">
+            <strong>${item.preview === 'audio' && html`<${Icon} name="play" /> `}${item.title}</strong>
+            ${item.description && html`<p>${item.description}</p>`}
+            <div class="muted small">${date(item.createdAt)}</div>
+          </div>
+        </button>`)}</div>` : html`<${EmptyState} title=${filter.query ? t('No matching works', '没有匹配的作品') : t('No works yet', '还没有作品')} />`}
+      ${(filter.offset > 0 || page.nextOffset != null) && html`<div class="row between gallery-pagination">
+        <button class="ghost" disabled=${!filter.offset || state.loading} onClick=${() => search({ ...filter, offset: Math.max(0, filter.offset - 24) })}>${t('Previous', '上一页')}</button>
+        <button class="ghost" disabled=${page.nextOffset == null || state.loading} onClick=${() => search({ ...filter, offset: page.nextOffset })}>${t('Next', '下一页')}</button>
+      </div>`}
+    `}
+    ${current && html`<${Modal} wide title=${current.title} onClose=${() => select(null)}>
+      <div class="gallery-preview">
+        ${current.preview === 'image' && html`<img src=${media(current)} alt=${current.title} />`}
+        ${current.preview === 'audio' && html`<audio controls preload="none" src=${media(current)}></audio>`}
+      </div>
+      <div class="muted small">${collectionName(collection)} · ${date(current.createdAt)}</div>
+      ${current.description && html`<p class="gallery-prose">${current.description}</p>`}
+      ${current.uses.length > 0 && html`<section class="gallery-history"><h3>${t('Recent uses', '最近使用')}</h3>
+        ${current.uses.map(use => html`<div key=${use.actionId} class="row wrap small">
+          <${Badge} kind=${use.status === 'success' ? 'ok' : use.status === 'failed' ? 'bad' : 'warn'}>${outcomes()[use.status] || use.status}<//>
+          ${date(use.at)}
+        </div>`)}
+      </section>`}
+      <${TechnicalDetails} fields=${[
+        [t('Resource ID', '资源编号'), current.id],
+        ...numberedFields(t('Source ID', '来源编号'), current.origins),
+        ...numberedFields(t('Action ID', '行动编号'), current.uses.map(use => use.actionId)),
+      ]} />
+    <//>`}
+  `;
+}
+
+export function GalleryPage({ overview, live, sections, subtab, detail, accessLost }) {
   const revision = useForgetRevision(overview, live);
-  if (subtab === 'shared') return !accessLost && html`<${SharedWorks} key=${JSON.stringify([revision, overview.config?.hash])} />`;
-  return html`<${GalleryView} key=${revision} overview=${overview} sections=${sections} />`;
+  if (accessLost) return null;
+  if (subtab === 'shared') return html`<${SharedWorks} key=${JSON.stringify([revision, overview.config?.hash])} />`;
+  const links = overview.appCollections ?? [];
+  const collections = links.filter(link => !link.gallery);
+  const drawings = links.find(link => link.gallery);
+  const chosen = subtab === 'collection' && collections.find(link => collectionKey(link) === detail);
+  const navigation = collections.length ? html`${sections}
+    <nav class="row wrap" aria-label=${t('Collections', '作品集')}>
+      <a class=${chosen ? 'button ghost' : 'button'} href="#/gallery" aria-current=${!chosen && 'page'}>${drawings ? collectionName(drawings) : t('Drawings', '画作')}</a>
+      ${collections.map(link => html`<a key=${collectionKey(link)} class=${link === chosen ? 'button' : 'button ghost'}
+        href=${'#/gallery/collection/' + collectionKey(link)} aria-current=${link === chosen && 'page'}>
+        ${collectionName(link)} · ${link.instanceId}</a>`)}
+    </nav>` : sections;
+  if (chosen) return html`<${CollectionBrowser} key=${JSON.stringify([revision, overview.config?.hash, chosen])}
+    collection=${chosen} sections=${navigation} />`;
+  return html`<${GalleryView} key=${revision} overview=${overview} sections=${navigation} />`;
 }
 
 const pageSizes = [12, 24, 48, 96];

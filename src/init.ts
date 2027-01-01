@@ -13,7 +13,8 @@ import { errorText } from './domain.js';
 import { publishNewFile, setPrivateMode } from './platform-io.js';
 import { ConflictError, OperatorFiles, hash } from './webui/files.js';
 
-export const DEFAULT_LOCAL_CHAT_APP_ID = 'local-chat';
+import { DEFAULT_LOCAL_CHAT_APP_ID, localChatSettings } from './chat-composer.js';
+export { DEFAULT_LOCAL_CHAT_APP_ID };
 export const DEFAULT_LOCAL_CHAT_INSTANCE_ID = 'local_main';
 export const DEFAULT_LOCAL_CHAT_ACCOUNT_ID = 'default';
 export const DEFAULT_MODEL_PLACEHOLDER = 'REPLACE_WITH_A_VISION_MODEL_FROM_MODELS_COMMAND';
@@ -134,17 +135,6 @@ function resolveAppsDirectory(baseDir: string, raw: Record<string, unknown>): st
   return resolve(baseDir, value);
 }
 
-function defaultLocalChatSettings(registry?: AppRegistry): { defaultRoom: string; defaultSenderName: string } {
-  const defaults = registry?.get(DEFAULT_LOCAL_CHAT_APP_ID)?.manifest.defaults;
-  const defaultRoom = isPlainObject(defaults) && typeof defaults.defaultRoom === 'string' && defaults.defaultRoom.trim()
-    ? defaults.defaultRoom.trim()
-    : 'main';
-  const defaultSenderName = isPlainObject(defaults) && typeof defaults.defaultSenderName === 'string'
-    ? defaults.defaultSenderName
-    : '';
-  return { defaultRoom, defaultSenderName };
-}
-
 /** Statically summarize all configured `local-chat` instances from a raw `config.apps` map (ADR-0020). */
 export function summarizeLocalChatInstances(
   rawApps: unknown,
@@ -152,7 +142,8 @@ export function summarizeLocalChatInstances(
 ): LocalChatInstanceSummary[] {
   if (!isPlainObject(rawApps)) return [];
   const multiInstance = registry?.get(DEFAULT_LOCAL_CHAT_APP_ID)?.traits.multiInstance ?? true;
-  const defaults = defaultLocalChatSettings(registry);
+  const manifest = registry?.get(DEFAULT_LOCAL_CHAT_APP_ID)?.manifest;
+  const defaults = localChatSettings(manifest);
   const result: LocalChatInstanceSummary[] = [];
   for (const [instanceId, rawEntry] of Object.entries(rawApps)) {
     if (typeof rawEntry === 'boolean') {
@@ -177,12 +168,7 @@ export function summarizeLocalChatInstances(
       ? rawEntry.accountId.trim()
       : null;
     const settings = isPlainObject(rawEntry.settings) ? rawEntry.settings : {};
-    const defaultRoom = typeof settings.defaultRoom === 'string' && settings.defaultRoom.trim()
-      ? settings.defaultRoom.trim()
-      : defaults.defaultRoom;
-    const defaultSenderName = typeof settings.defaultSenderName === 'string'
-      ? settings.defaultSenderName
-      : defaults.defaultSenderName;
+    const { defaultRoom, defaultSenderName } = localChatSettings(manifest, settings);
     result.push({ instanceId, enabled, accountId, defaultRoom, defaultSenderName });
   }
   return result;
@@ -488,7 +474,7 @@ export async function ensureLocalChatSetup(options: EnsureLocalChatOptions): Pro
 
   let targetId: string;
   let targetAccountId = DEFAULT_LOCAL_CHAT_ACCOUNT_ID;
-  let targetRoom = defaultLocalChatSettings(registry).defaultRoom;
+  let targetRoom = localChatSettings(registry.get(DEFAULT_LOCAL_CHAT_APP_ID)?.manifest).defaultRoom;
   const disabled = existingInstances[0];
   if (disabled) {
     targetId = disabled.instanceId;

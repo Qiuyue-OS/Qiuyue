@@ -6,6 +6,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { HEALTHY } from '../src/attention-health.js';
 import type { DisplayStatus, EmbodimentPhase } from '../src/monitor.js';
+import { runtimeState } from '../src/webui/public/runtime-state.js';
 import { lifeActivity, lifePhase } from '../src/webui/life/preview.js';
 import { LifeAccess, lifeCookie, lifetime } from '../src/webui/life/access.js';
 import { awaitingLifeStartup, openLifeAtLaunch } from '../src/webui/public/setup-flow.js';
@@ -27,7 +28,9 @@ test('Life combines every embodiment phase with attention health, including olde
     assert.equal(lifePhase({ ...packet, status: { ...status, busy: { stage: 'waiting', since: 1 } } }), 'thinking');
     const acting = { ...packet, status: { ...status, busy: { stage: 'tool' as const, tool: 'read_webpage', since: 1 } } };
     assert.equal(lifePhase(acting), 'acting');
-    assert.equal(lifeActivity(acting, false), 'reading');
+    assert.equal(lifeActivity(acting), undefined, 'a tool name alone is not a declared signal');
+    assert.equal(lifeActivity({ ...acting, status: { ...acting.status, appActivity: 'reading' } }), 'reading');
+    assert.equal(lifeActivity({ ...acting, status: { ...acting.status, appActivity: 'private job' as never } }), undefined);
     for (const phase of phases) {
       const data: LivePacket = { ...packet, items: [{
         id: 'embodiment:state', type: 'system', at: 0, title: '', text: '',
@@ -37,14 +40,17 @@ test('Life combines every embodiment phase with attention health, including olde
       assert.equal(lifePhase(data), expected, `${phase} with ${state ?? 'no health field'}`);
       assert.equal(lifePhase({ ...data, status: { ...status, paused: true } }), 'paused');
       assert.equal(lifePhase({ ...data, connected: false }), 'offline');
-      if (expected === 'unavailable') assert.equal(lifeActivity(data, true), undefined);
+      if (expected === 'unavailable') assert.equal(lifeActivity({ ...data, status: { ...status, appActivity: 'drawing' } }), undefined);
     }
   }
 });
 
 test('Life publishes a phase, never the activity of another conversation, and disconnect supersedes rest', () => {
   const data: LivePacket = {
-    type: 'snapshot', connected: true, message: '', items: [{
+    type: 'snapshot', connected: true, message: '',
+    status: { model: 'private', connection: '', phase: '', paused: false, lifeEnabled: true,
+      pendingEvents: 0, modelCallsToday: 0, actionsThisHour: 0, activity: '', contextLimit: 100, appActivity: 'drawing' },
+    items: [{
       id: 'embodiment:state', type: 'system', at: 0, title: '', text: '',
       embodiment: { phase: 'resting', paused: false, resting: true, lifeEnabled: true, at: 0, activity: 'private group' },
     }],
@@ -52,9 +58,18 @@ test('Life publishes a phase, never the activity of another conversation, and di
   assert.equal(lifePhase(data), 'resting');
   assert.equal(lifePhase({ ...data, connected: false }), 'offline');
   assert.equal(lifePhase({ ...data, items: [] }), 'idle');
-  assert.equal(lifeActivity(data, true), undefined);
-  assert.equal(lifeActivity({ ...data, items: [] }, true), 'drawing');
-  assert.equal(lifeActivity({ ...data, connected: false }, true), undefined);
+  assert.equal(lifeActivity(data), undefined);
+  assert.equal(lifeActivity({ ...data, items: [] }), 'drawing');
+  assert.equal(lifeActivity({ ...data, connected: false }), undefined);
+});
+
+test('operator presence uses a live App activity, with pause, rest and disconnect taking precedence', () => {
+  const overview = { daemon: { running: true }, status: { ready: true } };
+  const live = { connected: true, status: { appActivity: 'speaking' } };
+  assert.equal(runtimeState(overview, live).phaseLabel, 'Synthesizing speech');
+  assert.equal(runtimeState(overview, { ...live, status: { ...live.status, paused: true } }).phaseLabel, '');
+  assert.equal(runtimeState(overview, { ...live, status: { ...live.status, embodimentPhase: 'resting' } }).phaseLabel, 'Resting');
+  assert.equal(runtimeState(overview, { ...live, connected: false }).phaseLabel, '');
 });
 
 test('Desktop launch requires confirmed readiness and respects recovery links and preferences', () => {

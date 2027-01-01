@@ -4,6 +4,7 @@ import {
   displayImageUrl,
   displayTextParts,
   sanitizeDisplayMessage,
+  type ActionActivity,
   type ActionDisplayProjection,
   type DisplayImageUrlResolver,
   type DisplayMessage,
@@ -17,6 +18,7 @@ export {
   displayImageUrl,
   displayTextParts,
   sanitizeDisplayMessage,
+  type ActionActivity,
   type ActionDisplayProjection,
   type DisplayImageUrlResolver,
   type DisplayMessage,
@@ -64,6 +66,23 @@ export function projectEventDisplay(
   };
 }
 
+/** The hook may describe an operation, never supply a status or a receipt. */
+export function projectActivity(value: ActionActivity | undefined, imageUrl: DisplayImageUrlResolver): ActionActivity | undefined {
+  if (!value) return;
+  const activity: ActionActivity = {};
+  const { title, target, summary, media } = value;
+  if (typeof title?.en === 'string' && typeof title.zh === 'string' && title.en.trim() && title.zh.trim()) {
+    activity.title = { en: title.en.slice(0, 120), zh: title.zh.slice(0, 120) };
+  }
+  if (typeof target === 'string' && target.trim()) activity.target = target.slice(0, 256);
+  if (typeof summary === 'string' && summary.trim()) activity.summary = summary.slice(0, 1000);
+  if (Array.isArray(media) && media.length) {
+    const parts = media.filter(part => part && ['image', 'face', 'record', 'video', 'file', 'card', 'attachment'].includes(part.kind)).slice(0, 8);
+    if (parts.length) activity.media = sanitizeDisplayMessage({ direction: 'outgoing', parts }, imageUrl)?.parts;
+  }
+  return Object.keys(activity).length ? activity : undefined;
+}
+
 export function projectActionDisplay(
   action: Action,
   projectors: readonly DisplayProjector[],
@@ -73,12 +92,17 @@ export function projectActionDisplay(
   const platform = action.conversation ? parseConversationRef(action.conversation)?.platform : undefined;
   for (const projector of projectors) {
     if (projector.platform && platform && projector.platform !== platform) continue;
-    const projected = projector.projectAction?.(action, resolve);
-    if (!projected) continue;
-    return {
-      source: projected.source ?? action.conversation,
-      ...(projected.message ? { message: sanitizeDisplayMessage(projected.message, sanitize) } : {}),
-    };
+    // A broken projector cannot prevent a committed outcome from appearing.
+    try {
+      const projected = projector.projectAction?.(action, resolve);
+      if (!projected) continue;
+      const activity = projectActivity(projected.activity, sanitize);
+      return {
+        source: typeof projected.source === 'string' ? projected.source : action.conversation,
+        ...(activity && { activity }),
+        ...(projected.message ? { message: sanitizeDisplayMessage(projected.message, sanitize) } : {}),
+      };
+    } catch { continue; }
   }
   return { ...(action.conversation ? { source: action.conversation } : {}) };
 }

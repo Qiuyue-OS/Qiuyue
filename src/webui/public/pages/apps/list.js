@@ -93,7 +93,7 @@ export function InstanceList({
           ` : null}
           ${data.daemonRunning && inst.state === 'running' && inst.views?.length && !inst.removedFromConfig ? html`
             <button type="button" class="primary tiny" onClick=${() => setViewingInstance(inst)}>
-              <${Icon} name="diary" />${inst.appId === 'local-chat' ? t('Open', '打开') : t('View', '查看内容')}
+              <${Icon} name="diary" />${inst.composer || inst.appId === 'local-chat' ? t('Open', '打开') : t('View', '查看内容')}
             </button>
           ` : null}
           ${data.daemonRunning && inst.enabled && inst.state === 'running' && !inst.removedFromConfig && inst.actionRevision

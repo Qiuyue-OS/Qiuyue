@@ -29,25 +29,33 @@ function resolveInstance(id, instances) {
 export const instanceLabel = (id, instances) => resolveInstance(id, instances)?.label ?? id;
 
 function appOperation(name, instances) {
-  const match = /^([a-z][a-z0-9_]{0,23})__([A-Za-z][A-Za-z0-9_]*)$/.exec(name);
-  if (!match || name.indexOf('__') !== match[1].length) return;
+  // The first separator belongs to the host. A registered operation may
+  // itself start with '_' or have a shortened, hashed name on the wire.
+  const match = typeof name === 'string' && name.length <= 64 && /^([a-z][a-z0-9_]{0,23}?)__([A-Za-z0-9_-]+)$/.exec(name);
+  if (!match) return;
   const instance = resolveInstance(match[1], instances);
   if (!instance || !Object.hasOwn(instance.operations, match[2])) return;
   return { ...instance, operation: match[2], words: instance.operations[match[2]] };
 }
 
-export function actionLabel(name, instances) {
-  if (Object.hasOwn(core, name)) return t(...core[name]);
+const localized = label => typeof label?.en === 'string' && typeof label.zh === 'string' ? t(label.en, label.zh) : undefined;
+
+export function actionLabel(name, instances, record) {
+  // A retained action can outlive its App, or the instance ID can be reused.
+  const app = record?.appId;
+  const specific = localized(record?.activity?.title);
+  const fallback = localized(record?.operationTitle) || record?.operationLabel || t('App action', '应用操作');
+  if (!app && Object.hasOwn(core, name)) return t(...core[name]);
   if (typeof name === 'string' && !name.includes('__') && Array.isArray(instances)) {
-    const owners = instances.filter(meta => meta?.singleton && Object.hasOwn(meta.management?.operations ?? {}, name));
+    const owners = instances.filter(meta => meta?.singleton && (!app || meta.appId === app) && Object.hasOwn(meta.management?.operations ?? {}, name));
     if (owners.length === 1) {
       const words = owners[0].management.operations[name];
-      return t(words.en, words.zh);
+      return specific || t(words.en, words.zh);
     }
   }
   const op = appOperation(name, instances);
-  if (!op) return t('App action', '应用操作');
-  const action = t(op.words.en, op.words.zh);
+  if (!op || (app && op.app !== app)) return specific || fallback;
+  const action = specific || t(op.words.en, op.words.zh);
   return op.app === localId && !op.multiple ? action : `${action} · ${op.label}`;
 }
 

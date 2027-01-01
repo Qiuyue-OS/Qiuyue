@@ -3,8 +3,8 @@ import { Markdown } from '../../markdown.js';
 import { api, Badge, formatBytes, html, Loading, Modal, t, useEffect, useRef, useState } from '../../lib.js';
 import { formatViewTimestamp, safeExternalUrl } from './shared.js';
 
-/** Read-only Workspace file viewer modal (`GET /api/apps/:instanceId/read?path=...`). */
-export function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
+/** Read-only App text viewer (`GET /api/apps/:instanceId/read?path=...`). */
+export function TextDetailModal({ instanceId, file, overview, onClose }) {
   const [content, setContent] = useState('');
   const [meta, setMeta] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -25,7 +25,7 @@ export function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
     if (isAppend) { loadingMoreRef.current = true; setLoadingMore(true); }
     else { loadingMoreRef.current = false; setLoading(true); setError(null); }
     try {
-      const params = new URLSearchParams({ path: file.path });
+      const params = new URLSearchParams({ view: file.view, path: file.path });
       if (isAppend) params.set('offset', String(offset));
       const res = await api(`/api/apps/${encodeURIComponent(instanceId)}/read?${params.toString()}`, { signal: controller.signal });
       if (seqRef.current !== seq) return;
@@ -61,8 +61,8 @@ export function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
       setLoading(false);
       setError(Object.assign(
         new Error(t(
-          'The daemon is offline. Start it to read workspace files.',
-          '请启动常驻进程后阅读工作区文件。',
+          'The daemon is offline. Start it to read this document.',
+          '请启动常驻进程后阅读此文档。',
         )),
         { status: 503 },
       ));
@@ -73,7 +73,7 @@ export function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
       seqRef.current++;
       abortRef.current?.abort();
     };
-  }, [instanceId, file.path, overview?.daemon?.running]);
+  }, [instanceId, file.view, file.path, overview?.daemon?.running]);
 
   const isMarkdown = (meta?.path ?? file.path).toLowerCase().endsWith('.md');
   const displayTitle = meta?.title || file.title || file.path;
@@ -95,7 +95,7 @@ export function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
     return () => el.removeEventListener('click', handleProseClick);
   }, [isMarkdown, loading, Boolean(error), content]);
 
-  return html`<${Modal} wide class="workspace-reader-modal"
+  return html`<${Modal} wide class="app-text-reader-modal"
     title=${displayTitle}
     onClose=${onClose}
     footer=${html`
@@ -107,7 +107,7 @@ export function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
       ` : null}
       <button type="button" class="primary" onClick=${onClose}>${t('Close', '关闭')}</button>
     `}>
-    <div class="row wrap small workspace-reader-meta">
+    <div class="row wrap small app-text-reader-meta">
       <span class="os-chip mono">${meta?.path ?? file.path}</span>
       ${meta?.bytes != null ? html`<${Badge}>${formatBytes(meta.bytes)}<//>` : null}
       ${meta?.totalChars != null ? html`<${Badge} kind="info">${t(`${content.length} / ${meta.totalChars} chars`, `已显示 ${content.length} / ${meta.totalChars} 字`)}<//>` : null}
@@ -116,21 +116,21 @@ export function WorkspaceFileModal({ instanceId, file, overview, onClose }) {
     ${error ? html`<div class=${`note ${isOffline ? 'warn' : 'error'}`} role="alert">
       <div class="row between wrap app-row-compact">
         <span>${isOffline
-          ? t('The daemon is offline. Start it to read workspace files.', '请启动常驻进程后阅读工作区文件。')
+          ? t('The daemon is offline. Start it to read this document.', '请启动常驻进程后阅读此文档。')
           : error.message}</span>
         <button type="button" class="ghost tiny" onClick=${() => loadChunk(null)}>${t('Retry', '重试')}</button>
       </div>
     </div>` : null}
     ${loading ? html`<${Loading} state=${{ loading: true }} />` : !error ? html`
-      <div ref=${proseRef} class="workspace-reader-body">
+      <div ref=${proseRef} class="app-text-reader-body">
         ${content
           ? (isMarkdown
             ? html`<${Markdown} text=${content} />`
-            : html`<pre class="workspace-plain-content mono"><code>${content}</code></pre>`)
+            : html`<pre class="app-text-plain-content mono"><code>${content}</code></pre>`)
           : html`<p class="muted small">${t('This file is empty.', '该文件当前为空。')}</p>`}
       </div>
       ${meta?.truncated && meta.nextOffset !== null ? html`
-        <div class="row between wrap workspace-reader-more">
+        <div class="row between wrap app-text-reader-more">
           <span class="small muted">${t(`Showing first ${content.length} of ${meta.totalChars} characters.`, `当前已显示前 ${content.length} / ${meta.totalChars} 字符。`)}</span>
           <button type="button" class="ghost tiny" disabled=${loadingMore} onClick=${event => { event.stopPropagation(); loadChunk(meta.nextOffset); }}>
             ${loadingMore ? t('Loading…', '加载中…') : t('Load more', '加载更多')}

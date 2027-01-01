@@ -1,17 +1,19 @@
+import { APP_MEDIA_AUDIO_EXTS, detectVerifiedAudioMime } from '../media-signatures.js';
+export { APP_MEDIA_AUDIO_EXTS, detectVerifiedAudioMime } from '../media-signatures.js';
 import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { extname, join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import type { AppDeclarativeView, AppMediaDescriptor } from '@qiuyue-os/app-sdk';
-import type { AppRegistryEntry } from '../app-registry.js';
-import type { Config } from '../config.js';
+import type { AppMediaDescriptor } from '@qiuyue-os/app-sdk';
+import type { AppRegistry } from '../app-registry.js';
+import { createConfigAppRegistry, type Config } from '../config.js';
+import { DEFAULT_LOCAL_CHAT_APP_ID } from '../chat-composer.js';
+import { legacyVoice } from '../app-manifest.js';
+import { legacyMediaRules, type ChatMediaRules } from './public/media-reference.js';
 import { readSetting } from '../store/queries.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 
 export const APP_MEDIA_AUDIO_LIMIT = 12_000_000;
-export const APP_MEDIA_AUDIO_EXTS = new Set(['mp3', 'ogg', 'wav', 'flac']);
 export const APP_MEDIA_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-export const LOCAL_VOICE_REF_RE = /^voice:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
-
 export const INSTANCE_PATH_ID_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const SAFE_PATH_SEGMENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 
@@ -49,18 +51,6 @@ export function localMediaDirectory(root: string, parts: string[], create = fals
 
 export function readLocalMedia(directory: string, name: string, limit: number): Buffer | undefined {
   return readVerifiedRegularFile(join(directory, name), { maxBytes: limit });
-}
-
-export function detectVerifiedAudioMime(data: Buffer, ext: string): string | undefined {
-  if (!data.byteLength || !APP_MEDIA_AUDIO_EXTS.has(ext)) return;
-  const header = data.toString('latin1', 0, Math.min(12, data.byteLength));
-  if (ext === 'wav' && data.byteLength >= 12 && header.startsWith('RIFF') && header.endsWith('WAVE')) return 'audio/wav';
-  if (ext === 'ogg' && header.startsWith('OggS')) return 'audio/ogg';
-  if (ext === 'flac' && header.startsWith('fLaC')) return 'audio/flac';
-  if (ext === 'mp3' && (header.startsWith('ID3') || (data.byteLength >= 2 && data[0] === 0xff && (data[1]! & 0xe0) === 0xe0))) {
-    return 'audio/mpeg';
-  }
-  return undefined;
 }
 
 /** Strictly parse an untrusted `AppMediaDescriptor` returned by a read-only `mediaCommand` handler. */
@@ -111,46 +101,87 @@ export function readVerifiedAppAudio(
   }
 }
 
-export function findAudioMediaView(entry: AppRegistryEntry): AppDeclarativeView | undefined {
-  return (entry.manifest.views ?? []).find(view => view.layout === 'audio' && typeof view.mediaCommand === 'string');
+interface AudioProvider {
+  appId: string;
+  instanceId: string;
+  command?: string;
+  offlineIndex?: string;
 }
 
-// ============================================================================
-// Local Chat voice clips, including the isolated offline compatibility lookup
-// for `voice-tts` libraries. No other WebUI server module may reference
-// `voice-tts` IDs or `app:*:library`.
-// ============================================================================
-
-const LEGACY_VOICE_APP_ID = 'voice-tts';
-
-/** Verify that a Local Chat instance actually sent `ref`, then resolve audio via generic media contract or isolated legacy fallback. */
-export function hasAuthorizedLocalChatVoiceRef(db: DatabaseSync, config: Config, instanceId: string, ref: string): boolean {
-  const uuid = LOCAL_VOICE_REF_RE.exec(ref)?.[1];
-  const account = config.apps[instanceId]?.accountId;
-  if (!uuid || !account) return false;
-  type Message = { direction: string; id: string; conversation: string; media?: { ref: string }[] };
-  const messages = readSetting<Message[]>(db, `app:${instanceId}:messages`, []);
-  const sent = db.prepare("SELECT 1 FROM actions WHERE status='success' AND json_extract(result,'$.message_id')=? AND conversation=?");
-  return messages.some(item => item.direction === 'outgoing'
-    && item.conversation?.startsWith(`local:${account}:`)
-    && item.media?.some(media => media.ref === ref)
-    && Boolean(sent.get(item.id, item.conversation)));
-}
-
-export function readLegacyLocalChatVoiceFallback(db: DatabaseSync, config: Config, ref: string): BinaryMedia | undefined {
-  const uuid = LOCAL_VOICE_REF_RE.exec(ref)?.[1];
-  if (!uuid) return undefined;
-  for (const [id, instance] of Object.entries(config.apps)) {
-    if (!instance.enabled || instance.app !== LEGACY_VOICE_APP_ID || !INSTANCE_PATH_ID_RE.test(id)) continue;
-    const library = readSetting<{ id: string; ext: string }[]>(db, `app:${id}:library`, []);
-    const ext = library.find(clip => clip.id === ref)?.ext;
-    if (!ext || !APP_MEDIA_AUDIO_EXTS.has(ext)) continue;
-    const media = readVerifiedAppAudio(config.appsDataDirectory, id, {
-      path: `${uuid}.${ext}`,
-      kind: 'audio',
-      ext,
-    });
-    if (media) return media;
+/** Only the prefix list crosses into the browser. The server discovers owners and read commands afresh. */
+export function chatMediaBindings(config: Config, instanceId: string, registry: AppRegistry = createConfigAppRegistry(config.appsDirectory)) {
+  const app = config.apps[instanceId]?.app;
+  const manifest = app && registry.get(app)?.manifest;
+  const local = app === DEFAULT_LOCAL_CHAT_APP_ID;
+  const rules: ChatMediaRules = { route: local ? 'local-chat' : 'composer', upload: [], audio: [], artwork: [] };
+  if (manifest) for (const item of manifest.contributes?.media ?? []) {
+    if (item.kind === 'upload') rules.upload.push(item.prefix);
   }
-  return undefined;
+  // Keep old profiles readable without granting new Apps these prefixes.
+  if (local && !rules.upload.length) rules.upload.push(...legacyMediaRules.upload);
+  const enabled = new Map(Object.entries(config.apps).filter(([, value]) => value.enabled).map(([id, value]) => [id, value.app]));
+  for (const entry of registry.list()) {
+    if (!entry.traits.multiInstance && entry.manifest.defaultEnabled && !Object.hasOwn(config.apps, entry.id)) {
+      enabled.set(entry.id, entry.id);
+    }
+    if (entry.origin !== 'builtin') continue;
+    for (const item of entry.manifest.contributes?.media ?? []) {
+      if (item.kind === 'artwork') rules.artwork.push(item.prefix);
+    }
+  }
+  const producers = new Map<string, AudioProvider[]>();
+  for (const [id, producer] of enabled) {
+    if (!INSTANCE_PATH_ID_RE.test(id)) continue;
+    const entry = registry.get(producer);
+    if (!entry || entry.catalogError) continue;
+    const declared = entry.manifest.contributes?.media;
+    const references = declared ?? (entry.id === legacyVoice.appId ? [legacyVoice.rule] : []);
+    for (const reference of references) {
+      if (reference.kind !== 'audio') continue;
+      const { prefix, view, offlineIndex } = reference;
+      const owners = producers.get(prefix) ?? [];
+      const command = entry.manifest.views?.find(candidate => candidate.id === view)?.mediaCommand;
+      owners.push({ appId: entry.id, instanceId: id, command, offlineIndex });
+      producers.set(prefix, owners);
+    }
+  }
+  for (const [prefix, owners] of producers) {
+    if (rules.artwork.includes(prefix) || rules.upload.includes(prefix)
+      || owners.some(item => item.appId !== owners[0]!.appId)) {
+      producers.delete(prefix);
+    } else rules.audio.push(prefix);
+  }
+  return { rules, producers, enabled };
+}
+
+/** Check the confirmed action and the instance's retained social message, not just a guessed reference. */
+export function authorizedChatMedia(db: DatabaseSync, instanceId: string, platform: string, accountId: string, ref: string, resource = false) {
+  type Message = { direction: string; id: string; senderId: string; conversation: string; media?: { ref: string }[] };
+  const messages = readSetting<Message[]>(db, `app:${instanceId}:messages`, []);
+  const sent = db.prepare(`SELECT 1 FROM actions a WHERE status='success' AND chat_action IS NOT 0
+    AND coalesce(json_extract(result,'$.redacted'),0)=0
+    AND json_extract(result,'$.message_id')=? AND conversation=?
+    AND EXISTS(SELECT 1 FROM json_each(a.result,'$.media') WHERE json_extract(value,'$.ref')=?)
+    ${resource ? 'AND EXISTS(SELECT 1 FROM json_each(a.media_refs) WHERE value=?)' : ''}`);
+  return messages.some(item => item.direction === 'outgoing' && item.senderId === accountId
+    && item.conversation?.startsWith(`${platform}:${encodeURIComponent(accountId)}:`)
+    && item.media?.some(media => media.ref === ref)
+    && Boolean(sent.get(item.id, item.conversation, ref, ...(resource ? [ref] : []))));
+}
+
+/** An offline index is scoped to its own instance. A duplicate UUID is never resolved by iteration order. */
+export function resolveAudioOwner(db: DatabaseSync, providers: AudioProvider[], ref: string) {
+  const matches: { provider: AudioProvider; ext?: string }[] = [];
+  for (const provider of providers) {
+    if (!provider.offlineIndex) {
+      matches.push({ provider });
+      continue;
+    }
+    const library = readSetting<{ id: string; ext: string }[]>(db, `app:${provider.instanceId}:${provider.offlineIndex}`, []);
+    if (!Array.isArray(library)) continue;
+    for (const item of library) {
+      if (item?.id === ref && APP_MEDIA_AUDIO_EXTS.has(item.ext)) matches.push({ provider, ext: item.ext });
+    }
+  }
+  return matches.length === 1 ? matches[0] : undefined;
 }

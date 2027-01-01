@@ -1,4 +1,4 @@
-import { t } from './lib.js';
+import { appActivityLabel, t } from './lib.js';
 import { CHATGPT } from './setup-models.js';
 import { DEEPSEEK_OAUTH } from './deepseek-session.js';
 
@@ -111,5 +111,6 @@ export function runtimeState(overview, live, stale = false) {
   const label = t('Running', '运行中');
   if (liveNotice) return state(label, issue ? 'warn' : 'ok', liveNotice);
   if (issue) return { ...state(issue.label, issue.tone), href: issue.href, attention: issue };
-  return state(label, 'ok', null, liveConnected && Object.hasOwn(phases(), phase) ? phases()[phase] : '');
+  const activity = phase !== 'resting' && appActivityLabel(current.appActivity);
+  return state(label, 'ok', null, activity || (liveConnected && Object.hasOwn(phases(), phase) ? phases()[phase] : ''));
 }

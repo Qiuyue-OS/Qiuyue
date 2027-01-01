@@ -2651,3 +2651,28 @@ test('Store.sentMessageSources without conversation matches account prefix liter
     store.close();
   }
 });
+
+test('Local Chat uses the declared composer for staged uploads, private messages and named groups', async t => {
+  const { request, frames, store } = await localWebUi(t);
+  const { composers } = (await (await request('/api/overview')).json()).onboarding;
+  assert.equal(composers.length, 1);
+  const { binding, accountId, instanceId } = composers[0];
+  const endpoint = '/api/apps/' + instanceId + '/composer';
+  const bytes = await picture().png().toBuffer();
+  const upload = { binding, mimeType: 'image/png', dataBase64: bytes.toString('base64') };
+  assert.equal((await request(endpoint + '/uploads', { ...upload, binding: 'different' })).status, 409);
+  const { token } = await (await request(endpoint + '/uploads', upload)).json();
+  assert.ok(token);
+  const target = { binding, roomId: 'main', roomType: 'private', text: 'A photo', uploadTokens: [token] };
+  const sent = await request(endpoint, target);
+  assert.equal(sent.status, 200);
+  assert.equal((await sent.json()).conversation, 'local:desk:private:main');
+  assert.equal(allEvents(store)[0]!.source?.actor, 'local:user:owner');
+  const preview = await request(endpoint + '/media/' + token);
+  assert.equal(preview.status, 200);
+  assert.deepEqual(Buffer.from(await preview.arrayBuffer()), bytes);
+  const group = await request(endpoint + '/groups', { binding, accountId, title: 'Blue' });
+  assert.equal(group.status, 200);
+  assert.ok((await group.json()).key);
+  assert.ok(frames.some(frame => frame.includes('--expect-composer') && frame.includes(token) && !frame.includes('dataBase64')));
+});

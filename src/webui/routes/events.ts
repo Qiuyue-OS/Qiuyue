@@ -139,7 +139,13 @@ export function registerEvents(routes: Routes, ctx: EventsContext) {
     }
   }
 
-  routes.on('GET', '/api/events/recent', ({ url }) => ({ items: ctx.reader().recentEvents(Math.min(Math.max(1, Number(url.searchParams.get('limit')) || 40), 150)) }));
+  routes.on('GET', '/api/events/recent', ({ url }) => {
+    const limit = Math.trunc(Math.min(Math.max(1, Number(url.searchParams.get('limit')) || 40), 150));
+    return {
+      items: ctx.reader().recentEvents(limit),
+      ...(url.searchParams.get('actions') === '1' && { actions: ctx.reader().recentActions(limit, ctx.allKnownSecrets()) }),
+    };
+  });
   const quarantined = async (args: string[]) => {
     const secrets = ctx.allKnownSecrets();
     let result: ReturnType<typeof readQuarantinedEvents>;

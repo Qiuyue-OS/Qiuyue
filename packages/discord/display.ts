@@ -8,6 +8,7 @@ import {
   type DisplayImageUrlResolver,
   type DisplayProjector,
 } from '../../src/app-sdk.js';
+import { formatActionEmoji } from './record.js';
 import { safeDiscordCdnUrl } from './client.js';
 import { localDiscordReply } from './message.js';
 
@@ -97,11 +98,17 @@ function projectDiscordActionParts(
       ...(parts.length ? { message: { direction: 'outgoing', parts } } : {}),
     };
   }
-  if (operation === 'createReaction' && typeof args.emoji === 'string') {
-    return {
-      ...(source ? { source } : {}),
-      message: { direction: 'outgoing', parts: [{ kind: 'face', text: args.emoji }] },
-    };
+  const target = typeof args.message_id === 'string' && /^\d{1,24}$/.test(args.message_id)
+    ? '#' + args.message_id : undefined;
+  if (['createReaction', 'deleteOwnReaction', 'deleteUserReaction', 'deleteAllReactionsForEmoji'].includes(operation)) {
+    const emoji = args.emoji;
+    const summary = typeof emoji === 'string' && (/^\w{1,32}:\d{1,24}$/.test(emoji)
+      || /^[\p{Emoji}\p{Emoji_Component}]{1,32}$/u.test(emoji))
+      ? formatActionEmoji(emoji) : undefined;
+    return { source, activity: { target, summary } };
+  }
+  if (target && ['pinMessage', 'unpinMessage', 'deleteMessage', 'deleteAllReactions', 'crosspostMessage'].includes(operation)) {
+    return { source, activity: { target } };
   }
   return source ? { source } : undefined;
 }

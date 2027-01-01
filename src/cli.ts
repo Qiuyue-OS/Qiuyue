@@ -710,11 +710,13 @@ async function runDaemon(config: Config, configPath: string, credentials: Creden
     await server[Symbol.asyncDispose]();
   });
   const monitor = new Monitor(config, store, 2000, credentials.get, {
+    appActivity: tool => host.appActivity(tool),
     projectors: () => host.displayProjectors(),
-    operationLabel: name => host.operationLabel(name),
+    operation: name => host.operationPresentation(name),
     previewUrl: value => host.mediaPreviewUrl(value),
   }, liveSecrets);
-  cleanup.defer(() => monitor.close());
+  host.activityChanged = () => monitor.activityChanged();
+  cleanup.defer(() => { host.activityChanged = undefined; monitor.close(); });
   cleanup.defer(async () => {
     // Settle both before closing the monitor, control server, recall and store.
     const results = await Promise.allSettled([appManager.stop(), runtime?.stop()]);

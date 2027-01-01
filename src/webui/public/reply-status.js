@@ -400,12 +400,14 @@ export function computeRoomReplyStatus({
     const itemRoom = item?.roomId ?? viewItemMetaRoom(item?.meta);
     return !itemRoom || itemRoom === roomId;
   });
-  const groupRef = `local:${accountId}:group:${roomId}`;
+  const platform = instance?.account?.platform ?? 'local';
+  const prefix = `${platform}:${encodeURIComponent(accountId)}`;
+  const groupRef = `${prefix}:group:${encodeURIComponent(roomId)}`;
   const knownType = roomType ?? matchingView.find(item => item?.roomType)?.roomType;
   const isGroup = knownType ? knownType === 'group' : items.some(item => item?.source === groupRef);
   const conversation = (lastSent?.roomId === roomId && lastSent?.conversation)
     ? lastSent.conversation
-    : conversationRef ?? (isGroup ? groupRef : `local:${accountId}:private:${roomId}`);
+    : conversationRef ?? (isGroup ? groupRef : `${prefix}:private:${encodeURIComponent(roomId)}`);
   const resting = isRestingState(overview, live, now)
     && !display.temporaryRestChats?.some(chat => chat.conversation === conversation && chat.until > now);
   let roomIncoming = null;

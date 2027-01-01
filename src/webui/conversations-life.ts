@@ -1,18 +1,19 @@
 import { receiptReader } from '../store/receipts.js';
-import type { ChatContent, ChatInline, MessageContext } from '../app-sdk.js';
+import type { AppComposerRoom, ChatContent, ChatInline, MessageContext } from '../app-sdk.js';
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { conversationRef, parseConversationRef, personRef, type ConversationType } from '../identity.js';
 import { OPENING_LIFE_WAKES } from '../domain.js';
 import { createConfigAppRegistry, type Config } from '../config.js';
-import { DEFAULT_LOCAL_CHAT_APP_ID } from '../init.js';
+import { chatComposer, composerSettings, DEFAULT_LOCAL_CHAT_APP_ID } from '../chat-composer.js';
 import { DrawingLibrary, drawingIdPattern, type GalleryDrawing } from '../apps/gallery/store.js';
 import { redactActionText } from '../store/conversations.js';
 import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
 import { parse } from '../store/schema.js';
 import { conversationReceipts, eventMessageId } from './conversation-receipts.js';
-import { LOCAL_VOICE_REF_RE } from './app-media.js';
+import { chatMediaBindings } from './app-media.js';
+import { chatMediaReference } from './public/media-reference.js';
 import { readingTitle } from './app-activity.js';
 import { cardText } from './life/share-text.js';
 import { readChatContent } from './chat-content.js';
@@ -122,7 +123,6 @@ export class ConversationNotFoundError extends Error {
 }
 
 const VALID_CHAT_TYPES = new Set<ConversationType>(['private', 'group', 'channel', 'thread']);
-const LOCAL_IMAGE_TOKEN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
 const MAX_PROVENANCE_DEPTH = 64;
 function safeParse<T>(value: unknown, fallback: T): T {
   try { return parse<T>(value); } catch { return fallback; }
@@ -333,28 +333,35 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
       ? inst.accountId.trim()
       : platform === 'local' ? 'local' : '';
     if (!accountId) continue;
-    const isLocal = platform === 'local';
+    const composer = chatComposer(inst.app, entry?.manifest);
     const presentation = entry && effectivePresentation(entry.manifest);
-    const rawDefaultRoom = inst.settings?.defaultRoom;
-    const defaultRoom = isLocal && typeof rawDefaultRoom === 'string' && rawDefaultRoom.trim() ? rawDefaultRoom.trim() : isLocal ? 'main' : undefined;
-    const rawSender = inst.settings?.defaultSenderId;
-    const defaultSenderId = isLocal && typeof rawSender === 'string' && rawSender.trim() ? rawSender.trim() : isLocal ? 'owner' : undefined;
+    const settings = composer && composerSettings(composer, entry?.manifest, inst.settings);
     result.push({
       instanceId,
       appId: inst.app,
       presentation,
+      ...(composer && registry && { mediaRules: chatMediaBindings(config, instanceId, registry).rules }),
       platform,
       accountId,
-      ...(defaultRoom ? { defaultRoom } : {}),
-      ...(defaultSenderId ? { defaultSenderId } : {}),
-      readOnly: !isLocal,
-      capabilities: isLocal
-        ? { canSend: true, canUpload: true, canXray: true }
+      ...(settings && { composer, defaultRoom: settings.defaultRoom, defaultSenderId: settings.defaultSenderId }),
+      readOnly: !composer,
+      capabilities: composer
+        ? { canSend: true, canUpload: composer.imageUploads, canXray: composer.xray }
         : { canSend: false, canUpload: false, canXray: false,
           canPreviewDrawings: !!presentation },
     });
   }
   return result.sort((a, b) => a.instanceId.localeCompare(b.instanceId));
+}
+
+// A composer accepts only the social rooms declared by its App. A retained
+// channel or group can still be browsed after a capability is switched off.
+function roomCapabilities(inst: ConfiguredChatInstance, type: ConversationType, id: string) {
+  if (inst.composer && (!/^[A-Za-z0-9_-]{1,64}$/.test(id)
+    || (type !== 'private' && !(type === 'group' && inst.composer.groups)))) {
+    return { readOnly: true, capabilities: { canSend: false, canUpload: false, canXray: false } };
+  }
+  return { readOnly: inst.readOnly, capabilities: inst.capabilities };
 }
 
 interface ConversationPart {
@@ -447,27 +454,27 @@ function conversationProjector(db: DatabaseSync, chatRef: string, inst: Configur
   };
 }
 
-function localIncomingMedia(
+function composerIncomingMedia(
   db: DatabaseSync,
-  instanceId: string,
+  instance: ConfiguredChatInstance,
   chatRef: string,
   messageId: string | undefined,
   payload: Record<string, any>,
   ownersCache: { value?: Record<string, { messageId: string; conversation: string }> },
 ): SafeMediaDescriptor[] {
   if (!messageId || !Array.isArray(payload.images)) return [];
-  const prefix = `local-upload:${instanceId}:`;
+  const { instanceId } = instance;
   const result: SafeMediaDescriptor[] = [];
   for (const image of payload.images.slice(0, 4)) {
-    if (typeof image?.ref !== 'string' || !image.ref.startsWith(prefix)) continue;
-    const token = image.ref.slice(prefix.length);
-    if (!LOCAL_IMAGE_TOKEN.test(token)) continue;
+    const reference = chatMediaReference(image?.ref, instanceId, instance.mediaRules);
+    if (reference?.kind !== 'upload') continue;
+    const { token } = reference;
     ownersCache.value ??= readSetting(db, `app:${instanceId}:uploadOwners`, {});
     const owner = ownersCache.value[token];
     if (owner?.messageId === messageId && owner.conversation === chatRef) {
       result.push({
         kind: 'image',
-        url: `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/${encodeURIComponent(token)}`,
+        url: reference.url,
         available: true,
       });
     }
@@ -486,11 +493,11 @@ function drawingPreview(gallery: DrawingLibrary, ref: unknown): SafeMediaDescrip
   }];
 }
 
-function localOutgoingMedia(
+function composerOutgoingMedia(
   db: DatabaseSync,
-  instanceId: string,
+  instance: ConfiguredChatInstance,
   chatRef: string,
-  accountId: string,
+  mediaRefs: unknown,
   messageId: string | undefined,
   actionStatus: string,
   result: Record<string, any>,
@@ -498,17 +505,19 @@ function localOutgoingMedia(
   voiceCache: { value?: Map<string, { id: string; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }> },
 ): SafeMediaDescriptor[] {
   if (!Array.isArray(result.media)) return [];
+  const { instanceId, accountId } = instance;
   const items: SafeMediaDescriptor[] = [];
   for (const part of result.media.slice(0, 10)) {
     const ref = part?.ref;
     if (typeof ref !== 'string') continue;
-    if (drawingIdPattern.test(ref)) {
+    const reference = chatMediaReference(ref, instanceId, instance.mediaRules);
+    if (reference?.kind === 'artwork') {
       items.push(...drawingPreview(gallery, ref));
       continue;
     }
     // Match outgoing voice strictly by verified success receipt + account + conversation + message ID + media ref.
     // Never compare action.created_at (pre-dispatch) against entry.at (send time) or use approximate windows.
-    if (LOCAL_VOICE_REF_RE.test(ref) && actionStatus === 'success' && messageId) {
+    if ((reference?.kind === 'audio' || reference?.kind === 'resource') && actionStatus === 'success' && messageId) {
       if (!voiceCache.value) {
         const cached = readSetting<{ id: string; conversation: string; direction: string; senderId: string; media?: { ref?: string }[] }[]>(
           db, `app:${instanceId}:messages`, [],
@@ -521,11 +530,15 @@ function localOutgoingMedia(
       }
       const entry = voiceCache.value.get(messageId);
       if (entry?.media?.some(item => item.ref === ref)) {
-        items.push({
-          kind: 'voice',
-          url: `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/${encodeURIComponent(ref)}`,
-          available: true,
-        });
+        let kind: 'voice' | 'image' = 'voice';
+        if (reference.kind === 'resource') {
+          const linked = typeof mediaRefs === 'string' && safeParse<unknown>(mediaRefs, []);
+          if (!Array.isArray(linked) || !linked.includes(ref)) continue;
+          const resource = db.prepare('SELECT mime FROM app_resources WHERE id=? AND event_id IS NOT NULL AND media IS NOT NULL').get(ref);
+          if (!resource || !/^(image|audio)\//.test(String(resource.mime))) continue;
+          if (String(resource.mime).startsWith('image/')) kind = 'image';
+        }
+        items.push({ kind, url: reference.url, available: true });
       }
     }
   }
@@ -574,10 +587,10 @@ function readPeerNickname(db: DatabaseSync, inst: ConfiguredChatInstance, peerRe
 
 // Only operator-created, named groups have a directory entry before their
 // first message. Historical room types alone must not resurface deleted chats.
-function namedLocalGroups(db: DatabaseSync, inst: ConfiguredChatInstance) {
-  type Group = { roomType: string; accountId: string; title: string; createdAt: number; empty?: boolean };
+function namedComposerGroups(db: DatabaseSync, inst: ConfiguredChatInstance) {
+  type Group = AppComposerRoom;
   const groups = new Map<string, Group>();
-  if (inst.appId !== DEFAULT_LOCAL_CHAT_APP_ID) return groups;
+  if (!inst.composer?.groups) return groups;
   const rooms = readSetting<Record<string, Group>>(db, `app:${inst.instanceId}:roomsMeta`);
   for (const [id, room] of Object.entries(rooms ?? {})) {
     if (room?.roomType === 'group' && room.accountId === inst.accountId && /^[a-zA-Z0-9_-]{1,64}$/.test(id)
@@ -597,7 +610,7 @@ function resolveConversationNames(
 ): { displayName: string | null; peerRef?: string } {
   let rawName = groupTitle ?? readConversationName(db, chatRef)?.trim();
   let peerRef: string | undefined;
-  if (inst.platform !== 'local' && chatType === 'private') {
+  if (!inst.composer && chatType === 'private') {
     if (!rawName || rawName === roomId) rawName = readScopedExternalDmPeerName(db, chatRef, inst);
     const nickname = inst.presentation?.privatePeer?.groupNicknameField;
     if (nickname && roomId !== inst.accountId) {
@@ -661,11 +674,11 @@ export function listConversationsReadOnly(
     const items: ConversationListItem[] = [];
     if (!options.before) {
       for (const inst of instances) {
-        if (inst.platform !== 'local' || !inst.defaultRoom) continue;
+        if (!inst.composer || !inst.defaultRoom) continue;
         if (platformFilter !== 'all' && platformFilter !== inst.platform) continue;
         if (typeFilter !== 'all' && typeFilter !== 'private') continue;
         const chatRef = conversationRef({ platform: inst.platform, accountId: inst.accountId }, 'private', inst.defaultRoom);
-        if (needle && !['local', inst.accountId, inst.instanceId, inst.defaultRoom, 'private'].join('\n').toLowerCase().includes(needle)) continue;
+        if (needle && ![inst.platform, inst.accountId, inst.instanceId, inst.defaultRoom, 'private'].join('\n').toLowerCase().includes(needle)) continue;
         items.push({
           key: encodeConversationKey([inst.platform, inst.instanceId, inst.accountId, 'private', inst.defaultRoom]),
           conversationRef: chatRef,
@@ -744,11 +757,11 @@ export function listConversationsReadOnly(
       for (const row of actionRoomsStmt.all(prefix, upper)) {
         if (typeof row.ref === 'string') refs.add(row.ref);
       }
-      const groups = namedLocalGroups(db, inst);
+      const groups = namedComposerGroups(db, inst);
       for (const [id, room] of groups) {
         if (room.empty === true) refs.add(conversationRef(inst, 'group', id));
       }
-      if (inst.platform === 'local' && inst.defaultRoom) {
+      if (inst.composer && inst.defaultRoom) {
         refs.add(conversationRef({ platform: inst.platform, accountId: inst.accountId }, 'private', inst.defaultRoom));
       }
 
@@ -765,7 +778,7 @@ export function listConversationsReadOnly(
         const key = encodeConversationKey([inst.platform, inst.instanceId, inst.accountId, parsed.type, parsed.id]);
         if (seenKeys.has(key)) continue;
 
-        const isPinned = inst.platform === 'local' && parsed.type === 'private' && parsed.id === inst.defaultRoom;
+        const isPinned = !!inst.composer && parsed.type === 'private' && parsed.id === inst.defaultRoom;
 
         // Pick newest event belonging to this instance (prevents cross-instance collision on shared account).
         let latestEv: Record<string, any> | undefined;
@@ -822,14 +835,14 @@ export function listConversationsReadOnly(
           const evPayload = latestEv.payload ? safeParse<Record<string, any>>(latestEv.payload, {}) : {};
           const isOwn = evSource.own === true;
           const actorRef = latestEv.actor_ref ? String(latestEv.actor_ref) : null;
-          const isOwner = inst.platform === 'local' && !isOwn && actorRef === `local:user:${inst.defaultSenderId ?? 'owner'}`;
+          const isOwner = !!inst.defaultSenderId && !isOwn && actorRef === personRef(inst.platform, inst.defaultSenderId);
           const speakerRole: SpeakerRole = isOwn ? 'resident' : isOwner ? 'owner' : 'peer';
           const rawActorName = typeof evSource.actorName === 'string' && evSource.actorName.trim()
             ? evSource.actorName.trim()
             : actorRef === peerRef ? displayName
             : actorRef ? readLatestActorName(db, actorRef) : undefined;
           const content = project(latestEv, String(latestEv.text ?? ''));
-          const hasMedia = (inst.platform === 'local' && Array.isArray(evPayload.images) && evPayload.images.length > 0)
+          const hasMedia = (!!inst.composer?.imageUploads && Array.isArray(evPayload.images) && evPayload.images.length > 0)
             || content.attachments.length > 0 || !!evSource.message?.attachments?.length;
           snippet = {
             imageOnly: content.imageOnly,
@@ -870,8 +883,7 @@ export function listConversationsReadOnly(
           roomId: parsed.id,
           displayName,
           pinned: isPinned,
-          readOnly: inst.readOnly,
-          capabilities: inst.capabilities,
+          ...roomCapabilities(inst, parsed.type, parsed.id),
           lastAt,
           snippet,
         });
@@ -954,7 +966,7 @@ export function readConversationMessagesReadOnly(
     if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
     return {
       revision,
-      conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName: null, readOnly: inst.readOnly },
+      conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName: null, readOnly: roomCapabilities(inst, chatType, roomId).readOnly },
       items: [],
       nextBefore: null,
       hasMore: false,
@@ -979,7 +991,7 @@ export function readConversationMessagesReadOnly(
       }
     }
 
-    const group = chatType === 'group' ? namedLocalGroups(db, inst).get(roomId) : undefined;
+    const group = chatType === 'group' ? namedComposerGroups(db, inst).get(roomId) : undefined;
     const { displayName, peerRef } = resolveConversationNames(db, chatRef, inst, chatType, roomId, secrets, group?.title);
     const project = conversationProjector(db, chatRef, inst, config, secrets);
     // Per-request, strictly scoped actor-name cache (including negative cache).
@@ -995,7 +1007,7 @@ export function readConversationMessagesReadOnly(
 
     const rawEventRole = (evSource: Record<string, any>, actorRef: string | null): SpeakerRole => {
       if (evSource.own === true) return 'resident';
-      if (inst.platform === 'local' && actorRef === `local:user:${inst.defaultSenderId ?? 'owner'}`) return 'owner';
+      if (inst.defaultSenderId && actorRef === personRef(inst.platform, inst.defaultSenderId)) return 'owner';
       return 'peer';
     };
 
@@ -1250,11 +1262,15 @@ export function readConversationMessagesReadOnly(
         const deliveryStatus = deliveryStatusOf(status);
         const content = result?.redacted ? project({}) : project(row);
         const { text, cards } = content;
-        const media = inst.platform === 'local'
-          ? localOutgoingMedia(db, inst.instanceId, chatRef, inst.accountId, msgId, status, result, gallery, voiceCache)
-          : inst.presentation && status === 'success' && msgId
-          ? content.drawings.flatMap(ref => drawingPreview(gallery, ref))
+        const media = inst.composer
+          ? composerOutgoingMedia(db, inst, chatRef, row.media_refs, msgId, status, result, gallery, voiceCache)
           : [];
+        // A writable chat may also publish ordinary SDK message projections.
+        if (inst.presentation && status === 'success' && msgId) {
+          for (const item of content.drawings.flatMap(ref => drawingPreview(gallery, ref))) {
+            if (!media.some(other => other.url === item.url)) media.push(item);
+          }
+        }
         const reply = result?.redacted ? undefined : message?.quotes?.[0]?.messageId;
         const item: ConversationMessageItem = {
           id: entry.id,
@@ -1287,9 +1303,9 @@ export function readConversationMessagesReadOnly(
         const content = projectEvent(row, evSource);
         const { actorRef, speakerName, text, cards, imageOnly } = content;
         const speakerRole = rawEventRole(evSource, actorRef);
-        const media = inst.platform === 'local'
-          ? localIncomingMedia(db, inst.instanceId, chatRef, msgId, evPayload, ownersCache)
-          : content.media;
+        const uploads = inst.composer?.imageUploads
+          ? composerIncomingMedia(db, inst, chatRef, msgId, evPayload, ownersCache) : [];
+        const media = uploads.length ? [...uploads, ...content.media] : content.media;
         const reply = evSource.message?.quotes?.[0]?.messageId;
         const item: ConversationMessageItem = {
           id: entry.id,
@@ -1343,7 +1359,7 @@ export function readConversationMessagesReadOnly(
       revision,
       conversation: { key: rawKey, conversationRef: chatRef, platform, instanceId, accountId, chatType, roomId, displayName,
         avatarUrl: roomAvatar(images, rawKey, inst, chatType, roomId, latestAvatarEvent(db, inst, chatRef, chatType, roomId)),
-        readOnly: inst.readOnly },
+        readOnly: roomCapabilities(inst, chatType, roomId).readOnly },
       items,
       nextBefore,
       hasMore,

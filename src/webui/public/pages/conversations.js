@@ -1,3 +1,4 @@
+import { imageToken } from '../media-reference.js';
 import { Choice } from '../choice.js';
 import { useId } from 'preact/hooks';
 import { api, html, Modal, PageTitle, t, time, useLayoutEffect, useMediaQuery, useMemo, useRef, useState } from '../lib.js';
@@ -9,7 +10,7 @@ import { useUnsavedChanges } from '../navigation.js';
 import { useCurrentLive, useForgetRevision } from './chronicle.js';
 import { runtimeState } from '../runtime-state.js';
 import { buildLocalChatInstance } from './apps.js';
-import { LocalChatComposer, ReplyStatus, ThoughtXray, useChatScroll } from '../local-chat.js';
+import { composerRequest, LocalChatComposer, ReplyStatus, ThoughtXray, useChatScroll } from '../local-chat.js';
 import { computeRoomReplyStatus } from '../reply-status.js';
 import { MemoryDetailModal } from '../memory-modals.js';
 import { nonempty, ReadNotice, sameConversation, useProjection, validConversation, validTime } from '../projection.js';
@@ -39,7 +40,7 @@ function snippet(room, identity) {
   const summary = last.imageOnly && last.hasMedia
     ? t('[Image]', '[图片]') : last.text || (last.hasMedia ? t('[Attachment]', '[附件]') : '');
   if (!summary) return t('Message recorded', '有消息记录');
-  const local = room.platform === 'local';
+  const local = room.capabilities?.canSend === true && !room.readOnly;
   if (room.chatType === 'private') {
     if (local && last.speakerRole === 'owner') return t('You: ', '我：') + summary;
     if (local && last.speakerRole === 'resident' || !local && last.speakerRole === 'peer') return summary;
@@ -72,7 +73,7 @@ function describe(room, platform, identity, roomNumbers, duplicated) {
   const n = room.accountNumber;
   const numbered = n ? t(`Account ${n}`, `账号 ${n}`) : '';
   const account = alias && duplicated && numbered ? `${alias} · ${numbered}` : alias || numbered;
-  const resident = room.platform === 'local' && room.chatType === 'private';
+  const resident = room.capabilities?.canSend === true && !room.readOnly && room.chatType === 'private';
   const group = room.chatType !== 'private';
   let title = nameOf(room.displayName, room.instanceId, room.accountId, room.roomId, room.conversationRef);
   if (!title && resident && room.pinned) title = identity;
@@ -85,21 +86,33 @@ function describe(room, platform, identity, roomNumbers, duplicated) {
   return { room, title, resident, group, platform, meta };
 }
 
-function localAccounts(onboarding) {
+function composerAccounts(onboarding) {
   const accounts = new Map();
-  for (const item of onboarding.localChatInstances) {
-    if (item.enabled && item.accountId) accounts.set(item.accountId, accounts.has(item.accountId) ? null : item);
+  const add = instance => {
+    const key = JSON.stringify([instance.account.platform, instance.accountId]);
+    accounts.set(key, accounts.has(key) ? null : instance);
+  };
+  for (const composer of onboarding?.composers ?? []) {
+    if (!composer.binding || !composer.accountId || !composer.platform || !composer.instanceId) continue;
+    add({ appId: composer.appId, instanceId: composer.instanceId, accountId: composer.accountId,
+      account: { platform: composer.platform, accountId: composer.accountId },
+      settings: { defaultRoom: composer.defaultRoom, defaultSenderName: composer.defaultSenderName }, composer });
+  }
+  // Older Local Chat manifests do not declare the composer protocol.
+  for (const item of onboarding?.localChatInstances ?? []) {
+    if (!item.enabled || !item.accountId || onboarding.composers?.some(c => c.instanceId === item.instanceId)) continue;
+    const instance = buildLocalChatInstance(onboarding, item.instanceId);
+    if (instance) add(instance);
   }
   return [...accounts.values()].filter(Boolean);
 }
 
-function localTarget(overview, room) {
-  if (room.platform !== 'local' || room.readOnly !== false || room.capabilities?.canSend !== true
+function composerTarget(overview, room) {
+  if (room.readOnly !== false || room.capabilities?.canSend !== true
     || !['private', 'group'].includes(room.chatType) || !/^[a-zA-Z0-9_-]{1,64}$/.test(room.roomId)) return null;
-  const instance = buildLocalChatInstance(overview.onboarding, room.instanceId);
-  if (!instance || instance.accountId !== room.accountId
-    || !localAccounts(overview.onboarding).some(i => i.instanceId === instance.instanceId)) return null;
-  return instance;
+  return composerAccounts(overview.onboarding).find(instance => instance.instanceId === room.instanceId
+    && instance.account.platform === room.platform && instance.accountId === room.accountId
+    && (room.chatType !== 'group' || instance.composer?.groups !== false)) ?? null;
 }
 
 // Never let a reused key transfer a draft to a different instance or room.
@@ -115,11 +128,12 @@ function ConversationsHeading() {
   return html`<${PageTitle}>${t('Conversations', '对话')}<//>`;
 }
 
-function NewLocalGroup({ accounts, locked, setCreating, cancel, created }) {
+function NewChatGroup({ accounts, locked, setCreating, cancel, created }) {
   const [title, setTitle] = useState('');
   const [id, setId] = useState(accounts[0].instanceId);
   const [error, setError] = useState('');
   const account = accounts.find(item => item.instanceId === id);
+  const multiplePlatforms = new Set(accounts.map(item => item.account.platform)).size > 1;
   const pending = useRef(null);
   const name = useRef(null);
   useLayoutEffect(() => {
@@ -134,15 +148,16 @@ function NewLocalGroup({ accounts, locked, setCreating, cancel, created }) {
     setCreating(true);
     setError('');
     try {
-      const result = await api(`/api/apps/${encodeURIComponent(id)}/local-chat/groups`, {
+      const { url, binding } = composerRequest(account);
+      const result = await api(url + '/groups', {
         method: 'POST', signal: controller.signal, sensitive: true,
-        body: { accountId: account.accountId, title: title.trim() },
+        body: { accountId: account.accountId, title: title.trim(), binding },
       });
       if (!nonempty(result?.key)) throw new Error();
       if (!controller.signal.aborted) created(result.key);
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure.status === 501
-        ? t('Update and reload Local Chat in Apps & accounts to create groups.', '请在「应用与账号」更新并重载本地对话后再建群。')
+        ? t('Update and reload the chat app to create groups.', '请更新并重载聊天应用后再建群。')
         : t('Could not confirm creation. Check the conversation list before trying again.', '未能确认建群结果，请先查看会话列表再重试。'));
     } finally {
       pending.current = null;
@@ -152,8 +167,8 @@ function NewLocalGroup({ accounts, locked, setCreating, cancel, created }) {
   return html`<form class="new-local-group" onSubmit=${submit}
     onKeyDown=${event => { if (!locked && event.key === 'Escape' && !event.isComposing) cancel(); }}>
     ${accounts.length > 1 && html`<${Choice} mode="search" compact disabled=${locked} value=${id}
-      aria-label=${t('Local account', '本地账号')} onChange=${event => setId(event.currentTarget.value)}>
-      ${accounts.map(item => html`<option key=${item.instanceId} value=${item.instanceId}>${item.accountId}</option>`)}
+      aria-label=${t('Chat account', '聊天账号')} onChange=${event => setId(event.currentTarget.value)}>
+      ${accounts.map(item => html`<option key=${item.instanceId} value=${item.instanceId}>${multiplePlatforms ? item.account.platform + " · " + item.accountId : item.accountId}</option>`)}
     <//>`}
     <input type="text" ref=${name} maxlength="64" autocomplete="off" value=${title} disabled=${locked}
       aria-label=${t('Group name', '群聊名称')} placeholder=${t('Group name', '群聊名称')}
@@ -180,10 +195,10 @@ function ConversationList({ showHeading, filters, update, platforms, rows, selec
         ${showHeading && html`<${ConversationsHeading} />`}
         ${canAdd && html`<button class="ghost tiny new-group-toggle" type="button" ref=${trigger}
           disabled=${locked} aria-expanded=${adding} onClick=${() => setAdding(!adding)}>
-          <${Icon} name="plus" />${t('New local group', '新建本地群聊')}
+          <${Icon} name="plus" />${accounts.some(item => item.account.platform !== 'local') ? t('New group', '新建群聊') : t('New local group', '新建本地群聊')}
         </button>`}
       </div>
-      ${adding && canAdd ? html`<${NewLocalGroup} accounts=${accounts} locked=${locked} setCreating=${setCreating}
+      ${adding && canAdd ? html`<${NewChatGroup} accounts=${accounts} locked=${locked} setCreating=${setCreating}
         cancel=${cancel} created=${key => { setAdding(false); created(key); }} />` : html`
       <div class="row conversation-search">
         <label class="search-field"><${Icon} name="search" />
@@ -234,17 +249,18 @@ function ConversationList({ showHeading, filters, update, platforms, rows, selec
 function mediaUrl(media, room, item) {
   if (media?.available !== true || typeof media.url !== 'string') return;
   const { url, kind } = media;
-  if (kind === 'image' && room.platform !== 'local') return conversationImage(room, url);
-  if (room.platform !== 'local' && room.capabilities?.canPreviewDrawings !== true) return;
-  if (kind === 'drawing' || kind === 'voice') {
-    if (item.speakerRole !== 'resident' || item.delivery?.status !== 'success' || item.delivery.needsVerification) return;
-  }
-  if (kind === 'drawing' && /^\/api\/gallery\/drawing%3A[0-9a-f-]{36}\/image\?thumbnail=true$/i.test(url)) return url;
-  if (room.platform !== 'local') return;
-  const match = /^\/api\/apps\/([a-z0-9_-]+)\/local-chat\/media\/([^/]+)$/.exec(url);
-  if (!match || match[1] !== room.instanceId) return;
-  if (kind === 'voice' && /^voice%3A[0-9a-f-]{36}$/i.test(match[2])) return url;
-  if (kind === 'image' && item.speakerRole !== 'resident' && /^[0-9a-f-]{36}\.(?:png|jpe?g|webp|gif)$/i.test(match[2])) return url;
+  const composer = room.readOnly === false && room.capabilities?.canSend === true;
+  if (kind === 'image' && conversationImage(room, url)) return url;
+  const delivered = item.speakerRole === 'resident' && item.delivery?.status === 'success' && !item.delivery.needsVerification;
+  if (kind === 'drawing' && delivered && (composer || room.capabilities?.canPreviewDrawings === true)
+    && /^\/api\/gallery\/drawing%3A[0-9a-f-]{36}\/image\?thumbnail=true$/i.test(url)) return url;
+  if (!composer) return;
+  const match = /^\/api\/apps\/([a-z0-9_-]+)\/(local-chat|composer)\/media\/([^/]+)$/.exec(url);
+  if (!match || match[1] !== room.instanceId || (match[2] === 'local-chat' && room.platform !== 'local')) return;
+  const file = match[3];
+  if (delivered && kind === 'voice' && /^[a-z][a-z0-9_-]{0,63}%3A[0-9a-f-]{36}$/i.test(file)) return url;
+  if (delivered && kind === 'image' && /^resource%3A[0-9a-f-]{36}$/i.test(file)) return url;
+  if (kind === 'image' && item.speakerRole !== 'resident' && room.capabilities?.canUpload !== false && imageToken.test(file)) return url;
 }
 
 function Attachment({ url, kind }) {
@@ -350,7 +366,7 @@ function sameSpeaker(a, b) {
 }
 
 function Message({ onPerson, item, previous, identity, group, room, compactNames, inspecting }) {
-  const local = room.platform === 'local';
+  const local = room.capabilities?.canSend === true && !room.readOnly;
   const resident = item.speakerRole === 'resident';
   const right = local ? item.speakerRole === 'owner' : resident;
   const placeholder = item.media?.length && item.imageOnly;
@@ -400,8 +416,7 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
   const pendingAtEntry = useRef(sending);
   if (!sending) pendingAtEntry.current = false;
   const path = `/api/conversations/${encodeURIComponent(room.key)}/messages?` + new URLSearchParams({ limit: preview ? '4' : '40', revision });
-  // Uploading and dispatching use the existing local endpoint. Recheck the
-  // selected binding just before each step, including after a slow upload.
+  // Recheck the binding before each step, including after a slow upload.
   const verifyTarget = async () => {
     const current = await api(path, { sensitive: true });
     if (current?.revision !== revision || current.conversation?.readOnly !== false || !sameConversation(room, current.conversation)) {
@@ -418,9 +433,9 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
   const { page } = history;
   const items = page?.items ?? [];
   const scroll = useChatScroll(positions, room.key, items.at(-1)?.id);
-  const instance = localTarget(overview, room);
+  const instance = composerTarget(overview, room);
   const canChat = instance && page && runtimeState(overview, live).ready;
-  const canInspect = canChat && room.capabilities.canXray === true;
+  const canInspect = canChat && room.capabilities.canXray === true && instance.composer?.xray !== false;
   // A polled command channel can stay ready while the stream that supplied
   // this memory is disconnected. Never reopen its ID on the next snapshot.
   const inspectingLive = canInspect && xray && live?.connected;
@@ -432,7 +447,7 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
     const target = mobileThread ? header.current?.querySelector('h1') : header.current;
     target?.focus?.({ preventScroll: true });
   }, []);
-  const local = room.platform === 'local';
+  const local = room.capabilities?.canSend === true && !room.readOnly;
   const owners = items.filter(item => item.speakerRole === 'owner');
   const compactNames = local && !row.group && !items.some(item => item.speakerRole === 'peer')
     && owners.every(owner => sameSpeaker(owners[0], owner));
@@ -517,7 +532,7 @@ function Thread({ preview, primaryChat, discussion, onPerson, mobileThread, focu
         : canChat ? html`<div class="thread-dock">
         <${LocalChatComposer} compact starter=${discussion?.starter} privateName=${privateName} showSender=${!compactNames} roomId=${room.roomId} group=${row.group} instance=${instance}
           draftKey=${draftKey(room)} drafts=${drafts} onDirty=${onDirty} ...${locks}
-          canUpload=${room.capabilities.canUpload === true} conversationRef=${room.conversationRef} verifyTarget=${verifyTarget}
+          canUpload=${room.capabilities.canUpload === true && instance.composer?.imageUploads !== false} conversationRef=${room.conversationRef} verifyTarget=${verifyTarget}
           onInvalid=${invalidate} onSent=${sentMessage} error=${error} setError=${setError} />
       </div>` : page ? html`<footer class="thread-readonly"><${Icon} name="memory" />
         ${instance ? t('Start the service to chat', '启动服务后即可聊天') : t(`Read only · ${platform}`, `仅供查看 · ${platform}`)}
@@ -538,12 +553,13 @@ function draftSession(setDirty) {
 export function useConversationDrafts(overview, live, denied) {
   const revision = useForgetRevision(overview, live);
   const valid = !denied && overview.config.valid;
+  const composerBindings = JSON.stringify(overview.onboarding?.composers?.map(instance => instance.binding));
   const [dirty, setDirty] = useState(null);
   const session = useMemo(() => {
     const id = Symbol();
     const update = value => setDirty(current => value ? id : current === id ? null : current);
     return { id, ...draftSession(update) };
-  }, [valid, overview.config.hash, overview.forgetRevision?.dbId, revision]);
+  }, [valid, overview.config.hash, overview.forgetRevision?.dbId, revision, composerBindings]);
   useUnsavedChanges(dirty === session.id, '', true);
   return session;
 }
@@ -573,7 +589,7 @@ function DraftScope({ stale, draftSession: session, ...props }) {
     for (const room of page.items) {
       const key = draftKey(room);
       const draft = drafts.get(key);
-      if (draft && (!localTarget(props.overview, room) || (draft.images.length && room.capabilities.canUpload !== true))) {
+      if (draft && (!composerTarget(props.overview, room) || (draft.images.length && room.capabilities.canUpload !== true))) {
         drafts.delete(key);
       }
     }
@@ -674,7 +690,8 @@ function Directory({ preview, discussion, onPerson, overview, live, subtab, onOp
     return () => window.removeEventListener('qiuyue:open-private-chat', openPrimary);
   }, [preview, locked]);
   const localReady = primary && runtimeState(overview, live).ready;
-  const accounts = localReady && !preview ? localAccounts(overview.onboarding) : [];
+  const accounts = !preview && runtimeState(overview, live).ready
+    ? composerAccounts(overview.onboarding).filter(item => item.composer?.groups !== false) : [];
   const detail = Boolean(open);
   // Check before the list is hidden. On a phone the thread heading replaces
   // the focused list heading when a deep link finishes loading.

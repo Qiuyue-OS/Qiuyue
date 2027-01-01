@@ -11,24 +11,29 @@ import {
 import { categoryIcon, formatViewTimestamp, safeExternalUrl, appViewAudioUrl, notifyAppReload } from './shared.js';
 import { dialogModule } from './dialog.js';
 
-const WorkspaceFileModal = dialogModule(suffix => import('./workspace-file.js' + suffix)).dialog('WorkspaceFileModal');
+const TextDetailModal = dialogModule(suffix => import('./text-detail.js' + suffix)).dialog('TextDetailModal');
 
 export function AppView({ instance, onClose, live, overview, refresh, onReloaded, revision, stale, initialView }) {
   const views = instance.views ?? [];
-  const isLocalChat = instance.appId === 'local-chat';
-  const isWorkspace = instance.appId === 'workspace';
+  const [activeViewId, setActiveViewId] = useState(initialView ?? '');
+  const activeView = views.find(v => v.id === activeViewId) ?? views[0];
+  const composer = instance.composer;
+  const legacy = !composer && instance.appId === 'local-chat';
+  const isLocalChat = legacy || Boolean(composer && composer.view === activeView?.id);
   const disconnected = isLocalChat && (stale || live?.connected === false);
-  const defaultRoom = typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
-    ? instance.settings.defaultRoom.trim()
-    : 'main';
+  const defaultRoom = composer?.defaultRoom ?? (typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
+    ? instance.settings.defaultRoom.trim() : 'main');
   const secondaryRoom = defaultRoom === 'lounge' ? 'study' : 'lounge';
   const accountId = instance.account?.accountId ?? instance.accountId ?? 'default';
+  const platform = composer?.platform ?? 'local';
+  const canInspect = isLocalChat && composer?.xray !== false;
+  const canGroup = isLocalChat && composer?.groups !== false;
+  const canUpload = isLocalChat && composer?.imageUploads !== false;
 
-  const [activeViewId, setActiveViewId] = useState(initialView ?? '');
   const [queryInput, setQueryInput] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [roomInput, setRoomInput] = useState(defaultRoom);
-  const [appliedRoom, setAppliedRoom] = useState(isLocalChat ? defaultRoom : '');
+  const [appliedRoom, setAppliedRoom] = useState(defaultRoom);
   const [groupRooms, setGroupRooms] = useState([]);
   const [xrayOpen, setXrayOpen] = useState(false);
   const [preview, setPreview] = useState(null);
@@ -42,7 +47,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   const warning = submitting
     ? t('Delivery is still unconfirmed. Closing discards the drafts. Check the conversation before resending.',
       '发送结果尚未确认。关闭会放弃草稿，请先查看对话记录再决定是否重发。')
-    : t('Close Local Chat and discard all unsent drafts?', '关闭本地对话会放弃各房间未发送的草稿，确定关闭？');
+    : t('Close chat and discard all unsent drafts?', '关闭对话会放弃各房间未发送的草稿，确定关闭？');
   useUnsavedChanges(dirty || sending, warning);
   const closeView = async () => {
     if ((sending || drafts.size) && !await confirmAction(warning, t('Discard and close', '放弃并关闭'), true)) return;
@@ -55,7 +60,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   const [showFilter, setShowFilter] = useState(false);
   const positions = useRef(new Map()).current;
 
-  const activeView = views.find(v => v.id === activeViewId) ?? views[0];
+  const fileReader = activeView?.detail?.kind === 'text' && activeView.detail.manageCommand === 'read';
 
   // Hide private state on the first render, before effects clear it. Keep the
   // selected room and its composer mounted throughout the replacement read.
@@ -76,7 +81,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     if (appliedQuery.trim()) params.set('query', appliedQuery.trim());
     if (isLocalChat && appliedRoom.trim()) params.set('roomId', appliedRoom.trim());
     const response = await api(`/api/apps/${encodeURIComponent(instance.instanceId)}/view/${encodeURIComponent(activeView.id)}?${params.toString()}`, { signal });
-    return { revision, room: appliedRoom, viewId: activeView.id, query: appliedQuery, data: response.data };
+    return { revision, room: appliedRoom, viewId: activeView.id, query: appliedQuery, data: response.data, mediaRules: response.mediaRules };
   }, [instance.instanceId, activeView?.id, appliedQuery, appliedRoom, isLocalChat, disconnected, revision]);
 
   // useAsync keeps the last result while loading. Never display an earlier revision.
@@ -98,7 +103,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   const rooms = isLocalChat && Array.isArray(payload?.rooms) ? payload.rooms.filter(r => typeof r === 'string' && r) : [];
   const roomDetails = Array.isArray(payload?.roomDetails) ? payload.roomDetails : [];
   const roomOptions = isLocalChat
-    ? [...new Set([defaultRoom, secondaryRoom, ...rooms, ...roomDetails.map(r => r.roomId), ...groupRooms, ...(appliedRoom && appliedRoom !== '*' ? [appliedRoom] : [])])]
+    ? [...new Set([defaultRoom, ...(legacy ? [secondaryRoom] : []), ...rooms, ...roomDetails.map(r => r.roomId), ...groupRooms, ...(appliedRoom && appliedRoom !== '*' ? [appliedRoom] : [])])]
     : [];
   const isGroupRoom = room => {
     const known = roomDetails.find(r => r.roomId === room)?.roomType ?? items.find(item => item.roomId === room)?.roomType;
@@ -109,7 +114,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   // Auto-refresh Local Chat messages when the live SSE stream receives a local-chat event or a run settles.
   const liveSignature = useMemo(() => {
     if (!isLocalChat || !live?.connected) return null;
-    const prefix = `local:${accountId}:`;
+    const prefix = `${platform}:${encodeURIComponent(accountId)}:`;
     const parts = [];
     for (const item of live.items ?? []) {
       if (!item) continue;
@@ -122,7 +127,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     const lastRun = live.status?.lastRun;
     if (lastRun?.id) parts.push(`lr:${lastRun.id}:${lastRun.state ?? ''}:${lastRun.actionCount ?? ''}`);
     return parts.slice(-12).join('|');
-  }, [isLocalChat, live, accountId]);
+  }, [isLocalChat, live, platform, accountId]);
 
   const prevSignatureRef = useRef(null);
   useEffect(() => {
@@ -171,11 +176,11 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   };
 
   const addGroup = () => {
-    if (sending) return;
-    let room = 'cafe_group';
+    if (sending || !canGroup) return;
+    let room = legacy ? 'cafe_group' : 'group';
     let suffix = 2;
-    if (roomOptions.includes(room)) room = 'dev_group';
-    while (roomOptions.includes(room)) room = 'cafe_group_' + suffix++;
+    if (legacy && roomOptions.includes(room)) room = 'dev_group';
+    while (roomOptions.includes(room)) room = (legacy ? 'cafe_group_' : 'group_') + suffix++;
     setGroupRooms([...groupRooms, room]);
     selectRoom(room);
   };
@@ -232,7 +237,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     const layout = activeView?.layout ?? 'list';
     const title = item.title && item.title !== item.mediaRef ? item.title
       : layout === 'audio' ? t('Voice clip', '语音片段') : t('Untitled', '未命名条目');
-    const mediaDetails = !isLocalChat && !isWorkspace && (item.mediaRef || !item.title)
+    const mediaDetails = !isLocalChat && !fileReader && (item.mediaRef || !item.title)
       ? html`<${TechnicalDetails} key=${item.mediaRef ?? item.id} fields=${[
         [t('Media reference', '媒体标识'), item.mediaRef],
         [t('Item ID', '条目编号'), item.id !== item.mediaRef && item.id],
@@ -275,31 +280,31 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     const displaySubtitle = isOutgoing && item.subtitle === 'Digital Life' && overview?.identityName
       ? overview.identityName
       : item.subtitle;
-    const workspacePath = isWorkspace ? (item.id || item.subtitle || '') : '';
-    const openWorkspaceFile = () => {
-      if (workspacePath) setReadingFile({ path: workspacePath, title: item.title || workspacePath });
+    const detailPath = fileReader && typeof item.id === 'string' ? item.id : '';
+    const openDetail = () => {
+      if (detailPath) setReadingFile({ view: activeView.id, path: detailPath, title: item.title || detailPath });
     };
 
     return html`<article key=${item.id} data-message=${isLocalChat ? item.id : undefined}
-      class=${`app-view-item app-view-list-item${isLocalChat ? (isOutgoing ? ' is-outgoing' : ' is-incoming') : ''}${workspacePath ? ' is-readable' : ''}`}
-      onClick=${workspacePath ? openWorkspaceFile : undefined}>
+      class=${`app-view-item app-view-list-item${isLocalChat ? (isOutgoing ? ' is-outgoing' : ' is-incoming') : ''}${detailPath ? ' is-readable' : ''}`}
+      onClick=${detailPath ? openDetail : undefined}>
       <div class="row between wrap app-row-compact app-view-heading">
         <div class="app-view-title">
           <div class="row wrap app-row-tight">
-            ${isLocalChat && item.media?.length && !item.text && item.text !== undefined ? null : workspacePath
-              ? html`<button type="button" class="link app-view-item-title app-view-file-link" onClick=${event => { event.stopPropagation(); openWorkspaceFile(); }}>${item.title || workspacePath}</button>`
+            ${isLocalChat && item.media?.length && !item.text && item.text !== undefined ? null : detailPath
+              ? html`<button type="button" class="link app-view-item-title app-view-file-link" onClick=${event => { event.stopPropagation(); openDetail(); }}>${item.title || detailPath}</button>`
               : html`<strong class="app-view-item-title">${isLocalChat ? item.text || item.title || item.id : title}</strong>`}
           </div>
-          ${displaySubtitle ? html`<div class=${`small muted app-view-item-sub${workspacePath ? ' mono' : ''}`}>${displaySubtitle}</div>` : null}
+          ${displaySubtitle ? html`<div class=${`small muted app-view-item-sub${detailPath ? ' mono' : ''}`}>${displaySubtitle}</div>` : null}
         </div>
         <div class="row wrap app-row-tight app-view-actions">
           ${stamp ? html`<span class="muted small mono nowrap">${stamp}</span>` : null}
-          ${workspacePath ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openWorkspaceFile(); }}><${Icon} name="diary" />${t('Read', '阅读')}</button>` : null}
+          ${detailPath ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openDetail(); }}><${Icon} name="diary" />${t('Read', '阅读')}</button>` : null}
           ${href ? html`<button type="button" class="ghost tiny" onClick=${event => { event.stopPropagation(); openExternalUrl(href); }}>${t('Open ↗', '打开 ↗')}</button>` : null}
         </div>
       </div>
       ${mediaDetails}
-      ${isLocalChat ? html`<${LocalChatMedia} item=${item} instanceId=${instance.instanceId} onPreview=${setPreview} />` : null}
+      ${isLocalChat ? html`<${LocalChatMedia} item=${item} mediaRules=${viewState.data?.mediaRules} instanceId=${instance.instanceId} onPreview=${setPreview} />` : null}
       ${isLocalChat && item.roomId ? html`<div class="small muted app-view-item-meta">
         ${item.roomType === 'group' ? t('Group', '群聊') : t('Private', '私聊')} · ${item.roomId}
         ${item.roomType === 'group' && item.addressed ? html`<${Badge} kind="info">${t('@Mention', '@TA（点名）')}<//>` : null}
@@ -307,7 +312,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     </article>`;
   };
 
-  const showInlineGuide = isLocalChat && !items.length && !appliedQuery && !(!payload && (viewState.loading || viewState.error));
+  const showInlineGuide = legacy && !items.length && !appliedQuery && !(!payload && (viewState.loading || viewState.error));
   const roomStrip = useRef(null);
   useEffect(() => {
     const strip = roomStrip.current;
@@ -385,10 +390,10 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
           ${r}${isGroupRoom(r) ? html`<span>${t('Group', '群聊')}</span>` : null}
         </button>`)}
       </div>
-      <button type="button" class="ghost tiny local-chat-add-group" disabled=${sending} onClick=${addGroup}>
+      ${canGroup && html`<button type="button" class="ghost tiny local-chat-add-group" disabled=${sending} onClick=${addGroup}>
         ${t('+ Group', '+ 模拟群聊')}
-      </button>
-      ${!showInlineGuide ? localChatGuide('is-menu') : null}
+      </button>`}
+      ${legacy && !showInlineGuide ? localChatGuide('is-menu') : null}
     </div>` : null}
 
     ${filterForm}
@@ -420,24 +425,23 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
               </div>`}
     </div>
 
-    ${!recovering.current && appliedRoom !== '*' ? html`<div class="local-chat-dock">
+    ${!recovering.current && appliedRoom !== '*' && (!group || canGroup) ? html`<div class="local-chat-dock">
       <div class="local-chat-dock-inner">
         <${LocalChatComposer} key=${appliedRoom} roomId=${appliedRoom} group=${group}
           drafts=${drafts} onDirty=${setDirty} reading=${reading} setReading=${setReading}
-          instance=${instance} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />
+          instance=${instance} canUpload=${canUpload} sending=${sending} setSending=${setSending} error=${sendError} setError=${setSendError} onSent=${messageSent} />
       </div>
     </div>` : null}
   `;
 
-  const genericContent = html`
-    ${views.length > 1 ? html`<div class="segmented" role="tablist" aria-label=${t('App views', '应用视图')}>
+  const viewTabs = views.length > 1 ? html`<div class="segmented" role="tablist" aria-label=${t('App views', '应用视图')}>
       ${views.map(v => html`<button key=${v.id} type="button" role="tab" aria-selected=${v.id === activeView?.id}
         class=${v.id === activeView?.id ? 'active' : ''}
-        onClick=${() => setActiveViewId(v.id)}>
+        disabled=${sending} onClick=${() => setActiveViewId(v.id)}>
         ${t(v.title, v.titleZh ?? v.title)}
       </button>`)}
-    </div>` : null}
-
+    </div>` : null;
+  const genericContent = html`
     ${viewDescription ? html`<p class="muted small">${viewDescription}</p>` : null}
 
     ${filterForm}
@@ -460,17 +464,17 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
       onClick=${viewState.reload} title=${t('Refresh', '刷新')} aria-label=${t('Refresh', '刷新')}>
       <${Icon} name="refresh" /><span class="local-chat-head-label">${t('Refresh', '刷新')}</span>
     </button>
-    <button type="button" class="ghost tiny local-chat-xray-toggle" aria-expanded=${xrayOpen} aria-controls="thought-xray"
+    ${canInspect && html`<button type="button" class="ghost tiny local-chat-xray-toggle" aria-expanded=${xrayOpen} aria-controls="thought-xray"
       onClick=${() => setXrayOpen(!xrayOpen)}>
       <${Icon} name="pulse" /><span>${t('Thought X-Ray', '思考透视')}</span>
-    </button>
+    </button>`}
     <span class="local-chat-head-sep" aria-hidden="true"></span>
   ` : null;
 
   return html`<${Modal} wide class=${isLocalChat ? 'local-chat-modal' : ''}
     title=${isLocalChat ? viewTitle : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
     ariaLabel=${isLocalChat ? viewTitle : undefined}
-    headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge">${t('Local Chat', '本地对话')}</span>` : null}
+    headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge">${legacy ? t('Local Chat', '本地对话') : instance.name}</span>` : null}
     headerActions=${localChatHeaderActions}
     onClose=${preview ? () => setPreview(null) : readingFile ? () => setReadingFile(null) : memoryId ? () => setMemoryId('') : closeView}
     footer=${isLocalChat ? null : html`
@@ -480,17 +484,18 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
       </button>
       <button type="button" class="primary" onClick=${closeView}>${t('Close', '关闭')}</button>
     `}>
+    ${viewTabs}
     ${isLocalChat ? html`
       <div class=${`local-chat-layout${xrayOpen ? ' with-xray' : ''}`}>
         <div class="local-chat-room">${localChatContent}</div>
-        ${xrayOpen ? html`<${ThoughtXray} key=${revision} live=${stale ? null : live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />` : null}
+        ${canInspect && xrayOpen ? html`<${ThoughtXray} key=${revision} live=${stale ? null : live} overview=${overview} onMemory=${setMemoryId} inspecting=${Boolean(memoryId)} />` : null}
       </div>
     ` : genericContent}
   <//>
   ${!invalidated && preview ? html`<${Modal} wide class="feed-lightbox" title=${t('Chat image', '聊天图片')} onClose=${() => setPreview(null)}>
     <img src=${preview.url} alt=${preview.label} />
   <//>` : null}
-  ${!invalidated && readingFile ? html`<${WorkspaceFileModal}
+  ${!invalidated && fileReader && readingFile?.view === activeView.id ? html`<${TextDetailModal}
     instanceId=${instance.instanceId}
     file=${readingFile}
     overview=${overview}

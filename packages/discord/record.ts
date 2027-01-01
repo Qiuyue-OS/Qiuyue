@@ -37,7 +37,7 @@ function formatDiscordEmoji(emoji: any): string {
   return id ? `:${name}:` : name;
 }
 
-function formatActionEmoji(raw: unknown): string {
+export function formatActionEmoji(raw: unknown): string {
   if (typeof raw !== 'string' || !raw) return 'reaction';
   const colon = raw.indexOf(':');
   return colon > 0 ? `:${raw.slice(0, colon)}:` : raw;

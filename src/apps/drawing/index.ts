@@ -1,5 +1,6 @@
 import { requireIndependentKey } from '../../subscription.js';
 import { resolve } from 'node:path';
+import { DEFAULT_GALLERY_DIR as DEFAULT_DRAWING_DIR } from '../gallery/directory.js';
 import sharp from 'sharp';
 import {
   defineApp,
@@ -29,7 +30,7 @@ import {
 export const DEFAULT_DRAWING_BASE_URL = 'https://api.openai.com/v1';
 export const DEFAULT_DRAWING_MODEL = 'REPLACE_WITH_AN_IMAGE_MODEL';
 export const DEFAULT_DRAWING_TIMEOUT_MS = 300_000;
-export const DEFAULT_DRAWING_DIR = 'data/drawings';
+export { DEFAULT_DRAWING_DIR };
 export const DEFAULT_DRAWING_TOKEN_ENV = 'MODEL_API_KEY';
 
 export const MAX_REFERENCE_IMAGES = 5;
@@ -78,6 +79,7 @@ export const DRAWING_MANIFEST: AppManifest = {
     },
   },
   contributes: {
+    activities: [{ id: 'generate', kind: 'drawing', operation: 'imagen', job: 'generate' }],
     models: [{
       id: 'drawing', title: { en: 'Drawing', zh: '画图模型' },
       capability: 'image-generation', protocol: 'openai-compatible',
@@ -728,7 +730,7 @@ export function createDrawingApp(deps: DrawingAppDeps): AppDefinition {
       const drawings = new Drawings(deps.store, painter, dir, {
         storage: ctx.storage,
         publish: event => ctx.publish(event),
-        background: work => ctx.background(work),
+        background: work => ctx.background(work, 'generate'),
         lifetimeSignal: ctx.signal,
       });
 

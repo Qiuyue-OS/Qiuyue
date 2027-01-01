@@ -1,3 +1,4 @@
+import { composerDescriptor } from '../composer.js';
 import { BUILTIN_APP_IDS } from '../../apps/index.js';
 import { appCredentialReferences, declaredFallbackCredentialNames } from '../../credentials.js';
 import { createConfigAppRegistry } from '../../config.js';
@@ -222,6 +223,7 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
         requires: regEntry?.manifest.requires ?? [],
         permissions: regEntry?.manifest.permissions ?? null,
         views: regEntry?.manifest.views ?? [],
+        composer: composerDescriptor(config, instanceId, regEntry?.manifest),
         actionRevision: appActionRevision(regEntry?.manifest),
         hasCatalog,
         catalogActionCount,

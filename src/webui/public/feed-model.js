@@ -1,5 +1,6 @@
 import { actionLabel, sendsText } from './action-labels.js';
 import { t } from './lib.js';
+import { retainedPreview } from './preview-path.js';
 import { isSilentRun, thoughtXrayRuns, turnLimitStatus } from './reply-status.js';
 
 let configuredIdentityName = '';
@@ -64,6 +65,8 @@ export function distinctNames(pairs) {
 const personLabel = name => name?.replace(/^[^:]+:user:/, '') || t('Someone', '有人');
 export function imageUrl(value) {
   if (typeof value !== 'string') return;
+  if (retainedPreview(value, 'image')) return value;
+  // Earlier preview hooks also supplied short drawing labels. They are never persisted.
   if (/^\/api\/gallery\/drawing(?::|%3A)[a-f0-9-]+\/image$/i.test(value)) return value;
   try {
     const url = new URL(value);
@@ -102,10 +105,14 @@ export function presentItem(item, options) {
   const state = item.type === 'system' && ['error', 'aborted'].includes(data.status) ? data.status : item.state;
   const identityName = (typeof options?.identityName === 'string' && options.identityName.trim()) || getIdentityName();
   const view = { item, category: 'life', icon: 'spark', title: item.title, text: '', state, tone: outcomeKind(state), source: (options?.sourceLabel ?? conversationLabel)(item.source, item.sourceName), quiet: Boolean(item.quiet), facts: [] };
+  const activity = item.type === 'action' || item.type === 'tool' ? item.activity : undefined;
+  const target = str(activity?.target);
+  if (target && target !== view.source) view.facts.push({ label: t('Target', '对象'), value: target });
+  if (Array.isArray(activity?.media)) view.media = activity.media;
   let message = item.message;
   // Older daemons still provide readable text and action arguments, without rich media.
   if (!message && item.type === 'environment' && kind === 'message') message = { direction: 'incoming', parts: [{ kind: 'text', text: item.text }] };
-  if (!message && item.type === 'action' && sendsText(op, options?.instanceMeta)) {
+  if (!message && item.type === 'action' && !item.appId && !item.operationTitle && !activity && sendsText(op, options?.instanceMeta)) {
     // Older packets expose plain captions. Structured content requires
     // the originating App's display projection, even on replay.
     const text = [data.content, data.message, data.text].find(value => typeof value === 'string');
@@ -114,7 +121,7 @@ export function presentItem(item, options) {
   if (message) {
     const outgoing = message.direction === 'outgoing';
     return { ...view, level: 'primary', category: 'messages', icon: 'chat', title: outgoing ? identityName : personLabel(item.sender), message,
-      action: item.type === 'action' ? actionLabel(op, options?.instanceMeta) : undefined,
+      action: item.type === 'action' ? actionLabel(op, options?.instanceMeta, item) : undefined,
       stateLabel: outgoing ? item.type === 'environment' || state === 'success' ? t('Sent', '已发送') : state === 'unknown' ? t('Delivery unconfirmed', '发送结果未确认') : state === 'failed' ? t('Not sent', '发送失败') : state === 'pending' ? t('Sending', '正在发送') : outcomeLabel(state) : undefined,
       text: message.parts.map(part => part.text).join('') };
   }
@@ -180,16 +187,17 @@ export function presentItem(item, options) {
     const system = item.type === 'system';
     const systemLabels = system && labels();
     const known = system && Object.hasOwn(systemLabels, op);
-    view.title = system ? (known ? systemLabels[op] : t('A runtime update', '一条运行动态')) : actionLabel(op, options?.instanceMeta);
+    view.title = system ? (known ? systemLabels[op] : t('A runtime update', '一条运行动态')) : actionLabel(op, options?.instanceMeta, item);
     view.quiet ||= system && routine.has(op) || (item.type === 'tool' && view.title !== op && /^(read_|view_)/.test(op));
-    // A tool's arguments can repeat a private outgoing message. Only its
-    // projected chat entry should surface that body outside record details.
+    // Only display an App's explicit projection. Native argument names are
+    // not a contract for showing the contents of a request in the timeline.
+    const appRecord = item.appId || item.operationTitle || activity || item.type === 'action' || op?.includes('__');
     view.text = system ? str(data.message || data.error || data.title || data.activity || data.query || data.prompt || data.content || data.progress || data.text)
-      : str(data.error || data.title || data.activity || data.query || data.progress);
+      : appRecord ? str(activity?.summary) : str(data.error || data.title || data.activity || data.query || data.progress);
     if (system && !Object.keys(data).length && item.text && !/^[\s]*[\[{]/.test(item.text)) view.text = item.text;
     if (system && !known) view.facts.push({ label: t('Event', '事件'), value: op });
-    if (data.model) view.facts.push({ label: t('Model', '模型'), value: str(data.model) });
-    if (Number.isFinite(data.calls)) view.facts.push({ label: t('Requests', '调用'), value: str(data.calls) });
+    if ((system || !appRecord) && data.model) view.facts.push({ label: t('Model', '模型'), value: str(data.model) });
+    if ((system || !appRecord) && Number.isFinite(data.calls)) view.facts.push({ label: t('Requests', '调用'), value: str(data.calls) });
     if (system && op === 'connection_opened') { view.icon = 'connection'; view.tone = 'ok'; view.text = t('Ready to receive new events again.', '可以继续接收新的动态了。'); }
     if (system && op === 'review_finished') { view.icon = 'memory'; view.text ||= t('Recent experiences have been reviewed.', '最近的经历已经回顾完毕。'); }
   }
@@ -208,6 +216,25 @@ export function feedItems(items, { filter = 'all', quiet = false, compact = fals
   // A short digest has no room for bookkeeping; the full feed keeps it as one-line marks.
   const outcomes = new Map(thoughtXrayRuns(items).map(card => [card.runId, card.outcome]));
   const opts = { identityName, instanceMeta, outcomes, sourceLabel: distinctNames(items.map(item => [item.source, item.sourceName])) };
-  return items.map(item => presentItem(item, opts)).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter) && !(compact && view.level === 'minor'))
+  // One tool call can produce several distinct receipts. Keep all of them
+  // and fold only the matching call into the receipt's technical details.
+  // Matching by operation, time or conversation would merge independent calls.
+  const tools = new Map(items.filter(item => item.type === 'tool').map(item => [item.id, item]));
+  const linked = new Map();
+  const folded = new Set();
+  for (const item of items) {
+    if (item.type !== 'action' || !item.toolCallId) continue;
+    const tool = tools.get('tool:' + item.toolCallId);
+    if (!tool || (tool.runId && item.runId && tool.runId !== item.runId)) continue;
+    // A wrapper can fail after a successful send. Keep that failure visible.
+    if (alerts.has(tool.state) && !alerts.has(item.state)) continue;
+    linked.set(item, tool);
+    folded.add(tool);
+  }
+  return items.filter(item => !folded.has(item)).map(item => {
+    const view = presentItem(item, opts);
+    if (linked.has(item)) view.tool = linked.get(item);
+    return view;
+  }).filter(view => (quiet || !view.quiet) && (filter === 'all' || view.category === filter) && !(compact && view.level === 'minor'))
     .sort((a, b) => b.item.at - a.item.at || b.item.id.localeCompare(a.item.id)).slice(0, limit);
 }

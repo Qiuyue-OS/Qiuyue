@@ -61,6 +61,46 @@ return {
 - A send can supply `content` alongside `effect: 'send'` and `receipt`. Use `drawings` for up to ten gallery references. A drawing preview requires a successful send with a message ID. A saved caption cannot establish delivery.
 - The host keeps display data separate from model input, semantic search and receipts. WebUI only reads the saved fields. It can show an incoming event's own text while waiting for its App to migrate older records.
 
+## Interactive chat
+
+An App can offer a composer in the operator's Conversations page. Use `category: "chat"`, `traits.multiInstance: true` and an account trait. The following `app.json` fragment declares a text-only composer with group support.
+
+```json
+{
+  "defaults": { "lobby": "main", "speaker": "owner", "nickname": "Robin" },
+  "configSchema": {
+    "type": "object",
+    "properties": {
+      "lobby": { "type": "string" },
+      "speaker": { "type": "string" },
+      "nickname": { "type": "string" }
+    }
+  },
+  "contributes": {
+    "views": [{
+      "id": "messages", "title": "Messages", "titleZh": "消息",
+      "layout": "list", "manageCommand": "view"
+    }],
+    "composer": {
+      "protocol": "social-chat-v1", "view": "messages",
+      "groups": true, "imageUploads": false, "xray": false,
+      "bindings": { "room": "lobby", "senderId": "speaker", "senderName": "nickname" }
+    }
+  }
+}
+```
+
+The bindings name three distinct top-level string settings with nonempty defaults. Keep credentials out of these fields. Each default is at most 64 characters. Use letters, digits, underscores and hyphens for room and sender IDs.
+
+Implement the fixed social commands with `ctx.manage` on the running instance.
+
+- `view` returns the read-only message list, newest first. Include `roomId` and `roomType` (`private` or `group`) on each item. Support room selection and pagination.
+- `send` accepts `text` and optional `roomId`, `roomType`, `senderId`, `senderName`, `addressed` and `uploadTokens`. Validate them in the App and publish the incoming social event. On acceptance, return `{ ok: true, conversation, messageId, roomId, roomType }`. This acknowledges input and makes no promise of a reply.
+- With `groups: true`, `create_group` accepts `{ title }` and returns `{ roomId }`. Store a map of room IDs to [`AppComposerRoom`](../sdk/app-sdk/src/composer.ts) entries under `ctx.storage` key `roomsMeta`. For a newly created empty group, include its account ID, creation time, group type, title and `empty: true`. Creating a room sends no message.
+- With `imageUploads: true`, declare an upload [media rule](app-resources.md#media-references). Validate each token and staged image in the instance's `.staging` directory before accepting the message. The WebUI allows up to four images of 5 MiB each and up to 4,000 text characters. See [Local Chat](../packages/local-chat/index.ts) for the upload and recovery workflow.
+
+The WebUI checks that the instance and account still match before dispatch. A composer only accepts [social requests](adr/0003-separate-runtime-control-from-social-requests.md). The operator's `xray` option concerns diagnostic details. Device pairing and Mini Chat stay restricted to the [primary Local Chat private conversation](adr/0037-limited-life-access.md).
+
 ## Record sources when presenting history
 
 For a native query with `recordResult: false`, supply `querySources(operation, args, result)` returning `{ eventIds, sent: [{ conversation, messageId }] }`. The host checks retained events against the caller and looks up confirmed sends in the account's canonical conversation. For queries that create a snapshot, keep using `messageReferences` per item.

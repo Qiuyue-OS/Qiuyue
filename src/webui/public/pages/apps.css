@@ -409,12 +409,12 @@
   font-weight: 600;
   color: var(--text);
 }
-.workspace-reader-meta {
+.app-text-reader-meta {
   gap: var(--space-compact);
   align-items: center;
   margin-bottom: var(--space-item);
 }
-.workspace-reader-body {
+.app-text-reader-body {
   max-height: 58vh;
   overflow: auto;
   padding: var(--space-row) var(--space-group);
@@ -422,14 +422,14 @@
   background: var(--panel-2);
   border: 1px solid var(--line);
 }
-.workspace-plain-content {
+.app-text-plain-content {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: var(--type-caption);
   line-height: 1.65;
 }
-.workspace-reader-more {
+.app-text-reader-more {
   margin-top: var(--space-item);
   padding: var(--space-control) var(--space-field);
   border-radius: var(--radius-control);

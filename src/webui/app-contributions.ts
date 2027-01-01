@@ -1,13 +1,21 @@
 import { resolve } from 'node:path';
 import { createConfigAppRegistry } from '../config.js';
 import { validInstanceId } from '../app-manifest.js';
-import type { AppManifest, AppModelContribution } from '../app-sdk.js';
+import { GALLERY_MANIFEST } from '../apps/gallery/index.js';
+import type { AppCollectionContribution, AppManifest, AppModelContribution } from '../app-sdk.js';
 
 interface AppContributionSource {
   instanceId: string;
   appId: string;
   manifest: AppManifest;
   origin: 'builtin' | 'external';
+}
+
+export interface AppCollectionLink extends AppCollectionContribution {
+  appId: string;
+  instanceId: string;
+  /** The historical file-backed library is selected by the host, never by an installed package. */
+  gallery: boolean;
 }
 
 export interface AppModelEntry extends AppContributionSource {
@@ -19,6 +27,7 @@ export interface AppModelEntry extends AppContributionSource {
 export function appContributions(raw: Record<string, any>, baseDir: string,
   registry = createConfigAppRegistry(resolve(baseDir, typeof raw.appsDirectory === 'string' && raw.appsDirectory.trim() ? raw.appsDirectory : 'apps')),
 ) {
+  const appCollections: AppCollectionLink[] = [];
   const appModels: AppModelEntry[] = [];
   const appSettings: AppContributionSource[] = [];
   const configured = raw.apps ?? {};
@@ -34,6 +43,10 @@ export function appContributions(raw: Record<string, any>, baseDir: string,
     const source = { appId: entry.id, instanceId, manifest, origin };
     const contributions = manifest.contributes;
     if (contributions?.settings?.length) appSettings.push(source);
+    for (const collection of contributions?.collections ?? []) {
+      appCollections.push({ ...collection, appId: entry.id, instanceId,
+        gallery: origin === 'builtin' && entry.id === GALLERY_MANIFEST.id });
+    }
     for (const model of contributions?.models ?? []) {
       // Preserve built-in singleton deep links. External roles never shadow a system tab.
       const role = origin === 'builtin' && !entry.traits.multiInstance && model.id === appId
@@ -41,5 +54,5 @@ export function appContributions(raw: Record<string, any>, baseDir: string,
       appModels.push({ ...source, role, model });
     }
   }
-  return { appModels, appSettings };
+  return { appModels, appSettings, appCollections };
 }

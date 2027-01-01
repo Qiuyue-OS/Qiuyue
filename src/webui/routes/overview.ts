@@ -7,6 +7,7 @@ import { modelUse } from '../../model.js';
 import { LOCAL_NO_AUTH } from '../../model-config.js';
 import { redactStatusActions } from '../../store/conversations.js';
 import { DEFAULT_LOCAL_CHAT_APP_ID, isPlaceholderModelId, summarizeLocalChatInstances } from '../../init.js';
+import { composerDescriptor } from '../composer.js';
 import { busyReasons, changedSince } from '../daemon.js';
 import type { OperatorFiles } from '../files.js';
 import { localProbes } from '../providers.js';
@@ -62,7 +63,8 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
 
     const appsDir = config?.appsDirectory ?? ctx.files.appsDirectory(raw, true);
     const registry = createConfigAppRegistry(appsDir);
-    const appModelLinks = appContributions(raw, ctx.files.base, registry).appModels
+    const { appModels, appCollections } = appContributions(raw, ctx.files.base, registry);
+    const appModelLinks = appModels
       .map(({ role, model }) => ({ role, capability: model.capability }));
     // Only labels and static view references go in the overview, never settings or credentials.
     const bindings = new Map(Object.entries(config?.apps ?? {}).map(([instanceId, app]) => [instanceId, app.app]));
@@ -105,7 +107,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
 
     return {
       instanceMeta,
-      appModelLinks,
+      appModelLinks, appCollections,
       configExists,
       configValid: Boolean(config),
       personaExists,
@@ -118,6 +120,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       localChatInstalled,
       localChatError: localChatInstalled ? null : (registry.error(DEFAULT_LOCAL_CHAT_APP_ID) ?? null),
       localChatInstances,
+      composers: [...bindings].flatMap(([id, app]) => composerDescriptor(config, id, registry.get(app)?.manifest) ?? []),
       localChatViews: localChatEntry?.manifest.views ?? [],
       hasEnabledLocalChat,
       hasEnabledChat,
@@ -154,7 +157,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
     const secrets = errors.length ? ctx.allKnownSecrets({ raw, config }, credentials) : [];
     const runtimeErrors = errors.map(({ at, source, message, ...context }) => ({ at, source, ...diagnoseError(message, secrets, context) }));
     const budget = ctx.reader().budget(config, ctx.pricing().read());
-    const { instanceMeta, appModelLinks, ...onboarding } = onboardingSummary(raw, config, {
+    const { instanceMeta, appModelLinks, appCollections, ...onboarding } = onboardingSummary(raw, config, {
       daemonRunning: running,
       personaPath: personaFile,
       credentials,
@@ -176,7 +179,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       daemon: { running, pid, startedAt, changed },
       // A pending config edit may give an existing tool namespace a different meaning.
       instanceMeta: changed.includes('config') ? [] : instanceMeta,
-      appModelLinks,
+      appModelLinks, appCollections,
       service: service && 'lastError' in service && service.lastError
         ? { ...service, lastError: safeDetail(service.lastError, secrets) } : service,
       runtimeErrors, budget,

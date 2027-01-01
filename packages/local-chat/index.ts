@@ -26,6 +26,7 @@ import {
   type Action,
   type AppActionDisplayProjection,
   type AppCatalogFile,
+  type AppComposerRoom as RoomMeta,
   type AppContext,
   type AppDeclarativeViewData,
   type AppDeclarativeViewItem,
@@ -81,14 +82,6 @@ export interface LocalChatMediaItem {
 }
 
 type RoomType = 'private' | 'group';
-interface RoomMeta {
-  roomType: RoomType;
-  createdAt: number;
-  accountId?: string;
-  title?: string;
-  empty?: boolean;
-}
-
 export interface LocalChatMessage {
   readonly id: string;
   readonly roomId: string;

@@ -75,6 +75,7 @@ export const WORKSPACE_MANIFEST: AppManifest = {
       descriptionZh: '浏览数字生命保存的个人笔记与文件。',
       layout: 'list',
       manageCommand: 'view',
+      detail: { kind: 'text', manageCommand: 'read' },
     },
   ],
   defaults: {

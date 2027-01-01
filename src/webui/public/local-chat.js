@@ -1,6 +1,7 @@
 import { useId } from 'preact/hooks';
 import { api, Badge, html, t, time, useLayoutEffect, useMemo, useRef, useState } from './lib.js';
 import { Icon } from './icons.js';
+import { chatMediaReference } from './media-reference.js';
 import { actionLabel } from './action-labels.js';
 import { TechnicalDetails, numberedFields } from './technical-details.js';
 import { thoughtXrayRuns, turnLimitStatus } from './reply-status.js';
@@ -15,15 +16,24 @@ function readChatImage(file) {
   });
 }
 
+export function composerRequest(instance) {
+  const id = encodeURIComponent(instance.instanceId);
+  const binding = instance.composer?.binding;
+  return { url: `/api/apps/${id}/${binding ? 'composer' : 'local-chat'}`, binding };
+}
+
 export function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError, drafts, onDirty, reading, setReading, draftKey = roomId,
   starter, blocked = false, compact = false, privateName, showSender = false, canUpload = true, conversationRef, onInvalid, verifyTarget }) {
   const saved = drafts.get(draftKey);
-  const [nicknameInput, setSenderName] = useState(saved?.senderName ?? instance.settings?.defaultSenderName ?? '');
+  const defaultName = instance.composer?.defaultSenderName ?? instance.settings?.defaultSenderName ?? '';
+  const [nicknameInput, setSenderName] = useState(saved?.senderName ?? defaultName);
   const senderName = privateName ?? nicknameInput;
   const [speaker, setSpeaker] = useState(saved?.speaker ?? 0);
+  const ownerId = instance.composer?.defaultSenderId ?? 'owner';
   const [people, setPeople] = useState(() => saved?.people ?? [
-    { senderId: 'alice', senderName: 'Alice' }, { senderId: 'bob', senderName: 'Bob' },
-    { senderId: 'owner', senderName: t('Me', '我') },
+    { senderId: ownerId === 'alice' ? 'alice_2' : 'alice', senderName: 'Alice' },
+    { senderId: ownerId === 'bob' ? 'bob_2' : 'bob', senderName: 'Bob' },
+    { senderId: ownerId, senderName: t('Me', '我') },
   ]);
   const [addressed, setAddressed] = useState(saved?.addressed ?? false);
   const [text, setText] = useState(saved?.text ?? '');
@@ -81,7 +91,8 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
   const send = async event => {
     event.preventDefault();
     if (disabled || composing.current || busy.current || (!text.trim() && !images.length)) return;
-    if (!active.current || (!canUpload && images.length) || instance.appId !== 'local-chat' || !instance.instanceId || !roomId || roomId === '*') return;
+    if (!active.current || (!canUpload && images.length) || !instance.instanceId || !roomId || roomId === '*') return;
+    if (!instance.composer?.binding && instance.appId !== 'local-chat') return;
     if (group && (!/^[a-zA-Z0-9_-]{1,64}$/.test(person.senderId.trim()) || !person.senderName.trim()
       || people.some((entry, i) => i !== speaker && entry.senderId.trim() === person.senderId.trim()))) {
       return setError(t('Each speaker needs a name and a unique ID using letters, digits, _ or -.', '请为每位群友填写昵称和不同的 ID，ID 仅可用英文字母、数字、_ 或 -。'));
@@ -90,7 +101,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
     setSending(true);
     setError('');
     const submittedDraft = drafts.get(draftKey);
-    const url = `/api/apps/${encodeURIComponent(instance.instanceId)}/local-chat`;
+    const { url, binding } = composerRequest(instance);
     let submitted = false;
     try {
       if (verifyTarget) await verifyTarget();
@@ -99,7 +110,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
       for (const image of images) {
         const { token } = await api(`${url}/uploads`, {
           method: 'POST', sensitive: true,
-          body: { filename: image.filename, mimeType: image.mimeType, dataBase64: image.url.split(',')[1] },
+          body: { binding, filename: image.filename, mimeType: image.mimeType, dataBase64: image.url.split(',')[1] },
         });
         if (!active.current) return;
         if (!token) throw new Error();
@@ -110,7 +121,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
       submitted = true;
       const result = await api(url, {
         method: 'POST', sensitive: true, body: {
-          text: text.trim(), roomId,
+          binding, text: text.trim(), roomId,
           ...(group ? { roomType: 'group', addressed, senderId: person.senderId.trim(), senderName: person.senderName.trim() }
             : { roomType: 'private', ...(senderName.trim() ? { senderName: senderName.trim() } : {}) }),
           ...(uploadTokens.length ? { uploadTokens } : {}),
@@ -158,7 +169,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
     </button>`;
   const message = html`<div class=${`local-chat-composer-fields${group ? ' group' : ''}`}>
       <textarea ref=${textareaRef} rows=${compact ? 1 : 2} value=${text} maxlength="4000" disabled=${blocked || sending}
-        placeholder=${compact ? t('Message…', '说点什么…') : t('Write a message, drop an image or paste here…', '输入消息、拖入图片或在这里粘贴…')}
+        placeholder=${compact || !canUpload ? t('Message…', '说点什么…') : t('Write a message, drop an image or paste here…', '输入消息、拖入图片或在这里粘贴…')}
         aria-label=${t('Local chat message', '本地对话消息')}
         onpaste=${event => {
           const files = event.clipboardData?.files;
@@ -174,7 +185,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
           if (!event.repeat) send(event);
         }}></textarea>
     </div>`;
-  const customName = senderName.trim() && senderName.trim() !== instance.settings?.defaultSenderName;
+  const customName = senderName.trim() && senderName.trim() !== defaultName;
   return html`<form class=${`local-chat-composer${group ? ' is-group' : ''}${dragging ? ' is-dragging' : ''}`} onSubmit=${send}
     onDragOver=${event => { event.preventDefault(); if (!dragging) setDragging(true); }}
     onDragLeave=${event => { if (event.currentTarget === event.target) setDragging(false); }}
@@ -221,7 +232,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
         ${!group && nickname}
       </div>
       <div class="local-chat-composer-submit">
-        <span class="local-chat-hint">${t('5 MB each · Ctrl/⌘ + Enter', '每张 5 MB · Ctrl/⌘ + Enter')}</span>
+        <span class="local-chat-hint">${canUpload ? t('5 MB each · Ctrl/⌘ + Enter', '每张 5 MB · Ctrl/⌘ + Enter') : 'Ctrl/⌘ + Enter'}</span>
         ${sendButton}
       </div>
     </div>
@@ -229,23 +240,20 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
   </form>`;
 }
 
-export function LocalChatMedia({ item, instanceId, onPreview }) {
+export function LocalChatMedia({ item, instanceId, mediaRules, onPreview }) {
   const media = Array.isArray(item.media) ? item.media : item.mediaRef ? [{ ref: item.mediaRef }] : [];
   if (!media.length) return null;
-  const route = `/api/apps/${encodeURIComponent(instanceId)}/local-chat/media/`;
-  const prefix = `local-upload:${instanceId}:`;
   return html`<div class="local-chat-media">
-    ${media.map(({ ref, filename }, index) => {
-      if (typeof ref !== 'string') return null;
-      if (/^voice:[a-f0-9-]{36}$/i.test(ref)) {
-        return html`<audio key=${index} controls preload="none" src=${route + encodeURIComponent(ref)}></audio>`;
+    ${media.map(({ ref, filename, mimeType }, index) => {
+      const reference = chatMediaReference(ref, instanceId, mediaRules);
+      if (!reference) return null;
+      const { url, kind } = reference;
+      const mime = typeof mimeType === 'string' ? mimeType : '';
+      if (kind === 'audio' || (kind === 'resource' && mime.startsWith('audio/'))) {
+        return html`<audio key=${index} controls preload="none" src=${url}></audio>`;
       }
-      // Construct same-origin previews from canonical refs only. Never embed a caller-supplied URI or local path.
-      const drawing = /^drawing:[a-f0-9-]{36}$/i.test(ref);
-      const token = ref.startsWith(prefix) ? ref.slice(prefix.length) : '';
-      const url = drawing ? `/api/gallery/${encodeURIComponent(ref)}/image`
-        : /^[a-f0-9-]{36}\.(png|jpe?g|gif|webp)$/i.test(token) ? route + token : '';
-      if (!url) return null;
+      if (kind === 'resource' && !mime.startsWith('image/')) return null;
+      const drawing = kind === 'artwork';
       const label = filename || (drawing ? t('Drawing', '画作') : t('Chat image', '聊天图片'));
       return html`<button key=${index} class="local-chat-image" type="button" aria-label=${t(`Enlarge ${label}`, `放大查看 ${label}`)}
         onClick=${() => onPreview({ url, label })}>

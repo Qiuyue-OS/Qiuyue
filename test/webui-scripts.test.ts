@@ -54,7 +54,7 @@ test('importing the Apps entry leaves dialog code out of the initial module grap
     await import(${JSON.stringify(entry.href)});
   `], { encoding: 'utf8' });
   assert.match(loaded, /pages\/apps\.js/);
-  assert.doesNotMatch(loaded, /pages\/apps\/(?:instance-form|schema|account-fields|delete|permissions|view|workspace-file)\.js/);
+  assert.doesNotMatch(loaded, /pages\/apps\/(?:instance-form|schema|account-fields|delete|permissions|view|text-detail)\.js/);
   assert.doesNotMatch(loaded, /\/(?:bot-checks|account-qr|uqr)\.js/);
 });
 

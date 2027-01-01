@@ -1,11 +1,11 @@
-import type { AppEvent, AppResourceCall, AppResources, EnvironmentEvent, ResolvedMedia } from './app-sdk.js';
+import type { AppCollectionContribution, AppEvent, AppResourceCall, AppResources, EnvironmentEvent, ResolvedMedia } from './app-sdk.js';
 import { ActionNotDispatchedError } from './app-sdk.js';
 import type { Store } from './store.js';
 import type { ToolRuntime } from './tool-runtime.js';
 import type { fetchImage } from './web.js';
 import { drawingParents } from './store/drawing-provenance.js';
+import { listResourceWorks, resourceId, resourceMediaLimit, resourcePreviewType, resourceUses } from './store/resource-works.js';
 
-const resourceId = /^resource:[0-9a-f-]{36}$/;
 const localName = /^[a-z][a-z0-9_-]{0,63}$/;
 const boundedJson = (value: unknown) => {
   const json = JSON.stringify(value ?? null);
@@ -37,6 +37,7 @@ type Options = {
   appId: string;
   instanceId: string;
   signal: AbortSignal;
+  collections?: readonly AppCollectionContribution[];
   active(): void;
   staged(): void;
   writable(): void;
@@ -52,6 +53,11 @@ type Options = {
 export function appResources(options: Options) {
   const { store, appId, instanceId, signal } = options;
   const { db } = store;
+  const kinds = new Map(options.collections?.map(collection => [collection.kind, collection.id]));
+  function collection(kind: string) {
+    if (!kinds.has(kind)) throw new Error('No collection declared for this resource kind.');
+    return { appId, instanceId, kind };
+  }
   const watches = new Map<string, string>();
   const slots = new Set<string>();
   const accepts = (event: EnvironmentEvent) => {
@@ -101,10 +107,14 @@ export function appResources(options: Options) {
     },
     finish(id, result) {
       options.writable();
-      const { text, media } = result;
+      const { text, media, work } = result;
+      if (work !== undefined && (!work || typeof work.title !== 'string' || !work.title.trim() || work.title.length > 160
+        || (work.description !== undefined && (typeof work.description !== 'string' || work.description.length > 2000)))) {
+        throw new Error('Invalid resource work title or description.');
+      }
       if (typeof text !== 'string' || text.length > 128_000) throw new Error('Invalid resource completion text.');
       const data = JSON.parse(boundedJson(result.data));
-      if (media && (!(media.data instanceof Uint8Array) || !media.data.length || media.data.byteLength > 20 * 1024 * 1024
+      if (media && (!(media.data instanceof Uint8Array) || !media.data.length || media.data.byteLength > resourceMediaLimit
         || typeof media.mimeType !== 'string' || !/^[a-z]+\/[a-z0-9.+-]{1,80}$/i.test(media.mimeType)
         || (media.filename !== undefined && (typeof media.filename !== 'string' || !/^[\w.-]{1,160}$/.test(media.filename) || /^\.{1,2}$/.test(media.filename))))) {
         throw new Error('Invalid resource media or file exceeds 20 MiB.');
@@ -112,6 +122,7 @@ export function appResources(options: Options) {
       return store.transaction(() => {
         const job = db.prepare('SELECT kind FROM app_resources WHERE id=? AND app=? AND instance=? AND event_id IS NULL').get(id, appId, instanceId);
         if (!job) return false;
+        if (work) collection(String(job.kind));
         const event = store.receive({
           key: `app:${instanceId}:resource:${id}`, kind: `app:${instanceId}:${job.kind}`, at: Date.now(), text,
           payload: { origin: 'self', app: appId, instance: instanceId, resourceId: id, data },
@@ -119,8 +130,18 @@ export function appResources(options: Options) {
         if (!event) throw new Error('This resource completion is no longer available.');
         db.prepare('UPDATE app_resources SET state=NULL,event_id=?,media=?,mime=?,filename=? WHERE id=?')
           .run(event.id, media?.data ?? null, media?.mimeType ?? null, media?.filename ?? null, id);
+        if (work) {
+          // Do not read every media blob to render one page of the collection.
+          const preview = media && resourcePreviewType(Buffer.from(media.data.subarray(0, 12)), media.mimeType);
+          db.prepare('INSERT INTO app_resource_works(id,created_at,title,description,preview) VALUES(?,?,?,?,?)')
+            .run(id, event.at, work.title.trim(), work.description?.trim() || null, preview ?? null);
+        }
         return true;
       });
+    },
+    list(kind, query) {
+      options.active();
+      return listResourceWorks(db, collection(kind), query);
     },
     read(id): ResolvedMedia | undefined {
       options.active();
@@ -133,10 +154,7 @@ export function appResources(options: Options) {
       options.active();
       options.history();
       if (!owns(id)) return [];
-      return db.prepare(`SELECT a.id,a.status,a.created_at FROM sources s JOIN actions a ON a.id=s.owner_id
-        WHERE s.source_id=? ORDER BY a.created_at DESC`).all(id).map(row => ({
-          actionId: String(row.id), status: String(row.status), at: Number(row.created_at),
-        }));
+      return resourceUses(db, id);
     },
   };
 
@@ -208,6 +226,16 @@ export function appResources(options: Options) {
 
   return {
     call, context, accepts, slots,
+    // A catalogued, previewable resource has a stable operator URL. Only the
+    // owning instance can supply it. The route rechecks ownership and bytes.
+    preview(id: string) {
+      if (!kinds.size || !resourceId.test(id)) return;
+      const row = db.prepare(`SELECT r.kind FROM app_resources r JOIN app_resource_works w ON r.id=w.id
+        WHERE r.id=? AND r.app=? AND r.instance=? AND r.event_id IS NOT NULL AND w.preview IN ('image','audio')`)
+        .get(id, appId, instanceId);
+      const collectionId = row && kinds.get(String(row.kind));
+      if (collectionId) return `/api/collections/${instanceId}/${collectionId}/${encodeURIComponent(id)}/media`;
+    },
     resolve(id: string) {
       if (!resourceId.test(id)) return;
       const asset = context.read(id);

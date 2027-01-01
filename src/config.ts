@@ -17,7 +17,7 @@ import { AppRegistry } from './app-registry.js';
 import type { AppInstanceConfig, AppInstanceEntryConfig, AppsRuntimeConfig } from './app-manager.js';
 import { LEGACY_CONFIG_KEYS } from './apps-migration.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
-import { DEFAULT_DRAWING_DIR } from './apps/drawing/index.js';
+import { galleryPath } from './apps/gallery/directory.js';
 import {
   coreCredentialFields,
   credentialPaths,
@@ -237,10 +237,7 @@ export function resolveDefaultGalleryDirectory(
   config: Pick<Config, 'apps' | 'appsDirectory' | 'appsDataDirectory'>,
   baseDir?: string,
 ): string {
-  const drawingDir = typeof config.apps.drawing?.settings?.dir === 'string' && config.apps.drawing.settings.dir.trim()
-    ? config.apps.drawing.settings.dir.trim()
-    : undefined;
-  return resolve(configBaseDir(config, baseDir), drawingDir ?? DEFAULT_DRAWING_DIR);
+  return resolve(configBaseDir(config, baseDir), galleryPath(config, { inheritedOnly: true }));
 }
 
 /** Resolve the effective drawings/gallery directory from unified `config.apps` (`gallery.settings.dir` -> `drawing.settings.dir` -> `data/drawings`). */
@@ -248,11 +245,7 @@ export function resolveDrawingsDirectory(
   config: Pick<Config, 'apps' | 'appsDirectory' | 'appsDataDirectory'>,
   baseDir?: string,
 ): string {
-  const galleryDir = typeof config.apps.gallery?.settings?.dir === 'string' && config.apps.gallery.settings.dir.trim()
-    ? config.apps.gallery.settings.dir.trim()
-    : undefined;
-  if (galleryDir) return resolve(configBaseDir(config, baseDir), galleryDir);
-  return resolveDefaultGalleryDirectory(config, baseDir);
+  return resolve(configBaseDir(config, baseDir), galleryPath(config));
 }
 
 function readApps(rawApps: unknown, registry: AppRegistry, base: string): Record<string, NormalizedAppInstanceConfig> {

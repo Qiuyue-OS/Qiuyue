@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { conversationRef, formatAppToolName, personRef, type EnvironmentEvent } from '@qiuyue-os/app-sdk';
 import { DrawingLibrary, galleryMediaPreviewUrl, parseDrawingEvent, type DrawingReference, type GalleryDrawing } from '../../apps/gallery/store.js';
 import { readActionRow, readEventRow, readSetting } from '../../store/queries.js';
-import { LOCAL_VOICE_REF_RE } from '../app-media.js';
+import { chatMediaReference, type ChatMediaRules } from '../public/media-reference.js';
 
 export interface LifeMedia {
   kind: 'image' | 'drawing' | 'voice';
@@ -24,7 +24,7 @@ export interface LifeStory {
   entries: LifeMessage[];
 }
 
-export interface Target { instanceId: string; accountId: string; roomId: string; senderId: string }
+export interface Target { mediaRules?: ChatMediaRules; instanceId: string; accountId: string; roomId: string; senderId: string }
 interface SharedDrawing { id: string; media: LifeMedia; references: (string | LifeMessage)[] }
 type Row = Record<string, unknown>;
 interface Item {
@@ -40,10 +40,6 @@ const storyLimit = 24;
 const entryLimit = 12;
 const chronological = (a: Item, b: Item) => a.message.at - b.message.at
   || (a.message.from === b.message.from ? a.sequence - b.sequence : a.message.from === 'me' ? -1 : 1);
-const imageToken = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
-const mediaUrl = (instance: string, file: string) =>
-  `/api/apps/${encodeURIComponent(instance)}/local-chat/media/${encodeURIComponent(file)}`;
-
 function incomingId({ source, key, payload, kind }: EnvironmentEvent, target: Target, chat: string) {
   const id = source?.messageId;
   if (kind !== 'message' || !id || source.own !== false || source.instance !== target.instanceId || source.conversation !== chat
@@ -73,7 +69,6 @@ function incoming(db: DatabaseSync, target: Target, chat: string) {
   const { instanceId, senderId } = target;
   const actor = personRef('local', senderId);
   const rows = db.prepare(incomingRows).all(chat, actor, instanceId, Number.MAX_SAFE_INTEGER, historyLimit);
-  const prefix = `local-upload:${instanceId}:`;
   let owners: Record<string, { messageId: string; conversation: string }> | undefined;
   function project(row: Row): Item | undefined {
     if (row.conversation_ref !== chat || row.actor_ref !== actor) return;
@@ -85,12 +80,12 @@ function incoming(db: DatabaseSync, target: Target, chat: string) {
     // Preserve the original image slots. Revoking one upload must never shift
     // an explicit reference to a different photo in the same message.
     const images = (Array.isArray(payload.images) ? payload.images.slice(0, 4) : []).map((image): LifeMedia | undefined => {
-      if (typeof image?.ref !== 'string' || !image.ref.startsWith(prefix)) return;
-      const token = image.ref.slice(prefix.length);
-      if (!imageToken.test(token)) return;
+      const reference = chatMediaReference(image?.ref, instanceId, target.mediaRules);
+      if (reference?.kind !== 'upload') return;
+      const { token } = reference;
       owners ??= readSetting(db, `app:${instanceId}:uploadOwners`, {});
       const owner = owners[token];
-      if (owner?.messageId === id && owner.conversation === chat) return { kind: 'image', url: mediaUrl(instanceId, token) };
+      if (owner?.messageId === id && owner.conversation === chat) return { kind: 'image', url: reference.url };
     });
     const media = images.filter(image => image !== undefined);
     if (text.trim() || media.length) return { message: { id, at, from: 'me', text, media }, sequence: Number(row.rowid), images };
@@ -295,8 +290,9 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
     for (const part of Array.isArray(receipt.media) ? receipt.media.slice(0, 10) : []) {
       const ref = part?.ref;
       if (typeof ref !== 'string') continue;
-      if (LOCAL_VOICE_REF_RE.test(ref) && cached(id, at)?.media?.some(item => item.ref === ref)) {
-        media.push({ kind: 'voice', url: mediaUrl(instanceId, ref) });
+      const reference = chatMediaReference(ref, instanceId, target.mediaRules);
+      if (reference?.kind === 'audio' && cached(id, at)?.media?.some(item => item.ref === ref)) {
+        media.push({ kind: 'voice', url: reference.url });
         continue;
       }
       const url = galleryMediaPreviewUrl(ref);

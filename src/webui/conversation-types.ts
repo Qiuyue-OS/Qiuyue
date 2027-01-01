@@ -1,4 +1,4 @@
-import type { AppChatPresentation, ConversationType } from '../app-sdk.js';
+import type { AppComposerContribution, AppChatPresentation, ConversationType } from '../app-sdk.js';
 
 export type ConversationKeyTuple = readonly [
   platform: string,
@@ -27,7 +27,9 @@ export interface ConversationCapabilities {
 export interface ConfiguredChatInstance {
   instanceId: string;
   appId: string;
+  mediaRules?: import('./public/media-reference.js').ChatMediaRules;
   presentation?: AppChatPresentation;
+  composer?: AppComposerContribution;
   platform: string;
   accountId: string;
   defaultRoom?: string;

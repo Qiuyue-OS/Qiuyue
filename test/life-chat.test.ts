@@ -79,6 +79,8 @@ test('Life chat announces one quiet line for the latest outgoing message and cle
   for (const [phase, activity, label] of [
     ['thinking', undefined, '正在想…'], ['acting', undefined, '正在忙…'],
     ['acting', 'reading', '正在阅读…'], ['acting', 'searching', '正在查资料…'],
+    ['idle', 'speaking', '正在合成语音…'], ['idle', 'writing', '正在写作…'],
+    ['idle', 'listening', '正在听…'], ['idle', 'watching', '正在观看…'],
     ['idle', 'drawing', '正在画画…'], ['unavailable', 'drawing', '暂时无法回应，消息已保存，稍后会继续处理'],
     ['thinking', undefined, '正在想…'], ['idle', undefined, ''], ['reviewing', undefined, ''],
     ['offline', undefined, ''], ['resting', undefined, ''], ['paused', undefined, ''],

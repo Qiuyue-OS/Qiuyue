@@ -174,6 +174,11 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
       origins TEXT NOT NULL, state TEXT, event_id TEXT UNIQUE, media BLOB, mime TEXT, filename TEXT
     );
     CREATE INDEX IF NOT EXISTS app_resource_jobs ON app_resources(instance,app) WHERE event_id IS NULL;
+    CREATE INDEX IF NOT EXISTS app_resource_kind ON app_resources(instance,app,kind) WHERE event_id IS NOT NULL;
+    CREATE TABLE IF NOT EXISTS app_resource_works(
+      id TEXT PRIMARY KEY REFERENCES app_resources(id) ON DELETE CASCADE,
+      created_at INTEGER NOT NULL, title TEXT NOT NULL, description TEXT, preview TEXT CHECK (preview IN ('audio','image'))
+    );
     CREATE TABLE IF NOT EXISTS event_derivations(derived_id TEXT NOT NULL, origin_id TEXT NOT NULL, PRIMARY KEY(derived_id,origin_id));
     CREATE INDEX IF NOT EXISTS event_derivations_origin ON event_derivations(origin_id);
     CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(id UNINDEXED, title, content, tokenize='trigram');
@@ -198,6 +203,14 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS pursuits(id TEXT PRIMARY KEY, title TEXT NOT NULL, progress TEXT NOT NULL, fictional INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT, chat_action INTEGER, media_refs TEXT);
     CREATE INDEX IF NOT EXISTS action_fingerprint ON actions(fingerprint,status);
+    CREATE TABLE IF NOT EXISTS action_presentations(action_id TEXT PRIMARY KEY, data TEXT NOT NULL);
+    CREATE TRIGGER IF NOT EXISTS remove_action_presentation AFTER DELETE ON actions BEGIN
+      DELETE FROM action_presentations WHERE action_id=old.id;
+    END;
+    CREATE TRIGGER IF NOT EXISTS invalidate_action_presentation AFTER UPDATE OF args,result ON actions
+    WHEN old.args IS NOT new.args OR json_extract(new.result,'$.redacted')=1
+      OR (old.result IS NOT NULL AND old.result IS NOT new.result AND old.status=new.status)
+    BEGIN DELETE FROM action_presentations WHERE action_id=old.id; END;
     CREATE TABLE IF NOT EXISTS action_messages(action_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS sent_message_ids(action_id TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY(action_id,message_id));
     CREATE INDEX IF NOT EXISTS sent_by_id ON sent_message_ids(message_id,action_id);

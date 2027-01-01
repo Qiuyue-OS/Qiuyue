@@ -176,6 +176,7 @@ export const WEB_SEARCH_MANIFEST: AppManifest = {
   category: 'utility',
   contextVersion: '2',
   defaultEnabled: false,
+  contributes: { activities: [{ id: 'search', kind: 'searching', operation: 'search_web' }] },
   traits: {
     multiInstance: false,
     reload: 'hot',

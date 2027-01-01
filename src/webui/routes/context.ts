@@ -1,6 +1,7 @@
 import { CHATGPT, oauthFile, oauthStatus } from '../../oauth-store.js';
 import { Credentials } from '../../credentials.js';
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
+import { galleryPath } from '../../apps/gallery/directory.js';
 import { residentDisplayName, type Config } from '../../config.js';
 import type { daemonStatus, ControlRequest } from '../../control.js';
 import type { installAppPackage } from '../../app-pkg.js';
@@ -58,16 +59,9 @@ export function identityName(config?: Config, raw?: Record<string, any>): string
 }
 
 export function drawingDirectory(files: OperatorFiles) {
-  let dir = 'data/drawings';
-  try {
-    const raw = files.raw();
-    const galleryDir = raw.apps?.gallery && typeof raw.apps.gallery === 'object' ? raw.apps.gallery.settings?.dir : undefined;
-    const drawingDir = raw.apps?.drawing && typeof raw.apps.drawing === 'object' ? raw.apps.drawing.settings?.dir : undefined;
-    dir = (typeof galleryDir === 'string' && galleryDir.trim() ? galleryDir : undefined)
-      ?? (typeof drawingDir === 'string' && drawingDir.trim() ? drawingDir : undefined)
-      ?? dir;
-  } catch { /* saved runtime directory remains readable */ }
-  return resolve(dirname(files.configPath), dir);
+  let raw = {};
+  try { raw = files.raw(); } catch { /* saved runtime directory remains readable */ }
+  return resolve(files.base, galleryPath(raw));
 }
 
 export function createInspection(currentReader: () => LifeReader) {

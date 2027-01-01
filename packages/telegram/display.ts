@@ -1,6 +1,7 @@
 import {
   displayImageUrl,
   displayTextParts,
+  type AppActionDisplayProjection,
   type AppDisplayProjector,
   type AppEvent,
   type AppEventDisplayProjection,
@@ -9,6 +10,7 @@ import {
   type DisplayMessagePart,
   type DisplayProjector,
 } from '../../src/app-sdk.js';
+import { telegramReactionsText } from './record.js';
 import { telegramMessageOf, telegramReply } from './message.js';
 
 const SEND_OPERATIONS = new Set([
@@ -81,6 +83,27 @@ function projectTelegramEvent(event: AppEvent): AppEventDisplayProjection | unde
   };
 }
 
+function telegramActivity(operation: string, args: Record<string, unknown>): AppActionDisplayProjection['activity'] {
+  const id = args.message_id;
+  const target = (typeof id === 'string' || typeof id === 'number') && /^\d{1,20}$/.test(String(id))
+    ? '#' + id : undefined;
+  if (operation === 'setMessageReaction') {
+    const reactions = args.reaction;
+    if (reactions == null || Array.isArray(reactions) && !reactions.length) {
+      return { target, title: { en: 'Remove reaction', zh: '移除表情回应' } };
+    }
+    if (Array.isArray(reactions)) {
+      const visible = reactions.slice(0, 10).filter(item => item?.type === 'paid'
+        || (item?.type === 'emoji' && typeof item.emoji === 'string' && /^[\p{Emoji}\p{Emoji_Component}]{1,32}$/u.test(item.emoji))
+        || (item?.type === 'custom_emoji' && typeof item.custom_emoji_id === 'string' && /^\d{1,24}$/.test(item.custom_emoji_id)));
+      return { target, summary: telegramReactionsText(visible) || undefined };
+    }
+  }
+  if (target && ['deleteMessageReaction', 'pinChatMessage', 'unpinChatMessage', 'deleteMessage'].includes(operation)) {
+    return { target };
+  }
+}
+
 /** Platform-level display projector for offline/historical Telegram records. */
 export const telegramDisplayProjector: DisplayProjector = {
   platform: 'telegram',
@@ -89,10 +112,8 @@ export const telegramDisplayProjector: DisplayProjector = {
     const message = telegramOutgoingMessage(action.kind, action.args, imageUrl);
     const source = action.conversation ?? (action.args.chat_id !== undefined ? String(action.args.chat_id) : undefined);
     if (!message && action.args.chat_id === undefined && !action.conversation?.startsWith('telegram:')) return undefined;
-    return {
-      source,
-      ...(message ? { message } : {}),
-    };
+    const activity = telegramActivity(action.kind.split('__').at(-1)!, action.args);
+    return { source, ...(message && { message }), ...(activity && { activity }) };
   },
 };
 
@@ -107,10 +128,8 @@ export function createTelegramDisplayProjector(instanceId: string): AppDisplayPr
       const message = telegramOutgoingMessage(action.kind, action.args, imageUrl);
       const source = action.conversation ?? (action.args.chat_id !== undefined ? String(action.args.chat_id) : undefined);
       if (!message && source === undefined) return undefined;
-      return {
-        source,
-        ...(message ? { message } : {}),
-      };
+      const activity = telegramActivity(action.kind.slice(prefix.length), action.args);
+      return { source, ...(message && { message }), ...(activity && { activity }) };
     },
   };
 }

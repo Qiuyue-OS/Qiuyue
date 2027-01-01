@@ -25,6 +25,7 @@ import { loadAppManifestFromDir } from './app-manifest.js';
 import { discoverExternalAppDirs } from './app-registry.js';
 import { BUILTIN_APP_IDS } from './apps/index.js';
 import { policyPath, resolveDrawingsDirectory, type Config } from './config.js';
+import { galleryPath } from './apps/gallery/directory.js';
 import { checkSystemPrompt } from './prompts.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { assertNoOfflineOperation, databaseGuard, lockRestore, RESTORE_GUARD_SUFFIX, RESTORE_LOCK_SUFFIX } from './store/database-lock.js';
@@ -1529,22 +1530,7 @@ function inspectContents({ resolvedSnapshotDir, manifest, databasePath, raw }: R
 }
 
 function resolveRawDrawingsPath(rawConfig: Record<string, unknown>): string {
-  const apps = isPlainObject(rawConfig.apps) ? rawConfig.apps : undefined;
-  const gallery = apps && isPlainObject(apps.gallery) ? apps.gallery : undefined;
-  const gallerySettings = gallery && isPlainObject(gallery.settings) ? gallery.settings : undefined;
-  if (typeof gallerySettings?.dir === 'string' && gallerySettings.dir.trim()) {
-    return gallerySettings.dir.trim();
-  }
-  const drawing = apps && isPlainObject(apps.drawing) ? apps.drawing : undefined;
-  const drawingSettings = drawing && isPlainObject(drawing.settings) ? drawing.settings : undefined;
-  if (typeof drawingSettings?.dir === 'string' && drawingSettings.dir.trim()) {
-    return drawingSettings.dir.trim();
-  }
-  const legacyDrawing = isPlainObject(rawConfig.drawing) ? rawConfig.drawing : undefined;
-  if (typeof legacyDrawing?.dir === 'string' && legacyDrawing.dir.trim()) {
-    return legacyDrawing.dir.trim();
-  }
-  return 'data/drawings';
+  return galleryPath(rawConfig, { legacy: true });
 }
 
 function resolveRawAppsDataPath(rawConfig: Record<string, unknown>): string {

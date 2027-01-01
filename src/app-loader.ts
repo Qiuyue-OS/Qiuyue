@@ -16,6 +16,7 @@ import {
   resolveAppTraits,
   validateAppCatalog,
   validateAppManifest,
+  validateInstalledAppManifest,
   validAppId,
 } from './app-manifest.js';
 
@@ -164,7 +165,7 @@ export async function loadExternalAppModule(
   } catch (error) {
     throw new Error(`Invalid JSON in ${join(directory, 'app.json')}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const manifest = validateAppManifest(parsedManifest, appId);
+  const manifest = validateInstalledAppManifest(parsedManifest, appId);
 
   // Read catalog from the SAME snapshot revision as the code.
   let catalog: AppCatalogFile | undefined;

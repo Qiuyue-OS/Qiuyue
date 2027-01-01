@@ -1,3 +1,7 @@
+import { validateMediaReferences } from './media-references.js';
+import { validateActivities } from './activities.js';
+import { validateCollections } from './collections.js';
+import { validateComposer } from './composer.js';
 import { isAppLabel, validateManagement } from './management.js';
 import { validateChatPresentation } from './chat-presentation.js';
 import { createHash } from 'node:crypto';
@@ -56,7 +60,7 @@ const HOSTNAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[
 const WILDCARD_DOMAIN_PATTERN = /^\*\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
 const ALLOWED_PERMISSION_KEYS = new Set(['network', 'history', 'peerCapabilities', 'credentials']);
 const ALLOWED_CREDENTIAL_TRAIT_KEYS = new Set(['aliasField', 'defaultEnv', 'providerField', 'providerDefaultEnvs', 'precedence', 'policy', 'missingDiagnostic']);
-const ALLOWED_VIEW_KEYS = new Set(['id', 'title', 'titleZh', 'description', 'descriptionZh', 'layout', 'manageCommand', 'mediaCommand']);
+const ALLOWED_VIEW_KEYS = new Set(['id', 'title', 'titleZh', 'description', 'descriptionZh', 'layout', 'manageCommand', 'mediaCommand', 'detail']);
 const VALID_JSON_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null']);
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -533,8 +537,15 @@ function validateViews(raw: unknown, label: string): AppDeclarativeView[] {
     if (rawView.mediaCommand !== undefined && (typeof rawView.mediaCommand !== 'string' || !VIEW_MANAGE_COMMAND_PATTERN.test(rawView.mediaCommand))) {
       throw new Error(`${viewLabel}.mediaCommand must match ${VIEW_MANAGE_COMMAND_PATTERN} (only read-only "view" or "read" commands are allowed).`);
     }
+    const detail = rawView.detail;
+    if (detail !== undefined && (rawView.layout !== 'list' || !isPlainObject(detail)
+      || detail.kind !== 'text' || detail.manageCommand !== 'read'
+      || Object.keys(detail).some(key => key !== 'kind' && key !== 'manageCommand'))) {
+      throw new Error(`${viewLabel}.detail requires a list with kind "text" and manageCommand "read".`);
+    }
     return {
       id: rawView.id,
+      ...(detail !== undefined ? { detail: { kind: 'text', manageCommand: 'read' } as const } : {}),
       title: rawView.title.trim(),
       ...(rawView.titleZh !== undefined ? { titleZh: rawView.titleZh.trim() } : {}),
       ...(rawView.description !== undefined ? { description: rawView.description } : {}),
@@ -556,11 +567,14 @@ function validateContributions(raw: unknown, manifest: AppManifest): void {
     }
     return value;
   }
-  const source = object(raw, root, ['models', 'settings', 'views', 'navigation', 'widgets', 'actions']);
+  const source = object(raw, root, ['models', 'settings', 'views', 'navigation', 'widgets', 'actions',
+    'operations', 'composer', 'collections', 'activities', 'media']);
   const result: AppContributions = {};
   for (const [kind, items] of Object.entries(source)) {
-    if (!Array.isArray(items) || items.length > 32) {
-      throw new Error(`${root}.${kind} must be an array of at most 32 entries.`);
+    if (kind === 'composer') continue;
+    const limit = kind === 'operations' ? 512 : 32;
+    if (!Array.isArray(items) || items.length > limit) {
+      throw new Error(`${root}.${kind} must be an array of at most ${limit} entries.`);
     }
   }
 
@@ -578,7 +592,12 @@ function validateContributions(raw: unknown, manifest: AppManifest): void {
     manifest.views = [...views.values()];
   }
 
-  function entries<K extends Exclude<keyof AppContributions, 'views'>>(kind: K, keys: string[],
+  if (source.media !== undefined) result.media = validateMediaReferences(source.media, manifest);
+  if (source.composer !== undefined) result.composer = validateComposer(source.composer, manifest, result.media);
+  if (source.collections !== undefined) result.collections = validateCollections(source.collections, manifest);
+  if (source.activities !== undefined) result.activities = validateActivities(source.activities, manifest);
+
+  function entries<K extends 'models' | 'settings' | 'navigation' | 'widgets' | 'actions' | 'operations'>(kind: K, keys: string[],
     parse: (item: Record<string, unknown>, label: string) => Omit<NonNullable<AppContributions[K]>[number], 'id' | 'title'>,
   ) {
     const items = source[kind];
@@ -587,8 +606,9 @@ function validateContributions(raw: unknown, manifest: AppManifest): void {
     result[kind] = items.map((entry, i) => {
       const label = `${root}.${kind}[${i}]`;
       const item = object(entry, label, ['id', 'title', ...keys]);
-      if (typeof item.id !== 'string' || !VIEW_ID_PATTERN.test(item.id) || ids.has(item.id)) {
-        throw new Error(`${label}.id must be unique and match ${VIEW_ID_PATTERN}.`);
+      const pattern = kind === 'operations' ? /^[A-Za-z0-9_.-]{1,128}$/ : VIEW_ID_PATTERN;
+      if (typeof item.id !== 'string' || !pattern.test(item.id) || ids.has(item.id)) {
+        throw new Error(`${label}.id must be unique and match ${pattern}.`);
       }
       ids.add(item.id);
       if (!isAppLabel(item.title, 120)) throw new Error(`${label}.title needs English and Chinese labels.`);
@@ -618,6 +638,19 @@ function validateContributions(raw: unknown, manifest: AppManifest): void {
       seen.add(name);
       return name;
     });
+  }
+  entries('operations', [], () => ({}));
+  if (result.operations?.length) {
+    // One canonical label map for the daemon, offline WebUI and permission editor.
+    const operations = new Map(Object.entries(manifest.management?.operations ?? {}));
+    for (const { id, title } of result.operations) {
+      const previous = operations.get(id);
+      if (previous && (previous.en !== title.en || previous.zh !== title.zh)) {
+        throw new Error(`${root}.operations conflicts with management.operations.${id}.`);
+      }
+      operations.set(id, title);
+    }
+    manifest.management = validateManagement({ ...manifest.management, operations: Object.fromEntries(operations) });
   }
   entries('settings', ['fields'], (item, label) => ({ fields: fields(item.fields, label) }));
   entries('models', ['capability', 'protocol', 'bindings', 'fields'], (item, label) => {

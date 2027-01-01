@@ -2,7 +2,7 @@
   "id": "discord",
   "apiVersion": 3,
   "name": "Discord",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "description": "Connect a Discord Bot via Gateway v10 and REST API v10.",
   "management": {
     "nameZh": "Discord",
@@ -39,6 +39,38 @@
       "maxFileBytes": { "title": "上传大小上限", "description": "单个附件的最大字节数。" },
       "allowGuildIds": { "title": "允许感知的服务器 ID 白名单", "description": "留空表示感知全部已加入服务器；私信始终感知。" }
     }
+  },
+  "contributes": {
+    "operations": [
+      { "id": "crosspostMessage", "title": { "en": "Publish announcement", "zh": "发布公告频道消息" } },
+      { "id": "deleteUserReaction", "title": { "en": "Remove member reaction", "zh": "移除成员的表情回应" } },
+      { "id": "deleteAllReactions", "title": { "en": "Clear message reactions", "zh": "清空消息的全部回应" } },
+      { "id": "deleteAllReactionsForEmoji", "title": { "en": "Clear reactions for an emoji", "zh": "清空指定表情的回应" } },
+      { "id": "bulkDeleteMessages", "title": { "en": "Delete multiple messages", "zh": "批量删除消息" } },
+      { "id": "getPinnedMessages", "title": { "en": "View pinned messages", "zh": "查看置顶消息" } },
+      { "id": "pinMessage", "title": { "en": "Pin message", "zh": "置顶消息" } },
+      { "id": "unpinMessage", "title": { "en": "Unpin message", "zh": "取消置顶消息" } },
+      { "id": "startThreadWithoutMessage", "title": { "en": "Create thread", "zh": "创建独立话题" } },
+      { "id": "joinThread", "title": { "en": "Join thread", "zh": "加入话题" } },
+      { "id": "leaveThread", "title": { "en": "Leave thread", "zh": "退出话题" } },
+      { "id": "addThreadMember", "title": { "en": "Add thread member", "zh": "添加话题成员" } },
+      { "id": "removeThreadMember", "title": { "en": "Remove thread member", "zh": "移除话题成员" } },
+      { "id": "listThreadMembers", "title": { "en": "List thread members", "zh": "查看话题成员列表" } },
+      { "id": "listPublicArchivedThreads", "title": { "en": "List archived public threads", "zh": "查看已归档的公开话题" } },
+      { "id": "listActiveGuildThreads", "title": { "en": "List active server threads", "zh": "查看服务器活跃话题" } },
+      { "id": "modifyChannel", "title": { "en": "Edit channel", "zh": "编辑频道" } },
+      { "id": "getCurrentUserGuilds", "title": { "en": "List joined servers", "zh": "查看已加入的服务器" } },
+      { "id": "getGuildMember", "title": { "en": "View server member", "zh": "查看服务器成员" } },
+      { "id": "listGuildMembers", "title": { "en": "List server members", "zh": "查看服务器成员列表" } },
+      { "id": "searchGuildMembers", "title": { "en": "Search server members", "zh": "搜索服务器成员" } },
+      { "id": "listGuildEmojis", "title": { "en": "List server emoji", "zh": "查看服务器表情" } },
+      { "id": "listGuildStickers", "title": { "en": "List server stickers", "zh": "查看服务器贴纸" } },
+      { "id": "getGuildRoles", "title": { "en": "List server roles", "zh": "查看服务器身份组" } },
+      { "id": "getChannelWebhooks", "title": { "en": "List channel webhooks", "zh": "查看频道 Webhook" } },
+      { "id": "getGuildWebhooks", "title": { "en": "List server webhooks", "zh": "查看服务器 Webhook" } },
+      { "id": "createWebhook", "title": { "en": "Create webhook", "zh": "创建 Webhook" } },
+      { "id": "executeWebhook", "title": { "en": "Send via webhook", "zh": "通过 Webhook 发送消息" } }
+    ]
   },
   "category": "chat",
   "chatPresentation": { "label": "Discord" },

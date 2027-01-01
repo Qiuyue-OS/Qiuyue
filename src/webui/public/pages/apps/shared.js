@@ -202,6 +202,7 @@ export function buildLocalChatInstance(onboarding, instanceId) {
   if (!primary) return null;
   return {
     instanceId: primary.instanceId,
+    composer: onboarding.composers?.find(c => c.appId === 'local-chat' && c.instanceId === primary.instanceId && c.accountId === primary.accountId),
     appId: 'local-chat',
     name: t('Local Chat', '本地对话'),
     category: 'chat',

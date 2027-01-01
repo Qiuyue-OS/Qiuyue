@@ -3,7 +3,10 @@ import type { ChronicleProcess, ChronicleRead } from '../chronicle-process.js';
 import type { LifeReader } from '../reader.js';
 import { drawingIdPattern, validateDrawingPatch, validateDrawingQuery, type DrawingQuery } from '../../apps/gallery/store.js';
 import type { Routes } from './registry.js';
-import { HttpError, send } from './http.js';
+import { appContributions } from '../app-contributions.js';
+import { checkResourceQuery } from '../../store/resource-works.js';
+import { redactActionText } from '../../store/conversations.js';
+import { decoded, HttpError, send, sendBinaryMedia } from './http.js';
 import { type Services, drawingDirectory } from './context.js';
 
 function chronicleOptions(url: URL) {
@@ -28,6 +31,40 @@ type ChronicleContext = Pick<Services, 'reader' | 'files' | 'allKnownSecrets' | 
 };
 
 export function registerChronicle(routes: Routes, ctx: ChronicleContext) {
+  // The operator can still browse a stopped or disabled App. Match the currently installed
+  // static declaration and filter the catalog by App, instance and kind on every read.
+  function collection(params: string[]) {
+    const instance = decoded(params[0]!);
+    const id = decoded(params[1]!);
+    const link = appContributions(ctx.files.raw(), ctx.files.base).appCollections
+      .find(item => item.instanceId === instance && item.id === id);
+    if (!link) throw new HttpError(404, 'Collection not found.');
+    return link;
+  }
+  routes.on('GET', '/api/collections/:instanceId/:collectionId', ({ url, params }) => {
+    const link = collection(params);
+    let query;
+    try {
+      query = checkResourceQuery({
+        query: url.searchParams.get('query') ?? '',
+        limit: Number(url.searchParams.get('limit') ?? 24),
+        offset: Number(url.searchParams.get('offset') ?? 0),
+      });
+    } catch { throw new HttpError(400, 'Invalid collection query.'); }
+    const page = ctx.reader().collection(drawingDirectory(ctx.files), link, query);
+    const secrets = ctx.allKnownSecrets();
+    return { ...page, items: page.items.map(item => ({
+      ...item, title: redactActionText(item.title, secrets),
+      ...(item.description && { description: redactActionText(item.description, secrets) }),
+    })) };
+  });
+  routes.direct('GET', '/api/collections/:instanceId/:collectionId/:id/media', ({ request, response, params }) => {
+    const link = collection(params);
+    const media = ctx.reader().collectionMedia(drawingDirectory(ctx.files), link, decoded(params[2]!) ?? '');
+    if (!media) throw new HttpError(404, 'Preview not found.');
+    return sendBinaryMedia(request, response, media);
+  });
+
   async function manageDrawing(command: string, id: string, body: any) {
     if (!drawingIdPattern.test(id) || !Number.isSafeInteger(body.revision)) throw new HttpError(400, 'A drawing ID and revision are required.');
     try { return await ctx.callDaemon({ args: ['apps', 'manage', 'gallery', command, JSON.stringify({ id, revision: body.revision, changes: body.changes })] }); }

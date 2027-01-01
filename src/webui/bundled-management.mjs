@@ -25,6 +25,12 @@ export const forms = {
 const registered = [discord, telegram, qqBot, local, bilibili, xhs, rss, youtube, music, voice, mcp];
 export const bundled = Object.fromEntries(registered.map(app => [app.id, {
   ...app.management,
+  // Match the SDK's validated label map without loading any App entrypoint.
+  ...(app.contributes?.operations?.length && {
+    operations: { ...app.management?.operations, ...Object.fromEntries(
+      app.contributes.operations.map(({ id, title }) => [id, title]),
+    ) },
+  }),
   defaultInstancePrefix: app.defaultInstancePrefix,
 }]));
 

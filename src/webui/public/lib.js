@@ -9,6 +9,19 @@ export const setLang = value => { lang = value; document.documentElement.lang = 
 /** Every string in both languages, as the daemon's own ui() does. */
 export const t = (en, zh) => lang === 'zh' ? zh : en;
 
+// Private chat and the operator's status bar share this closed vocabulary.
+export function appActivityLabel(kind) {
+  switch (kind) {
+    case 'drawing': return t('Drawing', '正在画画');
+    case 'reading': return t('Reading', '正在阅读');
+    case 'writing': return t('Writing', '正在写作');
+    case 'listening': return t('Listening', '正在听');
+    case 'watching': return t('Watching', '正在观看');
+    case 'speaking': return t('Synthesizing speech', '正在合成语音');
+    case 'searching': return t('Looking something up', '正在查资料');
+  }
+}
+
 /** Keep the parser's position, without copying fragments of configuration into a translated error. */
 export function jsonError(error) {
   const message = error.message;

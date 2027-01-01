@@ -198,25 +198,34 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
   - `peerCapabilities?: string[]`：限制可通过 `call.apps.invokeCapability` 调用的对端能力 ID。
   - `credentials?: string[]`：限制 `ctx.credential(name)` 可读取的凭据变量名（实例自身的 `ctx.tokenEnv` 始终放行）。
   - 省略 `permissions` 时保持向后兼容的非限制行为。
-- `views` 声明可选的静态只读 WebUI 视图（`{ id, title, titleZh?, description?, descriptionZh?, layout: "list" | "grid" | "audio" | "cards", manageCommand, mediaCommand? }`），通过 `GET /api/apps/:instanceId/view/:viewId` 渲染而永不在 `webui` 中执行应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）。音频视图可额外声明只读 `mediaCommand`（仅允许 `view*` / `read*`），为携带 `mediaId` 的条目返回 `{ path, kind: "audio", ext, mimeType? }` 描述；WebUI 通过 `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` 在 `data/apps/<instanceId>/` 内完成路径边界、符号链接、硬链接与魔数校验后受控流式播放（应用代码无需硬编码 WebUI 路由，也不引入任意文件或 URL 读取）。
+- `views` 声明可选的静态只读 WebUI 视图（`{ id, title, titleZh?, description?, descriptionZh?, layout: "list" | "grid" | "audio" | "cards", manageCommand, mediaCommand?, detail? }`），通过 `GET /api/apps/:instanceId/view/:viewId` 渲染而永不在 `webui` 中执行应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）。音频视图可额外声明只读 `mediaCommand`（仅允许 `view*` / `read*`），为携带 `mediaId` 的条目返回 `{ path, kind: "audio", ext, mimeType? }` 描述；WebUI 通过 `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` 在 `data/apps/<instanceId>/` 内完成路径边界、符号链接、硬链接与魔数校验后受控流式播放（应用代码无需硬编码 WebUI 路由，也不引入任意文件或 URL 读取）。
 - `defaultInstancePrefix` 为 WebUI 添加实例向导提供默认前缀建议（如 `"local"`、`"mcp"`）；`extraOperations` 声明由 `ctx.tool()` 注册的非目录操作名，供 `tools.allow`/`tools.deny` 离线校验。
 - `configSchema.properties` 中标注 `"credential": true` 的顶层字符串属性声明凭据**环境变量/键名**（绝不填密钥明文），供凭据自动发现与脱敏使用。
 - 加载时以静态 `app.json` 为准：若可执行模块同时声明了清单字段或 `traits`，必须与 `app.json` 一致。
 
 ### WebUI 扩展（`contributes`）
 
-在 `app.json` 的可选字段 `contributes` 中声明各应用实例需要的控件。WebUI 离线时也能读取静态声明。展示实时内容或执行管理操作时，WebUI 通过守护进程调用运行中的应用。参见[可运行的清单和处理函数示例](../sdk/app-sdk/README.md#webui-contributions)。
+在 `app.json` 的可选字段 `contributes` 中声明各应用实例的 WebUI 功能。WebUI 可以离线读取静态声明和已保存的数据。查看实时内容、发送社交消息或执行经确认的管理操作时，WebUI 通过守护进程调用运行中的实例。参见[可运行的清单和处理函数示例](../sdk/app-sdk/README.md#webui-contributions)。
 
-下表每个字段都接受一个数组，最多 32 项。同一数组内的 `id` 必须唯一，保持稳定且匹配 `/^[a-z][a-z0-9_-]{0,63}$/`。每项提供双语 `title`，例如 `{"en":"Speech synthesis","zh":"语音合成模型"}`。视图沿用原有的字符串 `title` 和可选的 `titleZh`。
+`composer` 接受一个对象，其余字段接受数组。除 `operations` 外，每个数组最多 32 项。每项的 `id` 在同一数组内必须唯一，保持稳定且匹配 `/^[a-z][a-z0-9_-]{0,63}$/`。其中 `operations` 用原始操作名作为 ID，`media` 用 `prefix` 标识规则。模型、设置、导航、总览组件、管理按钮、操作名和作品集合都需提供双语 `title`，例如 `{"en":"Speech synthesis","zh":"语音合成模型"}`。视图沿用字符串 `title` 和可选的 `titleZh`。
 
-| 字段 | WebUI 功能 | 其他参数 |
+| 字段 | WebUI 功能 | 参数 |
 | --- | --- | --- |
+| [`operations`](app-onboarding.md#action-log) | 在诊断日志中标明工具或行动名称 | `id` 填写不含实例前缀的操作名。与 `management.operations` 合并后最多 512 个不同名称。 |
+| [`activities`](app-execution.md#show-a-live-activity) | 展示正在进行的活动类型 | `kind` 和至少一个触发条件（`operation` 或 `job`） |
+| [`composer`](app-messages.md#interactive-chat) | 在对话页接收社交消息 | `protocol`、`view`、`bindings`、`groups`、`imageUploads` 和 `xray` |
+| [`media`](app-resources.md#media-references) | 解析应用的媒体引用 | `kind` 和 `prefix`。音频还需要 `view`，可选 `offlineIndex`。 |
+| [`collections`](app-resources.md#collections) | 在作品页按实例展示持久保存的作品 | `kind` 对应资源任务类型，同一应用内每种类型只属于一个集合 |
 | `models` | 在**模型配置**中添加编辑器 | `capability`、`protocol`、`bindings` 和可选的 `fields` |
 | `settings` | 在配置页的**应用设置**中展示一组实例字段 | `fields` |
 | `views` | 声明只读视图，也可以通过 `manifest.views` 读取 | 与顶层 `views` 格式相同，原有声明仍然有效 |
 | `navigation` | 添加直达某一视图的快捷入口 | `view` 指向本应用的视图 ID |
 | `widgets` | 在**总览**页预览视图内容 | `view` 指向本应用的视图 ID |
 | `actions` | 经操作者确认后，调用当前实例通过 `ctx.manage` 注册的具名处理函数 | 双语确认提示 `confirm`，以及匹配 `/^action_[a-z][a-z0-9_]{0,55}$/` 的 `command`。调用时不传入用户参数。 |
+
+`operations` 给数字生命主动执行的操作命名，`actions` 为操作者添加管理按钮，`composer` 接收社交消息。对于点赞等非消息行动，`ctx.display` 可返回含对象、摘要和媒体的 `activity`。日志使用行动账本记录的结果，离线时可显示已保存的展示内容。只有显式关联的工具调用和行动才合并展示，不凭时间推断。
+
+`list` 视图可通过 `"detail": {"kind":"text","manageCommand":"read"}` 启用[文本阅读器](app-onboarding.md#text-details)。
 
 例如，语音合成应用可以将 `contributes` 设为以下内容。
 
@@ -522,7 +531,7 @@ export default defineApp({
 | `ctx.observe(events => string[])` | 随新观察事件注入提示行 |
 | `ctx.images(event => AppEventImage[])` | 为观察与 `view_event_image` 提供按需加载图片 |
 | `ctx.media(event => EventMedia[])` | 为原生多模态感知列出 `voice`、`audio`、`video` 或 `document` 媒体（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)） |
-| `ctx.display(projector)` | 为 WebUI 与 TUI 提供纯数据消息投影，宿主会对返回的 URL 执行安全清洗 |
+| `ctx.display(projector)` | 通过 `event` / `action` 或 `projectEvent` / `projectAction` 提供[消息展示和行动摘要](app-onboarding.md#action-log)，宿主校验返回的 URL。 |
 | `ctx.messages(projector)` | [消息关系、发送回执与来源](app-messages.md)覆盖推送、断线补收、操作结果和历史查询。使用 `ctx.history.latestMessageId?.(room)` 读取字符串 ID，使用 `hasSentMessage(id, room)` 核对当前会话内的发送。 |
 | `manifest.management` | [静态管理文案与账号接入](app-onboarding.md)说明如何提供多语言标签、表单说明及发行版审核的初始化流程。 |
 | `ctx.recordFormatter(formatter)` | 格式化该平台的规范聊天记录行。时间用 `recordDay(at, context.timeZone)` 与 `recordClock(at, context.timeZone)` 书写，时区参数必填 |
@@ -761,7 +770,8 @@ npm start -- validate --config config.json
 
 独立于主进程的管理界面（`npm start -- webui --config config.json`）在顶栏的**应用**中提供「快捷打开」「应用与账号」和「应用市场」。
 
-- **离线安全接口（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)）：** 基于 `GET /api/apps`（汇总全部内置应用、`appsDirectory` 已发现包及其静态 `provides`/`requires`/`permissions`/`views`、已配置实例与实时运行态）、`GET /api/apps/:appId/catalog`（内置与外部统一的静态目录读取接口）、`GET /api/apps/:instanceId/view/:viewId`（按清单锁定只读视图，仅透传白名单查询参数给 `apps manage`）、`GET /api/apps/:instanceId/view/:viewId/media/:mediaId`（经 `view.mediaCommand` 宿主校验并支持 Range 的只读音频流式接口）、`POST /api/apps/:instanceId/local-chat`（面向已启用 `local-chat` 实例的鉴权同源社交发送接口，严格遵守 ADR-0003）与 `POST /api/apps/reload`，WebUI 永不 import 或执行外部 `index.mjs` 代码。
+- **离线访问**遵守 [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)。WebUI 通过 `GET /api/apps` 和 `GET /api/apps/:appId/catalog` 读取静态声明。守护进程停止时，操作者仍可查看已保存的行动摘要和 `GET /api/collections/:instanceId/:collectionId` 提供的作品集合。WebUI 不加载外部应用的 `index.mjs`。
+- **在线访问**通过 `GET /api/apps/:instanceId/view/:viewId` 和 `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` 查看已声明的内容。`POST /api/apps/:instanceId/composer` 接收社交消息，`POST /api/apps/:instanceId/actions/:actionId` 执行经操作者确认的管理命令，`POST /api/apps/reload` 重载应用。原有本地对话接口仍然只服务于本地对话。设备配对与 Mini Chat 依然限定在[主账号的私聊](adr/0037-limited-life-access.md)。
 - **快捷打开**列出可直接打开的运行中应用。选择默认的本地对话即可进入**对话**。
 - 在**模型与凭据 → 模型配置**中设置**画图模型**或**语音合成模型**。原有配置可以直接使用。使用语音合成时，请将已安装的 `voice-tts` 应用包升级到 1.1.0 或更高版本，并选择已配置的实例。每日请求上限可在配置页的**应用设置**中调整。保存后重载对应应用或重启守护进程即可生效。
 - 获取外部应用的模型列表前，请显式保存接口地址和凭据名（`tokenEnv` 或已配置的别名）。仅凭应用包默认值无法授权 WebUI 使用凭据。也可以直接输入模型 ID。

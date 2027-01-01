@@ -129,6 +129,7 @@ test('WORKSPACE_MANIFEST validates via AppRegistry, configSchema, defaultEnabled
         descriptionZh: '浏览数字生命保存的个人笔记与文件。',
         layout: 'list',
         manageCommand: 'view',
+        detail: { kind: 'text', manageCommand: 'read' },
       },
     ]);
     assert.deepEqual(entry.manifest.defaults, {

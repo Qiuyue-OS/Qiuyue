@@ -31,6 +31,7 @@ button.feed-all { border: 0; background: var(--accent-soft); color: var(--accent
 .feed-message-head time, .feed-note-head time, .feed-mark time { color: var(--muted); font-size: var(--type-micro); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .feed-bubble { padding: var(--space-field) var(--space-group); border-radius: var(--radius-tag) var(--radius-bubble) var(--radius-bubble) var(--radius-bubble); background: var(--panel-2); border: 1px solid var(--line); line-height: 1.7; font-size: var(--type-body); }
 .feed-message-content { white-space: pre-wrap; overflow-wrap: anywhere; }
+.feed-message-content audio { display: block; max-width: 100%; margin-block: var(--space-control); }
 .feed-chat.outgoing { flex-direction: row-reverse; }
 .outgoing .feed-avatar { background: var(--accent-soft); color: var(--accent); }
 .outgoing .feed-message-head { justify-content: flex-end; }

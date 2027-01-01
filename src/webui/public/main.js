@@ -260,7 +260,8 @@ export function App({ initial }) {
       const switchingView = current.id === 'apps' && (route.subtab !== next.subtab || route.detail !== next.detail)
         && [route.subtab, next.subtab].some(tab => tab === 'library' || tab?.startsWith('view:'));
       const switchingGroup = current.id === 'participation' && (next.subtab !== route.subtab || next.detail !== route.detail);
-      if (current !== next.page || switchingView || switchingGroup) {
+      const switchingCollection = current.id === 'gallery' && (next.subtab !== route.subtab || next.detail !== route.detail);
+      if (current !== next.page || switchingView || switchingGroup || switchingCollection) {
         const leave = await canLeavePage();
         if (location.hash !== target) return;
         if (!leave) {

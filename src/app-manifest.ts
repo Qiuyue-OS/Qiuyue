@@ -533,6 +533,26 @@ export function manifestCredentialFields(manifest: Pick<AppManifest, 'configSche
     .map(([key]) => key);
 }
 
+// These namespaces were already saved in operator data before Apps could declare media.
+// A new installation must never reinterpret them, even if the original producer is absent.
+export const legacyVoice = {
+  appId: 'voice-tts', rule: { kind: 'audio', prefix: 'voice', view: 'library', offlineIndex: 'library' },
+} as const;
+
+/** Distribution policy for external packages, shared by static discovery and executable snapshots. */
+export function validateInstalledAppManifest(raw: unknown, expectedId?: string): AppManifest {
+  const manifest = validateAppManifest(raw, expectedId);
+  for (const rule of manifest.contributes?.media ?? []) {
+    if (rule.kind === 'artwork' || rule.prefix === 'drawing') {
+      throw new Error(`App "${manifest.id}".contributes.media: artwork and the drawing prefix are reserved for the built-in Gallery.`);
+    }
+    if (rule.prefix === legacyVoice.rule.prefix && (manifest.id !== legacyVoice.appId || rule.kind !== 'audio')) {
+      throw new Error(`App "${manifest.id}".contributes.media: the voice prefix is reserved for existing voice clips.`);
+    }
+  }
+  return manifest;
+}
+
 /** Statically read and validate `app.json` from an App directory without executing any code (ADR-0020). */
 export function loadAppManifestFromDir(dir: string, expectedId?: string): AppManifest {
   const filePath = join(dir, 'app.json');
@@ -547,7 +567,7 @@ export function loadAppManifestFromDir(dir: string, expectedId?: string): AppMan
   } catch (error) {
     throw new Error(`Invalid JSON in ${filePath}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  return validateAppManifest(parsed, expectedId);
+  return validateInstalledAppManifest(parsed, expectedId);
 }
 
 /** Statically read and validate a `catalog.json` file without executing any code (ADR-0020). */

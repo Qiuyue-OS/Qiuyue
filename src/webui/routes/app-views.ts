@@ -4,6 +4,7 @@ import { errorText } from '../../domain.js';
 import { MANAGE_COMMAND_PATTERN, VIEW_ID_PATTERN, VIEW_MANAGE_COMMAND_PATTERN } from '../../app-manifest.js';
 import {
   type BinaryMedia,
+  chatMediaBindings,
   INSTANCE_PATH_ID_RE,
   isValidAppMediaId,
   readVerifiedAppAudio,
@@ -60,7 +61,7 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
       if (regError) throw new HttpError(400, `Invalid manifest for app "${appId}": ${regError}`);
       throw new HttpError(404, `Unknown app "${appId}" for instance "${rawInstanceId}".`);
     }
-    return { instanceId: rawInstanceId, appId: entry.id, enabled, entry, raw, config };
+    return { instanceId: rawInstanceId, appId: entry.id, enabled, entry, raw, config, registry };
   };
 
   const rethrowManageConflict = (error: unknown): never => {
@@ -80,7 +81,7 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
       throw new HttpError(400, 'Arbitrary management commands are not allowed; views use only manifest-declared commands.');
     }
 
-    const { entry } = resolveStaticInstance(instanceId);
+    const { entry, config, registry } = resolveStaticInstance(instanceId);
     const view = (entry.manifest.views ?? []).find(candidate => candidate.id === viewId);
     if (!view) throw new HttpError(404, `View "${viewId}" is not declared by app "${entry.id}".`);
     if (!MANAGE_COMMAND_PATTERN.test(view.manageCommand) || !VIEW_MANAGE_COMMAND_PATTERN.test(view.manageCommand)) {
@@ -127,7 +128,9 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
       const data = await ctx.callDaemon({
         args: ['apps', 'manage', '--read-only', '--expect-app', entry.id, instanceId, view.manageCommand, JSON.stringify(viewArgs)],
       });
-      return { instanceId, appId: entry.id, view, data };
+      const mediaRules = config && entry.manifest.contributes?.composer?.view === viewId
+        ? chatMediaBindings(config, instanceId, registry).rules : undefined;
+      return { instanceId, appId: entry.id, view, data, mediaRules };
     } catch (error) {
       if (isDaemonOfflineError(error)) {
         throw new HttpError(
@@ -147,6 +150,10 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
     }
 
     const { entry } = resolveStaticInstance(instanceId);
+    const viewId = url.searchParams.get('view');
+    if (viewId !== null && !entry.manifest.views?.some(view => view.id === viewId && view.detail?.kind === 'text')) {
+      throw new HttpError(404, 'This view does not declare text details.');
+    }
     const rawPath = url.searchParams.get('path') ?? url.searchParams.get('id') ?? '';
     if (!rawPath || rawPath.length > 256 || /[\0\r\n\\]/.test(rawPath) || rawPath.startsWith('/')) {
       throw new HttpError(400, 'A safe relative path parameter is required.');
@@ -203,11 +210,13 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
     mediaCommand: string,
     mediaId: string,
     appsDataDir: string,
+    binding?: string,
   ): Promise<BinaryMedia> => {
     let descriptor: unknown;
     try {
       descriptor = await ctx.callDaemon({
-        args: ['apps', 'manage', '--read-only', '--expect-app', appId, instanceId, mediaCommand, JSON.stringify({ id: mediaId })],
+        args: ['apps', 'manage', '--read-only', '--expect-app', appId,
+          ...(binding ? ['--expect-binding', binding] : []), instanceId, mediaCommand, JSON.stringify({ id: mediaId })],
       });
     } catch (error) {
       if (isDaemonOfflineError(error)) {

@@ -1,4 +1,4 @@
-import { getLang, html, t, useEffect, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
+import { appActivityLabel, getLang, html, t, useEffect, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
 import { followPrivateChat } from './client.js';
 import { useLifeDialog } from './dialog.js';
 import { invokeDesktop, isDesktopShell } from '../desktop-bridge.js';
@@ -52,10 +52,10 @@ export function presence({ phase, activity }) {
 }
 
 export function phaseLabel(data) {
-  switch (presence(data)) {
-    case 'drawing': return t('Drawing', '正在画画');
-    case 'reading': return t('Reading', '正在阅读');
-    case 'searching': return t('Looking something up', '正在查资料');
+  const phase = presence(data);
+  const activity = appActivityLabel(phase);
+  if (activity) return activity;
+  switch (phase) {
     case 'offline': return t('Offline', '暂时未连接');
     case 'unavailable': return t('Temporarily unable to respond', '暂时无法回应');
     case 'paused': return t('Paused', '已暂停运行');

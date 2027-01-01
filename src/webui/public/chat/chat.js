@@ -1,4 +1,4 @@
-import { html, t, useEffect, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
+import { appActivityLabel, html, t, useEffect, useLayoutEffect, useOperation, useRef, useState } from '../lib.js';
 import { phaseLabel, presence } from './companion.js';
 import { useUnsavedChanges } from '../navigation.js';
 
@@ -223,10 +223,13 @@ function chatFocus(messages, stories, id, storyId) {
 }
 
 function chatStatus(data) {
-  switch (presence(data)) {
+  const phase = presence(data);
+  const activity = appActivityLabel(phase);
+  if (activity) return activity + '…';
+  switch (phase) {
     case 'unavailable': return t('Temporarily unable to respond. Your message is saved and will be processed later.', '暂时无法回应，消息已保存，稍后会继续处理');
     case 'thinking': return t('Thinking…', '正在想…');
-    case 'acting': case 'drawing': case 'reading': case 'searching': return phaseLabel(data) + '…';
+    case 'acting': return phaseLabel(data) + '…';
     default: return null;
   }
 }

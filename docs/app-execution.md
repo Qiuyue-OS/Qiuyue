@@ -1,6 +1,6 @@
 # App credentials, sequential reads and activity summaries
 
-All three interfaces are available to external and built-in Apps. They use the App SDK v3 manifest and tool call. No access to a Kernel object or database is required.
+These interfaces are available to external and built-in Apps. They use the App SDK v3 manifest and tool call. No access to a Kernel object or database is required.
 
 ## Declare a credential
 
@@ -65,6 +65,25 @@ ctx.tool({
 ```
 
 The host compares cursor fingerprints within the same observation and argument set. A repeated cursor ends continuation. Duplicate calls in the same batch remain blocked. Parallel reads and writes do not receive this method. Older Apps with a `restart` parameter and recognized result fields remain supported. An explicit null cursor suppresses that fallback.
+
+## Show a live activity
+
+Declare when the host may show a coarse activity indicator. A reading App could use the following `app.json` fragment.
+
+```json
+{
+  "contributes": {
+    "activities": [
+      { "id": "books", "kind": "reading", "operation": "read_book" },
+      { "id": "narration", "kind": "speaking", "job": "narrate" }
+    ]
+  }
+}
+```
+
+Use a bare `operation` name, the exact job label from `ctx.background(work, 'narrate')`, or both if an operation hands work to a background job. Keep each operation and job label unique within the App. Available kinds are `reading`, `searching`, `drawing`, `speaking`, `writing`, `listening` and `watching`. Limited chat receives only the kind. Keep arguments, private activity details and user names out of job labels.
+
+Use `ctx.activity` to offer an activity at a life wake, `contributes.activities` to indicate work in progress and `call.record` to describe a completed observation. For the operator's action log, see [operation labels and action summaries](app-onboarding.md#action-log).
 
 ## Give a record a title
 

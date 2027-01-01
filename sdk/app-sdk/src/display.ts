@@ -1,3 +1,4 @@
+import type { AppLabel } from './management.js';
 import type { Action, EnvironmentEvent } from './types.js';
 
 /** A small, inert message projection. Never includes image bytes or arbitrary native payloads. */
@@ -18,7 +19,17 @@ export interface EventDisplayProjection {
   message?: DisplayMessage;
 }
 
+/** Operator-only display facts. The host alone supplies status and time. */
+export interface ActionActivity {
+  title?: AppLabel;
+  target?: string;
+  summary?: string;
+  media?: DisplayMessagePart[];
+}
+
 export interface ActionDisplayProjection {
+  /** For actions other than a chat message, such as reacting to a post. */
+  activity?: ActionActivity;
   source?: string;
   message?: DisplayMessage;
 }

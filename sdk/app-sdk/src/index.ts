@@ -85,6 +85,7 @@ export {
   displayImageUrl,
   displayTextParts,
   sanitizeDisplayMessage,
+  type ActionActivity,
   type ActionDisplayProjection,
   type DisplayImageUrlResolver,
   type DisplayMessage,
@@ -130,6 +131,7 @@ export {
   type AppCategory,
   type AppContext,
   type AppContributions,
+  type AppOperationContribution,
   type AppCredentialPolicy,
   type AppCredentialPrecedence,
   type AppCredentialTrait,
@@ -183,8 +185,12 @@ export {
 
 export type { AppMessages, MessageAction, MessageAttachment, MessageContext, MessageQuote, MessageReceipt, QuerySources } from './messages.js';
 
-export type { AppImageReference, AppResourceCall, AppResourceJob, AppResources } from './resources.js';
+export type { AppImageReference, AppResourceCall, AppResourceJob, AppResourceWork, AppResourceQuery, AppResources } from './resources.js';
 
 export { resolveAppCredential, isCredentialRequired } from './credential.js';
 
 export type { AppLabel, AppManagement, AppSetupIdentity, AppSetupProbe, AppSetupRequest, AppSetupScan } from './management.js';
+export type { AppComposerContribution, AppComposerRoom } from './composer.js';
+export type { AppCollectionContribution } from './collections.js';
+export { isAppActivityKind, type AppActivityKind, type AppActivityContribution } from './activities.js';
+export type { AppMediaReferenceContribution } from './media-references.js';

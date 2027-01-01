@@ -85,23 +85,30 @@ function LogDialog({ onClose }) {
 
 function Diagnostics({ live, instanceMeta, stale, recentActions }) {
   const [open, setOpen] = useState(false);
-  const [saved, setSaved] = useState(false);
-  const onSaved = () => setSaved(true);
   const viewLog = html`<button type="button" class="ghost tiny" aria-haspopup="dialog" onClick=${() => setOpen(true)}>
     <${Icon} name="prompt" />${t('View raw log', '查看原始日志')}
   </button>`;
   return html`
     ${stale ? html`<div class="row">${viewLog}</div>` : html`
-      <${ActivityFeed} title=${t('Live diagnostics', '实时诊断')} actions=${viewLog}
-        recentActions=${recentActions} onReplaySaved=${onSaved}
-        instanceMeta=${instanceMeta} items=${live.items} connected=${live.connected} />
-      ${saved && html`<div class="row"><a href="#/workbench/replay">${t('View replay drafts', '查看回放样本')}</a></div>`}
-      <${StoredRecentEvents} onSaved=${onSaved} />`}
+      <${DiagnosticFeed} key=${live.connected ? 'live' : 'recorded'} live=${live} instanceMeta=${instanceMeta}
+        recentActions=${recentActions} viewLog=${viewLog} />`}
     ${open && html`<${LogDialog} onClose=${() => setOpen(false)} />`}`;
 }
 
-function StoredRecentEvents({ onSaved }) {
-  const state = useAsync(signal => api('/api/events/recent?limit=12', { signal }));
+function DiagnosticFeed({ live, instanceMeta, recentActions, viewLog }) {
+  const [saved, setSaved] = useState(false);
+  const onSaved = () => setSaved(true);
+  const state = useAsync(signal => api('/api/events/recent?limit=12' + (live.connected ? '' : '&actions=1'), { signal }));
+  const recorded = !live.connected && state.data?.actions?.length > 0;
+  return html`
+    <${ActivityFeed} title=${recorded ? t('Recorded actions', '已保存行动') : t('Live diagnostics', '实时诊断')} actions=${viewLog}
+      recentActions=${recentActions} onReplaySaved=${onSaved} recorded=${recorded}
+      instanceMeta=${instanceMeta} items=${recorded ? state.data.actions : live.items} connected=${live.connected} />
+    ${saved && html`<div class="row"><a href="#/workbench/replay">${t('View replay drafts', '查看回放样本')}</a></div>`}
+    <${StoredRecentEvents} state=${state} onSaved=${onSaved} />`;
+}
+
+function StoredRecentEvents({ state, onSaved }) {
   const [seed, setSeed] = useState(null);
   if (!state.data) return html`<${Loading} state=${state} />`;
   const items = state.data?.items ?? [];

@@ -630,3 +630,60 @@ test('QQ group and private portraits, previews and fallbacks stay with the selec
   assert.equal(root.querySelector('.message-quote, .message-card'), null);
   assert.equal(window.document.querySelector('.local-chat-media img, .feed-lightbox'), null);
 });
+
+test('a declared composer can send to its own account without Local Chat or optional capabilities', async t => {
+  const target = { ...other, readOnly: false, pinned: true, capabilities: { canSend: true, canUpload: false, canXray: false } };
+  const composer = { appId: 'letters', accountId: 'owner', instanceId: target.instanceId,
+    platform: 'other', binding: 'checked-binding', view: 'mail', defaultRoom: 'main', defaultSenderName: 'Robin',
+    groups: false, xray: false, imageUploads: false };
+  const onboarding = { ...overview.onboarding, localChatInstalled: false, localChatInstances: [], composers: [composer] };
+  const photo = '/api/conversations/other/images/event-7-0-' + 'a'.repeat(32);
+  const media = [photo, photo.replace('/other/', '/wrong/')].map(url => ({ kind: 'image', url, available: true }));
+  const writes: unknown[] = [];
+  const { chat, root, window, type } = mount(t, (path, init) => {
+    if (init.method === 'POST') {
+      writes.push([path, JSON.parse(String(init.body))]);
+      return Response.json({ ok: true, messageId: 'test', conversation: target.conversationRef, roomType: 'private', roomId: 'main' });
+    }
+    return Response.json(path.startsWith('/api/conversations?')
+      ? { ...list, items: [target] } : { ...history, conversation: target, items: [{ ...message, media }] });
+  });
+  await chat({ ...overview, onboarding });
+  assert.ok(root.querySelector('.thread-dock'));
+  assert.deepEqual([...root.querySelectorAll('.local-chat-media img')].map(img => img.getAttribute('src')), [photo]);
+  assert.ok(!root.querySelector('.local-chat-xray-toggle, .local-chat-attach-btn, .new-group-toggle'));
+  await type('Hello');
+  await act(async () => {
+    root.querySelector('.local-chat-composer')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await setImmediate();
+  });
+  assert.deepEqual(writes, [['/api/apps/private_slot/composer', {
+    binding: 'checked-binding', roomId: 'main', roomType: 'private', text: 'Hello', senderName: 'Robin',
+  }]]);
+  assert.equal(root.querySelector<HTMLTextAreaElement>('textarea')?.value, '');
+});
+
+test('a composer owner can use a name that coincides with a sample speaker', async t => {
+  const target = { ...other, readOnly: false, chatType: 'group', conversationRef: 'other:owner:group:main' };
+  const composer = { appId: 'letters', accountId: 'owner', instanceId: target.instanceId,
+    platform: 'other', binding: 'checked-binding', view: 'mail', defaultRoom: 'main', defaultSenderId: 'alice',
+    groups: true, xray: false, imageUploads: false };
+  const onboarding = { ...overview.onboarding, localChatInstalled: false, localChatInstances: [], composers: [composer] };
+  const ids: string[] = [];
+  const { chat, click, root, window, type } = mount(t, (path, init) => {
+    if (init.method === 'POST') {
+      ids.push(JSON.parse(String(init.body)).senderId);
+      return Response.json({ ok: true, messageId: 'test', conversation: target.conversationRef, roomType: 'group', roomId: 'main' });
+    }
+    return Response.json(path.startsWith('/api/conversations?')
+      ? { ...list, items: [target] } : { ...history, conversation: target });
+  });
+  await chat({ ...overview, onboarding });
+  await click('.local-chat-speakers button:nth-child(3)');
+  await type('From me');
+  await act(async () => {
+    root.querySelector('.local-chat-composer')!.dispatchEvent(new window.Event('submit', { cancelable: true }));
+    await setImmediate();
+  });
+  assert.deepEqual(ids, ['alice']);
+});

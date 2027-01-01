@@ -1798,7 +1798,7 @@ test('inline secret entry, human-readable guidance, and missing-secret crash gua
   render(null, mount);
 }));
 
-test('Workspace AppView clicks files to read Markdown with nextOffset pagination, external link interception, and offline hint', async t => {
+test('A third-party text detail view clicks files to read Markdown with nextOffset pagination, external link interception, and offline hint', async t => {
   const { mount, root, window } = mountView(t);
   setLang('en');
   const invoked: Array<{ cmd: string; args: unknown }> = [];
@@ -1812,7 +1812,7 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
   const readUrls: string[] = [];
   let offlineMode = false;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
-    if (url.startsWith('/api/apps/workspace/view/files?')) {
+    if (url.startsWith('/api/apps/manuals/view/files?')) {
       return Response.json({
         data: {
           items: [
@@ -1824,7 +1824,7 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
         },
       });
     }
-    if (url.startsWith('/api/apps/workspace/read?')) {
+    if (url.startsWith('/api/apps/manuals/read?')) {
       readUrls.push(url);
       if (offlineMode) {
         return new Response(JSON.stringify({ error: 'The daemon is offline.' }), {
@@ -1833,11 +1833,12 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
         });
       }
       const parsed = new URL(url, 'http://localhost');
+      assert.equal(parsed.searchParams.get('view'), 'files');
       const offset = Number(parsed.searchParams.get('offset') ?? '0');
       if (offset === 0) {
         return Response.json({
-          instanceId: 'workspace',
-          appId: 'workspace',
+          instanceId: 'manuals',
+          appId: 'manuals',
           data: {
             id: 'notes/plan.md',
             path: 'notes/plan.md',
@@ -1853,8 +1854,8 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
         });
       }
       return Response.json({
-        instanceId: 'workspace',
-        appId: 'workspace',
+        instanceId: 'manuals',
+        appId: 'manuals',
         data: {
           id: 'notes/plan.md',
           path: 'notes/plan.md',
@@ -1873,11 +1874,11 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
   });
 
   const instance = {
-    instanceId: 'workspace',
-    appId: 'workspace',
-    name: 'Personal Workspace',
-    category: 'workspace',
-    views: [{ id: 'files', title: 'Workspace Files', layout: 'list' }],
+    instanceId: 'manuals',
+    appId: 'manuals',
+    name: 'Example notes',
+    category: 'utility',
+    views: [{ id: 'files', title: 'Documents', layout: 'list', manageCommand: 'view', detail: { kind: 'text', manageCommand: 'read' } }],
   };
   await act(async () => {
     render(html`<${AppViewModal} instance=${instance} overview=${{ daemon: { running: true } }} />`, mount);
@@ -1885,21 +1886,21 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
   });
   await t.waitFor(() => assert.ok(root.textContent?.includes('Study Plan')));
 
-  // Click file to open WorkspaceFileModal (mounted in document.body Portal)
+  // Click file to open TextDetailModal (mounted in document.body Portal)
   const fileBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('Study Plan'))!;
   await act(() => { fileBtn.click(); });
-  await act(async () => { await import('../src/webui/public/pages/apps/workspace-file.js'); await setImmediate(); });
+  await act(async () => { await import('../src/webui/public/pages/apps/text-detail.js'); await setImmediate(); });
   await act(() => setImmediate());
-  await t.waitFor(() => assert.ok(root.querySelector('.workspace-reader-modal h1')));
+  await t.waitFor(() => assert.ok(root.querySelector('.app-text-reader-modal h1')));
 
-  const readerModal = root.querySelector('.workspace-reader-modal')!;
+  const readerModal = root.querySelector('.app-text-reader-modal')!;
   assert.equal(readerModal.querySelector('h1')?.textContent, 'Study Plan');
   assert.ok(readerModal.textContent?.includes('notes/plan.md'));
   assert.ok(readerModal.textContent?.includes('120 B'));
-  assert.equal(readerModal.querySelector('script'), null, 'raw HTML in workspace markdown must remain inert');
+  assert.equal(readerModal.querySelector('script'), null, 'raw HTML in manuals markdown must remain inert');
 
   // External link inside rendered Markdown routes through Tauri openExternalUrl IPC
-  const mdLink = readerModal.querySelector<HTMLAnchorElement>('.workspace-reader-body a[href="https://example.org/docs"]')!;
+  const mdLink = readerModal.querySelector<HTMLAnchorElement>('.app-text-reader-body a[href="https://example.org/docs"]')!;
   assert.ok(mdLink);
   await act(async () => { mdLink.click(); await setImmediate(); });
   assert.deepEqual(invoked, [{ cmd: 'open_external_url', args: { url: 'https://example.org/docs' } }]);
@@ -1908,7 +1909,7 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
   const moreBtn = [...readerModal.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Load more')!;
   assert.ok(moreBtn);
   await act(async () => { moreBtn.click(); await setImmediate(); });
-  await waitUntil(() => readerModal.querySelector('.workspace-reader-body h2')?.textContent === 'Part 2', 'Part 2 appended in workspace reader', readerModal);
+  await waitUntil(() => readerModal.querySelector('.app-text-reader-body h2')?.textContent === 'Part 2', 'Part 2 appended in manuals reader', readerModal);
   assert.ok(readUrls.some(u => u.includes('path=notes%2Fplan.md') && !u.includes('offset=')));
   assert.ok(readUrls.some(u => u.includes('path=notes%2Fplan.md') && u.includes('offset=76')));
   assert.equal(readUrls.filter(u => u.includes('offset=76')).length, 1, 'Load more must not fire duplicate requests');
@@ -1916,12 +1917,12 @@ test('Workspace AppView clicks files to read Markdown with nextOffset pagination
   // Close reader, simulate offline 503 on second file -> clear offline hint shown
   const closeReader = readerModal.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!;
   await act(async () => { closeReader.click(); await setImmediate(); });
-  await t.waitFor(() => assert.equal(root.querySelector('.workspace-reader-modal'), null));
+  await t.waitFor(() => assert.equal(root.querySelector('.app-text-reader-modal'), null));
 
   offlineMode = true;
   const rawBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('notes/raw.txt'))!;
   await act(async () => { rawBtn.click(); await setImmediate(); });
-  await t.waitFor(() => assert.match(root.querySelector('.workspace-reader-modal')?.textContent ?? '', /daemon is offline/i));
+  await t.waitFor(() => assert.match(root.querySelector('.app-text-reader-modal')?.textContent ?? '', /daemon is offline/i));
 });
 
 test('Voice TTS AppView renders <audio> for a same-origin item.url and drops unsafe URLs', async t => {

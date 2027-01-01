@@ -51,6 +51,66 @@ ctx.tool({
 - `read(id)` returns the instance's completed media. `uses(id)` returns the recorded action IDs, timestamps and outcomes for that resource. A recorded attempt may have an unknown outcome.
 - Pending state and completion metadata each have a 128 KiB JSON limit. Supply at most 20 MiB of media per resource. Keep credentials, external file paths and raw bytes out of JSON. The host stores the media bytes in the life database, separately from action arguments and working context. They count towards snapshot size.
 
+## Collections
+
+To make completed works available in the operator's Gallery, declare a collection in `app.json`. The `kind` matches the first argument to `call.resources.begin`. Pick a unique collection ID and job kind within this App.
+
+```json
+{
+  "contributes": {
+    "collections": [
+      { "id": "proofs", "kind": "preview", "title": { "en": "Proofs", "zh": "样图" } }
+    ]
+  }
+}
+```
+
+In the preview example above, replace the successful `finish` call with this one.
+
+```ts
+assets.finish(id, {
+  text: 'Preview ready ' + id,
+  media: { data, mimeType: 'image/png', filename: 'preview.png' },
+  work: { title: 'Garden plan', description: 'First draft' },
+})
+```
+
+The optional `work` field opts that completion into the collection. Use a nonempty title of up to 160 characters and an optional description of up to 2,000. The host commits the work, resource and event together. Omitting `work` keeps a normal completion out of the collection.
+
+Call `ctx.resources.list('preview', { query: 'garden', limit: 24, offset: 0 })` to search this instance's titles and descriptions, newest first. Use a query of up to 200 characters and a page size of 1–96. The result contains `items`, `total` and `nextOffset`, which is `null` at the end. An item includes its ID, kind, title, creation time, optional description and optional preview type. The App receives no private source list.
+
+With the collection still declared, the operator can browse saved works even if the App is disabled or the daemon is stopped. The operator can inspect origin IDs and recorded uses and preview verified PNG, JPEG, GIF, WebP, MP3, Ogg, WAV and FLAC content. A collection declaration cannot select another instance's data, a database table or a filesystem directory. Life Snapshots include resource data and collection metadata in the life database. The existing Gallery retains its original file layout and `drawing:` identifiers.
+
+## Media references
+
+Use `contributes.media` to explain an App's existing chat references to the WebUI. Each rule names a unique local prefix. The host constructs the media links. It reserves `resource` for host resources and keeps `voice` bound to Voice TTS. The following fragment describes a producer of short audio clips.
+
+```json
+{
+  "contributes": {
+    "views": [{
+      "id": "clips", "title": "Clips", "titleZh": "片段", "layout": "audio",
+      "manageCommand": "view", "mediaCommand": "read_media"
+    }],
+    "media": [
+      { "kind": "audio", "prefix": "clip", "view": "clips", "offlineIndex": "clips" }
+    ]
+  }
+}
+```
+
+- Audio uses `clip:<uuid>` in this example. Register the view's read-only `mediaCommand` to return an [audio descriptor](../sdk/app-sdk/src/types.ts) for a known ID. For offline playback, store a list of `{ id, ext }` under the optional `offlineIndex` key in `ctx.storage`. Use the full reference as `id` and save the audio as `<uuid>.<ext>` in `ctx.dataDirectory`. An enabled producer with an index can serve verified local files while the daemon is stopped. Ambiguous ownership prevents playback.
+- A chat account can declare `{"kind":"upload","prefix":"photo"}`. The form `photo:<instanceId>:<token>` identifies a retained image. Keep the file in the instance's `uploads` directory, include `{ ref }` in the incoming event's `payload.images` array and save `{ messageId, conversation }` under that token in the `uploadOwners` storage map. See [interactive chat](app-messages.md#interactive-chat).
+- The built-in Gallery uses `artwork` for saved works. External Apps use the host's `resource:<uuid>` IDs for new collections.
+
+In a composer's read-only view, return attachments in `item.media`. For example, return `media: [{ ref: id, mimeType: "audio/mpeg", filename: "note.mp3" }]` for a recorded audio resource. Supply the MIME type for each `resource:` reference. The host uses it to choose an image or audio control and verifies the original bytes before serving them. A chat view cannot supply a download URL.
+
+In an [action summary](app-onboarding.md#action-log), an image or recording can use a completed work's `resource:<uuid>` as its media part's `url`. The host resolves it to the authenticated collection preview. A private completion without `work` has no collection preview.
+
+For chat playback, the sending App retains outgoing entries in its `messages` storage array. Include `direction: 'outgoing'`, the account as `senderId`, the canonical `conversation`, message `id` and `media: [{ ref }]`. The host checks the corresponding successful action, receipt `message_id` and media reference. A host resource also needs the reference recorded by the ledger through a declared [media field](#receiving-media). An unresolved action cannot authorize playback.
+
+The [paired browser](adr/0037-limited-life-access.md) remains confined to its own private conversation.
+
 ## Receiving media
 
 During setup, a sending App declares the argument paths it interprets as media.

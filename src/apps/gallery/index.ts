@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { DEFAULT_GALLERY_DIR } from './directory.js';
 import { defineApp, type AppDefinition, type AppManifest, type JsonSchema } from '../../app-sdk.js';
 import type { BuiltinAppRegistration } from '../../app-registry.js';
 import { errorText } from '../../domain.js';
@@ -19,10 +20,14 @@ import {
 
 export * from './store.js';
 
-export const DEFAULT_GALLERY_DIR = 'data/drawings';
+export { DEFAULT_GALLERY_DIR };
 const DEFAULT_GALLERY_SEARCH_THRESHOLD = 0.55;
 
 export const GALLERY_MANIFEST: AppManifest = {
+  contributes: {
+    media: [{ kind: 'artwork', prefix: 'drawing' }],
+    collections: [{ id: 'works', kind: 'drawing', title: { en: 'Drawings', zh: '画作' } }],
+  },
   management: {
     nameZh: "作品画廊 (Gallery)",
     descriptionZh: "持久化管理数字生命自己创作的画作，支持语义/关键词检索与跨平台复用。",

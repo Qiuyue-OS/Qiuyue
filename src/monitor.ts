@@ -1,4 +1,5 @@
-import type { AppLabel } from './app-sdk.js';
+import type { AppActivityKind, AppLabel } from './app-sdk.js';
+import { readActionPresentation, readOutgoingPresentation, saveActionPresentation, type ActionPresentation } from './store/action-presentations.js';
 import { subscription } from './oauth-store.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { ui } from './ui-language.js';
@@ -39,7 +40,13 @@ export type EmbodimentStateInput =
   | EmbodimentPhase
   | (Partial<Omit<EmbodimentState, 'at'>> & { at?: number });
 
-export interface DisplayItem {
+interface OperationDisplay {
+  appId: string;
+  operationTitle: AppLabel;
+  projectors: readonly DisplayProjector[];
+}
+
+export interface DisplayItem extends ActionPresentation {
   id: string; at: number;
   type: 'environment' | 'observation' | 'assistant' | 'tool' | 'action' | 'system' | 'run';
   kind?: 'embodiment';
@@ -58,6 +65,7 @@ export interface DisplayLastRun {
   eventIds?: string[]; summary?: string; durationMs?: number;
 }
 export interface DisplayStatus {
+  appActivity?: AppActivityKind;
   billingMode?: 'subscription';
   model: string; connection: string; phase: string; paused: boolean; lifeEnabled: boolean;
   pendingEvents: number; modelCallsToday: number; actionsThisHour: number; activity: string;
@@ -137,8 +145,10 @@ export class Monitor {
   private reviewing = false;
   private explicitEmbodiment?: Partial<Omit<EmbodimentState, 'at'>>;
   private lastEmbodiment!: EmbodimentState;
+  private readonly appActivity?: (tool?: string) => AppActivityKind | undefined;
   private readonly projectors: () => readonly DisplayProjector[];
   private readonly previewUrl?: MediaPreviewResolver;
+  private readonly operation?: (name: string) => OperationDisplay | undefined;
   private readonly operationLabel?: (name: string) => AppLabel | undefined;
   constructor(
     private config: Config,
@@ -146,14 +156,18 @@ export class Monitor {
     private capacity = 2000,
     credential: CredentialReader = environmentCredential,
     display?: {
+      appActivity?: (tool?: string) => AppActivityKind | undefined;
       projectors?: () => readonly DisplayProjector[];
       previewUrl?: MediaPreviewResolver;
+      operation?: (name: string) => OperationDisplay | undefined;
       operationLabel?: (name: string) => AppLabel | undefined;
     },
     private readonly secrets: RedactionSecrets = redactionSecrets(config, credential),
   ) {
+    this.appActivity = display?.appActivity;
     this.projectors = display?.projectors ?? (() => []);
     this.previewUrl = display?.previewUrl;
+    this.operation = display?.operation;
     this.operationLabel = display?.operationLabel;
     this.secretsSignature = JSON.stringify(readRedactionSecrets(this.secrets));
     this.loadHistory();
@@ -181,8 +195,10 @@ export class Monitor {
   private describe(value: unknown) { return String(this.safe(JSON.stringify(this.safe(value), null, 2))); }
   private status(): DisplayStatus {
     const temporaryRestChats = this.store.temporaryRestChats();
+    const appActivity = this.appActivity?.(this.busy?.stage === 'tool' ? this.busy.tool : undefined);
     return this.safe({
       ...(temporaryRestChats.length && { temporaryRestChats }),
+      ...(appActivity && { appActivity }),
       ...subscription(this.config.model.apiKeyEnv),
       model: `${this.config.model.provider}/${this.config.model.id}`, connection: this.connection,
       phase: this.busy ? busyLabel(this.busy) : ui('Idle', '空闲'), busy: this.busy, ...this.store.settings(), pendingEvents: this.store.pending(),
@@ -284,8 +300,10 @@ export class Monitor {
   }
   private put(raw: DisplayItem, live = true) {
     const op = raw.type === 'tool' ? raw.title : raw.actionKind;
-    const label = op && this.operationLabel?.(op);
-    const item = this.safe(label ? { ...raw, operationLabel: ui(label.en, label.zh) } : raw) as DisplayItem;
+    const owner = raw.type === 'tool' && op ? this.operation?.(op) : undefined;
+    const label = raw.operationTitle ?? owner?.operationTitle ?? (op && this.operationLabel?.(op));
+    const item = this.safe(label ? { ...raw, ...(owner && { appId: owner.appId }),
+      operationTitle: label, operationLabel: ui(label.en, label.zh) } : raw) as DisplayItem;
     const bytes = Buffer.byteLength(JSON.stringify(item));
     this.totalItemBytes += bytes - (this.itemBytes.get(item.id) ?? 0); this.itemBytes.set(item.id, bytes);
     this.items.set(item.id, item);
@@ -379,6 +397,8 @@ export class Monitor {
     this.syncEmbodiment();
     if (this.statusDirty) { this.statusDirty = false; this.send({ type: 'status', status: this.status() }); }
   }
+  /** A background job can start or finish without a trace or a new thought. */
+  activityChanged() { this.refresh(); }
   private refresh() { this.statusDirty = true; this.queue(); }
   private environment(event: EnvironmentEvent, live = true) {
     const previous = this.items.get(event.id);
@@ -411,16 +431,39 @@ export class Monitor {
     return name;
   }
   private action(action: Action, live = true) {
-    const current = this.runActions.has(action.id) || startsRunAction(action, this.runId, this.runningTools);
-    const runId = this.items.get(action.id)?.runId ?? (current ? this.runId : undefined);
+    const starting = startsRunAction(action, this.runId, this.runningTools);
+    const previous = this.items.get(action.id);
+    const runId = previous?.runId ?? (this.runActions.has(action.id) || starting ? this.runId : undefined);
     if (runId && runId === this.runId) this.runActions.set(action.id, action.status);
-    const projected = projectActionDisplay(action, this.projectors(), this.previewUrl);
-    this.put({ id: action.id, at: action.createdAt, type: 'action', title: ui(`Action · ${action.kind}`, `行动 · ${action.kind}`), state: action.status,
-      runId, actionKind: action.kind,
-      message: projected.message,
+    const secrets = readRedactionSecrets(this.secrets);
+    const retained = readActionPresentation(this.store.db, action.id, secrets);
+    const owner = live ? this.operation?.(action.kind) : undefined;
+    const toolCallId = starting ? toolExecution.getStore()?.callId : previous?.toolCallId ?? retained?.toolCallId;
+    // A historical action belongs to its original binding, even if the same ID now names another App.
+    const redacted = (action.result as { redacted?: boolean } | null)?.redacted === true;
+    const sameOwner = !retained?.appId || retained.appId === owner?.appId;
+    const active = live && sameOwner && !redacted;
+    const projectors = active ? owner?.projectors ?? (this.operation ? [] : this.projectors()) : [];
+    const projected = projectActionDisplay(action, projectors, this.previewUrl);
+    const presentation: ActionPresentation = {
+      appId: retained?.appId ?? owner?.appId,
+      operationTitle: retained?.operationTitle ?? owner?.operationTitle ?? this.operationLabel?.(action.kind),
+      source: projected.source ?? retained?.source,
+      toolCallId,
+      ...(!redacted && {
+        activity: projected.activity ?? retained?.activity,
+        message: projected.message ?? retained?.message ?? (action.chatAction ? readOutgoingPresentation(this.store.db, action.id) : undefined),
+      }),
+    };
+    if (active && (presentation.operationTitle || presentation.message || presentation.activity || toolCallId)) {
+      // Observability is secondary to the committed receipt and must never change its outcome.
+      try { saveActionPresentation(this.store.db, action.id, presentation, secrets); }
+      catch { /* Live delivery still works when the optional cache is unavailable. */ }
+    }
+    this.put({ ...presentation, id: action.id, at: action.createdAt, type: 'action',
+      title: ui(`Action · ${action.kind}`, `行动 · ${action.kind}`), state: action.status, runId, actionKind: action.kind,
       sourceName: action.conversation ? this.conversationName(action.conversation) : undefined,
       text: this.describe(action.args), details: this.describe({ id: action.id, status: action.status, result: action.result }),
-      source: projected.source,
     }, live);
   }
   private trace(id: number, at: number, name: string, data: unknown, live = true) {

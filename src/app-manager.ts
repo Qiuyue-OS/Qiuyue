@@ -79,6 +79,11 @@ export function appInstanceBinding(config: AppsRuntimeConfig, instanceId: string
   return digest([config.appsDataDirectory, instanceId, config.apps[instanceId]]);
 }
 
+export function appComposerBinding(config: AppsRuntimeConfig, instanceId: string, manifest: AppManifest) {
+  return digest([appInstanceBinding(config, instanceId), manifest.id, manifest.version, manifest.traits?.account?.platform,
+    manifest.contributes?.composer]);
+}
+
 /** Updating a package can change the operator's prompt or its command without touching config.json. */
 export function appActionRevision(manifest?: AppManifest) {
   if (!manifest?.contributes?.actions?.length) return;
@@ -270,8 +275,9 @@ export class AppManager {
       let readOnlyOnly = false;
       let expectedAppId: string | undefined;
       let expectedBinding: string | undefined;
-      const usage = 'Usage: apps manage [--read-only] [--expect-app <appId>] [--expect-binding <digest>] <instanceId> <command> [json]';
-      while (manageArgs[0] === '--read-only' || manageArgs[0] === '--expect-app' || manageArgs[0] === '--expect-binding') {
+      let expectedComposer: string | undefined;
+      const usage = 'Usage: apps manage [--read-only] [--expect-app <appId>] [--expect-binding <digest>] [--expect-composer <digest>] <instanceId> <command> [json]';
+      while (manageArgs[0] === '--read-only' || manageArgs[0] === '--expect-app' || manageArgs[0] === '--expect-binding' || manageArgs[0] === '--expect-composer') {
         const flag = manageArgs.shift();
         if (flag === '--read-only') {
           readOnlyOnly = true;
@@ -279,6 +285,7 @@ export class AppManager {
           const next = manageArgs.shift();
           if (!next) throw new Error(usage);
           if (flag === '--expect-binding') expectedBinding = next;
+          else if (flag === '--expect-composer') expectedComposer = next;
           else expectedAppId = next;
         }
       }
@@ -293,6 +300,14 @@ export class AppManager {
       // Check at dispatch, without an asynchronous status-check/reload gap.
       if (expectedBinding && appInstanceBinding(this.config, instanceId) !== expectedBinding) {
         throw new Error('The running App does not match expected app settings.');
+      }
+      if (expectedComposer) {
+        const manifest = this.host.get(instanceId)?.manifest;
+        const composer = manifest?.contributes?.composer;
+        if (!manifest || !composer || appComposerBinding(this.config, instanceId, manifest) !== expectedComposer
+          || (command !== 'send' && !(command === 'create_group' && composer.groups))) {
+          throw new Error('The running App does not match expected app composer.');
+        }
       }
       return this.host.manage(instanceId, command, parsed as Record<string, any>, readOnlyOnly, expectedAppId);
     }

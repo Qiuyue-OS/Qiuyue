@@ -251,6 +251,7 @@ test('GET /api/apps exposes static provides, requires, permissions, and views wi
   assert.equal(wsTpl.views.length, 1);
   assert.equal(wsTpl.views[0].id, 'files');
   assert.equal(wsTpl.views[0].manageCommand, 'view');
+  assert.deepEqual(wsTpl.views[0].detail, { kind: 'text', manageCommand: 'read' });
 
   const discordTpl = res.body.templates.find((t: any) => t.id === 'discord');
   assert.ok(discordTpl.provides.includes('messaging.sendText'));
@@ -1130,6 +1131,7 @@ test('GET /api/apps/:instanceId/read exposes safe read-only workspace file reads
   assert.equal((await call('/api/apps/workspace/read?path=notes/rain.md&limit=100000')).status, 400);
   assert.equal((await call('/api/apps/unknown_inst/read?path=notes/rain.md')).status, 404);
 
+  assert.equal((await call('/api/apps/workspace/read?view=unrelated&path=notes/rain.md')).status, 404);
   const offline = await call('/api/apps/workspace/read?path=notes/rain.md');
   assert.equal(offline.status, 503);
   assert.match(offline.body.error, /offline/i);
@@ -1166,7 +1168,7 @@ test('GET /api/apps/:instanceId/read exposes safe read-only workspace file reads
     assert.ok(wsStore);
     wsStore.write('notes/rain.md', '# Rainy Day\nFirst line of rain notes.\nSecond line here.\n');
 
-    const fullRead = await call('/api/apps/workspace/read?path=notes/rain.md');
+    const fullRead = await call('/api/apps/workspace/read?view=files&path=notes/rain.md');
     assert.equal(fullRead.status, 200);
     assert.equal(fullRead.body.instanceId, 'workspace');
     assert.equal(fullRead.body.appId, 'workspace');

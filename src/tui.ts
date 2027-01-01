@@ -48,7 +48,16 @@ function displayMessageText(message: DisplayMessage): string {
     return `[${plainText(name)}]`;
   }).join('');
 }
+function operationTitle(item: DisplayItem) {
+  const words = item.activity?.title ?? item.operationTitle;
+  return words ? plainText(ui(words.en, words.zh)) : item.operationLabel;
+}
 function argumentSummary(item: DisplayItem) {
+  if (item.activity || item.appId || item.operationTitle) {
+    const { target, summary, media } = item.activity ?? {};
+    return [target && target !== item.source ? plainText(target) : '', summary && plainText(summary),
+      media?.length && displayMessageText({ direction: 'outgoing', parts: media })].filter(Boolean).join(' · ');
+  }
   const args = argumentsOf(item);
   const keys = item.type === 'tool' ? ['query', 'title', 'url'] : ['query', 'message', 'title', 'url'];
   return oneLine(keys.map(key => typeof args[key] === 'string' ? args[key] : '').filter(Boolean).join(' · ')).slice(0, 160);
@@ -102,7 +111,7 @@ export class DisplayModel {
     const filter = this.filter.toLocaleLowerCase();
     return [...this.items.values()].filter(item => filter === 'errors'
       ? ['error', 'failed', 'unknown'].includes(item.state ?? '') || item.title.includes('error')
-      : filter ? `${item.title} ${item.text} ${item.source ?? ''} ${item.state ?? ''} ${item.summary ?? ''}`.toLocaleLowerCase().includes(filter) : this.showDetails || !item.quiet);
+      : filter ? `${item.title} ${item.text} ${item.source ?? ''} ${item.state ?? ''} ${item.summary ?? ''} ${operationTitle(item) ?? ''} ${item.activity?.target ?? ''} ${item.activity?.summary ?? ''}`.toLocaleLowerCase().includes(filter) : this.showDetails || !item.quiet);
   }
   select(direction: number) {
     const ids = this.selectionOrder.length ? this.selectionOrder : this.visible().map(item => item.id); if (!ids.length) return;
@@ -135,7 +144,7 @@ export class Timeline implements Component {
       const destination = item.source;
       const name = item.type === 'environment'
         ? item.sender ? `${item.source ?? ''} / ${item.sender}` : item.title.replace(/^(?:Received|Recorded|收到|已记录) · /, '')
-        : `${plainText(this.model.residentName)}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${item.operationLabel ?? toolLabel(actionKind(item))}`}`;
+        : `${plainText(this.model.residentName)}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${operationTitle(item) ?? toolLabel(actionKind(item))}`}`;
       const stateText = item.type === 'action' ? sentMessage && item.state === 'success' ? ui('Sent', '已发送') : stateLabel ?? item.state ?? ''
         : ['pending', 'processing'].includes(item.state ?? '') ? stateLabel : '';
       // Wrap outcome labels so a long destination or a narrow terminal cannot hide uncertainty.
@@ -155,7 +164,7 @@ export class Timeline implements Component {
       return lines.map(line => truncateToWidth(line, width));
     }
     if (!expanded) {
-      const name = item.type === 'tool' ? item.operationLabel ?? toolLabel(item.title) : item.title;
+      const name = item.type === 'tool' ? operationTitle(item) ?? toolLabel(item.title) : item.title;
       const summary = item.type === 'tool' || item.type === 'action' ? argumentSummary(item) : oneLine(item.text);
       const duration = item.durationMs === undefined ? '' : ` · ${item.durationMs < 10_000 ? `${(item.durationMs / 1000).toFixed(1)}s` : elapsed(item.durationMs)}`;
       const line = `  ${mark} ${problem(item) ? outcome(state) : ''}${selected ? accent(name) : dim(name)}${dim(duration)}${summary && item.type !== 'assistant' ? ` · ${summary}` : ''}${item.details || item.text ? dim(' ▸') : ''}`;

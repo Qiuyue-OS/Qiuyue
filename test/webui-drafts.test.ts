@@ -964,3 +964,26 @@ test('a manual app role edits its own nonstandard fields and cannot list models'
   assert.deepEqual(checked, [{ ...initial, apps: { custom: { app: 'custom', enabled: false,
     settings: { engine: 'manual-engine', service: 'https://manual.example' } } } }]);
 });
+
+test('the Gallery opens an offline instance collection with verified previews, usage outcomes and filtered search', async t => {
+  const title = { zh: '乐曲', en: 'Tracks' };
+  const collection = { instanceId: 'home', appId: 'studio', id: 'tracks', kind: 'audio', title };
+  const overview = { appCollections: [collection], daemon: { running: false } };
+  const Page = () => html`<${GalleryPage} overview=${overview} subtab="collection" detail="home:tracks" />`;
+  const id = 'resource:' + crypto.randomUUID();
+  const requests: string[] = [];
+  const { root, click, enter, update } = await editor(t, Page, async url => {
+    requests.push(url);
+    return Response.json({ items: [{ title: 'Rain', preview: 'audio', id, origins: ['original'], createdAt: 55,
+      uses: [{ at: 56, actionId: 'outgoing', status: 'unknown' }] }], total: 1, nextOffset: null });
+  });
+  assert.match(requests[0]!, /^\/api\/collections\/home\/tracks\?/);
+  assert.ok(root.querySelector('a[href="#/gallery"]'));
+  assert.equal(root.querySelector('a[aria-current="page"]')?.getAttribute('href'), '#/gallery/collection/home:tracks');
+  await enter('.gallery-search', 'rain');
+  await update(() => root.querySelector('form')!.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true })));
+  assert.match(requests.at(-1)!, /query=rain/);
+  await click('button.gallery-card');
+  assert.equal(root.querySelector('audio')?.getAttribute('src'), '/api/collections/home/tracks/' + encodeURIComponent(id) + '/media');
+  assert.match(root.querySelector('.gallery-history')!.textContent!, /Unconfirmed/);
+});

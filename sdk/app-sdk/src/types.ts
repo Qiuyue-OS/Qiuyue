@@ -76,6 +76,8 @@ export interface AppDeclarativeView {
   manageCommand: string;
   /** Optional read-only `ctx.manage` command (e.g. `"read_media"`) returning an `AppMediaDescriptor` for `item.mediaId`. */
   mediaCommand?: string;
+  /** For a list: read a paginated text document by its relative path in item.id. */
+  detail?: { kind: 'text'; manageCommand: 'read' };
 }
 
 interface AppContribution {
@@ -108,6 +110,9 @@ export interface AppViewLinkContribution extends AppContribution {
   view: string;
 }
 
+/** An App's native operation ID (before the host adds an instance prefix). */
+export interface AppOperationContribution extends AppContribution {}
+
 /** An operator-confirmed, argument-free management command on the owning instance. */
 export interface AppActionContribution extends AppContribution {
   command: `action_${string}`;
@@ -116,6 +121,12 @@ export interface AppActionContribution extends AppContribution {
 
 /** Inert descriptors for the management shell. Never include scripts, URLs for navigation or secrets. */
 export interface AppContributions {
+  /** Native operation names and their localized descriptions. */
+  operations?: AppOperationContribution[];
+  media?: import('./media-references.js').AppMediaReferenceContribution[];
+  composer?: import('./composer.js').AppComposerContribution;
+  collections?: import('./collections.js').AppCollectionContribution[];
+  activities?: import('./activities.js').AppActivityContribution[];
   models?: AppModelContribution[];
   settings?: AppSettingsContribution[];
   views?: AppDeclarativeView[];
@@ -144,6 +155,8 @@ export interface AppDeclarativeViewItem {
   meta?: string;
   url?: string;
   mediaRef?: string;
+  /** Composer attachments. Supply a MIME type for resource: refs so the UI can select the viewer. */
+  media?: readonly { ref?: string; mimeType?: string; filename?: string }[];
   /** Opaque media ID scoped to this view and resolved by `view.mediaCommand` (keeps WebUI HTTP routes out of app code). */
   mediaId?: string;
   createdAt?: number | string;

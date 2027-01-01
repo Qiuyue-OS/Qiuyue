@@ -2,7 +2,7 @@ import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import sharp from 'sharp';
-import type { ResolvedMedia } from '../../app-sdk.js';
+import type { AppResourceQuery, ResolvedMedia } from '../../app-sdk.js';
 import { closestLine, unit } from '../../embedding.js';
 import { parsePersonRef, requireConversationRef, type EventSource } from '../../identity.js';
 import { drawingMedia, drawingParents } from '../../store/drawing-provenance.js';
@@ -449,7 +449,7 @@ export class DrawingLibrary {
     return item ? { ...item, reference: isReferenceAnchor(item), available: this.available(item), uses: this.usage(id) } : undefined;
   }
 
-  search(options: DrawingQuery = {}, semantic = new Map<string, number>()) {
+  private rankedPage(options: DrawingQuery, semantic = new Map<string, number>()) {
     validateDrawingQuery(options);
     const query = normalized(options.query?.trim() ?? '');
     const words = tokens(query);
@@ -498,6 +498,11 @@ export class DrawingLibrary {
     const limit = options.limit ?? 5;
     const page = ranked.slice(offset, offset + limit);
     const used = this.usages(page.map(({ item }) => item.id));
+    return { page, used, total: ranked.length, nextOffset: offset + limit < ranked.length ? offset + limit : null };
+  }
+
+  search(options: DrawingQuery = {}, semantic = new Map<string, number>()) {
+    const { page, used, total, nextOffset } = this.rankedPage(options, semantic);
     const items = page.map(({ item, matches, semantic: semanticScore }) => {
       const shared = used.get(item.id)!.filter(use => use.status === 'success');
       return {
@@ -526,7 +531,22 @@ export class DrawingLibrary {
         useCount: shared.length,
       };
     });
-    return { items, total: ranked.length, nextOffset: offset + limit < ranked.length ? offset + limit : null };
+    return { items, total, nextOffset };
+  }
+
+  /** Read-only operator projection; keep the original catalog and all tombstones in place. */
+  collection(query: AppResourceQuery) {
+    const { page, used, total, nextOffset } = this.rankedPage({ ...query, includeArchived: true });
+    const items = page.map(({ item }) => {
+      const origins = item.sourceIds ?? item.sources.map(source => source.id);
+      return {
+        id: item.id, kind: 'drawing', title: item.title, description: item.description, createdAt: item.createdAt,
+        ...(this.available(item) ? { preview: 'image' as const } : {}),
+        origins: origins.slice(0, 20), originCount: origins.length,
+        uses: used.get(item.id)!.slice(0, 20).map(use => ({ actionId: use.id, status: use.status, at: use.at })),
+      };
+    });
+    return { items, total, nextOffset };
   }
 
   stats(): { total: number; bytes: number; archived: number; missing: number; needsDescription: number; references?: number } {

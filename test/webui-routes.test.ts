@@ -78,6 +78,7 @@ GET /api/context/breakdown operator 401 403 200
 POST /api/prompt/preview operator 401 403 403
 POST /api/apps/:instanceId/local-chat/uploads operator 401 403 403
 GET /api/apps/:instanceId/local-chat/media/:file operator 401 403 404
+GET /api/apps/:instanceId/composer/media/:file operator 401 403 404
 GET /api/life-access operator 401 403 200
 POST /api/life-access/issue operator 401 403 403
 POST /api/life-access/revoke operator 401 403 403
@@ -108,7 +109,12 @@ GET /api/apps/:instanceId/view/:viewId operator 401 403 404
 GET /api/apps/:instanceId/read operator 401 403 404
 POST /api/apps/:instanceId/local-chat operator 401 403 403
 POST /api/apps/:instanceId/local-chat/groups operator 401 403 403
+POST /api/apps/:instanceId/composer operator 401 403 403
+POST /api/apps/:instanceId/composer/groups operator 401 403 403
+POST /api/apps/:instanceId/composer/uploads operator 401 403 403
 GET /api/adapters/:driver/catalog operator 401 403 404
+GET /api/collections/:instanceId/:collectionId operator 401 403 404
+GET /api/collections/:instanceId/:collectionId/:id/media operator 401 403 404
 GET /api/gallery operator 401 403 200
 GET /api/gallery/:id operator 401 403 404
 PUT /api/gallery/:id operator 401 403 403

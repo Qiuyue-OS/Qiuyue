@@ -1,3 +1,4 @@
+import { chatMediaBindings } from './app-media.js';
 import { DEEPSEEK, DeepSeekError } from '../deepseek-store.js';
 import { DeepSeekLogins, loopbackOrigin } from '../oauth-deepseek.js';
 import { CHATGPT } from '../oauth-store.js';
@@ -94,7 +95,7 @@ const profileIndependent = new Set([
   'GET /api/persona/starters', 'POST /api/persona/import-card', 'POST /api/life/logout',
 ]);
 
-const LOCAL_UPLOAD_ROUTE = /^\/api\/(?:apps\/[^/]+\/local-chat|life)\/uploads$/;
+const LOCAL_UPLOAD_ROUTE = /^\/api\/(?:apps\/[^/]+\/(?:local-chat|composer)|life)\/uploads$/;
 
 function errorStatus(error: unknown) {
   if (error instanceof RestoreUnavailable) return 503;
@@ -452,7 +453,9 @@ export class WebUi {
     this.assertBoundProfile();
     const { config, raw, configHash } = this.current();
     const target = primaryChat(config);
-    const { dbId, forgetSeq, history, drawing } = this.reader.lifeSnapshot(includeHistory ? target : undefined);
+    const projected = includeHistory && target && config
+      ? { ...target, mediaRules: chatMediaBindings(config, target.instanceId).rules } : undefined;
+    const { dbId, forgetSeq, history } = this.reader.lifeSnapshot(projected);
     const scope = config && target && dbId ? hash(JSON.stringify([
       dbId, target, appInstanceBinding(config, target.instanceId), config.identity,
     ])) : undefined;
@@ -465,7 +468,7 @@ export class WebUi {
     // Reset private UI state on forget, identity, conversation or session
     // change. Other edits invalidate stale writes only, not an unsent draft.
     const viewKey = hash(JSON.stringify([scope, dbId, forgetSeq, session?.id]));
-    return { target, revision, viewKey, config, raw, history, scope, drawing: drawing && !!config?.apps.drawing?.enabled };
+    return { target, revision, viewKey, config, raw, history, scope };
   }
   private register(credentials: ReturnType<typeof registerCredentials>) {
     const { routes, files } = this;

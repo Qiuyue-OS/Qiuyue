@@ -198,25 +198,34 @@ Rules enforced on `app.json`:
   - `peerCapabilities?: string[]` — allowlist of peer capability IDs callable via `call.apps.invokeCapability`.
   - `credentials?: string[]` — allowlist of credential names readable via `ctx.credential(name)` (the instance's own `ctx.tokenEnv` is always permitted).
   - Omitting `permissions` keeps legacy unrestricted behavior for backward compatibility.
-- `views` declares optional static read-only WebUI views (`{ id, title, titleZh?, description?, descriptionZh?, layout: "list" | "grid" | "audio" | "cards", manageCommand, mediaCommand? }`), rendered via `GET /api/apps/:instanceId/view/:viewId` without executing app code in `webui` ([ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)). Audio views may declare a read-only `mediaCommand` (matching `view*` / `read*`) returning `{ path, kind: "audio", ext, mimeType? }` for items carrying `mediaId`; WebUI resolves `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` inside `data/apps/<instanceId>/` with symlink, hardlink, path-containment, and magic-byte verification (never exposing WebUI HTTP routes to app code or allowing arbitrary file/URL reads).
+- `views` declares optional static read-only WebUI views (`{ id, title, titleZh?, description?, descriptionZh?, layout: "list" | "grid" | "audio" | "cards", manageCommand, mediaCommand?, detail? }`), rendered via `GET /api/apps/:instanceId/view/:viewId` without executing app code in `webui` ([ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)). Audio views may declare a read-only `mediaCommand` (matching `view*` / `read*`) returning `{ path, kind: "audio", ext, mimeType? }` for items carrying `mediaId`; WebUI resolves `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` inside `data/apps/<instanceId>/` with symlink, hardlink, path-containment, and magic-byte verification (never exposing WebUI HTTP routes to app code or allowing arbitrary file/URL reads).
 - `defaultInstancePrefix` suggests a naming prefix in the WebUI add-instance wizard (such as `"local"` or `"mcp"`); `extraOperations` lists non-catalog `ctx.tool()` operation names recognized by `tools.allow`/`tools.deny`.
 - Top-level string properties in `configSchema.properties` annotated with `"credential": true` declare credential **environment variable names** (never secret values), enabling automatic credential discovery and redaction.
 - Static `app.json` fields are authoritative at load time: if the exported module also specifies manifest fields or `traits`, they must agree with `app.json`.
 
 ### WebUI contributions (`contributes`)
 
-Use the optional `contributes` object in `app.json` to add controls for each App Instance. The WebUI reads static declarations while offline. It calls the running App through the daemon for content and operator actions. See the [working manifest and handlers](../sdk/app-sdk/README.md#webui-contributions).
+Declare optional WebUI features in `app.json`. The WebUI reads static declarations and saved data without executing an installed App. Live views, social input and confirmed management commands use the running instance through the daemon. See the [working manifest and handlers](../sdk/app-sdk/README.md#webui-contributions).
 
-Each key below takes an array of up to 32 entries with unique IDs within the array. Use a stable `id` matching `/^[a-z][a-z0-9_-]{0,63}$/`. Give each entry a `title` such as `{"en":"Speech synthesis","zh":"语音合成模型"}`. Views retain the existing `title` and optional `titleZh` strings.
+`composer` takes one object. Other keys take arrays of up to 32 entries, except for the larger `operations` catalog. Use a unique, stable `id` within each array matching `/^[a-z][a-z0-9_-]{0,63}$/`. Operations use bare operation names and media rules use a `prefix` instead. Give models, settings, navigation, widgets, actions, operations and collections a bilingual `title` such as `{"en":"Speech synthesis","zh":"语音合成模型"}`. Views keep their string `title` and optional `titleZh`.
 
-| Key | WebUI behavior | Additional fields |
+| Key | WebUI behavior | Fields |
 | --- | --- | --- |
+| [`operations`](app-onboarding.md#action-log) | Names a tool or action in diagnostics | `id` is the bare operation. Labels merge with `management.operations`, with up to 512 distinct names. |
+| [`activities`](app-execution.md#show-a-live-activity) | Shows a coarse live status | `kind` and at least one of `operation` or `job` |
+| [`composer`](app-messages.md#interactive-chat) | Accepts social messages in Conversations | `protocol`, `view`, `bindings`, `groups`, `imageUploads` and `xray` |
+| [`media`](app-resources.md#media-references) | Resolves an App's media references | `kind` and `prefix`. Audio requires `view` and may provide `offlineIndex`. |
+| [`collections`](app-resources.md#collections) | Lists retained works by instance in Gallery | `kind` matches the resource job. Each kind belongs to one collection in the App. |
 | `models` | Adds an editor under **Models** | `capability`, `protocol`, `bindings`, optional `fields` |
 | `settings` | Groups instance fields under **App settings** in the configuration page | `fields` |
 | `views` | Supplies a read-only view, also available through `manifest.views` | Same descriptor as top-level `views`. Existing declarations continue to work. |
 | `navigation` | Opens a view from a shortcut | `view` names a view in the same App |
 | `widgets` | Previews a view on **Overview** | `view` names a view in the same App |
 | `actions` | Prompts the operator before calling a named `ctx.manage` handler on that instance | Bilingual `confirm` and a `command` matching `/^action_[a-z][a-z0-9_]{0,55}$/`. The handler receives no user arguments. |
+
+Use `operations` to label activity the Agent initiates, `actions` to add buttons for the operator and `composer` for social input. For non-message actions, `ctx.display` can add an `activity` with a target, summary and media. The log uses the recorded action outcome. It can show the saved presentation while offline and combine a tool call with its linked action without inferring a match from timestamps.
+
+A `list` view can offer a [text reader](app-onboarding.md#text-details) with `"detail": {"kind":"text","manageCommand":"read"}`.
 
 For example, a speech App can contribute a model editor with this `contributes` value.
 
@@ -522,7 +531,7 @@ Then enable `"clock": true` (or `{ "app": "clock", "enabled": true, "settings": 
 | `ctx.observe(events => string[])` | Contributes observation hints alongside incoming events |
 | `ctx.images(event => AppEventImage[])` | Supplies lazy-loaded images for observations and `view_event_image` |
 | `ctx.media(event => EventMedia[])` | Lists `voice`, `audio`, `video`, or `document` media for native multimodal perception ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)) |
-| `ctx.display(projector)` | Inert message projection (`event` / `action` or `projectEvent` / `projectAction`) for WebUI and TUI; host sanitizes returned URLs |
+| `ctx.display(projector)` | [Project a message or action summary](app-onboarding.md#action-log) with `event` / `action` or `projectEvent` / `projectAction`. The host checks returned URLs. |
 | `ctx.messages(projector)` | [Message identity and evidence](app-messages.md) covers incoming messages, backlogs, action receipts and historical queries. Use `ctx.history.latestMessageId?.(room)` for string IDs and `hasSentMessage(id, room)` for confirmation in a conversation. |
 | `manifest.management` | [App labels and account setup](app-onboarding.md) describes localized static labels, field guidance and distribution-reviewed setup protocols. |
 | `ctx.recordFormatter(formatter)` | Formats canonical chat record lines for this platform. Write times with `recordDay(at, context.timeZone)` and `recordClock(at, context.timeZone)`; the zone argument is required |
@@ -758,7 +767,8 @@ Stop all processes, retain the migrated files separately, move aside any `-wal` 
 
 The process-isolated management shell (`npm start -- webui --config config.json`) groups **Quick launch**, **Apps & accounts** and **App marketplace** under **Apps** in the top bar.
 
-- **Offline-safe APIs (ADR-0020):** Backed by `GET /api/apps` (all built-in apps, discovered `appsDirectory` packages with static `provides`, `requires`, `permissions`, and `views`, configured instances, and live runtime state), `GET /api/apps/:appId/catalog` (unified static catalog reader for both built-in and external apps), `GET /api/apps/:instanceId/view/:viewId` (manifest-locked read-only declarative view proxy forwarding only allowlisted query params to `apps manage`), `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` (host-verified, Range-capable read-only audio streaming backed by `view.mediaCommand`), `POST /api/apps/:instanceId/local-chat` (authenticated, same-origin social message bridge for enabled `local-chat` instances strictly obeying ADR-0003), and `POST /api/apps/reload`. The WebUI never imports or executes external `index.mjs` code.
+- **Offline access** follows [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md). The WebUI reads static declarations through `GET /api/apps` and `GET /api/apps/:appId/catalog`. The operator can browse saved action presentations and `GET /api/collections/:instanceId/:collectionId` with the daemon stopped. The WebUI never imports external `index.mjs` code.
+- **Live access** uses `GET /api/apps/:instanceId/view/:viewId` and `GET /api/apps/:instanceId/view/:viewId/media/:mediaId` for declared content, `POST /api/apps/:instanceId/composer` for social messages, `POST /api/apps/:instanceId/actions/:actionId` for confirmed operator commands and `POST /api/apps/reload` to reload Apps. The existing Local Chat routes remain scoped to Local Chat. Pairing and Mini Chat still use the [primary private conversation](adr/0037-limited-life-access.md).
 - **Quick launch** lists running apps with views. Selecting the primary Local Chat instance opens **Conversations**.
 - Open **Models & credentials → Models** to configure **Drawing** or **Speech synthesis**. Existing settings carry over. For speech, upgrade the installed `voice-tts` package to 1.1.0 or later and select a configured instance. Set its daily request limit under **App settings**. Reload the affected App or restart the daemon to apply saved changes.
 - To list models for an external App, save the endpoint URL and credential name (`tokenEnv` or a configured alias) explicitly. Package defaults alone cannot authorize credential use. You can also enter a model ID directly.

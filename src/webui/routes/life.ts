@@ -16,7 +16,7 @@ type LifeContext = Pick<Services, 'reader' | 'current' | 'mirror' | 'assertBound
   lifeAccess: LifeAccess;
   lifeView(includeHistory: boolean, session?: LifeSession): {
     target: ReturnType<typeof primaryChat>; revision: string; viewKey: string;
-    config?: Config; raw: Record<string, any>; scope?: string; drawing: boolean;
+    config?: Config; raw: Record<string, any>; scope?: string;
     history: ReturnType<LifeReader['lifeSnapshot']>['history'];
   };
   visibleMedia(session: LifeSession, path: string): string;
@@ -60,7 +60,7 @@ export function registerLife(routes: Routes, ctx: LifeContext) {
     return { ...target, binding: appInstanceBinding(config, target.instanceId) };
   };
   routes.on('GET', '/api/life', ({ session, url }) => {
-    const { target, revision, viewKey, config, raw, history, drawing } = ctx.lifeView(true, session);
+    const { target, revision, viewKey, config, raw, history } = ctx.lifeView(true, session);
     if (!session && url.searchParams.get('alerts') === '1') {
       // The workbench only needs a baseline and new message IDs for notifications.
       return { viewKey, configured: Boolean(target), operator: true,
@@ -71,7 +71,7 @@ export function registerLife(routes: Routes, ctx: LifeContext) {
       revision, viewKey, name: identityName(config, raw),
       lang: config?.uiLanguage ?? (raw.uiLanguage === 'zh' ? 'zh' : 'en'),
       phase: lifePhase(snapshot),
-      activity: lifeActivity(snapshot, drawing),
+      activity: lifeActivity(snapshot),
       configured: Boolean(target),
       operator: !session,
       ...(session ? limitedHistory(history) : history),

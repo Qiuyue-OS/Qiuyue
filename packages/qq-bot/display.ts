@@ -9,6 +9,7 @@ import {
   type DisplayImageUrlResolver,
   type DisplayProjector,
 } from '../../src/app-sdk.js';
+import { formatEmoji } from './record.js';
 import { safeQqBotAttachmentUrl, stripLeadingBotMention } from './client.js';
 
 export function qqBotContent(data: any, botIds: readonly string[], apiBaseUrl?: string) {
@@ -138,11 +139,16 @@ function projectQqBotActionParts(
     };
   }
 
-  if (operation === 'createReaction' && typeof args.id === 'string') {
-    return {
-      ...(source ? { source } : {}),
-      message: { direction: 'outgoing', parts: [{ kind: 'face', text: `${String(args.type ?? '')}:${args.id}` }] },
-    };
+  const target = typeof args.message_id === 'string' && /^[a-zA-Z0-9_.-]{1,128}$/.test(args.message_id)
+    ? '#' + args.message_id : undefined;
+  if (operation === 'createReaction' || operation === 'deleteReaction') {
+    const summary = (args.type === '1' || args.type === '2') && typeof args.id === 'string' && /^\d{1,10}$/.test(args.id)
+      ? formatEmoji(args) : undefined;
+    return { source, activity: { target, summary } };
+  }
+  if (target && ['pinMessage', 'unpinMessage', 'recallGroupMessage', 'recallC2CMessage',
+    'recallChannelMessage', 'recallDirectMessage'].includes(operation)) {
+    return { source, activity: { target } };
   }
 
   return source ? { source } : undefined;

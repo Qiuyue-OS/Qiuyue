@@ -675,7 +675,7 @@ export class VoiceTtsService {
         const reason = error instanceof Error ? error.message : String(error);
         this.publishFailure(job, reason);
       }
-    });
+    }, 'synthesize');
 
     return { voiceId: id, status: 'synthesizing', voice, model: job.model, format, speed };
   }

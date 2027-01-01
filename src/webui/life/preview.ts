@@ -1,3 +1,4 @@
+import { isAppActivityKind } from '../../app-sdk.js';
 import { readHealth } from '../../attention-health.js';
 import type { Config } from '../../config.js';
 import type { EmbodimentPhase } from '../../monitor.js';
@@ -38,11 +39,8 @@ export function lifePhase(packet: LivePacket): EmbodimentPhase | 'offline' | 'un
 }
 
 /** Coarse, verified signals only. No room names, URLs, prompts or free text. */
-export function lifeActivity(packet: LivePacket, drawing: boolean) {
+export function lifeActivity(packet: LivePacket) {
   if (packet.type !== 'snapshot' || ['offline', 'paused', 'resting', 'unavailable'].includes(lifePhase(packet))) return;
-  if (drawing) return 'drawing';
-  const busy = packet.status?.busy;
-  if (busy?.stage !== 'tool') return;
-  if (busy.tool === 'read_webpage') return 'reading';
-  if (busy.tool === 'search_web') return 'searching';
+  const signal = packet.status?.appActivity;
+  if (isAppActivityKind(signal)) return signal;
 }
