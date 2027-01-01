@@ -89,7 +89,7 @@ The authenticated WebUI stages up to four PNG, JPEG, WebP or GIF files per messa
 
 The App moves claimed files from `.staging/` into `uploads/` under its private data directory. Events hold references. The model sees native images, which fold after the thought and can be reopened using `view_event_image` while the source event is retained. `maxHistory` limits the recent list, independently of evidence retention.
 
-Weakening, retiring or correcting a memory leaves messages and uploads intact. On startup the App deletes uploaded files that no stored message refers to. Uploads have no additional thumbnails.
+Weakening, retiring or correcting a memory leaves messages and uploads intact. On startup the App deletes an upload it recorded once the message that held it is gone. Uploads have no additional thumbnails.
 
 ## Validate & run
 

@@ -20,7 +20,7 @@ The package on npm can be older than this repository. Run `npm view @qiuyue-os/a
 | 0.4.0 | `contributes` model editors, settings, views, navigation, widgets and actions, `enumLabels`, `missingAppFieldTranslations`, retained chat content |
 | 0.5.0 | `contributes.operations`, `activities`, `composer`, `media` and `collections`, action summaries, text details |
 
-The Qiuyue OS that loads your App must support these features too. The v0.4.0 release does not, so run a build of `main` to use them.
+The Qiuyue OS that loads your App must support these features too. Qiuyue OS 0.5.0 does; the v0.4.0 release does not.
 
 To use an SDK version that npm does not serve yet, build it from a checkout and install the folder into your App directory.
 
