@@ -1,0 +1,272 @@
+# 升级与回退
+
+[返回 README](../README.zh.md) · [操作手册](usage.zh.md) · [English](upgrading.md)
+
+本页说明怎样把现有安装升级到新版本，以及怎样退回去。按你当初的安装方式看对应章节。
+
+**从 0.4.0 升级？** 先看[从 0.4.0 升级](#从-040-升级到下一个版本)。其中有几步必须在换程序之前做。
+
+- [先备份](#先备份)
+- [一键 Docker 安装](#一键-docker-安装)
+- [Docker Compose](#docker-compose)
+- [源码与 systemd](#源码与-systemd)
+- [桌面端](#桌面端)
+- [回退](#回退)
+- [从 0.4.0 升级到下一个版本](#从-040-升级到下一个版本)
+
+## 先备份
+
+下面每套步骤都先用当前版本做备份。回退时需要这些东西：
+
+- 配置、人设、数据库和应用数据；
+- 已安装的应用包；
+- 凭据。[生命快照](usage.zh.md#生命快照备份与离线恢复)不含凭据和应用代码，只有快照是不够的。
+
+备份里有密钥，请妥善保管。
+
+升级不会丢数据，新版本沿用原来的配置和数据库。已安装的应用包不会跟着升级，所以每套步骤都单独有一步更新应用。
+
+## 一键 Docker 安装
+
+安装脚本创建的是名为 `qiuyue` 的容器和数据卷 `qiuyue-data`；0.4.0 之后的版本还有一个密钥卷 `qiuyue-vault`。再次运行安装脚本只会启动原来的容器，所以升级要换掉容器、保留数据卷。
+
+1. 下载新镜像，给当前镜像另起一个名字，然后停掉容器。
+
+   ```sh
+   docker pull ghcr.io/qiuyue-os/qiuyue:latest
+   docker tag "$(docker inspect -f '{{.Image}}' qiuyue)" qiuyue:previous
+   docker stop qiuyue
+   ```
+
+2. 备份数据卷。
+
+   ```sh
+   mkdir -m 700 qiuyue-backup
+   docker run --rm --network none --volumes-from qiuyue --entrypoint tar qiuyue:previous -C /data -cf - . > qiuyue-backup/data.tar
+   ```
+
+   如果有 `qiuyue-vault` 卷，把密钥也备份出来，和 `data.tar` 分开存放。不要手动创建这个卷，安装脚本会拒绝使用不是它创建的卷。
+
+   ```sh
+   docker run --rm --network none --volumes-from qiuyue --entrypoint tar qiuyue:previous -C /run/qiuyue-vault -cf - . > qiuyue-backup/vault.tar
+   ```
+
+3. 删除容器，重新运行安装脚本。它会用原来的数据卷创建新容器。
+
+   ```sh
+   docker rm qiuyue
+   curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
+   ```
+
+   如果当初用 `QIUYUE_PORT` 指定过端口，这次也要带上（`| QIUYUE_PORT=9000 sh -s -- zh`）。手动改过旧容器的地方不会带到新容器。如果脚本提示实例未加密，见[升级之后](#升级之后)。
+
+4. 更新已安装的应用并重启。
+
+   ```sh
+   docker exec qiuyue node dist/cli.js apps upgrade all --config /data/config.json
+   docker restart qiuyue
+   ```
+
+   也可以在**应用 → 应用市场**点**更新官方应用**，然后重启。没有保存 `WEBUI_TOKEN` 时，每次启动都会在 `docker logs qiuyue` 里打印新的登录令牌。
+
+## Docker Compose
+
+在 `docker-compose.yml` 所在目录执行，项目名才不会变。如果用了[密钥扩展配置](../docker-compose.vault.yml)，每条 `docker compose` 命令都要加上 `-f docker-compose.yml -f docker-compose.vault.yml`。
+
+1. 停止服务并备份。
+
+   ```sh
+   mkdir -m 700 ../qiuyue-backup
+   cp docker-compose.yml ../qiuyue-backup/
+   docker compose stop qiuyue-webui qiuyue-daemon
+   docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /data -cf - . > ../qiuyue-backup/data.tar
+   ```
+
+   如果项目里有 `qiuyue-vault` 卷，把密钥备份出来，和 `data.tar` 分开存放。用了扩展配置的，改为备份你自己的密钥文件。
+
+   ```sh
+   docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /run/qiuyue-vault -cf - . > ../qiuyue-backup/vault.tar
+   ```
+
+2. 换成新版本。把 `docker-compose.yml` 换成新版[发布页](https://github.com/Qiuyue-OS/Qiuyue/releases)附带的那份，再补上你自己的改动。发布页不附带 `docker-compose.vault.yml`，用了扩展配置的，从仓库同一标签处取。如果设过 `QIUYUE_IMAGE`，改成新版本。从 0.4.0 升级的，要在 `pull` 和 `up -d` 之间[加密实例](#升级之后)。
+
+   ```sh
+   docker compose pull
+   docker compose up -d
+   ```
+
+   从源码目录构建的，执行 `git pull`，再执行 `docker compose up -d --build`。
+
+3. 更新已安装的应用并重启。
+
+   ```sh
+   docker compose run --rm --no-deps qiuyue-webui apps upgrade all --config /data/config.json
+   docker compose restart qiuyue-daemon qiuyue-webui
+   ```
+
+## 源码与 systemd
+
+在源码目录执行。下面的命令假定 `config.json`、凭据文件和 `apps/` 都在源码目录的默认位置。
+
+1. 停掉常驻进程和管理页。用 `service install` 装的服务，可以用 `node dist/cli.js service status --config config.json` 查到服务名，再执行 `systemctl --user stop <daemon-unit> <webui-unit>`。否则停掉你自己的服务或进程。
+
+2. 用当前构建做备份，记下 `backup` 打印的快照目录。
+
+   ```sh
+   mkdir -m 700 ../qiuyue-backup
+   git rev-parse HEAD > ../qiuyue-backup/commit
+   npm start -- backup --config config.json
+   cp -p credentials*.json ../qiuyue-backup/
+   cp -a apps ../qiuyue-backup/
+   ```
+
+   没装过应用就跳过最后一条。如果 `credentialsFile` 或 `appsDirectory` 指向别处，复制那些位置。
+
+3. 更新代码、构建、升级已安装的应用，再检查一遍。要装某个发布版本，把 `git pull` 换成 `git fetch --tags && git checkout v<版本号>`。所需的 Node.js 版本见 [`.nvmrc`](../.nvmrc)。
+
+   ```sh
+   git pull
+   npm ci
+   npm run build
+   npm start -- apps upgrade all --config config.json
+   npm start -- validate --config config.json
+   ```
+
+   `apps upgrade all` 按各应用包当初的安装来源重新安装，失败的会列出来。只要 `config.json` 里有实例指向既非内置、也未安装的应用（停用的实例也算），常驻进程就不会启动，缺的是官方应用包时，报错里给出安装命令。
+
+4. 重新启动服务或进程。如果用的是 `service install` 装的服务，又换了 Node.js 版本，要先停掉两个服务再[重新安装](usage.zh.md#linux-无人值守启动)。
+
+## 桌面端
+
+1. 从托盘退出。
+2. 复制数据目录：Windows 是 `%APPDATA%\QiuyueOS`，macOS 是 `~/Library/Application Support/QiuyueOS`，Linux 是 `~/.local/share/qiuyue-os`，便携版是 `userdata/`。
+3. 按[桌面端指南](desktop.zh.md#数据存放升级与多数字生命)安装新版本。
+4. 打开应用，在**应用 → 应用市场**点**更新官方应用**，然后重启服务。
+
+## 回退
+
+装回旧版本，再恢复升级前做的备份。不要让旧版本直接读升级过的数据。备份之后产生的内容会全部丢失，如果以后可能用得上，先换个名字把当前数据也备份一份。
+
+### 一键 Docker 安装
+
+安装脚本总是装最新版，所以要自己用 `qiuyue:previous` 创建容器。第二条命令会替换数据卷里的内容，备份文件能正常读取时才执行。
+
+```sh
+docker stop qiuyue && docker rm qiuyue
+tar -tf qiuyue-backup/data.tar > /dev/null && docker run --rm -i --network none -v qiuyue-data:/data --entrypoint sh qiuyue:previous -c 'find /data -mindepth 1 -delete && tar -C /data -xf -' < qiuyue-backup/data.tar
+docker create --name qiuyue --label io.github.qiuyue-os.installer=1 --restart unless-stopped \
+  --stop-timeout 30 -p 127.0.0.1:8848:8848 -v qiuyue-data:/data \
+  qiuyue:previous webui --config /data/config.json --host 0.0.0.0 --managed --auto-start
+docker start qiuyue
+```
+
+上面的参数用于退回 0.4.0。退回更晚的版本时，在镜像名前加上 `-v qiuyue-vault:/run/qiuyue-vault:ro -e CREDENTIALS_DIRECTORY=/run/qiuyue-vault`。端口不是 8848 的，换成你自己的。
+
+### Docker Compose
+
+指定要退回的版本，换回旧的 Compose 文件和数据，然后启动。把 `QIUYUE_IMAGE` 写进 `docker-compose.yml` 旁边的 `.env` 文件可以长期生效。第三条命令会替换 `docker-data` 里的内容。`down` 不要加 `-v`。
+
+```sh
+export QIUYUE_IMAGE=ghcr.io/qiuyue-os/qiuyue:0.4.0
+docker compose down
+cp ../qiuyue-backup/docker-compose.yml .
+tar -tf ../qiuyue-backup/data.tar > /dev/null && docker compose run --rm -T --no-deps --entrypoint sh qiuyue-webui -c 'find /data -mindepth 1 -delete && tar -C /data -xf -' < ../qiuyue-backup/data.tar
+docker compose up -d
+```
+
+从源码目录构建的，不用设 `QIUYUE_IMAGE`，切回旧提交重新构建即可。
+
+### 源码与 systemd
+
+全部停掉后，构建旧提交，放回应用和凭据。用第 2 步的快照恢复，先预览再执行。没装过应用的，去掉 `mv` 和 `cp -a` 两行。
+
+```sh
+git checkout "$(cat ../qiuyue-backup/commit)"
+npm ci
+npm run build
+mv apps ../qiuyue-backup/apps-newer
+cp -a ../qiuyue-backup/apps .
+cp -p ../qiuyue-backup/credentials*.json .
+npm start -- restore data/backups/<snapshot-dir> --dry-run --config config.json
+npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
+```
+
+如果备份之后启用过凭据库，把 `credentials.vault.json` 也移出目录。然后启动服务。
+
+### 桌面端
+
+从托盘退出，从 [GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases) 装回上一个版本。把当前数据目录挪开，放回之前复制的那份，再启动应用。便携版则把复制的 `userdata/` 放进旧程序目录。
+
+## 从 0.4.0 升级到下一个版本
+
+这部分针对 0.4.0 之后的那个版本。全部变更见[更新日志](../CHANGELOG.md)。
+
+### 升级之前
+
+趁 0.4.0 还装着时做完。
+
+1. **留一份明文凭据。** 新版本可以把凭据移进加密的凭据库，0.4.0 读不了加密后的文件。各套步骤里的备份已经包含这一份。
+2. **`config.json` 里没有 `timeZone` 的，补上。** 没写时 0.4.0 按 `Asia/Shanghai` 处理，新版本改用宿主机时区，容器里通常是 UTC。0.4.0 的 `init` 会写入这个键，手写或删改过的配置要检查一下。
+3. **做一次生命快照**，用 `backup` 命令或 WebUI 的**备份与恢复**页。如果 0.4.0 报告遗忘清理尚未完成（forget cleanup is pending），说明以前某次 `memory forget` 还没删完。按提示处理到快照能做成为止，新版本不会再重试这次删除。Docker 下的命令：
+
+   ```sh
+   # 一键安装
+   docker exec qiuyue node dist/cli.js backup --config /data/config.json
+   # Docker Compose
+   docker compose run --rm --no-deps qiuyue-webui backup --config /data/config.json
+   ```
+
+4. **检查符号链接。** 如果画作目录或 `appsDataDirectory` 是符号链接，0.4.0 的快照会漏掉里面的文件且不提示，新版本则拒绝备份。自己复制一份这些文件，再把配置改为真实目录。
+5. **`socket` 路径很长的要改短。** 超过 107 字节（Linux）或 103 字节（macOS）的路径，现在启动时会被拒绝。默认位置是配置文件旁的 `data/control.sock`。
+6. **从 0.1.3 或更早版本过来的，先用 0.4.0 启动一次。** 这些版本建的数据库缺少一列，0.4.0 启动时会补上，新版本不会补，于是发消息和 `health` 都会报 `chat_action` 列的错误。另外，0.1.3 及更早版本生成的快照，新版本无法恢复；0.4.0 生成的没有问题。
+7. **早于 0.1.0 的安装先做转换**，见[下文](#早于-010-的安装)。
+
+### 升级之后
+
+**Docker：加密实例。** 用新的安装脚本或 Compose 文件时，凭据还是明文的 Docker 实例要先加密才能启动。解锁密钥存在单独的 `qiuyue-vault` 卷里，必须保留（见 [Docker 密钥存储](usage.zh.md#docker-密钥存储)）。
+
+- 一键安装：在第 3 步执行完 `docker rm qiuyue` 后运行下面的命令。如果已经不带 `migrate` 运行过安装脚本，它会在创建容器前停下，直接运行这条即可。英文界面把 `zh` 换成 `en`。
+
+  ```sh
+  curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh migrate
+  ```
+
+- Docker Compose：在第 2 步的 `pull` 和 `up -d` 之间执行。从源码目录构建的，先 `docker compose build`，再执行这条命令，最后 `docker compose up -d`。
+
+  ```sh
+  docker compose run --rm --no-deps qiuyue-init migrate
+  ```
+
+然后用各套步骤里生成 `vault.tar` 的命令备份密钥卷。
+
+**桌面端：按提示确认迁移凭据。** 安装版用系统账户保护凭据库；便携版要求设置至少 12 个字符的密码，忘记后无法找回。
+
+**源码安装：不强制做任何事。** 启用[凭据库](usage.zh.md#凭据库)之前，凭据仍是明文。想改用 [`service install`](usage.zh.md#linux-无人值守启动) 生成的服务，先停用自己写的服务。
+
+**所有安装方式：**
+
+- 更新官方应用，上面每套步骤里都有这一步。
+- 如果 `config.json` 里有 `systemPromptFile`（在 0.4.0 的 WebUI 里保存过提示词就会有），这份完整模板仍然优先，页面上只读。想跟随内置规则、只改行为偏好，打开**人格与提示词 → 行为偏好**，选择**停用完整模板**。
+- 模型调用连续 2 分钟收不到数据、应用工具调用超过 5 分钟，现在会超时。本地模型较慢的，调大 [`limits.modelIdleTimeoutMs`](configuration.zh.md#limits)。
+- `/life` 页面已移除，请用 WebUI 的**此刻**和**对话**。已配对的浏览器打开 `/chat` 重新连接。
+- `memory forget`、`apps migrate`、`identities migrate` 已移除，调用它们的脚本要改。管理记忆改用 `memory weaken`、`retire`、`restore` 或 `correct`。
+- 第三方应用不能再使用 `AdapterMediaAsset`、`PluginActionResult`、`history.latestConversationMessage`（改用 `latestMessageId`）、`history.subscribeForgotten` 和 `AppSemanticsConfig` 的贴纸字段。`recordResult: false` 的原生查询，应用不提供 [`querySources`](app-messages.md#record-sources-when-presenting-history) 就不会引用任何来源。
+
+### 早于 0.1.0 的安装
+
+0.1.0 起的所有发布版本都使用 `apps` 配置结构（0.1.0 至 0.1.3 的数据库仍要按上面第 6 步处理）。更早的安装要先用 0.4.0 转换。新版本没有迁移命令：旧的顶层键 `adapters`、`plugins`、`extensions`、`web`、`drawing`、`snowluma` 会被忽略，旧数据库会被拒绝打开。
+
+停掉常驻进程和管理页，做好备份，在 `v0.4.0` 的源码目录执行。聊天应用包只装配置里用到的；应用目录不是 `apps/` 的，加上 `--dir <appsDirectory>`。
+
+```sh
+git checkout v0.4.0
+npm ci
+npm run build
+npm run app:install -- discord telegram qq-bot
+npm start -- identities migrate --config config.json   # 仅 user_version 为 1 的数据库需要
+npm start -- apps migrate --dry-run --config config.json
+npm start -- apps migrate --config config.json
+npm start -- validate --config config.json
+```
+
+SnowLuma 是第三方应用（[ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)）。迁移 SnowLuma 配置前，按 `qiuyue-app-snowluma` 仓库的 README 构建，再用 `apps install` 安装它的 `dist/` 目录。会话与人物标识、行动类型、Telegram 和 Discord 的游标都不变。SnowLuma 的历史记录仍是 `platform: "qq"`，可以和官方 QQ Bot 并存。

@@ -2,22 +2,491 @@
 
 [Back to README](../README.md) · [简体中文](usage.zh.md)
 
-After the first-start steps in the [README](../README.md), use this operations manual for configuring and administering **Qiuyue OS**: kernel settings and credentials, multi-model routing, memory and recall, cognitive scheduling and conversation policies, terminal and WebUI management, gallery administration, and app packages ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)).
+After the first-start steps in the [README](../README.md), use this manual to configure and administer **Qiuyue OS** ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)). Every `config.json` key is listed in the [configuration reference](configuration.md). To upgrade or roll back, see [Upgrading](upgrading.md).
 
-- [Kernel settings, credentials, and interface language](#kernel-settings-credentials-and-interface-language)
 - [Models](#models)
-- [Memory, scheduling, and policies](#memory-scheduling-and-policies)
+  - [Sign in with ChatGPT](#sign-in-with-chatgpt) · [Sign in with DeepSeek](#sign-in-with-deepseek) · [Custom endpoints](#custom-endpoints)
+  - [Audio, video, and documents](#audio-video-and-documents) · [Tools loaded on demand](#tools-loaded-on-demand)
+  - [Inheritance and compaction](#inheritance-and-compaction) · [Image generation](#image-generation-appsdrawing)
+- [Memory](#memory)
+  - [Raw record retention](#raw-record-retention) · [How memories fade](#how-memories-fade) · [Tuning the curve](#tuning-the-curve-memoryfading)
+  - [Semantic memory](#semantic-memory-embedding) · [Reading and revisiting memories](#reading-memories-and-revisiting-older-entries)
+  - [Recognizing someone across accounts](#recognizing-someone-across-accounts) · [Replaying memory](#replaying-memory)
+- [Autonomous life and limits](#autonomous-life-and-limits)
+  - [Autonomous life](#autonomous-life-life) · [Limits](#limits-limits) · [Conversation policies](#conversation-policies-policies)
 - [Persona and system prompt](#persona-and-system-prompt)
-- [Terminal management](#terminal-management)
-- [Management page](#management-page)
-- [Gallery](#gallery)
+  - [Starter templates and character cards](#starter-templates-and-character-cards)
 - [Apps](#apps)
+- [Terminal management](#terminal-management)
+  - [Running commands under Docker](#running-commands-under-docker) · [Live view](#live-view)
+- [Management page](#management-page)
+  - [Features that need a local connection](#features-that-need-a-local-connection) · [Connecting bot accounts](#connecting-bot-accounts)
+  - [Private chat](#private-chat) · [Model pricing](#model-pricing) · [Gallery](#gallery)
+- [Diagnostics and troubleshooting](#diagnostics-and-troubleshooting)
+  - [Troubleshooting](#troubleshooting) · [Reading health diagnostics](#reading-health-diagnostics) · [When thinking stops](#when-thinking-stops)
+- [Life Snapshot backup and offline restore](#life-snapshot-backup-and-offline-restore)
+- [Kernel settings, credentials, and interface language](#kernel-settings-credentials-and-interface-language)
+  - [Credential vault](#credential-vault) · [Unattended Linux startup](#unattended-linux-startup) · [Docker key storage](#docker-key-storage)
+  - [Database and socket paths](#database-and-socket-paths)
+
+## Models
+
+Under **Models & keys → Primary**, choose **Sign in with DeepSeek**, **Sign in with ChatGPT**, or **Custom endpoint**. A custom endpoint offers **Online services** (built-in providers), **Local models** (local servers), and **Custom** (your own URL and API format, or a saved provider). **Review** and **Compaction** show the same choices once you select **Configure independently**. Model changes normally take effect after a restart.
+
+`model` runs everyday thinking and actions. Optional `review.model` and `compaction.model` accept the same complete model configuration. `model` and `review.model` must understand images. `compaction.model` may be text-only, in which case images are sent as text placeholders. All three share one persona, long-term memory, and continuing state.
+
+`model.thinkingLevel` sets how much a reasoning model thinks before each turn: `off` (the default), `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. A custom model also needs `reasoning: true`. A level the model does not support is moved to one it does, and `validate` and the management page warn about it. Transient 429 and 5xx errors are retried automatically (`model.maxRetries`, default `2`).
+
+Adjust sampling under **Advanced settings**. For example, use a `temperature` of `0.7` for chat and `0.2` under **Review** for steadier reviews. Clearing a field restores the model default; `0` is sent as zero. OpenAI-compatible Chat Completions and Responses also offer `top_p`, and Chat Completions adds frequency and presence penalties. Change one at a time and send a test request before saving. Some models restrict sampling, Anthropic Messages omits temperature during extended thinking, and the ChatGPT and DeepSeek sign-ins have no sampling controls.
+
+**Behind a proxy:** the desktop app has its own [proxy setting](desktop.md#proxy-and-startup). When you start `run` or `webui` yourself (terminal, systemd, Compose), set `NODE_USE_ENV_PROXY=1` along with `HTTPS_PROXY`, and list loopback and local model hosts in `NO_PROXY`.
+
+### Sign in with ChatGPT
+
+Choose **Sign in with ChatGPT** on the Models page, or run:
+
+```sh
+npm run dev -- auth openai login --config config.json
+```
+
+The CLI listens on `127.0.0.1:1455` before opening the browser. If the port is busy, add `--port 0` for a free one or name another. Over SSH or in Docker, add `--no-browser`, then forward the loopback port or paste the final redirect URL into the waiting CLI within ten minutes. Keep both URLs private. Closing the CLI cancels the attempt.
+
+- `auth openai status` lists saved registrations. A plain `login` renews the selected one or retries a sign-in that did not finish, `login --add-account` adds another, and `login --account <accountId>` picks a saved one, even when two show the same email. The active account changes only after [OpenAI's identity checks](https://developers.openai.com/siwc/token-sharing-open-source/sign-in/) pass.
+- `status=plan_disabled` means you are signed in but may not use the plan. Run `login --reconsent` to ask again, or use your own API key.
+- `status=reauth_required` means you need to sign in again. If `recovery` is `verification_pending`, `login --account <accountId>` finishes verification without another token request. If it is `refresh_unknown`, sign in again and check connected apps in ChatGPT Settings. Qiuyue never switches to a paid API key on its own.
+- `auth openai logout [--account <accountId>]` signs out, attempts [remote revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions/), and clears the local tokens. If it reports `revocation=unconfirmed`, disconnect the app in ChatGPT Settings. A registration left `revoking` must finish logout before it can sign in again, so run it once more.
+
+A sign-in made before first setup is tied to that configuration path. If the configuration later goes missing or a link to it breaks, restore it first. Without a configuration, `logout` needs `--account`.
+
+To use the account, set `model`, `review.model`, or `compaction.model` to a model it offers, with the reserved credential name and no API key:
+
+```json
+{ "provider": "openai", "id": "gpt-4.1", "apiKeyEnv": "OPENAI_CHATGPT_OAUTH" }
+```
+
+The management page lists the models your account can see; the built-in catalog does not prove access, so refresh after switching accounts. The reserved name works only for `openai` at `https://api.openai.com`, for listing models and streaming Responses requests. For a model the catalog lacks, also give its capability fields, `"api": "openai-responses"`, and `"baseUrl": "https://api.openai.com/v1"`, without `samplingParams`. Embeddings, both rerankers, and image generation need separate API keys under other names. Restart after changing model settings; a new sign-in or refreshed token applies to the next request.
+
+Usage marked `billingMode: "subscription"` is an API-equivalent estimate, not a charge. Unknown prices stay empty and no currency is converted. Check [ChatGPT usage](https://chatgpt.com/settings/usage) for your real limits. While the account is rate limited or out of quota, `auth openai status` shows `retryAt` (Unix milliseconds), the next time Qiuyue will try. It does not predict when your plan resets.
+
+Sign-ins are stored in `credentials.oauth.json` in the credentials directory, and profiles that share the directory share them. Life Snapshots leave the file out, so sign in again after restoring on another host. The names `credentials.oauth.json` and `credentials.oauth.json.*` are reserved; use other names for your own files.
+
+### Sign in with DeepSeek
+
+Choose **Sign in with DeepSeek** under **Models & keys → Primary** (or under **Review** or **Compaction** when configured independently), then **Continue in browser**. Requests are billed to your DeepSeek account balance, which the page shows.
+
+- Sign-in happens on the management page or in the desktop app; there is no CLI command. The page must be open at a loopback address with a port, such as `http://127.0.0.1:8848`; from another machine, use an SSH tunnel. It does not work in [Docker deployments](#features-that-need-a-local-connection), so use a DeepSeek API key there.
+- Only built-in DeepSeek models at `https://api.deepseek.com` can use it, and the primary and review models need image input. The configuration holds `"apiKeyEnv": "DEEPSEEK_PLATFORM_OAUTH"`, and the token is saved with your other credentials.
+- **Switch account** signs in to another account. **Sign out** clears the local token and asks DeepSeek to revoke it. If the page says revocation is unconfirmed, you are still signed out on this machine. Sign in again when the page asks.
+
+### Custom endpoints
+
+A custom endpoint takes `openai-completions`, `openai-responses`, `anthropic-messages`, Gemini's native `google-generative-ai`, or `google-interactions` (Gemini Interactions). The management page fills the fields for you under **Custom**. In `config.json`, give:
+
+- `api`, one of the formats above, and `baseUrl`
+- `id`, the model ID, and `provider`, any name you choose (default `openai`)
+- `apiKeyEnv`, the credential name (default `MODEL_API_KEY`)
+- `input`, which must include `"text"`, plus `"image"` for the primary and review models
+- `contextWindow` and `maxTokens`, positive integers with `maxTokens` no larger than the window
+
+When the ID matches a built-in catalog model, or you name one in `baseModel`, its model-specific settings such as thinking levels and image limits are reused. Gateway-dependent features are not assumed, and your explicit fields win. An OpenAI-compatible gateway looks like this:
+
+```json
+"model": {
+  "provider": "my-gateway",
+  "id": "your-model-id",
+  "api": "openai-completions",
+  "baseUrl": "https://gateway.example/v1",
+  "apiKeyEnv": "MODEL_API_KEY",
+  "input": ["text", "image"],
+  "contextWindow": 128000,
+  "maxTokens": 8192
+}
+```
+
+A local server that needs no key (Ollama, LM Studio, or another OpenAI-compatible server) uses the reserved credential name `QIUYUE_LOCAL_NO_AUTH`, which works only with `openai-completions`:
+
+```json
+"model": {
+  "provider": "ollama-local",
+  "id": "your-vision-model",
+  "api": "openai-completions",
+  "baseUrl": "http://127.0.0.1:11434/v1",
+  "apiKeyEnv": "QIUYUE_LOCAL_NO_AUTH",
+  "input": ["text", "image"],
+  "contextWindow": 128000,
+  "maxTokens": 8192
+}
+```
+
+LM Studio listens on `http://127.0.0.1:1234/v1` by default, and **Custom endpoint → Local models** finds both servers on these ports. Set `contextWindow` to what your server actually serves. It must exceed `limits.outputReserveTokens` plus `limits.contextSafetyTokens` (32768 + 2048 by default), so lower the reserve for a small window. If the model is slow to send its first token, raise `limits.modelIdleTimeoutMs`. Inside Docker, `127.0.0.1` is the container itself, so use a host address the container can reach.
+
+A built-in Gemini model needs only provider `google` and an ID from `npm run dev -- models google`, without `api`. A Gemini-native custom endpoint looks like this; replace the ID and token limits with your model's:
+
+```json
+"model": {
+  "provider": "gemini-gateway",
+  "id": "your-gemini-model-id",
+  "api": "google-generative-ai",
+  "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+  "apiKeyEnv": "GEMINI_API_KEY",
+  "input": ["text", "image"],
+  "contextWindow": 1048576,
+  "maxTokens": 8192,
+  "reasoning": true,
+  "thinkingLevel": "low"
+}
+```
+
+Save `GEMINI_API_KEY` on the Credentials page or in an unencrypted `credentials.json`. Include the API version, usually `/v1beta`, and any gateway prefix in `baseUrl`, and leave `compat` empty. Requests send the key as `x-goog-api-key` to `models/{id}:streamGenerateContent`; with `"api": "google-interactions"` they go to `<baseUrl>/interactions`. See Google's [API reference](https://ai.google.dev/api). `embedding` and `apps.drawing` still use OpenAI-compatible endpoints.
+
+**Check a model.** **Probe capabilities** on the Models page, or `npm run dev -- models probe [main|review|compaction] --config config.json`, sends real test requests for connectivity, vision, multi-turn tool replay, strict schemas, and more, and suggests `compat` settings that the page can apply in one click. To compare behaviour between models, run `npm run dev -- models eval [main|review] --config config.json`. It calls the configured model (billed requests) with simulated chats and an in-memory database, and sends nothing to chat platforms. See the [benchmark](benchmark.md).
+
+### Audio, video, and documents
+
+A model that hears, watches, or reads PDFs itself says so in `input`: add `"audio"`, `"video"`, or `"pdf"` beside `"text"` and `"image"` ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)). This works only with `google-generative-ai`, `google-vertex`, and `google-interactions`; other APIs reject the configuration. The built-in catalog lists only text and image, so a built-in Gemini model also needs the `input` list, which replaces the catalog's. Declare only what you have checked on your own route, since a gateway may drop media the model accepts. A model without the capability, including a separate review or compaction model, reads a line such as `(12s audio omitted: model does not support audio)` instead.
+
+Voice messages from chat apps arrive with the observation for models that accept audio. Video, audio files, and PDFs appear numbered in the message line (`[video 0]`, `[file paper.pdf, document 0]`), and the digital life opens them with `view_event_media` (PDFs need `"pdf"` in `input`). Images sent as files are seen like ordinary images; images over 5 MB wait to be requested with `view_event_image`, and animated GIF and WebP images are sampled into contact sheets so motion is visible. Documents that would take more than a quarter of `limits.contextTokens` are refused. Audio and documents the model cannot take are not fetched, and the context archive keeps notes instead of raw media. A restart checkpoint can briefly keep recent images within the request size limit.
+
+The same delivery limits apply to every app. `limits.maxMedia` (default `4`) sets how many voice messages an observation delivers automatically (`0` leaves them all on demand). Nothing over `limits.maxMediaBytes` (default `12000000`) or `limits.maxMediaSeconds` (default `300`) is fetched whole. Videos that an app locates, such as from Bilibili or Xiaohongshu, are watched in segments within both limits: each segment says where it ends, and `view_event_media` with `from` continues from there. Segments are cut without re-encoding by `ffmpeg` on the daemon's `PATH`; without it, only videos that fit whole can be watched. A model that does not accept video (such as a vision-only review model) gets still frames instead: up to `limits.maxVideoStills` per segment (default `16`, `0` for none), at least 3 seconds apart and at most a quarter of `limits.contextTokens`, without motion or sound.
+
+Each chat package's guide covers its own attachment readers, URL refresh rules, and platform permissions: [Discord](../packages/discord/README.md), [Telegram](../packages/telegram/README.md), and [QQ Bot](../packages/qq-bot/README.md).
+
+### Tools loaded on demand
+
+Seldom-used native operations are listed in the instructions by name and declared only when the model asks for them with `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). Your allow and deny rules still apply. This is on by default (`model.deferredTools: "auto"`). Set `never` to declare every tool up front, or `in-place-only` to load on demand only on routes that can add tools mid-conversation. Those routes keep the prompt cache when a tool is added. A custom gateway declares that it can do this in `compat`, with `supportsMidConvoSystemMessages` plus the flag for its API: `supportsMidConvoToolChanges` (Anthropic Messages), `supportsAdditionalTools` (Responses), or `supportsMidConvoToolAdditions` (Chat Completions). `google-interactions` needs no flag. For large tool sets, see [loading tools within the input budget](apps.md#loading-tools-within-the-input-budget).
+
+### Inheritance and compaction
+
+With no `review.model`, review follows `model`. With no `compaction.model`, each context summarizes with its own model; a set compaction model handles both. Leave an override out to inherit; an empty model object or `null` is invalid. Overrides never borrow fields from another model, and a failed request never switches models.
+
+Review can set its own `review.limits.contextTokens` and `review.limits.outputReserveTokens`. `compaction.contextTokens` caps the summary request's window, and `compaction.summaryMaxTokens` caps the saved summary, which must fit back into its context. Summaries use no extra reasoning unless an independent compaction model sets `thinkingLevel`. Budget-based Anthropic reasoning needs more than 1,024 output tokens. `validate` reports the assignments, missing credentials, and budgets that are too small.
+
+Primary context compaction runs in the background once the context passes `compaction.idleRatio` of its input budget (85%), thinking has been idle for `compaction.idleAfterMs` (30 seconds), and no event is waiting. New messages are answered from the existing context meanwhile; only a context over the full budget waits for the summary.
+
+By default (`compaction.strategy: "auto"`), a ChatGPT subscription to `openai/gpt-6.3-astra` with no separate compaction model uses the Responses API's native compaction; everything else uses text summaries. Choose **Models & keys → Compaction → Primary context compaction → Text summary** to turn native compaction off. After you switch model, API, or account, the summary model rebuilds the history from the local archive, which counts toward call limits, and the new provider receives it. If the summary model refuses the old history, thinking continues with a short note and archive references. Original records and long-term memories stay. The `context_compacted` trace entry records the strategy used and the reason for any fallback.
+
+After a change of `model` or `api`, restart: the working context carries over to the new model and is compacted if the new window is smaller. A fresh working context starts only when the effective instructions (persona, behavior preferences or full template, the fiction switch, app guidance), the connected accounts, or the tool set change. Long-term memory and continuing state are kept either way.
+
+**Manage → Usage & cost → Breakdown by purpose** separates primary thinking, review, and compaction. Every attempt, retries included, counts toward the daily call limit. Missing usage or prices show as unknown, not as free.
+
+### Image generation (`apps.drawing`)
+
+With drawing enabled, the digital life generates and edits images with `imagen`, including edits guided by pictures from the gallery or chat. Set `apps.drawing.enabled` to `true`, point `apps.drawing.settings.baseUrl` and `apps.drawing.settings.model` at an OpenAI-compatible `/images/generations` and `/images/edits` endpoint, and name its key in `apps.drawing.tokenEnv` (default `MODEL_API_KEY`). Generation takes half a minute or more; the image arrives as an observation when ready, and requests give up after `settings.timeoutMs`. Images are kept in the gallery, independently of chat-record retention. Apply changes with `apps reload drawing`. There is no limit on how often it draws, so watch your endpoint's quota. See [Apps](apps.md#built-in-pre-installed-apps) for all settings.
+
+<a id="memory-scheduling-and-policies"></a>
+
+## Memory
+
+### Raw record retention
+
+`memory.retentionDays` (default `90`) sets how long raw records are kept; edit it in `config.json` or under **Configuration → Advanced → Context & memory budgets**. While not paused, the daemon deletes older records once an hour: processed and dismissed events (chat messages and other observations), thought records, diagnostic traces, the model call log, and finished or cancelled plans and pursuits. It keeps long-term memories and gallery images, events that a memory or unfinished matter cites, events behind actions whose outcome is still unknown, and events not yet processed or quarantined. Deleted records are gone from the database, so if you want an archive, raise the number or take a [backup](#life-snapshot-backup-and-offline-restore) first. A lower value applies as soon as you restart.
+
+### How memories fade
+
+By default an ordinary experience starts with a 14-day half-life. Passing details fade faster. Important moments and lasting impressions stay familiar longer. Recall can bring up a summary or a short cue, and a distinctive reference can surface one otherwise dormant memory. A deliberate lookup can still retrieve the full entry. Automatic display alone never strengthens a memory. Using a deliberate lookup in a new memory, or confirming it with a fresh experience, can make it last longer.
+
+Use **Weaken** to make a memory come to mind less often. **Retire** takes it out of everyday use, **Restore** brings back a retired entry, and **Correct** creates a new version. History, original messages, commitments, drawings, and app files stay under their own retention rules. The same fact can be learned again.
+
+### Tuning the curve (`memory.fading`)
+
+Open **Configuration → Advanced → Memory fading** or set individual keys in `config.json`. To give ordinary experiences a 30-day half-life, add `"fading": { "normalHalfLifeDays": 30 }` inside the existing `memory` object. Unspecified fields keep their defaults. Restart the daemon to apply changes. The inspector and offline replay use the saved settings.
+
+The [configuration reference](configuration.md#memoryfading) lists the half-lives, reinforcement weights, recall thresholds and ranking weights, with their defaults and ranges.
+
+Changing initial durations affects entries without an earned half-life. Previously reinforced entries keep their earned duration, subject to the configured cap. Changing weights or the manual weakening factor affects future updates. No change rewrites history or adjusts [raw record retention](#raw-record-retention).
+
+### Semantic memory (`embedding`)
+
+Without embeddings, nothing comes to mind on its own; a deliberate `recall` still does word search, including Chinese. To recall by meaning, set `embedding.enabled` to `true` and point `baseUrl` and `model` at an OpenAI-compatible embeddings endpoint, either under **Models & keys → Embeddings** or in `config.json`; the key name `apiKeyEnv` defaults to `MODEL_API_KEY`. Save, then restart the daemon. Spontaneous recall combines similarity with fading, the current conversation and participants, and short bursts of messages (45 seconds).
+
+- Calibrate `threshold` (spontaneous recall) and `searchThreshold` (deliberate search) for your model.
+- List in `selfNames` the names people call the digital life, so a mention of its name does not match every memory that has it.
+- Set `dimensions` only if the model accepts an output size. Changing or clearing it rebuilds the index at the next start, so check the returned size with **Test** first.
+- Changing the model discards incompatible vectors and rebuilds the index of active memories. `recall` with `historical: true` also searches older versions, and may send up to four batches of ten lines of missing historical text to the embedder, newest first, so a large archive takes several searches to cover. Text search covers history without vectors.
+
+**Rerank spontaneous recall.** Set `embedding.rerank.enabled` to `true` and set `model`, plus `baseUrl` and `apiKeyEnv` for a different OpenAI-compatible chat endpoint (otherwise they come from `embedding`). The endpoint receives recent chat context and candidate excerpts; with `generateDescriptions` on, it also receives memory text in the background to write missing descriptions. After saving, **Test saved settings** on either reranker checks it with two fictional memories.
+
+- `disableThinking` (default `true`) sends `enable_thinking: false`, or `thinking: { "type": "disabled" }` on `api.deepseek.com`. If your gateway expects the other field, set `thinkingFormat` to `"thinking"` or `"enable_thinking"`. If it forwards only listed fields, name them in `allowed_openai_params`, for example `["thinking"]`.
+- To choose `timeoutMs`, compare `latencyMs` in `recall_reranked` trace entries with how often `recall_error` entries for stage `rerank` time out. On timeout, vector recall is used.
+
+**Rerank deliberate recall.** With embeddings enabled, add `embedding.searchRerank` with `enabled: true`, the full endpoint `url` (for example `https://rerank.example/v1/rerank`), `model`, and its own `apiKeyEnv` (never inherited), then restart. With `api: "flat"` (the default), `query` and `documents` are top-level and results come back in `results`. With `"nested"`, they go under `input`, options under `parameters`, and results come from `output.results`. `"standard"` and `"dashscope"` are accepted as other names for the two. When a `recall` text search has at least two hits, the endpoint receives the query, the local date, and up to `memory.recallLimit` results (date, kind, people, title, description, and up to 600 characters of text), and only changes their order. Errors and timeouts (`timeoutMs`, default `2000`) keep the local order. Reading by ID or scope skips reranking. The trace records `search_reranked`. `replay` also calls enabled rerankers, even with cached vectors.
+
+### Reading memories and revisiting older entries
+
+The digital life looks memories up itself with `recall`; you can read them under **Memories** or with `memory search` and `memory show`. Memory review starts after `memory.reflectionEveryEvents` (default `100`) substantive events have been processed, or after `memory.reflectionMaxHours` (default `24`) with unread chat, looking back up to 7 days per conversation so a pause does not drop anything from review. During review the digital life considers people and experiences worth remembering, misunderstandings and outstanding promises, and whether to change how it relates to others.
+
+`memory.revisitBatch` (default `4`, `0` disables) sets how many old experiences it goes back over at a time. An interrupted review or revisit stays due and is tried again after ten minutes; what was already saved stays.
+
+### Recognizing someone across accounts
+
+The digital life can connect two accounts it has seen take part with `link_person`, and correct a mistake with `unlink_person`. A name or account ID mentioned in a message does not count as having seen the account. Linked accounts share impressions and recall right away. A private conversation stays private even when the same person is in a group.
+
+Under **Memories → People & impressions**, open a person to see direct and indirect links, or run `npm start -- person list` to see pairs and groups. To undo a direct link, use **Unlink** or `npm start -- person unlink <refA> <refB>`. If another path still connects the accounts, they keep sharing impressions; removing the last path separates them without rewriting their memories.
+
+### Replaying memory
+
+`replay` asks of past moments what memory a thought would have had in view, with the memories held at that moment and the code a thought runs now. It only reads the database and can run beside the daemon. It embeds only the messages of the cases and keeps those vectors in `<cases>.vectors.json`.
+
+```sh
+npm start -- replay data/eval/cases.json --config config.json
+```
+
+The cases file is a JSON array kept with your private data. Each case has an `id`; `triggers`, the event IDs the thought observed; and `gold`, the IDs of memories, in any version, that say what the moment needed. Leave `gold` empty when no memory held then said it. `query` is what a deliberate search would have asked, `did` is what the digital life actually did (`used`, `missed`, `wrong`), and `where` and `note` are yours. Read a memory before naming it as gold: citing an event does not mean it says what happened there.
+
+Each case comes out as `supplied` (came with the thought as development), `recalled` (came to mind by itself), `listed` (its title came with the thought, one read away), `findable` (only a deliberate search finds it), `missed` (held, but neither reaches it), or `unrecorded`. The report gives IDs, counts, similarities, and ranks, and nothing a memory or message says.
+
+## Autonomous life and limits
+
+### Autonomous life (`life`)
+
+Switch autonomous life on or off under **Manage → Overview**, or with `life on` and `life off`. A new database starts with it on; `life.enabled` only sets that initial state. **Configuration → Autonomous life** controls fictional daily life, whether to offer free time when chats go quiet, and how many free-time wakes happen per day (default 8). The scheduler picks the times, using the quiet and gap intervals in `life.freeTime`.
+
+The first life wake of the day shows the date, weekday, holiday cues, and commitments due within 48 hours, and invites the digital life to sketch two or three plans. Recent plans help it notice repetitive routines. It decides when to write a diary entry. Fictional experiences and notes are flagged and can be filtered in Memories.
+
+With `rest: true` on `schedule_activity`, it puts off free-time wakes and unaddressed group chat. An optional `watch` for people, conversations, or keywords lets a matching event wake it early with the messages it missed ([ADR-0016](adr/0016-hold-group-chat-while-resting.md)).
+
+After a mention, reply, poke, or `watch` match, it can follow ordinary messages in that group, channel, or thread without being mentioned again. It can go back to sleep with `resume_rest`, on its own or with a goodnight message. Otherwise each conversation goes quiet for it after five minutes without its participation. The original wake time and watch cues stay. To get up early, it ends the plan with `finish_activity`.
+
+`life.calendarMarkers` chooses the holiday cues for the first life wake, independently of interface language: `default` and `cn` include international and Chinese holidays, `international` only international ones, and `none` leaves them out. The date and weekday still follow `timeZone`.
+
+### Limits (`limits`)
+
+Set limits under `limits` or **Configuration → Advanced → Pace and limits**. By default there is no daily call limit, hourly action limit, or whole-thought time limit. The [configuration reference](configuration.md) lists every key and its default. This is what happens when a limit is reached:
+
+- `modelCallsPerDay`: thinking stops until 00:00 in `timeZone`. Compaction and memory review count too. Messages are still received and wait.
+- `actionsPerHour`: further external actions within the hour are refused, and the digital life is told.
+- `runTimeoutMs`: the current call stops. Completed turns and action receipts stay, and only messages still awaiting a decision come back. A review keeps what it has read and saved.
+- `modelIdleTimeoutMs` (2 minutes): the wait starts before the first byte, includes provider retries, and restarts with each chunk, so a response that keeps streaming is never cut off by it. Neither `maxRetries` nor `compaction.retries` retries an idle timeout.
+- `toolTimeoutMs` (5 minutes for each app tool call, including calls it makes to other apps): the thought continues. An action that was sent but not confirmed stays unknown until a receipt arrives or you verify it, so check before retrying. Background drawing continues.
+- `maxTurnsPerRun` (16): each thought or review has its own allowance, which retries and foreground summaries also use. On its last call, if there is room, a thought is reminded to send any reply now; that call's tools still run, and their receipts stay.
+
+A thought starts once a chat has been quiet for `debounceMs`, and waits no longer than `maxDelayMs`. Raising `groupDebounceMs` and `groupMaxDelayMs` (to `8000` and `20000`, say) batches unaddressed group chatter while private chats and mentions stay quick.
+
+### Conversation policies (`policies`)
+
+Optional `policies` limit thinking and outgoing actions per conversation without muting perception ([ADR-0011](adr/0011-perceive-all-snowluma-push-events.md), [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)):
+
+- `policies.conversations` maps conversation refs, four-part wildcards (`qq:123:group:*`), conversation types (`group`, `private`, `channel`, `thread`), or `*` to `"normal"`, `"addressed-only"`, or `"observe-only"`; the most specific rule wins. Messages in limited chats are still received and stored. Unaddressed messages do not wake a thought, and outgoing social actions in `observe-only` chats are refused with a policy message.
+- `policies.ignoredActors` lists person refs, such as a noisy bot `"qq:user:2854196310"`, whose messages are stored without waking a thought.
+
+## Persona and system prompt
+
+`persona.md` describes the digital life's identity, world, personality, and initial preferences. Edit it under **Persona & prompt → Core persona** or in a text editor. The example personas ([English](../persona.example.md) · [Chinese](../persona.example.zh.md)) are complete characters you can edit; their preferences are a starting point that can develop through experience. Apps add their own platform guidance, so it does not belong in the persona.
+
+Under **Persona & prompt → Behavior**, describe how the digital life should take part in conversations. Saving writes `systemPolicyFile`, which replaces the [default behavior preferences](../src/prompts/kernel/policy.default.md), while the [kernel protocol](../src/prompts/kernel/protocol.md) keeps updating with the program. To write the file by hand, use a separate nonempty UTF-8 file outside app data, distinct from the persona, credentials, database, and full template.
+
+A configured `systemPromptFile` (full template) takes precedence, and the page shows it read-only. **Disable full template** returns to your behavior preferences or the defaults and keeps the file. Both files must be readable when both are set. A hand-maintained template needs `{{persona}}` and a line containing only `<!-- current-context -->`. Credential files are refused as persona, preferences, or template, even when renamed or linked.
+
+Restart the daemon to apply changes. A change to the effective instructions starts a fresh working context; long-term memory stays.
+
+### Starter templates and character cards
+
+Buttons on **Persona & prompt → Core persona** load or export a character:
+
+- **Starter templates** previews the bundled characters in English and Chinese.
+- **Import card** reads PNG, JSON, CHARX, and `.qiuyue-persona.json` files up to 10 MiB. **Adapt for peer chat** replaces `{{char}}` and `{{user}}` with the character's name and "the other person" and removes `*action*` narration from examples. **Include lorebook summary** adds the enabled world notes as static text. Opening messages, greetings, and the card's own system prompts and scripts are left out, and the dialog says what was removed.
+- **Export persona pack** saves the saved persona as JSON or as an adoption card (PNG). Memories and history are not included, and export is refused while the text contains credentials or account IDs.
+
+Templates and imports only fill the editor: choose **Load into editor**, check the text, then **Review and save…**. The display name does not change; set it under Configuration.
+
+## Apps
+
+Five apps are built in (`drawing`, `gallery`, `web-reader`, `web-search`, and `workspace`); the others install from **Apps → App marketplace** or with `apps install`. Configure them on the Apps page or under `apps` in `config.json`. See [Apps](apps.md) for configuration, tool naming, permissions, and App SDK authoring, and [Online life](online-life.md) for Bilibili, Xiaohongshu, RSS, YouTube, Music, and Voice TTS. Chat and bridge packages have their own guides: [Local Chat](../packages/local-chat/README.md), [Discord](../packages/discord/README.md), [Telegram](../packages/telegram/README.md), [QQ Bot](../packages/qq-bot/README.md), and [MCP bridge](../packages/mcp-bridge/README.md).
+
+## Terminal management
+
+Commands are written as `npm start -- <command> --config config.json`, which needs `npm run build`. `node dist/cli.js <command>` does the same, `npm run dev -- <command>` runs the sources without building, and `qiuyue <command>` works once the built CLI is linked (`npm link`). `npm start -- help` lists every command.
+
+| Command | Purpose |
+| --- | --- |
+| `run` / `webui` / `tui` | Start the daemon, the [management page](#management-page), or the [live view](#live-view) |
+| `validate` | Check configuration, apps, models, and credentials offline |
+| `status` / `logs` / `health` | See continuing state, live or past logs, or runtime, memory, and app health |
+| `pause` / `resume` · `life on` / `life off` | Pause or resume thinking · switch autonomous life |
+| `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | See kernel tasks, queues, rest status, and app jobs, or cancel a running task |
+| `actions unknown` / `actions show <ID>` | List unconfirmed actions or inspect one receipt. Health reports show only their count, and a missing receipt alone does not mark the instance unhealthy. |
+| `actions resolve <ID> --status <success\|failed>` | Record an outcome you have verified, without resending. A reason code and note are optional. Leave unconfirmed actions open. |
+| `events quarantined` · `events retry <ID>` / `events dismiss <ID>` | List quarantined events with redacted previews · try one again or drop it |
+| `apps list` / `apps status` / `apps jobs` · `apps reload [ID\|all]` | Inspect app instances, pending changes, and background jobs · hot-reload between thoughts |
+| `apps install <source...>` / `apps upgrade [ID\|all]` / `apps remove <ID>` | Install from first-party IDs, directories, `.tgz` archives, or Git URLs; upgrade; or remove code while keeping `data/apps/` and history |
+| `apps packages` | List installed packages (with integrity checks) and available first-party ones |
+| `auth openai login\|status\|logout` | [ChatGPT sign-in](#sign-in-with-chatgpt) |
+| `models [provider]` · `models probe` / `models eval` | List built-in models · [check a model](#custom-endpoints) |
+| `memory search <query>` / `memory show <ID>` | Search memories and notes, or inspect one with its sources |
+| `memory weaken\|retire\|restore <ID...>` · `memory correct <ID> <content>` | [Manage memories](#how-memories-fade) |
+| `person link\|unlink\|list` | [Link accounts of one person](#recognizing-someone-across-accounts) |
+| `replay <cases.json>` | [Replay memory](#replaying-memory) |
+| `backup` / `backup inspect` / `restore` | [Back up, verify, and restore](#life-snapshot-backup-and-offline-restore) |
+| `vault status\|export\|import\|enable\|switch` | [Credential vault](#credential-vault) |
+| `service install\|status\|uninstall` | [Unattended Linux startup](#unattended-linux-startup) |
+
+Restart the daemon after changing core configuration or apps that need a restart (`qq-bot`, `telegram`, `discord`).
+
+### Running commands under Docker
+
+Inside the image, run the CLI as `node dist/cli.js` with the configuration at `/data/config.json`:
+
+```sh
+# One-command installer
+docker exec qiuyue node dist/cli.js health --config /data/config.json
+# Docker Compose
+docker compose exec qiuyue-daemon node dist/cli.js health --config /data/config.json
+```
+
+Add `-it` to `docker exec` for commands that ask for input, such as ChatGPT sign-in. `restore` needs the daemon stopped. With Compose, stop the services and run it in a one-off container, previewing with `--dry-run` before repeating with `--yes`:
+
+```sh
+docker compose stop qiuyue-webui qiuyue-daemon
+docker compose run --rm --no-deps qiuyue-daemon restore /data/data/backups/<snapshot-dir> --dry-run --config /data/config.json
+docker compose run --rm --no-deps qiuyue-daemon restore /data/data/backups/<snapshot-dir> --yes --config /data/config.json
+docker compose up -d
+```
+
+With the one-command installer, restore under **Manage → Backup & restore** instead.
+
+### Live view
+
+```sh
+npm start -- tui --config config.json
+```
+
+Exiting the live view does not stop the daemon. Conversations come first: received messages and external actions stay visible after a run ends, while tool activity and model output expand on demand. Model output is labeled "not sent to a conversation", and message actions show sent, awaiting receipt, failed, or unknown. Long messages preview eight lines. Connection and pause status stay at the top, current activity and context usage at the bottom. Events not yet given to the model appear separately. Two minutes without output shows "Waiting longer than usual", which is not a confirmed stall.
+
+Use `Alt↑↓` to select records, `Tab` to expand details, and `/details` for full records and streaming telemetry. `/filter errors` shows failures and unknown outcomes; `/filter all` clears it. Type `/` to browse commands, `↑↓` to select, `Tab` to fill the input, and Enter to run. `Esc` closes suggestions, status, or help without clearing the input. `/status` shows call and action counts.
+
+`logs --follow` streams the same events as JSON lines, including phase changes (`kind: "embodiment"`: `idle`, `thinking`, `acting`, `resting`, `paused`, `reviewing`) for other clients to consume.
+
+## Management page
+
+```sh
+npm start -- webui --config config.json
+```
+
+The management page runs apart from the daemon and never executes external app code ([ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)). It stays up while the daemon restarts and still opens when the configuration needs repair. The top bar holds the daily pages: **Now**, **Conversations**, **Life chronicle**, **Gallery**, **Memories**, and **Apps**. **Manage** opens **Overview**, **Models & keys**, **Persona & prompt**, **Configuration**, **Usage & cost**, **Health & evaluation**, and **Backup & restore**. Chat messages are social requests; pause and resume thinking under **Manage → Overview** ([ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)).
+
+- **Access:** it listens on `webui.host`:`webui.port` (default `127.0.0.1:8848`). From another machine, use an SSH tunnel such as `ssh -L 8848:127.0.0.1:8848 <server>`. Sign in with the value, not the name, of the credential named by `webui.tokenEnv` (default `WEBUI_TOKEN`). Without one, each start prints a temporary token in the terminal or service log. Tokens in URL query strings are not accepted. The desktop app signs in on its own.
+- **Memories → Habits & practices** lists personal habits and shared practices. Select a conversation to see its own first; **Global** entries below stay collapsed unless a search matches them. **View in life chronicle** shows when an entry formed or changed. Restore retired entries under **All memories → Historical**.
+- **Configuration:** search by label or field name. Durations accept milliseconds, seconds, minutes, or hours. Apply raw JSON to the draft before reviewing and saving. If the file changed elsewhere, keep your draft to compare or discard it and load the latest.
+- **Usage & cost** shows usage for today (in the configured time zone), 24 hours, 7 days, or 30 days. **Health & evaluation** lists app health, kernel tasks (you can cancel a thought, review, or compaction), unconfirmed actions, and quarantined messages. Its **Evaluation & history** tab runs the main or review cases; **Choose model & settings** tries another model without changing the saved assignment. Evaluations send real model requests for simulated chats. History and replay drafts are in `data/webui/eval-history.json` and `data/webui/replay-drafts.json`.
+- **Saving:** each save checks the configuration the way the daemon loads it, refuses a file that changed since the page read it, and keeps earlier versions of configuration, persona, and behavior preferences under `data/webui/history`. Credentials keep no value history, only the names, times, and kinds of the latest 100 changes. **Hot-reload** under **Apps → Apps & accounts** applies settings for supported apps; `qq-bot`, `telegram`, `discord`, and core settings apply when the daemon restarts. Check the effect on the working context before saving.
+- **Behavior** previews the assembled prompt with known secrets masked. The first save normally creates `system-policy.md` beside the configuration, leaving an existing file with that name alone.
+- **Restarts:** set `webui.service` to the daemon's systemd user unit, such as `qiuyue-digital-life.service`, to start, stop, and restart it from the page. A restart can wait until no thought or memory review is running.
+- **Logs:** **Manage → Overview → Logs & trace → View raw log** shows up to 300 log lines and 80 trace entries with sensitive fields masked. The desktop app and `webui --managed` write daemon output to `runtime.log` beside the database. If you start the daemon yourself, redirect it there, for example `npm start -- run --config config.json >> data/runtime.log 2>&1`. Trace entries come from the database and are there even when the log file is empty.
+- **Credentials:** the page finds the credential names used by models, embedding, the management page, and every app instance, and shows masked values and their sources. Values supplied by the environment are read-only; new values go only to `credentialsFile`. Connection tests read the latest files. After changing an app's credential, hot-reload the app. Core credentials, and apps that cannot hot-reload, need a daemon restart; the login token needs a management page restart.
+- **Providers:** endpoints are kept in `data/webui/providers.json`. Choosing one copies its address, API, and key name into the selected model, `embedding`, or `apps.drawing`. The daemon reads only `config.json`.
+- **Appearance** at the top right picks the theme, accent color, and light or dark mode, and is saved in this browser.
+
+### Features that need a local connection
+
+Scanning a QR code to add a bot, **Diagnose**, **Send test message**, DeepSeek sign-in, and DeepSeek balance checks work only over a loopback connection: the page opened at `127.0.0.1`, `localhost`, or `[::1]` on the same machine, or through an SSH tunnel to it. A reverse proxy under another host name is refused.
+
+**Current limitation under Docker:** in the one-command and Compose deployments the container sees a Docker network address rather than loopback, so these are refused even through an SSH tunnel. Instead, enter the AppID and AppSecret or bot token by hand, check the account under **Apps**, and send a message from the chat itself. For DeepSeek, use an API key.
+
+### Connecting bot accounts
+
+- **QQ Bot:** choose **Scan QR** on its card under **Apps → App marketplace**, or in the add-instance dialog, and scan it with mobile QQ. The bot is saved with default settings (WebSocket) and its AppSecret as `QQ_BOT_SECRET_<AppID>`. The code expires after five minutes. Restart the daemon to connect.
+- **Discord and Telegram:** while entering the token, **Diagnose** checks it without saving, including Discord's Message Content permission and Telegram's group privacy mode. Then enter a channel ID or chat_id and choose **Send test message** to send a fixed test line to that chat. Test messages are disabled while paused.
+
+The [package guides](#apps) describe manual setup.
+
+### Private chat
+
+Open the pinned Local Chat thread in **Conversations**. It uses the first enabled Local Chat instance and its default sender, and **Mini Chat** in the tray and linked browsers use the same identity. Up to 200 recent visible messages are shown, with text, images, drawings, and voice playback. You can leave messages while paused; offline, only saved history is available.
+
+- Turn on **Private message alerts** under **Desk companion and alerts** in the main window, or **Message alerts** in supported browsers. Only new replies in the primary private chat alert you, without names or message text. Turn it on again after reopening the page.
+- **Gallery → Shared works** shows drawings confirmed as shared in that chat, each with the photos, earlier drawings, and messages it refers to (up to 24 works with 12 entries each). Missing or unverifiable sources are left out.
+- **Life chronicle → Past seven days** reviews recent activity, catches up on highlights, or makes a share card.
+
+#### Connect another browser you own
+
+A linked browser can read your primary private chat and shared works and send messages as you. Only connect devices you control.
+
+1. Under **Apps → Apps & accounts**, choose **Link browser** on the primary Local Chat card. Name the device and create a one-time code. It expires after five minutes, and a new code replaces the old one.
+2. Open `/chat` in a separate browser profile without operator access and enter the code. The service listens locally by default; for a second machine, use a secure tunnel and the forwarded address. Keep the management page off the public internet.
+3. Disconnect in the chat window or revoke access under **Linked browsers**. Up to eight browsers can connect, for up to 24 hours. Restarting the management service or restoring a snapshot clears access, and you reconnect after changing the primary chat or identity. Signing in to the management page separately gives that browser operator access.
+
+#### Set up group participation
+
+Under **Apps → Apps & accounts**, choose **Group participation** on a chat account's row to see its conversations. To see all accounts, or to set a rule before connecting one, choose **Group participation** at the top of **Apps** or under **Configuration → Conversation policies**.
+
+Pick a recent group, channel, or thread, or enter the reference the app gives. The illustrated chat stays local. Review the rule, confirm the save, and follow the activation instructions before joining the group on its platform. Every mode receives and stores messages, and the selected model may process them remotely. **Wake when addressed** still allows speaking up unprompted; **Observe only** blocks outgoing social actions. See [conversation policies](#conversation-policies-policies).
+
+### Model pricing
+
+Open **Usage & cost → Pricing rates** and choose **Fill missing rates** for the selected time window, or **Fetch rate** for one model. The page asks the provider's `/models` listing for OpenRouter `pricing` or LiteLLM `model_info` rates, and otherwise downloads the [OpenRouter catalog](https://openrouter.ai/docs/guides/overview/models) without credentials and matches model IDs locally.
+
+These USD base rates may differ from your bill. Missing cache read or write rates are filled with 0, which you can edit. Existing rates are replaced only after you confirm. Check the amounts per million tokens and choose **Save rates** to update local estimates. Enter other currencies by hand.
+
+### Gallery
+
+**Gallery** in the top bar holds generated images, with search, dates, origins, tags, favorites, archives, downloads, and deletion. An image is saved with its origin as soon as it is generated, whether or not it is shared. Archiving can be undone; deleting permanently removes the original, thumbnail, and search entry, keeping only a deletion marker. Browsing and downloading work with the daemon stopped; editing needs the daemon and the `gallery` app. Only works recorded in the catalog appear; loose image files are not imported.
+
+The digital life uses `search_drawings`, `view_drawing`, and `update_drawing` (with `reference: true` for reusable character sheets or style anchors) and can attach a saved `drawing:<uuid>` to any app tool that takes images. Semantic search uses the embedding endpoint and falls back to keywords. `gallery` is on by default and keeps working when `drawing` is off; `apps.gallery: false` turns off its tools and indexing without deleting works. It shares the drawing directory unless `apps.gallery.settings.dir` says otherwise; apply changes with `apps reload gallery`.
+
+## Diagnostics and troubleshooting
+
+### Troubleshooting
+
+1. Run `validate` to check configuration, apps, models, and credentials without starting anything. The management page still opens a broken configuration so you can repair it.
+2. Run `health`, or open **Manage → Health & evaluation**, and [read the verdict](#reading-health-diagnostics).
+3. Read the logs: **Manage → Overview → Logs & trace → View raw log**, `logs --follow`, or with Compose `docker compose logs qiuyue-daemon`.
+4. For model errors, choose **Send a test request** or **Probe capabilities** under **Models & keys**, or run `models probe`.
+5. To report a problem, choose **Manage → Overview → Copy redacted diagnostics** and paste the result into your issue. It holds the app, OS, and Node versions, service state, whether the configuration is valid, the main model's provider and ID, enabled app IDs, and the time, source, and category of recent errors. It contains no message text, settings, or file paths.
+
+### Reading health diagnostics
+
+The `health` command and **Health & evaluation** share an overall `status` and a list of `issues` ordered by severity. Only `bad` sets `ok` to `false`. The running daemon gives the live verdict; offline checks cover only what the database shows.
+
+- **Bad** covers database access failures, two consecutive SQLite failures saving memories, an unavailable main model, a failed essential app, or a stalled queue. A stall needs an eligible event waiting at least five minutes with no dispatch in that time; longer batching limits extend it. Group chat held during rest does not count, but private messages, direct addresses, and watch matches do. Pauses, retries, and daily budget waits suppress stall alerts.
+- **Warn** covers automatic retries, an exhausted daily budget, nonessential app failures, quarantined messages, and active memories whose indexing was rejected or repeatedly failed within an hour. Repeated writes over the same scope limit within an hour also warn until a write succeeds or space is freed.
+- **OK** can still show pending events, unconfirmed actions, nearly full scopes, experiences never recalled, and past errors. Their counts alone never warn.
+
+### When thinking stops
+
+Check `health` in `status` or `tasks`. New messages keep arriving during a wait. `resumesAt` is a Unix timestamp in milliseconds when an automatic retry is scheduled.
+
+- **Model unavailable** (`model_unavailable`): check the key, permissions, endpoint, and model name, or sign in again for an account sign-in. A corrected main model or effective key in the same profile takes effect automatically after an access failure; an environment variable takes precedence over a saved key. Use `resume` to try again with unchanged settings.
+- **Retrying** (`retrying`): thinking waits until the provider's deadline, or about 30 seconds, doubling to at most 15 minutes. `resume` clears a local wait; subscription cooldowns still apply.
+- **Daily limit reached** (`budget_exhausted`): lasts until midnight in `timeZone`.
+
+After a refused input, a timeout, or an unexplained failure, each affected message is retried on its own. A second failure quarantines it so other conversations can continue. `health.quarantined` counts these messages even when the state is `ok`, and they survive restarts. Retry puts one back in the queue; dismiss skips it without marking it as perceived. Use **Health & evaluation**, or `events retry <ID>` and `events dismiss <ID>`.
+
+If different messages keep failing on their own, check the model or gateway. `resume` ends the local wait and continues the queue. Restarting, changing a key, or resuming leaves quarantined messages in place. When a fresh working context resolves a rejection, only the previous affected message is retried. See [ADR-0038](adr/0038-recover-attention-and-quarantine-failing-events.md).
+
+## Life Snapshot backup and offline restore
+
+`backup` is safe to run while the daemon is running. It writes a **Life Snapshot v2** directory under `data/backups/` beside the configuration (or `--out <dir>`). It holds `manifest.json`, `life.sqlite`, `config.json`, the persona, behavior preference, and full template files, `drawings/`, each app instance's data in `apps-data/`, and an inventory of installed apps. `--keep <N>` keeps only the newest N. **Manage → Backup & restore** creates and inspects snapshots too.
+
+Snapshots leave out the credential files named by both the running and on-disk configurations; retry if the configuration changes during a backup. Use `apiKeyEnv` for model authentication: validation and backup reject common sensitive headers such as `Authorization`, `X-Api-Key`, and `Cookie`. Keep secrets out of custom headers, other settings, and app data, and treat snapshots as private.
+
+```sh
+npm start -- backup --keep 5 --config config.json
+npm start -- backup inspect data/backups/<snapshot-dir> --config config.json
+# Stop the daemon first, preview the plan, then apply it with --yes:
+npm start -- restore data/backups/<snapshot-dir> --dry-run --config config.json
+npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
+```
+
+`restore` only previews unless you pass `--yes`. It checks the snapshot's integrity before touching disk, refuses to run while a daemon holds the database, makes a `pre-restore-*` safety backup of existing files, replaces the database (removing stale `-wal`/`-shm` files) and checks it again, lists apps the restored configuration uses that are not installed, and never overwrites or deletes `credentialsFile`. It reads version 2 snapshots that record their source platform.
+
+While a restore runs, startup and offline writes are refused; retry once it finishes. If a crash leaves `<database>.restore.lock`, check the recorded process and the database, and remove the lock only when nothing is running.
+
+In the management page, stop the daemon, wait for the stop to finish, then preview and confirm under **Manage → Backup & restore**. A separate local process checks and restores each snapshot, and the page reconnects to the restored database afterwards. If asked, quit and reopen the management page or desktop app. If the result is uncertain, check the files and the safety backup before retrying.
+
+**Policy, templates, and moving between systems:**
+
+- A snapshot includes behavior preferences (`system-policy/<filename>`, with a checksum) and the full template named by `systemPromptFile`. A missing file, a checksum mismatch, or conflicting destinations stop the restore before anything is replaced. If a snapshot lacks the template, recover the file on the source and back up again.
+- Before restoring, replace a missing or empty policy or template at the destination. If one path is the policy in one configuration and the template in the other, use separate paths and preview again so the safety backup stays restorable.
+- To move between operating systems, use forward-slash paths relative to the configuration directory. Unambiguous Windows relative paths are converted; absolute, escaping, or ambiguous paths are rejected.
+- Preview and confirmation both check the destination control endpoint. If it is busy, find which configuration owns it.
 
 ## Kernel settings, credentials, and interface language
 
-`credentials.example.json` starts with an empty `"credentials": {}` object. Add only the credentials used by features you enable—for example your model credential (`model.apiKeyEnv`, such as `OPENAI_API_KEY`, `MODEL_API_KEY`, or a custom provider key), platform tokens for enabled chat apps (`DISCORD_BOT_TOKEN`, `TELEGRAM_BOT_TOKEN`, `QQ_BOT_SECRET`), a search provider key if you enable `apps["web-search"]`, and an optional `WEBUI_TOKEN` when running standalone WebUI (the desktop app manages its own per-launch session token automatically). Keep `version` and `changes` as in the example. `credentialsFile` defaults to `credentials.json` beside the configuration; set an absolute path to keep it outside the checkout. In legacy mode this is a plaintext file with `0600` permissions on POSIX. Use WebUI to edit an encrypted vault. Credentials come from external environment variables first, then this file. An empty external variable or a `null` file entry explicitly disables that credential; disabled or unused file entries can also be removed from the Credentials page. `apiKeyEnv` (on models and `embedding`), per-instance `tokenEnv` on `apps.<instanceId>`, and optional app-schema `credential: true` fields (such as `searchKeyEnv`) are credential names, never secret values. `.env` files are not read. In `config.json`, optionally set `identity.name` to display your resident digital life's name in the TUI and WebUI chrome separately from the Qiuyue OS platform label. Set `uiLanguage` to `zh` for Chinese.
+`credentials.example.json` starts with an empty `credentials` object. Add only what you use: your model credential (`model.apiKeyEnv`, such as `MODEL_API_KEY`), chat platform tokens (`DISCORD_BOT_TOKEN`, `TELEGRAM_BOT_TOKEN`, `QQ_BOT_SECRET`), a search key if you enable `apps["web-search"]`, and optionally `WEBUI_TOKEN` for a standalone management page (the desktop app creates its own). Keep `version` and `changes` as in the example.
 
-By default, Qiuyue OS reads the host computer’s time zone at startup and falls back to UTC if it cannot detect one. Under **Configuration → Identity & language**, search for an IANA time zone to set `timeZone` or select **System** to remove the override. This setting controls chat timestamps, daily call budgets and calendar cues. Restart the daemon and viewers after changing these settings.
+Settings such as `apiKeyEnv`, `tokenEnv`, and app fields marked `credential: true` hold credential names, never secret values. An environment variable takes precedence over the file; an empty variable or a `null` entry disables the credential, and unused entries can be removed on the Credentials page. `.env` files are not read. `credentialsFile` defaults to `credentials.json` beside the configuration; set an absolute path to keep it elsewhere, and keep the old file private if you move it. Without a vault it is plaintext, with `0600` permissions on POSIX; edit an encrypted one in the management page.
+
+`identity.name` is the name shown in the terminal and web interfaces, and `uiLanguage: "zh"` selects Chinese. The time zone is read from the computer at startup (UTC if unknown); fix it with `timeZone`, or under **Configuration → Identity & language** (choose **System** to remove it). It sets chat timestamps, daily call limits, and calendar cues. Restart the daemon and viewers after changing these.
 
 ### Credential vault
 
@@ -33,435 +502,43 @@ node dist/cli.js vault enable --config config.json --provider system
 
 Choose one provider on creation.
 
-- `system` uses the current Windows user's DPAPI, macOS Keychain or Linux Secret Service. Use the same OS account and an unlocked login keyring. If the keyring is unavailable, choose another provider before migrating.
-- `password` prompts on startup. For unattended CLI input, `--password-stdin` reads a line from a pipe for each required password. Export and import read the vault password first when needed, then the archive password. Keep passwords out of arguments, environment variables and shell history.
-- `file` uses the absolute path in `QIUYUE_VAULT_KEY_FILE`. Supply the same key to the daemon, WebUI and CLI. Keep the private file outside the profile and credentials directories. Generate it **once** and protect a separate recovery copy. The file holds 32 random bytes as 64 hex digits. For example, in a separate private directory run `(umask 077 && set -C && openssl rand -hex 32 > qiuyue-vault.key)`. Set `QIUYUE_VAULT_KEY_FILE` to the resulting absolute path. An empty installation can initialize automatically. Existing secrets require `vault enable --provider file`.
+- `system` uses the current Windows user's DPAPI, macOS Keychain, or Linux Secret Service. Use the same OS account and an unlocked login keyring. If the keyring is unavailable, choose another provider before migrating.
+- `password` prompts on startup. For unattended CLI input, `--password-stdin` reads a line from a pipe for each required password. Export and import read the vault password first when needed, then the archive password. Keep passwords out of arguments, environment variables, and shell history.
+- `file` uses the absolute path in `QIUYUE_VAULT_KEY_FILE`. Supply the same key to the daemon, management page, and CLI. Keep the private file outside the profile and credentials directories. Generate it **once** and protect a separate recovery copy. The file holds 32 random bytes as 64 hex digits; for example, in a separate private directory run `(umask 077 && set -C && openssl rand -hex 32 > qiuyue-vault.key)` and set `QIUYUE_VAULT_KEY_FILE` to its absolute path. An empty installation can initialize automatically. Existing secrets require `vault enable --provider file`.
 
-**Recovery and transfer.** Keep `credentials.vault.json`, the configured primary file (normally `credentials.json`, including DeepSeek) and `credentials.oauth.json` when present together. On Linux and macOS restore owner-only permissions (`chmod 600`) after copying. Never edit encrypted JSON by hand. If interrupted during publication, repeat `vault enable` with the original provider. If a file changed in the meantime, recover the matching originals first. Use `vault status` to check for a pending operation. Its `unlocked` field describes only the current CLI process.
+**Recovery and transfer.** Keep `credentials.vault.json`, the configured primary file (normally `credentials.json`, including DeepSeek), and `credentials.oauth.json` when present together. On Linux and macOS restore owner-only permissions (`chmod 600`) after copying. Never edit encrypted JSON by hand. If interrupted during publication, repeat `vault enable` with the original provider. If a file changed in the meantime, recover the matching originals first. Use `vault status` to check for a pending operation; its `unlocked` field describes only the current CLI process.
 
-Life Snapshots omit the vault and `.qvault` exports. To change computers, export to a new archive, enable an empty vault at the destination and run `node dist/cli.js vault import transfer.qvault --config config.json` there. The archive includes stored sign-ins and excludes environment-only credentials. Stop using the old installation before using transferred sign-ins because refresh tokens can rotate. A fresh sign-in may be required. Losing the original key or password requires a separate archive or new credentials. Migration does not erase plaintext copies in older backups.
+Life Snapshots omit the vault and `.qvault` exports. To change computers, export to a new archive, enable an empty vault at the destination, and run `node dist/cli.js vault import transfer.qvault --config config.json` there. The archive includes stored sign-ins and excludes environment-only credentials. Stop using the old installation before using transferred sign-ins because refresh tokens can rotate; a fresh sign-in may be required. Losing the original key or password requires a separate archive or new credentials. Migration does not erase plaintext copies in older backups.
 
 ### Unattended Linux startup
 
-Use a built checkout with a configured model, a reachable systemd user manager (247 or later) and files available before login. If your home directory requires a login to unlock, use desktop login startup instead. Turn off the desktop login item and quit the desktop client before handing the same profile to systemd. Stop any previous daemon and management page. Retire old manual units for this profile and clear their `webui.service` setting. The installer leaves custom units untouched.
+Use a built checkout with a configured model, a reachable systemd user manager (247 or later), and files available before login. If your home directory requires a login to unlock, use desktop login startup instead. Turn off the desktop login item and quit the desktop client before handing the same profile to systemd. Stop any previous daemon and management page. Retire old manual units for this profile and clear their `webui.service` setting. The installer leaves custom units untouched.
 
 ```sh
 node dist/cli.js service install --autostart --config config.json
 node dist/cli.js service status --config config.json
 ```
 
-With the built CLI on your PATH (for example, after `npm link` in the built checkout), the first command is also available as `qiuyue service install --autostart`. Use `--dry-run` to preview the unit names and proposed key handling without changing files, enabling units or opening the login keyring.
+With the built CLI linked, the first command is also `qiuyue service install --autostart`. Use `--dry-run` to preview the unit names and proposed key handling without changing files, enabling units, or opening the login keyring.
 
-Installation may migrate existing credentials. For a password vault enter the current password, or use `--password-stdin` with a pipe. For a system vault, install from a session that can unlock the original keyring. Before enabling unattended startup, save model credentials in the profile. The installer does not copy shell secrets. It generates a private key under `$XDG_CONFIG_HOME/qiuyue-os/vault-keys/<vault-id>/qiuyue-vault.key` (normally under `~/.config`), or reuses your configured permanent key file. Keep the key separate from the profile and back up credentials independently.
+Installation may migrate existing credentials. For a password vault enter the current password, or use `--password-stdin` with a pipe. For a system vault, install from a session that can unlock the original keyring. Before enabling unattended startup, save model credentials in the profile; the installer does not copy shell secrets. It generates a private key under `$XDG_CONFIG_HOME/qiuyue-os/vault-keys/<vault-id>/qiuyue-vault.key` (normally under `~/.config`), or reuses your configured permanent key file. Keep the key separate from the profile and back up credentials independently.
 
-`--autostart` enables both units and, if needed, user lingering for this Linux account. Lingering keeps the user manager available after logout and starts it at boot. Without the flag, installation preserves existing enablement. To run immediately use the `start` command printed by the installer. Use `journalctl --user -u <webui-unit>` for the startup login instructions. `service status` shows whether both units are enabled, the account has lingering enabled and the installed key can unlock the vault. After changing Node or moving the runtime, stop both units and repeat installation. If lingering could not be enabled, check loginctl permissions and repeat the command. To remove the units, stop both with `systemctl --user stop <daemon-unit> <webui-unit>` and run `node dist/cli.js service uninstall --config config.json`. Your profile, key file and account-wide lingering setting are retained.
+`--autostart` enables both units and, if needed, user lingering for this Linux account, which keeps the user manager available after logout and starts it at boot. Without the flag, installation preserves existing enablement. To run immediately, use the `start` command the installer prints. Use `journalctl --user -u <webui-unit>` for the startup login instructions. `service status` shows whether both units are enabled, the account has lingering enabled, and the installed key can unlock the vault. After changing Node or moving the runtime, stop both units and repeat installation. If lingering could not be enabled, check loginctl permissions and repeat the command. To remove the units, stop both with `systemctl --user stop <daemon-unit> <webui-unit>` and run `node dist/cli.js service uninstall --config config.json`. Your profile, key file, and account-wide lingering setting are retained.
 
-For custom units set `LoadCredential=qiuyue-vault.key:/absolute/path/to/key` on both services. Qiuyue reads the named file under `$CREDENTIALS_DIRECTORY`. An explicit `QIUYUE_VAULT_KEY_FILE` takes priority. The installed pair clears that override and uses its own unit binding, independent of the portable configuration.
+For custom units, set `LoadCredential=qiuyue-vault.key:/absolute/path/to/key` on both services. Qiuyue reads the named file under `$CREDENTIALS_DIRECTORY`; an explicit `QIUYUE_VAULT_KEY_FILE` takes priority. The installed pair clears that override and uses its own unit binding, independent of the portable configuration.
 
 ### Change the vault unlock method
 
-With all writers stopped, use `node dist/cli.js vault switch --provider file --config config.json` or choose `system` or `password`. Uninstall the generated service pair first when switching back to interactive unlock. The source must still be unlockable. File mode can create its own persistent key when switching without an explicit key file. Keep the old key for any earlier copies. If interrupted after publication begins, run `vault enable` for the new provider to finish. A missing key always requires recovery.
+With all writers stopped, run `node dist/cli.js vault switch --provider file --config config.json`, or choose `system` or `password`. Uninstall the generated service pair first when switching back to interactive unlock. The source must still be unlockable. File mode can create its own persistent key when switching without an explicit key file. Keep the old key for any earlier copies. If interrupted after publication begins, run `vault enable` for the new provider to finish. A missing key always requires recovery.
 
 ### Docker key storage
 
-New installs keep the data and the unlock key in separate volumes. The one-command installer uses `qiuyue-data` and `qiuyue-vault`. Compose uses `./docker-data` and a project-scoped `qiuyue-vault` volume. Keep both and preserve the Compose project name. Avoid `docker compose down -v`. Only the offline initializer has a writable key mount. Use a compatible image containing `dist/docker-init.js`, or build from the same checkout. For an externally managed key use [the optional Compose overlay](../docker-compose.vault.yml) in every command with `-f docker-compose.yml -f docker-compose.vault.yml` and set `QIUYUE_VAULT_SECRET_PATH` to the absolute host file readable by UID 1000.
+New installs keep the data and the unlock key in separate volumes. The one-command installer uses `qiuyue-data` and `qiuyue-vault`. Compose uses `./docker-data` and a project-scoped `qiuyue-vault` volume. Keep both and preserve the Compose project name, and avoid `docker compose down -v`. Only the offline initializer has a writable key mount. Use a compatible image containing `dist/docker-init.js`, or build from the same checkout. For an externally managed key, use [the optional Compose overlay](../docker-compose.vault.yml) in every command with `-f docker-compose.yml -f docker-compose.vault.yml` and set `QIUYUE_VAULT_SECRET_PATH` to the absolute path of a host file readable by UID 1000.
 
-An existing plaintext Compose profile does not start until you encrypt it. Back up the profile and credentials first. With the matching new Compose file and image, run the following in the original project.
+A Docker profile that still has plaintext credentials does not start until you encrypt it once; see [Upgrading](upgrading.md#after-you-upgrade). A missing key volume for an encrypted profile must be restored, since running setup again cannot recover the key.
 
-```sh
-docker compose stop qiuyue-webui qiuyue-daemon
-docker compose run --rm --no-deps qiuyue-init migrate
-docker compose up -d
-```
+### Database and socket paths
 
-For the standalone Docker installer, check the container belongs to that installer and uses the original named volumes. Stop and remove only its old container (`docker stop qiuyue && docker rm qiuyue`), keep the volumes, then run `sh website/install.sh en migrate` from a checkout with the matching released image. Supply your previous `QIUYUE_PORT` if customized. A missing key volume for an encrypted profile must be restored. Re-running setup cannot recover the key.
+The absolute `socket` path can be at most 107 UTF-8 bytes on Linux or 103 on macOS. If the configuration directory is deep, set a shorter path in a private directory. Windows named pipes are unaffected.
 
-## Models
-
-Under **Models & keys → Primary**, sign in with DeepSeek or ChatGPT, or choose **Custom endpoint**. The second row offers **Online services** for built-in providers, **Local models** for local servers, and **Custom** to enter the URL and API format or fill them from a saved provider. Review and compaction use the same menu when you select **Configure independently**.
-
-### Sign in with ChatGPT
-
-Run `npm run dev -- auth openai login --config config.json`. The CLI binds `127.0.0.1:1455` before opening the browser. If busy, use `--port 0` for a free port or specify another port. For SSH or Docker, use `--no-browser` with a forwarded loopback port or paste the complete final redirect URL back into the waiting CLI within ten minutes. Keep both URLs private. The host identifier and callback path remain fixed across CLI and WebUI sign-ins. Each attempt has fresh state, nonce and PKCE values. Closing the CLI cancels the attempt.
-
-Use `auth openai status` to list saved registrations. The default login renews the selected registration or retries an incomplete code exchange with a fresh authorization. Use `login --add-account` for a new registration and `login --account <accountId>` to authorize a saved one, even if two labels show the same email. The active account changes only after the [OpenAI identity checks](https://developers.openai.com/siwc/token-sharing-open-source/sign-in/) pass. A signed-in account with `status=plan_disabled` lacks permission to use the plan. Choose `login --reconsent` to ask again explicitly, or configure your own API key. Ordinary sign-in does not force consent. For `reauth_required`, sign in again. No automatic switch to paid API keys occurs.
-
-Before first setup, a new login is tied to the selected configuration path. If a configured profile disappears, a link breaks or an existing credential directory cannot be associated with setup, restore the configuration first. Without a configuration, logout always requires an explicit `--account <accountId>` from that setup. A failed first exchange retains the issued client and callback path. Repeat login with a fresh browser flow. Never reuse an authorization code.
-
-When `status=reauth_required`, check the optional `recovery` field. For `verification_pending`, retry `auth openai login --account <accountId>` to verify the protected replacement without another token request. The ID token is kept privately only while this check is pending. The previous grant is blocked. A verified downgrade leaves plan usage disabled. For `refresh_unknown`, a successful response was interrupted or unusable. Sign in again and check connected apps in ChatGPT Settings. Logout cannot confirm revocation of an unknown replacement. A registration marked `revoking` must finish logout before it can be replaced, including when a different account is active.
-
-Set `model`, `review.model` or `compaction.model` to an available OpenAI model, for example `{"provider":"openai","id":"gpt-4.1","apiKeyEnv":"OPENAI_CHATGPT_OAUTH"}` if that slug is listed for your account. Leave the API key empty. The reserved name permits only `GET /v1/models` and streaming `POST /v1/responses` on `https://api.openai.com`. Restart after changing model configuration. Sign-in and token rotation take effect on the next request.
-
-Request the selected account’s [visible models](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference/) with `POST /api/providers/models`. The `models` array preserves server order. Each entry in `modelEntries` includes the `slug` and `display_name`. Refresh after switching accounts. The built-in catalog alone cannot establish access. For a custom model, provide its capability fields, `api: "openai-responses"` and `baseUrl: "https://api.openai.com/v1"`. Omit nonempty `samplingParams`. Each request uses `stream=true` and `store=false`. Only `response.completed` confirms success. Use separate API keys under other names for embeddings, both rerankers, image generation and edits, or disable those features.
-
-Use `auth openai logout` to stop using the selected session, attempt [remote revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions/) and clear its local tokens. Use `logout --account <accountId>` to sign out a saved registration without switching to it. The registration and host identifier remain for later login. If `revocation=unconfirmed`, disconnect the app in ChatGPT Settings. If interrupted during `revoking`, run logout again.
-
-Profiles sharing a credential directory also share the owner-only `credentials.oauth.json`. Life Snapshots exclude it and its sidecars. After restoring to another host, sign in there. Before upgrading, move any ordinary configuration or credentials named `credentials.oauth.json` or `credentials.oauth.json.*` to a separate path, update references and take a new snapshot. Restore conflicting old snapshots with their original version first. Before rolling back, log out each registration and switch model bindings to independently configured API keys. Older versions cannot read the v2 OAuth file.
-
-Usage marked `billingMode: "subscription"` estimates the equivalent API cost at configured rates or available USD catalog prices. Check [ChatGPT usage](https://chatgpt.com/settings/usage) for actual limits. `quotaUntil` reflects a provider retry hint. `backoffUntil` is a local wait when the provider supplies no time, and `rateLimitUntil` is a separate short rate limit. Use `retryAt` for the latest applicable wait, including an expired token awaiting its refresh window. Times are Unix milliseconds. A retry hint does not predict when a plan resets. One HTTP 401 retry counts as one logical call. A failed stream may still report usage. Estimates prefer configured rates, then an exact OpenAI model match for USD. Capability templates do not supply rates. Unknown estimates are null. No currency conversion is performed. Estimates do not establish an actual charge.
-
-`model.thinkingLevel` controls how much a reasoning model thinks before each turn: `off` (the default), `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. A custom model also needs `model.reasoning` set to `true`. Unsupported thinking levels for a given model are automatically clamped via Pi's model metadata, and `validate` / the management page warn when clamping occurs. Built-in catalog models also accept layered overrides (`baseUrl`, `compat`, `headers`, `thinkingLevelMap`, `thinkingBudgets`, `samplingParams`, `cacheRetention`, `maxRetries`, `maxRetryDelayMs`, `deferredTools`, `mergeConsecutiveUsers`).
-
-`model` runs everyday thinking and actions. Optional `review.model` and `compaction.model` accept the same complete model configuration, including custom endpoint capabilities, credential name, and thinking level. `model` and `review.model` must understand images; `compaction.model` may be text-only (images are downgraded to text placeholders automatically). They share one persona, long-term memory, and continuing state.
-
-Open **Models & keys → Primary → Advanced settings** to adjust sampling. Review follows the primary model until you select **Configure independently** under **Review**. For example, set `model.samplingParams.temperature` to `0.7` and `review.model.samplingParams.temperature` to `0.2` for more consistent reviews. Clearing a field restores the model default. Zero is an explicit value.
-
-OpenAI-compatible Chat Completions and Responses also offer `top_p`. Chat Completions adds `frequency_penalty` and `presence_penalty`. Try changing one parameter at a time and send a test request before saving. Some models restrict sampling, and Anthropic Messages omits temperature during extended thinking. The ChatGPT and DeepSeek sign-in options do not expose sampling controls.
-
-In first-run onboarding and built-in catalog selection, default vision models are chosen strictly from models actually present in the embedded Pi catalog (never fabricating unavailable IDs): `google` defaults to `gemini-helium`, aggregator gateways (`openrouter`, `vercel-ai-gateway`) default to `deepseek/deepseek-v4.1-flash` (`opencode` uses `deepseek-v4.1-flash`), and direct `deepseek` prefers `deepseek-v4.1-flash` when available as a vision model in the catalog and otherwise falls back to `deepseek-flash`.
-
-### Custom endpoints
-
-Custom endpoints support `openai-completions`, `openai-responses`, `anthropic-messages`, Gemini's native `google-generative-ai` API, and Gemini's Interactions API as `google-interactions`. Custom endpoints automatically inherit model-intrinsic metadata from Pi's built-in catalog by matching `model.baseModel`, exact `model.id`, provider-stripped ID, or longest catalog-ID prefix (for example `thinkingLevelMap`, image resize limits, and intrinsic `compat` such as `forceAdaptiveThinking`, `thinkingFormat`, or `requiresReasoningContentOnAssistantMessages`), without assuming gateway-dependent flags like mid-conversation tool additions or strict mode. Explicit fields in `config.json` always take precedence.
-
-The management page offers **Gemini (native)** and **Gemini (Interactions)** for providers and all three model assignments, including model listing, connection tests, and automated capability probing. Run `npm run dev -- models probe [main|review|compaction] --config config.json` (or click **Probe capabilities** on the Models page) to verify connectivity, compaction with thinking off, consecutive user turns, vision, multi-turn tool replay, strict schemas, and mid-conversation tool additions, with one-click application of suggested `compat` and options.
-
-To benchmark cross-model behavior offline (zero external platform side effects and an in-memory database), run `npm run dev -- models eval [main|review] --config config.json` (optionally `--case <id1,id2>` or `--cases <cases.json>`). The built-in `main` suite checks group silence restraint, direct-mention engagement, playful banter without leaking synthetic image-caption prose, burst/single-message style, memory source hygiene, ADR-0008 unknown-outcome caution, ADR-0023 on-demand `find_tools` loading, and ADR-0003 runtime-control boundaries; the `review` suite checks external-evidence enforcement, avoiding hallucinated habits from single teases, source hygiene, and retiring contradicted entries.
-
-For a built-in Gemini model, use provider `google` and a model ID from `npm run dev -- models google` without setting `api`. For a Gemini native custom endpoint, use a complete model object like this, replacing the ID and token limits with those of your model:
-
-```json
-{
-  "provider": "gemini-gateway",
-  "id": "your-gemini-model-id",
-  "api": "google-generative-ai",
-  "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
-  "apiKeyEnv": "GEMINI_API_KEY",
-  "input": ["text", "image"],
-  "contextWindow": 1048576,
-  "maxTokens": 8192,
-  "reasoning": true,
-  "thinkingLevel": "low"
-}
-```
-
-`google-interactions` takes the same object with `"api": "google-interactions"`; its base URL also ends at the API version, and requests go to `<baseUrl>/interactions`. Changing `model` or `api` hands off the existing working context seamlessly after restart—stripping provider-specific signatures (and flattening unsigned historical tool turns into portable recaps when handing off to Gemini 3+/4+ models that require thought signatures), resetting the token meter, and compacting automatically if the new model has a smaller window.
-
-### Audio, video, and documents
-
-A model that hears, watches, or reads PDFs for itself says so in `input`: add `"audio"`, `"video"`, or `"pdf"` beside `"text"` and `"image"` ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)). They are delivered through `google-generative-ai`, `google-vertex`, and `google-interactions` only; on any other API the configuration is rejected. Pi's catalog lists text and image for every model, so a built-in Gemini model accepts `input` as well, and it replaces the catalog's list. Declare what you have checked on your own route, since a gateway may drop what the model itself accepts. A model without the capability, including a separate review or compaction model, reads a line such as `(12s audio omitted: model does not support audio)` in place of the media.
-
-Voice messages from connected chat apps arrive with the observation for models that accept audio. Video, audio files, and PDFs appear numbered in the observation line (`[video 0]`, `[file paper.pdf, document 0]`) and are watched, heard, or read on demand through `view_event_media` (`"pdf"` in `input` is required for PDFs). Images sent as files are seen like ordinary images, while images over 5 MB wait to be requested via `view_event_image`; animated GIF and WebP images are sampled into multi-frame contact sheets so motion is visible to vision models. Documents that would consume more than a quarter of `limits.contextTokens` are refused; audio or documents unsupported by the active model are not fetched at all, and the context archive stores viewer notes instead of raw media. A restart checkpoint can temporarily retain recent in-flight images within the request byte limit.
-
-Kernel delivery limits govern every app uniformly: `limits.maxMedia` (default `4`) sets how many voice messages an observation delivers automatically (`0` leaves all voice messages on demand), and nothing exceeding `limits.maxMediaBytes` (default `12000000`) or `limits.maxMediaSeconds` (default `300`) is fetched whole. App-located videos (such as those from Bilibili or Xiaohongshu) are watched in segments within both limits: each segment states where it ends, and `view_event_media` with `from` continues from there. Segments are range-cut without re-encoding by `ffmpeg` on the daemon's `PATH`; without `ffmpeg`, only videos fitting whole can be watched. A thinking process whose model does not accept video (such as a review on a vision-only model) receives still frames of the segment instead—up to `limits.maxVideoStills` frames (default `16`; `0` shows none), at least 3 seconds apart and never more than a quarter of `limits.contextTokens`, without motion or sound.
-
-Platform-specific media hooks, attachment readers, URL refresh rules, and required native permissions (such as Telegram's `getFile`, Discord CDN media handling, or QQ Bot rich media `file_data` / SILK voice rules) are documented in each chat package's guide: [`packages/discord/README.md`](../packages/discord/README.md), [`packages/telegram/README.md`](../packages/telegram/README.md), and [`packages/qq-bot/README.md`](../packages/qq-bot/README.md).
-
-### Tools loaded on demand
-
-Seldom-used native operations are deferred by default (`model.deferredTools: "auto"`) across all resolvable models: they are listed in the instructions by name and declared once the model asks for them with `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). The operator’s allow and deny rules stay in force. A lookup loads the declarations that fit in the next request. For large sets, see [loading tools within the input budget](apps.md#loading-tools-within-the-input-budget). On routes whose `compat` advertises mid-conversation tool additions (`supportsMidConvoSystemMessages` together with `supportsMidConvoToolChanges`, `supportsAdditionalTools`, or `supportsMidConvoToolAdditions`) or `google-interactions`, Pi appends the newly loaded tool in place without breaking the prompt cache; elsewhere, the top-level tool list refreshes on demand. Set `model.deferredTools` to `"in-place-only"` or `"never"` to opt out. All declared tool schemas are sanitized automatically across providers, and transient 429/5xx provider errors are retried automatically (`maxRetries`, default `2`) alongside prompt-cache session affinity (`cacheRetention`, default `"short"`), deterministic image resizing, and bounded overflow auto-compaction.
-
-Save `GEMINI_API_KEY` through Credentials or in an unencrypted `credentials.json`. The native adapter sends `x-goog-api-key` and streams `models/{id}:streamGenerateContent`; `baseUrl` must include the API version, usually `/v1beta`, including any gateway prefix. Leave `compat` empty for Gemini; Pi maps `thinkingLevel` to the model's native thinking level or token budget. Model listing follows native pagination and excludes models declared to support only other methods, such as embedding. See Google's [API reference](https://ai.google.dev/api) and [model listing reference](https://aistudio.google.com/api-reference/models/list-models). This native support covers thinking, review, and compaction; `embedding` and `apps.drawing` still use their documented OpenAI-compatible endpoints.
-
-### Inheritance and compaction
-
-The primary working context defaults to `compaction.strategy: "auto"`. With a ChatGPT subscription to `openai/gpt-6.3-astra` and no independent compaction model, the Kernel sends the older prefix to Responses with `compaction_trigger`, keeps recent exchanges, and declares tools again on the next request. Other routes, memory review and independent compaction models use text summaries. Choose **Models → Context compaction → Text summary** (`"summary"`) to disable native compaction.
-
-The encrypted item stays in the local working context. After a change of model, API, subscription registration or switch to an API key, the configured summarizer rebuilds a text summary from the local archive, in chunks when needed. When changing providers, consider that the new model will receive this history. If the service explicitly rejects the item, the Kernel rebuilds the summary and retries the pending decision once. Timeouts, rate limits and temporary server errors leave the checkpoint intact. Rebuilding counts toward call limits.
-
-If the summarizer explicitly refuses the older history, idle maintenance keeps the checkpoint. When a decision needs a replacement, the Kernel supplies a short note with archive references and omits previews of events covered by the refused history. Other recent events remain visible. The original records and long-term memories remain available under their usual retention rules.
-
-Archive records needed for recovery stay referenced until the working context is replaced or cleared. When records approach the retention deadline or accumulated history grows too large, the Kernel creates a text summary to bound recovery costs. Memory changes refresh the current view and preserve the archive. The `context_compacted` trace records the actual `strategy` and any `fallback` reason.
-
-With no `review.model`, review follows `model`. With no `compaction.model`, each context uses its own model for summaries: primary summaries follow the primary model, review summaries follow the review model. An explicit compaction model handles both and may be text-only. Omit an override to inherit; an empty model object or `null` is invalid. Overrides never merge fields with another model and failed requests never silently switch models. Inherited summaries do not explicitly enable extra reasoning; an independent summary uses its own `thinkingLevel` (off by default).
-
-Review can separately set `review.limits.contextTokens` and `review.limits.outputReserveTokens`; omitted fields follow `limits`. `compaction.contextTokens` caps the summary request's window and defaults to the owner's configured window, bounded by the summary model. `compaction.summaryMaxTokens` bounds the saved summary including references. A summary must fit back into the owner's context even when the summarizer has a larger window. Validation reports model assignments, missing credentials, and insufficient budgets. Output reserves include reasoning; budget-based Anthropic reasoning requires more than 1,024 output tokens.
-
-Primary context compaction starts in the background when the context exceeds `compaction.idleRatio` of its input budget (default 85%), thinking has been idle for `compaction.idleAfterMs` (default 30 seconds), and no events are waiting to wake it. New messages can be answered using the existing context while the summary runs. The summary replaces only its original history prefix at a request boundary or after a thought; the current tail, new exchanges, and latest runtime state stay. Requests wait for an existing summary only when the full input budget is exceeded, and compact in the foreground if no usable summary is available. Pause, operator memory changes and context resets invalidate background work; app reload maintenance drains it.
-
-After compaction, the snapshot lists recent events in time order when space permits. Events still present in observations or seeded exchanges are omitted. The first decision that sees a replacement snapshot or seeded exchange records its sources, even after an overflow retry or restart. Later thoughts do not inherit the whole cached history. Reading a chat record adds the returned rows to that thought's sources. Trimming a new recall candidate preserves earlier lookups for later review.
-
-The management page's Models section offers all three assignments, inheritance controls, budgets, connection tests, and capability probing. Changes normally take effect after restart. The runtime can also pick up a corrected main model or key while waiting for model access, as described below. Changing model settings preserves the primary working context across restarts (handing it off cleanly across different models); only changes to instructions, accounts, or tools begin a fresh working context while retaining memory and continuing state. The Overview's Model usage tab separates primary thinking, review, and each owner's compaction over the last 24 hours. Attempts share the daily call budget; retries count once each. Missing usage and historical purpose information remain unknown, and zero SDK cost is not treated as free service.
-
-## Memory, scheduling, and policies
-
-### How memories fade
-
-By default an ordinary experience starts with a 14-day half-life. Passing details fade faster. Important moments and lasting impressions stay familiar longer. Recall can bring up a summary or a short cue. A distinctive reference can surface one otherwise dormant memory. A deliberate lookup can still retrieve the full entry. Automatic display alone never strengthens a memory. Using a deliberate lookup in a new memory or independently confirming it with a fresh experience can make it last longer.
-
-Use **Weaken** to reduce how often a memory comes to mind. **Retire** moves it out of everyday use. **Restore** brings back a retired entry. **Correct** creates a new version. History, original messages, commitments, drawings and App files remain available under their own retention rules. The same fact can be learned again.
-
-### Tuning the curve (`memory.fading`)
-
-Open **Configuration → Advanced → Memory fading** or set individual keys in `config.json`. To give ordinary experiences a 30-day half-life, add `"fading": { "normalHalfLifeDays": 30 }` inside the existing `memory` object. Unspecified fields keep their defaults. Restart the daemon to apply changes. The inspector and offline replay use the saved settings.
-
-| Setting under `memory.fading` | Default | Effect |
-| --- | --- | --- |
-| `lowHalfLifeDays`, `normalHalfLifeDays`, `highHalfLifeDays`, `veryHighHalfLifeDays` | 2, 14, 90, 365 | Initial half-lives for importance 1–3, 4–6, 7–8 and 9–10. Use positive, nondecreasing days. Fractions are allowed. |
-| `understandingMultiplier` | 2 | Multiply the initial duration for understandings and ordinary impressions by this factor (at least 1). Habits and standing boundaries stay available over time. |
-| `maxHalfLifeDays` | 3650 | Upper bound. Set it at least as high as the longest initial duration times the multiplier. |
-| `useWeight`, `confirmationWeight` | 0.2, 0.5 | Maximum fractional growth after deliberate use or independent confirmation. Each accepts 0–1. Zero disables that kind of reinforcement. |
-| `reinforcementGapHours` | 1 | Minimum time between updates, in hours. Zero still permits only one reinforcement per memory per thought. |
-| `cueThreshold`, `summaryThreshold`, `fullThreshold` | 0.08, 0.30, 0.65 | Increasing thresholds for a cue, a short account and a full entry. Each must be above 0 and at most 1. |
-| `weakenFactor` | 0.2 | Fraction of strength retained on each manual weakening. Use a value strictly between 0 and 1. |
-| `recallWeightFloor`, `deliberateWeight` | 0.2, 0.05 | Both accept 0–1. Raising the first reduces the ranking penalty for faint spontaneous matches. Raising the second favors familiar entries during deliberate search. |
-
-Changing initial durations affects entries without an earned half-life. Previously reinforced entries keep their earned duration, subject to the configured cap. Changing weights or the manual weakening factor affects future updates. No change rewrites history or adjusts the raw record retention period.
-
-### Semantic memory (`embedding`)
-
-Open **Models & keys → Embeddings** to configure the embedding model and either reranker. Both require embeddings. After saving, choose **Test saved settings** to check the selected reranker’s response using two fictional memories. The test reads no real memories and skips description backfill. Restart the daemon to use the new settings for recall.
-
-- Set `embedding.dimensions` only if the model accepts a requested output size. Leaving it blank uses the model default. Changing or clearing it rebuilds the index the next time embeddings start. Use **Test** first to check the returned size.
-- `embedding.indexBatchSize` sets the maximum number of texts per batch for incoming messages and active memory indexing (1–64, default 10). Historical search retains its own batch limits.
-- `embedding.rerank.temperature` applies to chat selection and background descriptions (0–2, default 0). `maxTokens` limits selection output to 200 tokens by default. `descriptionMaxTokens` defaults to 1800 tokens per batch. `descriptionTimeoutMs` defaults to the larger of five times the selection timeout and 15000 ms. Embedding and dedicated rerank requests omit temperature.
-
-Only active vectors stay in memory during normal operation. Changing the embedding model discards incompatible vectors and rebuilds the active index. An explicit `recall` search with `historical: true` also searches cached older versions and may send up to four batches of ten lines of missing historical text to the configured embedder, newest versions first. A large archive may require several searches to regain full semantic coverage. Text search still covers historical versions without vectors. Health counts only active indexing work.
-
-To let the digital life recall memories by what people are talking about, set `enabled` to `true` and point `baseUrl` and `model` at an OpenAI-compatible embeddings endpoint. Spontaneous recall combines semantic similarity with fading-aware ranking, active conversation/participant boosts, and short-burst (45s) message aggregation. Calibrate `threshold` for spontaneous recall and `searchThreshold` for deliberate searches with your chosen model. Sticker recommendations are configured in the App's own settings. Existing embedding-level overrides remain available to older Apps. List in `selfNames` the names people call the digital life, so a message is not matched to every memory that mentions it. Without embedding, thoughts recall nothing on their own, while deliberate `recall` still supports `Intl.Segmenter` Chinese and word-boundary lexical search.
-
-For a second pass over spontaneously recalled memories, set `embedding.rerank.enabled` to `true` and set `model` (plus optional `baseUrl` and `apiKeyEnv` when using a different OpenAI-compatible chat endpoint; otherwise they inherit from `embedding`). All chat rerankers share one memory selection prompt. When `disableThinking` is `true` (default), requests send `enable_thinking: false` by default (`thinking: { "type": "disabled" }` on `api.deepseek.com`); set `thinkingFormat` to `"thinking"` or `"enable_thinking"` when a gateway expects the other field. Reranking sends recent chat context and candidate excerpts to that endpoint; with `generateDescriptions` enabled, it also sends memory text for missing descriptions in the background.
-
-To choose `embedding.rerank.timeoutMs`, compare `latencyMs` in successful `recall_reranked` entries (including `selected: 0`) with how often `recall_error` entries for `stage: "rerank"` report a timeout. A timeout falls back to vector recall.
-
-If the endpoint requires an explicit list of request fields to forward, set `embedding.rerank.allowed_openai_params` to an array of parameter names. For example, use `["thinking"]` with `thinkingFormat` set to `"thinking"` and `disableThinking` set to `true`. Both selection and background description requests include the list. Omitting the setting or using `[]` leaves the field out of the request.
-
-For **deliberate recall**, enable `embedding.enabled` and add an `embedding.searchRerank` block with `enabled: true`, the full endpoint `url` (for example `https://rerank.example/v1/rerank`), `model`, and an explicit `apiKeyEnv` (never inherited from `embedding`), then restart the daemon. The default `api` value is `"flat"`. The request has top-level `query` and `documents` fields and the response has a top-level `results` array. The `"nested"` format groups the query and documents under `input`, puts options under `parameters`, and reads `output.results`. Existing configurations can keep `"standard"` for `"flat"` or `"dashscope"` for `"nested"`. With at least two hits, a `recall` text search sends the query, local date, and up to `memory.recallLimit` fused results (each with date, kind, people, title, optional description, and up to 600 characters of text) to that endpoint; this only changes the order. Errors, invalid results, and timeouts (`timeoutMs`, default `2000`) preserve local order without pausing embeddings. The trace records `search_reranked` with the candidate count, latency, and whether the first hit changed. ID and scope reads bypass reranking, and spontaneous recall and background descriptions remain controlled independently by `embedding.rerank`. The CLI `replay` command also uses enabled rerankers, even when vectors are cached.
-
-Memory review triggers after `memory.reflectionEveryEvents` substantive processed events (excluding ambient/transport traffic) or once `memory.reflectionMaxHours` (default `24`) has elapsed with unread substantive chat messages, scanning a bounded 7-day lookback per conversation so paused periods do not silently lose review coverage. During review, the Agent considers people and experiences worth remembering, misunderstandings and outstanding promises. It decides whether to change how it relates to others.
-
-### Reading memories and revisiting older entries
-
-`recall` reads exact IDs in order, starting with `id` and then `ids`. It skips duplicates and missing entries, accepts up to 16 distinct IDs per call, and reports an error if none exist. Exact IDs take precedence over `scope`, which takes precedence over `query`. The `subjects` and `historical` options apply to searches. An exact ID can retrieve an older version.
-
-The usual result is an array. When the available input window is tight, a page contains `memories` and `remainingIds`. Pass the remaining IDs in smaller batches. If an entry has a non-null `nextOffset`, continue that entry alone with its `id` and `offset` in Unicode code points. Parallel lookups share the available space. Only a decision that receives a result adds its evidence and counts the read. A pruned preview identifies just the excerpts shown. It leaves the entry unfinished for a revisit. Read the full entry by ID to complete it. If a chat lookup fails, retry that conversation. Reading another chat leaves the error unresolved.
-
-`memory.revisitBatch` controls how many old experiences to revisit at once (default 4, 0 disables revisits). Larger batches can take multiple calls. An interrupted review or a revisit with unread entries stays due and waits ten minutes before another attempt. Completed writes stand.
-
-### Image generation (`apps.drawing`)
-
-To let the digital life generate or edit images with `imagen`, including photorealistic photos, illustrations, stickers, diagrams, optional `aspect_ratio` / `size`, and reference-guided edits or new compositions (up to 5 reference images from the gallery or from chat/feed events, plus optional transparent backgrounds), set `apps.drawing.enabled` to `true`, point `apps.drawing.settings.baseUrl` and `apps.drawing.settings.model` at an OpenAI-compatible `/images/generations` and `/images/edits` endpoint, and name its credential via `apps.drawing.tokenEnv` (default `MODEL_API_KEY`). Generation takes half a minute or more, so an image comes back to the digital life as an observation when it is done, and requests give up after `settings.timeoutMs`. Generated images are kept in `settings.dir` (`data/drawings` beside the configuration by default, inherited automatically by `apps.gallery`) long term in the gallery, independently of chat-memory retention. Because `drawing` is hot-reloadable, changes apply via `apps reload drawing`. There is no limit on how often it generates images; watch the endpoint's quota.
-
-### Autonomous life (`life`)
-
-Switch autonomous life on or off in **Manage → Overview** or use `life on` and `life off`. It starts enabled in a new database by default. **Configuration → Autonomous life** controls fictional daily life, whether to offer free time when chats go quiet, and the maximum number of free-time wakes per day (default 8). The scheduler handles timing and honors existing custom intervals. The `life.enabled` setting only initializes a new database.
-
-The first life wake of the day shows the date, weekday, holiday cues and commitments due within 48 hours, and invites the Agent to sketch two or three plans. Recent plans help it notice repetitive routines. The Agent decides when to write a diary entry. Fictional experiences and notes carry a flag. Older fiction entries remain readable and filterable.
-
-The Agent can mark `rest: true` on `schedule_activity` to defer free-time wakes and unaddressed group chat. An optional `watch` for people, conversations or keywords lets a matching event wake it early with the rest backlog ([ADR-0016](adr/0016-hold-group-chat-while-resting.md)).
-
-After a mention, reply, poke or `watch` match, the Agent can follow ordinary messages in that group, channel or thread. Nobody needs to mention it again. It can call `resume_rest` on its own or with a goodnight message to go back to sleep. Otherwise each conversation goes quiet for the Agent after five minutes without its participation. The original wake time and watch cues stay in place. To get up early, the Agent can end the plan with `finish_activity`.
-
-`life.calendarMarkers` selects holiday cues for the first life wake of the day independently of interface language. Both `default` and `cn` include international and Chinese holidays. Use `international` for international holidays alone or `none` to omit holiday cues. The local date and weekday still use `timeZone`.
-
-### Limits (`limits`)
-
-The example leaves daily, hourly and whole-thought limits off. Each limit in this table accepts a positive integer or `null` to turn it off. Older configurations inherit the defaults for omitted fields, including 16 model calls per run.
-
-| Key | When set |
-| --- | --- |
-| `modelCallsPerDay` | Thinking stops for the rest of the day (from 00:00 in the configured or system time zone) after this many model calls, counting compaction and memory review. Events are still received and wait. |
-| `actionsPerHour` | A further external action within the hour is refused, and the digital life is told so. |
-| `runTimeoutMs` | After this many milliseconds, the current call stops. Completed turns and their action receipts stay. Only messages still awaiting a decision come back. Reviews keep what they have read and saved. |
-| `modelIdleTimeoutMs` | Main, review and compaction models, including subscriptions, can go up to `120000` ms (2 minutes) without data by default. The clock starts before the first byte and resets with each chunk. Raise it if a local model takes longer to produce its first token. |
-| `toolTimeoutMs` | Each App tool call has `300000` ms (5 minutes) by default, shared with any calls to other Apps. On expiry the thought can continue. An unconfirmed dispatch is recorded as unknown until a definite receipt arrives or you verify the outcome. Check before retrying. Background drawing continues independently. |
-| `maxTurnsPerRun` | Each thought or review has its own allowance, including foreground summaries and retries. If there is room on the last call of a thought, the digital life gets a reminder to send now if it wants to reply. The final tools finish and action receipts stay. The limit is recorded only if it prevented another call. |
-
-For a model that sends no data, the longest wait per call is one idle interval (2 minutes by default), including provider retries and backoff. Neither `maxRetries` nor `compaction.retries` retries an idle timeout. A stream that keeps sending data has no total time limit from this setting. A shorter `runTimeoutMs` or a provider's own timeout can end a wait sooner.
-
-`debounceMs` (default 1200) and `maxDelayMs` (default 4000) control how long chats stay quiet before a thought starts (0 starts at once). Optional `groupDebounceMs` and `groupMaxDelayMs` default to `debounceMs` and `maxDelayMs` when omitted; setting higher values (such as `8000` and `20000`) batches unaddressed group chatter while keeping private chats and directly addressed mentions responsive. `maxPreemptions` (default 2) is how many times in a row a newer message addressed to the digital life may make it decide again; 0 turns that off.
-
-### Reading health diagnostics
-
-The `health` command and **Health & evaluation** share an overall `status` and a list of `issues` ordered by severity. Only `bad` sets `ok` to `false`. The running daemon provides the live verdict. Offline checks cover only what the database can show.
-
-- **Bad** covers database access failures, two consecutive SQLite failures saving memories, an unavailable main model, a failed essential App or a stalled queue. A stall requires an eligible event waiting at least five minutes with no dispatch in that interval. Longer configured batching limits extend this interval. Group chat held during rest does not count. Private messages, direct addresses and watch matches still count. Pauses, retries and daily budget waits suppress stall alerts.
-- **Warn** covers automatic retries, an exhausted daily budget, nonessential App failures, quarantined messages and active memories whose indexing was rejected or repeatedly failed within an hour. Repeated writes over the same scope limit in an hour also trigger a warning until a write succeeds or space is freed.
-- **OK** can still show pending events, unconfirmed actions, near-full scopes, experiences with no recalls and past errors. Their counts alone never trigger warnings.
-
-### When thinking stops
-
-Check `health` in `status` or `tasks`. New messages continue to arrive during a wait. `resumesAt` is a Unix timestamp in milliseconds when an automatic retry is scheduled.
-
-- **Model unavailable** (`model_unavailable`) means the model or account needs attention. Check the key, permissions, endpoint and model name. A corrected main model or effective key in the same profile takes effect automatically after an access failure. An environment variable takes precedence over a saved key. Use `resume` to try again with unchanged settings.
-- **Retrying** (`retrying`) follows the provider's deadline or waits about 30 seconds, doubling to at most 15 minutes. Use `resume` to clear a local wait. Subscription cooldowns still apply.
-- **Daily limit reached** (`budget_exhausted`) lasts until midnight in `timeZone`.
-
-After an input refusal, a timeout or an unexplained failure, the runtime tries each affected message on its own. A second failure in isolation puts the message in quarantine so other conversations can continue. `health.quarantined` counts these messages even when attention is `ok`. They survive a restart. Retry returns one to the queue. Dismiss skips it without recording it as perceived.
-
-If different messages keep failing on their own, check the model or gateway. `resume` clears the local wait and continues the pending queue. Restarting, changing a key or resuming leaves quarantined messages in place. Use **Health & evaluation** or `events retry <ID>` to try one again. When a fresh working context resolves a rejection, the runtime retries just the previous affected message. See [ADR-0038](adr/0038-recover-attention-and-quarantine-failing-events.md).
-
-### Conversation policies (`policies`)
-
-Optional `policies` lets the operator constrain thinking and outgoing actions per conversation without muting perception ([ADR-0011](adr/0011-perceive-all-snowluma-push-events.md), [ADR-0030](adr/0030-conversation-action-policies-and-ignored-actors.md)):
-
-- `policies.conversations` maps canonical conversation refs, 4-part wildcards (`qq:123:group:*`), conversation types (`group`, `private`, `channel`, `thread`), or `*` to `"normal"`, `"addressed-only"`, or `"observe-only"` (most-specific rule wins). Events in constrained chats are still perceived and persisted; unaddressed messages do not wake thoughts, and outgoing social actions in `observe-only` chats are refused with a clear policy message.
-- `policies.ignoredActors` lists canonical person refs (such as noisy bot accounts like `"qq:user:2854196310"`) whose messages are recorded as ambient without triggering thoughts.
-
-## Persona and system prompt
-
-In `persona.md`, describe the digital life's identity, world, personality, and initial preferences. The example personas ([English](../persona.example.md) · [Chinese](../persona.example.zh.md)) provide complete, editable characters with examples of expression and social habits. These are starting preferences that can develop through experience, not a universal style template. Apps supply platform activities and usage guidance separately.
-
-In **Persona & prompt → Behavior**, describe how you want the Agent to participate in conversations. Saving writes the file named by `systemPolicyFile`, replacing the [default behavior preferences](../src/prompts/kernel/policy.default.md) while the [kernel protocol](../src/prompts/kernel/protocol.md) continues to receive updates. For manual setup, use a separate nonempty UTF-8 file outside App data, distinct from the persona, credentials, database and full template.
-
-An existing `systemPromptFile` takes precedence. The page shows the full template read-only. Choose **Disable full template** to switch back to the independent policy or the defaults. The file stays on disk. Both files must be readable when both are configured. Manually maintained templates need `{{persona}}` and a line containing only `<!-- current-context -->`. Restart the daemon to apply changes. Changes to the effective instructions start a fresh working context and preserve long-term memory.
-
-After changing the credential path, keep the old file private. Persona, policy and template inputs reject v1 credential documents even when renamed or linked.
-
-## Terminal management
-
-Use these commands with `npm start -- <command> --config config.json` after building:
-
-| Command | Purpose |
-| --- | --- |
-| `validate` | Offline check of configuration, apps (`settings`, `accountIdPattern`, `tools`, `provides`/`requires`, `permissions`, `views`), models, and credentials |
-| `apps install <source...>` | Install App packages offline from first-party IDs, local directories, `.tgz`/`.tar.gz` archives, or Git URLs (writes `.qiuyue-apps.lock.json`) |
-| `apps upgrade [ID\|all]` / `apps remove <ID>` | Upgrade installed packages from recorded sources or remove package code (preserving `data/apps/` and SQLite history) |
-| `apps packages` | List installed App packages (with SHA-256 integrity checks) and available first-party packages |
-| `apps list` / `apps status` / `apps jobs` | Inspect configured/running app instances, pending changes, diagnostics, and running/scheduled background app jobs |
-| `apps reload [ID\|all]` | Hot-reload reloadable app instances between thoughts without restarting the daemon |
-| `status` / `logs` / `health` | Inspect continuing state, live/historical logs (including `embodiment` phase items), or runtime, memory, and app health diagnostics |
-| `actions unknown` / `actions show <ID>` | List unconfirmed actions or inspect one receipt. CLI and WebUI health reports include only the count (`unknownActions.count`). A missing receipt alone does not mark the instance unhealthy. |
-| `actions resolve <ID> --status <success\|failed>` | Record a verified outcome without resending. The CLI also accepts an optional reason code and note. Leave unconfirmed actions open. |
-| `events quarantined` | List quarantined events with redacted previews |
-| `events retry <ID>` / `events dismiss <ID>` | Try a quarantined event again or skip it |
-| `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | Inspect active kernel tasks, queues, rest/wake status, and background app jobs, or cancel an active kernel task |
-| `backup [--out <dir>] [--keep <N>]` | Create a Life Snapshot v2 online hot backup (SQLite `VACUUM INTO`, drawings, WAL-safe per-instance `appsDataDirectory`, config, prompts, and static `installedApps` inventory; strictly excluding `credentialsFile`) |
-| `backup inspect <dir>` | Inspect and verify a Life Snapshot offline without modifying disk |
-| `restore <dir> [--dry-run] [--yes]` | Preview (`--dry-run` or omitting `--yes`) or execute (`--yes`) a lease-checked offline Life Snapshot restore (creates a pre-restore safety backup, cleans `-wal`/`-shm`, runs `PRAGMA integrity_check`, reports missing apps, and never touches `credentialsFile`) |
-| `pause` / `resume` | Pause or resume the digital life |
-| `life on` / `life off` | Enable or disable autonomous life |
-| `memory search <query>` | Search memories and personal notes |
-| `memory show <ID>` | Inspect a memory and its sources |
-| `memory weaken <ID> [ID...]` | Reduce spontaneous recall while keeping the entry available |
-| `memory retire <ID> [ID...]` | Retire active entries and keep their history and evidence |
-| `memory restore <ID> [ID...]` | Restore explicitly retired entries that have no newer revision |
-| `memory correct <ID> <content>` | Correct an active entry and keep the previous version |
-| `person link\|unlink\|list` | Inspect or change links between a person's accounts |
-
-Run `npm start -- help` for all commands, including memory management. Restart the daemon after changing core configuration or restart-required apps (`qq-bot`, `telegram`, `discord`).
-
-### Recognizing someone across accounts
-
-The digital life can use `link_person` to connect two accounts it has seen participate and `unlink_person` to correct a mistake. A name or account ID in a message alone does not establish an observed account. Linked accounts share impressions and recall immediately. A private conversation stays private even when the same person appears in a group.
-
-In **Memories → People & impressions**, open a person to see direct and indirect links. You can also run `npm start -- person list` to see the pairs and groups. To undo a direct link, use **Unlink** or run `npm start -- person unlink <refA> <refB>` with the listed references. If another path connects the accounts, they still share impressions. Removing the last path separates them without rewriting their memories.
-
-### Life Snapshot backup and offline restore
-
-`backup` writes a portable, integrity-verified **Life Snapshot v2** directory containing `manifest.json`, `life.sqlite` (`VACUUM INTO`), `config.json`, `personaFile`, `systemPromptFile`, `systemPolicyFile`, `drawings/`, per-instance `apps-data/` (using WAL-safe SQLite backups for per-instance databases such as `stickers.sqlite`), and a static `installedApps` inventory.
-
-Hot backups exclude credential files named by both the running and on-disk configurations. Retry if the configuration changes during backup. Use `apiKeyEnv` for model authentication. Validation and backup reject common sensitive headers including `Authorization`, `X-Api-Key` and `Cookie`. Keep secrets out of custom headers, other configuration fields and app data. Treat snapshots as private data.
-
-Startup and offline writes are blocked during a restore. Retry once it finishes. If a crash leaves `<database>.restore.lock`, check the recorded process and the database state and confirm no operation is active before removing the stale lock.
-
-```bash
-npm start -- backup --keep 5 --config config.json
-npm start -- backup inspect data/backups/<snapshot-dir> --config config.json
-# Stop the daemon first, preview the restore plan, then apply with --yes:
-npm start -- restore data/backups/<snapshot-dir> --dry-run --config config.json
-npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
-```
-
-`restore` verifies the snapshot's `PRAGMA integrity_check` before touching disk, refuses to run while an active daemon holds a SQLite lease, creates a pre-restore safety backup when target files exist, removes stale `-wal`/`-shm` sidecars before replacing `life.sqlite`, re-checks integrity after writing, lists any apps referenced by the restored config that are not yet installed in `appsDirectory`, and **never** overwrites or deletes `credentialsFile`. Restore reads version 2 manifests that record the source platform.
-
-When configured, the policy is stored in `system-policy/<filename>` with a `policySha256` manifest entry in both regular and pre-restore safety backups. For cross-OS migration, use forward-slash (`/`) relative paths inside the configuration directory; unambiguous portable Windows backslash relative paths in snapshots are normalized on restore, while cross-machine absolute, escaping, or ambiguous paths are rejected without modifying disk. Missing policies, checksum mismatches and conflicting restore destinations stop recovery before replacement.
-
-A snapshot must include the full template named by `systemPromptFile`, including when a separate policy is present. Hot backup, inspection, preview, and restore check the file name and required markers. If an older snapshot omits the template, recover the original file on the source and create a new snapshot.
-
-In WebUI, stop the daemon, wait for the stop job to finish, then preview and confirm the snapshot under **Maintenance → Backup & restore**. A separate local process checks the list and runs each preview and restore with fresh verification. WebUI reconnects its database, control endpoint and live stream after restore. If prompted, quit and reopen the WebUI process or desktop app. If the result is uncertain, inspect the disk state and `pre-restore-*` safety backup before deciding whether to retry.
-
-Both the CLI and WebUI check the destination control endpoint at preview and confirmation. If it is busy, verify which configuration owns it. Replace missing or empty policy and template files before migrating. Use separate paths if a file serves as a policy in one configuration and a full template in the other, then preview again so the safety backup can be restored.
-
-Upgrade the daemon and management clients together. Each connection and reconnection checks the configuration and database paths. If an older daemon cannot identify its profile, stop it through the service manager that started it and launch the matching version.
-
-The absolute `socket` path can use up to 107 UTF-8 bytes on Linux or 103 on macOS. If the configuration directory is long, set a shorter absolute path in a private directory. Windows named pipes are unaffected.
-
-Stop the daemon before changing `database` or `socket` in WebUI. Wait for the stop job to finish, save the new paths, then start the daemon. WebUI reconnects its readers and live stream and checks the paths again before starting. If an address or database is occupied, check its owner before retrying. Reopen WebUI if it cannot switch safely.
-
-### Embodiment phase telemetry
-
-The kernel emits normalized live lifecycle phase events (`idle`, `thinking`, `acting`, `resting`, `paused`, `reviewing`) as deduplicated `kind: "embodiment"` (`id: "embodiment:state"`) items on the monitor stream (`npm start -- logs --follow --config config.json`), surfaced directly as the live **Phase** badge in WebUI Overview and consumable by future embodiment or overlay clients without polling the database.
-
-### Replaying memory
-
-`replay` asks of past moments what memory a thought would have had in view, with the memories held at that moment and the code a thought runs now. It reads the database only and can run beside the daemon; it embeds only the messages of the cases, and keeps those vectors in `<cases>.vectors.json`.
-
-```bash
-npm start -- replay data/eval/cases.json --config config.json
-```
-
-The cases file is a JSON array kept with the private data. Each case has an `id`; `triggers`, the event IDs the thought observed; and `gold`, the IDs of memories, in any version, that say what the moment needed. Leave `gold` empty where no memory held then said it. `query` is what a deliberate search would have asked, `did` what the digital life actually did (`used`, `missed`, `wrong`), and `where` and `note` are the labeller's own. Read a memory before naming it as gold: citing an event is not saying what happened there.
-
-Each case comes out as `supplied` (came with the thought as development), `recalled` (came to mind by itself), `listed` (its title came with the thought, one read away), `findable` (only a deliberate search finds it), `missed` (held, but neither reaches it), or `unrecorded`. The report gives IDs, counts, similarities, and ranks, and nothing a memory or message says.
-
-### Live view
-
-```bash
-npm start -- tui --config config.json
-```
-
-Exiting the live view does not stop the daemon.
-
-The live view puts conversations first: received messages and external actions remain visible after a run ends, while tool activity and model output expand on demand. Model output is labeled "not sent to a conversation"; message actions distinguish sent, awaiting receipt, failed, and unknown outcomes. Long messages preview eight lines and expand to the full text. Connection and pause status stay at the top; current activity and context usage stay at the bottom. Accents adapt to the terminal's light or dark background. Received events waiting to enter the model appear separately. Two minutes without output produces a "Waiting longer than usual" hint, not a confirmed-stall diagnosis.
-
-Use `Alt↑↓` to select records, `Tab` to expand details, and `/details` to view full records and streaming telemetry. `/filter errors` shows failures and unknown outcomes; `/filter all` clears the filter. Type `/` to browse management commands, use `↑↓` to select and `Tab` to fill the input, then press Enter to execute. `Esc` dismisses suggestions without clearing the input. `/status` shows call and action counts; `Esc` closes status or help.
-
-## Management page
-
-```bash
-npm start -- webui --config config.json
-```
-
-A web page for the same work: live status, embodiment phase telemetry, and timeline; kernel task monitor (`GET /api/tasks`, `POST /api/tasks/cancel`), app runtime health, and Life Snapshot v2 hot backups; pause and life switches; configuration (`identity.name`, limits, and conversation policies); unified apps/accounts (8 OS categories, capability/permission badges, declarative read-only App views, `local-chat` social bridge, and cross-platform tool permissions); memories/diary/people (including cross-platform person links); the persona file and the digital life's own development; the system prompt; model providers; cost/usage analytics; eval/replay; and the separately stored credentials. It runs apart from the daemon, never executes external app code ([ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)), stays up while the daemon restarts, and still opens when the configuration needs repair.
-
-- **Access:** it listens on `webui.host`:`webui.port` (default `127.0.0.1:8848`); from another machine, use an SSH tunnel such as `ssh -L 8848:127.0.0.1:8848 <server>`. Use the value of the credential named by `webui.tokenEnv` (default `WEBUI_TOKEN`) in the login form. The credential name itself is not a token. If no token is configured, each start prints a temporary token in the terminal or service log; paste that token into the form. Tokens in URL query strings are not accepted.
-- **Now** brings together the life chronicle, recent chat, upcoming plans and ongoing pursuits. **Recent** shows the last four autonomous activities. Filter them by type in **All activity**. Choose **Today** or **Yesterday** to read up to six recent entries for that day, or **Browse by date** for the full chronicle. Plans follow the profile’s time zone and distinguish commitments and queued items. The browser saves the timestamp of the latest visible activity for each profile to mark where you left off. Chat drafts stay in memory in this tab as you navigate. The top bar also opens **Conversations**, **Life chronicle**, **Gallery** and **Memories**. Select a contact’s avatar in a conversation to open **Memories → People & impressions**. Chat messages remain social requests. Pause or resume thinking in **Manage → Overview** ([ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)).
-- **Memories → Habits & practices** separates personal habits from shared practices the digital life has observed. Select a conversation to see its habits and practices first. The **Global** section below starts collapsed and opens automatically when a search finds global matches. Expand an entry and choose **View in life chronicle** to see when it formed or changed. Find impressions under **People & impressions** and restore retired entries under **All memories → Historical**.
-- **Apps** opens **Quick launch** for running apps with views. Use **Apps & accounts** to add instances, configure accounts and set permissions. Open **App marketplace** to browse, install, update or uninstall packages.
-- **Manage → Overview** provides service controls, the autonomous life switch, alerts, usage and backup tools. Open **Logs & trace** for live diagnostics and recorded events.
-- **Manage** groups Models & keys, Persona & prompt, and Configuration. Set or replace a key beside the primary model. Search configuration by label or field name. Durations accept milliseconds, seconds, minutes or hours and are stored in milliseconds. Apply raw JSON to the draft before reviewing and saving. If the file changes elsewhere, keep your draft for comparison or discard it and load the latest file.
-- **Maintenance → Usage & cost** shows today's usage in the configured time zone, 24-hour, 7-day and 30-day trends and optional rates in `data/webui/pricing.json`. Open **Backup & restore** to create a Life Snapshot v2 hot backup, inspect its app data and package inventory, or restore a snapshot offline.
-- **Health & evaluation** lists app health, kernel tasks and unconfirmed actions. You can cancel an active thought, review or compaction. Evaluation history and replay drafts live in `data/webui/eval-history.json` and `data/webui/replay-drafts.json`.
-- In **Health & evaluation → Evaluation & history**, choose the main or review cases. **Choose model & settings** lets you try another model from a saved provider, ChatGPT plan or DeepSeek account and adjust its thinking level. The selection stays in effect across suites until you choose **Use default** or leave the page. It never changes the saved model assignments. The selected service receives real model requests for simulated chats.
-- **Appearance** at the top right offers five themes (Persimmon by default, Moonlit, Dusk, Sky and Maple), six accent presets, custom HEX colors and light, dark or system modes. Preferences apply immediately and stay in this browser. On narrow screens, select **Manage** to reach the top-left administration menu. You can collapse **Manage** and **Maintenance**. This browser remembers your choice and always opens the group containing the current page. Main sections and tabs support refresh and browser history.
-- **Saving:** every save checks the configuration the way the daemon loads it, refuses a file changed elsewhere since the page read it, and keeps earlier configuration, persona, and behavior preference versions under `data/webui/history`. Credentials have no value history; only the names, times, and kinds of the latest 100 changes are recorded in the credential file. Use **Hot-reload** under **Apps → Apps & accounts** to apply settings for supported apps. Other apps (`qq-bot`, `telegram`, `discord`) and core settings take effect when the daemon restarts. The page reports running app versions, pending edits and reload results. Review the impact on working context before saving.
-- **Behavior** lets you preview the assembled prompt with known secrets masked. The first save normally creates `system-policy.md` beside the configuration. An existing file with that name is left alone. Restoring defaults keeps the previous file on disk.
-- **Restarts:** set `webui.service` to the daemon's systemd user unit, such as `qiuyue-digital-life.service`, to start, stop, and restart it from the page. A restart can wait until no thought or memory review is under way.
-- Under **Overview → Logs & trace**, select **View raw log** to see up to 300 recent log lines and 80 trace entries with sensitive fields masked. The desktop app writes daemon output to `runtime.log` beside the database. If you start the daemon yourself, use `npm start -- run --config config.json >> data/runtime.log 2>&1` or an equivalent redirect in the service unit. Trace entries come from the database and remain available even when the log file is empty.
-- **Credentials:** the page automatically discovers credential keys across core models, embedding, WebUI, and every configured app instance (`tokenEnv`, `traits.account.defaultTokenEnv`, and `credential: true` schema fields). It shows masked values and their sources, refuses edits to externally injected values, and saves new values only to `credentialsFile`. Connection tests read the latest files with the same precedence as the daemon. Reload affected hot-reloadable apps to apply updated credentials; restart-required apps and core consumers require a daemon restart, and changing the login token requires a management-page restart.
-- **Providers:** the page keeps provider endpoints in `data/webui/providers.json`; choosing one copies its address, API, and key variable into the selected thinking/review/compaction model, `embedding`, or `apps.drawing`. The daemon reads only `config.json`.
-
-### Private chat
-
-Open the pinned Local Chat thread in **Conversations**. It uses the first enabled Local Chat instance and its default sender. **Mini Chat** in the tray and linked browsers use the same identity. They show up to 200 recent visible messages and support text, images, drawings and voice playback. You can leave messages while paused. Only saved history is available offline.
-
-- Enable **Private message alerts** under **Desk companion and alerts** in the main window or **Message alerts** in supported browsers. Only new replies in the primary private chat trigger alerts. Alerts omit names and message text. Enable them again after reopening the page.
-- **Gallery → Shared works** shows drawings confirmed as shared in that chat. Select a work to see the photos, earlier drawings and messages it refers to. Up to 24 works appear, each with up to 12 entries. Missing or unverifiable sources are omitted.
-- Open **Life chronicle → Past seven days** to review recent activity, catch up on highlights or generate a share card.
-
-#### Connect another browser you own
-
-A linked browser can read your primary private chat and shared works and send messages as you. Only connect devices you control.
-
-1. In **Apps → Apps & accounts**, select **Link browser** on the primary Local Chat card. Name the device and create a one-time code. It expires after five minutes. A new code replaces the previous one.
-2. Open `/chat` in a separate browser profile without operator access and enter the code. The service listens locally by default. For a second machine, use a secure tunnel and the forwarded address. Keep the workbench off the public internet.
-3. Disconnect in the chat window or revoke access under **Linked browsers**. Up to eight browsers can connect for up to 24 hours. Restarting the management service or restoring a snapshot clears access. Reconnect after a change of primary chat or identity. Signing into the management page separately grants operator privileges in that browser.
-
-#### Set up group participation
-
-In **Apps → Apps & accounts**, select **Group participation** on a chat account’s row to see its conversations. To see conversations across accounts or set a rule before connecting an account, select **Group participation** at the top of **Apps** or under **Configuration → Conversation policies**.
-
-Select a recent group, channel or thread, or enter the canonical reference provided by the App. The illustrated chat stays local. Review the rule, confirm the save and follow the activation instructions before joining the group through its platform. All modes receive and store messages, and the selected model may process them remotely. **Wake when addressed** still permits spontaneous speech. **Observe only** blocks outgoing social actions. See [conversation policies](#conversation-policies-policies).
-
-### Model pricing
-
-Open **Usage & cost → Pricing rates** and select **Fill missing rates** for the selected time window or **Fetch rate** for one model. The WebUI checks the configured provider’s `/models` listing for OpenRouter `pricing` or LiteLLM `model_info` token rates. If no usable price is available, it downloads the [OpenRouter catalog](https://openrouter.ai/docs/guides/overview/models) without credentials and matches model IDs locally.
-
-These USD base rates may differ from your bill. If a quote omits a cache read or write rate, the editor fills in 0 for that rate. You can edit it manually. The editor asks before replacing existing rates. Review the amounts per million tokens and select **Save rates** to update local estimates. Enter other currencies manually.
-
-## Gallery
-
-Open **Gallery** in the top bar to browse generated images with search, dates, origins, tags, favorites, archives, downloads and deletion. Successful generation saves the original and provenance regardless of sharing outcomes. The default-on built-in `gallery` app inherits `apps.drawing.settings.dir` (falling back to `data/drawings`, or an explicit `apps.gallery.settings.dir`) and continues working even when `apps.drawing` is disabled. The model uses `search_drawings`, `view_drawing` and `update_drawing` (including `reference: true` to mark reusable character-sheet or style anchors), then reuses the permanent `drawing:<uuid>` through any installed app tool that accepts image or media references (such as chat attachments, feed posts, or stickers). Prompts remain separate from observed descriptions. Semantic search reuses the embedding source and falls back to keywords if unavailable.
-
-The catalog is the source of gallery entries. Startup recovers tracked, interrupted generations and deletions; it does not import old events or unregistered image files. Existing catalog entries and originals remain available. Archiving is reversible; explicit deletion permanently removes the original, thumbnail and search index, retaining a historical deletion marker. Browsing and downloading work with the daemon stopped; edits require the running daemon and `gallery` app. `apps.gallery: false` disables tools and indexing without deleting works. Built-in source changes require one rebuild/restart; subsequent switch or setting changes use `apps reload gallery`.
-
-## Apps
-
-All pre-installed system apps and installed packages live under four top-level keys in `config.json`: `appsDirectory` (default `"apps"`), `appsDataDirectory` (default `"data/apps"`), `appReloadTimeoutMs` (default `120000`), and `apps`.
-
-- **Pre-installed system apps (`src/apps/`, 5 singletons):** `drawing`, `gallery`, `web-reader`, `web-search`, and `workspace` ([ADR-0033](adr/0033-move-all-chat-apps-to-packages.md), [ADR-0034](adr/0034-digital-life-operating-system-architecture.md)).
-- **Installable app packages (`packages/`, 11 first-party packages):** Chat platforms (`local-chat`, `discord`, `telegram`, `qq-bot`), Life & Media apps (`bilibili`, `xiaohongshu`, `rss`, `youtube`, `music`, `voice-tts`), and governed MCP bridge (`mcp-bridge`). Manage packages via `apps install|upgrade|remove|packages` (or `npm run app:install -- <id...>`; use `--list` to inspect all packages and `--dir <path>` for a custom `appsDirectory`).
-- **Package guides:** Setup, permissions, and media details live in [`packages/local-chat/README.md`](../packages/local-chat/README.md), [`packages/discord/README.md`](../packages/discord/README.md), [`packages/telegram/README.md`](../packages/telegram/README.md), [`packages/qq-bot/README.md`](../packages/qq-bot/README.md), and [`packages/mcp-bridge/README.md`](../packages/mcp-bridge/README.md) (all first-party packages are MIT-licensed with zero external runtime dependencies; third-party apps such as standalone `qiuyue-app-snowluma` are installed externally via `apps install` — see [ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md) and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)).
-
-See [Apps](apps.md) for full configuration, tool naming, permissions, and SDK v3 authoring; see [Online life](online-life.md) for Bilibili, Xiaohongshu, RSS, YouTube, Music, Voice TTS, and built-in multi-provider web search details.
+To change `database` or `socket` from the management page, stop the daemon, wait for the stop to finish, save the new paths, then start it. The page reconnects to the new database and live stream and checks the paths again before starting. If an address or database is reported busy, check which process owns it before retrying, and reopen the page if it cannot switch safely. The page and CLI verify that a running daemon uses the same configuration and database. If they cannot verify it, stop it through the service manager that started it and start the matching version.
