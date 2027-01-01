@@ -5,7 +5,8 @@ import { DEFAULT_APPEARANCE, PALETTES, themeTokens } from '../src/webui/public/t
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const web = 'src/webui/public';
-const read = file => readFileSync(join(root, file), 'utf8');
+// A Windows checkout has CRLF line endings, which is not a difference in tokens.
+const read = file => readFileSync(join(root, file), 'utf8').replaceAll('\r\n', '\n');
 const write = process.argv.includes('--write');
 
 function sync(file, label, content) {
