@@ -2,14 +2,11 @@ import type { ChatContent } from './chat-presentation.js';
 import type { AppPublishEvent } from './types.js';
 
 /** All references are to messages in the enclosing canonical conversation.
- * The host binds the account and instance. Paths are relative to this payload,
- * request or receipt, never to the event, ledger entry or another object. */
+ * The host binds the account and instance. */
 export interface MessageQuote {
   messageId: string;
   /** Set only when the quoted author is known to be this account. */
   own?: boolean;
-  /** Whole copied subtrees to discard if their source is forgotten. */
-  copies?: readonly (readonly (string | number)[])[];
 }
 
 export interface MessageAttachment {
@@ -22,8 +19,6 @@ export interface MessageAttachment {
 export interface MessageContext {
   type: 'message' | 'edit' | 'snapshot' | 'retract' | 'notice';
   quotes?: readonly MessageQuote[];
-  /** For a snapshot, the original author may differ from the actor who triggered the event. */
-  snapshotOwn?: boolean;
   /** The message's own words for semantic search. Never include quote copies here or in event.text. */
   semanticText?: string;
   /** Descriptions only. Network fetches require separate, validated presentation rules. */
@@ -33,7 +28,6 @@ export interface MessageContext {
 export interface MessageReceipt {
   /** One per delivered or edited message, including every member of an album. This cannot confirm success. */
   ids?: readonly string[];
-  quotes?: readonly MessageQuote[];
 }
 
 export interface MessageAction {
@@ -42,7 +36,7 @@ export interface MessageAction {
   effect: 'send' | 'edit' | 'reaction' | 'retract' | 'other';
   /** Message changed by an edit, including edits that return only a boolean. */
   targetId?: string;
-  /** Copies in the saved arguments. */
+  /** Messages the request quotes or replies to. */
   quotes?: readonly MessageQuote[];
   /** Interpret the native response synchronously without modifying the response or dispatching a request. */
   receipt?(result: unknown): MessageReceipt;

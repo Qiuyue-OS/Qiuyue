@@ -124,7 +124,7 @@ test('completed conversations keep received and sent content visible while tool 
 test('action outcomes remain distinct on narrow terminals and tool completion never implies delivery', () => {
   for (const [state, label] of [['pending', 'Waiting for remote receipt'], ['success', 'Sent'], ['failed', 'Failed'], ['unknown', 'Unknown']] as const) {
     const model = new DisplayModel();
-    const item: DisplayItem = { id: 'action', type: 'action', at: Date.now(), title: 'Action · send_group_msg', state, source: 'Group 12345678901234567890', message: { direction: 'outgoing', parts: [{ kind: 'text', text: '中文 🌙\nsecond line' }] }, text: JSON.stringify({ message: '中文 🌙\nsecond line' }) };
+    const item: DisplayItem = { id: 'action', type: 'action', actionKind: 'send_group_msg', at: Date.now(), title: 'Action · send_group_msg', state, source: 'Group 12345678901234567890', message: { direction: 'outgoing', parts: [{ kind: 'text', text: '中文 🌙\nsecond line' }] }, text: JSON.stringify({ message: '中文 🌙\nsecond line' }) };
     model.items.set(item.id, item);
     model.items.set('tool', { id: 'tool', type: 'tool', at: item.at, title: 'send_group_msg', state: 'done', text: '{}' });
     for (const width of [1, 12, 30, 80, 120]) {
@@ -143,7 +143,7 @@ test('history without run metadata keeps conversations visible and groups techni
   const items: DisplayItem[] = [
     { id: 'incoming', at, type: 'environment', title: 'Recorded · Group 100 · Friend', state: 'processed', text: 'INCOMING_HISTORY' },
     { id: 'tool', at, type: 'tool', title: 'recall', state: 'done', text: '{"query":"TECHNICAL_QUERY"}' },
-    { id: 'action', at, type: 'action', title: 'Action · send_group_msg', state: 'success', text: '{"group_id":100,"message":"SENT_HISTORY"}' },
+    { id: 'action', at, type: 'action', actionKind: 'send_group_msg', title: 'Action · send_group_msg', state: 'success', text: '{"group_id":100,"message":"SENT_HISTORY"}' },
     { id: 'model', at, type: 'assistant', title: 'Model output · not sent to QQ', state: 'done', text: 'UNSENT_MODEL_TEXT' },
     { id: 'error', at, type: 'tool', title: 'failed_tool', state: 'error', text: '{}' },
   ];
@@ -391,8 +391,6 @@ test('interface language defaults to English and supports Chinese for monitoring
         assert.ok(model.note.includes(note!));
         assert.equal(model.residentName, language === 'zh' ? '数字生命' : 'Digital Life');
         assert.ok(new Timeline(model).render(100).some(line => plainText(line).includes(state!)));
-        assert.throws(() => handleControl(store, { args: ['memory', 'forget', [...model.items.keys()][0]!] }),
-          language === 'zh' ? /已移除永久遗忘/ : /Permanent forgetting has been removed/);
       } finally { monitor.close(); }
     }
   } finally {

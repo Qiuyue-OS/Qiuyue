@@ -2356,7 +2356,7 @@ test('SDK v3 host capabilities expose timeZone, http, isolated history + subscri
       timeZone: 'America/New_York',
       actionsPerHour: 3,
       semantics: fakeSemantics,
-      embedding: { threshold: 0.7, searchThreshold: 0.6, stickerThreshold: 0.65, stickerLimit: 4 },
+      embedding: { threshold: 0.7, searchThreshold: 0.6 },
       fetchUrl: fakeFetch as any,
     });
     const instB = await createAppInstance({
@@ -2382,7 +2382,7 @@ test('SDK v3 host capabilities expose timeZone, http, isolated history + subscri
     assert.equal(httpRes.data.toString(), 'ok');
     assert.deepEqual(seenUrls, ['https://example.com/a.png']);
     assert.equal(ctxA.semantics?.model, 'test-embed-v1');
-    assert.equal(ctxA.semantics?.config.stickerLimit, 4);
+    assert.deepEqual(ctxA.semantics?.config, { threshold: 0.7, searchThreshold: 0.6 });
     assert.equal((await ctxA.semantics!.embed(['hello']))[0]![0], 1);
     assert.equal(ctxB.semantics, undefined);
 

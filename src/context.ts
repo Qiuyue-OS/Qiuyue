@@ -288,7 +288,6 @@ export function portableMessages(messages: AgentMessage[], options?: { flattenTo
   }
   return output;
 }
-export const portableSummaryMessages = portableMessages;
 
 const FOLDED: string = RUNTIME_FRAMES.foldedMediaPrefix;
 // This lookup belongs to the live binary block. Never serialize a plugin object, a resolver

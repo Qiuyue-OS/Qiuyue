@@ -78,7 +78,7 @@ function restingStatus() {
   };
 }
 
-/** Reconstruct the last five thoughts from the current display snapshot, without caching past a forget. */
+/** Reconstruct the last five thoughts from the current display snapshot only. */
 export function thoughtXrayRuns(items) {
   const runs = new Map();
   const strings = values => Array.isArray(values) ? values.filter(value => typeof value === 'string') : [];
@@ -92,7 +92,6 @@ export function thoughtXrayRuns(items) {
   }) : [];
   for (const item of items ?? []) {
     if (item?.type !== 'system') continue;
-    if (item.title === 'memory_forgotten') runs.clear();
     if (item.title !== 'thought_xray') continue;
     let trace;
     try { trace = JSON.parse(item.text); } catch { continue; }

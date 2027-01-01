@@ -219,21 +219,19 @@ test('identity-only login is retained, earliest refresh respected and invalid_gr
   assert.equal(oauthStatus(file).status, 'reauth_required');
 });
 
-test('live locks survive wall clock jumps, dead PID recovery and concurrent processes rotate only once', async t => {
+test('a held lock makes the next writer wait and concurrent processes rotate only once', async t => {
   const { file, login, grants, base } = await mock(t);
   await login();
   const lock = file + '.lock';
-  const live = JSON.stringify({ pid: process.pid, startedAt: Date.now() - 31_000, nonce: randomUUID() });
-  writeFileSync(lock, live);
   let entered = false;
-  const waiting = withFileLock(lock, () => { entered = true; });
-  await new Promise(resolve => setTimeout(resolve, 175));
-  assert.equal(entered, false);
-  assert.equal(readFileSync(lock, 'utf8'), live);
-  rmSync(lock);
+  let waiting: Promise<void> | undefined;
+  await withFileLock(lock, async () => {
+    waiting = withFileLock(lock, () => { entered = true; });
+    await new Promise(resolve => setTimeout(resolve, 175));
+    assert.equal(entered, false);
+  });
   await waiting;
   assert.equal(entered, true);
-  writeFileSync(lock, JSON.stringify({ pid: 2147483647, startedAt: Date.now(), nonce: randomUUID() }));
   await updateOAuth(file, doc => { doc.accounts[ACCOUNT]!.expiresAt = Date.now(); });
   const script = `
     import { resolveAccessToken } from './src/oauth-openai.ts';
@@ -241,7 +239,6 @@ test('live locks survive wall clock jumps, dead PID recovery and concurrent proc
     globalThis.fetch = (url, init) => request(process.argv[2] + new URL(url).pathname, init);
     console.log(await resolveAccessToken(process.argv[1]));
   `;
-  writeFileSync(lock, JSON.stringify({ pid: 2147483647, startedAt: Date.now(), nonce: randomUUID() }));
   const workers = Array.from({ length: 3 }, () => promisify(execFile)(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', script, file, base]));
   const results = await Promise.all(workers);
   assert.deepEqual(results.map(r => r.stdout.trim()), Array(3).fill('private-access-2'));
@@ -306,7 +303,6 @@ test('PiBrain, health, analytics and quota cooldown use the same subscription', 
   assert.equal(inspectHealth(cfg, store).billingMode, 'subscription');
   assert.equal(new LifeReader(db).health(cfg).billingMode, 'subscription');
   const report = new LifeReader(db).modelUsage();
-  assert.equal(report.groups[0]?.billingMode, 'subscription');
   assert.equal(report.modelGroups[0]?.billingMode, 'subscription');
   assert.equal(report.topRequests[0]?.billingMode, 'subscription');
   assert.ok(report.cost && report.cost.total > 0);
@@ -434,14 +430,15 @@ test('only operators start WebUI login, callback and manual completion are singl
   assert.equal((await (await call('logout', {})).json()).status, 'signed_out');
 });
 
-test('unknown lock contents, loose permissions and reserved API key writes fail closed', async t => {
+test('unsupported document versions, loose permissions and reserved API key writes fail closed', async t => {
   const { file, credentials, login, sessions } = await mock(t);
   await login();
-  const lock = file + '.lock';
-  const unknown = JSON.stringify({ version: 1, credentials: {}, changes: [] });
-  writeFileSync(lock, unknown);
-  await assert.rejects(sessions.start(file, 1455), /lock file/);
-  assert.equal(readFileSync(lock, 'utf8'), unknown);
+  const current = readFileSync(file, 'utf8');
+  const unsupported = JSON.stringify({ ...JSON.parse(current), version: 1 });
+  writeFileSync(file, unsupported);
+  await assert.rejects(sessions.start(file, 1455), /private ChatGPT OAuth file/);
+  assert.equal(readFileSync(file, 'utf8'), unsupported);
+  writeFileSync(file, current);
   assert.throws(() => credentials.set(CHATGPT, 'ordinary', credentials.revision), /reserved/);
   if (process.platform !== 'win32') {
     chmodSync(file, 0o644);
@@ -984,31 +981,6 @@ test('malformed profiles never select a sibling OAuth file and Limited Life cann
   }
   await assert.rejects(runCli(['auth', 'openai', 'logout', '--config', configPath]), /Repair/);
   assert.ok(readFileSync(file, 'utf8') === before && readFileSync(sibling, 'utf8') === before);
-});
-
-test('legacy unsigned login is never used for inference, but can be revoked and reauthorized', async t => {
-  const { sessions, credentials, file, revoked, requests } = await mock(t);
-  const start = await sessions.start(file, 1555);
-  const extAgentHostId = new URL(start.authUrl).searchParams.get('ext_agent_host_id');
-  writeFileSync(file, JSON.stringify({
-    version: 1, extAgentHostId,
-    accounts: { [ACCOUNT]: {
-      provider: 'openai', billingMode: 'subscription', extAgentHostId, clientId: client, callbackPath: '/auth/callback',
-      accessToken: 'old-access', refreshToken: 'old-refresh', accountLabel: 'old-unverified-label',
-      scopes: scope.split(' '), expiresAt: Date.now() + 3600_000, status: 'ok',
-    } },
-  }));
-  assert.equal(oauthStatus(file).status, 'reauth_required');
-  assert.equal(oauthStatus(file).accountLabel, undefined);
-  assert.equal((await subscriptionFetch(credentials.get)(RESOURCE + '/models')).status, 401);
-  await assert.rejects(testModel(model, 5000, credentials.get), /Sign in again/);
-  assert.equal(requests.length, 0);
-  assert.equal((await logout(file)).revocation, 'confirmed');
-  assert.equal(revoked[0]?.get('token'), 'old-refresh');
-  const retry = await sessions.start(file, 1655);
-  assert.equal(new URL(retry.authUrl).searchParams.get('client_id'), client);
-  assert.equal(new URL(retry.redirectUri).pathname, '/auth/callback');
-  assert.equal((await sessions.complete(file, callback(retry, false))).status, 'ok');
 });
 
 test('quota and short rate limits expire independently and a new login clears the old cooldown', async t => {

@@ -7,7 +7,7 @@ import { openExternalUrl } from '../desktop-bridge.js';
 import { numberedFields, TechnicalDetails } from '../technical-details.js';
 import { MessagePart } from '../message-part.js';
 import { useUnsavedChanges } from '../navigation.js';
-import { useCurrentLive, useForgetRevision } from './chronicle.js';
+import { useCurrentLive, useDatabaseRevision } from './chronicle.js';
 import { runtimeState } from '../runtime-state.js';
 import { buildLocalChatInstance } from './apps.js';
 import { composerRequest, LocalChatComposer, ReplyStatus, ThoughtXray, useChatScroll } from '../local-chat.js';
@@ -182,7 +182,7 @@ function NewChatGroup({ accounts, locked, setCreating, cancel, created }) {
 }
 
 function ConversationList({ showHeading, filters, update, platforms, rows, selected, select, data, drafts, identity, locked,
-  listRef, onOpenLocalChat, localReady, accounts, setCreating, created }) {
+  listRef, accounts, setCreating, created }) {
   const { q, type, platform } = filters;
   const filtered = q || type !== 'all' || platform !== 'all';
   const [adding, setAdding] = useState(false);
@@ -238,8 +238,6 @@ function ConversationList({ showHeading, filters, update, platforms, rows, selec
           : html`<a href="#/apps">${t('Apps & accounts', '应用与账号')}</a>`}</div>`}
       ${data.page?.hasMore ? html`<button type="button" class="ghost" onClick=${data.more} disabled=${data.loading}>
         ${t('More conversations', '更多对话')}</button>` : null}
-      ${data.error?.status === 404 && localReady ? html`<button class="ghost" onClick=${onOpenLocalChat}>
-        <${Icon} name="chat" />${t('Open Local Chat', '打开本地对话')}</button>` : null}
     </div>
   </aside>`;
 }
@@ -550,8 +548,8 @@ function draftSession(setDirty) {
 
 // One in-memory draft map for Now and Conversations. No private text,
 // attachments or actor identifiers are persisted in browser storage.
-export function useConversationDrafts(overview, live, denied) {
-  const revision = useForgetRevision(overview, live);
+export function useConversationDrafts(overview, denied) {
+  const revision = useDatabaseRevision(overview);
   const valid = !denied && overview.config.valid;
   const composerBindings = JSON.stringify(overview.onboarding?.composers?.map(instance => instance.binding));
   const [dirty, setDirty] = useState(null);
@@ -559,7 +557,7 @@ export function useConversationDrafts(overview, live, denied) {
     const id = Symbol();
     const update = value => setDirty(current => value ? id : current === id ? null : current);
     return { id, ...draftSession(update) };
-  }, [valid, overview.config.hash, overview.forgetRevision?.dbId, revision, composerBindings]);
+  }, [valid, overview.config.hash, overview.databaseId, revision, composerBindings]);
   useUnsavedChanges(dirty === session.id, '', true);
   return session;
 }
@@ -599,7 +597,7 @@ function DraftScope({ stale, draftSession: session, ...props }) {
     locks=${{ sending, setSending, reading, setReading }} />`;
 }
 
-function Directory({ preview, discussion, onPerson, overview, live, subtab, onOpenLocalChat, invalidate, loaded, preferences,
+function Directory({ preview, discussion, onPerson, overview, live, subtab, invalidate, loaded, preferences,
   drafts, onDirty, checkDrafts, locks }) {
   const [filters, update] = useState(preferences.filters);
   const [choice, choose] = useState(preferences.choice);
@@ -624,10 +622,9 @@ function Directory({ preview, discussion, onPerson, overview, live, subtab, onOp
     validate: page => Array.isArray(page.platforms) && page.platforms.every(item => nonempty(item?.platform))
       && page.items.every(room => validConversation(room) && (room.lastAt == null || validTime(room.lastAt)))
       && new Set(page.items.map(room => room.key)).size === page.items.length,
-    onInvalid: status => { if (status !== 404 || preferences.available) invalidate(status); },
+    onInvalid: invalidate,
     onChange: page => {
       checkDrafts(page);
-      preferences.available = true;
       platforms.current = page.platforms;
     },
   });
@@ -689,7 +686,6 @@ function Directory({ preview, discussion, onPerson, overview, live, subtab, onOp
     window.addEventListener('qiuyue:open-private-chat', openPrimary);
     return () => window.removeEventListener('qiuyue:open-private-chat', openPrimary);
   }, [preview, locked]);
-  const localReady = primary && runtimeState(overview, live).ready;
   const accounts = !preview && runtimeState(overview, live).ready
     ? composerAccounts(overview.onboarding).filter(item => item.composer?.groups !== false) : [];
   const detail = Boolean(open);
@@ -703,7 +699,7 @@ function Directory({ preview, discussion, onPerson, overview, live, subtab, onOp
   return html`<div class=${preview ? 'now-preview' : `conversation-layout${detail ? ' has-detail' : ''}`}>
     ${!preview && html`<${ConversationList} showHeading=${!mobileThread || !detail} filters=${filters} update=${change} platforms=${platforms.current} rows=${rows}
       selected=${selected?.room.key} select=${select} data=${data} drafts=${drafts} identity=${identity} locked=${locked}
-      listRef=${listRef} onOpenLocalChat=${onOpenLocalChat} localReady=${localReady}
+      listRef=${listRef}
       accounts=${accounts} setCreating=${setCreating} created=${key => select(key, true)} />`}
     ${detail ? html`<${Thread} primaryChat=${selected === pinned} preview=${preview} discussion=${discussion} onPerson=${onPerson} mobileThread=${mobileThread} focusHeader=${focusHeader} key=${JSON.stringify([draftKey(selected.room), data.page.revision,
       selected.room.readOnly, selected.room.capabilities?.canSend, selected.room.capabilities?.canUpload])}
@@ -717,7 +713,7 @@ function Directory({ preview, discussion, onPerson, overview, live, subtab, onOp
 export function ConversationsPage({ overview, live: snapshot, accessLost, ...props }) {
   const { live, revision } = useCurrentLive(overview, snapshot);
   if (accessLost || !overview.config.valid) return html`<${ConversationsHeading} /><${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />`;
-  const scope = JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, revision]);
+  const scope = JSON.stringify([overview.config.hash, overview.databaseId, revision]);
   return html`<${ConversationSession} key=${scope} ...${props} overview=${overview} live=${live} />`;
 }
 
@@ -725,7 +721,7 @@ function ConversationSession(props) {
   const [dirty, setDirty] = useState(false);
   const session = useMemo(() => props.draftSession ?? draftSession(setDirty), [props.draftSession]);
   useUnsavedChanges(dirty);
-  const preferences = useRef({ choice: '', filters: defaults, available: false });
+  const preferences = useRef({ choice: '', filters: defaults });
   const [generation, reset] = useState(0);
   const [error, setError] = useState(null);
   const retried = useRef(false);
@@ -737,7 +733,7 @@ function ConversationSession(props) {
       retried.current = true;
       reload();
     } else {
-      preferences.current = { choice: '', filters: defaults, available: true };
+      preferences.current = { choice: '', filters: defaults };
       setError({ status });
     }
   };

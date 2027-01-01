@@ -1,5 +1,5 @@
 import { api, Badge, Card, failed, formatBytes, fullDate, html, Loading, Modal, PageHeader, t, toast, useAsync, useLayoutEffect, useState } from '../lib.js';
-import { useForgetRevision } from './chronicle.js';
+import { useDatabaseRevision } from './chronicle.js';
 
 function HotBackupModal({ onClose, onDone }) {
   const [out, setOut] = useState('');
@@ -187,13 +187,13 @@ function LifeSnapshotsCard({ backupsState, daemonRunning, onBackup, onSelectRest
 }
 
 const restoreScope = overview => JSON.stringify([
-  overview?.configPath, overview?.config?.hash, overview?.forgetRevision?.dbId,
+  overview?.configPath, overview?.config?.hash, overview?.databaseId,
 ]);
 
 // Restoring replaces the database and remounts the snapshot list. Keep just this
 // tab's receipt, bound to the refreshed profile, outside that reset.
-export function BackupsPage({ overview, refresh, live }) {
-  const revision = useForgetRevision(overview, live);
+export function BackupsPage({ overview, refresh }) {
+  const revision = useDatabaseRevision(overview);
   const [receipt, setReceipt] = useState(null);
   const scope = restoreScope(overview);
   useLayoutEffect(() => {
@@ -203,7 +203,7 @@ export function BackupsPage({ overview, refresh, live }) {
   const restored = async ({ configPath, targetDatabase, safetyBackupDir }) => {
     setReceipt(null);
     const next = await refresh?.();
-    if (!next?.forgetRevision?.dbId || next.configPath !== configPath) return;
+    if (!next?.databaseId || next.configPath !== configPath) return;
     setReceipt({ scope: restoreScope(next), targetDatabase, safetyBackupDir });
   };
   return html`<${PageHeader} title=${t('Backup & restore', '备份与恢复')} />

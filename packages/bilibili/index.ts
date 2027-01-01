@@ -265,17 +265,11 @@ export class BilibiliReader implements OnlineReader {
     const { platform, instance, target, chat } = resolved;
     let qqCardTarget: { operation: 'send_group_msg' | 'send_private_msg'; fields: Record<string, unknown> } | undefined;
     if (platform === 'qq' && cardSigning.every(need => call.apps.allowed(instance, need))) {
-      if (target.group_id !== undefined) {
-        qqCardTarget = { operation: 'send_group_msg', fields: { group_id: target.group_id } };
-      } else if (target.user_id !== undefined) {
-        qqCardTarget = { operation: 'send_private_msg', fields: { user_id: target.user_id } };
-      } else if (typeof target.conversation === 'string') {
-        const parsed = parseConversationRef(target.conversation);
-        if (parsed?.platform === 'qq' && parsed.type === 'group' && /^[1-9]\d*$/.test(parsed.id)) {
-          qqCardTarget = { operation: 'send_group_msg', fields: { group_id: Number(parsed.id) } };
-        } else if (parsed?.platform === 'qq' && parsed.type === 'private' && /^[1-9]\d*$/.test(parsed.id)) {
-          qqCardTarget = { operation: 'send_private_msg', fields: { user_id: Number(parsed.id) } };
-        }
+      const parsed = parseConversationRef(target.conversation);
+      if (parsed?.platform === 'qq' && parsed.type === 'group' && /^[1-9]\d*$/.test(parsed.id)) {
+        qqCardTarget = { operation: 'send_group_msg', fields: { group_id: Number(parsed.id) } };
+      } else if (parsed?.platform === 'qq' && parsed.type === 'private' && /^[1-9]\d*$/.test(parsed.id)) {
+        qqCardTarget = { operation: 'send_private_msg', fields: { user_id: Number(parsed.id) } };
       }
       if (qqCardTarget && !call.apps.allowed(instance, qqCardTarget.operation)) {
         qqCardTarget = undefined;
@@ -350,13 +344,7 @@ export class BilibiliReader implements OnlineReader {
    * Where a part of a video can be played now. The address lapses, so it is asked for when watching. The HTML5 player's
    * file is one MP4 holding picture and sound at 360p, about 3 MB a minute, which its CDN serves without a Referer.
    */
-  async locate(bvid: string, part: number, cid: number | undefined, signal?: AbortSignal): Promise<MediaLocation> {
-    if (cid === undefined) {
-      const data = await this.signed('/x/web-interface/wbi/view', { bvid }, signal);
-      const page = (Array.isArray(data.pages) ? data.pages : []).find((page: any) => page.page === part);
-      if (!page || !Number.isSafeInteger(page.cid)) throw new Error('The requested video part is unavailable.');
-      cid = page.cid as number;
-    }
+  async locate(bvid: string, cid: number, signal?: AbortSignal): Promise<MediaLocation> {
     const data = await this.signed('/x/player/wbi/playurl', { bvid, cid, qn: 16, fnval: 1, platform: 'html5', high_quality: 1 }, signal);
     const files = Array.isArray(data.durl) ? data.durl : [];
     if (files.length !== 1 || typeof files[0].url !== 'string' || !/^mp4/.test(String(data.format))) throw new Error('Bilibili offered no single MP4 file for this video.');
@@ -368,10 +356,9 @@ export class BilibiliReader implements OnlineReader {
       ...(seconds > 0 ? { seconds } : {}), ...(bytes > 0 ? { bytes } : {}) };
   }
   video(reading: Record<string, unknown>) {
-    const bvid = reading.id, part = Number(reading.part ?? 1), cid = Number(reading.cid), seconds = Number(reading.durationSeconds);
-    if (typeof bvid !== 'string' || !/^BV[0-9A-Za-z]{10}$/.test(bvid) || !Number.isSafeInteger(part) || part < 1) return;
-    // A reading recorded before the part's cid was kept finds it from the video's parts.
-    return { ...(seconds > 0 ? { seconds } : {}), locate: (signal: AbortSignal) => this.locate(bvid, part, Number.isSafeInteger(cid) && cid > 0 ? cid : undefined, signal) };
+    const bvid = reading.id, cid = Number(reading.cid), seconds = Number(reading.durationSeconds);
+    if (typeof bvid !== 'string' || !/^BV[0-9A-Za-z]{10}$/.test(bvid) || !Number.isSafeInteger(cid) || cid <= 0) return;
+    return { ...(seconds > 0 ? { seconds } : {}), locate: (signal: AbortSignal) => this.locate(bvid, cid, signal) };
   }
   async read(input: string, previous: ReadingEntry | undefined, restart: boolean, signal?: AbortSignal) {
     const reference = await this.resolveReference(input, signal);

@@ -52,6 +52,8 @@ Tool naming follows a single rule with no single-instance exception:
 
 ## Unified Configuration and Offline Migration (`apps migrate`)
 
+Revision of 2027-01-01. The `apps migrate` command and the rejection of legacy top-level keys described in this section have been removed. Convert an older installation with an earlier release first: the loader now ignores those keys.
+
 `config.json` replaces `adapters[]`, `plugins{}`, `extensions{}`, and the top-level `web`, `drawing`, and legacy `snowluma` sections with four unified top-level keys: `appsDirectory` (default `"apps"`), `appsDataDirectory` (default `"data/apps"`, giving each instance an isolated `data/apps/<instanceId>/`), `appReloadTimeoutMs` (default `120000`), and `apps` (mapping each `instanceId` to `{ app, enabled?, essential?, accountId?, tokenEnv?, tools?, settings? }`, or `true`/`false` for singletons).
 
 Following the cutover discipline of [ADR-0022](0022-expose-complete-native-tools-through-platform-adapters.md), `loadConfig()` strictly rejects any configuration containing legacy top-level keys (`adapters`, `plugins`, `extensions`, `web`, `drawing`, `snowluma`) and directs the operator to run `apps migrate --config <path>`. The running daemon carries zero legacy compatibility loading branches.

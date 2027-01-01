@@ -224,7 +224,7 @@ export function ConfigPage({ sections, overview, refresh, subtab, repairOnly = f
       return { source, title, contribution, matching };
     });
   });
-  const [section, navigate] = useSection('config', subtab === 'locale' ? 'identity' : subtab, [
+  const [section, navigate] = useSection('config', subtab, [
     ...all.map(([id]) => id), ...(hasDesktop ? ['desktop'] : []), ...(appGroups.length ? ['app-settings'] : []), 'raw',
   ], repairOnly ? 'raw' : undefined);
   const setSection = next => { setSearch(''); navigate(next); };

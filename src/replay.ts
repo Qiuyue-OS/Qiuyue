@@ -82,14 +82,13 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
       for (const row of live.prepare('SELECT * FROM memory_vectors WHERE model=?').iterate(embedder.model)) vector.run(row.memory_id!, row.chunk!, row.model!, row.line!, row.vector!);
       const accounts = live.prepare("SELECT value FROM settings WHERE key='platformAccounts'").get();
       if (accounts) store.setSetting('platformAccounts', JSON.parse(String(accounts.value)));
-      if (live.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='person_links'").get()) {
-        const insertLink = store.db.prepare('INSERT OR IGNORE INTO person_links(person_a,person_b,created_at) VALUES (?,?,?)');
-        for (const row of live.prepare('SELECT person_a, person_b, created_at FROM person_links').all()) insertLink.run(row.person_a!, row.person_b!, row.created_at!);
-      }
+      const insertLink = store.db.prepare('INSERT OR IGNORE INTO person_links(person_a,person_b,created_at) VALUES (?,?,?)');
+      for (const row of live.prepare('SELECT person_a, person_b, created_at FROM person_links').all()) insertLink.run(row.person_a!, row.person_b!, row.created_at!);
     });
     // Use snapshots of actual reinforcement and status changes. Old access counters cannot tell
     // us whether the Agent used a memory or merely saw it, and the latest strength can be in the future.
     const changes = new Map<string, typeof memories>();
+    // Read without migrating: a v0.4.0 database gains this table only when the service opens it.
     if (live.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_changes'").get()) {
       for (const row of live.prepare('SELECT * FROM memory_changes ORDER BY at,id').iterate()) {
         const id = String(row.memory_id);

@@ -2,7 +2,7 @@ import { Choice } from '../choice.js';
 import { ShareCard } from '../life/share.js';
 import { distinctNames } from '../feed-model.js';
 import { TechnicalField } from '../technical-details.js';
-import { calendar, useForgetRevision } from './chronicle.js';
+import { calendar, useDatabaseRevision } from './chronicle.js';
 import { DetailLink, useSection } from '../navigation.js';
 import {
   ago, api, Badge, Card, confirmAction, editorialDate, EmptyState, failed, fullDate, html, Loading, number, PageHeader, StatTile, Tabs, t, time, toast, useAsync, useEffect, useMemo, useRef, useState,
@@ -421,7 +421,7 @@ function HabitEntry({ entry, scope, clock, onInspect, onAction, target }) {
 }
 
 function HabitsAndPractices({ identityName, timeZone, detail, onInspect, onAction, version }) {
-  const state = useAsync(signal => api('/api/development?includeImpressions=false', { signal }), [version]);
+  const state = useAsync(signal => api('/api/development', { signal }), [version]);
   const [query, setQuery] = useState('');
   const [chosenScope, setChosenScope] = useState('');
   const clock = useMemo(() => calendar(timeZone), [timeZone]);
@@ -582,7 +582,7 @@ function AllMemoriesExplorer({ onInspect, onAction, version }) {
 }
 
 export function MemoriesPage(props) {
-  const revision = useForgetRevision(props.overview, props.live);
+  const revision = useDatabaseRevision(props.overview);
   const key = JSON.stringify([revision, props.overview?.configPath, props.overview?.config?.hash]);
   return html`<${MemoriesView} key=${key} ...${props} />`;
 }

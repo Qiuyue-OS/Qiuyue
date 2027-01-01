@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { fauxAssistantMessage as answer, normalizeContext, type Message } from '@earendil-works/pi-ai';
-import { portableSummaryMessages, toModelMessages } from '../src/context.js';
+import { portableMessages, toModelMessages } from '../src/context.js';
 import { createModelBackend, type ModelConfig } from '../src/model.js';
 
 const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=';
@@ -53,7 +53,7 @@ test('real SDK requests preserve source content, images and paired tool IDs acro
       const original = history(selected.provider, api === 'openai-completions' ? api : 'openai-responses', selected.id);
       const before = JSON.stringify(original);
       const { model, stream } = createModelBackend(selected, () => 'summary-key');
-      const context = normalizeContext({ systemPrompt: 'Keep reported claims and unknown outcomes distinct.', tools: [{ name: 'read_event', description: 'Read an event', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } }], messages: toModelMessages(portableSummaryMessages(original)) });
+      const context = normalizeContext({ systemPrompt: 'Keep reported claims and unknown outcomes distinct.', tools: [{ name: 'read_event', description: 'Read an event', parameters: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] } }], messages: toModelMessages(portableMessages(original)) });
       const result = await stream(model, context, { maxTokens: 4096, reasoning: 'medium' }).result();
       assert.equal(result.stopReason, 'stop', result.errorMessage);
       assert.equal(JSON.stringify(original), before, 'archived originals are not mutated');

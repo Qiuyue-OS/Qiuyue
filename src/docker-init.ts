@@ -17,11 +17,11 @@ export async function prepareDockerVault(config: string, directory: string, migr
   const existing = external ? undefined : lstatSync(key, { throwIfNoEntry: false });
   if (!state.provider && !fresh && !migrate) {
     if (!hasConfig) throw new Error('Restore config.json before starting this non-empty Docker profile.');
-    // Old unencrypted installations still start. Migration must be requested
-    // explicitly, even when the operator has supplied a Compose secret.
-    if (!state.repairing && (external || existing)) throw new Error('Stop the services and run qiuyue-init migrate before enabling a key.');
-    console.log('Legacy Docker profile unchanged. To encrypt it, stop the services and run docker compose run --rm --no-deps qiuyue-init migrate.');
-    return;
+    // A broken configuration hides the credential path. Start without changing
+    // anything so the management page can repair it.
+    if (state.repairing) return;
+    // Encrypting existing credentials must always be requested explicitly.
+    throw new Error('This Docker profile is not encrypted. Stop the services and run docker compose run --rm --no-deps qiuyue-init migrate. With the one-command installer, run sh install.sh en migrate (or zh) instead.');
   }
   if (state.provider && state.provider !== 'file') {
     throw new Error('Docker needs unattended access. Switch this vault to a file key before starting the services.');

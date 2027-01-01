@@ -56,13 +56,13 @@ test('Compose provisions a new vault before starter files, preserves it across s
   }
 });
 
-test('Compose leaves existing plaintext installations untouched until explicit migration', async t => {
+test('Compose refuses an existing plaintext installation and leaves it untouched until explicit migration', async t => {
   const f = sandbox(t);
   writeFileSync(f.config, '{}');
   const secret = 'synthetic-legacy-test-token';
   const clear = JSON.stringify({ version: 1, credentials: { EXAMPLE: secret }, changes: [] });
   writeFileSync(f.file, clear, { mode: 0o600 });
-  await f.init();
+  await assert.rejects(f.init(), /qiuyue-init migrate/);
   assert.equal(readFileSync(f.file, 'utf8'), clear);
   assert.equal(existsSync(f.key), false);
   await f.init(true);
@@ -71,6 +71,15 @@ test('Compose leaves existing plaintext installations untouched until explicit m
   delete process.env.QIUYUE_VAULT_KEY_FILE;
   process.env.CREDENTIALS_DIRECTORY = f.dir;
   assert.equal(new Credentials({ file: f.file }, {}).get('EXAMPLE'), secret);
+});
+
+test('Compose starts a profile with an unreadable configuration unchanged so it can be repaired', async t => {
+  const f = sandbox(t);
+  writeFileSync(f.config, '{');
+  await f.init();
+  assert.equal(readFileSync(f.config, 'utf8'), '{');
+  assert.equal(existsSync(f.file), false);
+  assert.equal(existsSync(f.key), false);
 });
 
 test('an explicitly mounted Compose secret always wins and never gets regenerated', async t => {

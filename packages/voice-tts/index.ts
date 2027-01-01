@@ -783,7 +783,7 @@ export class VoiceTtsService {
     }];
   }
 
-  /** Send through messaging.sendVoice or the target App's native operation. */
+  /** Send through the chat App's messaging.sendVoice capability. */
   async send(args: VoiceSendArgs, call: AppCall) {
     this.recoverPending();
     if (!VOICE_ID_PATTERN.test(args.voiceId)) throw new Error('Invalid voiceId.');
@@ -792,7 +792,6 @@ export class VoiceTtsService {
     if (!clip || !this.clipFileAvailable(clip)) {
       throw new Error(`Voice clip ${args.voiceId} does not exist or its audio file is unavailable.`);
     }
-    const path = this.clipPath(clip.id, clip.ext);
     const recordedArgs: Record<string, unknown> = {
       voiceId: clip.id,
       platform: resolved.platform,
@@ -801,39 +800,17 @@ export class VoiceTtsService {
       ...(args.caption !== undefined ? { caption: args.caption } : {}),
     };
 
-    const { outcome, reused } = resolved.viaCapability && typeof call.apps.invokeCapability === 'function'
-      ? await call.apps.invokeCapability(
-          resolved.instance,
-          'messaging.sendVoice',
-          {
-            ...resolved.targetFields,
-            mediaRef: clip.id,
-            ...(clip.durationSeconds !== undefined ? { durationSeconds: clip.durationSeconds } : {}),
-            ...(args.caption !== undefined ? { caption: args.caption } : {}),
-          },
-          { actionKind: 'send', actionArgs: recordedArgs },
-        )
-      : await call.apps.perform(
-          'send',
-          recordedArgs,
-          async (dispatch, signal) => {
-            signal.throwIfAborted();
-            if (!existsSync(path)) throw new Error(`Voice clip ${clip.id} audio file is missing.`);
-            const { instance, platform, targetFields, operation } = resolved;
-            const media = platform === 'discord'
-              ? { files: [clip.id], ...(args.caption !== undefined && { content: args.caption }) }
-              : platform === 'qq'
-                ? { message: [{ type: 'record', data: { file: clip.id } }] }
-                : {
-                    voice: clip.id,
-                    ...(clip.durationSeconds !== undefined && { duration: Math.max(1, Math.round(clip.durationSeconds)) }),
-                    ...(args.caption !== undefined && { caption: args.caption }),
-                  };
-            const receipt = await dispatch(instance, operation, { ...targetFields, ...media });
-            return { voiceId: clip.id, platform, instance, ...targetFields, receipt };
-          },
-          { target: resolved.chat },
-        );
+    const { outcome, reused } = await call.apps.invokeCapability(
+      resolved.instance,
+      'messaging.sendVoice',
+      {
+        ...resolved.targetFields,
+        mediaRef: clip.id,
+        ...(clip.durationSeconds !== undefined ? { durationSeconds: clip.durationSeconds } : {}),
+        ...(args.caption !== undefined ? { caption: args.caption } : {}),
+      },
+      { actionKind: 'send', actionArgs: recordedArgs },
+    );
 
     if (!this.ctx.signal.aborted) {
       try {
@@ -844,7 +821,7 @@ export class VoiceTtsService {
             actionId: outcome.id,
             platform: resolved.platform,
             instance: resolved.instance,
-            target: resolved.targetLabel,
+            target: resolved.targetFields.conversation,
             status: outcome.status,
             at: Date.now(),
           });
@@ -865,9 +842,6 @@ export class VoiceTtsService {
       }));
     }
 
-    const receiptValue = resolved.viaCapability
-      ? (outcome.result ?? null)
-      : ((outcome.result as { receipt?: unknown } | null)?.receipt ?? null);
     const summary = {
       voiceId: clip.id,
       platform: resolved.platform,
@@ -875,7 +849,7 @@ export class VoiceTtsService {
       ...resolved.targetFields,
       actionId: outcome.id,
       reused,
-      receipt: receiptValue,
+      receipt: outcome.result ?? null,
     };
     const recorded = call.record('send', summary);
     return { sourceId: recorded.sourceId, outcome: 'success', ...summary };
@@ -932,8 +906,8 @@ export function setup(ctx: AppContext) {
     instructions: `When a short spoken message fits the moment or someone asks for a voice clip and you want to, synthesize it with ${toolRef('speak')}, listen back when your model supports audio, and decide whether to send it with ${toolRef('send')}.`,
   });
 
-  ctx.manage?.('view', args => service.viewLibrary(args), { readOnly: true });
-  ctx.manage?.('read_media', args => service.describeMedia(args), { readOnly: true });
+  ctx.manage('view', args => service.viewLibrary(args), { readOnly: true });
+  ctx.manage('read_media', args => service.describeMedia(args), { readOnly: true });
 }
 
 export default defineApp({ ...manifest, apiVersion: 3, setup });

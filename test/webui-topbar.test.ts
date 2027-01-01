@@ -590,7 +590,7 @@ test('the same topbar switches modes, preserves the last daily location and high
   await refresh();
   assert.equal(mode(), '#/chronicle/2026-05-10');
   assert.equal(nav.querySelector('.management-nav a[href^="#/apps"]'), null);
-  for (const hash of ['#/library', '#/apps', '#/apps/catalog', '#/devices', '#/participation/local/desk']) {
+  for (const hash of ['#/apps/library', '#/apps', '#/apps/catalog', '#/devices', '#/participation/local/desk']) {
     await navigate(hash);
     assert.equal(active(), '#/apps/library', hash);
     assert.equal(mode(), '#/overview', hash);
@@ -601,9 +601,9 @@ test('the same topbar switches modes, preserves the last daily location and high
   assert.equal(root.querySelector('.primary-nav'), nav);
 });
 
-test('Logs & trace loads the runtime log on demand and drops it after forgetting', async t => {
+test('Logs & trace loads the runtime log on demand', async t => {
   let reads = 0;
-  const { root, document, location, clickButton, flush, emitLive } = await mountShell(t, {
+  const { root, document, location, clickButton, flush } = await mountShell(t, {
     hash: '#/overview/logs',
     onFetch: url => {
       if (url === '/api/logs?lines=300&trace=80') return Response.json({
@@ -625,11 +625,6 @@ test('Logs & trace loads the runtime log on demand and drops it after forgetting
   assert.equal(reads, 2);
   assert.match(dialog.textContent!, /runtime\.log 暂无内容/);
   assert.match(dialog.textContent!, /runtime_error/);
-  await emitLive({ type: 'snapshot', connected: true, items: [
-    { type: 'system', id: 'trace:3', title: 'memory_forgotten', at: Date.now() },
-  ] });
-  assert.equal(document.querySelectorAll('[role=dialog]').length, 0);
-  assert.equal(reads, 2);
 });
 
 test('topbar always shows identity name and true runtime state across overview subtabs and other pages', async t => {
@@ -660,7 +655,7 @@ test('topbar always shows identity name and true runtime state across overview s
   assertConsistentPaused('overview/now');
   assert.match(root.querySelector('.service-bar .service-name')?.textContent ?? '', /秋月.*已暂停/);
 
-  await navigate('#/overview/timeline');
+  await navigate('#/now/timeline');
   assertConsistentPaused('now/timeline');
   assert.ok(root.querySelector('.now-page .autonomous-feed'));
   await navigate('#/overview/logs');
@@ -811,35 +806,18 @@ test('narrow layouts open both menus from the page heading, never from the top b
   }
 });
 
-test('the Conversations fallback requires a ready Local Chat instance', async t => {
-  const cases: Array<[string, Partial<OverviewFixture>]> = [
-    ['stopped', { daemon: { running: false, changed: [] }, status: null }],
-    ['starting', { daemon: { running: true, changed: [] }, status: { ready: false, paused: false } }],
-    ['restarting', { daemon: { running: true, changed: [] }, status: { ready: true, paused: false }, job: { action: 'restart', state: 'running' } }],
-    ['not installed', { daemon: { running: true, changed: [] }, status: { ready: true, paused: false }, onboarding: { configValid: true, configExists: true, personaExists: true, modelReady: true, localChatInstalled: false, localChatInstances: [] } }],
-  ];
-  for (const [label, overrides] of cases) {
-    await t.test(label, async st => {
-      const { root } = await mountShell(st, {
-        hash: '#/conversations',
-        initial: makeOverview(overrides),
-        onFetch: () => Response.json({}, { status: 404 }),
-      });
-      assert.ok(root.querySelector('.conversation-rows [role=alert]'));
-      assert.doesNotMatch(root.textContent ?? '', /打开本地对话/);
-    });
-  }
-});
-
-test('the Local Chat fallback keeps unsent text and pictures across same-page history and confirms route changes and pending delivery', async t => {
+test('Local Chat opened from Apps keeps unsent text and pictures and confirms closing, route changes and pending delivery', async t => {
   let finish!: (res: Response) => void;
   let sent = 0;
   const pending = new Promise<Response>(resolve => { finish = resolve; });
   const initial = makeOverview({ lang: 'en', daemon: { running: true, changed: [] } });
-  const { document, location, flush, clickElement, clickButton, navigate, emitLive } = await mountShell(t, {
-    hash: '#/conversations/local', initial,
+  const { document, location, flush, clickElement, navigate, emitLive } = await mountShell(t, {
+    hash: '#/apps/library', initial,
     onFetch: async url => {
-      if (url.startsWith('/api/conversations?')) return Response.json({}, { status: 404 });
+      // A second account opens in place; the primary one has its own page under Conversations.
+      if (url === '/api/apps') return Response.json({ daemonRunning: true, instances: [{
+        instanceId: 'local_desk', appId: 'local-chat', name: 'Local Chat', enabled: true, state: 'running', views: initial.onboarding!.localChatViews,
+      }] });
       if (url === '/api/overview') return Response.json(initial);
       if (url.endsWith('/uploads')) return Response.json({ token: 'upload' });
       if (url.endsWith('/local-chat')) { sent++; return pending; }
@@ -849,7 +827,8 @@ test('the Local Chat fallback keeps unsent text and pictures across same-page hi
   await emitLive({ type: 'snapshot', connected: true, status: { ready: true, paused: false }, items: [] });
   const input = () => document.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea');
   const cancel = () => clickElement(document.querySelector('.confirm-choice .modal-foot .ghost'), 'cancel');
-  await clickButton('Open Local Chat');
+  await t.waitFor(() => assert.ok(document.querySelector('.app-library button')));
+  await clickElement(document.querySelector('.app-library button'), 'open Local Chat');
   await t.waitFor(() => assert.ok(input()));
   await flush(() => {
     const el = input()!;
@@ -859,11 +838,7 @@ test('the Local Chat fallback keeps unsent text and pictures across same-page hi
     Object.defineProperty(file, 'files', { value: [{ name: 'fixture.png', type: 'image/png', size: 1 }] });
     file.dispatchEvent(new window.Event('change'));
   });
-  for (const path of ['#/conversations', '#/conversations/local', '#/conversations']) {
-    await navigate(path);
-    assert.equal(input()?.value, 'unsent');
-    assert.ok(document.querySelector('.local-chat-attachments img'));
-  }
+  assert.ok(document.querySelector('.local-chat-attachments img'));
   await clickElement(document.querySelector('.modal-close-btn'), 'close');
   assert.match(document.querySelector('.confirm-choice')!.textContent!, /discard all unsent drafts/i);
   await cancel();
@@ -872,8 +847,9 @@ test('the Local Chat fallback keeps unsent text and pictures across same-page hi
   await navigate('#/apps');
   assert.match(document.querySelector('.confirm-choice')!.textContent!, /unconfirmed/i);
   await cancel();
-  assert.equal(location.hash, '#/conversations');
+  assert.equal(location.hash, '#/apps/library');
   assert.equal(input()?.value, 'unsent');
+  assert.ok(document.querySelector('.local-chat-attachments img'));
   await flush(() => { finish(Response.json({})); });
   assert.match(document.querySelector('.local-chat-composer-error')!.textContent!, /unconfirmed/i);
   const chatText = document.querySelector('.local-chat-modal')!.textContent!;

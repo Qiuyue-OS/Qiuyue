@@ -25,7 +25,6 @@ Runtime differences are declared through static `traits` (`multiInstance`, `relo
 - [Authoring apps with App SDK v3](#authoring-apps-with-app-sdk-v3)
 - [CLI, hot reload, and control operations](#cli-hot-reload-and-control-operations)
 - [Upgrading an installation](#upgrading-an-installation)
-- [Offline migration](#offline-migration)
 - [WebUI management](#webui-management)
 
 ## Built-in pre-installed apps
@@ -526,13 +525,13 @@ Then enable `"clock": true` (or `{ "app": "clock", "enabled": true, "settings": 
 | `ctx.activity(activity)` | Contributes a life-wake activity and optional stable `instructions` (bare tool names are auto-qualified for multi-instance apps) |
 | `ctx.promptNote(note)` | Appends a concise platform/protocol note to system instructions while the instance is enabled |
 | `ctx.publish(event)` | Publishes an environment event: pass `origin: 'self' \| 'external'` for app-scoped observations (`app:<instanceId>:<kind>`), or omit `origin` on an account-bound instance for canonical platform events (`message`, `notice:*`, `request:*`, etc.) |
-| `ctx.history.lastReceivedAt?.()` | Before accepting live pushes, an App can initialize a recovery checkpoint from the local receipt time (ms) of the latest retained platform event for this instance and account. Returns `undefined` without a previous event. |
-| `ctx.publishBacklog?.(messages)` | Atomically publishes offline group, channel or thread messages with their original live keys, times and message IDs. The host deduplicates them, applies conversation policies and batches ordinary messages into a chat record. Directly addressed messages retain their usual priority. |
+| `ctx.history.lastReceivedAt()` | Before accepting live pushes, an App can initialize a recovery checkpoint from the local receipt time (ms) of the latest retained platform event for this instance and account. Returns `undefined` without a previous event. |
+| `ctx.publishBacklog(messages)` | Atomically publishes offline group, channel or thread messages with their original live keys, times and message IDs. The host deduplicates them, applies conversation policies and batches ordinary messages into a chat record. Directly addressed messages retain their usual priority. |
 | `ctx.observe(events => string[])` | Contributes observation hints alongside incoming events |
 | `ctx.images(event => AppEventImage[])` | Supplies lazy-loaded images for observations and `view_event_image` |
 | `ctx.media(event => EventMedia[])` | Lists `voice`, `audio`, `video`, or `document` media for native multimodal perception ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)) |
 | `ctx.display(projector)` | [Project a message or action summary](app-onboarding.md#action-log) with `event` / `action` or `projectEvent` / `projectAction`. The host checks returned URLs. |
-| `ctx.messages(projector)` | [Message identity and evidence](app-messages.md) covers incoming messages, backlogs, action receipts and historical queries. Use `ctx.history.latestMessageId?.(room)` for string IDs and `hasSentMessage(id, room)` for confirmation in a conversation. |
+| `ctx.messages(projector)` | [Message identity and evidence](app-messages.md) covers incoming messages, backlogs, action receipts and historical queries. Use `ctx.history.latestMessageId(room)` for string IDs and `hasSentMessage(id, room)` for confirmation in a conversation. |
 | `manifest.management` | [App labels and account setup](app-onboarding.md) describes localized static labels, field guidance and distribution-reviewed setup protocols. |
 | `ctx.recordFormatter(formatter)` | Formats canonical chat record lines for this platform. Write times with `recordDay(at, context.timeZone)` and `recordClock(at, context.timeZone)`; the zone argument is required |
 | `ctx.encodeMedia(encoder)` | Encodes resolved local media assets (`AppMediaAsset`) into platform upload payloads (e.g. multipart object or `base64://` URI) |
@@ -554,7 +553,7 @@ An `AppTool` may declare:
 
 The ledger records chat delivery separately from its outcome. Apps can distinguish sends, edits, reactions and retractions with `ctx.messages`. For older native writes the host uses `staleActions` or `endsThoughtActions`. For custom tools it uses `chatTarget` together with `stale` or `endsThought`. A messaging capability or a dispatch through `call.apps.perform` can also identify delivery when the calling App gives the action its own name. This classification controls the runtime preview limit and health diagnostics. A conversation target alone can also represent an administrative action.
 
-Existing v2 databases gain a nullable `actions.chat_action` column on first open by the runtime. Older records retain their original data. For these records the working context can consult the installed App. Without a declaration, the unqualified legacy `send` kind or a successful receipt with a message ID and a conversation identifies a send. The prior v2 runtime ignores this extra column and can write rows without it. No manual migration or rollback conversion is needed for this field.
+Records without an `actions.chat_action` value keep their original data. For these records the working context can consult the installed App. Without a declaration, they do not count as sends.
 
 Inside `execute(args, call)`, `AppCall` provides (valid only during the tool call):
 
@@ -579,7 +578,7 @@ A write dispatched through `call.apps.action`, `call.apps.perform`, or `call.app
 
 For a target of uncertain type, a native catalog's `conversation()` returns `{ possibleTypes, id? }`. A write is blocked whenever an observe-only policy might apply. Telegram can use `getChat` to resolve the chat before sending. Manual `getUpdates` publishes the full events and returns only update IDs.
 
-History queries can use `messageReferences(operation, args, item)` to return an array of `{ type, id, messageId }` for each result or list item, including embedded quotes. The host scopes these references to the platform account. For legacy deletion markers the host omits affected items or returns `null` for a single match. Weakening, retiring and revising a memory preserve its source messages.
+History queries can use `messageReferences(operation, args, item)` to return an array of `{ type, id, messageId }` for each result or list item, including embedded quotes. The host scopes these references to the platform account. Weakening, retiring and revising a memory preserve its source messages.
 
 ### Preserving unknown action outcomes (ADR-0008)
 
@@ -680,7 +679,7 @@ For `traits.reload: "hot"` apps:
 
 ## Upgrading an installation
 
-A configuration that already uses `apps` needs no migration, but two changes to where apps live need a step before the new build starts. `loadConfig()` stops on any instance whose app is neither built in nor installed, including a disabled one, and the error names the command below.
+`loadConfig()` stops on any instance whose app is neither built in nor installed, including a disabled one, and the error names the command below.
 
 **Chat apps are packages (and SnowLuma is now an external third-party app).** `discord`, `telegram`, and `qq-bot` ship under `packages/` and are installed with `npm run app:install -- <id>`. `snowluma` is no longer included in the main repository ([ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)); operators continuing to use SnowLuma build the standalone third-party `qiuyue-app-snowluma` repository per its README (`npm install && npm run sync && npm run build`) and install its prepared `dist/` bundle via `apps install /path/to/qiuyue-app-snowluma/dist`, while official QQ Bot deployments use `npm run app:install -- qq-bot`:
 
@@ -692,76 +691,6 @@ npm start -- validate --config config.json
 ```
 
 Conversation and person references, action kinds, and Telegram and Discord cursors are unchanged. Existing SnowLuma users installing standalone `qiuyue-app-snowluma` retain their `platform: "qq"` history and can run official `qq-bot` (`platform: "qqbot"`) side-by-side.
-
-**`searxng` is part of `web-search`.** An instance with `"app": "searxng"` no longer loads once `apps/searxng/` is gone. Replace it with the built-in singleton and delete the old directory:
-
-```json
-"web-search": { "tokenEnv": "SEARXNG_API_KEY", "settings": { "provider": "searxng", "baseUrl": "http://127.0.0.1:8080" } }
-```
-
-`provider` is `"searxng"`, `"tavily"`, `"bocha"`, or `"brave"`; the other settings keep their names, except that the credential name moves from `settings.apiKeyEnv` to `tokenEnv`. Only one provider answers `search_web` at a time, so this replaces DeepSeek search if that was in use.
-
-## Offline migration
-
-Qiuyue OS retired the earlier split between separate platform "adapters", "plugins", "extensions", and top-level `web`/`drawing`/`snowluma` sections in favor of the unified App Layer ([ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md)). `loadConfig()` strictly rejects legacy top-level keys (`adapters`, `plugins`, `extensions`, `web`, `drawing`, `snowluma`) and directs the operator to run `apps migrate --config <path>`. The daemon carries zero legacy compatibility branches.
-
-> [!NOTE]
-> Installations still on SQLite database `user_version` 1 must run `npm run dev -- identities migrate --config config.json` first before running `apps migrate`.
-
-### Upgrade procedure
-
-Stop the daemon and management page (including any systemd user service that would restart them), then run:
-
-```sh
-npm ci
-# Install whichever first-party chat platform package(s) your legacy config uses into apps/ (or pass --dir <appsDirectory>):
-npm run app:install -- discord telegram
-# If migrating a legacy SnowLuma configuration, first build standalone qiuyue-app-snowluma
-# (`npm install && npm run sync && npm run build` inside that repo), then install its built dist/:
-# npm run dev -- apps install /path/to/qiuyue-app-snowluma/dist
-npm run dev -- apps migrate --dry-run --config config.json   # Preview conversion & validate without writing
-npm run dev -- apps migrate --config config.json             # Perform offline migration with backups
-npm run build
-# Also update any online-life/media packages you use:
-# npm run app:install -- bilibili xiaohongshu rss youtube music voice-tts
-npm start -- validate --config config.json
-```
-
-Only pass the package IDs your installation actually uses to `npm run app:install`. If migration preserved `"plugins"` as `appsDirectory`, pass `--dir plugins` (or move installed folders to `apps/` and set `appsDirectory` to `"apps"`). If you had a legacy `plugins/searxng/`, you can remove it—SearXNG/Tavily/Bocha/Brave search providers are built into `src/apps/web-search/`. Then restart the daemon and management page.
-
-### Safety guarantees
-
-`apps migrate` follows the same cutover discipline as `identities migrate`:
-
-1. **Daemon & lock check:** Refuses to run while the SQLite `daemon` lease is held by a running process or while `<database>.identities.lock` exists; acquires an exclusive lock file (`<database>.apps-migrate.lock`).
-2. **Private `0600` backups + integrity check:** Writes `<config>.pre-apps-migration.<timestamp>.bak` and a WAL-inclusive SQLite backup `<database>.pre-apps-migration.<timestamp>.bak` (via `node:sqlite` `backup()`), then verifies `PRAGMA integrity_check` before mutating anything.
-3. **Atomic validation & commit:** Runs SQLite updates in a single `BEGIN EXCLUSIVE` transaction, checks `PRAGMA integrity_check`, `PRAGMA foreign_key_check`, and `user_version === 2`, validates the candidate config through `loadConfig()`, and only then commits SQLite and atomically replaces `config.json`.
-4. **Idempotent & non-destructive:** Re-running on an already-migrated installation returns `{ "migrated": false }` without creating extra backups. Historical tables (`events`, `memories`, `sources`, `actions`, `person_links`, `tombstones`) and `adapter:<platform>:<accountId>:*` cursors are untouched (`user_version` remains `2`). `working_context` is archived as a historical `context_records` entry and rebuilt cleanly on next startup.
-
-### Exact conversion mapping
-
-| Legacy configuration or data | Migrated target |
-| --- | --- |
-| `adapters[]` (`driver: "snowluma"`) or legacy top-level `snowluma` | `apps[id]` (`app: "snowluma"`); `url`/`groups`/`maxStreamBytes` move into `settings`; `<id>-qq-stickers`, `<id>-qq-faces`, and `<id>-qzone-share` fold into `settings.features`; `<id>-snowluma-tools` maps to `enabled` |
-| `adapters[]` (`driver: "telegram"`) | `apps[id]` (`app: "telegram"`); `url`/`receive`/`maxFileBytes` move into `settings`; `adapter-<id>` maps to `enabled` |
-| `plugins.discord` + `extensions.settings.discord` | `apps[settings.instance ?? "discord_main"]` (`app: "discord"`); `accountId` and `tokenEnv` lift to instance top level; `denyTools` converts to `tools.deny` |
-| `plugins.<id>` + `extensions.settings.<id>` | Multi-instance external apps map to canonical keys (`bili_main`, `xhs_main`, `music_main`, `voice_main`, or `<app>_main`); singletons keep their App ID (an enabled legacy `plugins.searxng` folds into built-in `apps["web-search"]`, keeping `SEARXNG_API_KEY` as its credential unless another was named and turning `denyTools: ["search"]` into `tools.deny: ["search_web"]`; a disabled one is dropped with a warning and leaves `web-search` as it was) |
-| Top-level `drawing` + `plugins.drawing` / `plugins.gallery` | `apps.drawing` and `apps.gallery` (`drawing.apiKeyEnv` lifts to `apps.drawing.tokenEnv`) |
-| Top-level `web` + `plugins["web-reader"]` / `plugins["web-search"]` | `apps["web-reader"]` and `apps["web-search"]` (`web.searchKeyEnv` lifts to `apps["web-search"].tokenEnv`) |
-| `extensions.directory` / `dataDirectory` / `reloadTimeoutMs` | `appsDirectory`, `appsDataDirectory`, `appReloadTimeoutMs` (preserves `"plugins"` / `"data/plugins"` with a warning so existing files keep loading until moved) |
-| SQLite `settings` keys `plugin:<oldId>:*` | Migrated to `app:<instanceId>:*` (existing `adapter:<platform>:<accountId>:*` cursors preserved unchanged) |
-
-### Upgrading custom external apps from SDK v2 to v3
-
-- Replace `plugin.json` with `app.json` declaring `"apiVersion": 3`, optional `"category"`, and declarative `"traits"`; add `catalog.json` if the app exposes permission-managed operations.
-- Update type/SDK imports from `qiuyue-digital-life/plugin-sdk` to `qiuyue-digital-life/app-sdk` and wrap exports with `defineApp(...)`.
-- Replace `call.adapters.*` with `call.apps.*` and `ctx.adapter(...)` with `ctx.catalog(...)` + `ctx.publish(...)` + `ctx.onStart(...)`.
-- Read per-instance credentials via `ctx.tokenEnv` (falling back to settings/default as needed) instead of hardcoding one env var name.
-- If a custom `systemPromptFile` names old unprefixed or `bili_*`/`xhs_*` tool names, update them to the `<instanceId>__<op>` names; migration never rewrites custom code or prompt text.
-
-### Rollback
-
-Stop all processes, retain the migrated files separately, move aside any `-wal` and `-shm` companion files next to the migrated database, and restore the printed `config.json` and SQLite backups together with the previous code and external packages. Never restore only `config.json` while leaving the migrated database in place.
 
 ## WebUI management
 

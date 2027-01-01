@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createModels, fauxAssistantMessage as answer, fauxText, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type FauxResponseFactory, type Message } from '@earendil-works/pi-ai';
@@ -48,14 +47,14 @@ test('unknown actions use the same bounded recent window and redaction as other 
   try {
     const { action } = store.beginAction('old', 'send', {
       text: 'Ticket 88', options: [{ headers: { Cookie: 'session=private-arg' }, payload: '{"apiKey":"private-json"}' }],
-    }, []);
+    }, [], [], null, undefined, true);
     store.finishAction(action.id, 'unknown', { message: [
       'Cookie: first=private-a; second=private-b',
       'Authorization: Digest username="private-c", response="private-d"',
       'Outcome still unconfirmed',
     ].join('\r\n') });
     for (let i = 0; i < 12; i++) {
-      const next = store.beginAction('new-' + i, 'send', { i }, []).action;
+      const next = store.beginAction('new-' + i, 'send', { i }, [], [], null, undefined, true).action;
       store.finishAction(next.id, 'success', { ok: true });
     }
     assert.ok(!store.actions(10).some(item => item.id === action.id));
@@ -596,17 +595,6 @@ test('SQLite checkpoints restore the compacted window, source records and tools 
     }, context => {
       assert.ok(context.messages.some(message => message.role === 'toolResult' && message.toolName === 'read_context' && !message.isError));
       return answer('Recovery completed');
-    }]);
-    await f.brain.run(f.store.claim(20)!);
-    const source = f.store.recent(10).find(item => item.text === 'Observation before restart')!;
-    // Reopen a legacy database with its previously removed context and records.
-    legacyV04(f.store).forget(source.id);
-    f.store.close(); f = fixture(undefined, new Store(path));
-    assert.equal(f.store.contextRecord(recordId), undefined);
-    event(f.store, 'Recover on the new version');
-    f.faux.setResponses([context => {
-      assert.doesNotMatch(JSON.stringify(context.messages), /Handoff summary that must survive restart|Judgment only in working history/);
-      return answer('Recovered');
     }]);
     await f.brain.run(f.store.claim(20)!);
   } finally { f.store.close(); rmSync(dir, { recursive: true, force: true }); }
@@ -1430,17 +1418,17 @@ test('a memory change invalidates a background summary without removing its sour
   } finally { release.resolve(); await rejected; f.store.close(); }
 });
 
-test('a fresh main working context seeds recent successful chat actions as alternating user and assistant turns without leaking forgotten or undeclared actions', async () => {
+test('a fresh main working context seeds recent successful chat actions as alternating user and assistant turns without leaking redacted or undeclared actions', async () => {
   const f = fixture();
   try {
     const first = event(f.store, 'Remember to study for math');
     f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Go cram now') }))]);
     await f.brain.run(f.store.claim(20)!);
 
-    const forgotten = event(f.store, 'Secret to forget completely');
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Secret reply to forget') }))]);
+    event(f.store, 'A question whose reply was redacted');
+    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Redacted reply') }))]);
     await f.brain.run(f.store.claim(20)!);
-    legacyV04(f.store).forget(forgotten.id);
+    f.store.db.prepare("UPDATE actions SET args='{}',result=? WHERE instr(args,'Redacted reply')>0").run(JSON.stringify({ redacted: true }));
 
     // A non-chat / undeclared / unknown action must never be seeded.
     const unknown = f.store.beginAction('u1', 'qq_main__send_group_msg', { group_id: 100, message: 'Unknown outcome' }, [first.id], [], null, 'qq:900:group:100').action;
@@ -1474,8 +1462,8 @@ test('a fresh main working context seeds recent successful chat actions as alter
       assert.equal(seededResult.isError, false);
       const allText = JSON.stringify(context.messages);
       const seededText = JSON.stringify(context.messages.slice(1, 4));
-      assert.doesNotMatch(allText, /Secret to forget completely|Secret reply to forget/);
-      assert.doesNotMatch(seededText, /plugin:demo:like|Unknown outcome/);
+      assert.doesNotMatch(allText, /Redacted reply/);
+      assert.doesNotMatch(seededText, /A question whose reply was redacted|plugin:demo:like|Unknown outcome/);
       return answer('Quietly watching');
     }]);
     await f.brain.run(f.store.claim(20)!);

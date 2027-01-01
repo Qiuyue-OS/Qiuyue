@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { credentialNames } from '../src/credentials.js';
 import {
-  LEGACY_CONFIG_KEYS,
   appCredentials,
   conversationPolicyMode,
   isIgnoredActor,
@@ -61,32 +60,6 @@ test('memory.fading overlays profile-local numeric defaults and validates the re
     { weakenFactor: 1 }, { recallWeightFloor: -1 }, { deliberateWeight: 1.1 }]) {
     assert.throws(() => load(invalid), /memory\.fading/, JSON.stringify(invalid));
   }
-});
-
-test('loadConfig strictly rejects all 6 legacy top-level keys with apps migrate guidance', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-legacy-reject-'));
-  try {
-    const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
-    writeFileSync(join(dir, base.personaFile), 'Qiuyue');
-    const path = join(dir, 'config.json');
-    const legacyFixtures: Record<string, unknown> = {
-      adapters: [],
-      plugins: { gallery: true },
-      extensions: { directory: 'plugins' },
-      web: { enabled: true },
-      drawing: { enabled: false },
-      snowluma: { url: 'ws://127.0.0.1:3001', selfId: 123456789 },
-    };
-    assert.deepEqual([...LEGACY_CONFIG_KEYS].sort(), Object.keys(legacyFixtures).sort());
-    for (const [key, value] of Object.entries(legacyFixtures)) {
-      writeFileSync(path, JSON.stringify({ ...base, [key]: value }));
-      assert.throws(
-        () => loadConfig(path),
-        error => error instanceof Error && error.message.includes(key) && error.message.includes('apps migrate --config'),
-        `expected legacy key "${key}" to be rejected with apps migrate guidance`,
-      );
-    }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('config.example.json loads cleanly and validates unified apps, multi-instance IDs, accountIdPattern, uniqueness, configSchema, and static catalogs without running external code (ADR-0020)', () => {
@@ -203,8 +176,6 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
         && error.message.includes(`npm run app:install -- music --dir ${appsDir}`)
         && error.message.includes('docs/apps.md'),
     );
-    // A retired App names the built-in one that replaced it.
-    assert.throws(() => load({ apps: { searxng_main: { app: 'searxng' } } }), /Unknown app "searxng" referenced by apps\.searxng_main\. .*merged into the built-in "web-search" app.*settings\.provider/);
     assert.throws(() => load({ apps: { gallery: 'yes' } }), /boolean.*object/);
 
     // Singleton vs multiInstance ID checks
@@ -248,66 +219,6 @@ test('config.example.json loads cleanly and validates unified apps, multi-instan
     assert.throws(() => load({ apps: { demo_1: { app: 'demo-ext', accountId: '987654321', settings: { apiKeyEnv: 'bad-key' } } } }), /environment variable/);
     assert.throws(() => load({ appReloadTimeoutMs: 50 }), /appReloadTimeoutMs/);
     assert.throws(() => load({ appReloadTimeoutMs: 999_999 }), /appReloadTimeoutMs/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('CLI apps migrate --config converts legacy configs with loadConfig verification and CLI validate passes', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-cli-migrate-'));
-  try {
-    const example = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
-    installStaticMockQqApp(join(dir, 'apps'));
-    writeFileSync(join(dir, 'persona.md'), 'Qiuyue');
-    const dbPath = join(dir, 'data', 'life.sqlite');
-    mkdirSync(join(dir, 'data'), { recursive: true });
-    const seedStore = new Store(dbPath);
-    seedStore.close();
-
-    const { apps: _a, appsDirectory: _ad, appsDataDirectory: _add, appReloadTimeoutMs: _ar, ...core } = example;
-    const configPath = join(dir, 'config.json');
-    const legacyRaw = {
-      ...core,
-      personaFile: 'persona.md',
-      database: 'data/life.sqlite',
-      socket: 'data/control.sock',
-      model: {
-        provider: 'test-gw',
-        id: 'vision-1',
-        api: 'openai-completions',
-        apiKeyEnv: 'MODEL_API_KEY',
-        baseUrl: 'https://api.example.com/v1',
-        input: ['text', 'image'],
-        contextWindow: 131072,
-        maxTokens: 32768,
-      },
-      adapters: [
-        { id: 'qq_main', driver: 'snowluma', accountId: '123456789', url: 'ws://127.0.0.1:3001', tokenEnv: 'SNOWLUMA_TOKEN', groups: [100] },
-      ],
-      plugins: { gallery: true, 'qq-main-qq-stickers': false },
-      web: { enabled: true, searchUrl: 'https://api.deepseek.com/v1/tools/search', searchApiKeyEnv: 'DEEPSEEK_API_KEY' },
-      drawing: { enabled: false, baseUrl: 'https://api.openai.com/v1', model: 'img-1', apiKeyEnv: 'MODEL_API_KEY', dir: 'data/drawings' },
-    };
-    writeFileSync(configPath, JSON.stringify(legacyRaw, null, 2));
-
-    // Dry run reports plan without mutating legacy config.
-    const dry = runCli(['apps', 'migrate', '--dry-run', '--config', configPath]);
-    assert.equal(dry.status, 0, dry.stderr);
-    assert.match(dry.stdout, /qq_main/);
-    assert.ok('adapters' in JSON.parse(readFileSync(configPath, 'utf8')));
-
-    // Real migration rewrites config, validates via loadConfig, and allows CLI validate to succeed.
-    const mig = runCli(['apps', 'migrate', '--config', configPath]);
-    assert.equal(mig.status, 0, mig.stderr);
-    const migrated = loadConfig(configPath);
-    assert.equal(migrated.apps.qq_main?.app, 'snowluma');
-    assert.equal((migrated.apps.qq_main?.settings.features as Record<string, unknown>)?.stickers, false);
-
-    const validated = runCli(['validate', '--config', configPath], {
-      MODEL_API_KEY: 'test-model-key',
-      SNOWLUMA_TOKEN: 'test-qq-token',
-      DEEPSEEK_API_KEY: 'test-search-key',
-    });
-    assert.equal(validated.status, 0, `${validated.stdout}\n${validated.stderr}`);
-    assert.match(validated.stdout, /qq_main/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -448,8 +359,6 @@ test('embedding is off by default and, when on, needs an endpoint, a model, and 
     for (const threshold of [0, 1, '0.6']) assert.throws(() => load({ ...on, threshold }), /embedding.threshold/);
     for (const searchThreshold of [0, 1.2, null]) assert.throws(() => load({ ...on, searchThreshold }), /embedding.searchThreshold/);
     for (const limit of [0, 21, 1.5]) assert.throws(() => load({ ...on, limit }), /embedding.limit/);
-    for (const stickerThreshold of [0, 1, '0.65']) assert.throws(() => load({ ...on, stickerThreshold }), /embedding.stickerThreshold/);
-    for (const stickerLimit of [0, 21, 2.5]) assert.throws(() => load({ ...on, stickerLimit }), /embedding.stickerLimit/);
     assert.throws(() => load({ ...on, selfNames: [''] }), /selfNames/);
     assert.throws(() => load({ ...on, apiKeyEnv: 'not-a-name' }), /environment variable/);
     assert.throws(() => load({ ...on, enabled: 'yes' }), /boolean/);

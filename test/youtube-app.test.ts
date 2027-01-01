@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -14,6 +13,7 @@ import { validateSettings } from '../src/app-manifest.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, watchEventMedia, type ThoughtContext } from '../src/tool-runtime.js';
 import type { publicFetch } from '../src/web.js';
+import { dropEvents } from './helpers.js';
 import { installPackagedApp, makeAppTestConfig } from './packaged-apps.js';
 
 const channelId = 'UCabcdefghijklmnopqrstuv';
@@ -85,13 +85,12 @@ async function harness(
   }
   const h = {
     ...open(),
-    async restartAfterLegacyDeletion(...sources: string[]) {
+    async restartWithout(...sources: string[]) {
       await h.manager.stop();
-      for (const source of sources) legacyV04(h.store).forget(source);
+      dropEvents(h.store, ...sources);
       h.store.close();
       Object.assign(h, open());
       await h.manager.start();
-      assert.equal(h.store.setting('forgetSeq', null), null);
     },
   };
   t.after(async () => {
@@ -362,7 +361,7 @@ test('a sign-in wall keeps the public channel preview distinct from a fresh desc
     .all(sourceId).map(row => row.origin_id), [discovery.sourceId]);
 });
 
-test('forgetting a YouTube description removes the sign-in fallback that reused it and its cached preview', async t => {
+test('a YouTube sign-in fallback that reused a description goes with the read it came from', async t => {
   const description = 'Watercolour study\n0:00 Forgotten chapter';
   let signedOut = false;
   const h = await harness(t, async url => {
@@ -388,7 +387,7 @@ test('forgetting a YouTube description removes the sign-in fallback that reused 
   const repeated = await h.run('read', { id });
   assert.equal(repeated.result.description, description);
   assert.ok(h.thought.sources.has(first.sourceId));
-  await h.restartAfterLegacyDeletion(first.sourceId);
+  await h.restartWithout(first.sourceId);
   assert.equal(h.store.event(fallback.sourceId), undefined);
   assert.equal(h.store.event(repeated.sourceId), undefined);
   assert.equal((await h.run('history')).total, 0);
@@ -513,7 +512,7 @@ test('YouTube startup clears a legacy note with a deleted source and keeps the b
   assert.equal(before.note, original);
   assert.equal(before.noteSourceIds, undefined);
 
-  await h.restartAfterLegacyDeletion(first.sourceId);
+  await h.restartWithout(first.sourceId);
   assert.doesNotMatch(JSON.stringify(h.store.setting('app:yt_main:history')), /Words exclusive|noteSourceIds/);
   assert.equal((await h.manager.reload('yt_main')).status, 'done');
   assert.equal((await h.run('history', { query: original })).total, 0);
@@ -543,12 +542,12 @@ test('a YouTube note keeps its original discovery across another browse and an i
   assert.ok(h.store.event(fresh.sourceId));
   assert.equal(view().total, 1);
   assert.match(view().items[0].meta, /Early preview/);
-  await h.restartAfterLegacyDeletion(first.sourceId);
+  await h.restartWithout(first.sourceId);
   assert.equal(view().items[0].title, videoTitle);
   assert.doesNotMatch(view().items[0].meta, /Early preview/);
 });
 
-test('forgetting a YouTube read redacts a later share from history and removes its local chat copy', async t => {
+test('sharing a YouTube read from history cites that read and keeps a local chat copy', async t => {
   const h = await harness(t, async url => response(url, player([])), { chat: true });
   const read = await h.run('read', { url: watch });
   const now = Date.now();
@@ -568,14 +567,7 @@ test('forgetting a YouTube read redacts a later share from history and removes i
   assert.equal(h.store.event(sent.sourceId)?.kind, 'app:yt_main:share');
   assert.equal((await list()).messages[0].text, watch);
   assert.equal(view().items[0].title, watch);
-  await h.restartAfterLegacyDeletion(read.sourceId);
-  assert.equal((await h.run('history')).total, 0);
-  assert.deepEqual((await list()).messages, []);
-  assert.deepEqual(view().items, []);
-  assert.deepEqual(h.store.setting('app:local_main:messages', []), []);
   assert.ok(action.sources.includes(read.sourceId));
-  assert.equal(h.store.event(sent.sourceId), undefined);
-  assert.deepEqual(h.store.actionById(action.id), { ...action, args: {}, result: { redacted: true }, sources: [] });
 });
 
 test('local chat drops a YouTube link if its send receipt is removed before the first chat read', async t => {

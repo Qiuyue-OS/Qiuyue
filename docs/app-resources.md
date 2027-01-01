@@ -1,6 +1,6 @@
 # App resources
 
-An App can prepare an image from a retained event, create a persistent media resource in the background, and send it through another App. Both `call.resources` and `ctx.resources` are optional App SDK v3 interfaces. Check for them before offering tools that depend on them. The definitions live in [resources.ts](../sdk/app-sdk/src/resources.ts).
+An App can prepare an image from a retained event, create a persistent media resource in the background, and send it through another App. It uses the App SDK v3 interfaces `ctx.resources` and `call.resources`. The definitions live in [resources.ts](../sdk/app-sdk/src/resources.ts).
 
 ## Creating a resource
 
@@ -8,7 +8,6 @@ For example, a creative App can take a reference image from an event and create 
 
 ```ts
 const assets = ctx.resources
-if (!assets) return
 
 ctx.tool({
   name: 'render_preview',
@@ -20,7 +19,6 @@ ctx.tool({
   },
   execute({ event, index }, call) {
     const resources = call.resources
-    if (!resources) throw new Error('Resource support is unavailable.')
     const reference = resources.image({ id: event, index })
     const id = resources.begin('preview', {
       eventIds: [reference.event.id],
@@ -116,7 +114,7 @@ The [paired browser](adr/0037-limited-life-access.md) remains confined to its ow
 During setup, a sending App declares the argument paths it interprets as media.
 
 ```ts
-ctx.resources?.fields(['illustration', 'attachments.*.image'])
+ctx.resources.fields(['illustration', 'attachments.*.image'])
 ctx.encodeMedia(asset => ({
   dataBase64: Buffer.from(asset.data).toString('base64'),
   contentType: asset.mimeType,
@@ -129,7 +127,7 @@ A path starts at an operation's argument object. Each `*` selects array items. T
 ## Listening for a particular producer
 
 ```ts
-ctx.resources?.watch(
+ctx.resources.watch(
   { appId: 'camera', instanceId: 'camera_north', kind: 'snapshot' },
   event => refreshIndex(event.id),
 )
@@ -139,6 +137,6 @@ Register subscriptions in setup. The producer App, instance and local event kind
 
 ## Retention and compatibility
 
-Sources document how a resource was created. [Memory changes](adr/0042-revise-and-retire-memories-without-erasing-history.md) leave pending jobs, completed media, their events and recorded uses intact. Each App manages its own caches. The deprecated `ctx.history.subscribeForgotten` hook serves only outstanding cleanup from earlier releases.
+Sources document how a resource was created. [Memory changes](adr/0042-revise-and-retire-memories-without-erasing-history.md) leave pending jobs, completed media, their events and recorded uses intact. Each App manages its own caches.
 
 The existing [Gallery](adr/0018-draw-apart-from-the-thought-and-send-drawings-by-their-id.md) keeps its `drawing:<uuid>` IDs, original files, thumbnails, catalog, pending jobs and version-checked deletion workflow. The same action ledger records uses of both formats. Old ledgers keep their historical media field interpretation. The host adds the resource table and a nullable list of media references on each action when opening an existing profile.

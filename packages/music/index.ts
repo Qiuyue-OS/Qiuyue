@@ -678,7 +678,7 @@ export function setup(ctx: AppContext) {
     instructions: `When a checked song genuinely fits, use ${toolRef('share')} to send its link alone via messaging.sendLink and put any thoughts in a separate chat message; keep sharing occasional.`,
   });
 
-  ctx.manage?.('view', args => client.history.view(args));
+  ctx.manage('view', args => client.history.view(args));
 }
 
 export default defineApp({ ...manifest, apiVersion: 3, setup });

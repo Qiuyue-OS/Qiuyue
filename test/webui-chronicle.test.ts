@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -21,7 +20,7 @@ import { html } from '../src/webui/public/lib.js';
 import { ChroniclePage } from '../src/webui/public/pages/chronicle.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { deferCleanup } from './cleanup.js';
-import { deferred } from './helpers.js';
+import { deferred, dropEvents } from './helpers.js';
 import { startTestWebUi, TestWebUi } from './webui-server.js';
 
 const day = '2026-07-02';
@@ -351,7 +350,7 @@ test('a cold day preview serves verified entries before archive inspection and a
     isError: false, content: [{ type: 'text', text: '{"activity":"Reading"}' }] }], [later.id]);
   const next = reader.chroniclePreview({ day });
   assert.ok(next.items.some(item => item.kind === 'life_wake' && item.activity === 'Reading'));
-  legacyV04(store).forget(later.id);
+  dropEvents(store, later.id);
   assert.ok(!reader.chroniclePreview({ day }).items.some(item => item.kind === 'life_wake'));
 });
 
@@ -421,7 +420,7 @@ test('the picker can skip old images on subsequent reads without hiding large or
   insert.run('ctx:' + 'c'.repeat(64), midnight + 86_400_000, activity('Later'), JSON.stringify([wake.id]));
   const updated = reader.chronicle().items.find(item => item.kind === 'life_wake');
   assert.ok(updated?.kind === 'life_wake' && updated.activity === 'Later');
-  legacyV04(store).forget(wake.id);
+  dropEvents(store, wake.id);
   assert.ok(!reader.chronicle().items.some(item => item.kind === 'life_wake'));
 });
 
@@ -613,11 +612,11 @@ test('activity belongs to the source wake even when archived on the following da
   const [card] = reader.chronicle({ day: '2026-07-01' }).items;
   assert.ok(card?.kind === 'life_wake' && card.activity === 'Identifying constellations');
   assert.deepEqual(reader.chronicle({ day }).items, []);
-  legacyV04(store).forget(wake.id);
+  dropEvents(store, wake.id);
   assert.deepEqual(reader.chronicleDays(), []);
 });
 
-test('growth follows external evidence through revisions, and forgetting removes every dependent card and export', t => {
+test('growth follows external evidence through revisions', t => {
   const { store, reader, message } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   const evidence = message(halfPast, 'External evidence: the blue cup');
@@ -642,14 +641,6 @@ test('growth follows external evidence through revisions, and forgetting removes
   assert.match(change.sourcePreviews[0]!.text, /External evidence/);
   assert.match(reader.exportChronicle({ day }).body, /blue cup/);
   assert.doesNotMatch(reader.exportChronicle({ day }).body, /External evidence/);
-  legacyV04(store).forget(evidence.id);
-  assert.equal(reader.chronicle({ day }).items.length, 0);
-  assert.deepEqual(reader.chronicleDays(), []);
-  for (const format of ['html', 'markdown'] as const) assert.doesNotMatch(reader.exportChronicle({ day, format }).body, /blue cup|A diary entry|Blue habit/);
-  const note = store.writeMemory({ kind: 'note', fictional: true, title: 'Forgotten star', content: 'Pale lilac', importance: 4, sources: [] }, true);
-  legacyV04(store).forget(note.id);
-  assert.doesNotMatch(JSON.stringify(reader.chronicle({ day })), /Forgotten star/);
-  assert.doesNotMatch(reader.exportChronicle({ day }).body, /Pale lilac/);
 });
 
 test('linked impression budgets reflect fading while history retains every retirement and restore', t => {
@@ -813,7 +804,7 @@ test('only an explicit partial starts a second read, and an ordinary error never
   assert.deepEqual(urls, [query, index, query, query, index]);
 });
 
-test('navigation cancels queued work and forget or restore discards previews and late completions', async t => {
+test('navigation cancels queued work and a restore discards previews and late completions', async t => {
   const urls: string[] = [];
   const delayed = deferred<Response>();
   let pending: AbortSignal | undefined;
@@ -827,7 +818,7 @@ test('navigation cancels queued work and forget or restore discards previews and
     return Response.json({ ...emptyReport, summary: { ...emptyReport.summary, day: target }, partial: urls.length !== 4,
       items: [{ id: 'one', kind: 'diary', at: halfPast, title: 'Note ' + urls.length }] });
   }, true);
-  const overview = { forgetRevision: { dbId: 'a', forgetSeq: 0 } };
+  const overview = { databaseId: 'a' };
   await show({}, overview);
   await frame();
   await show({}, overview, '2026-07-03');
@@ -836,14 +827,14 @@ test('navigation cancels queued work and forget or restore discards previews and
   await frame();
   assert.ok(pending && !pending.aborted);
   assert.match(root.textContent!, /Note 2/);
-  const forgotten = { items: [{ type: 'system', title: 'memory_forgotten', id: 'trace:4' }] };
-  await show(forgotten, overview, '2026-07-03');
+  const restored = { databaseId: 'b' };
+  await show({}, restored, '2026-07-03');
   assert.ok(pending.aborted);
   assert.doesNotMatch(root.textContent!, /Note 2/);
   await act(async () => { delayed.resolve(Response.json({ ...emptyReport, summary: { ...emptyReport.summary, day: '2026-07-03' } })); await setImmediate(); });
   assert.match(root.textContent!, /Note 4/);
   await frame();
-  await show(forgotten, { forgetRevision: { dbId: 'b', forgetSeq: 0 } });
+  await show({}, { databaseId: 'c' });
   assert.doesNotMatch(root.textContent!, /Note 4/);
   await frame();
   await act(() => render(null, mount));
@@ -852,26 +843,28 @@ test('navigation cancels queued work and forget or restore discards previews and
     '2026-07-03&preview=true', day + '&preview=true']);
 });
 
-test('a mounted chronicle drops open details, dates and late responses across successive forgets', async t => {
+test('a mounted chronicle drops open details, dates and late responses across successive restores', async t => {
   const { store, reader, message } = fixture(t);
+  const empty = fixture(t).reader;
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   const habit = store.writeMemory({ kind: 'habit', title: 'Private habit', content: 'Source-dependent detail',
     importance: 5, sources: [message(halfPast).id] }, true);
-  const note = store.writeMemory({ kind: 'note', fictional: true, title: 'Private story', content: 'A second entry', importance: 5, sources: [] }, true);
+  store.writeMemory({ kind: 'note', fictional: true, title: 'Private story', content: 'A second entry', importance: 5, sources: [] }, true);
   const delayed = deferred();
   const reads = { days: 0, report: 0 };
   const pending: AbortSignal[] = [];
+  let current = reader;
   const { root, show, click } = mountChronicle(t, async (url, { signal }) => {
     if (url.startsWith('/api/memory/')) return Response.json(reader.memory(habit.id));
     const index = url.startsWith('/api/chronicle/days');
-    const response = Response.json(index ? reader.chronicleDays() : reader.chronicle({ day }));
+    const response = Response.json(index ? current.chronicleDays() : current.chronicle({ day }));
     if (++reads[index ? 'days' : 'report'] === 2 && !index) {
       if (signal) pending.push(signal);
       await delayed.promise;
     }
     return response;
   });
-  const overview = { status: store.settings(), counts: reader.counts(), forgetRevision: reader.forgetRevision() };
+  const overview = { status: store.settings(), counts: reader.counts(), databaseId: reader.databaseId() };
   const live = { connected: true, items: [{ id: 'trace:1', type: 'system', title: 'ready' }] };
   await show(live, overview);
   assert.match(root.textContent!, /Private story/);
@@ -879,25 +872,23 @@ test('a mounted chronicle drops open details, dates and late responses across su
   await click('.chron-growth button');
   assert.match(root.querySelector('[role="dialog"]')!.textContent!, /Private habit/);
 
-  legacyV04(store).forget(habit.id);
-  const forgotten = { connected: true, items: [...live.items, { id: 'trace:2', type: 'system', title: 'memory_forgotten' }] };
-  await show(forgotten, overview);
+  await show(live, { ...overview, databaseId: 'first-restore' });
   assert.deepEqual(reads, { days: 1, report: 2 });
   assert.deepEqual(pending.map(signal => signal.aborted), [false]);
   assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
   assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail/);
 
-  // Only the overview sees the next forget. The previous report still contains the story.
-  legacyV04(store).forget(note.id);
-  const updated = { ...overview, status: store.settings(), forgetRevision: reader.forgetRevision() };
-  await show(forgotten, updated);
+  // A second restore lands on an empty snapshot while the previous report is still outstanding.
+  current = empty;
+  const restored = { ...overview, databaseId: empty.databaseId() };
+  await show(live, restored);
   assert.deepEqual(reads, { days: 2, report: 3 });
   assert.deepEqual(pending.map(signal => signal.aborted), [true]);
   assert.match(root.textContent!, /A quiet day/);
   await act(async () => { delayed.resolve(); await setImmediate(); });
   assert.doesNotMatch(root.textContent!, /Private habit|Private story|Source-dependent detail|AbortError|aborted/i);
   assert.equal(root.querySelector('.chron-days, [role="dialog"]'), null);
-  await show({ ...forgotten, items: [...forgotten.items, { id: 'event', type: 'environment' }] }, updated);
+  await show({ ...live, items: [...live.items, { id: 'event', type: 'environment' }] }, restored);
   assert.deepEqual(reads, { days: 2, report: 3 }, 'ordinary live updates do not reload the page');
 });
 
@@ -927,7 +918,7 @@ test('refreshing a mounted chronicle aborts outstanding reads even when the sele
   assert.doesNotMatch(root.textContent!, /AbortError|aborted/i);
 });
 
-test('a mounted chronicle resets both counters after restore and removes the next forgotten title immediately', async t => {
+test('a mounted chronicle drops what it read before a restore', async t => {
   const { dir, reader, store } = fixture(t);
   const configPath = join(dir, 'config.json');
   const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
@@ -936,99 +927,30 @@ test('a mounted chronicle resets both counters after restore and removes the nex
   const config = loadConfig(configPath);
   const article = (title: string) => store.receive({ key: title, at: halfPast, kind: 'app:rss:reading', text: '',
     payload: { result: { title } } }, true)!;
-  const target = article('Restored private article');
+  article('Restored private article');
   const { backupDir } = createBackup(configPath, config, join(dir, 'snapshots'), undefined, store);
-  for (let i = 0; i < 4; i++) legacyV04(store).forget(article('temporary ' + i).id);
   article('Post-snapshot article');
   store.close();
   const reads = { days: 0, report: 0 };
-  const delayed = deferred();
-  const { root, show } = mountChronicle(t, async url => {
+  const { root, show } = mountChronicle(t, url => {
     const index = url.startsWith('/api/chronicle/days');
-    const response = Response.json(index ? reader.chronicleDays() : reader.chronicle({ day }));
-    if (++reads[index ? 'days' : 'report'] === 3) await delayed.promise;
-    return response;
+    reads[index ? 'days' : 'report']++;
+    return Response.json(index ? reader.chronicleDays() : reader.chronicle({ day }));
   });
-  const overview = () => ({ forgetRevision: reader.forgetRevision() });
+  const overview = () => ({ databaseId: reader.databaseId() });
   const original = overview();
-  const oldLive = { items: [{ id: 'trace:' + original.forgetRevision.lastForgetTraceId, type: 'system', title: 'memory_forgotten' }] };
-  assert.equal(original.forgetRevision.forgetSeq, 4);
-  await show(oldLive, original);
+  await show({}, original);
   assert.match(root.textContent!, /Post-snapshot article/);
   assert.deepEqual(reads, { days: 1, report: 1 });
 
   restoreBackup(backupDir, configPath);
   const restored = overview();
-  assert.notEqual(restored.forgetRevision.dbId, original.forgetRevision.dbId);
-  assert.equal(restored.forgetRevision.forgetSeq, 0);
-  assert.equal(restored.forgetRevision.lastForgetTraceId, 0);
-  await show(oldLive, restored);
+  assert.notEqual(restored.databaseId, original.databaseId);
+  await show({}, restored);
   assert.doesNotMatch(root.textContent!, /Post-snapshot article/);
   assert.match(root.textContent!, /Restored private article/);
-  await show(oldLive, restored);
-  assert.deepEqual(reads, { days: 2, report: 2 }, 'a retained live snapshot belongs to the earlier database');
-
-  const priorWriter = new Store(config.database);
-  try { legacyV04(priorWriter).forget(target.id); } finally { priorWriter.close(); }
-  const after = overview();
-  assert.equal(after.forgetRevision.forgetSeq, 1);
-  assert.ok(after.forgetRevision.lastForgetTraceId < original.forgetRevision.lastForgetTraceId);
-  await show({}, after);
-  assert.deepEqual(reads, { days: 2, report: 3 });
-  assert.doesNotMatch(root.textContent!, /Restored private article/);
-  assert.equal(root.querySelector('.chron-days'), null);
-  await act(async () => { delayed.resolve(); await setImmediate(); });
-  assert.match(root.textContent!, /A quiet day/);
-  assert.deepEqual(reads, { days: 3, report: 3 });
-});
-
-test('a mounted offline chronicle sees a legacy deletion of a single reading event through the overview', async t => {
-  const { dir, database, store } = fixture(t);
-  const configPath = join(dir, 'config.json');
-  const raw = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
-  writeFileSync(join(dir, raw.personaFile), 'Test persona');
-  writeFileSync(configPath, JSON.stringify({ ...raw, database, timeZone }));
-  const config = loadConfig(configPath);
-  const event = store.receive({ key: 'reading', at: halfPast, kind: 'app:rss:reading', text: '',
-    payload: { result: { title: 'Private article' } } }, true)!;
-  store.close();
-  const token = 'offline-reading-token';
-  const { server } = await startTestWebUi(t, configPath, token);
-  const address = server.address();
-  assert.ok(address && typeof address !== 'string');
-  const http = fetch;
-  const get = (path: string) => http(`http://127.0.0.1:${address.port}${path}`, { headers: { Authorization: `Bearer ${token}` } });
-  const overview = async () => {
-    const response = await get('/api/overview');
-    assert.equal(response.status, 200);
-    return await response.json() as { status: unknown; counts: unknown; forgetRevision: ReturnType<LifeReader['forgetRevision']> };
-  };
-  const reads = { days: 0, report: 0 };
-  const { root, show } = mountChronicle(t, url => {
-    reads[url.startsWith('/api/chronicle/days') ? 'days' : 'report']++;
-    return get(url);
-  });
-  const live = { connected: false, items: [] };
-  const before = await overview();
-  assert.equal(before.status, null);
-  await show(live, before);
-  await t.waitFor(() => assert.match(root.textContent!, /Private article/));
-  const priorWriter = new Store(config.database);
-  try { legacyV04(priorWriter).forget(event.id); } finally { priorWriter.close(); }
-  const after = await overview();
-  assert.equal(after.status, null);
-  assert.deepEqual(after.counts, before.counts);
-  await show(live, after);
-  assert.doesNotMatch(root.textContent!, /Private article/);
-  assert.equal(reads.report, 2);
-  assert.equal(after.forgetRevision.dbId, before.forgetRevision.dbId);
-  assert.equal(after.forgetRevision.forgetSeq, before.forgetRevision.forgetSeq + 1);
-  assert.ok(after.forgetRevision.lastForgetTraceId > before.forgetRevision.lastForgetTraceId);
-  await t.waitFor(() => assert.match(root.textContent!, /A quiet day/));
-  await t.waitFor(() => assert.equal(reads.days, 2));
-  await show(live, before);
-  await show(live, after);
-  assert.deepEqual(reads, { days: 2, report: 2 }, 'a late overview cannot roll back the revision');
+  await show({}, restored);
+  assert.deepEqual(reads, { days: 2, report: 2 }, 'a poll of the same database does not reload');
 });
 
 test('HTML and Markdown share deterministic anonymous labels, omit IDs, credentials and links, and escape untrusted prose', async t => {
@@ -1445,8 +1367,8 @@ test('an empty installation can browse and export without creating a database', 
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'missing.sqlite');
   const reader = new LifeReader(path);
-  assert.deepEqual(reader.forgetRevision(), { dbId: '', forgetSeq: 0, lastForgetTraceId: 0 });
-  assert.deepEqual(new LifeReader(':memory:').forgetRevision(), reader.forgetRevision());
+  assert.equal(reader.databaseId(), '');
+  assert.equal(new LifeReader(':memory:').databaseId(), '');
   assert.deepEqual(reader.chronicleDays(), []);
   assert.deepEqual(reader.chronicle({ day }).items, []);
   assert.match(reader.exportChronicle({ day }).body, /A quiet day/);

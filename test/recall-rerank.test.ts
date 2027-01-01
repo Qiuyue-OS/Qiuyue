@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -264,32 +263,18 @@ test('all chat rerankers share the selection prompt while keeping endpoint think
   assert.equal('enable_thinking' in seen[8]!, false);
 });
 
-test('Store migrates v1 descriptions and keeps deleted legacy records out of search and backfill after reopening', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-desc-migration-'));
+test('Store backfills a missing description and searches it', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-desc-'));
   const dbPath = join(dir, 'life.sqlite');
   try {
-    // Seed a pre-v2 memories table without the description column and open it via Store to verify additive migration.
+    // Seed a memory that has no description yet.
+    new Store(dbPath).close();
     const raw = new DatabaseSync(dbPath);
-    raw.exec(`
-      CREATE TABLE memories (
-        id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL,
-        title TEXT NOT NULL,
-        content TEXT NOT NULL,
-        importance INTEGER NOT NULL,
-        subjects TEXT NOT NULL,
-        conversations_json TEXT NOT NULL,
-        fictional INTEGER NOT NULL,
-        supersedes TEXT,
-        active INTEGER NOT NULL,
-        created_at INTEGER NOT NULL,
-        scope TEXT
-      );
-      INSERT INTO memories VALUES ('m:legacy-1', 'experience', '旧记录', '之前一起聊过摄影器材', 5, '[]', '[]', 0, NULL, 1, 1000, NULL);
-    `);
+    raw.exec(`INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,active,created_at)
+      VALUES ('m:legacy-1', 'experience', '旧记录', '之前一起聊过摄影器材', 5, '[]', '[]', 0, 1, 1000)`);
     raw.close();
 
-    let store = new Store(dbPath);
+    const store = new Store(dbPath);
     try {
       const legacy = store.memory('m:legacy-1');
       assert.equal(legacy?.title, '旧记录');
@@ -328,14 +313,6 @@ test('Store migrates v1 descriptions and keeps deleted legacy records out of sea
         importance: 5,
         sources: [src.id],
       }, false), /240/);
-
-      // Reopen the database as left by an older release (ADR-0042).
-      legacyV04(store).forget(withDesc.id);
-      store.close();
-      store = new Store(dbPath);
-      assert.equal(store.memory(withDesc.id), undefined);
-      assert.deepEqual(store.search('暗夜骑士', 5, [], true), []);
-      assert.equal(store.saveMemoryDescription(withDesc.id, '重写'), false);
     } finally { store.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

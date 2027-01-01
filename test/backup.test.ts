@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, {
@@ -24,7 +23,6 @@ import {
   createBackup,
   inspectBackup,
   restoreBackup,
-  type BackupManifestV1,
 } from '../src/backup.js';
 import { daemonLeaseHeld, Store } from '../src/store.js';
 import { callControl, handleControl, requestControl, serveControl } from '../src/control.js';
@@ -351,121 +349,16 @@ test('backup control command works both through live daemon socket and offline v
   }
 });
 
-test('snapshot checks are static and treat missing forget watermarks as zero (ADR-0020)', t => {
+test('backup and a restore preview over an existing installation never run external App code (ADR-0020)', t => {
   const { dir, configPath, cfg, poisonMarker } = setupWorkspace({ withExternalApps: true });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new Store(cfg.database);
-  const versions = join(dir, 'versions');
   store.setSetting('app:qq_main:cache', ['private entry']);
-  store.db.exec("DELETE FROM settings WHERE key='appsForgetCleanupSeq'");
-  createBackup(configPath, cfg, versions);
-  store.db.exec("DELETE FROM settings WHERE key='forgetSeq'");
-  const old = createBackup(configPath, cfg, versions);
-  assert.equal(restoreBackup(old.backupDir, configPath, { dryRun: true }).dryRun, true);
-  legacyV04(store).forget(event(store, 'private entry').id);
-  assert.equal(store.setting('appsForgetCleanupSeq', null), null, 'the static checks never initialize settings');
   store.close();
-
-  assert.throws(() => createBackup(configPath, cfg), /forget cleanup.*pending/i);
-  for (const dryRun of [true, false]) {
-    assert.throws(() => restoreBackup(old.backupDir, configPath, { dryRun }), /forget cleanup.*pending/i);
-  }
+  const { backupDir } = createBackup(configPath, cfg, join(dir, 'versions'));
+  assert.equal(restoreBackup(backupDir, configPath, { dryRun: true }).dryRun, true);
   assert.equal(existsSync(join(dir, 'data', 'backups')), false);
   assert.equal(existsSync(poisonMarker), false);
-});
-
-test('forget without App settings allows drafts alone but blocks persisted files and distinct restore targets', t => {
-  const { dir, configPath, cfg } = setupWorkspace();
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new Store(cfg.database);
-  legacyV04(store).forget(event(store, 'unrelated core event').id);
-  store.close();
-  const instance = join(cfg.appsDataDirectory, 'example');
-  const drafts = join(instance, '.staging');
-  mkdirSync(drafts, { recursive: true });
-  writeFileSync(join(drafts, 'unsent'), 'draft');
-  const old = createBackup(configPath, cfg, join(dir, 'old'));
-  assert.equal(restoreBackup(old.backupDir, configPath, { dryRun: true }).dryRun, true);
-
-  const cache = join(instance, 'nested', '.staging');
-  mkdirSync(cache, { recursive: true });
-  writeFileSync(join(cache, 'entry'), 'persisted');
-  assert.throws(() => createBackup(configPath, cfg), /forget cleanup.*pending/i);
-
-  // Restore copies both the existing and target data trees and databases into its safety backup.
-  const backupConfig = join(old.backupDir, 'config.json');
-  const alternate = { ...JSON.parse(readFileSync(backupConfig, 'utf8')), database: 'import.sqlite', appsDataDirectory: 'import-data' };
-  writeFileSync(backupConfig, JSON.stringify(alternate));
-  const assertBlocked = () => {
-    for (const dryRun of [true, false]) {
-      assert.throws(() => restoreBackup(old.backupDir, configPath, { dryRun }), /forget cleanup.*pending/i);
-    }
-    assert.equal(existsSync(join(dir, 'data', 'backups')), false);
-  };
-  assertBlocked();
-  rmSync(instance, { recursive: true });
-  rmSync(cfg.database);
-  const target = new Store(join(dir, alternate.database));
-  legacyV04(target).forget(event(target, 'target event').id);
-  target.close();
-  const targetCache = join(dir, alternate.appsDataDirectory, 'other');
-  mkdirSync(targetCache, { recursive: true });
-  writeFileSync(join(targetCache, 'entry'), 'target cache');
-  assertBlocked();
-});
-
-test('a forget committed between backup preflight and VACUUM cannot publish a stale snapshot', t => {
-  const { dir, configPath, cfg } = setupWorkspace();
-  const store = new Store(cfg.database);
-  const source = event(store, 'forgotten before VACUUM');
-  store.setSetting('app:example:cache', [source.text]);
-  const dest = join(dir, 'versions');
-  const old = createBackup(configPath, cfg, dest);
-  const mkdir = fs.mkdirSync;
-  let pending = true;
-  t.mock.method(fs, 'mkdirSync', (...args: Parameters<typeof fs.mkdirSync>) => {
-    if (pending && args[0] === dest) {
-      pending = false;
-      legacyV04(store).forget(source.id);
-    }
-    return mkdir(...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    assert.throws(() => createBackup(configPath, cfg, dest, 1), /forget cleanup.*pending/i);
-    assert.equal(store.setting('forgetSeq'), 1);
-    assert.deepEqual(readdirSync(dest).map(name => join(dest, name)), [old.backupDir]);
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('restore rechecks forget cleanup after locking, before creating its safety backup', t => {
-  const { dir, configPath, cfg } = setupWorkspace();
-  const store = new Store(cfg.database);
-  const source = event(store, 'forgotten while acquiring restore locks');
-  store.setSetting('app:example:cache', [source.text]);
-  const { backupDir } = createBackup(configPath, cfg, join(dir, 'old'));
-  const open = fs.openSync;
-  t.mock.method(fs, 'openSync', (...args: Parameters<typeof fs.openSync>) => {
-    if (args[0] === cfg.database + '.restore.lock') legacyV04(store).forget(source.id);
-    return open(...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    assert.throws(() => restoreBackup(backupDir, configPath), /forget cleanup.*pending/i);
-    assert.equal(store.setting('forgetSeq'), 1);
-    assert.equal(existsSync(cfg.database + '.restore.lock'), false);
-    assert.equal(existsSync(join(dir, 'data', 'backups')), false);
-  } finally {
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test('Life Snapshot v2 excludes staged drafts from backups and safety backups and clears them on restore', t => {
@@ -541,17 +434,12 @@ test('only the App Instance root .staging directory is excluded from snapshots, 
   assert.equal(existsSync(join(apps, draft)), false);
 });
 
-test('restoring an older v2 snapshot validates its original manifest but never reinstates staged drafts', t => {
+test('restore clears staged drafts at the target and refuses a snapshot that holds drafts', t => {
   const { dir, configPath, cfg } = setupWorkspace();
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new Store(cfg.database, true);
   const backup = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
   store.close();
-  const staging = join(backup.backupDir, 'apps-data/local_main/.staging');
-  mkdirSync(staging, { recursive: true });
-  writeFileSync(join(staging, 'private.png'), 'draft');
-  const manifest = { ...backup.manifest, appsData: { instances: ['local_main'], count: 1, bytes: 5 } };
-  writeFileSync(join(backup.backupDir, 'manifest.json'), JSON.stringify(manifest));
 
   const target = join(dir, 'fresh', 'config.json');
   const residual = join(dir, 'fresh/data/apps/local_main/.staging');
@@ -564,8 +452,11 @@ test('restoring an older v2 snapshot validates its original manifest but never r
   assert.equal(restored.safetyBackupDir, undefined, 'an installation containing only staged drafts has no data to back up');
   assert.deepEqual(restored.appsData, { targetDir: plan.appsData.targetDir, instances: [], count: 0, bytes: 0 });
   assert.deepEqual(plan.appsData, restored.appsData);
-  writeFileSync(join(staging, 'private.png'), 'different length');
-  assert.throws(() => inspectBackup(backup.backupDir), /apps-data mismatch/);
+
+  const staging = join(backup.backupDir, 'apps-data/local_main/.staging');
+  mkdirSync(staging, { recursive: true });
+  writeFileSync(join(staging, 'private.png'), 'draft');
+  assert.throws(() => inspectBackup(backup.backupDir), /must not contain staged drafts/);
 });
 
 test('inspectBackup validates snapshots and restoreBackup dryRun returns full plan without mutating disk', () => {
@@ -811,75 +702,6 @@ test('restoreBackup over existing installation creates safety backup, cleans sta
   }
 });
 
-test('restoreBackup supports backward-compatible v1 manifests and preserves existing appsDataDirectory', () => {
-  const { dir, configPath, cfg } = setupWorkspace();
-  const v1SnapDir = mkdtempSync(join(tmpdir(), 'qiuyue-v1-snap-'));
-  const targetDir = mkdtempSync(join(tmpdir(), 'qiuyue-v1-target-'));
-  const store = new Store(cfg.database, false);
-
-  try {
-    const ev = event(store, 'Legacy v1 backup event');
-    store.writeMemory({ kind: 'note', title: 'Legacy v1 memory', content: 'Created before Snapshot v2.', importance: 7, sources: [ev.id] }, false);
-    store.db.prepare('VACUUM INTO ?').run(join(v1SnapDir, 'life.sqlite'));
-    writeFileSync(join(v1SnapDir, 'config.json'), readFileSync(configPath, 'utf8'));
-    mkdirSync(join(v1SnapDir, 'persona'), { recursive: true });
-    writeFileSync(join(v1SnapDir, 'persona', 'persona.md'), '# Legacy v1 Persona\n');
-    mkdirSync(join(v1SnapDir, 'drawings'), { recursive: true });
-    writeFileSync(join(v1SnapDir, 'drawings', 'v1.png'), Buffer.from([9, 8, 7]));
-
-    const v1Manifest: BackupManifestV1 = {
-      version: 1,
-      createdAt: '2026-11-01T00:00:00.000Z',
-      configFile: 'config.json',
-      database: { file: 'life.sqlite', bytes: statSync(join(v1SnapDir, 'life.sqlite')).size, method: 'vacuum-into' },
-      files: ['config.json', 'persona/persona.md'],
-      drawings: { count: 1, bytes: 3 },
-      excluded: ['credentialsFile'],
-    };
-    writeFileSync(join(v1SnapDir, 'manifest.json'), JSON.stringify(v1Manifest, null, 2));
-    assert.throws(() => inspectBackup(v1SnapDir), /missing systemPromptFile/i);
-    mkdirSync(join(v1SnapDir, 'system-prompt'));
-    writeFileSync(join(v1SnapDir, 'system-prompt', 'system-prompt.md'), cfg.systemPrompt!);
-    v1Manifest.files.push('system-prompt/system-prompt.md');
-    writeFileSync(join(v1SnapDir, 'manifest.json'), JSON.stringify(v1Manifest));
-
-    // Pre-populate target appsDataDirectory to verify v1 restore does NOT wipe it!
-    mkdirSync(join(targetDir, 'data', 'apps', 'existing_inst'), { recursive: true });
-    writeFileSync(join(targetDir, 'data', 'apps', 'existing_inst', 'keep.txt'), 'preserve on v1 restore');
-
-    const inspected = inspectBackup(v1SnapDir);
-    assert.equal(inspected.version, 1);
-    assert.deepEqual(inspected.appsData, { instances: [], count: 0, bytes: 0 });
-    assert.deepEqual(inspected.installedApps, []);
-
-    const targetConfigPath = join(targetDir, 'config.json');
-    const plan = restoreBackup(v1SnapDir, targetConfigPath, { dryRun: true });
-    assert.equal(plan.version, 1);
-    assert.equal(plan.drawings.count, 1);
-    assert.equal(plan.appsData.count, 0);
-
-    const res = restoreBackup(v1SnapDir, targetConfigPath);
-    assert.equal(res.version, 1);
-    assert.equal(res.restored, true);
-    assert.equal(res.integrityOk, true);
-    assert.equal(readFileSync(join(targetDir, 'persona.md'), 'utf8'), '# Legacy v1 Persona\n');
-    assert.equal(loadConfig(targetConfigPath).systemPrompt, cfg.systemPrompt);
-    assert.equal(readFileSync(join(targetDir, 'data', 'apps', 'existing_inst', 'keep.txt'), 'utf8'), 'preserve on v1 restore');
-
-    const restoredDb = new DatabaseSync(res.targetDatabase, { readOnly: true });
-    try {
-      assert.deepEqual(restoredDb.prepare('SELECT title FROM memories').all().map(r => r.title), ['Legacy v1 memory']);
-    } finally {
-      restoredDb.close();
-    }
-  } finally {
-    store.close();
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(v1SnapDir, { recursive: true, force: true });
-    rmSync(targetDir, { recursive: true, force: true });
-  }
-});
-
 test('restoreBackup refuses active daemon lease, corrupt lease, and concurrent locks; allows stale dead-PID lease', () => {
   const { dir, configPath, cfg } = setupWorkspace();
   const snapDest = join(dir, 'backups');
@@ -925,36 +747,6 @@ test('restoreBackup refuses active daemon lease, corrupt lease, and concurrent l
     assert.equal(existsSync(lockPath), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('restore refuses a legacy lease without a verifiable exclusive WAL lock', t => {
-  const { dir, configPath, cfg } = setupWorkspace();
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const store = new Store(cfg.database);
-  const { backupDir } = createBackup(configPath, cfg, undefined, undefined, store);
-  const lease = { leaseVersion: 1, pid: 2147483000, owner: 'foreign-process' };
-  store.setSetting('daemon', lease);
-  store.db.exec('PRAGMA journal_mode=DELETE');
-  store.close();
-
-  const inode = statSync(cfg.database, { bigint: true }).ino;
-  const assertBlocked = (reason: RegExp) => {
-    for (const dryRun of [true, false]) {
-      assert.throws(() => restoreBackup(backupDir, configPath, { dryRun }), reason);
-      assert.equal(statSync(cfg.database, { bigint: true }).ino, inode);
-      assert.equal(existsSync(cfg.database + '.lease.sqlite'), false);
-      assert.equal(existsSync(cfg.database + '.restore.lock'), false);
-    }
-  };
-  assertBlocked(/Stop the daemon/);
-  const reopened = new Store(cfg.database);
-  try { assert.deepEqual(reopened.setting('daemon'), lease); }
-  finally { reopened.close(); }
-  assert.equal(restoreBackup(backupDir, configPath, { dryRun: true }).dryRun, true);
-  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
-    fs.chmodSync(cfg.database, 0o400);
-    assertBlocked(/Cannot verify the legacy daemon lease/);
   }
 });
 
@@ -1160,6 +952,14 @@ test('inspectBackup and restoreBackup reject path traversal, symlinks, credentia
     m99.version = 99;
     writeFileSync(join(v99Snap, 'manifest.json'), JSON.stringify(m99));
     assert.throws(() => inspectBackup(v99Snap), /Unsupported snapshot manifest version/);
+    for (const [name, patch, reason] of [
+      ['v1', { version: 1 }, /Unsupported snapshot manifest version: 1/],
+      ['no-platform', { platform: undefined }, /platform must be a valid platform identifier/],
+    ] as const) {
+      const snap = cloneSnap(name);
+      writeFileSync(join(snap, 'manifest.json'), JSON.stringify({ ...baseSnap.manifest, ...patch }));
+      assert.throws(() => inspectBackup(snap), reason);
+    }
 
     // 12. Corrupt SQLite file inside apps-data rejected before touching target
     const corruptAppDbSnap = cloneSnap('corrupt-app-db');
@@ -1393,7 +1193,7 @@ test('inspectBackup verifies database, drawings, and apps-data manifest counts, 
   }
 });
 
-test('restoreBackup clears stale files on valid empty snapshots while preserving credentials, checking symlinks, and leaving v1 appsData untouched', () => {
+test('restoreBackup clears stale files on valid empty snapshots while preserving credentials and checking symlinks', () => {
   const { dir, configPath, cfg } = setupWorkspace();
   rmSync(join(dir, 'data', 'drawings'), { recursive: true, force: true });
   rmSync(join(dir, 'data', 'apps'), { recursive: true, force: true });
@@ -1406,26 +1206,7 @@ test('restoreBackup clears stale files on valid empty snapshots while preserving
   assert.equal(emptyV2Snap.manifest.drawings.count, 0);
   assert.equal(emptyV2Snap.manifest.appsData.count, 0);
 
-  const emptyV1Dir = join(dir, 'empty-v1');
-  mkdirSync(emptyV1Dir, { recursive: true });
-  for (const rel of collectFiles(emptyV2Snap.backupDir)) {
-    const dest = join(emptyV1Dir, rel);
-    mkdirSync(join(dest, '..'), { recursive: true });
-    writeFileSync(dest, readFileSync(join(emptyV2Snap.backupDir, rel)));
-  }
-  const v1Manifest: BackupManifestV1 = {
-    version: 1,
-    createdAt: emptyV2Snap.manifest.createdAt,
-    configFile: emptyV2Snap.manifest.configFile,
-    database: emptyV2Snap.manifest.database,
-    files: emptyV2Snap.manifest.files,
-    drawings: { count: 0, bytes: 0 },
-    excluded: ['credentialsFile'],
-  };
-  writeFileSync(join(emptyV1Dir, 'manifest.json'), JSON.stringify(v1Manifest));
-
   const targetV2 = mkdtempSync(join(tmpdir(), 'qiuyue-empty-v2-'));
-  const targetV1 = mkdtempSync(join(tmpdir(), 'qiuyue-empty-v1-'));
   try {
     mkdirSync(join(targetV2, 'data', 'drawings', 'nested'), { recursive: true });
     writeFileSync(join(targetV2, 'data', 'drawings', 'future.png'), 'stale-drawing');
@@ -1464,22 +1245,9 @@ test('restoreBackup clears stale files on valid empty snapshots while preserving
     assert.equal(existsSync(join(targetV2, 'data', 'apps', 'qq_main', 'future.json')), false);
     assert.equal(readFileSync(join(targetV2, 'data', 'apps', 'qq_main', 'credentials.json'), 'utf8'), '{"keep":"app-cred"}');
 
-    // Valid empty-drawings v1 restore clears stale drawings, preserves credentials, and leaves appsData untouched.
-    mkdirSync(join(targetV1, 'data', 'drawings'), { recursive: true });
-    writeFileSync(join(targetV1, 'data', 'drawings', 'stale-v1.png'), 'stale');
-    writeFileSync(join(targetV1, 'data', 'drawings', 'credentials.json'), '{"keep":"v1-cred"}');
-    mkdirSync(join(targetV1, 'data', 'apps', 'existing'), { recursive: true });
-    writeFileSync(join(targetV1, 'data', 'apps', 'existing', 'keep.txt'), 'untouched-by-v1');
-
-    const resV1 = restoreBackup(emptyV1Dir, join(targetV1, 'config.json'));
-    assert.equal(resV1.version, 1);
-    assert.equal(existsSync(join(targetV1, 'data', 'drawings', 'stale-v1.png')), false);
-    assert.equal(readFileSync(join(targetV1, 'data', 'drawings', 'credentials.json'), 'utf8'), '{"keep":"v1-cred"}');
-    assert.equal(readFileSync(join(targetV1, 'data', 'apps', 'existing', 'keep.txt'), 'utf8'), 'untouched-by-v1');
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(targetV2, { recursive: true, force: true });
-    rmSync(targetV1, { recursive: true, force: true });
   }
 });
 
@@ -1491,7 +1259,7 @@ test('restoreBackup rejects overlapping restore destinations in both dryRun and 
   const baseSnap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
   store.close();
 
-  const makePatchedSnap = (name: string, mutate: (snapCfg: Record<string, any>) => void, version: 1 | 2 = 2): string => {
+  const makePatchedSnap = (name: string, mutate: (snapCfg: Record<string, any>) => void): string => {
     const copyDir = join(dir, `snap-${name}`);
     mkdirSync(copyDir, { recursive: true });
     for (const rel of collectFiles(baseSnap.backupDir)) {
@@ -1503,19 +1271,6 @@ test('restoreBackup rejects overlapping restore destinations in both dryRun and 
     if (snapCfg.apps?.gallery?.settings) delete snapCfg.apps.gallery.settings.dir;
     mutate(snapCfg);
     writeFileSync(join(copyDir, 'config.json'), JSON.stringify(snapCfg));
-    if (version === 1) {
-      const m = JSON.parse(readFileSync(join(copyDir, 'manifest.json'), 'utf8'));
-      const v1: BackupManifestV1 = {
-        version: 1,
-        createdAt: m.createdAt,
-        configFile: m.configFile,
-        database: m.database,
-        files: m.files,
-        drawings: m.drawings,
-        excluded: m.excluded,
-      };
-      writeFileSync(join(copyDir, 'manifest.json'), JSON.stringify(v1));
-    }
     return copyDir;
   };
 
@@ -1607,108 +1362,18 @@ test('restoreBackup rejects overlapping restore destinations in both dryRun and 
       assert.equal(existsSync(caseDir), false, `must not create target dir on rejected ${name}`);
     }
 
-    // v1 still clears/overwrites targetDrawingsDir, so drawings equal to or containing
-    // appsDataDirectory (snapshot or existing) must be rejected; drawings strictly inside
-    // appsDataDirectory stays allowed, while personaFile inside drawings is still rejected.
-    for (const [name, mutate] of [
-      [
-        'v1-same-dirs',
-        (c: Record<string, any>) => {
-          c.apps.drawing.settings.dir = 'data/shared';
-          c.appsDataDirectory = 'data/shared';
-        },
-      ],
-      [
-        'v1-apps-inside-drawings',
-        (c: Record<string, any>) => {
-          c.apps.drawing.settings.dir = 'data/drawings';
-          c.appsDataDirectory = 'data/drawings/apps';
-        },
-      ],
-    ] as const) {
-      const snap = makePatchedSnap(name, mutate, 1);
-      const caseDir = join(targetRoot, name);
-      const caseConfig = join(caseDir, 'config.json');
-      assert.throws(() => restoreBackup(snap, caseConfig, { dryRun: true }), /equal or contain target appsDataDirectory/i, `dryRun: ${name}`);
-      assert.throws(() => restoreBackup(snap, caseConfig), /equal or contain target appsDataDirectory/i, `restore: ${name}`);
-      assert.equal(existsSync(caseDir), false);
-    }
-
-    // v1 must also refuse wiping a different existingRawConfig appsDataDirectory.
-    const v1ExistingAppsSnap = makePatchedSnap(
-      'v1-existing-apps',
-      c => {
-        c.apps.drawing.settings.dir = 'data/legacy-apps';
-        c.appsDataDirectory = 'data/other-apps';
-      },
-      1,
-    );
-    const v1ExistingDir = join(targetRoot, 'v1-existing-target');
-    mkdirSync(join(v1ExistingDir, 'data', 'legacy-apps', 'qq'), { recursive: true });
-    writeFileSync(join(v1ExistingDir, 'data', 'legacy-apps', 'qq', 'keep.txt'), 'safe');
-    const v1ExistingConfig = join(v1ExistingDir, 'config.json');
-    writeFileSync(v1ExistingConfig, JSON.stringify({ appsDataDirectory: 'data/legacy-apps' }));
-    assert.throws(
-      () => restoreBackup(v1ExistingAppsSnap, v1ExistingConfig, { dryRun: true }),
-      /equal or contain existing appsDataDirectory/i,
-    );
-    assert.throws(
-      () => restoreBackup(v1ExistingAppsSnap, v1ExistingConfig),
-      /equal or contain existing appsDataDirectory/i,
-    );
-    assert.equal(readFileSync(join(v1ExistingDir, 'data', 'legacy-apps', 'qq', 'keep.txt'), 'utf8'), 'safe');
-
-    const v1DrawingsInsideApps = makePatchedSnap(
-      'v1-drawings-inside-apps',
-      c => {
-        c.apps.drawing.settings.dir = 'data/apps/drawings';
-        c.appsDataDirectory = 'data/apps';
-      },
-      1,
-    );
-    assert.equal(restoreBackup(v1DrawingsInsideApps, join(targetRoot, 'v1-ok', 'config.json'), { dryRun: true }).version, 1);
-
-    const v1PersonaInDrawings = makePatchedSnap(
-      'v1-persona-in-drawings',
-      c => {
-        c.personaFile = 'data/drawings/persona.md';
-      },
-      1,
-    );
-    assert.throws(
-      () => restoreBackup(v1PersonaInDrawings, join(targetRoot, 'v1-bad', 'config.json'), { dryRun: true }),
-      /overlap with target drawings directory/i,
-    );
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(targetRoot, { recursive: true, force: true });
   }
 });
 
-test('restoreBackup creates a pre-restore safety backup when only drawings or (for v2) appsDataDirectory exist', () => {
+test('restoreBackup creates a pre-restore safety backup when only drawings or appsDataDirectory exist', () => {
   const { dir, configPath, cfg } = setupWorkspace();
   const store = new Store(cfg.database, false);
   event(store, 'Safety backup trigger baseline');
   const v2Snap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
   store.close();
-
-  const v1SnapDir = join(dir, 'v1-snap');
-  mkdirSync(v1SnapDir, { recursive: true });
-  for (const rel of collectFiles(v2Snap.backupDir)) {
-    const dest = join(v1SnapDir, rel);
-    mkdirSync(join(dest, '..'), { recursive: true });
-    writeFileSync(dest, readFileSync(join(v2Snap.backupDir, rel)));
-  }
-  const v1Manifest: BackupManifestV1 = {
-    version: 1,
-    createdAt: v2Snap.manifest.createdAt,
-    configFile: v2Snap.manifest.configFile,
-    database: v2Snap.manifest.database,
-    files: v2Snap.manifest.files,
-    drawings: v2Snap.manifest.drawings,
-    excluded: ['credentialsFile'],
-  };
-  writeFileSync(join(v1SnapDir, 'manifest.json'), JSON.stringify(v1Manifest));
 
   const targetRoot = mkdtempSync(join(tmpdir(), 'qiuyue-safety-only-'));
   try {
@@ -1726,28 +1391,19 @@ test('restoreBackup creates a pre-restore safety backup when only drawings or (f
     assert.deepEqual(readFileSync(join(resDraw.safetyBackupDir, 'drawings', 'existing.png')), Buffer.from([7, 7, 7]));
     assert.equal(existsSync(join(resDraw.safetyBackupDir, 'drawings', 'credentials.json')), false);
 
-    // 2. Only appsDataDirectory exists (v2)
+    // 2. Only appsDataDirectory exists
     const appsOnlyV2 = join(targetRoot, 'apps-only-v2');
     mkdirSync(join(appsOnlyV2, 'data', 'apps', 'qq_main'), { recursive: true });
     writeFileSync(join(appsOnlyV2, 'data', 'apps', 'qq_main', 'state.json'), '{"before":true}');
 
     const resApps = restoreBackup(v2Snap.backupDir, join(appsOnlyV2, 'config.json'), { preBackupDir: join(appsOnlyV2, 'pre') });
-    assert.ok(resApps.safetyBackupDir, 'expected safety backup when appsDataDirectory exists on v2 restore');
+    assert.ok(resApps.safetyBackupDir, 'expected safety backup when appsDataDirectory exists');
     const appsMeta = JSON.parse(readFileSync(join(resApps.safetyBackupDir, 'pre-restore-meta.json'), 'utf8'));
     assert.equal(appsMeta.kind, 'pre-restore-safety-backup');
     assert.equal(appsMeta.appsData.count, 1);
     assert.equal(readFileSync(join(resApps.safetyBackupDir, 'apps-data', 'qq_main', 'state.json'), 'utf8'), '{"before":true}');
 
-    // 3. Only appsDataDirectory exists (v1 -> untouched, no safety backup needed)
-    const appsOnlyV1 = join(targetRoot, 'apps-only-v1');
-    mkdirSync(join(appsOnlyV1, 'data', 'apps', 'qq_main'), { recursive: true });
-    writeFileSync(join(appsOnlyV1, 'data', 'apps', 'qq_main', 'state.json'), '{"keep":true}');
-
-    const resAppsV1 = restoreBackup(v1SnapDir, join(appsOnlyV1, 'config.json'));
-    assert.equal(resAppsV1.safetyBackupDir, undefined);
-    assert.equal(readFileSync(join(appsOnlyV1, 'data', 'apps', 'qq_main', 'state.json'), 'utf8'), '{"keep":true}');
-
-    // 4. Only a credential file inside drawings (no non-credential files -> no safety backup needed)
+    // 3. Only a credential file inside drawings (no non-credential files -> no safety backup needed)
     const credOnly = join(targetRoot, 'cred-only');
     mkdirSync(join(credOnly, 'data', 'drawings'), { recursive: true });
     writeFileSync(join(credOnly, 'data', 'drawings', 'credentials.json'), '{"secret":"stay"}');
@@ -1787,7 +1443,7 @@ test('restoreBackup safety backup covers distinct target dirs, backs up root-lev
       movedConfig,
       JSON.stringify({
         appsDataDirectory: 'data/new-apps',
-        drawing: { dir: 'data/new-drawings' },
+        apps: { drawing: { app: 'drawing', settings: { dir: 'data/new-drawings' } } },
       }),
     );
     writeFileSync(join(moved, 'data', 'new-drawings', 'active.png'), 'active-drawing');
@@ -1910,7 +1566,7 @@ test('restoreBackup dryRun catches ancestor/descendant plannedFiles, directory l
     mkdirSync(join(preCase, 'data', 'existing-apps'), { recursive: true });
     mkdirSync(join(preCase, 'data', 'existing-draw'), { recursive: true });
     const preConfig = join(preCase, 'config.json');
-    writeFileSync(preConfig, JSON.stringify({ appsDataDirectory: 'data/existing-apps', drawing: { dir: 'data/existing-draw' } }));
+    writeFileSync(preConfig, JSON.stringify({ appsDataDirectory: 'data/existing-apps', apps: { drawing: { app: 'drawing', settings: { dir: 'data/existing-draw' } } } }));
     for (const [preBackupDir, pattern] of [
       [join(baseSnap.backupDir, 'nested'), /inside the snapshot/i],
       [join(preCase, 'data', 'drawings', 'bak'), /overlap with target drawings directory/i],
@@ -2084,7 +1740,7 @@ test('restoreBackup safety backup preserves distinct existing targetDatabase and
     assert.ok(onlyPersonaRes.safetyBackupDir);
     assert.equal(readFileSync(join(onlyPersonaRes.safetyBackupDir, 'persona', 'persona.md'), 'utf8'), 'standalone-persona');
 
-    // 4. Snapshot without personaFile in config.json (and no DB/config/drawings/appsData) stores standalone persona under target-files/.
+    // 4. A safety backup of a profile without config.json carries only the persona, restored by file name over a standalone target.
     const bareSnap = join(targetRoot, 'bare-snap');
     for (const rel of collectFiles(snap.backupDir)) {
       if (rel === 'config.json') continue;
@@ -2095,17 +1751,20 @@ test('restoreBackup safety backup preserves distinct existing targetDatabase and
     const bareManifest = JSON.parse(readFileSync(join(snap.backupDir, 'manifest.json'), 'utf8'));
     bareManifest.files = bareManifest.files.filter((f: string) => f !== 'config.json');
     writeFileSync(join(bareSnap, 'manifest.json'), JSON.stringify(bareManifest));
+    // A template cannot be placed without the configuration that names it.
+    assert.throws(() => inspectBackup(bareSnap), /template has no systemPromptFile/);
+    bareManifest.files = bareManifest.files.filter((f: string) => !f.startsWith('system-prompt/'));
+    writeFileSync(join(bareSnap, 'manifest.json'), JSON.stringify(bareManifest));
 
     const bareTarget = join(targetRoot, 'bare-target');
     mkdirSync(bareTarget, { recursive: true });
     writeFileSync(join(bareTarget, 'persona.md'), 'bare-standalone-persona');
-    writeFileSync(join(bareTarget, 'system-prompt.md'), 'bare-standalone-prompt');
     const bareRes = restoreBackup(bareSnap, join(bareTarget, 'config.json'), { preBackupDir: join(bareTarget, 'pre') });
     assert.ok(bareRes.safetyBackupDir);
     assert.equal(readFileSync(join(bareRes.safetyBackupDir, 'target-files', 'persona', 'persona.md'), 'utf8'), 'bare-standalone-persona');
-    assert.equal(readFileSync(join(bareRes.safetyBackupDir, 'target-files', 'system-prompt', 'system-prompt.md'), 'utf8'), 'bare-standalone-prompt');
+    assert.equal(readFileSync(join(bareTarget, 'persona.md'), 'utf8'), readFileSync(join(dir, 'persona.md'), 'utf8'));
     const bareMeta = JSON.parse(readFileSync(join(bareRes.safetyBackupDir, 'pre-restore-meta.json'), 'utf8'));
-    assert.deepEqual(bareMeta.targetFiles, ['target-files/persona/persona.md', 'target-files/system-prompt/system-prompt.md']);
+    assert.deepEqual(bareMeta.targetFiles, ['target-files/persona/persona.md']);
   } finally {
     rmSync(dir, { recursive: true, force: true });
     rmSync(targetRoot, { recursive: true, force: true });

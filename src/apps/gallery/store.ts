@@ -6,7 +6,7 @@ import type { AppResourceQuery, ResolvedMedia } from '../../app-sdk.js';
 import { closestLine, unit } from '../../embedding.js';
 import { parsePersonRef, requireConversationRef, type EventSource } from '../../identity.js';
 import { drawingMedia, drawingParents } from '../../store/drawing-provenance.js';
-import { drawingIdPattern, drawingForgotten, initializeDrawingOwners, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, verifiedDrawingOriginal } from '../../store/drawing-files.js';
+import { drawingIdPattern, initializeDrawingOwners, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, verifiedDrawingOriginal } from '../../store/drawing-files.js';
 
 export { drawingIdPattern };
 export const REFERENCE_ANCHOR_TAGS = ['reference', 'character-sheet'] as const;
@@ -263,7 +263,6 @@ export class DrawingLibrary {
 
   /** Recover only a tracked generation interrupted between committing its file and catalog entry. */
   async recoverGeneration(id: string, info: Parameters<DrawingLibrary['save']>[3]) {
-    if (drawingForgotten(this.#db, id)) return false;
     const existing = this.get(id);
     if (existing?.deletedAt) return false;
     const image = verifiedDrawingOriginal(this.#db, id, this.dir, Object.keys(formats));
@@ -307,7 +306,6 @@ export class DrawingLibrary {
       aspectRatio?: string;
     },
   ) {
-    if (drawingForgotten(this.#db, id)) return;
     this.initialize();
     if (this.get(id)) return;
     ownDrawing(this.#db, id, this.dir);
@@ -363,14 +361,14 @@ export class DrawingLibrary {
         .toBuffer();
       // A management deletion may have happened while sharp was working.
       const latest = this.get(item.id);
-      if (!latest || latest.deletedAt || drawingForgotten(this.#db, item.id)) return;
+      if (!latest || latest.deletedAt) return;
       prepareThumbnail(this.#db, item.id, this.dir);
       writeFileSync(this.thumb(item.id), thumbnail, { flag: 'wx' });
       recordDrawingFile(this.#db, item.id, this.thumb(item.id), thumbnail);
       this.put({ ...latest, width: metadata.width, height: metadata.height, previewError: undefined });
     } catch {
       const latest = this.get(item.id);
-      if (latest && !latest.deletedAt && !drawingForgotten(this.#db, item.id)) this.put({ ...latest, previewError: 'Preview unavailable' });
+      if (latest && !latest.deletedAt) this.put({ ...latest, previewError: 'Preview unavailable' });
     }
   }
 
@@ -571,7 +569,7 @@ export class DrawingLibrary {
 
   saveVector(item: GalleryDrawing, model: string, vector: Float32Array) {
     const latest = this.get(item.id);
-    if (!latest || latest.deletedAt || drawingForgotten(this.#db, item.id) || drawingText(latest) !== drawingText(item)) return;
+    if (!latest || latest.deletedAt || drawingText(latest) !== drawingText(item)) return;
     const normalizedVector = unit(vector);
     this.#db.prepare('INSERT INTO gallery_vectors VALUES (?,?,?,?) ON CONFLICT(drawing_id) DO UPDATE SET model=excluded.model,content=excluded.content,vector=excluded.vector')
       .run(item.id, model, drawingText(item), new Uint8Array(normalizedVector.buffer));

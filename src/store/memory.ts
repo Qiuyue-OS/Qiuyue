@@ -5,9 +5,7 @@ import { readEvent, readMemory, readMemoryRow, readStrength } from './queries.js
 import { defaultFading, reinforcedStability, retrievability, type FadingConfig, type MemoryStrength } from '../memory-strength.js';
 import {
   characters,
-  entryTitle,
   json,
-  listItems,
   makeId,
   parse,
   programEvents,
@@ -397,31 +395,6 @@ export class MemoryStore {
       return memory;
     };
     return this.write(write);
-  }
-
-  /** Once, split habits, practices, and impressions kept as one numbered list into an entry for each item (ADR-0025, ADR-0026). */
-  splitDevelopment(entryChars: number): number {
-    return this.host.transaction(() => {
-      if (this.host.setting('developmentSplit', false)) return 0;
-      const insert = this.db.prepare('INSERT INTO memories(id,kind,title,content,importance,subjects,conversations_json,fictional,supersedes,active,created_at,scope) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)');
-      let split = 0;
-      for (const row of this.db.prepare("SELECT * FROM memories WHERE active=1 AND kind IN ('habit','practice','impression') ORDER BY created_at,rowid").all()) {
-        const items = listItems(String(row.content));
-        if (characters(String(row.content)) <= entryChars || !items) continue;
-        const ids = items.map(item => {
-          const entryId = makeId('m');
-          insert.run(entryId, row.kind!, entryTitle(item), item, row.importance!, row.subjects!, row.conversations_json!, row.fictional!, row.id!, row.created_at!, row.scope!);
-          this.db.prepare('INSERT INTO sources VALUES (?,?)').run(entryId, String(row.id));
-          return entryId;
-        });
-        this.db.prepare('UPDATE memories SET active=0 WHERE id=?').run(String(row.id));
-        this.host.log('development_split', { id: row.id, kind: row.kind, scope: row.scope, entries: ids.length });
-        for (const entryId of ids) this.host.log('memory_written', { id: entryId, kind: row.kind, supersedes: row.id, scope: row.scope });
-        split++;
-      }
-      this.host.setSetting('developmentSplit', true);
-      return split;
-    });
   }
 
   search(query: string, limit = 8, subjects: string[] = [], historical = false): Memory[] {

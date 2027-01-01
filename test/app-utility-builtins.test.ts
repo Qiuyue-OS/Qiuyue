@@ -127,6 +127,32 @@ function parseJsonResult(result: { content: { type: string; text?: string }[] })
 // 1. Static Manifest, AppRegistry, configSchema & Credential Discovery
 // ============================================================================
 
+/** Host members that these direct setup() stubs accept and ignore. */
+const ignoredHostMembers = {
+  resources: { watch: () => {}, fields: () => {}, pending: () => [], finish: () => false, list: () => ({ items: [], total: 0, nextOffset: null }),
+    read: () => undefined, uses: () => [] },
+  capability: () => {},
+  quota: () => { throw new Error('unexpected quota'); },
+  messages: () => {},
+  publishBacklog: () => {},
+  imageViewer: () => {},
+  mediaPreviewUrl: () => {},
+  emojiNames: () => {},
+  actionCaption: () => {},
+  manage: () => {},
+} satisfies Partial<AppContext>;
+/** For direct execute() stubs of tools that reference no resources. */
+const ignoredResources: AppCall['resources'] = {
+  image: () => { throw new Error('unexpected image'); },
+  sources: () => [],
+  begin: () => { throw new Error('unexpected begin'); },
+};
+const ignoredCapabilities = {
+  providers: () => [],
+  capabilityTarget: () => undefined,
+  invokeCapability: async () => { throw new Error('unused'); },
+} satisfies Partial<AppCall['apps']>;
+
 test('all 4 singleton utility/creative manifests validate via AppRegistry and validateSettings', () => {
   const store = new Store(':memory:');
   try {
@@ -582,12 +608,14 @@ test('gallery inherits drawing dir by default, supports explicit dir override, a
         event: () => undefined,
         messageById: () => undefined,
         hasSentMessage: () => false,
-        latestConversationMessage: () => undefined,
+        latestMessageId: () => undefined,
+        lastReceivedAt: () => undefined,
         lastSuccessfulAction: () => undefined,
         actions: () => [],
         subscribeActions: () => () => {},
         legacySetting: (_k, fb) => fb,
       },
+      ...ignoredHostMembers,
       recordAction: async () => { throw new Error('unexpected recordAction'); },
       credential: () => undefined,
       log: () => {},
@@ -610,6 +638,7 @@ test('gallery inherits drawing dir by default, supports explicit dir override, a
       onDispose: () => {},
     });
     const mockCall = {
+      resources: ignoredResources,
       signal: new AbortController().signal,
       reviewing: false,
       record: () => { throw new Error('unused'); },
@@ -619,6 +648,7 @@ test('gallery inherits drawing dir by default, supports explicit dir override, a
       },
       action: async () => { throw new Error('unused'); },
       apps: {
+        ...ignoredCapabilities,
         list: () => [],
         allowed: () => false,
         chatTarget: () => undefined,
@@ -838,17 +868,11 @@ test('drawing generates asynchronously, publishes observation with primary image
     assert.ok(underWay[cutShort.drawingId]);
     assert.ok(underWay[writtenBeforeRestart.drawingId]);
 
-    // Also seed a legacy unscoped drawingsUnderWay entry to confirm upgrade recovery continuity.
-    const legacyId = `drawing:${crypto.randomUUID()}`;
-    store.setSetting('drawingsUnderWay', {
-      [legacyId]: { prompt: 'Legacy interrupted work', startedAt: Date.now(), model: 'legacy-model', sources: [], context: [] },
-    });
-
     // Simulate one file having been written to disk before crash.
     mkdirSync(drawingsDir, { recursive: true });
     stageDrawingOriginal(store, drawingsDir, writtenBeforeRestart.drawingId, png);
 
-    // Restart with a fresh AppManager & AppHost -> recovers scoped + legacy entries cleanly!
+    // Restart with a fresh AppManager & AppHost -> recovers both entries cleanly.
     const host2 = new AppHost();
     const registry2 = new AppRegistry({
       builtins: [createDrawingRegistration({ store, painter: makeControlledPainter().value })],
@@ -875,12 +899,9 @@ test('drawing generates asynchronously, publishes observation with primary image
     const recoveredEvents = store.claim(20)!.events;
     const failedEv = recoveredEvents.find(item => (item.payload.data as any)?.drawingId === cutShort.drawingId)!;
     const okEv = recoveredEvents.find(item => (item.payload.data as any)?.drawingId === writtenBeforeRestart.drawingId)!;
-    const legacyEv = recoveredEvents.find(item => (item.payload.data as any)?.drawingId === legacyId)!;
     assert.match(String((failedEv.payload.data as any).error), /restarted/);
     assert.equal((okEv.payload.data as any).error, undefined);
-    assert.match(String((legacyEv.payload.data as any).error), /restarted/);
     assert.deepEqual(store.setting('app:drawing:drawingsUnderWay'), {});
-    assert.deepEqual(store.setting('drawingsUnderWay'), {});
     assert.ok(existsSync(join(drawingsDir, `${writtenBeforeRestart.drawingId.slice(8)}.png`)));
 
     // Legacy `kind: 'drawing'` events also project cleanly when only `drawing` is enabled (`gallery` disabled).
@@ -1007,7 +1028,9 @@ test('immediate stop after gallery start or imagen call and synchronous backgrou
         get: <T>(key: string, fb?: T) => (storageMap.has(key) ? (storageMap.get(key) as T) : fb),
         set: (key, value) => { storageMap.set(key, value); },
       },
+      publish: () => assert.fail('nothing was started'),
       background: () => { throw new Error('App instance "drawing" is quiesced for reload.'); },
+      lifetimeSignal: new AbortController().signal,
     });
     assert.throws(() => quiescedDrawings.start('Should roll back', []), /quiesced for reload/);
     assert.deepEqual(storageMap.get('drawingsUnderWay'), {});
@@ -1100,12 +1123,14 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
         event: () => undefined,
         messageById: () => undefined,
         hasSentMessage: () => false,
-        latestConversationMessage: () => undefined,
+        latestMessageId: () => undefined,
+        lastReceivedAt: () => undefined,
         lastSuccessfulAction: () => undefined,
         actions: () => [],
         subscribeActions: () => () => {},
         legacySetting: <T>(_k: string, fb?: T) => fb,
       },
+      ...ignoredHostMembers,
       recordAction: async () => { throw new Error('unexpected recordAction'); },
       credential: (name: string) => (name === 'INSTANCE_IMAGE_TOKEN' ? 'tok-from-ctx' : undefined),
       log: () => {},
@@ -1135,7 +1160,7 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
     } as AppContext & { tokenEnv: string };
     try {
       await def.setup(ctx);
-      await imagenTool.execute({ prompt: 'a lantern' }, {} as AppCall);
+      await imagenTool.execute({ prompt: 'a lantern' }, { resources: { sources: () => [] } } as unknown as AppCall);
       await Promise.all(backgroundWork);
       assert.equal(seenAuth, 'Bearer tok-from-ctx');
       assert.equal(readyCtrl, undefined); // not passed onReady in this check
@@ -1415,12 +1440,14 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
         event: () => undefined,
         messageById: () => undefined,
         hasSentMessage: () => false,
-        latestConversationMessage: () => undefined,
+        latestMessageId: () => undefined,
+        lastReceivedAt: () => undefined,
         lastSuccessfulAction: () => undefined,
         actions: () => [],
         subscribeActions: () => () => {},
         legacySetting: (_k, fb) => fb,
       },
+      ...ignoredHostMembers,
       recordAction: async () => { throw new Error('unexpected recordAction'); },
       credential: name => secrets[name],
       log: () => {},
@@ -1446,6 +1473,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
     const customResult = await registeredSearchTool.execute(
       { query: 'custom token test' },
       {
+        resources: ignoredResources,
         signal: new AbortController().signal,
         reviewing: false,
         record: (_kind, result) => ({ sourceId: 'e:custom', result }),
@@ -1453,6 +1481,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
         attachImageData: () => {},
         action: async () => { throw new Error('unused'); },
         apps: {
+          ...ignoredCapabilities,
           list: () => [],
           allowed: () => false,
           chatTarget: () => undefined,

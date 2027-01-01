@@ -177,14 +177,13 @@ async function visitAll() {
   const routes = [
     ...Object.keys(headings), ...Object.entries(tabs).flatMap(([id, choices]) => Object.keys(choices).map(tab => id + '/' + tab)),
     ...Object.keys(modelRoles).map(role => 'models/' + role),
-    ...Object.keys(configSections).map(section => 'config/' + section), 'config/locale', 'config/raw',
+    ...Object.keys(configSections).map(section => 'config/' + section), 'config/raw',
     ...Object.keys(promptViews).map(view => 'persona/prompt/' + view),
     'conversations/local', 'conversations/thread', 'chronicle/2026-05-10', 'participation/local/desk',
-    'library', 'apps/view:desk', 'prompt', 'plugins', 'plugins/catalog', 'plugins/view:desk', 'unknown', 'persona/unknown',
+    'apps/view:desk', 'unknown', 'persona/unknown',
   ];
   for (const route of routes) {
-    const canonical = route.replace(/^library$/, 'apps/library').replace(/^plugins/, 'apps');
-    const [id, tab, detail] = canonical.replace(/^prompt$/, 'persona/prompt').replace(/^unknown$/, 'overview').split('/');
+    const [id, tab, detail] = route.replace(/^unknown$/, 'overview').split('/');
     const expected = contentOnly && id === 'chronicle' ? 'A day with Robin' : headings[id];
     await page.goto(base + '/#/' + route);
     await page.getByRole('heading', { level: 1, name: expected, exact: true }).waitFor();
@@ -211,7 +210,7 @@ async function visitAll() {
     if (id === 'chronicle' && tab) await page.locator('.chron-picker summary').filter({ hasText: tab }).waitFor();
     if (id === 'conversations' && tab === 'local') await page.locator('.conversation-row[aria-pressed=true] .pinned').waitFor();
     if (tab === 'view:desk') await page.getByRole('dialog').waitFor();
-    assert.equal(new URL(page.url()).hash, '#/' + canonical, route);
+    assert.equal(new URL(page.url()).hash, '#/' + route, route);
     if (!contentOnly) {
       if (route === 'workbench') await assertIconAligned(page.locator('.health-panel .alert-banner'));
       if (route === 'chronicle') {

@@ -93,7 +93,7 @@ const labels = () => ({
   runtime_error: t('Something needs attention', '运行出现异常'), thought_error: t('This thought ran into a problem', '这轮思考遇到了问题'), thought_interrupted: t('A management change ended this thought', '管理操作中止了这轮思考'), thought_preempted: t('New information shifted attention', '新消息打断了当前思考'), thought_turns_kept: t('What the thought had already done was kept', '已保留这轮思考做过的事'),
   memory_retired: t('Memory retired', '记忆已停用'), memory_restored: t('Memory restored', '记忆已恢复'),
   memory_weakened: t('Memory weakened', '记忆已淡化'),
-  memory_forgotten: t('Memory removed', '已遗忘指定记忆'), control: t('Runtime settings changed', '运行状态已调整'),
+  control: t('Runtime settings changed', '运行状态已调整'),
 });
 
 /** Both feeds share this projection; raw records remain available only in their disclosure. */
@@ -110,11 +110,9 @@ export function presentItem(item, options) {
   if (target && target !== view.source) view.facts.push({ label: t('Target', '对象'), value: target });
   if (Array.isArray(activity?.media)) view.media = activity.media;
   let message = item.message;
-  // Older daemons still provide readable text and action arguments, without rich media.
-  if (!message && item.type === 'environment' && kind === 'message') message = { direction: 'incoming', parts: [{ kind: 'text', text: item.text }] };
   if (!message && item.type === 'action' && !item.appId && !item.operationTitle && !activity && sendsText(op, options?.instanceMeta)) {
-    // Older packets expose plain captions. Structured content requires
-    // the originating App's display projection, even on replay.
+    // Only a plain caption. Structured content requires the originating App's
+    // display projection, even on replay.
     const text = [data.content, data.message, data.text].find(value => typeof value === 'string');
     if (text) message = { direction: 'outgoing', parts: [{ kind: 'text', text }] };
   }

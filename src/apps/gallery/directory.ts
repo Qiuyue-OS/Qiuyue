@@ -10,12 +10,10 @@ function dir(settings: unknown) {
 }
 
 /** ADR-0018's file-backed collection. Read raw or normalized settings identically in
- * the daemon, offline WebUI and snapshot tools. Only snapshot migration accepts non-App paths. */
-export function galleryPath(config: { apps?: unknown; drawing?: unknown },
-  options: { inheritedOnly?: boolean; legacy?: boolean } = {}) {
+ * the daemon, offline WebUI and snapshot tools. */
+export function galleryPath(config: { apps?: unknown }, options: { inheritedOnly?: boolean } = {}) {
   const settings = (id: string) => field(field(config.apps, id), 'settings');
   return (!options.inheritedOnly ? dir(settings('gallery')) : undefined)
     ?? dir(settings('drawing'))
-    ?? (options.legacy ? dir(config.drawing) : undefined)
     ?? DEFAULT_GALLERY_DIR;
 }

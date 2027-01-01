@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -22,12 +21,7 @@ import { createTools } from '../src/tools.js';
 import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
 import { deferCleanup } from './cleanup.js';
-import { fauxAssistantMessage } from '@earendil-works/pi-ai';
-import { DatabaseSync } from 'node:sqlite';
-import { SemanticRecall } from '../src/recall.js';
-import { createBackup } from '../src/backup.js';
-import { embeddingConfig, topics } from './embedding-helpers.js';
-import { fixture as brainFixture, event as nextEvent, config as testConfig } from './helpers.js';
+import { config as testConfig } from './helpers.js';
 import { installStaticPackageApp } from './packaged-apps.js';
 
 const minute = 60_000;
@@ -77,6 +71,12 @@ async function webFixture(t: TestContext) {
   return { ...f, config: loadConfig(config), origin, request, diary, cards };
 }
 
+// Records a page the way the web-reader App does, with its activity summary.
+function readPage(tools: ToolRuntime, page: { title: string; offset: number; totalChars: number }) {
+  return tools.record('app:web-reader:reading', page, undefined, undefined,
+    { kind: 'reading', title: page.title, firstPage: page.offset === 0 });
+}
+
 test('away summaries and share cards use independent persisted work and hide chats, credentials, paths and account IDs', async t => {
   const { store, gallery, source, note, origin, request } = await webFixture(t);
   const oldId = await fetch(origin + '/api/persona/export-card-png', {
@@ -89,7 +89,7 @@ test('away summaries and share cards use independent persisted work and hide cha
     const response = await request('/api/life/' + path);
     const value = await response.json();
     assert.equal(response.status, 200, JSON.stringify(value));
-    assert.doesNotMatch(JSON.stringify(value), /private|chat-marker|old-account|secret-marker|hidden-value|cards-test-token|99887766|\/home\/|invented|archived|gone-page|unpublished/i);
+    assert.doesNotMatch(JSON.stringify(value), /private|chat-marker|old-account|secret-marker|hidden-value|cards-test-token|99887766|\/home\/|invented|archived|unpublished/i);
     return value;
   };
   const since = Date.now() - 2 * minute;
@@ -100,9 +100,6 @@ test('away summaries and share cards use independent persisted work and hide cha
   })!;
   const privateNote = note('private title', 'chat-marker', privateMessage.id);
   note('private secondhand', 'chat-marker', privateNote.id);
-  const old = store.receive({ key: 'old', kind: 'wake', at: since - 1, text: '', payload: {} })!;
-  const forgotten = note('gone-page', 'gone-page', old.id);
-  legacyV04(store).forget(forgotten.id);
   store.writeMemory({ kind: 'note', title: 'invented', content: 'invented', importance: 4, fictional: true, sources: [] }, true);
   store.updatePursuit({ title: 'private', progress: 'chat-marker', fictional: false }, [privateMessage.id], false);
   store.updatePursuit({ title: 'invented', progress: 'invented', fictional: true }, [], true);
@@ -118,20 +115,20 @@ test('away summaries and share cards use independent persisted work and hide cha
   const thought = { generation: store.settings().generation, lifeOnly: false, sources: new Set<string>(), triggers: new Set<string>() };
   const tools = new ToolRuntime(testConfig(), store, () => thought);
   const pageData = { offset: 0, totalChars: 12, title: 'private research', text: 'private body', url: 'https://private.test' };
-  tools.record('app:web-reader:reading', pageData);
+  readPage(tools, pageData);
   const empty = await get('away-summary?since=' + since);
   assert.equal(empty.hasHighlights, false);
   assert.deepEqual(empty.highlights, []);
   assert.equal((await request('/api/life/share-card?kind=diary&id=' + privateNote.id)).status, 404);
-  assert.equal((await request('/api/life/share-card?kind=diary&id=' + forgotten.id)).status, 404);
+  assert.equal((await request('/api/life/share-card?kind=diary&id=m:' + crypto.randomUUID())).status, 404);
   const id = await work('Gold hidden-value');
   const art = store.receive({ key: 'paint', kind: 'drawing', text: 'private prompt', payload: { drawingId: id, origin: 'self' }, at: Date.now() })!;
   const diary = note('Dusk old-account', 'Amber light\nhidden-value\ncards-test-token\napi_key=secret-marker\nchat:user:99887766\n/home/pat/notes', art.id);
   const pursuit = store.updatePursuit({ title: 'Watercolour', progress: 'Sketched a tree', fictional: false }, [source.id], false);
   const reflection = store.writeMemory({ kind: 'understanding', title: 'Patience', content: 'Layer dry colours', importance: 8, sources: [source.id] }, false);
   thought.lifeOnly = true;
-  const reading = tools.record('app:web-reader:reading', { ...pageData, title: 'Pigments' });
-  tools.record('app:web-reader:reading', { ...pageData, offset: 4 });
+  const reading = readPage(tools, { ...pageData, title: 'Pigments' });
+  readPage(tools, { ...pageData, offset: 4 });
   const away = await get('away-summary?since=' + since);
   assert.equal(away.hasHighlights, true);
   assert.equal(away.awayMs, away.now - since);
@@ -228,81 +225,6 @@ async function expectExcluded(f: Awaited<ReturnType<typeof webFixture>>, ids: st
   assert.doesNotMatch(JSON.stringify({ week, away }), /雾港 H7/);
 }
 
-test('legacy drawing cleanup survives App restart and leaves no deleted content in cards or snapshots', async t => {
-  const f = await drawingFixture(t);
-  const { host, claim, draw, remember, call, store, source } = f;
-  const marker = '雾港 H7';
-  host.manage('local_main', 'send', { text: '请画一盏蓝灯，写上「' + marker + '」。' });
-  const message = claim('message');
-  const first = await draw(message.text);
-  const diary = await remember(marker);
-  const mixed = store.writeMemory({ kind: 'note', title: marker, content: marker, importance: 5, sources: [source.id, first.event.id] }, false);
-  await call('update_pursuit', { title: marker, progress: 'blue', fictional: false });
-  const second = await draw('A second lamp');
-  const followUp = await remember('Lamp series');
-  const ids = [diary, mixed.id, followUp];
-  await expectExcluded(f, ids);
-  f.observe(source);
-  const edit = await draw('Edit lamp', [{ drawingId: first.drawingId }]);
-  ids.push(await remember('Edited lamp'));
-  const vector = new Float32Array([1, 0, 0, 0, 0]);
-  store.saveMemoryVectors(diary, 'topics', [{ line: marker, vector }]);
-  store.noteRecalled('deliberate', [{ id: diary }]);
-  store.markRevisited([diary]);
-  f.gallery.saveVector(f.gallery.get(first.drawingId)!, 'topics', vector);
-  store.log('recall_error', { memoryId: diary, message: marker });
-  const fts = 'SELECT id FROM memories_fts WHERE memories_fts MATCH ?';
-  assert.ok(store.db.prepare(fts).get('"' + marker + '"'));
-  await f.manager.stop();
-  legacyV04(store).forget(message.id, { deleteDrawings: true });
-  const restarted = new AppManager({ store, host: new AppHost(), config: f.config, registry: f.registry });
-  deferCleanup(t, () => restarted.stop());
-  await restarted.start();
-  assert.equal(store.event(message.id), undefined);
-  for (const id of ids) assert.equal(store.memory(id), undefined);
-  for (const work of [first, second, edit]) {
-    assert.equal(store.event(work.event.id), undefined);
-    assert.equal(f.gallery.get(work.drawingId), undefined);
-    assert.equal((await f.request('/api/gallery/' + encodeURIComponent(work.drawingId) + '/image')).status, 404);
-  }
-  assert.ok(store.event(source.id));
-  assert.deepEqual(store.pursuits(), []);
-  assert.throws(() => f.note('Later note', marker, first.event.id), /deleted/);
-  await expectExcluded(f, ids);
-  const clean = (db: DatabaseSync) => {
-    for (const table of ['events', 'memories', 'memories_fts', 'memory_vectors', 'memory_recalls', 'memory_revisits',
-      'gallery_drawings', 'gallery_vectors', 'trace', 'context_records', 'working_context', 'settings', 'pursuits', 'actions']) {
-      const rows = db.prepare('SELECT * FROM ' + table).all();
-      assert.ok(!JSON.stringify(rows).includes(marker), table);
-      if (!['events', 'settings', 'trace'].includes(table)) assert.equal(rows.length, 0, table);
-    }
-    assert.equal(db.prepare(fts).get('"' + marker + '"'), undefined);
-  };
-  clean(store.db);
-  const backup = createBackup(join(f.dir, 'config.json'), f.config, join(f.dir, 'test-backup'), undefined, store);
-  const copy = new DatabaseSync(join(backup.backupDir, 'life.sqlite'), { readOnly: true });
-  try { clean(copy); } finally { copy.close(); }
-  const reopened = new Store(f.file, true);
-  const recall = new SemanticRecall(embeddingConfig(), reopened, topics());
-  try {
-    clean(reopened.db);
-    assert.deepEqual(reopened.search(marker, 10, [], true), []);
-    assert.equal(f.reader.memory(diary), undefined);
-    recall.start();
-    assert.deepEqual(await recall.search(marker, 10, [], true), []);
-    const brain = brainFixture(undefined, reopened);
-    nextEvent(reopened, 'What is new?');
-    let checked = false;
-    brain.faux.setResponses([context => {
-      assert.ok(!JSON.stringify(context.messages).includes(marker));
-      checked = true;
-      return fauxAssistantMessage('Quiet');
-    }]);
-    await brain.brain.run(reopened.claim(10)!);
-    assert.ok(checked);
-  } finally { await recall.stop(); reopened.close(); }
-});
-
 test('the full drawing receipt can veto a gallery entry whose 20 saved sources omit the chat trigger', async t => {
   const f = await drawingFixture(t);
   f.host.manage('local_main', 'send', { text: '雾港 H7' });
@@ -317,10 +239,6 @@ test('the full drawing receipt can veto a gallery entry whose 20 saved sources o
   await expectExcluded(f, [id]);
   assert.deepEqual(f.gallery.get(drawingId)!.sourceIds, [...wakes, message.id]);
   f.store.db.prepare('DELETE FROM events WHERE id=?').run(f.store.memory(id)!.sources[0]!);
-  await expectExcluded(f, [id]);
-  legacyV04(f.store).forget(message.id, { deleteDrawings: true });
-  assert.equal(f.gallery.get(drawingId), undefined);
-  for (const wake of wakes) assert.ok(f.store.event(wake));
   await expectExcluded(f, [id]);
 });
 
@@ -409,7 +327,7 @@ test('unverified reading, mixed embedded evidence, cycles and missing sources st
   f.claim('message');
   const tools = new ToolRuntime(f.config, store, () => thought);
   const page = { title: 'Study of blue', offset: 0, totalChars: 12, text: 'article body' };
-  const read = () => tools.record('app:web-reader:reading', page).sourceId;
+  const read = () => readPage(tools, page).sourceId;
   const social = read();
   assert.equal(store.event(social)!.payload.lifeOnly, undefined);
   const rejected = note('Requested page', 'Requested', social);
@@ -493,7 +411,7 @@ test('a quiet active runtime is online, while pauses, suspend and shutdown leave
 
 test('four new drawings retain parent identity after the first receipt expires, including an event edit', async t => {
   const f = await drawingFixture(t);
-  const { store, host, draw, remember, source, observe, gallery, reader } = f;
+  const { store, host, draw, remember, source, observe, gallery } = f;
   const marker = '雾港 H7';
   host.manage('local_main', 'send', { text: marker });
   const root = f.claim('message');
@@ -502,27 +420,18 @@ test('four new drawings retain parent identity after the first receipt expires, 
   const triggered = await draw('triggered');
   const diaries = [direct, await remember(marker)];
   observe(source);
-  const independent = await remember('unrelated');
   const byEvent = await draw('by event', [{ event: first.event.id, index: 0 }]);
   diaries.push(await remember(marker));
   observe(source);
   const byId = await draw('by id', [{ drawingId: first.drawingId }]);
   diaries.push(await remember(marker));
   const works = [first, triggered, byEvent, byId].map(work => work.drawingId);
-  assert.equal(legacyV04(store).forgetPreview(root.id).drawings.total, 4);
   store.retain(90, Date.now() + 91 * 86_400_000);
   assert.equal(store.event(first.event.id), undefined);
   assert.ok(store.event(root.id));
   for (const id of works) assert.ok(gallery.image(id));
-  const plan = legacyV04(store).forgetPreview(root.id);
-  assert.deepEqual(new Set(plan.drawings.active), new Set(works));
-  legacyV04(store).forget(root.id, { deleteDrawings: true });
-  for (const id of works) {
-    assert.equal(gallery.get(id), undefined);
-    assert.equal((await f.request('/api/gallery/' + encodeURIComponent(id) + '/image')).status, 404);
-  }
-  for (const id of diaries) assert.equal(store.memory(id), undefined);
-  assert.ok(store.memory(independent) && store.event(source.id));
-  assert.equal(store.db.prepare('SELECT id FROM memories_fts WHERE memories_fts MATCH ?').get('"' + marker + '"'), undefined);
-  assert.ok(!JSON.stringify([reader.chronicle(), reader.exportChronicle({ format: 'markdown' }), reader.exportChronicle({ format: 'html' })]).includes(marker));
+  assert.ok(gallery.get(triggered.drawingId)!.sourceIds!.includes(first.drawingId));
+  assert.ok(gallery.get(byEvent.drawingId)!.sourceIds!.includes(first.drawingId));
+  assert.deepEqual(gallery.get(byId.drawingId)!.references?.map(ref => ref.drawingId), [first.drawingId]);
+  await expectExcluded(f, diaries);
 });

@@ -309,42 +309,20 @@ function ExportModal({ report, includeFiction, onClose }) {
   <//>`;
 }
 
-// The live snapshot can precede a poll. Counters are monotonic within one
-// database, but restoring an older snapshot can put both back at zero.
-export function useForgetRevision(overview, live) {
-  const last = useRef({ dbId: null, forgetSeq: 0, polledTrace: 0, trace: 0, revision: 0 });
-  const stale = useRef(null);
+// Restoring a snapshot replaces the database file. The revision counts those
+// replacements, so pages drop what they read from the earlier one.
+export function useDatabaseRevision(overview) {
+  const last = useRef({ id: null, revision: 0 });
   const previous = last.current;
-  const incoming = overview?.forgetRevision;
-  const dbId = incoming?.dbId || previous.dbId;
-  const replaced = previous.dbId && dbId !== previous.dbId;
-  const forgetSeq = Math.max(replaced ? 0 : previous.forgetSeq, incoming?.forgetSeq ?? 0);
-  const polledTrace = Math.max(replaced ? 0 : previous.polledTrace, incoming?.lastForgetTraceId ?? 0);
-  if (replaced) {
-    // Retained live items can outlast a restore. Ignore those objects only,
-    // since the next connected snapshot can legitimately reuse trace IDs.
-    stale.current = new WeakSet(live?.items ?? []);
-    last.current = { dbId, forgetSeq, polledTrace, trace: polledTrace, revision: previous.revision + 1 };
-    return last.current.revision;
-  }
-  let trace = Math.max(previous.trace, polledTrace);
-  for (const item of live?.items ?? []) {
-    if (item.type !== 'system' || item.title !== 'memory_forgotten' || stale.current?.has(item)) continue;
-    const id = /^trace:(\d+)$/.exec(item.id);
-    if (id) trace = Math.max(trace, Number(id[1]));
-  }
-  // A poll confirming a live trace is not another forget. A sequence advance
-  // without a new trace still matters when the trace has already been pruned.
-  const baseline = dbId && !previous.dbId;
-  const changed = !baseline && (trace > previous.trace || (forgetSeq > previous.forgetSeq && polledTrace === previous.polledTrace));
-  last.current = { dbId, forgetSeq, polledTrace, trace, revision: previous.revision + (changed ? 1 : 0) };
+  const id = overview?.databaseId || previous.id;
+  if (id !== previous.id) last.current = { id, revision: previous.revision + (previous.id ? 1 : 0) };
   return last.current.revision;
 }
 
 // A poll can invalidate the current snapshot before SSE replaces it. Do not
 // project retained objects again, even if the next database reuses their IDs.
 export function useCurrentLive(overview, snapshot) {
-  const revision = useForgetRevision(overview, snapshot);
+  const revision = useDatabaseRevision(overview);
   const previous = useRef({ revision });
   const items = useMemo(() => new WeakSet(snapshot?.items ?? []), [snapshot?.items]);
   const stale = useRef(new WeakSet());
@@ -360,8 +338,8 @@ export function useCurrentLive(overview, snapshot) {
   return { revision, live };
 }
 
-export function ChroniclePage({ sections, subtab, detail, live, overview }) {
-  const revision = useForgetRevision(overview, live);
+export function ChroniclePage({ sections, subtab, detail, overview }) {
+  const revision = useDatabaseRevision(overview);
   const [includeFiction, setIncludeFiction] = useState(true);
   const [filter, setFilter] = useState(detail ? 'writing' : 'all');
   const [newest, setNewest] = useState(false);

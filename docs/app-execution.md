@@ -64,7 +64,7 @@ ctx.tool({
 })
 ```
 
-The host compares cursor fingerprints within the same observation and argument set. A repeated cursor ends continuation. Duplicate calls in the same batch remain blocked. Parallel reads and writes do not receive this method. Older Apps with a `restart` parameter and recognized result fields remain supported. An explicit null cursor suppresses that fallback.
+The host compares cursor fingerprints within the same observation and argument set. A repeated cursor ends continuation. Duplicate calls in the same batch remain blocked. Parallel reads and writes do not receive this method.
 
 ## Show a live activity
 

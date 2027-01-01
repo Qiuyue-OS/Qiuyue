@@ -8,7 +8,7 @@
  * instance-isolated data directories, and working-context fingerprinting.
  */
 import type { AppMessages } from './app-sdk.js';
-import { bindMessage, messageContext, wrappedQuotes, type MessageDispatch } from './store/messages.js';
+import { bindMessage, messageContext, type MessageDispatch } from './store/messages.js';
 import { rememberImageViewer } from './context.js';
 import { appResources, linkMediaUses } from './app-resources.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -72,6 +72,7 @@ import type {
   AppSemanticsConfig,
   AppTool,
   EventMedia,
+  QuerySources,
   ResolvedMedia,
   UserChatTarget,
 } from './app-sdk.js';
@@ -87,7 +88,6 @@ import {
   validateToolPermissions,
   type ResolvedAppTraits,
 } from './app-manifest.js';
-import { legacyAppCursor } from './app-legacy-cursor.js';
 import { bindNativeCatalog, type BoundNativeCatalog } from './app-native.js';
 
 export type { ActivityPrompt } from './prompts.js';
@@ -102,14 +102,10 @@ export interface OnlineActivity extends AppActivity {
 export type MediaEncoder = (media: ResolvedMedia) => unknown;
 export const encodeBase64Uri: MediaEncoder = media => `base64://${media.data.toString('base64')}`;
 
-// A sharing tool can transform the returned value. Bind message IDs and quotes to
-// the sending account's native response, never the wrapper's id.
-function wrappedMessage(message: MessageDispatch, response: unknown, result: unknown): MessageDispatch {
-  if (response === result) return message;
-  return { ...message, receipt: () => {
-    const receipt = message.receipt?.(structuredClone(response));
-    return { ids: receipt?.ids, quotes: wrappedQuotes(receipt?.quotes, response, result) };
-  } };
+// A sharing tool can transform the returned value. Read message IDs from the
+// sending account's native response, never from the wrapper's.
+function wrappedMessage(message: MessageDispatch, response: unknown): MessageDispatch {
+  return { ...message, receipt: () => message.receipt?.(structuredClone(response)) ?? {} };
 }
 
 const LOCAL_KIND_PATTERN = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -166,6 +162,7 @@ export interface AppRuntimeInstance {
   nativeDefinition(toolName: string): NativeActionDefinition | undefined;
   nativeAllowed(toolName: string): boolean;
   nativeExecute(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
+  querySources?(toolName: string, args: Record<string, unknown>, result: unknown): QuerySources | undefined;
   hasOperation(operation: string): boolean;
   executeCustomOperation(operation: string, args: Record<string, unknown>, runtime: ToolRuntime, signal: AbortSignal, readOnlyOnly: boolean): Promise<unknown>;
   capabilities(): readonly AppCapabilityProviderInfo[];
@@ -226,8 +223,6 @@ export interface CreateAppInstanceOptions {
   readonly credential: CredentialReader;
   readonly setupSignal?: AbortSignal;
   readonly host?: AppHost;
-  /** Only supplied when an older installation has unfinished App cleanup (ADR-0042). */
-  readonly subscribeForgotten?: (listener: () => void) => () => void;
   readonly semantics?: SemanticSource;
   readonly embedding?: Partial<AppSemanticsConfig>;
   readonly timeZone?: string;
@@ -431,9 +426,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         config: Object.freeze({
           threshold: options.embedding?.threshold ?? 0.65,
           searchThreshold: options.embedding?.searchThreshold ?? 0.55,
-          // Old configurations supplied these values to v3 Apps. New Apps own their own settings.
-          ...(options.embedding?.stickerThreshold === undefined ? {} : { stickerThreshold: options.embedding.stickerThreshold }),
-          ...(options.embedding?.stickerLimit === undefined ? {} : { stickerLimit: options.embedding.stickerLimit }),
         }),
         embed: (texts, signal) => options.semantics!.embed(texts, signal),
         queries: events => options.semantics!.queries(events as EnvironmentEvent[]),
@@ -863,11 +855,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         if (!account || state === 'stopped') return undefined;
         return store.lastReceivedAt(account, instanceId);
       },
-      latestConversationMessage: conversation => {
-        const id = context.history.latestMessageId!(conversation);
-        const num = Number(id);
-        return Number.isSafeInteger(num) && String(num) === id ? num : id;
-      },
       latestMessageId: conversation => {
         assertHistoryAllowed();
         if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
@@ -910,17 +897,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             listener(notice.action);
           }
         });
-        const wrapped = () => {
-          storeSubscriptions.delete(wrapped);
-          off();
-        };
-        storeSubscriptions.add(wrapped);
-        return wrapped;
-      },
-      subscribeForgotten: listener => {
-        assertHistoryAllowed();
-        if (!options.subscribeForgotten || state === 'stopped' || state === 'stopping') return () => {};
-        const off = options.subscribeForgotten(listener);
         const wrapped = () => {
           storeSubscriptions.delete(wrapped);
           off();
@@ -1028,7 +1004,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         permissions,
         isActive: () => state === 'active',
         lifetimeSignal: controller.signal,
-        isForgotten: (chat, id) => store.isMessageForgotten(chat, id, instanceId),
         validatePermissions: false,
       });
       boundCatalogs.push(bound);
@@ -1802,6 +1777,7 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       return catalog?.definitionByOp(operation)?.readOnly;
     },
     nativeDefinition: toolName => findCatalogByTool(toolName)?.definition(toolName),
+    querySources: (toolName, args, result) => findCatalogByTool(toolName)?.querySources(toolName, args, result),
     nativeAllowed: toolName => findCatalogByTool(toolName)?.allowed(toolName) ?? false,
     nativeExecute: (toolName, args, signal) => {
       const catalog = findCatalogByTool(toolName);
@@ -1911,14 +1887,8 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
             const response = result === undefined && collector.images.length > 0
               ? { content: [] as ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[], details: {} }
               : jsonResult(result);
-            if (entry.tool.readOnly && executionMode === 'sequential') {
-              let cursor = collector.continuationCursor;
-              if (cursor === undefined) {
-                const legacy = legacyAppCursor(entry.tool.parameters, args, result);
-                if (legacy !== undefined) cursor = digest(legacy);
-              }
-              if (cursor) response.details = { ...response.details, continuationCursor: cursor };
-            }
+            // Only a sequential read-only call receives `continuation`.
+            if (collector.continuationCursor) response.details = { ...response.details, continuationCursor: collector.continuationCursor };
             for (const [index, image] of collector.images.entries()) {
               const label = collector.labels[index];
               if (label && label.trim()) {
@@ -2536,7 +2506,7 @@ export class AppHost implements ToolExtensions {
     if (nativeDef) {
       const result = await runtime.query(toolName, args, signal);
       if (nativeDef.recordResult === false) {
-        runtime.citeEventIds(instanceId, instance.account, result);
+        runtime.citeEventIds(instanceId, instance.account, instance.querySources?.(toolName, args, result));
       }
       return result;
     }
@@ -2583,7 +2553,7 @@ export class AppHost implements ToolExtensions {
       run: async (action: ToolAction, signal: AbortSignal, mode: 'direct' | 'wrapped') => {
         linkMediaUses(runtime.store, action.id, uses);
         if (mode === 'wrapped' && (message || this.chatAction(toolName))) {
-          runtime.store.markChatDispatch(action.id, message, conversation, args);
+          runtime.store.markChatDispatch(action.id, message, conversation);
         }
         action.dispatchedOperation = operation;
         const response = await (native
@@ -2591,7 +2561,7 @@ export class AppHost implements ToolExtensions {
           : instance.executeCustomOperation(operation, resolvedArgs, runtime, signal, false));
         // Some platforms only resolve the canonical room ID when the send returns.
         if (mode === 'direct' || message) action.conversation = instance.chatTarget(toolName, args) ?? conversation ?? action.conversation;
-        if (mode === 'wrapped' && message) action.binding = result => wrappedMessage(message, response, result);
+        if (mode === 'wrapped' && message) action.binding = () => wrappedMessage(message, response);
         return response;
       },
     };

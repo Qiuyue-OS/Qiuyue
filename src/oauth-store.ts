@@ -1,7 +1,7 @@
 import { decodeSecret, encodeSecret } from './vault.js';
 import { DEEPSEEK, deepSeekStore } from './deepseek-store.js';
 import { ISSUER, revokeSession } from './oauth-identity.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join } from 'node:path';
@@ -85,32 +85,8 @@ export function clearTokens(a: Account, status: 'reauth_required' | 'signed_out'
   delete a.rateLimitUntil;
 }
 
-function readLock(path: string) {
-  try {
-    const stat = lstatSync(path);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 1024) throw new Error('Invalid OAuth lock file.');
-    return readFileSync(path, 'utf8');
-  }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-}
-
-function deadOwner(text: string) {
-  let meta;
-  try { meta = JSON.parse(text); } catch { /* report without quoting the file */ }
-  if (!Number.isSafeInteger(meta?.pid) || meta.pid <= 0 || !Number.isFinite(meta.startedAt)
-    || typeof meta.nonce !== 'string' || !/^[a-f0-9-]{36}$/i.test(meta.nonce) || Object.keys(meta).length !== 3) {
-    throw new Error('Unrecognized OAuth lock file. Check the credential directory.');
-  }
-  try { process.kill(meta.pid, 0); }
-  catch (error) { return (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-  return false;
-}
-
 // The guard inode is permanent. SQLite's OS lock disappears on process exit,
 // even if the process was stopped before its first application-level write.
-// Also respect an earlier version's live owner and never delete unknown files.
 function tryLock(path: string) {
   const guard = path + '.guard';
   try { closeSync(openSync(guard, 'wx', 0o600)); }
@@ -120,14 +96,6 @@ function tryLock(path: string) {
   const db = new DatabaseSync(guard);
   try {
     db.exec('PRAGMA busy_timeout=0; BEGIN EXCLUSIVE');
-    const legacy = readLock(path);
-    if (legacy !== undefined) {
-      if (!deadOwner(legacy) || readLock(path) !== legacy) {
-        db.close();
-        return;
-      }
-      unlinkSync(path);
-    }
     return {
       release: () => db.close(),
       assertOwner() {
@@ -182,25 +150,6 @@ function parseDocument(doc: any): Document {
     || Object.keys(doc.accounts).some(k => k !== ACCOUNT)
     || (doc.extAgentHostId !== undefined && !hostId(doc.extAgentHostId))) throw new Error();
   const a = doc.accounts[ACCOUNT];
-  if (doc.version === 1) {
-    // The preview decoded display metadata without authenticating it. Keep only
-    // registration coordinates and require a new verified sign-in before use.
-    if (a !== undefined && (a?.provider !== 'openai' || a.billingMode !== 'subscription'
-      || !issuedClient(a.clientId) || !hostId(a.extAgentHostId)
-      || (a.callbackPath !== undefined && !validPath(a.callbackPath)))) throw new Error();
-    if ((!a && !doc.extAgentHostId) || (a && doc.extAgentHostId && a.extAgentHostId !== doc.extAgentHostId)
-      || Object.keys(doc).some(k => !['version', 'accounts', 'generation', 'extAgentHostId'].includes(k))) throw new Error();
-    return {
-      version: 2, extAgentHostId: doc.extAgentHostId ?? a.extAgentHostId, saved: [],
-      generation: doc.generation, accounts: a ? { [ACCOUNT]: {
-        accountId: createHash('sha256').update(a.clientId).digest('hex').slice(0, 32), provider: 'openai', billingMode: 'subscription',
-        clientId: a.clientId, extAgentHostId: a.extAgentHostId, callbackPath: a.callbackPath ?? '/auth/openai/callback',
-        // A legacy refresh token is only available to explicit revocation, never inference or refresh.
-        refreshToken: nonempty(a.refreshToken) ? a.refreshToken : undefined,
-        scopes: [], updatedAt: Date.now(), status: 'reauth_required',
-      } } : {},
-    };
-  }
   if (doc.setupId !== undefined && (typeof doc.setupId !== 'string' || !/^[a-f0-9]{64}$/.test(doc.setupId))) throw new Error();
   if ((ACCOUNT in doc.accounts && !a) || doc.version !== 2 || !Array.isArray(doc.saved) || !hostId(doc.extAgentHostId)
     || (doc.generation !== undefined && !nonempty(doc.generation))

@@ -135,21 +135,13 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
       const channelCache = new Map<string, CachedChannel>();
       const mentionPattern = new RegExp(`<@!?${escapeRegex(accountId)}>`);
 
-      const legacyPrefix = `adapter:discord:${accountId}:`;
       const readState = <T>(key: string, fallback?: T): T | undefined => {
         if (!ctx.signal.aborted) {
           try {
-            const direct = ctx.storage.get<T>(key);
-            if (direct !== undefined) return direct;
+            return ctx.storage.get<T>(key, fallback);
           } catch {
-            /* fall through */
+            /* ignore during shutdown */
           }
-        }
-        try {
-          const legacy = ctx.history.legacySetting<T>(`${legacyPrefix}${key}`);
-          if (legacy !== undefined) return legacy;
-        } catch {
-          /* ignore during shutdown */
         }
         return fallback;
       };
@@ -352,8 +344,8 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
         }
       };
 
-      ctx.resources?.fields(['files.*', 'files.*.file', 'file', 'attachments.*.file']);
-      ctx.messages?.(discordMessages(accountId));
+      ctx.resources.fields(['files.*', 'files.*.file', 'file', 'attachments.*.file']);
+      ctx.messages(discordMessages(accountId));
       ctx.catalog({
         version: DISCORD_API_VERSION,
         ...(staticCatalog.source ? { source: staticCatalog.source } : {}),
@@ -414,33 +406,26 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
       );
 
       const resolveCapabilityTarget = (args: Record<string, unknown>): { channelId: string; chatTarget: UserChatTarget } | undefined => {
-        let channelId: string | undefined;
-        let parsedType: CachedChannel['type'] | undefined;
-        if (typeof args.channel_id === 'string' && args.channel_id.trim()) {
-          channelId = args.channel_id.trim();
-        } else if (typeof args.conversation === 'string' && args.conversation.trim()) {
-          const parsed = parseConversationRef(args.conversation.trim());
-          if (!parsed || parsed.platform !== 'discord' || parsed.accountId !== accountId || !parsed.id) return undefined;
-          channelId = parsed.id;
-          parsedType = parsed.type;
-        }
-        if (!channelId) return undefined;
+        if (typeof args.conversation !== 'string' || !args.conversation.trim()) return undefined;
+        const parsed = parseConversationRef(args.conversation.trim());
+        if (!parsed || parsed.platform !== 'discord' || parsed.accountId !== accountId || !parsed.id) return undefined;
+        const channelId = parsed.id;
         const cached = channelCache.get(channelId) ?? readState<CachedChannel>(`channel:${channelId}`);
         return {
           channelId,
-          chatTarget: { instance: ctx.instanceId, type: cached?.type ?? parsedType ?? 'channel', id: channelId },
+          chatTarget: { instance: ctx.instanceId, type: cached?.type ?? parsed.type, id: channelId },
         };
       };
       const requireCapabilityChannelId = (args: Record<string, unknown>): string => {
         const resolved = resolveCapabilityTarget(args);
         if (!resolved) {
-          throw new ActionNotDispatchedError('Discord messaging capability requires channel_id or a matching discord conversation ref.');
+          throw new ActionNotDispatchedError('Discord messaging capability requires a matching discord conversation ref.');
         }
         return resolved.channelId;
       };
       const canCreateMessage = (perms: AppContext['permissions']) => permitsOperation(perms, 'createMessage');
 
-      ctx.capability?.('messaging.sendText', {
+      ctx.capability('messaging.sendText', {
         description: 'Send a text message to a Discord channel, thread, or DM.',
         allowed: canCreateMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -451,7 +436,7 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
           return capCall.dispatch('createMessage', { channel_id: channelId, content: text });
         },
       });
-      ctx.capability?.('messaging.sendLink', {
+      ctx.capability('messaging.sendLink', {
         description: 'Send a link (with optional title or text) to a Discord channel, thread, or DM.',
         allowed: canCreateMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -465,7 +450,7 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
           return capCall.dispatch('createMessage', { channel_id: channelId, content });
         },
       });
-      ctx.capability?.('messaging.sendMedia', {
+      ctx.capability('messaging.sendMedia', {
         description: 'Send a media reference (with optional caption) to a Discord channel, thread, or DM.',
         allowed: canCreateMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -481,7 +466,7 @@ export function createDiscordApp(deps?: DiscordAppDeps): AppDefinition {
           });
         },
       });
-      ctx.capability?.('messaging.sendVoice', {
+      ctx.capability('messaging.sendVoice', {
         description: 'Send a voice clip reference (with optional caption) to a Discord channel, thread, or DM.',
         allowed: canCreateMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,

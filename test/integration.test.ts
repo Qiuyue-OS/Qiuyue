@@ -22,11 +22,6 @@ test('management socket changes memory state, keeps evidence and rejects obsolet
     await callControl(path, { args: ['pause'] }); assert.equal(store.settings().paused, true);
     const source = event(store, 'A past experience');
     const saved = store.writeMemory({ kind: 'experience', title: 'A day', content: source.text, importance: 5, sources: [source.id] }, false);
-    const generation = store.settings().generation;
-    for (const yes of [false, true]) {
-      await assert.rejects(callControl(path, { args: ['memory', 'forget', source.id], yes }), /removed|已移除/);
-    }
-    assert.equal(store.settings().generation, generation);
     await callControl(path, { args: ['memory', 'retire', saved.id] });
     assert.equal(store.memory(saved.id)?.active, false);
     assert.ok(store.event(source.id));

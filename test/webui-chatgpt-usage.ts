@@ -31,7 +31,7 @@ export function seedMixedUsage(database: string, now = Date.now(), planModel = '
 export function assertMixedUsage(data: ModelUsageReport) {
   assert.equal(data.total, 2);
   assert.equal(data.unclassified, 0);
-  for (const rows of [data.groups, data.modelGroups, data.topRequests]) {
+  for (const rows of [data.modelGroups, data.topRequests]) {
     assert.equal(rows.length, 2);
     assert.deepEqual(rows.map(row => row.billingMode ?? 'unmarked').sort(), ['subscription', 'unmarked']);
     for (const row of rows) {
@@ -43,7 +43,6 @@ export function assertMixedUsage(data: ModelUsageReport) {
       if ('estimatedCost' in row) assert.equal(row.estimatedCost, .006);
     }
   }
-  assert.ok(data.groups.every(row => !('estimatedCost' in row)));
   assert.deepEqual(data.cost, { currency: 'USD', total: .012, coveredCalls: 2, unpricedCalls: 0 });
   assert.equal(data.byPurpose.length, 3);
   const thought = data.byPurpose.find(row => row.purpose === 'thought')!;

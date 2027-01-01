@@ -989,8 +989,8 @@ export function createWorkspaceApp(deps?: WorkspaceAppDeps): AppDefinition {
           'You have a personal workspace for persistent Markdown, text, JSON, and CSV files. Use it for longer structured notes, study notebooks, drafts, or material for multi-day pursuits (use remember with kind="note" for brief daily diary reflections). Use clear relative paths (such as notes/..., drafts/..., or pursuits/...), and cite the returned sourceId in remember when distilling something into long-term memory.',
       });
 
-      ctx.manage?.('view', args => workspace.view(args ?? {}), { readOnly: true });
-      ctx.manage?.('read', args => workspace.manageRead(args ?? {}), { readOnly: true });
+      ctx.manage('view', args => workspace.view(args ?? {}), { readOnly: true });
+      ctx.manage('read', args => workspace.manageRead(args ?? {}), { readOnly: true });
 
       ctx.onStart(() => {
         deps?.onReady?.(workspace);

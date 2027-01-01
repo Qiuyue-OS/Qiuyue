@@ -129,9 +129,8 @@ export function registerPersona(routes: Routes, ctx: PersonaContext) {
     let deferredTools: DeferredTool[] = [];
     try {
       activities = await ctx.callDaemon({ args: ['apps', 'prompts'] }) as ActivityPrompt[];
-      // Older daemons can still supply the contributions they know about.
-      platformNotes = await ctx.callDaemon({ args: ['apps', 'notes'] }).catch(() => []) as string[];
-      deferredTools = await ctx.callDaemon({ args: ['apps', 'deferred'] }).catch(() => []) as DeferredTool[];
+      platformNotes = await ctx.callDaemon({ args: ['apps', 'notes'] }) as string[];
+      deferredTools = await ctx.callDaemon({ args: ['apps', 'deferred'] }) as DeferredTool[];
       pluginSource = 'running';
     } catch {
       // Never import external app code in the management process just to render a preview.

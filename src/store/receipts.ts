@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { parseConversationRef } from '../identity.js';
-import { hasMessageTable, readActionMessage, type ActionMessage } from './messages.js';
+import { readActionMessage, type ActionMessage } from './messages.js';
 
 /** Compatibility for rows and v3 Apps predating explicit message effects. */
 const sendOperation = /^(?:post|reply|createMessage|share|send(?:.+)?(?:msg|message|media(?:group)?|text|link|photo|image|video(?:note)?|voice|audio|file|document|sticker|animation|location|venue|contact|poll|dice)?|forwardMessages?|copyMessages?)$/i;
@@ -25,14 +25,14 @@ export function legacyReceiptIds(value: unknown, chat?: string): string[] {
  * only counts following a recorded resolution. An operation's own projection wins,
  * including an empty list (an upload, reaction, or unidentifiable response). */
 export function receiptReader(db: DatabaseSync) {
-  const modern = hasMessageTable(db);
-  const audited = !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='action_resolutions'").get();
-  const audit = audited ? db.prepare(`SELECT 1 FROM action_resolutions WHERE action_id=? AND id=? AND after_status='success'`) : undefined;
-  const metadata = (actionId: string) => modern ? readActionMessage(db, actionId) : undefined;
+  // The console reads without migrating, and v0.4.0 databases gain the projection tables only when the service opens them.
+  const projected = !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='action_messages'").get();
+  const audit = db.prepare(`SELECT 1 FROM action_resolutions WHERE action_id=? AND id=? AND after_status='success'`);
+  const metadata = (actionId: string) => projected ? readActionMessage(db, actionId) : undefined;
   function ids(row: Record<string, any>, message?: ActionMessage) {
     if (message) return message.ids ?? [];
     const value = row.result ? JSON.parse(String(row.result)) : null;
-    const result = value?.resolution?.id && audit?.get(row.id, value.resolution.id) ? value.originalResult : value;
+    const result = value?.resolution?.id && audit.get(row.id, value.resolution.id) ? value.originalResult : value;
     return legacyReceiptIds(result, row.conversation);
   }
   function isSend(row: Record<string, any>, instance?: string) {
@@ -42,12 +42,12 @@ export function receiptReader(db: DatabaseSync) {
   function find(id: string, status: 'success' | 'unknown', scope: { conversation?: string; prefix?: string; instance?: string }) {
     const scoped = scope.conversation ? 'a.conversation=:scope' : 'instr(a.conversation,:scope)=1';
     const select = 'SELECT a.rowid, a.id, a.created_at, a.conversation, a.kind, a.chat_action, a.result, a.args, a.source_ids';
-    const query = `${modern ? `${select} FROM sent_message_ids i JOIN actions a ON a.id=i.action_id
+    const query = `${projected ? `${select} FROM sent_message_ids i JOIN actions a ON a.id=i.action_id
         WHERE i.message_id=:id AND a.status=:status AND ${scoped} UNION ALL` : ''}
       ${select} FROM actions a WHERE a.status=:status AND ${scoped}
       AND (json_extract(a.result,'$.message_id') IN (:id,:number) OR json_extract(a.result,'$.id') IN (:id,:number)
         OR json_type(a.result)='array' OR json_type(a.result,'$.originalResult') IS NOT NULL)
-      ${modern ? 'AND NOT EXISTS(SELECT 1 FROM action_messages m WHERE m.action_id=a.id)' : ''}
+      ${projected ? 'AND NOT EXISTS(SELECT 1 FROM action_messages m WHERE m.action_id=a.id)' : ''}
       ORDER BY created_at DESC,rowid DESC`;
     const n = Number(id);
     const number = Number.isSafeInteger(n) && String(n) === id ? n : null;

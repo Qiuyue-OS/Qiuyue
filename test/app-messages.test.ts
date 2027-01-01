@@ -1,9 +1,5 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { tmpdir } from 'node:os';
 import { AppHost, createAppInstance } from '../src/app-host.js';
 import { type AppContext, type AppMessages, type ChatRecordFormatter, conversationRef, defineApp } from '../src/app-sdk.js';
 import { BrainRun } from '../src/brain-run.js';
@@ -61,70 +57,46 @@ async function fixture(path = ':memory:', messages?: AppMessages, learnRoom = fa
   return { store, host, ctx, runtime, thought, async close() { await host.stop(); store.close(); } };
 }
 
-test('a third-party message projector works across recovery, recall, offline forgetting and replay', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'app-messages-'));
-  const path = join(dir, 'life.db');
+test('a third-party message projector works across recovery and recall', async () => {
   const messages: AppMessages = {
     event(event) {
       const parts = event.payload?.parts;
       const parent = Array.isArray(parts) && parts[0]?.key;
-      return { type: 'message', content: { body: [event.text] },
-        quotes: parent ? [{ messageId: parent, copies: [['parts', 0]] }] : [] };
+      return { type: 'message', content: { body: [event.text] }, quotes: parent ? [{ messageId: parent }] : [] };
     },
   };
   const long = '123456789012345678';
   const source = { kind: 'message', conversation: room, messageId: long, actor: 'a', key: 'root', text: 'paper moon', at: 1000 };
   const payload = { parts: [{ type: 'ref', key: long, copy: source.text }, { type: 'text', body: 'reply' }] };
   const reply = { ...source, messageId: 'm/2', key: 'r', text: 'reply', payload, actor: 'b', at: 2000 };
+  const f = await fixture(':memory:', messages);
   try {
-    const f = await fixture(path, messages);
-    let root: string, id: string;
+    f.ctx.publish(source);
+    assert.equal(f.ctx.history.latestMessageId(room), long);
+    const embedded: string[] = [];
+    const recall = new SemanticRecall(config(), f.store, { model: 'mock', async embed(lines) {
+      embedded.push(...lines);
+      return lines.map(() => Float32Array.of(1));
+    } });
+    recall.start();
     try {
-      f.ctx.publish(source);
-      assert.equal(f.ctx.history.latestMessageId!(room), long);
-      assert.equal(f.ctx.history.latestConversationMessage(room), long);
-      root = f.ctx.history.messageById(room, long)!.id;
-      const embedded: string[] = [];
-      const recall = new SemanticRecall(config(), f.store, { model: 'mock', async embed(lines) {
-        embedded.push(...lines);
-        return lines.map(() => Float32Array.of(1));
-      } });
-      recall.start();
-      try {
-        f.ctx.publishBacklog!([reply]);
-        await recall.idle();
-        assert.ok(embedded.includes('paper moon reply'));
-      } finally { await recall.stop(); }
-      assert.equal(f.ctx.history.latestConversationMessage(room), 'm/2');
-      id = f.ctx.history.messageById(room, 'm/2')!.id;
-      assert.equal(f.store.event(id)?.source?.recovered, true);
-      f.store.writeMemory({ kind: 'note', title: 'A reminder', content: source.text, importance: 5, sources: [id] }, false);
-    } finally { await f.close(); }
-    const offline = new Store(path);
-    try {
-      assert.ok(legacyV04(offline).forget(root).length > 1);
-      assert.doesNotMatch(JSON.stringify(offline.event(id)), /paper moon/);
-      assert.equal(offline.event(id)?.text, 'reply');
-    } finally { offline.close(); }
-    const reopened = await fixture(path, messages);
-    try {
-      reopened.ctx.publish({ ...reply, key: 'another-delivery' });
-      assert.doesNotMatch(JSON.stringify(reopened.ctx.history.messageById(room, 'm/2')), /paper moon/);
-      reopened.ctx.publish({ ...reply, key: 'separate', conversation: other });
-      assert.match(JSON.stringify(reopened.ctx.history.messageById(other, 'm/2')), /paper moon/);
-    } finally { await reopened.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+      f.ctx.publishBacklog!([reply]);
+      await recall.idle();
+      assert.ok(embedded.includes('paper moon reply'));
+    } finally { await recall.stop(); }
+    assert.equal(f.ctx.history.latestMessageId(room), 'm/2');
+    const stored = f.ctx.history.messageById(room, 'm/2')!;
+    assert.equal(stored.source?.recovered, true);
+    assert.deepEqual(stored.source?.message?.quotes, [{ messageId: long }]);
+  } finally { await f.close(); }
 });
 
 const projection: AppMessages = {
   action(op, args) {
     return {
       effect: op === 'star' ? 'reaction' : 'send',
-      quotes: args.quote ? [{ messageId: 'original', copies: [['quote']] }] : [],
-      receipt: result => ({
-        ids: (result as any)?.accepted,
-        quotes: (result as any)?.copy ? [{ messageId: 'original', copies: [['copy']] }] : [],
-      }),
+      quotes: args.quote ? [{ messageId: 'original' }] : [],
+      receipt: result => ({ ids: (result as any)?.accepted }),
     };
   },
 };
@@ -153,31 +125,6 @@ test('arbitrary send names, albums, native calls and renamed cross-App actions u
     assert.equal(ctx.history.hasSentMessage('wrapper-id', room), false);
     await ctx.recordAction('star', {}, async () => ({ accepted: ['reaction-id'] }), { conversation: chat });
     assert.equal(ctx.history.hasSentMessage('reaction-id', room), false);
-    ctx.publish({ key: 'echo', kind: 'message', messageId: 'peer-b', text: 'echo', conversation: room, own: true });
-    legacyV04(store).forget(source.id);
-    assert.equal(ctx.history.messageById(room, 'peer-b'), undefined);
-    assert.equal(ctx.history.hasSentMessage('direct-a', room), false);
-    assert.equal(store.isMessageForgotten(chat, 'peer-b', ctx.instanceId), true);
-    assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM sent_message_ids').get()!.n, 0);
-  } finally { await f.close(); }
-});
-
-test('forgetting scrubs only the declared quote copies from arguments and native results', async () => {
-  const f = await fixture(':memory:', projection);
-  try {
-    const { ctx, store } = f;
-    ctx.publish({ key: 'original', kind: 'message', messageId: 'original', text: 'private copy', conversation: room });
-    const send = () => ctx.recordAction('announce', { quote: 'private copy', body: 'keep' },
-      async () => ({ accepted: ['x'], copy: { body: 'private copy' } }), { conversation: chat });
-    const exposed = await send();
-    legacyV04(store).forget(ctx.history.messageById(room, 'original')!.id);
-    for (const id of [exposed.outcome.id, (await send()).outcome.id]) {
-      assert.deepEqual(store.actionById(id)?.args, { body: 'keep' });
-      assert.deepEqual(store.actionById(id)?.result, { accepted: ['x'] });
-    }
-    assert.equal(ctx.history.hasSentMessage('x', room), true);
-    assert.throws(() => ctx.publish({ kind: 'message', conversation: room, key: 'invalid', text: 'x',
-      message: { type: 'message', quotes: [{ messageId: 'x', copies: [['__proto__', 'other']] }] } }), /copy path/);
   } finally { await f.close(); }
 });
 
@@ -233,15 +180,10 @@ test('edits and snapshots of a sent message follow its confirmation without coun
     const retained = store.claim(10)!.events.find(e => e.kind === callback.kind)!;
     assert.ok(retained);
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM sent_message_ids WHERE action_id=?').get(edited.outcome.id)!.n, 0);
-    legacyV04(store).forget(original.id);
-    assert.equal(store.event(retained.id), undefined);
-    assert.deepEqual(store.actionById(edited.outcome.id)?.result, { redacted: true });
-    ctx.publish({ ...callback, key: 'replay' });
-    assert.equal(store.db.prepare('SELECT count(*) AS n FROM events WHERE kind=?').get(callback.kind)!.n, 0);
   } finally { await f.close(); }
 });
 
-test('the actual peer dispatch resolves an alias and keeps nested copies distinct from identical reply text', async () => {
+test('the actual peer dispatch resolves an alias and reads message IDs from the native receipt', async () => {
   const f = await fixture(':memory:', projection, true);
   try {
     const { ctx, store, host, runtime } = f;
@@ -251,25 +193,18 @@ test('the actual peer dispatch resolves an alias and keeps nested copies distinc
     assert.equal(sent.outcome.status, 'success');
     assert.equal(store.actionById(sent.outcome.id)?.conversation, chat);
     assert.equal(ctx.history.hasSentMessage('OK-a', room), true);
-    legacyV04(store).forget(ctx.history.messageById(room, 'original')!.id);
-    assert.deepEqual(store.actionById(sent.outcome.id)?.args, { title: 'OK' });
-    assert.deepEqual(store.actionById(sent.outcome.id)?.result, { receipt: { accepted: ['OK-a','OK-b'], text: 'OK' } });
   } finally { await f.close(); }
 });
 
-test('forgetting a parent quote also removes its nested relationship without reassigning the reply', async () => {
+test('a nested Discord reply keeps every quoted message, the immediate parent first', async () => {
   const f = await fixture(':memory:', discordMessages(account.accountId));
   try {
-    const { ctx, store } = f;
+    const { ctx } = f;
     const first = { id: 'id+1==', channel_id: room.id, content: 'first' };
     const parent = { id: 'm/2', channel_id: room.id, content: 'parent', referenced_message: first };
     const child = { id: 'child', channel_id: room.id, content: 'child', referenced_message: parent };
     for (const d of [first, parent, child]) ctx.publish({ kind: 'message', key: d.id, messageId: d.id, conversation: room, text: d.content, payload: { d } });
-    assert.equal(ctx.history.messageById(room, child.id)?.source?.message?.quotes?.length, 2);
-    legacyV04(store).forget(ctx.history.messageById(room, parent.id)!.id);
-    assert.deepEqual(ctx.history.messageById(room, child.id)?.source?.message?.quotes, []);
-    assert.equal(ctx.history.messageById(room, first.id)?.text, 'first');
-    assert.doesNotMatch(JSON.stringify(ctx.history.messageById(room, child.id)), /first|parent/);
+    assert.deepEqual(ctx.history.messageById(room, child.id)?.source?.message?.quotes, [{ messageId: parent.id }, { messageId: first.id }]);
   } finally { await f.close(); }
 });
 

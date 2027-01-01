@@ -686,38 +686,6 @@ test('memory review counts substantive events (excluding ambient), supports refl
   } finally { await runtime.stop(); store.close(); }
 });
 
-test('existing SQLite v2 databases without wakes.watch migrate additively on open while keeping user_version=2', async () => {
-  const { mkdtempSync, rmSync } = await import('node:fs');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { DatabaseSync } = await import('node:sqlite');
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-v2-upgrade-'));
-  const dbPath = join(dir, 'life.sqlite');
-  try {
-    // Build a v2 database with the legacy wakes table (without watch column).
-    const initial = new Store(dbPath, true);
-    initial.close();
-    const raw = new DatabaseSync(dbPath);
-    raw.exec(`CREATE TABLE wakes_old(id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, due_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', rest INTEGER NOT NULL DEFAULT 0);
-      INSERT INTO wakes_old(id,title,kind,due_at,status,rest) VALUES ('w:legacy','Old alarm','life',9999999999999,'pending',1);
-      DROP TABLE wakes;
-      ALTER TABLE wakes_old RENAME TO wakes;
-      PRAGMA user_version=2;`);
-    raw.close();
-
-    const upgraded = new Store(dbPath, true);
-    try {
-      assert.equal(Number(upgraded.db.prepare('PRAGMA user_version').get()!.user_version), 2);
-      const wakes = upgraded.wakes();
-      assert.equal(wakes.length, 1);
-      assert.equal(wakes[0]!.id, 'w:legacy');
-      assert.equal(wakes[0]!.watch, undefined);
-      const watched = upgraded.schedule('Nap with watch', 'life', Date.now() + 3_600_000, [], true, { keywords: ['ping'] });
-      assert.deepEqual(watched.watch, { keywords: ['ping'] });
-    } finally { upgraded.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
 test('while a thought is running, unaddressed group chatter waits for groupDebounceMs while addressed mentions and recalls steer immediately', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-10T04:00:00Z') });
   const cfg = config();

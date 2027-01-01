@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -10,7 +9,7 @@ import { fauxProvider } from '@earendil-works/pi-ai';
 import { buildObservationMessage } from '../src/brain-observation.js';
 import type { Observation } from '../src/domain.js';
 import { Store } from '../src/store.js';
-import { config } from './helpers.js';
+import { config, dropEvents } from './helpers.js';
 import { createTools } from '../src/tools.js';
 
 async function fixture(t: test.TestContext) {
@@ -89,12 +88,13 @@ test('recovery respects policy, direct addressing, rest holds and atomic validat
   assert.equal(store.claim(1)!.events[0]!.kind, 'recovery_backlog');
 });
 
-test('a forget after recovery removes the record line and a later catch-up cannot restore it', async t => {
+test('a tombstoned message drops from the recovery record and a later catch-up cannot restore it', async t => {
   const { store, ctx } = await fixture(t);
   ctx.publishBacklog!([message('a', 1), message('a', 2)]);
   const batch = store.claim(1)!;
   const first = ctx.history.messageById('example:10:group:a', '1')!;
-  legacyV04(store).forget(first.id);
+  store.db.prepare('INSERT INTO tombstones VALUES (?)').run(store.event(first.id)!.key);
+  dropEvents(store, first.id);
   const { text, ids } = await render(store, batch);
   assert.doesNotMatch(text, /line-1/);
   assert.match(text, /line-2/);

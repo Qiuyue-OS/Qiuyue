@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import type { ThoughtContext } from '../src/tool-runtime.js';
 import { environmentCredential, type CredentialReader } from '../src/credentials.js';
 import { AppHost, createAppInstanceSync, type AppRuntimeInstance } from '../src/app-host.js';
@@ -76,6 +77,17 @@ export function config() {
   value.apps.drawing!.settings.dir = join(scratch, 'drawings');
   value.apps.gallery!.settings.dir = join(scratch, 'drawings');
   return value;
+}
+
+/** Remove events together with the events derived from them, as when a whole chain of evidence is gone.
+ * Memories and actions that cite them stay, with their sources missing. */
+export function dropEvents(store: Store, ...ids: string[]) {
+  const { changes } = store.db.prepare(`WITH RECURSIVE reach(id) AS (
+      SELECT value FROM json_each(?)
+      UNION SELECT derived_id FROM event_derivations, reach WHERE origin_id=reach.id
+      UNION SELECT owner_id FROM sources, reach WHERE source_id=reach.id AND owner_id GLOB 'e:*'
+    ) DELETE FROM events WHERE id IN (SELECT id FROM reach)`).run(JSON.stringify(ids));
+  assert.ok(Number(changes) >= ids.length);
 }
 
 export const textMsg = (text: string) => [{ type: 'text', data: { text } }];

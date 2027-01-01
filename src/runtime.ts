@@ -178,8 +178,6 @@ export class LifeRuntime {
       this.failures = retry.failures;
       this.wait = retry;
     }
-    // Lists kept from before entries said one thing each are split once, before any thought reads them (ADR-0025).
-    this.store.splitDevelopment(this.config.development.entryChars);
     if (this.store.setting<number | null>('lastReviewAt', null) === null) {
       const prior = this.store.setting<number>('notedReviewedAt', 0);
       this.store.setSetting('lastReviewAt', prior > 0 ? prior : Date.now());

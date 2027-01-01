@@ -253,7 +253,7 @@ export class SemanticRecall implements SemanticSource {
         this.index();
         this.scheduleDescribe();
       }
-      if (notice.kind === 'trace' && (notice.name === 'memory_retired' || notice.name === 'development_split')) {
+      if (notice.kind === 'trace' && notice.name === 'memory_retired') {
         if (!this.includeInactive) {
           const id = (notice.data as { id?: string } | undefined)?.id;
           if (id) this.lines.delete(id);

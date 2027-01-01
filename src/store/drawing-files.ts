@@ -1,22 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, statSync, unlinkSync, type BigIntStats } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, type BigIntStats } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { readSetting } from './queries.js';
 import { digest, json } from './schema.js';
 
 export const drawingIdPattern = /^drawing:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 export const drawingKeys = (id: string) => [id, 'app:drawing:event:' + id, 'app:gallery:event:' + id];
-export const drawingForgotten = (db: DatabaseSync, id: string) =>
-  Boolean(db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(id));
 
-const queueKey = 'drawingForgetCleanup';
 type Fingerprint = { file: string; bytes: number; sha256: string };
 type Ownership = {
   database: string; directory: string; root: string | null; thumbnails?: string;
   files: Record<string, Fingerprint>;
 };
-type Entry = { uuid: string; binding: string | null };
 const databases = new WeakMap<DatabaseSync, string>();
 export function databaseIdentity(db: DatabaseSync) {
   let identity = databases.get(db);
@@ -104,7 +99,7 @@ export function verifiedDrawingOriginal(db: DatabaseSync, id: string, dir: strin
       const { stamp, bytes } = inspectFile(path);
       if (matchesFile(stamp, expected)) return { extension, bytes };
     }
-  } catch { /* Unreadable, moved or substituted. Keep the original proof for cleanup. */ }
+  } catch { /* Unreadable, moved or substituted: nothing to recover. */ }
 }
 
 /** Bind once at dispatch, including jobs that may be interrupted before a catalog row exists. */
@@ -123,7 +118,7 @@ export function ownDrawing(db: DatabaseSync, id: string, dir: string) {
   storeOwner(db, id, { database: databaseIdentity(db), directory, root, files: {} });
 }
 
-/** Capture the inode before rename as well as its final name, so an interrupted rename is recoverable. */
+/** Capture an original's inode under its final name before the rename, so an interrupted catalog entry is recoverable. */
 export function recordDrawingFile(db: DatabaseSync, id: string, path: string, data: Buffer, finalName?: string) {
   const owner = ownerOf(db, id);
   if (!owner || !verifiedRoot(db, owner)) throw new Error('Cannot verify drawing ownership.');
@@ -131,10 +126,8 @@ export function recordDrawingFile(db: DatabaseSync, id: string, path: string, da
   const folder = thumbnail ? join(owner.directory, 'thumbnails') : owner.directory;
   if (resolve(dirname(path)) !== folder) throw new Error('Drawing path outside its original directory.');
   if (thumbnail) owner.thumbnails = directoryId(folder);
-  const name = basename(path);
   const { stamp } = inspectFile(path, data);
-  owner.files[thumbnail ? 'thumbnails/' + name : name] = stamp;
-  if (finalName) owner.files[finalName] = stamp;
+  owner.files[finalName ?? 'thumbnails/' + basename(path)] = stamp;
   storeOwner(db, id, owner);
 }
 
@@ -154,78 +147,6 @@ export function prepareThumbnail(db: DatabaseSync, id: string, dir: string) {
   if (!existing) mkdirSync(thumbnails);
 }
 
-export function drawingCleanupPending(db: DatabaseSync) {
-  return !!db.prepare('SELECT 1 FROM settings WHERE key=?').get(queueKey);
-}
-
-function isTemporary(name: string, uuid: string) {
-  return name.startsWith(uuid + '.') &&
-    /^(png|jpg|webp)\.[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tmp$/.test(name.slice(uuid.length + 1));
-}
-
-function temporaryNames(dir: string, uuid: string) {
-  // readdir must succeed. Glob treats an unreadable directory as an empty result.
-  return readdirSync(dir).filter(name => isTemporary(name, uuid));
-}
-
-function removeDrawing(db: DatabaseSync, owner: Ownership, uuid: string) {
-  // A verified empty snapshot may have jobs, but no destination gallery directory yet.
-  // Never adopt a directory created later at that path.
-  if (owner.root === null) return owner.database === databaseIdentity(db) && directoryId(owner.directory) === undefined;
-  if (!verifiedRoot(db, owner)) return false;
-  const dir = owner.directory;
-  const thumbnails = directoryId(join(dir, 'thumbnails'));
-  if (owner.thumbnails && owner.thumbnails !== thumbnails) return false;
-  const targets = [...temporaryNames(dir, uuid), ...['png', 'jpg', 'webp'].map(ext => uuid + '.' + ext)];
-  if (thumbnails) targets.push('thumbnails/' + uuid + '.webp');
-  const approved: string[] = [];
-  for (const name of targets) {
-    const path = join(dir, name);
-    if (!lstatSync(path, { throwIfNoEntry: false })) continue;
-    const expected = owner.files[name];
-    if (!expected || (name.startsWith('thumbnails/') && !owner.thumbnails)) return false;
-    if (!matchesFile(inspectFile(path).stamp, expected)) return false;
-    approved.push(name);
-  }
-  // Check every sibling first. Recheck the binding immediately before each unlink.
-  for (const name of approved) {
-    if (!verifiedRoot(db, owner) || (owner.thumbnails && owner.thumbnails !== directoryId(join(dir, 'thumbnails')))) return false;
-    const path = join(dir, name);
-    if (identity(lstatSync(path, { bigint: true })) !== owner.files[name]!.file) return false;
-    unlinkSync(path);
-  }
-  return !temporaryNames(dir, uuid).length && targets.every(name => !lstatSync(join(dir, name), { throwIfNoEntry: false }));
-}
-
-/** Finish only file deletions already committed by earlier releases (ADR-0042). A failed acknowledgement is safe to repeat. */
-export function retryDrawingCleanup(db: DatabaseSync) {
-  if (db.isTransaction) throw new Error('Drawing cleanup requires a committed transaction.');
-  try {
-    const queue = readSetting<Entry[]>(db, queueKey);
-    if (!queue) return;
-    const done: string[] = [];
-    const remaining = queue.filter(entry => {
-      const id = 'drawing:' + entry.uuid;
-      if (!drawingIdPattern.test(id) || !entry.binding || !drawingForgotten(db, id)) return true;
-      const owner = ownerOf(db, id);
-      if (!owner || entry.binding !== digest([id, owner])) return true;
-      try { if (!removeDrawing(db, owner, entry.uuid)) return true; }
-      catch { return true; }
-      done.push(id);
-      return false;
-    });
-    if (!done.length) return;
-    db.exec('BEGIN IMMEDIATE');
-    const result = remaining.length
-      ? db.prepare('UPDATE settings SET value=? WHERE key=? AND value=?').run(json(remaining), queueKey, json(queue))
-      : db.prepare('DELETE FROM settings WHERE key=? AND value=?').run(queueKey, json(queue));
-    if (result.changes) db.prepare('DELETE FROM drawing_owners WHERE id IN (SELECT value FROM json_each(?))').run(json(done));
-    db.exec('COMMIT');
-  } catch {
-    if (db.isTransaction) db.exec('ROLLBACK');
-  }
-}
-
 /** Called only under the restore locks after validating the destination tree and SQLite copy.
  * Never consult the source path. A matching filename in a different gallery is not evidence. */
 export function rebindRestoredDrawings(db: DatabaseSync, directory: string, empty: boolean) {
@@ -233,14 +154,6 @@ export function rebindRestoredDrawings(db: DatabaseSync, directory: string, empt
   const root = directoryId(directory) ?? null;
   if (!root && !empty) return;
   const thumbnails = directoryId(join(directory, 'thumbnails'));
-  const temporaries = new Map<string, string[]>();
-  for (const name of root ? readdirSync(directory) : []) {
-    const uuid = name.slice(0, 36);
-    if (drawingIdPattern.test('drawing:' + uuid) && isTemporary(name, uuid)) {
-      if (!temporaries.has(uuid)) temporaries.set(uuid, []);
-      temporaries.get(uuid)!.push(name);
-    }
-  }
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const row of db.prepare('SELECT id,data FROM drawing_owners').all()) {
@@ -249,7 +162,7 @@ export function rebindRestoredDrawings(db: DatabaseSync, directory: string, empt
       if (!uuid) continue;
       const old: Ownership = JSON.parse(String(row.data));
       const files: Ownership['files'] = {};
-      const names = [...(temporaries.get(uuid) ?? []), ...['png', 'jpg', 'webp'].map(ext => uuid + '.' + ext)];
+      const names = ['png', 'jpg', 'webp'].map(ext => uuid + '.' + ext);
       if (thumbnails) names.push('thumbnails/' + uuid + '.webp');
       for (const name of names) {
         const path = join(directory, name);

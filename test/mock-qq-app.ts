@@ -15,7 +15,9 @@ import {
   digest,
   eventRef,
   isHeartbeat,
+  parseConversationRef,
   parsePersonRef,
+  permitsOperation,
   personRef,
   recordClock,
   recordDay,
@@ -29,6 +31,7 @@ import {
   type ChatRecordFormatter,
   type ChatRecordPage,
   type EnvironmentEvent,
+  type UserChatTarget,
 } from '../src/app-sdk.js';
 import type { SocialAdapter } from '../src/platform.js';
 
@@ -448,6 +451,27 @@ export function createMockQqApp(deps: MockQqAppDeps = {}): AppDefinition {
           execute: () => ({ ok: true }),
         });
       }
+      // The chat capabilities the QQ App provides, which sharing Apps send through.
+      const capabilityTarget = (args: Record<string, unknown>) => {
+        const parsed = typeof args.conversation === 'string' ? parseConversationRef(args.conversation.trim()) : undefined;
+        if (!parsed || parsed.platform !== 'qq' || parsed.accountId !== accountId || !/^[1-9]\d*$/.test(parsed.id)) return;
+        if (parsed.type !== 'group' && parsed.type !== 'private') return;
+        const chatTarget: UserChatTarget = { instance: ctx.instanceId, type: parsed.type, id: parsed.id };
+        return parsed.type === 'group'
+          ? { operation: 'send_group_msg', fields: { group_id: Number(parsed.id) }, chatTarget }
+          : { operation: 'send_private_msg', fields: { user_id: Number(parsed.id) }, chatTarget };
+      };
+      const capability = (name: string, segment: (args: Record<string, unknown>) => unknown) => ctx.capability(name, {
+        allowed: permissions => permitsOperation(permissions, 'send_group_msg') || permitsOperation(permissions, 'send_private_msg'),
+        chatTarget: args => capabilityTarget(args)?.chatTarget,
+        execute: async (args, call) => {
+          const target = capabilityTarget(args);
+          if (!target) throw new ActionNotDispatchedError('QQ messaging capability requires a matching qq conversation ref.');
+          return call.dispatch(target.operation, { ...target.fields, message: [segment(args)] });
+        },
+      });
+      capability('messaging.sendLink', args => ({ type: 'text', data: { text: args.text ?? (args.title ? `${args.title}\n${args.url}` : args.url) } }));
+      capability('messaging.sendVoice', args => ({ type: 'record', data: { file: args.mediaRef } }));
       ctx.encodeMedia(asset => `base64://${Buffer.from(asset.data).toString('base64')}`);
       ctx.recordFormatter(mockQqRecordFormatter);
       ctx.activity({ activity: 'Browse friends\' Qzone feeds', tools: ['get_qzone_feeds', 'like_qzone', 'comment_qzone'] });

@@ -577,7 +577,7 @@ test('installApp refuses a target that is not an earlier install of the App, or 
 // 2. Telegram built-in App: polling, offset continuity, media, display, record, ADR-0008
 // ============================================================================
 
-test('Telegram App runs via AppManager/AppHost with strict namespacing, legacy offset continuity, polling, media, display, record, and ADR-0008 errors', async t => {
+test('Telegram App runs via AppManager/AppHost with strict namespacing, offset continuity, polling, media, display, record, and ADR-0008 errors', async t => {
   const dir = makeTempDir('qiuyue-app-tg-');
   const store = new Store(':memory:');
   t.after(() => {
@@ -585,8 +585,8 @@ test('Telegram App runs via AppManager/AppHost with strict namespacing, legacy o
     rmSync(dir, { recursive: true, force: true });
   });
 
-  // Seed legacy adapter cursor in SQLite to verify seamless post-migration offset continuity.
-  store.setSetting(`adapter:telegram:${TELEGRAM_MAIN_ID}:offset`, 44);
+  // Seed a stored cursor to verify polling resumes from it.
+  store.setSetting('app:telegram_main:offset', 44);
 
   const drawingPath = join(dir, 'starry.png');
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
@@ -748,9 +748,9 @@ test('Telegram App runs via AppManager/AppHost with strict namespacing, legacy o
   assert.equal(reloadRes.status, 'restart_required');
   assert.equal(reloadRes.restartRequired, true);
 
-  // Wait for background polling to consume updates starting from legacy offset 44 and advance to 46
+  // Wait for background polling to consume updates starting from stored offset 44 and advance to 46
   await waitUntil(() => allEvents(store).some(ev => ev.source?.messageId === '102'));
-  assert.equal(pollOffsets[0], 44, 'resumes polling from legacy adapter:telegram:<accountId>:offset');
+  assert.equal(pollOffsets[0], 44, 'resumes polling from the stored offset');
   assert.equal(store.setting('app:telegram_main:offset'), 46);
   assert.equal(maxConcurrentPolls, 1);
 

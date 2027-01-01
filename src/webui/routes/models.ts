@@ -183,7 +183,6 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
       ...(caseIds?.length ? { caseIds } : {}),
     });
   };
-  routes.on('POST', '/api/eval/model', evaluate);
   routes.on('POST', '/api/eval/run', async request => {
     const id = request.body.progressId;
     if (id !== undefined && (typeof id !== 'string' || !/^[\w-]{1,64}$/.test(id) || activeEvals.has(id))) {

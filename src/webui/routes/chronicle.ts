@@ -101,9 +101,9 @@ export function registerChronicle(routes: Routes, ctx: ChronicleContext) {
     if ('options' in read && read.preview && !profile.chronicle.available) {
       return profile.reader.chroniclePreview(read.options);
     }
-    const revision = profile.reader.chronicleRevision();
+    const revision = profile.reader.databaseId();
     const result = await profile.chronicle.run(read, obsolete);
-    if (profile !== ctx.profile() || revision !== profile.reader.chronicleRevision()) {
+    if (profile !== ctx.profile() || revision !== profile.reader.databaseId()) {
       throw new HttpError(409, 'Chronicle changed during this read. Refresh to see current entries.');
     }
     return result;

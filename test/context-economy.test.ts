@@ -159,9 +159,6 @@ test('heartbeats are persisted but never wake, steer, recall or trigger memory m
     }
     assert.equal(f.faux.state.callCount, 0); assert.equal(f.store.pending(), 0);
     assert.equal(f.store.processedCount(), 0); assert.equal(f.store.recent(30).length, 0);
-    // Simulate a heartbeat queued by the previous version, then recover it.
-    f.store.db.prepare("UPDATE events SET status='processing',batch_id='legacy'").run();
-    f.store.recover(); assert.equal(f.store.pending(), 0);
     event(f.store, 'An actual new message');
     f.faux.setResponses([answer('Received')]);
     await runtime.tick(); await runtime.idle();

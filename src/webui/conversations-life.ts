@@ -95,10 +95,8 @@ export interface LifeFeedItem {
   at: number;
   title: string;
   summary: string | null;
-  sourceLabel: 'autonomous_life';
   provenance: {
     verified: true;
-    triggerKinds: string[];
   };
   detail: {
     recordId: string;
@@ -239,10 +237,6 @@ function computeRevision(
   instances: readonly ConfiguredChatInstance[],
 ): { revision: string; fp: SqliteDbFingerprint; images: string } {
   const fp = readDbFingerprint(db, dbPath);
-  const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
-  const lastForgetTraceId = Number(
-    db.prepare("SELECT coalesce(max(id), 0) AS id FROM trace WHERE kind='memory_forgotten'").get()?.id ?? 0,
-  );
   const instancesSig = instances
     .map(i => [i.instanceId, i.appId, i.platform, i.accountId, JSON.stringify(i.presentation)])
     .sort((a, b) => a[0]!.localeCompare(b[0]!));
@@ -250,11 +244,9 @@ function computeRevision(
     configHash ?? '',
     fp.dbId,
     fp.schemaVersion,
-    forgetSeq,
-    lastForgetTraceId,
     instancesSig,
   ]), 24);
-  return { revision, fp, images: imageScope(configHash, { dbId: fp.dbId, forgetSeq, lastForgetTraceId }) };
+  return { revision, fp, images: imageScope(configHash, fp.dbId) };
 }
 
 interface PaginationCursor {
@@ -1216,10 +1208,10 @@ export function readConversationMessagesReadOnly(
         ? chatMedia(images, rawKey, presentation ?? {}, Number(row.rowid), String(row.id), attachments.map(a => ({
           ...a, filename: scrubText(a.filename, secrets, 256) || undefined, mimeType: scrubText(a.mimeType, secrets, 128) || undefined,
         })))
-        : source.message ? ((source.message as MessageContext).attachments ?? []).map(({ kind, filename, mimeType }) => ({
+        : ((source.message as MessageContext | undefined)?.attachments ?? []).map(({ kind, filename, mimeType }) => ({
           kind, filename: filename ? scrubText(filename, secrets, 256) : null, mimeType: mimeType ? scrubText(mimeType, secrets, 128) : null,
           available: false, reason: 'external_media_unavailable',
-        })) : [];
+        }));
       return { ...content, actorRef, speakerName, media };
     }
 
@@ -1271,7 +1263,10 @@ export function readConversationMessagesReadOnly(
             if (!media.some(other => other.url === item.url)) media.push(item);
           }
         }
-        const reply = result?.redacted ? undefined : message?.quotes?.[0]?.messageId;
+        // A send stored without a message projection still names its quote in the arguments.
+        const args = safeParse<Record<string, any>>(row.args, {});
+        const reply = result?.redacted ? undefined : message ? message.quotes?.[0]?.messageId
+          : typeof args.reply_to === 'string' ? args.reply_to.trim() : undefined;
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1438,20 +1433,17 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
   const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
   const rawSourceCountStmt = db.prepare('SELECT count(*) AS n FROM sources WHERE owner_id=?');
   const completionsStmt = db.prepare('SELECT id, kind, source_key, status, conversation_ref, actor_ref, source, payload FROM events WHERE source_key IN (?,?,?)');
-  const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
-  const derivOriginsStmt = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
-  const rawDerivCountStmt = hasDerivations ? db.prepare('SELECT count(*) AS n FROM event_derivations WHERE derived_id=?') : undefined;
+  const derivOriginsStmt = db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?');
+  const rawDerivCountStmt = db.prepare('SELECT count(*) AS n FROM event_derivations WHERE derived_id=?');
 
   function collectTableLinks(ownerId: string, out: Set<string>): void {
     for (const row of sourcesStmt.all(ownerId)) {
       const s = String(row.source_id);
       if (s) out.add(s);
     }
-    if (derivOriginsStmt) {
-      for (const row of derivOriginsStmt.all(ownerId)) {
-        const s = String(row.origin_id);
-        if (s) out.add(s);
-      }
+    for (const row of derivOriginsStmt.all(ownerId)) {
+      const s = String(row.origin_id);
+      if (s) out.add(s);
     }
   }
 
@@ -1520,7 +1512,7 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
         return parents;
       }
       if (sourceKey.startsWith('tool:') && payload.lifeOnly === true
-        && (kind.endsWith(':reading') || readingTitle(kind, payload) || payload.activity?.kind === 'browsing')) {
+        && (kind.endsWith(':reading') || readingTitle(payload) || payload.activity?.kind === 'browsing')) {
         return parents;
       }
       return null;
@@ -1636,7 +1628,7 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
             // Check raw sources/derivation row counts BEFORE any filtering or resolution so
             // dangling, empty-string, or unparseable source rows are NEVER treated as "no sources".
             const rawSourceCount = Number(rawSourceCountStmt.get(id)?.n ?? 0)
-              + (rawDerivCountStmt ? Number(rawDerivCountStmt.get(id)?.n ?? 0) : 0);
+              + Number(rawDerivCountStmt.get(id)?.n ?? 0);
             if (rawSourceCount === 0) {
               // Option A: accept only runtime-created opening life plans (no sources, non-rest, no watch, exact constant title).
               ok = wake.rest === 0
@@ -1704,7 +1696,6 @@ export function readAutonomousLifeFeed(
   items: LifeFeedItem[];
   nextBefore: string | null;
   hasMore: boolean;
-  excludedSummary: { unprovenancedLegacyExcluded: boolean };
 } {
   const instances = listConfiguredChatInstances(config);
   const secrets = options.secrets ?? [];
@@ -1719,7 +1710,7 @@ export function readAutonomousLifeFeed(
     const revision = sha256Short(JSON.stringify([configHash ?? '', '', 0, 0, 0, instances.map(i => [i.instanceId, i.appId, i.platform, i.accountId])]), 24);
     if (options.revision && options.revision !== revision) throw new RevisionMismatchError(revision);
     if (options.before) throw new RevisionMismatchError(revision, 'Cursor is no longer valid.');
-    return { revision, items: [], nextBefore: null, hasMore: false, excludedSummary: { unprovenancedLegacyExcluded: true } };
+    return { revision, items: [], nextBefore: null, hasMore: false };
   }
 
   const db = new DatabaseSync(dbPath, { readOnly: true });
@@ -1763,8 +1754,7 @@ export function readAutonomousLifeFeed(
             at: Number(work.createdAt),
             title: scrubText(work.title || 'Untitled work', secrets, 160),
             summary: null,
-            sourceLabel: 'autonomous_life',
-            provenance: { verified: true, triggerKinds: ['life_wake'] },
+            provenance: { verified: true },
             detail: {
               recordId: id,
               text: scrubText(work.description || work.title || '', secrets, 600),
@@ -1789,8 +1779,7 @@ export function readAutonomousLifeFeed(
           at: Number(row.created_at),
           title: scrubText(String(row.title || 'Diary entry'), secrets, 160),
           summary: null,
-          sourceLabel: 'autonomous_life',
-          provenance: { verified: true, triggerKinds: ['life_wake'] },
+          provenance: { verified: true },
           detail: {
             recordId: id,
             text: scrubText(String(row.content ?? ''), secrets, 600),
@@ -1812,8 +1801,7 @@ export function readAutonomousLifeFeed(
           at: Number(row.due_at),
           title: scrubText(String(row.title || 'Rest'), secrets, 160),
           summary: null,
-          sourceLabel: 'autonomous_life',
-          provenance: { verified: true, triggerKinds: ['life_wake'] },
+          provenance: { verified: true },
           detail: {
             recordId: wakeId,
             text: scrubText(String(row.title || ''), secrets, 300),
@@ -1826,8 +1814,7 @@ export function readAutonomousLifeFeed(
     // 4. Online reading. Titles are proposed by Apps, never authority to publish.
     // Preserve the explicit-origin fallback only for records without an activity declaration.
     if (rawCategory === 'all' || rawCategory === 'read') {
-      const hasDerivations = Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='event_derivations'").get());
-      const derivOrigins = hasDerivations ? db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?') : undefined;
+      const derivOrigins = db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?');
       for (const row of db.prepare(`
         SELECT id, source_key, status, at, kind, text, conversation_ref, source, payload FROM events
         WHERE kind GLOB 'app:*:*'
@@ -1866,13 +1853,11 @@ export function readAutonomousLifeFeed(
             }
           }
         }
-        if (derivOrigins) {
-          for (const d of derivOrigins.all(id)) origins.push(String(d.origin_id));
-        }
+        for (const d of derivOrigins.all(id)) origins.push(String(d.origin_id));
 
         if (origins.some(originId => !provenance.verifyNode(originId))) continue;
 
-        const candidate = readingTitle(kind, payload);
+        const candidate = readingTitle(payload);
         const firstPage = candidate && status === 'processed' && !row.source && sourceKey.startsWith('tool:');
         const legacyLinked = payload.activity === undefined && origins.length > 0;
         if ((!firstPage && !legacyLinked) || !provenance.verifyEvent(id)) continue;
@@ -1887,8 +1872,7 @@ export function readAutonomousLifeFeed(
           at: Number(row.at),
           title: cleanTitle,
           summary: null,
-          sourceLabel: 'autonomous_life',
-          provenance: { verified: true, triggerKinds: ['life_wake'] },
+          provenance: { verified: true },
           detail: {
             recordId: id,
             text: payload.activity ? cleanTitle : scrubText(rawTitle, secrets, 400),
@@ -1933,13 +1917,7 @@ export function readAutonomousLifeFeed(
       });
     }
 
-    return {
-      revision,
-      items,
-      nextBefore,
-      hasMore,
-      excludedSummary: { unprovenancedLegacyExcluded: true },
-    };
+    return { revision, items, nextBefore, hasMore };
   } finally {
     db.close();
   }

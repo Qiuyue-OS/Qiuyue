@@ -16,7 +16,7 @@ export function welcomeState(now: number, timeZone: string, name: string, person
   return { name: cardText(name, privateValues), now, timeZone, timeOfDay, tagline: first ? excerpt(first) : null };
 }
 
-// One cache per read transaction. Never carry a verdict across a forget.
+// One cache per read transaction, so no verdict outlives the snapshot it came from.
 function independentSources(db: DatabaseSync, library: DrawingLibrary) {
   const links = db.prepare(`SELECT source_id AS id FROM sources WHERE owner_id=?
     UNION ALL SELECT origin_id FROM event_derivations WHERE derived_id=?`);
@@ -227,7 +227,7 @@ export function readLifeCard(db: DatabaseSync | undefined, display: Display, req
         ORDER BY at DESC,rowid DESC`).iterate(since, now);
       const beforePages = items.length;
       for (const row of pages) {
-        const candidate = readingTitle(String(row.kind), JSON.parse(String(row.payload)));
+        const candidate = readingTitle(JSON.parse(String(row.payload)));
         if (!candidate || !independent(String(row.id))) continue;
         const title = excerpt(clean(candidate));
         if (title && title !== '…') items.push({ kind: 'reading', id: String(row.id), at: Number(row.at), title });

@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -20,7 +19,7 @@ import { createTools } from './helpers.js';
 import { callControl, handleControl, serveControl, type ControlRequest } from '../src/control.js';
 import { followDisplay } from '../src/display-client.js';
 import { DisplayModel } from '../src/tui.js';
-import { config, deferred, event, textMsg } from './helpers.js';
+import { config, deferred, dropEvents, event, textMsg } from './helpers.js';
 
 export async function waitFor(predicate: () => boolean, message = 'condition', ms = 2500) {
   const deadline = Date.now() + ms;
@@ -146,15 +145,17 @@ test('bounded replay restores missed events and detects gaps', () => {
   } finally { monitor.close(); store.close(); }
 });
 
-test('reconnecting after a legacy deletion replaces the old display with redacted history', t => {
+test('reconnecting after a restart replaces the old display with the current history', t => {
   const dir = mkdtempSync(join(tmpdir(), 'monitor-history-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'life.sqlite');
   const view = new DisplayModel();
   const previous = new Store(path);
   let cursor: DisplayCursor;
+  let gone: string;
   try {
     const source = event(previous, 'private-source-marker');
+    gone = source.id;
     const { action } = previous.beginAction('send', 'send', { text: 'private-action-marker' }, [source.id]);
     previous.finishAction(action.id, 'unknown', { message: 'private-receipt-marker' });
     const oldMonitor = new Monitor(config(), previous);
@@ -164,7 +165,7 @@ test('reconnecting after a legacy deletion replaces the old display with redacte
       view.apply(snapshot);
     } finally { oldMonitor.close(); }
     assert.ok(view.items.has(source.id));
-    legacyV04(previous).forget(source.id);
+    dropEvents(previous, source.id);
     event(previous, 'retained message');
   } finally { previous.close(); }
 
@@ -174,9 +175,8 @@ test('reconnecting after a legacy deletion replaces the old display with redacte
     monitor.subscribe(cursor, packet => view.apply(packet))();
     const visible = [...view.items.values()];
     assert.ok(visible.some(item => item.text === 'retained message'));
-    assert.ok(visible.some(item => item.title === 'memory_forgotten'));
     assert.equal(visible.find(item => item.type === 'action')?.state, 'unknown');
-    assert.doesNotMatch(JSON.stringify(visible), /private-\w+-marker/);
+    assert.ok(!view.items.has(gone));
   } finally { monitor.close(); store.close(); }
 });
 

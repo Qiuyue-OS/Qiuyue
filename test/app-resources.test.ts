@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,7 +9,7 @@ import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { Store } from '../src/store.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { contextRecordId, extractPendingImages, foldImages, persistableMessage, rehydratePendingImages } from '../src/context.js';
-import { config, event, makeTestAppInstance } from './helpers.js';
+import { config, dropEvents, event, makeTestAppInstance } from './helpers.js';
 
 const media = { data: Buffer.from('media from a synthetic provider'), mimeType: 'audio/ogg', filename: 'clip.ogg' };
 const parameters = { type: 'object' };
@@ -25,7 +24,7 @@ function tools(store: Store, host: AppHost, ...triggers: string[]) {
   return { run, thought };
 }
 
-test('App resource jobs keep their media through memory changes and respect legacy deletions after restart', async () => {
+test('App resource jobs keep their media through restarts and memory changes', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-resource-'));
   const file = join(dir, 'life.sqlite');
   let store = new Store(file);
@@ -100,17 +99,6 @@ test('App resource jobs keep their media through memory changes and respect lega
     assert.deepEqual(maker.resources!.pending(), [child]);
     assert.ok(store.event(original.id) && store.event(String(receipt.id)));
     assert.deepEqual(store.actionById(sent.id), sent);
-    await host.stop();
-    store.close();
-    store = new Store(file);
-    assert.deepEqual(new Set(legacyV04(store).forget(original.id)), new Set([original.id, entry.id, job.id, child.id, String(receipt.id)]));
-    assert.ok(store.event(other.id));
-    assert.deepEqual(store.actionById(sent.id)!.result, { redacted: true });
-    host = mount();
-    assert.deepEqual(maker.resources!.pending(), []);
-    assert.equal(maker.resources!.read(job.id), undefined);
-    assert.equal(maker.resources!.finish(child.id, { text: 'late', media }), false);
-    assert.equal(store.db.prepare('SELECT count(*) n FROM app_resources').get()?.n, 0);
   } finally {
     await host.stop();
     store.close();
@@ -171,7 +159,7 @@ test('prepared images check source availability after the call and read-only cal
     assert.throws(() => captured.resources!.sources([]), /ended/);
     assert.equal(thought.sources.size, 0);
     assert.equal((await reference.load()).data.toString(), 'pic');
-    legacyV04(store).forget(origin.id);
+    dropEvents(store, origin.id);
     await assert.rejects(reference.load(), /does not exist/);
   } finally {
     await host.stop();
@@ -231,12 +219,6 @@ test('declared custom media fields associate a gallery work with an action witho
     const [used] = gallery.usage(id);
     assert.equal(gallery.usage(id).length, 1);
     assert.equal(used?.status, 'success');
-    const mention = store.actions().find(action => action.args.photo === id)!;
-    const preview = legacyV04(store).forgetPreview(origin.id);
-    assert.equal(preview.hasDrawings, true);
-    legacyV04(store).forget(origin.id, { deleteDrawings: true });
-    assert.deepEqual(store.actionById(used!.id)!.result, { redacted: true });
-    assert.deepEqual(store.actionById(mention.id)!.result, { ok: true });
   } finally {
     await host.stop();
     store.close();

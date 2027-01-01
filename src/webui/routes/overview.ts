@@ -78,8 +78,8 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       const metadata = { instanceId, appId, ...(widgets && widgets.length ? { widgets } : {}) };
       if (!entry || !declarations) return metadata;
       const { label, operations } = declarations;
-      const fallback = Object.hasOwn(bundled, appId) ? bundled[appId] : undefined;
-      if (fallback && JSON.stringify([label, operations]) === JSON.stringify([fallback.label, fallback.operations])) return metadata;
+      const known = Object.hasOwn(bundled, appId) ? bundled[appId] : undefined;
+      if (known && JSON.stringify([label, operations]) === JSON.stringify([known.label, known.operations])) return metadata;
       return { ...metadata, singleton: !entry.traits.multiInstance, management: { label, operations } };
     });
     const localChatEntry = registry.get(DEFAULT_LOCAL_CHAT_APP_ID);
@@ -186,7 +186,7 @@ export function registerOverview(routes: Routes, ctx: OverviewContext) {
       desktop: ctx.desktopInfoPayload(),
       live: { connected: ctx.mirror().connected, message: ctx.mirror().message },
       status: status && redactStatusActions(status, () => ctx.allKnownSecrets({ raw, config }, credentials)),
-      busy: busyReasons(ctx.mirror(), ctx.reader()), activity, counts, memoryRevision: ctx.reader().memoryRevision(), forgetRevision: ctx.reader().forgetRevision(),
+      busy: busyReasons(ctx.mirror(), ctx.reader()), activity, counts, memoryRevision: ctx.reader().memoryRevision(), databaseId: ctx.reader().databaseId(),
       context, onboarding, job: ctx.jobs().job ?? null,
     };
   }, { startup: true });

@@ -1,6 +1,5 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import { beginAction } from './helpers.js';
-import { qqEvent } from './helpers.js';
+import { normalizeQqInbound, qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -12,6 +11,19 @@ import { tokenizeSearchQuery } from '../src/store/memory.js';
 import { handleControl, requestControl } from '../src/control.js';
 import { config } from './helpers.js';
 import { event } from './helpers.js';
+
+test('a tombstoned source key blocks replay and a late result cannot replace a redacted one', () => {
+  const store = new Store(':memory:', true);
+  try {
+    store.db.prepare('INSERT INTO tombstones VALUES (?)').run('deleted-event');
+    assert.equal(event(store, 'Secret code mooncake', 100, 'deleted-event'), undefined);
+    assert.equal(store.pending(), 0);
+    const { action } = beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, []);
+    store.db.prepare('UPDATE actions SET result=? WHERE id=?').run(JSON.stringify({ redacted: true }), action.id);
+    store.finishAction(action.id, 'success', { text: 'Secret code mooncake' });
+    assert.deepEqual(store.actions()[0]?.result, { redacted: true });
+  } finally { store.close(); }
+});
 
 test('persistence recovers claimed observations, commitments and uncertain side effects', () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-store-'));
@@ -55,26 +67,6 @@ test('Chinese memories recall the same person across groups, and correction reti
     assert.throws(() => store.writeMemory({ kind: 'understanding', title: 'Old understanding', content: 'Tea', importance: 1, sources: [derived.id] }, false), /has been revised/);
     const next = handleControl(store, { args: ['memory', 'correct', corrected.id, 'Latest correction: prefers plain water'] }) as { id: string };
     assert.ok(store.memory(next.id)?.active);
-  } finally { store.close(); }
-});
-
-test('legacy tombstones block replay and late action results cannot restore redacted content', () => {
-  const store = new Store(':memory:', true);
-  try {
-    const source = event(store, 'Secret code mooncake', 100, 'original-event');
-    const memory = store.writeMemory({ kind: 'experience', title: 'Secret code', content: source.text, importance: 9, sources: [source.id] }, false);
-    const derived = store.writeMemory({ kind: 'note', title: 'Diary', content: source.text, importance: 7, sources: [memory.id] }, false);
-    store.setActivity(source.text, [derived.id]); store.schedule(source.text, 'commitment', Date.now() - 1, [memory.id]); store.enqueueDue();
-    const action = beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: source.text }, [memory.id]);
-    const affected = legacyV04(store).forget(memory.id);
-    assert.ok(affected.includes(derived.id)); assert.ok(affected.includes(source.id));
-    assert.equal(store.settings().activity, ''); assert.equal(store.wakes().length, 0);
-    assert.equal(store.search('mooncake', 10, [], true).length, 0);
-    assert.equal(store.pending(), 0);
-    assert.equal(store.receive(qqEvent({ ...source, key: 'original-event' }, store)), undefined);
-    store.finishAction(action.action.id, 'success', { text: source.text });
-    assert.deepEqual(store.actions()[0]?.result, { redacted: true });
-    assert.ok(!JSON.stringify(store.status()).includes('mooncake'));
   } finally { store.close(); }
 });
 
@@ -468,5 +460,19 @@ test('released and quarantined wake events cannot admit ordinary follow-ups', ()
     assert.deepEqual(store.temporarilyAwakeIn(), []);
     event(store, 'Ordinary follow-up');
     assert.equal(store.claim(10, true, true), undefined);
+  } finally { store.close(); }
+});
+
+test('canonical stores reject old identities at write and query boundaries', () => {
+  const store = new Store(':memory:');
+  try {
+    const event = normalizeQqInbound({ self_id: 100001, post_type: 'message', group_id: 100, user_id: 7, message: 'hello' }, '100001')!;
+    assert.throws(() => store.receive({ ...event, groupId: 100 } as any), /canonical/);
+    assert.throws(() => store.receive({ ...event, source: undefined }), /canonical/);
+    const source = store.receive(event)!;
+    for (const scope of ['group:100', 'conversation:qq:100001:group:%31%30%30']) assert.throws(() => store.writeMemory({ kind: 'practice', scope, title: 'Old', content: 'Old scope', importance: 3, sources: [source.id] }, false), /canonical/);
+    assert.throws(() => store.conversationRecord('group:100', 0, 10), /canonical/);
+    assert.throws(() => store.conversationMatches('qq:100001:group:100', 10, { person: '7' }), /canonical/);
+    assert.throws(() => store.beginAction('old', 'tool', {}, [], [], null, 'group:100'), /canonical/);
   } finally { store.close(); }
 });

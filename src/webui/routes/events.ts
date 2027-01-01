@@ -12,7 +12,7 @@ import {
 } from '../../store/conversations.js';
 import { readSetting } from '../../store/queries.js';
 import { readHealth } from '../../attention-health.js';
-import { assessHealth, databaseHealthFailure, type HealthAppsReport } from '../../health.js';
+import { databaseHealthFailure, type HealthAppsReport, type HealthAssessment } from '../../health.js';
 import type { KernelTaskNextWake, KernelTaskSnapshot, KernelTaskTarget } from '../../runtime.js';
 import { ui } from '../../ui-language.js';
 import type { LifeReader } from '../reader.js';
@@ -221,19 +221,12 @@ export function registerEvents(routes: Routes, ctx: EventsContext) {
         const warnings = Array.isArray(liveHealth.warnings)
           ? [...new Set(liveHealth.warnings.filter((item): item is string => typeof item === 'string'))] : [];
         // A running daemon has the effective configuration and knows when requests are blocked.
-        // Older daemons only supply attention and App snapshots. Ignore their capacity-based ok flag.
-        const assessment = Array.isArray(liveHealth.issues) && typeof liveHealth.status === 'string'
-          ? { status: liveHealth.status, ok: liveHealth.ok, issues: liveHealth.issues }
-          : assessHealth({
-              health, apps, stalled: report.pendingEvents.stalled,
-              scopeFull: report.issues.some(item => item.code === 'scope_full'),
-              indexFailed: report.issues.some(item => item.code === 'index_failed'),
-            });
-        return { ...report, ...assessment, live: true, health, apps, warnings,
-          pendingEvents: { ...report.pendingEvents, stalled: assessment.issues.some(item => item.code === 'queue_stalled') } };
+        const { status, ok, issues } = liveHealth as unknown as HealthAssessment;
+        return { ...report, status, ok, issues, live: true, health, apps, warnings,
+          pendingEvents: { ...report.pendingEvents, stalled: issues.some(item => item.code === 'queue_stalled') } };
       }
     } catch {
-      // Offline or legacy daemon without live app health: keep read-only SQLite health report.
+      // Offline, or no usable answer: keep the read-only SQLite health report.
     }
     return { ...report, live: false };
   });

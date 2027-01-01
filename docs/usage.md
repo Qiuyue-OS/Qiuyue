@@ -11,7 +11,7 @@ After the first-start steps in the [README](../README.md), use this operations m
 - [Terminal management](#terminal-management)
 - [Management page](#management-page)
 - [Gallery](#gallery)
-- [Apps and migration](#apps-and-migration)
+- [Apps](#apps)
 
 ## Kernel settings, credentials, and interface language
 
@@ -21,7 +21,7 @@ By default, Qiuyue OS reads the host computer’s time zone at startup and falls
 
 ### Credential vault
 
-Save API keys and cookies in **Models & keys → Credentials**. The page shows the storage mode. A new desktop profile uses the system account. The portable edition asks for a password of at least 12 characters. When upgrading, confirm migration before existing credentials are encrypted. Command-line and server installations keep the plaintext format until you enable a vault or configure a key file for a fresh installation.
+Save API keys and cookies in **Models & keys → Credentials**. The page shows the storage mode. A new desktop profile uses the system account. The portable edition asks for a password of at least 12 characters. When upgrading, confirm migration before existing credentials are encrypted. Command-line and server installations outside Docker keep the plaintext format until you enable a vault or configure a key file for a fresh installation.
 
 **Before migration**, stop the daemon and other credential writers. Keep each profile's credentials in its own directory. You can export existing plaintext credentials directly to a protected archive before migrating. Run the following from a built checkout, replacing the configuration path as needed.
 
@@ -39,7 +39,7 @@ Choose one provider on creation.
 
 **Recovery and transfer.** Keep `credentials.vault.json`, the configured primary file (normally `credentials.json`, including DeepSeek) and `credentials.oauth.json` when present together. On Linux and macOS restore owner-only permissions (`chmod 600`) after copying. Never edit encrypted JSON by hand. If interrupted during publication, repeat `vault enable` with the original provider. If a file changed in the meantime, recover the matching originals first. Use `vault status` to check for a pending operation. Its `unlocked` field describes only the current CLI process.
 
-Life Snapshots omit the vault and `.qvault` exports. To change computers, export to a new archive, enable an empty vault at the destination and run `node dist/cli.js vault import transfer.qvault --config config.json` there. The archive includes stored sign-ins and excludes environment-only credentials. Stop using the old installation before using transferred sign-ins because refresh tokens can rotate. A fresh sign-in may be required. Losing the original key or password requires a separate archive or new credentials. Migration does not erase plaintext copies in older backups. Versions without vault support cannot read encrypted profiles. The rollback procedure below applies only to plaintext files.
+Life Snapshots omit the vault and `.qvault` exports. To change computers, export to a new archive, enable an empty vault at the destination and run `node dist/cli.js vault import transfer.qvault --config config.json` there. The archive includes stored sign-ins and excludes environment-only credentials. Stop using the old installation before using transferred sign-ins because refresh tokens can rotate. A fresh sign-in may be required. Losing the original key or password requires a separate archive or new credentials. Migration does not erase plaintext copies in older backups.
 
 ### Unattended Linux startup
 
@@ -66,7 +66,7 @@ With all writers stopped, use `node dist/cli.js vault switch --provider file --c
 
 New installs keep the data and the unlock key in separate volumes. The one-command installer uses `qiuyue-data` and `qiuyue-vault`. Compose uses `./docker-data` and a project-scoped `qiuyue-vault` volume. Keep both and preserve the Compose project name. Avoid `docker compose down -v`. Only the offline initializer has a writable key mount. Use a compatible image containing `dist/docker-init.js`, or build from the same checkout. For an externally managed key use [the optional Compose overlay](../docker-compose.vault.yml) in every command with `-f docker-compose.yml -f docker-compose.vault.yml` and set `QIUYUE_VAULT_SECRET_PATH` to the absolute host file readable by UID 1000.
 
-For an existing plaintext Compose profile, back up the profile and credentials first. With the matching new Compose file and image, run the following in the original project.
+An existing plaintext Compose profile does not start until you encrypt it. Back up the profile and credentials first. With the matching new Compose file and image, run the following in the original project.
 
 ```sh
 docker compose stop qiuyue-webui qiuyue-daemon
@@ -75,16 +75,6 @@ docker compose up -d
 ```
 
 For the standalone Docker installer, check the container belongs to that installer and uses the original named volumes. Stop and remove only its old container (`docker stop qiuyue && docker rm qiuyue`), keep the volumes, then run `sh website/install.sh en migrate` from a checkout with the matching released image. Supply your previous `QIUYUE_PORT` if customized. A missing key volume for an encrypted profile must be restored. Re-running setup cannot recover the key.
-
-### Credential file rollback
-
-A removal uses the v1 audit action `"disable"` with `removed: true`, keeping the name and time without saving the value. Older versions can read it and may retain only the disable marker on their next write. Before downgrading, stop all writers and separately secure a copy of the credential file. Life Snapshots exclude it. Avoid concurrent writers from different versions.
-
-If a preview wrote `action: "remove"`, any subsequent credential save with this version converts those records. Alternatively, run this command from the current built project root, replacing the last argument with the actual credential file path. It atomically rewrites only files containing that earlier action, preserving credentials and the other audit records.
-
-```sh
-node --input-type=module -e "import { Credentials } from './dist/credentials.js'; const c = new Credentials({ file: process.argv[1] }, {}); c.prepareDowngrade(c.revision)" ./credentials.json
-```
 
 ## Models
 
@@ -106,7 +96,7 @@ Request the selected account’s [visible models](https://developers.openai.com/
 
 Use `auth openai logout` to stop using the selected session, attempt [remote revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions/) and clear its local tokens. Use `logout --account <accountId>` to sign out a saved registration without switching to it. The registration and host identifier remain for later login. If `revocation=unconfirmed`, disconnect the app in ChatGPT Settings. If interrupted during `revoking`, run logout again.
 
-Profiles sharing a credential directory also share the owner-only `credentials.oauth.json`. Life Snapshots exclude it and its sidecars. After restoring to another host, sign in there. Before upgrading, move any ordinary configuration or credentials named `credentials.oauth.json` or `credentials.oauth.json.*` to a separate path, update references and take a new snapshot. Restore conflicting old snapshots with their original version first. Preview logins without verified identities require sign-in again. Before rolling back, log out each registration and switch model bindings to independently configured API keys. Older versions cannot read the v2 OAuth file.
+Profiles sharing a credential directory also share the owner-only `credentials.oauth.json`. Life Snapshots exclude it and its sidecars. After restoring to another host, sign in there. Before upgrading, move any ordinary configuration or credentials named `credentials.oauth.json` or `credentials.oauth.json.*` to a separate path, update references and take a new snapshot. Restore conflicting old snapshots with their original version first. Before rolling back, log out each registration and switch model bindings to independently configured API keys. Older versions cannot read the v2 OAuth file.
 
 Usage marked `billingMode: "subscription"` estimates the equivalent API cost at configured rates or available USD catalog prices. Check [ChatGPT usage](https://chatgpt.com/settings/usage) for actual limits. `quotaUntil` reflects a provider retry hint. `backoffUntil` is a local wait when the provider supplies no time, and `rateLimitUntil` is a separate short rate limit. Use `retryAt` for the latest applicable wait, including an expired token awaiting its refresh window. Times are Unix milliseconds. A retry hint does not predict when a plan resets. One HTTP 401 retry counts as one logical call. A failed stream may still report usage. Estimates prefer configured rates, then an exact OpenAI model match for USD. Capability templates do not supply rates. Unknown estimates are null. No currency conversion is performed. Estimates do not establish an actual charge.
 
@@ -189,7 +179,7 @@ The management page's Models section offers all three assignments, inheritance c
 
 By default an ordinary experience starts with a 14-day half-life. Passing details fade faster. Important moments and lasting impressions stay familiar longer. Recall can bring up a summary or a short cue. A distinctive reference can surface one otherwise dormant memory. A deliberate lookup can still retrieve the full entry. Automatic display alone never strengthens a memory. Using a deliberate lookup in a new memory or independently confirming it with a fresh experience can make it last longer.
 
-Use **Weaken** to reduce how often a memory comes to mind. **Retire** moves it out of everyday use. **Restore** brings back a retired entry. **Correct** creates a new version. History, original messages, commitments, drawings and App files remain available under their own retention rules. The same fact can be learned again. The former `memory forget` command has been removed. Older releases may still perform destructive deletion.
+Use **Weaken** to reduce how often a memory comes to mind. **Retire** moves it out of everyday use. **Restore** brings back a retired entry. **Correct** creates a new version. History, original messages, commitments, drawings and App files remain available under their own retention rules. The same fact can be learned again.
 
 ### Tuning the curve (`memory.fading`)
 
@@ -320,7 +310,6 @@ Use these commands with `npm start -- <command> --config config.json` after buil
 | `apps packages` | List installed App packages (with SHA-256 integrity checks) and available first-party packages |
 | `apps list` / `apps status` / `apps jobs` | Inspect configured/running app instances, pending changes, diagnostics, and running/scheduled background app jobs |
 | `apps reload [ID\|all]` | Hot-reload reloadable app instances between thoughts without restarting the daemon |
-| `apps migrate [--dry-run]` | Offline one-time migration from legacy `adapters`/`plugins`/`extensions` configs to unified `apps` |
 | `status` / `logs` / `health` | Inspect continuing state, live/historical logs (including `embodiment` phase items), or runtime, memory, and app health diagnostics |
 | `actions unknown` / `actions show <ID>` | List unconfirmed actions or inspect one receipt. CLI and WebUI health reports include only the count (`unknownActions.count`). A missing receipt alone does not mark the instance unhealthy. |
 | `actions resolve <ID> --status <success\|failed>` | Record a verified outcome without resending. The CLI also accepts an optional reason code and note. Leave unconfirmed actions open. |
@@ -328,7 +317,7 @@ Use these commands with `npm start -- <command> --config config.json` after buil
 | `events retry <ID>` / `events dismiss <ID>` | Try a quarantined event again or skip it |
 | `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | Inspect active kernel tasks, queues, rest/wake status, and background app jobs, or cancel an active kernel task |
 | `backup [--out <dir>] [--keep <N>]` | Create a Life Snapshot v2 online hot backup (SQLite `VACUUM INTO`, drawings, WAL-safe per-instance `appsDataDirectory`, config, prompts, and static `installedApps` inventory; strictly excluding `credentialsFile`) |
-| `backup inspect <dir>` | Inspect and verify a Life Snapshot (`v1` or `v2`) offline without modifying disk |
+| `backup inspect <dir>` | Inspect and verify a Life Snapshot offline without modifying disk |
 | `restore <dir> [--dry-run] [--yes]` | Preview (`--dry-run` or omitting `--yes`) or execute (`--yes`) a lease-checked offline Life Snapshot restore (creates a pre-restore safety backup, cleans `-wal`/`-shm`, runs `PRAGMA integrity_check`, reports missing apps, and never touches `credentialsFile`) |
 | `pause` / `resume` | Pause or resume the digital life |
 | `life on` / `life off` | Enable or disable autonomous life |
@@ -364,9 +353,9 @@ npm start -- restore data/backups/<snapshot-dir> --dry-run --config config.json
 npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 ```
 
-`restore` verifies the snapshot's `PRAGMA integrity_check` before touching disk, refuses to run while an active daemon holds a SQLite lease, creates a pre-restore safety backup when target files exist, removes stale `-wal`/`-shm` sidecars before replacing `life.sqlite`, re-checks integrity after writing, lists any apps referenced by the restored config that are not yet installed in `appsDirectory`, and **never** overwrites or deletes `credentialsFile`. Both Snapshot `v1` and `v2` manifests are supported.
+`restore` verifies the snapshot's `PRAGMA integrity_check` before touching disk, refuses to run while an active daemon holds a SQLite lease, creates a pre-restore safety backup when target files exist, removes stale `-wal`/`-shm` sidecars before replacing `life.sqlite`, re-checks integrity after writing, lists any apps referenced by the restored config that are not yet installed in `appsDirectory`, and **never** overwrites or deletes `credentialsFile`. Restore reads version 2 manifests that record the source platform.
 
-When configured, the policy is stored in `system-policy/<filename>` with a `policySha256` manifest entry in both regular and pre-restore safety backups. For cross-OS migration, use forward-slash (`/`) relative paths inside the configuration directory; unambiguous portable Windows backslash relative paths in snapshots are normalized on restore, while cross-machine absolute, escaping, or ambiguous paths are rejected without modifying disk. Missing policies, checksum mismatches and conflicting restore destinations stop recovery before replacement. If an older snapshot contains only the policy reference, recover the matching policy in the original installation and create a fresh snapshot with this version. Existing snapshots without that setting remain supported. Before downgrading, retain a backup readable by the older runtime and a separate copy of your policy.
+When configured, the policy is stored in `system-policy/<filename>` with a `policySha256` manifest entry in both regular and pre-restore safety backups. For cross-OS migration, use forward-slash (`/`) relative paths inside the configuration directory; unambiguous portable Windows backslash relative paths in snapshots are normalized on restore, while cross-machine absolute, escaping, or ambiguous paths are rejected without modifying disk. Missing policies, checksum mismatches and conflicting restore destinations stop recovery before replacement.
 
 A snapshot must include the full template named by `systemPromptFile`, including when a separate policy is present. Hot backup, inspection, preview, and restore check the file name and required markers. If an older snapshot omits the template, recover the original file on the source and create a new snapshot.
 
@@ -414,7 +403,7 @@ Use `Alt↑↓` to select records, `Tab` to expand details, and `/details` to vi
 npm start -- webui --config config.json
 ```
 
-A web page for the same work: live status, embodiment phase telemetry, and timeline; kernel task monitor (`GET /api/tasks`, `POST /api/tasks/cancel`), app runtime health, and Life Snapshot v2 hot backups; pause and life switches; configuration (`identity.name`, limits, and conversation policies); unified apps/accounts (8 OS categories, capability/permission badges, declarative read-only App views, `local-chat` social bridge, and cross-platform tool permissions); memories/diary/people (including cross-platform person links); the persona file and the digital life's own development; the system prompt; model providers; cost/usage analytics; eval/replay; and the separately stored credentials. It runs apart from the daemon, never executes external app code ([ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)), stays up while the daemon restarts, and still opens when the configuration needs migration or repair.
+A web page for the same work: live status, embodiment phase telemetry, and timeline; kernel task monitor (`GET /api/tasks`, `POST /api/tasks/cancel`), app runtime health, and Life Snapshot v2 hot backups; pause and life switches; configuration (`identity.name`, limits, and conversation policies); unified apps/accounts (8 OS categories, capability/permission badges, declarative read-only App views, `local-chat` social bridge, and cross-platform tool permissions); memories/diary/people (including cross-platform person links); the persona file and the digital life's own development; the system prompt; model providers; cost/usage analytics; eval/replay; and the separately stored credentials. It runs apart from the daemon, never executes external app code ([ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)), stays up while the daemon restarts, and still opens when the configuration needs repair.
 
 - **Access:** it listens on `webui.host`:`webui.port` (default `127.0.0.1:8848`); from another machine, use an SSH tunnel such as `ssh -L 8848:127.0.0.1:8848 <server>`. Use the value of the credential named by `webui.tokenEnv` (default `WEBUI_TOKEN`) in the login form. The credential name itself is not a token. If no token is configured, each start prints a temporary token in the terminal or service log; paste that token into the form. Tokens in URL query strings are not accepted.
 - **Now** brings together the life chronicle, recent chat, upcoming plans and ongoing pursuits. **Recent** shows the last four autonomous activities. Filter them by type in **All activity**. Choose **Today** or **Yesterday** to read up to six recent entries for that day, or **Browse by date** for the full chronicle. Plans follow the profile’s time zone and distinguish commitments and queued items. The browser saves the timestamp of the latest visible activity for each profile to mark where you left off. Chat drafts stay in memory in this tab as you navigate. The top bar also opens **Conversations**, **Life chronicle**, **Gallery** and **Memories**. Select a contact’s avatar in a conversation to open **Memories → People & impressions**. Chat messages remain social requests. Pause or resume thinking in **Manage → Overview** ([ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)).
@@ -467,19 +456,12 @@ Open **Gallery** in the top bar to browse generated images with search, dates, o
 
 The catalog is the source of gallery entries. Startup recovers tracked, interrupted generations and deletions; it does not import old events or unregistered image files. Existing catalog entries and originals remain available. Archiving is reversible; explicit deletion permanently removes the original, thumbnail and search index, retaining a historical deletion marker. Browsing and downloading work with the daemon stopped; edits require the running daemon and `gallery` app. `apps.gallery: false` disables tools and indexing without deleting works. Built-in source changes require one rebuild/restart; subsequent switch or setting changes use `apps reload gallery`.
 
-<a id="forgetting-a-source-used-for-drawing"></a>
-
-### Cleanup from earlier releases
-
-Upgrades preserve deletion markers and resume outstanding cleanup authorized on older releases. Check `npm start -- health` for pending work. Start or reload the owning App. For moved or replaced Gallery files, restore the originals and check directory permissions, then restart or run `npm start -- status` offline to retry. Affected backups and pre-restore safety backups remain blocked while old work is pending. Memory changes create no new cleanup jobs.
-
-## Apps and migration
+## Apps
 
 All pre-installed system apps and installed packages live under four top-level keys in `config.json`: `appsDirectory` (default `"apps"`), `appsDataDirectory` (default `"data/apps"`), `appReloadTimeoutMs` (default `120000`), and `apps`.
 
 - **Pre-installed system apps (`src/apps/`, 5 singletons):** `drawing`, `gallery`, `web-reader`, `web-search`, and `workspace` ([ADR-0033](adr/0033-move-all-chat-apps-to-packages.md), [ADR-0034](adr/0034-digital-life-operating-system-architecture.md)).
 - **Installable app packages (`packages/`, 11 first-party packages):** Chat platforms (`local-chat`, `discord`, `telegram`, `qq-bot`), Life & Media apps (`bilibili`, `xiaohongshu`, `rss`, `youtube`, `music`, `voice-tts`), and governed MCP bridge (`mcp-bridge`). Manage packages via `apps install|upgrade|remove|packages` (or `npm run app:install -- <id...>`; use `--list` to inspect all packages and `--dir <path>` for a custom `appsDirectory`).
 - **Package guides:** Setup, permissions, and media details live in [`packages/local-chat/README.md`](../packages/local-chat/README.md), [`packages/discord/README.md`](../packages/discord/README.md), [`packages/telegram/README.md`](../packages/telegram/README.md), [`packages/qq-bot/README.md`](../packages/qq-bot/README.md), and [`packages/mcp-bridge/README.md`](../packages/mcp-bridge/README.md) (all first-party packages are MIT-licensed with zero external runtime dependencies; third-party apps such as standalone `qiuyue-app-snowluma` are installed externally via `apps install` — see [ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md) and [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)).
-- **Offline migration:** Existing installations using legacy `adapters`, `plugins`, `extensions`, `web`, `drawing`, or `snowluma` top-level keys must stop the daemon and WebUI, install whichever first-party chat packages (`discord`, `telegram`) the legacy config references into `apps/` (and for legacy `snowluma` configs, build standalone `qiuyue-app-snowluma` and install its `dist/` via `apps install`), preview with `npm run dev -- apps migrate --dry-run --config config.json`, and run `npm run dev -- apps migrate --config config.json` before starting the new version (creating `0600` backups and preserving SQLite history).
 
-See [Apps](apps.md) for full configuration, tool naming, permissions, SDK v3 authoring, and [offline migration](apps.md#offline-migration); see [Online life](online-life.md) for Bilibili, Xiaohongshu, RSS, YouTube, Music, Voice TTS, and built-in multi-provider web search details.
+See [Apps](apps.md) for full configuration, tool naming, permissions, and SDK v3 authoring; see [Online life](online-life.md) for Bilibili, Xiaohongshu, RSS, YouTube, Music, Voice TTS, and built-in multi-provider web search details.

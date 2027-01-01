@@ -17,9 +17,7 @@ function present(file: string) {
 }
 
 export function assertNoOfflineOperation(path: string) {
-  for (const suffix of [RESTORE_LOCK_SUFFIX, '.identities.lock', '.apps-migrate.lock']) {
-    if (present(path + suffix)) throw new Error(`Another offline operation is already in progress (${path + suffix}).`);
-  }
+  if (present(path + RESTORE_LOCK_SUFFIX)) throw new Error(`Another offline operation is already in progress (${path + RESTORE_LOCK_SUFFIX}).`);
 }
 
 // A short startup lock can disappear between lstat and read. Unknown or
@@ -85,20 +83,11 @@ export function lockDatabase(path: string, operation: 'open' | 'acquire lease'):
     }
     throw error;
   } finally { rmSync(temp); }
-  const release = () => rmSync(lock);
-  try {
-    if (present(path + '.identities.lock') || present(path + '.apps-migrate.lock')) {
-      throw new Error('An offline migration is in progress.');
-    }
-    return release;
-  } catch (error) {
-    release();
-    throw error;
-  }
+  return () => rmSync(lock);
 }
 
-/** Upgrade our existing wx records in place, so even older binaries and
- * migration tools keep seeing a lock throughout publication and after death. */
+/** Upgrade our existing wx records in place, so other processes keep seeing
+ * a lock throughout publication and after death. */
 export function lockRestore(databases: string[]) {
   const releases = new DisposableStack();
   const markers: { path: string; fd: number; assertOwner: () => void }[] = [];
@@ -119,9 +108,6 @@ export function lockRestore(databases: string[]) {
       });
       markers.push({ path, fd, assertOwner });
       writeFileSync(fd, JSON.stringify({ operation: 'restore', phase: 'preflight', pid: process.pid }) + '\n');
-      if (present(db + '.identities.lock') || present(db + '.apps-migrate.lock')) {
-        throw new Error('An offline migration is in progress.');
-      }
     }
   } catch (error) {
     releases.dispose();

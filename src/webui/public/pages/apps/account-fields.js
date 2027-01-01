@@ -10,10 +10,6 @@ const { BotChecks } = await import('../../bot-checks.js' + new URL(import.meta.u
 const ID_TOKEN_RE = /^[0-9]+:[A-Za-z0-9_-]+$/;
 
 export function credentialHint(target, tokenEnv) {
-  if (target.legacySettingsOnly) return t(
-    'This version uses settings.apiKeyEnv. Upgrade to use tokenEnv.',
-    '当前版本只读 settings.apiKeyEnv，升级后才使用顶层名称。',
-  );
   const trimmed = trimCredentialName(tokenEnv);
   if (trimmed && target.effective && trimmed !== target.effective) {
     return t(`App settings take priority. Saving the key updates ${target.effective}.`, `应用设置优先，保存密钥时将写入 ${target.effective}。`);
@@ -98,7 +94,7 @@ export function InstanceCredentialField({
       ${showDefaultBadge && !trimCredentialName(tokenEnv) && target.fallback ? html`<${Badge}>${t('default', '默认')}<//>` : null}
     </div>
     <input id=${id} class="mono" list="apps-secret-names" spellcheck="false" value=${tokenEnv}
-      readOnly=${target.legacySettingsOnly} placeholder=${target.fallback || 'APP_TOKEN'}
+      placeholder=${target.fallback || 'APP_TOKEN'}
       onInput=${event => { draft?.account.clearAuto(); setTokenEnv(event.currentTarget.value); }} />
     ${hint ? html`<div class="field-help warn">${hint}</div>` : null}
     ${effectiveTokenEnv ? html`<${InlineSecretControl}

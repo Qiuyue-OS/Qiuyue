@@ -281,7 +281,7 @@ test('life wakes show when available online activities were last done, other obs
   const f = fixture();
   try {
     f.store.setSetting('lifeEnabled', true);
-    const feeds = f.store.receive(qqEvent({ key: 'tool:feeds', kind: 'adapter:qq_main:get_qzone_feeds', at: Date.parse('2026-10-27T12:00:00Z'), text: '[]', payload: { result: [] } }, f.store), true)!;
+    const feeds = f.store.receive(qqEvent({ key: 'tool:feeds', kind: 'app:qq_main:get_qzone_feeds', at: Date.parse('2026-10-27T12:00:00Z'), text: '[]', payload: { result: [] } }, f.store), true)!;
     const signature = beginAction(f.store, 'signature', "qq_main__set_self_longnick", { longNick: 'Practicing a new song' }, []);
     f.store.finishAction(signature.action.id, 'success', {});
     const status = beginAction(f.store, 'status', "qq_main__set_diy_online_status", { face_id: 1, wording: 'Humming along' }, []);

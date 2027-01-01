@@ -1,4 +1,4 @@
-import { bundled, legacySends, localId } from '#app-management';
+import { bundled, localId, plainSends } from '#app-management';
 import { t } from './lib.js';
 
 // Tool names record intent. Receipts and the outcome of the thought are separate.
@@ -61,5 +61,5 @@ export function actionLabel(name, instances, record) {
 
 export function sendsText(name, instances) {
   const op = appOperation(name, instances);
-  return !!op && Object.hasOwn(legacySends, op.app) && legacySends[op.app].includes(op.operation);
+  return !!op && Object.hasOwn(plainSends, op.app) && plainSends[op.app].includes(op.operation);
 }

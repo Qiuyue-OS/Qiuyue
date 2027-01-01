@@ -13,7 +13,7 @@ import { Overview } from '../src/webui/public/pages/overview.js';
 const live = { connected: true, status: {}, items: [] };
 const overview = {
   config: { valid: true, hash: 'cfg' }, daemon: { running: true, changed: [] }, identityName: 'Fixture',
-  forgetRevision: { dbId: 'db', forgetSeq: 0, lastForgetTraceId: 0 },
+  databaseId: 'db',
   status: { ready: true, paused: false }, activity: {}, counts: {},
   onboarding: { localChatInstalled: true, localChatInstances: [
     { instanceId: 'home', accountId: 'owner', enabled: true, defaultRoom: 'main' },
@@ -70,7 +70,8 @@ function mount(t: TestContext, fetch: (path: string, init: RequestInit) => Respo
 
 test('conversation, X-Ray and feed distinguish the turn limit from explicit silence and model waits', async t => {
   const { chat, root, click, show } = mount(t, path => Response.json(path.startsWith('/api/conversations?') ? list : history));
-  const incoming = { id: 'e:1', type: 'environment', eventKind: 'message', at: 1100, source: room.conversationRef, state: 'processed' };
+  const incoming = { id: 'e:1', type: 'environment', eventKind: 'message', at: 1100, source: room.conversationRef, state: 'processed',
+    text: 'Hello', message: { direction: 'incoming', parts: [{ kind: 'text', text: 'Hello' }] } };
   const snapshot = (outcome: string) => ({ ...live, items: [
     incoming,
     { id: 'run:a', runId: 'a', at: 1200, type: 'run', eventIds: [incoming.id], state: 'done', actionCount: 0, outcome },
@@ -168,7 +169,7 @@ test('a transient poll failure retires the previous reads and composer until bot
   assert.deepEqual(writes, []);
 });
 
-for (const cause of ['database', 'forget', 'config', 'live forget', 'directory revision', 'account', 'room', 'instance', 'revocation']) {
+for (const cause of ['database', 'config', 'directory revision', 'account', 'room', 'instance', 'revocation']) {
   test('a draft cannot cross ' + cause + ' while the overview is stale', async t => {
     const target = { ...room };
     let revision = 'r';
@@ -179,12 +180,8 @@ for (const cause of ['database', 'forget', 'config', 'live forget', 'directory r
     const next = structuredClone(overview);
     const instance = next.onboarding.localChatInstances[0]!;
     await chat(overview, live, true);
-    if (cause === 'database') next.forgetRevision.dbId = 'replaced';
-    if (cause === 'forget') next.forgetRevision.forgetSeq++;
+    if (cause === 'database') next.databaseId = 'replaced';
     if (cause === 'config') next.config.hash = 'new';
-    if (cause === 'live forget') await chat(overview, { ...live, items: [
-      { type: 'system', title: 'memory_forgotten', id: 'trace:71' },
-    ] }, true);
     if (cause === 'directory revision') revision = 'restored';
     if (cause === 'account') instance.accountId = target.accountId = 'new';
     if (cause === 'room') instance.defaultRoom = target.roomId = 'new';
@@ -250,7 +247,7 @@ test('conversation keys stay opaque, a mismatched response cannot open a compose
   assert.equal(root.querySelector('.local-chat-composer, .local-chat-xray-toggle'), null);
 });
 
-for (const cause of ['forget', 'database', 'config', 'live']) {
+for (const cause of ['database', 'config']) {
   test('late history and cursors are discarded across ' + cause, async t => {
     let replaced = false;
     const gate = deferred<Response>();
@@ -267,10 +264,9 @@ for (const cause of ['forget', 'database', 'config', 'live']) {
     assert.equal(paths.at(-1), messagesPath + '&before=older%2Fpage');
     replaced = true;
     const next = structuredClone(overview);
-    if (cause === 'forget') next.forgetRevision.forgetSeq++;
-    if (cause === 'database') next.forgetRevision.dbId = 'replacement';
+    if (cause === 'database') next.databaseId = 'replacement';
     if (cause === 'config') next.config.hash = 'config-2';
-    await chat(next, cause === 'live' ? { ...live, items: [{ id: 'trace:7', type: 'system', title: 'memory_forgotten' }] } : live);
+    await chat(next);
     await act(async () => {
       gate.resolve(Response.json({ ...history, items: [{ ...message, id: 'late', text: 'Stale result' }], hasMore: false }));
       await setImmediate();
@@ -322,18 +318,6 @@ test('a new group uses the selected local account and opens only its returned ke
   assert.equal(root.querySelector('.local-chat-modal, .new-local-group'), null);
 });
 
-test('the legacy Local Chat fallback is offered only when the directory API is absent', async t => {
-  let available = false;
-  const { chat, root, click } = mount(t, path => !available || !path.startsWith('/api/conversations?')
-    ? Response.json({ error: 'do not disclose' }, { status: 404 }) : Response.json(list));
-  await chat();
-  assert.match(root.textContent!, /Open Local Chat/);
-  available = true;
-  await click('.read-notice button');
-  assert.doesNotMatch(root.textContent!, /Open Local Chat|do not disclose/);
-  assert.equal(root.querySelector('.conversation-row, .thread-dock'), null);
-});
-
 test('Now orders plans by profile date, preserves tied commitments and hides outdated private state', async t => {
   const { root, show, click } = mount(t, () => Response.json({ revision: 'r', items: [] }));
   const midnight = Date.parse('2027-01-01T00:00:00+08:00');
@@ -365,8 +349,6 @@ test('Now orders plans by profile date, preserves tied commitments and hides out
   await click('.now-pursuits .now-more');
   assert.match(root.textContent!, /Progress 3/);
   await display({ stale: true });
-  assert.doesNotMatch(root.textContent!, /Current activity|Early plan|promise|Project/);
-  await display({ live: { ...snapshot, items: [{ type: 'system', id: 'trace:7', title: 'memory_forgotten' }] } });
   assert.doesNotMatch(root.textContent!, /Current activity|Early plan|promise|Project/);
   await display({ accessLost: true });
   assert.equal(root.querySelector('.now-page'), null);
@@ -498,7 +480,7 @@ test('an unverified quoted send labels the local excerpt without marking the rep
   assert.equal(root.querySelector('.message-record .verify'), null);
 });
 
-test('quotes, uploads, drawings and voice stay with the selected projection and close across a forget', async t => {
+test('quotes, uploads, drawings and voice stay with the selected projection and close across a restore', async t => {
   const uuid = '12345678-1234-1234-1234-123456789abc';
   const incoming = '/api/apps/home/local-chat/media/' + uuid + '.png';
   const drawing = '/api/gallery/drawing%3A' + uuid + '/image?thumbnail=true';
@@ -513,11 +495,11 @@ test('quotes, uploads, drawings and voice stay with the selected projection and 
       media: [{ kind: 'voice', available: true, url: voice }, { kind: 'drawing', available: true, url: drawing }] },
     { ...message, id: 'pending', delivery: { status: 'unknown' }, media: [{ kind: 'drawing', available: true, url: drawing }] },
   ];
-  let forgotten = false;
+  let restored = false;
   const { chat, root, click, window } = mount(t, path => {
     if (path.startsWith('/api/conversations?')) return Response.json(list);
     const remote = path.includes('/other/');
-    return Response.json({ ...history, conversation: remote ? other : room, items: forgotten ? [] : remote
+    return Response.json({ ...history, conversation: remote ? other : room, items: restored ? [] : remote
       ? [{ ...local[1], replyTo: { id: 'r', text: '' }, media: [
         ...local[1]!.media, { kind: 'image', available: true, url: 'https://example.invalid/secret' },
       ] }] : local });
@@ -534,8 +516,8 @@ test('quotes, uploads, drawings and voice stay with the selected projection and 
   await click('.conversation-row:first-child');
   await click('.local-chat-image');
   assert.ok(window.document.querySelector('.feed-lightbox img'));
-  forgotten = true;
-  await chat({ ...overview, forgetRevision: { ...overview.forgetRevision, forgetSeq: 1 } });
+  restored = true;
+  await chat({ ...overview, databaseId: 'restored' });
   assert.equal(window.document.querySelector('.feed-lightbox, audio, .local-chat-image, .message-quote'), null);
 });
 

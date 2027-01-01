@@ -1,7 +1,6 @@
 import { encodeChatContent } from '../chat-content.js';
-import { bindMessage, projectReceipt, readActionMessage, wrappedQuotes, writeActionMessage, type MessageDispatch } from './messages.js';
+import { bindMessage, projectReceipt, readActionMessage, writeActionMessage, type MessageDispatch } from './messages.js';
 import { receiptReader } from './receipts.js';
-import { stripForgotten } from './quotes.js';
 import type { FailureCategory } from '../attention-health.js';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Action, EnvironmentEvent } from '../domain.js';
@@ -17,19 +16,11 @@ import {
   recordFilter,
 } from './queries.js';
 import { declaredMedia, drawingMedia } from './drawing-provenance.js';
-import { sentMessageIds, withoutForgottenQuotes } from './quotes.js';
 import { actionFingerprint, characters, json, makeId, parse, REST_IDLE_MS, restFollowUpSql, REVIEW_BACKLOG_CAP, REVIEW_LOOKBACK_MS, type StoreNotice } from './schema.js';
 import { dayStartMs, DEFAULT_TIME_ZONE } from '../record-format.js';
 
 // A quick follow-up such as “did that send?” can still be about the same attempt.
 const CHAT_RETRY_WINDOW_MS = 5 * 60_000;
-
-// Older ledgers have no behavior bit. A conversation alone could be moderation.
-// A successful delivery receipt also needs to identify a message in that conversation.
-export function legacyChatDelivery(kind: string, conversation: unknown, status: unknown, result: unknown): boolean {
-  // Preserve the legacy unqualified "send" even on rows without a conversation or receipt ID.
-  return kind === 'send' || Boolean(conversation && status === 'success' && sentMessageIds(result).length);
-}
 
 export interface StoreConversationHost {
   readonly db: DatabaseSync;
@@ -320,13 +311,11 @@ export function readActionDetail(db: DatabaseSync, actionId: string, secrets: re
   const action = readActionById(db, actionId);
   if (!action) return;
   const triggerEventIds = db.prepare('SELECT event_id FROM action_triggers WHERE action_id=? ORDER BY rowid').all(actionId).map(row => String(row.event_id));
-  // A read-only viewer may open an older v2 database before the daemon adds the table.
-  const hasAudit = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_resolutions'").get();
-  const resolutions = hasAudit ? db.prepare('SELECT * FROM action_resolutions WHERE action_id=? ORDER BY resolved_at,rowid').all(actionId).map(row => ({
+  const resolutions = db.prepare('SELECT * FROM action_resolutions WHERE action_id=? ORDER BY resolved_at,rowid').all(actionId).map(row => ({
     id: String(row.id), actionId, beforeStatus: String(row.before_status), afterStatus: String(row.after_status),
     reasonCode: String(row.reason_code), resolvedAt: Number(row.resolved_at), operator: redactActionText(String(row.operator), secrets),
     evidence: redactActionText(String(row.evidence), secrets),
-  })) : [];
+  }));
   const { key: _key, ...visible } = action;
   return {
     action: redactActionRecord(visible, secrets),
@@ -566,21 +555,17 @@ export class ConversationStore {
       if (prior) return { action: readActionRow(prior), fresh: false };
       if (hourlyLimit != null && this.hourlyActions() >= hourlyLimit) throw new Error('The external action rate limit has been reached.');
       const actionId = makeId('a');
-      // The fingerprint keeps the call as made; the ledger keeps it without the words of a forgotten message it quotes.
       const meta = bindMessage(message, conversation);
-      const stripped = meta && stripForgotten(this.db, conversation, meta.instance, args, meta.quotes);
-      const kept = meta ? stripped?.kept ?? args : withoutForgottenQuotes(this.db, conversation, args) ?? args;
       if (meta) {
         chatAction = meta.effect !== 'other';
-        if (stripped) meta.quotes = stripped.remaining;
         writeActionMessage(this.db, actionId, meta);
       }
-      const media = mediaFields ? [...declaredMedia(kept, mediaFields)] : drawingMedia(kept);
+      const media = mediaFields ? [...declaredMedia(args, mediaFields)] : drawingMedia(args);
       this.db.prepare(`INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,
         created_at,conversation,chat_action,media_refs,chat_content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(actionId, key, fingerprint, kind, json(kept), json(sources), 'pending', null, Date.now(), conversation ?? null,
+        .run(actionId, key, fingerprint, kind, json(args), json(sources), 'pending', null, Date.now(), conversation ?? null,
           chatAction === undefined ? null : Number(chatAction), mediaFields ? json(media) : null,
-          meta?.effect === 'send' && !stripped ? encodeChatContent(message?.content, 'outgoing') : null);
+          meta?.effect === 'send' ? encodeChatContent(message?.content, 'outgoing') : null);
       for (const work of media) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(actionId, work);
       for (const trigger of triggers) this.db.prepare('INSERT OR IGNORE INTO action_triggers VALUES (?,?)').run(actionId, trigger);
       const action = readActionRow(this.db.prepare('SELECT * FROM actions WHERE id=?').get(actionId)!);
@@ -589,24 +574,20 @@ export class ConversationStore {
   }
 
   /** A wrapper can discover its actual delivery operation only immediately before dispatch. */
-  markChatDispatch(actionId: string, binding?: MessageDispatch, chat?: string, params?: Record<string, unknown>) {
+  markChatDispatch(actionId: string, binding?: MessageDispatch, chat?: string) {
     if (!binding) {
       this.db.prepare("UPDATE actions SET chat_action=1 WHERE id=? AND status='pending'").run(actionId);
       return;
     }
     this.host.transaction(() => {
-      const row = this.db.prepare("SELECT args,conversation FROM actions WHERE id=? AND status='pending' AND coalesce(json_extract(result,'$.redacted'),0)=0").get(actionId);
+      const row = this.db.prepare("SELECT conversation FROM actions WHERE id=? AND status='pending' AND coalesce(json_extract(result,'$.redacted'),0)=0").get(actionId);
       if (!row) throw new Error('Message dispatch is no longer pending.');
       const conversation = chat ?? (row.conversation == null ? undefined : String(row.conversation));
       const metadata = bindMessage(binding, conversation)!;
-      const args = parse<Record<string, unknown>>(row.args);
-      metadata.quotes = wrappedQuotes(metadata.quotes, params, args);
-      const stripped = stripForgotten(this.db, conversation, metadata.instance, args, metadata.quotes);
-      if (stripped) metadata.quotes = stripped.remaining;
       writeActionMessage(this.db, actionId, metadata);
-      this.db.prepare('UPDATE actions SET chat_action=?,conversation=?,args=?,chat_content=? WHERE id=?')
-        .run(Number(metadata.effect !== 'other'), conversation ?? null, stripped ? json(stripped.kept) : row.args!,
-          metadata.effect === 'send' && !stripped ? encodeChatContent(binding.content, 'outgoing') : null, actionId);
+      this.db.prepare('UPDATE actions SET chat_action=?,conversation=?,chat_content=? WHERE id=?')
+        .run(Number(metadata.effect !== 'other'), conversation ?? null,
+          metadata.effect === 'send' ? encodeChatContent(binding.content, 'outgoing') : null, actionId);
     });
   }
 
@@ -615,7 +596,7 @@ export class ConversationStore {
     let receipt: ReturnType<typeof projectReceipt> | undefined;
     try { if (binding && status !== 'failed') receipt = projectReceipt(binding, result); }
     catch {
-      // Do not store a potentially unredactable copy if its projection failed.
+      // A result whose receipt cannot be projected is not kept.
       result = { redacted: true };
       this.host.log('app_error', { instance: binding?.instance, message: 'Invalid message receipt projection.' });
     }
@@ -625,22 +606,15 @@ export class ConversationStore {
 
   private commitOutcome(actionId: string, status: Action['status'], result: unknown, conversation?: string,
     binding?: MessageDispatch, receipt?: ReturnType<typeof projectReceipt>) {
-    const existing = this.db.prepare('SELECT args,result,conversation FROM actions WHERE id=?').get(actionId);
+    const existing = this.db.prepare('SELECT result,conversation FROM actions WHERE id=?').get(actionId);
     const redacted = existing?.result && parse<{ redacted?: boolean }>(existing.result)?.redacted;
     const chat = conversation ?? (existing?.conversation == null ? undefined : String(existing.conversation));
     const saved = readActionMessage(this.db, actionId);
     const meta = binding ? bindMessage(binding, chat) : saved;
-    let kept: unknown = redacted ? { redacted: true } : result;
+    const kept: unknown = redacted ? { redacted: true } : result;
     if (meta && !redacted) {
       meta.quotes = saved?.quotes ?? [];
-      if (receipt) {
-        const stripped = stripForgotten(this.db, chat, meta.instance, result, receipt.quotes);
-        if (stripped) kept = stripped.kept;
-        meta.resultQuotes = stripped?.remaining ?? receipt.quotes;
-        meta.ids = [...(receipt.ids ?? [])];
-      }
-    } else if (!redacted) {
-      kept = withoutForgottenQuotes(this.db, chat, result, existing ? parse<unknown>(existing.args) : undefined) ?? result;
+      if (receipt) meta.ids = [...(receipt.ids ?? [])];
     }
     // A late callback must not overwrite an audited resolution.
     const updated = this.db.prepare(`UPDATE actions SET status=?,result=?,conversation=coalesce(?,conversation)
@@ -654,8 +628,7 @@ export class ConversationStore {
     const action = this.actionById(actionId);
     // Only renew an existing interruption. Saying goodnight cannot undo resume_rest,
     // whichever tool ran first. Unknown outcomes and administrative actions do not count.
-    if (!redacted && status === 'success' && action?.conversation
-      && (action.chatAction ?? legacyChatDelivery(action.kind, action.conversation, status, kept))) {
+    if (!redacted && status === 'success' && action?.conversation && action.chatAction) {
       // Debounce or inference can outlast the deadline even for an on-time follow-up.
       this.db.prepare(`UPDATE rest_attention SET expires_at=? WHERE conversation=?
         AND (expires_at>? OR EXISTS (

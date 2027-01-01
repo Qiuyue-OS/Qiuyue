@@ -19,10 +19,9 @@ export function effectivePresentation(manifest: AppManifest): AppChatPresentatio
 // A preview belongs to one projected room and one retained history. Never copy
 // signed download URLs into the browser or retain them in a preview cache.
 const signingKey = randomBytes(32);
-type ForgetRevision = { dbId: string; forgetSeq: number; lastForgetTraceId: number };
 
-export function imageScope(configHash: string | undefined, history: ForgetRevision) {
-  return JSON.stringify([configHash, history.dbId, history.forgetSeq, history.lastForgetTraceId]);
+export function imageScope(configHash: string | undefined, dbId: string) {
+  return JSON.stringify([configHash, dbId]);
 }
 
 function imagePath(scope: string, key: string, rules: AppChatPresentation, ref: string, url: string, eventId?: string) {

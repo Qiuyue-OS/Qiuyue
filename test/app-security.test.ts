@@ -304,10 +304,10 @@ test('permissions.history = "self" isolates events, conversations, and legacySet
   // Conversation scoping on raw conversation refs
   assert.equal(ctxA.history.messageById('chat:100:group:g1', '101')?.text, 'hello from A');
   assert.equal(ctxA.history.messageById('chat:200:group:g2', '202'), undefined);
-  assert.equal(ctxA.history.latestConversationMessage('chat:100:group:g1'), 101);
-  assert.equal(ctxA.history.latestConversationMessage('chat:200:group:g2'), undefined);
+  assert.equal(ctxA.history.latestMessageId('chat:100:group:g1'), '101');
+  assert.equal(ctxA.history.latestMessageId('chat:200:group:g2'), undefined);
   assert.equal(ctxSingleton.history.messageById('chat:100:group:g1', '101'), undefined);
-  assert.equal(ctxSingleton.history.latestConversationMessage('chat:100:group:g1'), undefined);
+  assert.equal(ctxSingleton.history.latestMessageId('chat:100:group:g1'), undefined);
 
   // legacySetting scoping
   store.setSetting('app:chat_a:own', { v: 1 });

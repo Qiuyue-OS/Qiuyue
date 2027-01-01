@@ -29,7 +29,7 @@ cp -R output/apps/music/. apps/music/
 cp -R output/apps/voice-tts/. apps/voice-tts/
 ```
 
-产物位于 `output/apps/<id>/`，每个目录包含 `index.mjs`、`app.json` 与 `catalog.json`，不依赖源码目录或其他应用。从旧版配置升级的用户请先按[停机迁移说明](apps.zh.md#offline-migration)执行 `apps migrate` 并重编主程序与外部应用。此后安装或更新这些应用包只需重新运行 `npm run app:install -- <id>`（或替换 `apps/<id>/`）并热重载，不必改动或重编译主程序。
+产物位于 `output/apps/<id>/`，每个目录包含 `index.mjs`、`app.json` 与 `catalog.json`，不依赖源码目录或其他应用。此后安装或更新这些应用包只需重新运行 `npm run app:install -- <id>`（或替换 `apps/<id>/`）并热重载，不必改动或重编译主程序。
 
 在管理网页的「应用 → 应用与账号」点击 **「+ 添加实例」**，选择 **B 站**、**小红书**、**RSS**、**YouTube**、**音乐与歌词** 或 **自定义语音合成**，填写实例 ID（如 `bili_main`、`bili_alt`、`xhs_main`、`rss_main`、`yt_main`、`music_main`、`voice_main`）、所需的凭据名与设置，保存后点击对应实例的「热重载」即可。也可以直接在 `config.json` 的 `apps` 中配置（同一平台支持同时配置多个独立账号或端点实例）：
 
@@ -119,7 +119,7 @@ npm run dev -- apps reload all --config config.json
 - `channels` 默认为 `[]`，最多添加 50 个频道 ID，格式为 `UC` 后接 22 个英文字母、数字、连字符或下划线，可选填标题。`yt_main__browse` 读取各频道的公开 Atom 源 `https://www.youtube.com/feeds/videos.xml?channel_id=<id>`。传入 `query` 时改用 [Data API 搜索](https://developers.google.com/youtube/v3/docs/search/list)，需要密钥。
 - `yt_main__read` 接受 11 位视频 `id` 或 YouTube 观看页（含移动版）、Shorts、`youtu.be` 的 `url`，读取公开元数据、简介、可用章节和带时间戳的字幕。优先选择人工字幕。`preferredCaptionLangs` 最多接受 8 个语言代码，默认值见示例。每次最多读 80 行或约 10,000 字，再次调用续读，传 `restart: true` 可重读。没有可用字幕时会给出警告，字幕进度保持未完成。观看页要求登录时，应用会尝试获取公开的 oEmbed 元数据。如沿用缓存的简介预览，`descriptionSource` 会标为 `cached-preview`。
 - 如需搜索或每次阅读时获取最多 8 条[公开热评](https://developers.google.com/youtube/v3/docs/commentThreads/list)，将 YouTube Data API v3 密钥存入「模型与密钥」或守护进程的环境变量，然后重载实例。`apiKeyEnv` 只填写凭据名。传 `comments: false` 可跳过评论。评论获取失败不影响其余阅读结果。
-- YouTube 1.0.2 的搜索和评论先使用实例顶层 `tokenEnv`，省略时读 `settings.apiKeyEnv`（默认 `YOUTUBE_API_KEY`）。旧包只读后者，升级前请核对已保存的顶层名称。指定的密钥缺失时不会尝试其他密钥，浏览公开频道无需密钥。
+- YouTube 的搜索和评论先使用实例顶层 `tokenEnv`，省略时读 `settings.apiKeyEnv`（默认 `YOUTUBE_API_KEY`）。指定的密钥缺失时不会尝试其他密钥，浏览公开频道无需密钥。
 - 阅读文字无法看到视频画面或听到声音。可用 `view_event_image` 查看封面。视频播放默认关闭。如需分段观看，请自行安装 `yt-dlp` 和 `ffmpeg` 并确保守护进程的 `PATH` 能找到它们，设置 `enableYtDlp: true` 后重载。详见[观看视频](#观看视频)。
 
 #### 本地记录、分享与请求限制
@@ -170,7 +170,7 @@ B 站、小红书和 YouTube 的阅读结果都把视频记为该来源的第 0 
 
 - **公开检索与歌词**：默认使用 iTunes Search API（`itunes.apple.com`）搜索歌曲与歌手，并通过开源公共歌词库 LRCLIB（`lrclib.net`）读取纯文本与带时间戳的歌词；如运营者在实例设置中填写 `customApiBaseUrl`（如自托管 NetEaseCloudMusicApi，不跟随重定向），也支持按 `source: "netease"` 检索和读取网易云歌词与链接，可选通过实例 `tokenEnv`（或 `settings.apiKeyEnv`，默认 `MUSIC_API_TOKEN`）附带 Bearer 鉴权。
 - **30 秒音频试听（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)）**：`music_main__read` 将歌曲元数据、歌词、封面地址与可用试听信息记为带 `sourceId` 的阅读经历，并通过 `ctx.media` 将 30 秒试听音频暴露为 `audio 0`。支持音频输入的模型可调用 `view_event_media(id: sourceId, index: 0)` 亲自试听 30 秒片段（不支持音频的模型会直接说明且不下载音频）；音频试听地址严格限制在白名单域名并经宿主 `publicFetch` 拉取。提示与返回结构明确区分「看歌词 / 听 30 秒试听」与「听完整首歌」。封面图可通过 `view_event_image` 查看。
-- **本地记录与跨平台分享**：`music_main__history`（复盘可读）和 `music_main__keep` 仅维护该实例本地的听歌与收藏缓存（最多 200 条普通记录 + 100 条本地收藏，不修改外部音乐账号）。当存在放行发消息权限的 Discord、Telegram 或 QQ 实例时，应用通过 `call.apps.*` 提供 `music_main__share`，以单条独立消息发送歌曲名、歌手和规范链接（支持 `channel_id`、`chat_id`、`group_id` 或 `user_id`），遵守 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
+- **本地记录与跨平台分享**：`music_main__history`（复盘可读）和 `music_main__keep` 仅维护该实例本地的听歌与收藏缓存（最多 200 条普通记录 + 100 条本地收藏，不修改外部音乐账号）。当有聊天实例放行 `messaging.sendLink` 时，应用提供 `music_main__share`，把歌曲名、歌手和规范链接作为单条独立消息发到 `conversation` 指定的会话，遵守 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
 
 ### 内置多后端联网搜索（`web-search`）与网页正文提取
 
@@ -187,13 +187,13 @@ B 站、小红书和 YouTube 的阅读结果都把视频记为该来源的第 0 
 
 - **端点与安全**：配置 `baseUrl`、`model`、`voice`、`format`（`mp3` / `ogg` / `wav`）、`speed` 与实例 `tokenEnv`（或 `settings.apiKeyEnv`，默认 `VOICE_TTS_API_KEY`，无需鉴权的本地网关可留空凭据值）。`allowLocalBaseUrl` 默认 `false`（仅允许公网 IP 防止 SSRF）；对接本机或局域网自建网关时显式开启。内置 UTC 每日合成上限（`requestsPerDay`，默认 60）与音频魔数校验。
 - **异步合成与先听再发**：`voice_main__speak` 立即返回 `voice:<uuid>` 并在后台调用 TTS 接口，完成后以 `ready` 观察事件返回并将音频持久保存在该实例专属目录 `data/apps/<instanceId>/` 中。应用通过 `ctx.media` 将合成片段暴露给宿主，支持音频输入的模型可先用 `view_event_media` 试听效果，再自行决定是否发送或仅留存本地。
-- **语音库与跨平台发送**：`voice_main__library`（只读、复盘可读）按关键词或音色检索最多 500 条本地语音片段及其发送历史；`voice_main__send` 通过统一 `call.apps.*` 查找可用的 Discord、Telegram 或 QQ 实例，将已保存的 `voice:<uuid>` 发到指定 Discord 频道（`channel_id`）、Telegram 聊天（`chat_id`，含话题 `message_thread_id` 与说明 `caption`）或 QQ 群/好友（`group_id` / `user_id`），遵循统一动作账本与 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
+- **语音库与跨平台发送**：`voice_main__library`（只读、复盘可读）按关键词或音色检索最多 500 条本地语音片段及其发送历史；`voice_main__send` 查找放行 `messaging.sendVoice` 的聊天实例，将已保存的 `voice:<uuid>`（可附说明 `caption`）发到 `conversation` 指定的会话，遵循统一动作账本与 [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) 未知结果语义。
 
 ## 工具与连续性
 
 六个外部应用均声明了静态 `catalog.json` 并在运行时使用简洁的 bare 操作名，由宿主按 `<instanceId>__<op>` 统一加上实例前缀（例如 `bili_main__browse`、`bili_alt__like`、`xhs_main__read`、`music_main__search`、`voice_main__speak`）。每个实例的 `tools.allow` / `tools.deny` 使用 bare 操作名（如在 `bili_alt` 上设置 `"deny": ["like"]`），可在 WebUI 统一的「接口权限」面板中直接勾选。
 
-B 站与小红书核心操作如下（只要存在放行发消息权限的 Discord、Telegram 或 QQ 实例即提供 `share`）：
+B 站与小红书核心操作如下（只要有聊天实例放行 `messaging.sendLink` 即提供 `share`，用 `conversation` 指定目标会话）：
 
 | Bare 操作 | 示例工具名 | 行为 |
 | --- | --- | --- |
@@ -203,12 +203,12 @@ B 站与小红书核心操作如下（只要存在放行发消息权限的 Disco
 | `history` | `bili_main__history` / `xhs_main__history` | 查看本地阅读缓存或 `savedOnly: true` 的收藏缓存，包含原阅读来源及进度；不是平台完整收藏列表 |
 | `keep` | `bili_main__keep` / `xhs_main__keep` | 用 ID 在已登录的平台账号上收藏（`saved: true`）或取消收藏（`saved: false`）；备注只保存在本地 |
 | `like` | `bili_main__like` / `xhs_main__like` | 用已发现或阅读的 ID 在平台账号上点赞（`liked: true`）或取消点赞（`liked: false`）；先查询远端状态，状态已符合时不重复提交 |
-| `share` | `bili_main__share` | 通过 `call.apps.*` 将 B 站视频作为独立规范链接发送到 Discord、Telegram 或 QQ（若目标 QQ 实例放行了 `get_mini_app_ark`，则优先签发小程序 `json` 卡片） |
-| `share` | `xhs_main__share` | 通过 `call.apps.*` 把小红书笔记的分享链接单独作为一条消息发到 Discord、Telegram 或 QQ，链接带上浏览时私下保存的访问令牌；整体记录为单条带对话归属的动作 |
+| `share` | `bili_main__share` | 经由会话所属的聊天应用，将 B 站视频作为独立规范链接发出（若目标 QQ 实例放行了 `get_mini_app_ark`，则优先签发小程序 `json` 卡片） |
+| `share` | `xhs_main__share` | 经由会话所属的聊天应用，把小红书笔记的分享链接单独作为一条消息发出，链接带上浏览时私下保存的访问令牌；整体记录为单条带对话归属的动作 |
 
 此外，`music` 暴露 `search`、`read`、`history`、`keep`、`share`（如 `music_main__search`）；`voice-tts` 暴露 `speak`、`library`、`send`（如 `voice_main__speak`）。
 
-发现与阅读使用现有经历记录。阅读位置、上次确认的点赞／收藏状态和意图通过 `ctx.storage` 保存在同一 SQLite 的实例专属命名空间 `app:<instanceId>:*` 中，跨重载、重启保留（从旧版迁移时 `apps migrate` 会自动将原有 `plugin:*` 键搬迁到对应实例下）。历史缓存最多 200 条普通记录和 100 条收藏记录；超出时淘汰较旧缓存，不会取消平台点赞或收藏。`platformFavorite` 和 `platformLike` 分别表示上次确认的收藏、点赞状态与时间；在手机等其他客户端的改动不会自动同步到本地列表。收藏筛选只使用 `platformFavorite.saved`，点赞不会自动收藏，也不表示已阅读。`*_history`（如 `bili_main__history`）是导航数据，个人备注不是新的外部证据；记录中的原始 `sourceId` 仍遵循系统的经历保留策略。
+发现与阅读使用现有经历记录。阅读位置、上次确认的点赞／收藏状态和意图通过 `ctx.storage` 保存在同一 SQLite 的实例专属命名空间 `app:<instanceId>:*` 中，跨重载、重启保留。历史缓存最多 200 条普通记录和 100 条收藏记录；超出时淘汰较旧缓存，不会取消平台点赞或收藏。`platformFavorite` 和 `platformLike` 分别表示上次确认的收藏、点赞状态与时间；在手机等其他客户端的改动不会自动同步到本地列表。收藏筛选只使用 `platformFavorite.saved`，点赞不会自动收藏，也不表示已阅读。`*_history`（如 `bili_main__history`）是导航数据，个人备注不是新的外部证据；记录中的原始 `sourceId` 仍遵循系统的经历保留策略。
 
 例如先从 `bili_main__browse` / `xhs_main__browse` 获取 ID，再调用 `bili_main__like({"id":"<BV号>","liked":true})` 或 `xhs_main__like({"id":"<笔记ID>","liked":true})`；取消时将 `liked` 设为 `false`。多账号并存时，各实例互相独立，例如 `bili_alt__like` 操作的是副号凭据对应的账号，且可由 `bili_alt` 自身的 `tools.deny` 单独限制。
 

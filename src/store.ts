@@ -43,7 +43,6 @@ import {
 import { readActionRow, readEvent, readEventRow, readRestUntil, watchMatchedIds } from './store/queries.js';
 import { databaseGuard, lockDatabase } from './store/database-lock.js';
 import { databaseIdentity } from './store/drawing-files.js';
-import { admitted, isMessageForgotten } from './store/quotes.js';
 import { MemoryStore, type MemoryUse, type RecallMeta } from './store/memory.js';
 import type { FadingConfig } from './memory-strength.js';
 import { ConversationStore, readQuarantinedEvents, type ActionResolutionInput, type UnknownActionQuery } from './store/conversations.js';
@@ -65,7 +64,6 @@ export {
 };
 
 const daemonBusy = 'This digital life already has a daemon. A second instance cannot start.';
-const leaseVersion = 2;
 export const DATABASE_LEASE_SUFFIX = '.lease.sqlite';
 const leaseBusy = (error: unknown) => (error as { errcode?: number }).errcode === 5; // SQLITE_BUSY
 
@@ -73,59 +71,6 @@ function leasePath(file: string): string {
   // A fresh restore has to lock the future database path before the file exists.
   const target = statSync(file, { throwIfNoEntry: false }) ? realpathSync(file) : resolve(file);
   return target + DATABASE_LEASE_SUFFIX;
-}
-
-const beginLegacyProbe = 'PRAGMA busy_timeout=150; PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;';
-
-// Only v2 and later make the separate lease lock authoritative. ESRCH can
-// mean a different PID namespace, so a legacy PID still needs a WAL probe.
-function legacyLeaseToVerify(db: DatabaseSync, busy: (pid: number) => string, immutable = false): number | undefined {
-  const row = db.prepare("SELECT value FROM settings WHERE key='daemon'").get();
-  if (!row) return;
-  let lease: { pid?: unknown; leaseVersion?: unknown } | null;
-  try { lease = parse(row.value); }
-  catch { throw new Error('Invalid daemon lease in database.'); }
-  const pid = lease?.pid;
-  const version = lease?.leaseVersion;
-  if (typeof pid !== 'number' || !Number.isSafeInteger(pid) || pid <= 0
-    || (version !== undefined && (typeof version !== 'number' || !Number.isSafeInteger(version)))) {
-    throw new Error('Invalid daemon lease in database.');
-  }
-  if (typeof version === 'number' && version >= leaseVersion) return;
-  let invisible = false;
-  try { process.kill(pid, 0); }
-  catch (error) { invisible = (error as NodeJS.ErrnoException).code === 'ESRCH'; }
-  if (!invisible) throw new Error(busy(pid));
-  if (db.location() === null) return; // An in-memory database cannot be shared across processes.
-
-  // Only in WAL mode does an idle legacy daemon keep a shared lock for the
-  // lifetime of its connection, making exclusive access proof that it exited.
-  if (!immutable && db.prepare('PRAGMA journal_mode').get()?.journal_mode !== 'wal') {
-    throw new Error(`${busy(pid)} Cannot verify an idle legacy daemon outside WAL mode.`);
-  }
-  return pid;
-}
-
-function beginLegacyUpgrade(db: DatabaseSync): (committed: boolean) => void {
-  if (db.isTransaction) throw new Error(daemonBusy);
-  try { db.exec(beginLegacyProbe); }
-  catch (error) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    db.exec('PRAGMA locking_mode=NORMAL; PRAGMA busy_timeout=5000;');
-    throw new Error(daemonBusy, { cause: error });
-  }
-  return committed => {
-    // NORMAL alone leaves the exclusive WAL lock held until the next
-    // transaction. On rollback, release it without touching the old lease.
-    try {
-      db.exec('PRAGMA locking_mode=NORMAL; BEGIN IMMEDIATE;');
-      if (committed) db.exec("UPDATE settings SET value=value WHERE key='daemon'");
-      db.exec('COMMIT');
-    } finally {
-      if (db.isTransaction) db.exec('ROLLBACK');
-      db.exec('PRAGMA busy_timeout=5000;');
-    }
-  };
 }
 
 // Keep the OS lock on a separate database so readers of the life database can
@@ -169,60 +114,27 @@ export function assertLeaseLockFree(file: string) {
 }
 
 // SQLite can create -wal and -shm on a read-only open of a clean WAL database.
-// Only use immutable for a closed snapshot without sidecars. Never ignore WAL
-// frames, and never use this connection as evidence of legacy lease ownership.
+// Only use immutable for a closed snapshot without sidecars. Never ignore WAL frames.
 export function offlineReadPath(file: string) {
   return ['-wal', '-shm', '-journal'].some(suffix => statSync(file + suffix, { throwIfNoEntry: false }))
     ? file : pathToFileURL(file).href + '?immutable=1';
 }
 
-/** Check both protocols before offline replacement, even if the life database is missing or corrupt. */
-export function checkDatabaseDaemonLease(file: string, options: { readOnly?: boolean } = {}): void {
+/** Check before offline replacement: no daemon holds the lease lock, and the life
+ * database, if present, can be read along with its daemon record. */
+export function checkDatabaseDaemonLease(file: string): void {
   assertLeaseLockFree(file);
   if (!statSync(file, { throwIfNoEntry: false })) return;
-  const busy = (pid: number) => `Stop the daemon (PID ${pid}) before restoring a snapshot.`;
-  let pid: number | undefined;
-  const source = offlineReadPath(file);
-  const db = new DatabaseSync(source, { readOnly: true });
+  const db = new DatabaseSync(offlineReadPath(file), { readOnly: true });
   try {
     db.exec('PRAGMA busy_timeout=2000');
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
-    pid = legacyLeaseToVerify(db, busy, source !== file);
+    const row = db.prepare("SELECT value FROM settings WHERE key='daemon'").get();
+    if (!row) return;
+    let pid: unknown;
+    try { pid = parse<{ pid?: unknown } | null>(row.value)?.pid; } catch { /* reported below */ }
+    if (!Number.isSafeInteger(pid) || (pid as number) <= 0) throw new Error('Invalid daemon lease in database.');
   } finally { db.close(); }
-  if (pid === undefined) return;
-
-  // The management page must never take a write lock to disambiguate a legacy PID.
-  if (options.readOnly) throw new Error(busy(pid));
-
-  // Close our own reader first. A failed probe must never be mistaken for
-  // recoverable database corruption or create the v2 lock during a preview.
-  let probe: DatabaseSync | undefined;
-  let reader: DatabaseSync | undefined;
-  let wal: boolean;
-  try {
-    const preserveWal = statSync(file + '-wal', { throwIfNoEntry: false });
-    probe = new DatabaseSync(file);
-    // Enter normal WAL mode first so EXCLUSIVE can be downgraded. Starting
-    // in exclusive mode would give the probe a private WAL index instead.
-    if (preserveWal) probe.exec('PRAGMA schema_version');
-    probe.exec(beginLegacyProbe);
-    // immutable connections report DELETE regardless of the real journal mode.
-    wal = probe.prepare('PRAGMA journal_mode').get()?.journal_mode === 'wal';
-    probe.exec('ROLLBACK');
-    if (wal && preserveWal) {
-      // Even a rolled-back probe can checkpoint and delete a crashed
-      // writer's WAL on close. Keep a read-only connection until it exits.
-      probe.exec('PRAGMA locking_mode=NORMAL; PRAGMA schema_version');
-      reader = new DatabaseSync(file, { readOnly: true });
-      reader.exec('PRAGMA schema_version');
-    }
-  } catch (error) {
-    if (leaseBusy(error)) throw new Error(busy(pid), { cause: error });
-    throw new Error(`Cannot verify the legacy daemon lease (PID ${pid}) at "${file}".`, { cause: error });
-  } finally {
-    try { probe?.close(); } finally { reader?.close(); }
-  }
-  if (!wal) throw new Error(`${busy(pid)} Cannot verify an idle legacy daemon outside WAL mode.`);
 }
 
 /** Only the first two distinct quarantines are needed to detect a shared failure. */
@@ -265,7 +177,6 @@ export class Store {
     });
   }
   close() { try { this.releaseDaemon?.(); } finally { this.db.close(); } }
-  isMessageForgotten(chat: string, id: string, instance?: string) { return isMessageForgotten(this.db, chat, id, instance); }
   bindPlatformAccount(instance: string, identity: PlatformIdentity) {
     this.transaction(() => {
       const accounts = this.setting<Record<string, PlatformIdentity>>('platformAccounts', {});
@@ -276,12 +187,9 @@ export class Store {
   }
   transaction<T>(work: () => T): T {
     this.db.exec('BEGIN IMMEDIATE');
-    return this.commitTransaction(work);
-  }
-  private commitTransaction<T>(work: () => T, unlock?: (committed: boolean) => void): T {
     const start = this.notices.length;
     let value: T;
-    let committed: StoreNotice[] | undefined;
+    let committed: StoreNotice[];
     try {
       value = work();
       this.db.exec('COMMIT');
@@ -290,7 +198,7 @@ export class Store {
       this.notices.length = start;
       if (this.db.isTransaction) this.db.exec('ROLLBACK');
       throw error;
-    } finally { unlock?.(committed !== undefined); }
+    }
     for (const notice of committed) this.notify(notice);
     return value;
   }
@@ -341,19 +249,7 @@ export class Store {
     // Set the in-process guard before the transaction notifies subscribers.
     this.releaseDaemon = release;
     try {
-      const check = () => legacyLeaseToVerify(this.db, () => daemonBusy);
-      const legacyPid = check();
-      const claim = () => {
-        // Recheck under the write lock. Never upgrade a newly appeared v1
-        // lease in an ordinary transaction without proving exclusive access.
-        if (check() !== legacyPid) throw new Error(daemonBusy);
-        this.setSetting('daemon', { leaseVersion, pid: process.pid, owner, startedAt: Date.now() });
-      };
-      if (legacyPid === undefined) this.transaction(claim);
-      else {
-        const unlock = beginLegacyUpgrade(this.db);
-        this.commitTransaction(claim, unlock);
-      }
+      this.transaction(() => this.setSetting('daemon', { pid: process.pid, owner, startedAt: Date.now() }));
       return release;
     } catch (error) {
       this.releaseDaemon = undefined;
@@ -456,11 +352,7 @@ export class Store {
     if ((input.kind === 'message' || input.kind.startsWith('notice:') || input.kind.startsWith('request:')) && !input.source) throw new Error('Platform events require a canonical source.');
     processed ||= isHeartbeat(input.kind) || input.source?.attention === 'transport';
     if (this.db.prepare('SELECT 1 FROM tombstones WHERE source_key=?').get(input.key)) return;
-    // Honor deletion markers written by earlier releases, including embedded copies (ADR-0042).
-    const kept = admitted(this.db, input);
-    if (!kept) return;
-    const display = kept === input ? encodeChatContent(content, 'incoming') : null;
-    input = kept;
+    const display = encodeChatContent(content, 'incoming');
     const eventId = makeId('e'); const receivedAt = Date.now();
     const result = this.db.prepare('INSERT OR IGNORE INTO events(id,source_key,kind,at,text,payload,status,received_at,addressed,source,conversation_ref,actor_ref,ambient_flag,chat_content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(eventId, input.key, input.kind, input.at, input.text, json(input.payload), processed ? 'processed' : 'pending', receivedAt, Number(input.source?.addressed ?? false), input.source ? json(input.source) : null, input.source?.conversation ?? null, input.source?.actor ?? null, Number(input.source?.attention === 'ambient'), display);
     if (!result.changes) return;
@@ -638,8 +530,6 @@ export class Store {
   releaseClaims() { const ids = this.db.prepare("SELECT id FROM events WHERE status='processing'").all().map(row => String(row.id)); this.db.prepare("UPDATE events SET status='pending',batch_id=NULL WHERE status='processing'").run(); this.notifyEvents(ids); }
   recover() {
     this.transaction(() => {
-      // Transport events queued by older versions must not wake the model or advance reflection counters.
-      this.db.prepare(`UPDATE events SET status='processed',batch_id=NULL WHERE status IN ('pending','processing') AND ${transportEventSql}`).run();
       this.releaseClaims();
       const pending = this.db.prepare("SELECT id FROM actions WHERE status='pending'").all();
       this.db.prepare("UPDATE actions SET status='unknown',result=CASE WHEN json_extract(result,'$.redacted')=1 THEN result ELSE ? END WHERE status='pending'").run(json({ reason: 'Process interrupted; the remote outcome is unconfirmed' }));
@@ -877,7 +767,6 @@ export class Store {
   retireMemory(id: string): Memory { return this.memories.changeMemory(id, 'retire'); }
   weakenMemory(id: string): Memory { return this.memories.changeMemory(id, 'weaken'); }
   restoreMemory(id: string): Memory { return this.memories.changeMemory(id, 'restore'); }
-  splitDevelopment(entryChars: number): number { return this.memories.splitDevelopment(entryChars); }
   search(query: string, limit = 8, subjects: string[] = [], historical = false): Memory[] { return this.memories.search(query, limit, subjects, historical); }
   noteRecalled(how: 'spontaneous' | 'deliberate', memories: { id: string; similarity?: number }[], detail: { runId?: string; reviewing?: boolean } = {}) { return this.memories.noteRecalled(how, memories, detail); }
   recalls(memoryId: string) { return this.memories.recalls(memoryId); }
@@ -927,7 +816,6 @@ export class Store {
   latestSender(person: string) { return this.conversations.latestSender(person); }
   latestActorName(person: string) { return this.conversations.latestActorName(person); }
   conversationName(conversation: string) { return this.conversations.conversationName(conversation); }
-  groupName(conversation: string) { return this.conversations.conversationName(conversation); }
   action(row: Record<string, any>): Action { return readActionRow(row); }
   actions(limit = 20): Action[] { return this.conversations.actions(limit); }
   actionById(actionId: string): Action | undefined { return this.conversations.actionById(actionId); }

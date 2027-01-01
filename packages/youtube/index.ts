@@ -246,7 +246,7 @@ async function locateVideo(id: string, seconds: number | undefined, settings: Se
 
 function youtubeClient(ctx: AppContext, settings: Settings) {
   const apiKeyEnv = ctx.tokenEnv ?? settings.apiKeyEnv;
-  const quota = ctx.quota?.('requests', {
+  const quota = ctx.quota('requests', {
     limit: settings.requestsPerDay, windowMs: 86_400_000, minGapMs: settings.requestGapMs, cooldownMs: settings.cooldownMs,
   });
   async function get(url: string, maxBytes: number, signal: AbortSignal, headers?: Record<string, string>) {
@@ -428,7 +428,6 @@ export function setup(ctx: AppContext) {
     return retained;
   }
   ctx.onStart(() => { entries(); });
-  ctx.history.subscribeForgotten?.(entries);
 
   ctx.tool({
     ...operation('browse'), experienceKind: 'discovery',
@@ -499,7 +498,7 @@ export function setup(ctx: AppContext) {
     return { items, total: filtered.length, nextOffset: offset + items.length < filtered.length ? offset + items.length : null };
   }
   ctx.tool({ ...operation('history'), execute: args => history(args) });
-  ctx.manage?.('view', (args): AppDeclarativeViewData => {
+  ctx.manage('view', (args): AppDeclarativeViewData => {
     const { items, total } = history({ limit: 50, ...args });
     return { total, items: items.map(item => ({
       id: item.id, title: item.title, subtitle: item.channel, url: item.url, mediaRef: item.cover,
@@ -526,14 +525,13 @@ export function setup(ctx: AppContext) {
   });
   ctx.tool({
     ...operation('share'), experienceKind: 'share', stale: true,
-    available: apps => !!apps.providers?.('messaging.sendLink').length,
+    available: apps => apps.providers('messaging.sendLink').length > 0,
     chatTarget: (args, apps) => chatShareChat(apps, args),
     async execute(args, call) {
       const id = videoId(args), url = watch(id);
       const entry = entries().find(item => item.id === id);
       const sourceIds = entry ? entrySources(entry) : [];
       const target = chatShareTarget(call.apps, args);
-      if (!target.viaCapability || !call.apps.invokeCapability) throw new Error('This chat does not provide messaging.sendLink.');
       const { instance } = target;
       const { outcome, reused } = await sendChatLink(call, target, { url }, { instance, ...target.target, id }, sourceIds);
       const result = { id, url, instance, ...target.target, actionId: outcome.id, outcome: outcome.status, reused };

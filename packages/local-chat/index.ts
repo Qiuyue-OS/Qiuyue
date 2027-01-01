@@ -85,10 +85,9 @@ type RoomType = 'private' | 'group';
 export interface LocalChatMessage {
   readonly id: string;
   readonly roomId: string;
-  /** Pre-group history has neither field and is read as a private room. */
-  readonly roomType?: RoomType;
+  readonly roomType: RoomType;
   readonly addressed?: boolean;
-  readonly conversation?: string;
+  readonly conversation: string;
   readonly direction: 'incoming' | 'outgoing';
   readonly senderId: string;
   readonly senderName: string;
@@ -307,7 +306,7 @@ function localUploads(ctx: AppContext) {
     const token = tokenOf(ref);
     return token ? mediaUrl(token) : undefined;
   };
-  ctx.mediaPreviewUrl?.(preview);
+  ctx.mediaPreviewUrl(preview);
   ctx.images(event => {
     if (event.kind !== 'message' || !Array.isArray(event.payload.images)) return [];
     return event.payload.images.slice(0, 4).flatMap((image, index): AppEventImage[] => {
@@ -319,7 +318,7 @@ function localUploads(ctx: AppContext) {
         load(signal) {
           signal.throwIfAborted();
           try {
-            if (ctx.history && !ctx.history.event(event.id)) return;
+            if (!ctx.history.event(event.id)) return;
             return readUpload(uploadDirectory(ctx.dataDirectory, 'uploads'), token);
           } catch { return undefined; }
         },
@@ -331,7 +330,6 @@ function localUploads(ctx: AppContext) {
   // read with view_event_image while its original Environment Event exists.
   const readOwners = () => ctx.storage.get<Record<string, UploadOwner>>('uploadOwners', {}) ?? {};
   const purge = () => {
-    if (!ctx.history?.messageById) return { removed: 0 };
     const owners = readOwners();
     let changed = false;
     // Revoke previews even if the uploads directory is missing or inaccessible.
@@ -385,7 +383,7 @@ function localUploads(ctx: AppContext) {
       send(images);
       return images;
     } catch (error) {
-      if (!ctx.history?.messageById(owner.conversation, owner.messageId)) {
+      if (!ctx.history.messageById(owner.conversation, owner.messageId)) {
         for (const token of moved) {
           renameSync(join(uploads, token), join(staging, token));
           delete owners[token];
@@ -708,21 +706,15 @@ export function createLocalChatApp(): AppDefinition {
       const mentionName = residentName;
 
       const uploads = localUploads(ctx);
-      ctx.manage?.('purge_orphan_uploads', uploads.purge);
+      ctx.manage('purge_orphan_uploads', uploads.purge);
       const pendingOutgoingIds = new Set<string>();
-      let hasRealHistory = false;
 
       const readRawMessages = (): LocalChatMessage[] => {
         const stored = ctx.storage.get<LocalChatMessage[]>('messages', []);
         return Array.isArray(stored) ? stored : [];
       };
 
-      const messageConversation = (msg: LocalChatMessage): string =>
-        typeof msg.conversation === 'string' && msg.conversation
-          ? msg.conversation
-          : conversationRef(account, msg.roomType ?? 'private', msg.roomId);
-
-      // A room keeps its type across reloads, forgets and maxHistory eviction. Map also
+      // A room keeps its type across reloads and message removal, including maxHistory eviction. Map also
       // allows regular IDs such as "constructor" without consulting Object.prototype.
       const roomsMeta = new Map(Object.entries(ctx.storage.get<Record<string, RoomMeta>>('roomsMeta', {}) ?? {}));
       const saveRooms = () => ctx.storage.set('roomsMeta', Object.fromEntries(roomsMeta));
@@ -745,65 +737,29 @@ export function createLocalChatApp(): AppDefinition {
         }
         return known ?? requested ?? 'private';
       };
-      for (const msg of readRawMessages()) {
-        if (!roomsMeta.has(msg.roomId)) roomsMeta.set(msg.roomId, { roomType: msg.roomType ?? 'private', createdAt: msg.at });
-      }
       resolveRoomType(settings.defaultRoom, 'private');
       if (!roomsMeta.has(settings.defaultRoom)) roomsMeta.set(settings.defaultRoom, { roomType: 'private', createdAt: Date.now() });
 
-      const hasHistoryEntry = (msg: LocalChatMessage, conversation: string): boolean | undefined => {
-        const history = ctx.history;
-        if (!history) return undefined;
-        if (msg.direction === 'incoming') {
-          if (typeof history.messageById !== 'function') return undefined;
-          const exists = history.messageById(conversation, msg.id) !== undefined;
-          if (exists) hasRealHistory = true;
-          return exists;
-        }
-        if (typeof history.hasSentMessage !== 'function') return undefined;
-        const exists = history.hasSentMessage(msg.id, conversation);
-        if (exists) hasRealHistory = true;
-        return exists;
-      };
+      const hasHistoryEntry = (msg: LocalChatMessage) => msg.direction === 'incoming'
+        ? ctx.history.messageById(msg.conversation, msg.id) !== undefined
+        : ctx.history.hasSentMessage(msg.id, msg.conversation);
 
-      // Reconcile cached messages against canonical Store history so forgotten/redacted records
+      // Reconcile cached messages against canonical Store history so records it no longer holds
       // are removed from responses and physically erased from ctx.storage (ADR-0003).
-      // Until ctx.history confirms real backing state (via a hit, action event, or forget notice),
-      // untracked entries are retained so isolated unit-test stubs with an empty history still work.
+      // A send still awaiting its receipt is kept until the history confirms it.
       const readMessages = (persist = true): LocalChatMessage[] => {
-        const stored = readRawMessages();
-        if (stored.length === 0 || !ctx.history) return stored;
-        // Probe all entries first so a confirmed row later in the list flips hasRealHistory
-        // before deciding whether earlier legacy untracked rows are missing/forgotten.
-        const checked = stored.map(msg => {
-          const conversation = messageConversation(msg);
-          return { msg, conversation, exists: hasHistoryEntry(msg, conversation) };
-        });
         let changed = false;
         const kept: LocalChatMessage[] = [];
-        for (const { msg, conversation, exists } of checked) {
-          if (msg.trackedInHistory === true) {
-            if (exists === false) {
-              pendingOutgoingIds.delete(msg.id);
-              changed = true;
-              continue;
-            }
-            if (msg.conversation !== conversation) {
-              kept.push({ ...msg, conversation });
-              changed = true;
-            } else {
-              kept.push(msg);
-            }
-            continue;
-          }
-          if (exists === true) {
+        for (const msg of readRawMessages()) {
+          if (hasHistoryEntry(msg)) {
             pendingOutgoingIds.delete(msg.id);
-            kept.push({ ...msg, conversation, trackedInHistory: true });
-            changed = true;
-          } else if (exists === false && !pendingOutgoingIds.has(msg.id) && hasRealHistory) {
-            changed = true;
-          } else {
+            changed ||= !msg.trackedInHistory;
+            kept.push(msg.trackedInHistory ? msg : { ...msg, trackedInHistory: true });
+          } else if (!msg.trackedInHistory && pendingOutgoingIds.has(msg.id)) {
             kept.push(msg);
+          } else {
+            pendingOutgoingIds.delete(msg.id);
+            changed = true;
           }
         }
         if (persist && changed) {
@@ -813,7 +769,6 @@ export function createLocalChatApp(): AppDefinition {
       };
 
       const markOutgoingTracked = (messageId: string): void => {
-        hasRealHistory = true;
         if (!pendingOutgoingIds.delete(messageId) || ctx.signal.aborted) return;
         let stored: LocalChatMessage[];
         try {
@@ -827,7 +782,7 @@ export function createLocalChatApp(): AppDefinition {
             return msg;
           }
           changed = true;
-          return { ...msg, conversation: messageConversation(msg), trackedInHistory: true };
+          return { ...msg, trackedInHistory: true };
         });
         if (changed) {
           try {
@@ -849,7 +804,7 @@ export function createLocalChatApp(): AppDefinition {
             return;
           }
           try {
-            if (ctx.history?.hasSentMessage?.(messageId)) {
+            if (ctx.history.hasSentMessage(messageId)) {
               markOutgoingTracked(messageId);
               return;
             }
@@ -861,23 +816,15 @@ export function createLocalChatApp(): AppDefinition {
         });
       };
 
-      ctx.history?.subscribeActions?.(action => {
+      ctx.history.subscribeActions(action => {
         if (action.status !== 'success' || !isPlainObject(action.result)) return;
-        hasRealHistory = true;
         const rawId = action.result.message_id ?? action.result.id;
         if (typeof rawId === 'string' && pendingOutgoingIds.has(rawId)) {
           markOutgoingTracked(rawId);
         }
       });
 
-      const offForgotten = ctx.history?.subscribeForgotten?.(() => {
-        if (ctx.signal.aborted) return;
-        hasRealHistory = true;
-        readMessages(true);
-        uploads.purge();
-      });
-
-      ctx.onStart?.(() => {
+      ctx.onStart(() => {
         sweepExpiredDrafts(ctx.dataDirectory);
         saveRooms();
         readMessages();
@@ -885,13 +832,12 @@ export function createLocalChatApp(): AppDefinition {
       });
       ctx.every(60_000, () => sweepExpiredDrafts(ctx.dataDirectory), 'Expire staged images');
 
-      ctx.onDispose?.(() => {
-        offForgotten?.();
+      ctx.onDispose(() => {
         pendingOutgoingIds.clear();
       });
 
       const appendMessage = (message: LocalChatMessage): void => {
-        rememberRoom(message.roomId, message.roomType ?? 'private', message.at);
+        rememberRoom(message.roomId, message.roomType, message.at);
         // The conversation directory now has an event or a send receipt.
         const room = roomsMeta.get(message.roomId);
         if (room?.empty && room.accountId === accountId) {
@@ -904,8 +850,8 @@ export function createLocalChatApp(): AppDefinition {
         ctx.storage.set('messages', trimmed);
       };
 
-      ctx.resources?.fields(['media.*', 'media.*.ref']);
-      ctx.messages?.(localChatMessages);
+      ctx.resources.fields(['media.*', 'media.*.ref']);
+      ctx.messages(localChatMessages);
       ctx.catalog({
         querySources(operation, _args, result) {
           if (operation !== 'list_messages') return {};
@@ -974,10 +920,8 @@ export function createLocalChatApp(): AppDefinition {
               ...(media.length ? { media } : {}),
             };
             appendMessage(entry);
-            if (typeof ctx.history?.hasSentMessage === 'function') {
-              pendingOutgoingIds.add(messageId);
-              scheduleOutgoingTrackConfirm(messageId);
-            }
+            pendingOutgoingIds.add(messageId);
+            scheduleOutgoingTrackConfirm(messageId);
             return {
               ok: true,
               id: messageId,
@@ -1005,13 +949,13 @@ export function createLocalChatApp(): AppDefinition {
               total: all.length,
               messages: slice.map(msg => {
                 const canonicalEvent = msg.direction === 'incoming'
-                  ? ctx.history?.messageById?.(conversation, msg.id)
+                  ? ctx.history.messageById(conversation, msg.id)
                   : undefined;
                 return {
                   id: msg.id,
                   ...(canonicalEvent ? { event_id: canonicalEvent.id } : {}),
                   room_id: msg.roomId,
-                  room_type: msg.roomType ?? 'private',
+                  room_type: msg.roomType,
                   addressed: msg.addressed ?? (msg.direction === 'incoming'),
                   direction: msg.direction,
                   sender_id: msg.senderId,
@@ -1088,7 +1032,7 @@ export function createLocalChatApp(): AppDefinition {
 
       const canSendMessage = (perms: AppContext['permissions']) => permitsOperation(perms, 'send_message');
 
-      ctx.capability?.('messaging.sendText', {
+      ctx.capability('messaging.sendText', {
         description: 'Send a text message to a Local Chat room.',
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -1100,7 +1044,7 @@ export function createLocalChatApp(): AppDefinition {
         },
       });
 
-      ctx.capability?.('messaging.sendLink', {
+      ctx.capability('messaging.sendLink', {
         description: 'Send a link (with optional title or text) to a Local Chat room.',
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -1115,7 +1059,7 @@ export function createLocalChatApp(): AppDefinition {
         },
       });
 
-      ctx.capability?.('messaging.sendMedia', {
+      ctx.capability('messaging.sendMedia', {
         description: 'Send a media reference (with optional caption) to a Local Chat room.',
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -1132,7 +1076,7 @@ export function createLocalChatApp(): AppDefinition {
         },
       });
 
-      ctx.capability?.('messaging.sendVoice', {
+      ctx.capability('messaging.sendVoice', {
         description: 'Send a voice clip reference (with optional caption) to a Local Chat room.',
         allowed: canSendMessage,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -1150,7 +1094,7 @@ export function createLocalChatApp(): AppDefinition {
       });
 
       // Opening a group does not publish a message or wake the resident.
-      ctx.manage?.('create_group', (args: Record<string, unknown>) => {
+      ctx.manage('create_group', (args: Record<string, unknown>) => {
         const title = typeof args?.title === 'string' ? args.title.trim() : '';
         if (!title || title.length > 64 || /[\x00-\x1f]/.test(title)) throw new Error('Invalid group name.');
         const roomId = 'group_' + randomUUID();
@@ -1160,7 +1104,7 @@ export function createLocalChatApp(): AppDefinition {
       });
 
       // Operator-only incoming social message bridge (strictly an ordinary social request, NOT runtime control; ADR-0003).
-      ctx.manage?.('send', (args: Record<string, unknown> = {}): LocalChatManageSendResult => {
+      ctx.manage('send', (args: Record<string, unknown> = {}): LocalChatManageSendResult => {
         if (!isPlainObject(args)) {
           throw new Error('Local Chat send arguments must be a JSON object.');
         }
@@ -1238,8 +1182,7 @@ export function createLocalChatApp(): AppDefinition {
           });
         });
 
-        const trackedInHistory = Boolean(ctx.history?.messageById?.(conversation, messageId));
-        if (trackedInHistory) hasRealHistory = true;
+        const trackedInHistory = Boolean(ctx.history.messageById(conversation, messageId));
         appendMessage({
           id: messageId,
           roomId,
@@ -1259,7 +1202,7 @@ export function createLocalChatApp(): AppDefinition {
       });
 
       // Read-only declarative WebUI view handler (ADR-0020).
-      ctx.manage?.('view', (args: Record<string, unknown> = {}): LocalChatViewResult => {
+      ctx.manage('view', (args: Record<string, unknown> = {}): LocalChatViewResult => {
         if (!isPlainObject(args)) {
           throw new Error('Local Chat view arguments must be a JSON object.');
         }
@@ -1287,7 +1230,7 @@ export function createLocalChatApp(): AppDefinition {
           const previous = counts.get(msg.roomId);
           counts.set(msg.roomId, { messageCount: (previous?.messageCount ?? 0) + 1, lastAt: msg.at });
         }
-        // Remember the type for future sends without redisplaying forgotten rooms.
+        // Remember the type for future sends without redisplaying rooms that hold no messages.
         if (roomId !== '*' && roomsMeta.has(roomId) && !counts.has(roomId)) {
           counts.set(roomId, { messageCount: 0 });
         }
@@ -1328,7 +1271,7 @@ export function createLocalChatApp(): AppDefinition {
           return {
             id: msg.id,
             roomId: msg.roomId,
-            roomType: msg.roomType ?? 'private',
+            roomType: msg.roomType,
             addressed: msg.addressed ?? (msg.direction === 'incoming'),
             direction: msg.direction,
             text: msg.text,

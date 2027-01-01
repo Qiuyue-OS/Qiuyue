@@ -36,7 +36,7 @@ export const HEALTHY: Readonly<AttentionHealth> = Object.freeze({
 
 const states: readonly string[] = ['ok', 'retrying', 'model_unavailable', 'budget_exhausted'];
 
-/** Read `health` from a status packet. A daemon from before this field existed counts as healthy. */
+/** Read `health` from a status packet. Without one, as while disconnected, nothing is known to be wrong. */
 export function readHealth(value: unknown): AttentionHealth {
   const health = value as Partial<AttentionHealth> | null | undefined;
   return health && states.includes(String(health.state)) ? { ...HEALTHY, ...health } : { ...HEALTHY };

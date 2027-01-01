@@ -84,7 +84,7 @@ npm start -- apps manage local_main send '{"roomId":"cafe_group","addressed":tru
 npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 ```
 
-- `defaultRoom` and legacy rooms are private. A room ID keeps its type after its first message. Private messages always count as addressed. Each group speaker has a distinct person reference such as `local:user:alice`.
+- `defaultRoom` is private. A room ID keeps its type after its first message. Private messages always count as addressed. Each group speaker has a distinct person reference such as `local:user:alice`.
 - Native `send_message` and read-only `list_messages` infer the type from `room_id`. Set `room_type` when opening a group. Conflicts are rejected. Unknown targets are checked against both possible types before dispatch (ADR-0030).
 - `messaging.sendText`, `sendLink`, `sendMedia` and `sendVoice` accept `local:<accountId>:private:<roomId>` and `local:<accountId>:group:<roomId>`. Replies can show a `drawing:<uuid>` thumbnail or play a saved `voice:<uuid>` clip.
 - The read-only `messages` view returns `roomDetails` and newest-first items. Use `roomId: "*"` to inspect all rooms. Configuration changes support hot reload. After upgrading the host and App together, rebuild and restart the daemon and WebUI to load the new routes and telemetry.

@@ -11,7 +11,7 @@
 - [终端管理](#终端管理)
 - [管理网页](#管理网页)
 - [作品库](#作品库)
-- [应用与迁移](#应用与迁移)
+- [应用](#应用)
 
 ## 内核设置、凭据与界面语言
 
@@ -21,7 +21,7 @@
 
 ### 凭据库
 
-在**模型与凭据 → 凭据**中保存 API Key 和 Cookie，页面会显示存储方式。新安装的桌面版由系统账号解锁，便携版首次启动时需设置至少 12 个字符的密码。升级已有桌面配置时，确认迁移后才会加密原文件。命令行和服务器部署保留明文兼容模式，可手动启用凭据库，也可在新装时指定密钥文件。
+在**模型与凭据 → 凭据**中保存 API Key 和 Cookie，页面会显示存储方式。新安装的桌面版由系统账号解锁，便携版首次启动时需设置至少 12 个字符的密码。升级已有桌面配置时，确认迁移后才会加密原文件。Docker 之外的命令行和服务器部署保留明文兼容模式，可手动启用凭据库，也可在新装时指定密钥文件。
 
 **迁移前**请停止常驻进程及其他正在写入凭据的程序。每个实例使用独立的凭据目录。已有明文凭据可以先直接导出为带密码的凭据包，再迁移。以下命令在已构建的项目目录执行，按需替换配置路径。
 
@@ -39,7 +39,7 @@ node dist/cli.js vault enable --config config.json --provider system
 
 **恢复和换机。** 请将 `credentials.vault.json`、主凭据文件（默认 `credentials.json`，含 DeepSeek 授权）及存在时的 `credentials.oauth.json` 放在一起。复制到 Linux 或 macOS 后将文件权限设为仅本人可读写（`chmod 600`）。不要手改密文。若迁移或导入中断，使用原方式再次执行 `vault enable` 即可续接。若文件在中途被修改，先恢复匹配的原件。用 `vault status` 查看是否有待完成的迁移，其中 `unlocked` 只表示本次 CLI 进程的解锁状态。
 
-生命快照不包含凭据库和 `.qvault` 凭据包。换机时，先导出到新文件，在目标位置启用空凭据库，再执行 `node dist/cli.js vault import transfer.qvault --config config.json`。导出包含已保存的登录授权，排除仅由环境变量提供的凭据。刷新令牌可能轮换，使用迁移后的登录前请停用原实例，必要时重新登录。丢失原密钥或密码后，只能用独立凭据包恢复或重新配置。迁移不会擦除旧备份中的明文。旧版程序无法读取加密文件，下面的回退步骤仅适用于明文模式。
+生命快照不包含凭据库和 `.qvault` 凭据包。换机时，先导出到新文件，在目标位置启用空凭据库，再执行 `node dist/cli.js vault import transfer.qvault --config config.json`。导出包含已保存的登录授权，排除仅由环境变量提供的凭据。刷新令牌可能轮换，使用迁移后的登录前请停用原实例，必要时重新登录。丢失原密钥或密码后，只能用独立凭据包恢复或重新配置。迁移不会擦除旧备份中的明文。
 
 ### Linux 无人值守启动
 
@@ -66,7 +66,7 @@ node dist/cli.js service status --config config.json
 
 新装时，数据与解锁密钥分开持久化。一键安装使用 `qiuyue-data` 和 `qiuyue-vault` 两个卷。Compose 使用 `./docker-data` 和当前项目的 `qiuyue-vault` 卷。两个位置都要保留，保持 Compose 项目名不变，避免执行 `docker compose down -v`。只有离线初始化容器能写密钥卷。请使用包含 `dist/docker-init.js` 的配套镜像，也可从同一版本源码构建。若需自管密钥，请使用[可选 Compose 扩展配置](../docker-compose.vault.yml)，每条 Compose 命令都加上 `-f docker-compose.yml -f docker-compose.vault.yml`，并把 `QIUYUE_VAULT_SECRET_PATH` 设为容器内 UID 1000 可读的宿主机密钥文件绝对路径。
 
-已有明文 Compose 实例请先备份实例和凭据。更新到配套的 Compose 文件和镜像后，在原项目中执行以下命令。
+已有的明文 Compose 实例需要先加密才能启动。请先备份实例和凭据。更新到配套的 Compose 文件和镜像后，在原项目中执行以下命令。
 
 ```sh
 docker compose stop qiuyue-webui qiuyue-daemon
@@ -75,16 +75,6 @@ docker compose up -d
 ```
 
 一键安装用户请先确认现有容器由该脚本创建，数据已保存到原有命名卷。仅停止并移除旧容器（`docker stop qiuyue && docker rm qiuyue`），保留数据卷，待配套镜像发布后在项目目录执行 `sh website/install.sh zh migrate`。若原来指定了 `QIUYUE_PORT`，请保留原设置。加密实例的密钥卷丢失时需从备份恢复，重复初始化无法找回密钥。
-
-### 凭据文件回退
-
-删除操作在 v1 审计中记为 `action: "disable"` 并附 `removed: true`，保留原名称和时间，不记录值。旧程序可读取，在它下一次写入时可能只保留停用标记。回退前请停止所有写入进程，单独安全保存凭据文件（生命快照排除凭据），不要让两个版本同时写入。
-
-若曾使用写入 `action: "remove"` 的预览版，用当前版本完成一次正常凭据保存就会自动转换。也可以在已构建的当前版本根目录执行以下命令，将最后一个参数替换为实际凭据文件路径。命令只在存在旧格式删除记录时原子重写，保留其余凭据和审计记录。
-
-```sh
-node --input-type=module -e "import { Credentials } from './dist/credentials.js'; const c = new Credentials({ file: process.argv[1] }, {}); c.prepareDowngrade(c.revision)" ./credentials.json
-```
 
 ## 模型
 
@@ -106,7 +96,7 @@ node --input-type=module -e "import { Credentials } from './dist/credentials.js'
 
 执行 `auth openai logout` 停用当前会话，尝试[远端撤销](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions/)并清除本地令牌。用 `logout --account <accountId>` 可以直接退出指定注册，无需先切换到该账号。保留注册映射和主机标识供复登。若返回 `revocation=unconfirmed`，请在 ChatGPT 设置中断开应用。若退出中断且状态为 `revoking`，请再次执行退出。
 
-凭据目录相同的配置共享仅所有者可读写的 `credentials.oauth.json`。生命快照排除该文件和附属文件。恢复到其他主机后请在当地重新登录。升级前若普通配置或凭据名为 `credentials.oauth.json` 或 `credentials.oauth.json.*`，请先移至独立路径，更新引用并重新生成快照。冲突的旧快照请先用原版本恢复。预览版未验证身份的登录需要重新授权。回退前请逐个注册退出，并将模型切换至独立配置的 API 密钥，旧版无法读取第二版 OAuth 文件。
+凭据目录相同的配置共享仅所有者可读写的 `credentials.oauth.json`。生命快照排除该文件和附属文件。恢复到其他主机后请在当地重新登录。升级前若普通配置或凭据名为 `credentials.oauth.json` 或 `credentials.oauth.json.*`，请先移至独立路径，更新引用并重新生成快照。冲突的旧快照请先用原版本恢复。回退前请逐个注册退出，并将模型切换至独立配置的 API 密钥，旧版无法读取第二版 OAuth 文件。
 
 标记为 `billingMode: "subscription"` 的记录按配置费率或可用的美元目录价估算等值 API 费用。实际额度请查看 [ChatGPT 用量](https://chatgpt.com/settings/usage)。`quotaUntil` 表示服务方建议的重试时间，`backoffUntil` 表示服务方未提供时间时的本地等待期限，`rateLimitUntil` 表示独立的短时限流。`retryAt` 取各等待期限的最晚值，也涵盖已过期且尚未到刷新窗口的令牌。时间均为 Unix 毫秒。建议重试时间不能用于推断整个套餐的重置时间。一次 HTTP 401 重试仍只计一个逻辑调用，失败流也可能报告用量。估算优先使用配置价格，美元缺价时只匹配实际 OpenAI 型号，不借用能力模板价格。未知估值为 null，不做币种换算。估值不代表实际扣款。
 
@@ -189,7 +179,7 @@ OpenAI 兼容的 Chat Completions 和 Responses 接口还可设置 `top_p`。Cha
 
 普通经历的初始半衰期默认为 14 天。琐事淡忘得更快，重要时刻和长期印象则更持久。有时秋月只会想起大意或一条线索。具体的提示可以唤起一条原本沉寂的记忆，主动查阅仍能看到完整内容。自动展示不会强化记忆。主动查阅后在新记忆中引用，或得到新的独立经历印证，都能让记忆更持久。
 
-选择「淡化」可降低自然想起的机会。「停用」让记忆退出日常使用，「恢复」可重新启用已停用的条目。「修正」会创建新版本。历史、原消息、承诺、画作和应用文件仍按各自规则保留，秋月也可能重新认识同一件事。新版已移除 `memory forget` 命令。旧版执行该命令仍可能永久删除数据。
+选择「淡化」可降低自然想起的机会。「停用」让记忆退出日常使用，「恢复」可重新启用已停用的条目。「修正」会创建新版本。历史、原消息、承诺、画作和应用文件仍按各自规则保留，秋月也可能重新认识同一件事。
 
 ### 调整记忆曲线（`memory.fading`）
 
@@ -320,7 +310,6 @@ TA 可以用 `schedule_activity` 的 `rest: true` 暂缓空闲唤醒和未点名
 | `apps packages` | 查看已安装应用包（含 SHA-256 完整性校验）与官方可安装包列表 |
 | `apps list` / `apps status` / `apps jobs` | 查看已配置/运行中的应用实例、待应用修改、诊断信息及运行中/定时的后台应用任务 |
 | `apps reload [ID\|all]` | 在思考间隙热重载可热重载的应用实例，无需重启常驻进程 |
-| `apps migrate [--dry-run]` | 停机一次性将旧版 `adapters`/`plugins`/`extensions` 配置迁移为统一 `apps` 格式 |
 | `status` / `logs` / `health` | 查看持续状态、实时/历史运行记录（含 `embodiment` 状态项）或运行、记忆与应用健康诊断 |
 | `actions unknown` / `actions show <ID>` | 查看未确认行动列表或单条回执。CLI 和 WebUI 健康报告只返回数量（`unknownActions.count`）。单凭回执缺失不会将实例标为异常。 |
 | `actions resolve <ID> --status <success\|failed>` | 记录已核实的结果，不会重发。命令行还可以附上原因码和备注。无法确认时保留原状即可。 |
@@ -328,7 +317,7 @@ TA 可以用 `schedule_activity` 的 `rest: true` 暂缓空闲唤醒和未点名
 | `events retry <ID>` / `events dismiss <ID>` | 重新处理或跳过一条已搁置的消息 |
 | `tasks [list]` / `tasks cancel <thought\|review\|compaction>` | 查看当前内核任务、事件队列、休息/唤醒状态与后台应用任务，或取消正在运行的内核任务 |
 | `backup [--out <目录>] [--keep <N>]` | 创建 Life Snapshot v2 在线热备份（SQLite `VACUUM INTO`、作品库、WAL 安全的按实例 `appsDataDirectory`、配置、提示词与静态 `installedApps` 清单，严格排除凭据文件） |
-| `backup inspect <目录>` | 离线检查并校验生命快照（支持 `v1` 与 `v2`）且不修改磁盘 |
+| `backup inspect <目录>` | 离线检查并校验生命快照且不修改磁盘 |
 | `restore <目录> [--dry-run] [--yes]` | 离线预览（`--dry-run` 或省略 `--yes`）或执行（`--yes`）带租约检查的生命快照恢复（目标存在时先做安全备份、清理 `-wal`/`-shm`、复核 `PRAGMA integrity_check`、提示缺失应用包，且绝不触碰凭据文件） |
 | `pause` / `resume` | 暂停或恢复数字生命 |
 | `life on` / `life off` | 开启或关闭自主生活 |
@@ -364,9 +353,9 @@ npm start -- restore data/backups/<快照目录> --dry-run --config config.json
 npm start -- restore data/backups/<快照目录> --yes --config config.json
 ```
 
-`restore` 在写入磁盘前会校验快照的 `PRAGMA integrity_check` 并拒绝在常驻进程持有 SQLite 租约时执行；若目标已有配置或数据库，会先自动创建恢复前安全备份，替换 `life.sqlite` 前清理陈旧 `-wal`/`-shm` 伴生文件，恢复后复核数据库完整性，列出恢复后配置引用但尚未安装的应用包，且**绝不**覆盖或删除 `credentialsFile`。同时向后兼容 `v1` 与 `v2` 快照清单。
+`restore` 在写入磁盘前会校验快照的 `PRAGMA integrity_check` 并拒绝在常驻进程持有 SQLite 租约时执行；若目标已有配置或数据库，会先自动创建恢复前安全备份，替换 `life.sqlite` 前清理陈旧 `-wal`/`-shm` 伴生文件，恢复后复核数据库完整性，列出恢复后配置引用但尚未安装的应用包，且**绝不**覆盖或删除 `credentialsFile`。恢复只读取记录了来源平台的第 2 版快照清单。
 
-若设置了独立策略，快照及恢复前安全备份会保存 `system-policy/<文件名>`，并在清单中记录 `policySha256`。跨系统迁移时，建议在配置目录内使用正斜杠（`/`）相对路径；快照中无歧义的便携 Windows 反斜杠相对路径会在恢复时规范化，跨机绝对路径、越界路径或有歧义路径则直接拒绝且不修改磁盘。检查会拒绝策略缺失、摘要不匹配或目标冲突的快照。旧快照若只保存了策略路径，请在原环境找回对应版本的策略文件，使用新版重新备份。没有策略配置的旧快照继续适用。回退到不支持此清单项的旧程序前，请保留旧程序可读的备份及单独的策略文件。
+若设置了独立策略，快照及恢复前安全备份会保存 `system-policy/<文件名>`，并在清单中记录 `policySha256`。跨系统迁移时，建议在配置目录内使用正斜杠（`/`）相对路径；快照中无歧义的便携 Windows 反斜杠相对路径会在恢复时规范化，跨机绝对路径、越界路径或有歧义路径则直接拒绝且不修改磁盘。检查会拒绝策略缺失、摘要不匹配或目标冲突的快照。
 
 配置写了 `systemPromptFile`，快照就必须包含对应的完整模板，即使同时设置了独立策略。热备份、检查、预演和恢复都会核对文件名和必需的模板标记。如果旧快照漏掉了模板，请先在来源端找回原文件，再重新备份。
 
@@ -414,7 +403,7 @@ npm start -- tui --config config.json
 npm start -- webui --config config.json
 ```
 
-用网页完成同样的管理：实时状态、具身阶段遥测与时间线；内核任务监控（`GET /api/tasks`、`POST /api/tasks/cancel`）、应用运行健康与 Life Snapshot v2 热备份；暂停与自主生活开关；配置（含 `identity.name`、限额与会话策略）；统一应用/账号（8 种 OS 分类、能力/权限徽章、声明式只读应用视图、`local-chat` 社交桥接与全平台接口权限）；记忆/日记/人物（含跨平台人物关联）；人格文件与数字生命自己的发展；系统提示词；模型供应商与费用/用量分析；离线评测与记忆回放；以及单独存储的凭据。它独立于常驻进程运行，永不执行外部应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)），常驻进程重启时网页不断开；配置需要迁移或修复时也能打开网页处理。
+用网页完成同样的管理：实时状态、具身阶段遥测与时间线；内核任务监控（`GET /api/tasks`、`POST /api/tasks/cancel`）、应用运行健康与 Life Snapshot v2 热备份；暂停与自主生活开关；配置（含 `identity.name`、限额与会话策略）；统一应用/账号（8 种 OS 分类、能力/权限徽章、声明式只读应用视图、`local-chat` 社交桥接与全平台接口权限）；记忆/日记/人物（含跨平台人物关联）；人格文件与数字生命自己的发展；系统提示词；模型供应商与费用/用量分析；离线评测与记忆回放；以及单独存储的凭据。它独立于常驻进程运行，永不执行外部应用代码（[ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)），常驻进程重启时网页不断开；配置需要修复时也能打开网页处理。
 
 - **访问：** 监听 `webui.host`:`webui.port`（默认 `127.0.0.1:8848`）；从其他机器访问请用 SSH 隧道，例如 `ssh -L 8848:127.0.0.1:8848 <服务器>`。将 `webui.tokenEnv` 指定的凭据值（默认名称 `WEBUI_TOKEN`）粘贴到登录框；凭据名称本身不是令牌。如果未配置令牌，每次启动会在终端或服务日志中打印临时令牌，将它粘贴到登录框即可。URL 查询参数中的令牌不再用于登录。
 - **此刻**把生活记录、最近对话、接下来的安排和持续在做的事放在一起。「最近动态」展示最近四条自主动态，「全部动态」可以按类型筛选。选择「今天」或「昨天」可直接翻阅当天最新六条生活记录，点「按日回看」打开完整记录。安排按资料库配置的时区分日，标出承诺和已进入队列的事项。此浏览器按当前资料库记录最新可见动态的时间，标出上次看到的位置。切换页面时，私聊草稿只留在当前标签页内存中。顶栏还可打开**对话**、**生活记录**、**作品**和**记忆**。从对话中点联系人的头像，可直接查看**记忆 → 人物与印象**。普通聊天消息属于社交请求，暂停和恢复思考请用**管理 → 运行总览**（[ADR-0003](adr/0003-separate-runtime-control-from-social-requests.md)）。
@@ -467,17 +456,12 @@ npm start -- webui --config config.json
 
 图库条目以目录记录为准。启动时恢复已跟踪的中断生成任务和未完成的删除操作，不再导入旧事件或未登记的图片文件；已有目录记录和原图继续可用。归档可恢复；删除会永久清除图片、缩略图和搜索索引，并在历史中保留已删除状态。服务停止时仍可浏览和下载，修改需要服务和 `gallery` 应用运行。`apps.gallery: false` 停用图库工具和索引，不删除作品。新增内置代码需要重新构建并重启一次，之后可用 `apps reload gallery` 应用开关与设置变更。
 
-### 旧版清理任务
-
-升级会保留既有删除标记，继续处理旧版已确认的文件清理任务。可用 `npm start -- health` 检查待清理项。启动或重载持有数据的应用以完成清理。若图库文件被移动或替换，先恢复原件并核对目录权限，再重启或离线运行 `npm start -- status` 重试。旧任务完成前，涉及这些数据的新备份及恢复前安全备份仍受保护。记忆操作不会产生新的清理任务。
-
-## 应用与迁移
+## 应用
 
 所有预装系统应用与已安装应用包均由 `config.json` 的四个顶层字段统一管理：`appsDirectory`（默认 `"apps"`）、`appsDataDirectory`（默认 `"data/apps"`）、`appReloadTimeoutMs`（默认 `120000`）与 `apps`。
 
 - **预装系统单例应用（`src/apps/`，5 个）：** `drawing`、`gallery`、`web-reader`、`web-search` 与 `workspace`（[ADR-0033](adr/0033-move-all-chat-apps-to-packages.md)、[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。
 - **可安装应用包（`packages/`，11 个官方包）：** 聊天平台（`local-chat`、`discord`、`telegram`、`qq-bot`）、生活/媒体应用（`bilibili`、`xiaohongshu`、`rss`、`youtube`、`music`、`voice-tts`）与受控 MCP 桥接（`mcp-bridge`），可通过 `apps install|upgrade|remove|packages` 或 `npm run app:install -- <id...>` 管理（可用 `--list` 查看全部包，自定义目录加 `--dir <路径>`）。
 - **应用包指南：** 接入配置、权限与媒体详情见 [`packages/local-chat/README.zh.md`](../packages/local-chat/README.zh.md)、[`packages/discord/README.zh.md`](../packages/discord/README.zh.md)、[`packages/telegram/README.zh.md`](../packages/telegram/README.zh.md)、[`packages/qq-bot/README.zh.md`](../packages/qq-bot/README.zh.md) 与 [`packages/mcp-bridge/README.zh.md`](../packages/mcp-bridge/README.zh.md)（所有官方应用包均为 MIT 许可且零外部运行时依赖；第三方应用如独立仓库 `qiuyue-app-snowluma` 通过 `apps install` 从外部安装，见 [ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md) 与 [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md)）。
-- **离线迁移：** 使用旧版 `adapters`、`plugins`、`extensions`、`web`、`drawing` 或 `snowluma` 顶层键的安装，需先停止常驻进程和管理网页，使用 `npm run app:install -- <id...>` 安装旧配置引用到的官方聊天平台应用（`discord`、`telegram`；若含旧 `snowluma` 配置，请先构建独立 `qiuyue-app-snowluma` 并通过 `apps install` 安装其 `dist/`），用 `npm run dev -- apps migrate --dry-run --config config.json` 预览后执行 `npm run dev -- apps migrate --config config.json`（自动生成 `0600` 备份并完整保留 SQLite 历史），再启动新版。
 
-完整配置、工具命名、权限、App SDK v3 开发与[停机迁移说明](apps.zh.md#offline-migration)见[应用与账号说明](apps.zh.md)；B 站、小红书、RSS、YouTube、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。
+完整配置、工具命名、权限与 App SDK v3 开发见[应用与账号说明](apps.zh.md)；B 站、小红书、RSS、YouTube、音乐与歌词、语音合成以及内置多后端联网搜索的详细说明见[外部线上生活](online-life.zh.md)。

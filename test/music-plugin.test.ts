@@ -293,7 +293,7 @@ test('music app exposes 30s audio preview via ctx.media for view_event_media and
   assert.deepEqual(h.host.media(tampered), []);
 });
 
-test('music app supports optional custom NetEase API and QQ link sharing via call.apps.perform with ADR-0008 safety', async t => {
+test('music app supports optional custom NetEase API and QQ link sharing via messaging.sendLink with ADR-0008 safety', async t => {
   fastClock(t);
   const transport = musicTransport();
   const qqCalls: { action: string; args: Record<string, unknown> }[] = [];
@@ -354,7 +354,7 @@ test('music app supports optional custom NetEase API and QQ link sharing via cal
   assert.equal((await unknownMedia.locate!()).seconds, undefined);
 
   // Share to QQ group.
-  const shared = await h.run('music_main__share', { id: 'netease:186016', group_id: 100 });
+  const shared = await h.run('music_main__share', { id: 'netease:186016', conversation: `qq:${QQ_ACCOUNT_ID}:group:100` });
   assert.equal(shared.outcome, 'success');
   assert.equal(shared.url, 'https://music.163.com/#/song?id=186016');
   assert.equal(qqCalls.at(-1)?.action, 'send_group_msg');
@@ -362,8 +362,8 @@ test('music app supports optional custom NetEase API and QQ link sharing via cal
 
   // Lost send receipt leaves unknown outcome and is never blindly repeated.
   loseSend = true;
-  await assert.rejects(h.run('music_main__share', { id: 'netease:186016', group_id: 200 }), /"outcome":"unknown"/);
+  await assert.rejects(h.run('music_main__share', { id: 'netease:186016', conversation: `qq:${QQ_ACCOUNT_ID}:group:200` }), /"outcome":"unknown"/);
   const sendsBefore = qqCalls.length;
-  await assert.rejects(h.run('music_main__share', { id: 'netease:186016', group_id: 200 }), /"reused":true/);
+  await assert.rejects(h.run('music_main__share', { id: 'netease:186016', conversation: `qq:${QQ_ACCOUNT_ID}:group:200` }), /"reused":true/);
   assert.equal(qqCalls.length, sendsBefore);
 });

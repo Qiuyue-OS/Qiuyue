@@ -4,7 +4,7 @@ import { Choice } from '../choice.js';
 import { actionLabel } from '../action-labels.js';
 import { distinctNames } from '../feed-model.js';
 import { TechnicalDetails, numberedFields } from '../technical-details.js';
-import { useForgetRevision } from './chronicle.js';
+import { useDatabaseRevision } from './chronicle.js';
 import { api, Badge, confirmAction, EmptyState, html, Loading, Modal, PageHeader, t, toast, useAsync, useEffect, useOperation, useRef, useState } from '../lib.js';
 import { Icon } from '../icons.js';
 import { useUnsavedChanges } from '../navigation.js';
@@ -228,8 +228,8 @@ function CollectionBrowser({ collection, sections }) {
   `;
 }
 
-export function GalleryPage({ overview, live, sections, subtab, detail, accessLost }) {
-  const revision = useForgetRevision(overview, live);
+export function GalleryPage({ overview, sections, subtab, detail, accessLost }) {
+  const revision = useDatabaseRevision(overview);
   if (accessLost) return null;
   if (subtab === 'shared') return html`<${SharedWorks} key=${JSON.stringify([revision, overview.config?.hash])} />`;
   const links = overview.appCollections ?? [];

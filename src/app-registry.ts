@@ -74,11 +74,6 @@ const SKIPPED_DIRS = new Set(['node_modules', '.qiuyue-cache', '.git']);
 
 /** The checkout this code runs from; `src/` and the built `dist/` both sit one level below it. */
 const CHECKOUT = resolve(fileURLToPath(new URL('..', import.meta.url)));
-/** Apps that no longer exist under their old ID, and where an instance of each goes now. */
-const RETIRED_APPS: Readonly<Record<string, string>> = {
-  searxng: 'The "searxng" app was merged into the built-in "web-search" app: remove this instance and set apps["web-search"] with settings.provider ("searxng", "tavily", "bocha", or "brave") and the same settings, with the credential name in tokenEnv. See "Upgrading an installation" in docs/apps.md.',
-};
-
 /** Discover candidate external app directories under `appsDirectory` without reading or importing code. */
 export function discoverExternalAppDirs(appsDirectory: string): string[] {
   try {
@@ -264,10 +259,9 @@ export class AppRegistry {
 
   /**
    * What an operator can do about a configured App that is neither built in nor installed: an App that ships in this
-   * checkout under `packages/` only needs installing, and a retired one names its replacement. Reads no App code (ADR-0020).
+   * checkout under `packages/` only needs installing. Reads no App code (ADR-0020).
    */
   missingHint(appId: string): string {
-    if (RETIRED_APPS[appId]) return RETIRED_APPS[appId]!;
     const where = this.appsDirectory ? ` in ${this.appsDirectory}` : '';
     if (!validAppId(appId) || !existsSync(join(CHECKOUT, 'packages', appId, 'app.json'))) {
       return `No app with this ID is built in or installed${where}.`;

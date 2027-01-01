@@ -28,7 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - **Overview** separates estimated API spending from the API equivalent of ChatGPT plan usage, with daily totals, monthly projections and a count of unpriced calls.
 - **Life Chronicle** reads dates in order and counts rest backlogs alongside other events to reduce repeated reads when loading the date picker.
-- [**Forgetting a source**](docs/usage.md#forgetting-a-source-used-for-drawing) now follows indirect links to affected records, drawings, edits and pending jobs. One dialog previews the impact and asks for explicit confirmation before permanently deleting artwork. If the list changes, you must review it again.
+- **Forgetting a source** now follows indirect links to affected records, drawings, edits and pending jobs. One dialog previews the impact and asks for explicit confirmation before permanently deleting artwork. If the list changes, you must review it again.
 
 ### Fixed
 

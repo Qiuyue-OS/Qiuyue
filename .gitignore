@@ -33,15 +33,11 @@ system-policy-*.md.*.tmp
 .webui-check-*
 /output/
 
-# Offline identity migration backups and temporary locks may contain private configuration.
+# Earlier releases' offline migrations left copies of private configuration under these names.
 *.before-identities-*
 *.identities-*.tmp
-*.identities.lock
-
-# Offline apps migration backups and temporary locks may contain private configuration.
 *.pre-apps-migration.*
 *.apps-migrate-*.tmp
-*.apps-migrate.lock
 *.restore.lock
 
 # Desktop Tauri shell build & staged runtime outputs

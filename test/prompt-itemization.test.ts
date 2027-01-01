@@ -231,16 +231,16 @@ test('prompt workspace expands sections, translates context costs and clears for
     }
   });
   const prompt = itemizeSystemPrompt({ persona: '月', systemPrompt: template, life: { allowFiction: false } }, activities, directory, [], 4000);
-  let forgotten = false;
+  let restored = false;
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     if (url === '/api/prompt') return Response.json({ builtin: template });
     if (url === '/api/prompt/preview') return Response.json({ ...prompt, chars: prompt.totalChars, tokens: prompt.totalTokens });
-    if (url === '/api/context/breakdown') return Response.json(forgotten ? { available: false }
+    if (url === '/api/context/breakdown') return Response.json(restored ? { available: false }
       : itemizeWorkingContext({ messages, generation: 2, updatedAt: 100 }, { secrets: [secret, bearer], contextBudget: 10000 }));
     return Response.json([]);
   });
   const show = async () => {
-    const overview = { forgetRevision: { dbId: 'test', forgetSeq: Number(forgotten) } };
+    const overview = { databaseId: restored ? 'restored' : 'original' };
     await act(() => { render(html`<${PromptWorkspace} overview=${overview} />`, root); });
     await act(() => setImmediate());
   };
@@ -258,7 +258,7 @@ test('prompt workspace expands sections, translates context costs and clears for
   assert.match(root.textContent!, /实时工作上下文分析/);
   assert.match(root.querySelector('.token-breakdown')!.textContent!, /唤醒的记忆/);
   assert.match(root.querySelector('.context-items')!.textContent!, /A short private note/);
-  forgotten = true;
+  restored = true;
   await show();
   assert.doesNotMatch(root.textContent!, /A short private note/);
 });

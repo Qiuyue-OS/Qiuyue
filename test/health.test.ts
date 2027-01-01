@@ -268,27 +268,6 @@ test('inspectHealth reports DB size, backlog, scopes >= 75% cap, unknown actions
   }
 });
 
-test('health exposes pending legacy cleanup without creating deletion jobs or modifying sequence numbers', () => {
-  const cfg = config();
-  const store = new Store(':memory:');
-  try {
-    assert.equal('forget' in store, false);
-    assert.equal('forgetPlan' in store, false);
-    assert.equal('forgetPreview' in store, false);
-    assert.equal(store.setting('forgetSeq', null), null);
-    assert.equal(store.setting('appsForgetCleanupSeq', null), null);
-    store.setSetting('forgetSeq', 12);
-    store.setSetting('appsForgetCleanupSeq', 11);
-    store.setSetting('drawingForgetCleanup', [{ uuid: crypto.randomUUID(), binding: null }]);
-    const health = inspectHealth(cfg, store);
-    assert.ok(health.warnings.some(w => w.includes('Legacy drawing cleanup is pending')));
-    assert.ok(health.warnings.some(w => w.includes('Legacy App cleanup is pending')));
-    assert.equal(store.setting('appsForgetCleanupSeq'), 11);
-    assert.equal(store.setting('forgetSeq'), 12);
-    assert.equal(store.setting<unknown[]>('drawingForgetCleanup')!.length, 1);
-  } finally { store.close(); }
-});
-
 test('health control command works through live socket and offline requestControl', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-health-ctl-'));
   const cfg = config();
@@ -363,7 +342,7 @@ test('health drops resolved, retired and forgotten embedding rejections while re
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('older v2 action ledgers keep chat receipt evidence and do not treat all conversation writes as sends', () => {
+test('health reads the recorded chat_action flag and does not treat all conversation writes as sends', () => {
   const dir = mkdtempSync(join(tmpdir(), 'ledger-behavior-'));
   const cfg = config();
   cfg.database = join(dir, 'life.sqlite');
@@ -371,16 +350,14 @@ test('older v2 action ledgers keep chat receipt evidence and do not treat all co
   try {
     for (let i = 0; i < 20; i++) {
       for (const kind of ['custom__announce', 'custom__send_maintenance']) {
-        const { action } = original.beginAction(kind + i, kind, { i }, [], [], null, 'chat:self:group:room');
+        const { action } = original.beginAction(kind + i, kind, { i }, [], [], null, 'chat:self:group:room', kind === 'custom__announce');
         original.finishAction(action.id, 'success', kind === 'custom__announce' ? { id: i } : { ok: true });
       }
     }
-    original.db.exec('ALTER TABLE actions DROP COLUMN chat_action');
   } finally { original.close(); }
   const store = new Store(cfg.database);
   try {
     assert.equal(store.actions(50).length, 40);
-    assert.ok(store.actions(50).every(action => action.chatAction === undefined));
     assert.deepEqual(inspectHealth(cfg, store).behaviorAnomalies.dominantNonSendTools.map(t => t.kind), ['custom__send_maintenance']);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });

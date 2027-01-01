@@ -96,9 +96,7 @@ POST /api/apps/discord/test-message operator 401 403 403
 POST /api/apps/telegram/diagnose operator 401 403 403
 POST /api/apps/telegram/test-message operator 401 403 403
 GET /api/apps operator 401 403 200
-GET /api/plugins operator 401 403 200
 POST /api/apps/reload operator 401 403 403
-POST /api/plugins/reload operator 401 403 403
 POST /api/apps/instances operator 401 403 403
 PUT /api/apps/instances/:instanceId operator 401 403 403
 DELETE /api/apps/instances/:instanceId operator 401 403 403
@@ -112,7 +110,6 @@ POST /api/apps/:instanceId/local-chat/groups operator 401 403 403
 POST /api/apps/:instanceId/composer operator 401 403 403
 POST /api/apps/:instanceId/composer/groups operator 401 403 403
 POST /api/apps/:instanceId/composer/uploads operator 401 403 403
-GET /api/adapters/:driver/catalog operator 401 403 404
 GET /api/collections/:instanceId/:collectionId operator 401 403 404
 GET /api/collections/:instanceId/:collectionId/:id/media operator 401 403 404
 GET /api/gallery operator 401 403 200
@@ -152,7 +149,6 @@ GET /api/eval/cases operator 401 403 200
 GET /api/eval/history operator 401 403 200
 DELETE /api/eval/history/:id operator 401 403 403
 GET /api/eval/progress/:id operator 401 403 200
-POST /api/eval/model operator 401 403 403
 POST /api/eval/run operator 401 403 403
 GET /api/replay-drafts operator 401 403 200
 POST /api/replay-drafts operator 401 403 403

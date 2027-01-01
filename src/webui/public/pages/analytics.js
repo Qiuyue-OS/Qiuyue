@@ -13,7 +13,7 @@ const callsLabel = count => t(`${number(count)} ${count === 1 ? 'call' : 'calls'
 const purposeOf = row => row.purpose === 'compaction' ? 'compaction'
   : row.owner === 'review' || row.purpose === 'review' ? 'review' : 'thought';
 // Use one projection for attribution. Only modelGroups has both complete
-// billing groups and their prices. Legacy groups may have no price field.
+// billing groups and their prices.
 function planCoverage(rows, summary = false) {
   const plans = rows.filter(subscription);
   if (!plans.length) return null;

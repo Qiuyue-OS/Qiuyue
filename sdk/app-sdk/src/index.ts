@@ -111,7 +111,6 @@ export {
 export {
   defineApp,
   type Action,
-  type AdapterMediaAsset,
   type AppAccount,
   type AppAccountTrait,
   type AppActionContribution,
@@ -178,7 +177,6 @@ export {
   type EventMedia,
   type JsonSchema,
   type MediaLocation,
-  type PluginActionResult,
   type ResolvedMedia,
   type UserChatTarget,
 } from './types.js';

@@ -4,7 +4,7 @@ export const localChatMessages: AppMessages = {
   event(event) {
     if (event.kind !== 'message' || !event.conversation) return;
     const target = event.payload?.replyTo;
-    return { type: 'message', content: { body: [event.text] }, quotes: typeof target === 'string' ? [{ messageId: target, copies: [['replyTo']] }] : [] };
+    return { type: 'message', content: { body: [event.text] }, quotes: typeof target === 'string' ? [{ messageId: target }] : [] };
   },
   action(operation, args) {
     if (operation !== 'send_message') return;

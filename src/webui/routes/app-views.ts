@@ -154,7 +154,7 @@ export function registerAppViews(routes: Routes, ctx: AppViewsContext) {
     if (viewId !== null && !entry.manifest.views?.some(view => view.id === viewId && view.detail?.kind === 'text')) {
       throw new HttpError(404, 'This view does not declare text details.');
     }
-    const rawPath = url.searchParams.get('path') ?? url.searchParams.get('id') ?? '';
+    const rawPath = url.searchParams.get('path') ?? '';
     if (!rawPath || rawPath.length > 256 || /[\0\r\n\\]/.test(rawPath) || rawPath.startsWith('/')) {
       throw new HttpError(400, 'A safe relative path parameter is required.');
     }

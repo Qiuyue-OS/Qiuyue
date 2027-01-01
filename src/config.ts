@@ -15,7 +15,6 @@ import {
 } from './app-manifest.js';
 import { AppRegistry } from './app-registry.js';
 import type { AppInstanceConfig, AppInstanceEntryConfig, AppsRuntimeConfig } from './app-manager.js';
-import { LEGACY_CONFIG_KEYS } from './apps-migration.js';
 import { createStaticBuiltinRegistrations } from './apps/index.js';
 import { galleryPath } from './apps/gallery/directory.js';
 import {
@@ -39,7 +38,6 @@ import { DEFAULT_TIME_ZONE, isValidTimeZone } from './record-format.js';
 import { ui } from './ui-language.js';
 
 export {
-  LEGACY_CONFIG_KEYS,
   conversationPolicyMode,
   isIgnoredActor,
   type AppInstanceConfig,
@@ -148,7 +146,7 @@ export interface Config {
   embedding: {
     enabled: boolean; baseUrl: string; model: string; apiKeyEnv: string;
     dimensions?: number; indexBatchSize?: number;
-    threshold: number; searchThreshold: number; limit: number; stickerThreshold?: number; stickerLimit?: number;
+    threshold: number; searchThreshold: number; limit: number;
     timeoutMs: number; selfNames: string[]; rerank?: RecallRerankConfig; searchRerank?: SearchRerankConfig;
   };
 }
@@ -467,13 +465,6 @@ export function loadConfig(path: string): Config {
   if (!isPlainObject(parsed)) throw new Error('Configuration must be a JSON object.');
   const raw = parsed as Record<string, any>;
 
-  const legacyFound = LEGACY_CONFIG_KEYS.filter(key => Object.hasOwn(raw, key));
-  if (legacyFound.length > 0) {
-    throw new Error(
-      `Configuration contains legacy key(s) (${legacyFound.join(', ')}) and must be migrated to unified apps: stop the daemon and run apps migrate --config <path>.`,
-    );
-  }
-
   const base = dirname(resolve(path));
   const socket = resolveControlSocket(base, raw.socket);
   checkControlSocket(socket);
@@ -744,18 +735,13 @@ export function loadConfig(path: string): Config {
   if (embedding.indexBatchSize !== undefined && (!Number.isSafeInteger(embedding.indexBatchSize) || embedding.indexBatchSize < 1 || embedding.indexBatchSize > 64)) {
     throw new Error('embedding.indexBatchSize must be an integer from 1 to 64.');
   }
-  for (const key of ['threshold', 'searchThreshold', 'stickerThreshold'] as const) {
-    if (key === 'stickerThreshold' && embedding[key] === undefined) continue;
+  for (const key of ['threshold', 'searchThreshold'] as const) {
     if (typeof embedding[key] !== 'number' || !(embedding[key] > 0 && embedding[key] < 1)) {
       throw new Error(`embedding.${key} must be between 0 and 1; calibrate it for the embedding model.`);
     }
   }
-  for (const key of ['limit', 'stickerLimit'] as const) {
-    const value = embedding[key];
-    if (key === 'stickerLimit' && value === undefined) continue;
-    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0 || value > 20) {
-      throw new Error(`embedding.${key} must be an integer from 1 to 20.`);
-    }
+  if (!Number.isSafeInteger(embedding.limit) || embedding.limit <= 0 || embedding.limit > 20) {
+    throw new Error('embedding.limit must be an integer from 1 to 20.');
   }
   if (!Number.isSafeInteger(embedding.timeoutMs) || embedding.timeoutMs <= 0) {
     throw new Error('embedding.timeoutMs must be a positive integer.');

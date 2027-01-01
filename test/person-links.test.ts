@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -263,29 +262,6 @@ test('same thought refreshes reranking, both recall selectors and runtime impres
   } finally { await recall.stop(); store.close(); }
 });
 
-for (const unlink of [false, true]) test(`forget scrubs link evidence ${unlink ? 'even after unlink' : 'while retaining the edge'}`, async () => {
-  const f = fixture();
-  const { store } = f;
-  try {
-    const { src, impression } = acquaintance(store);
-    const b = observe(store, B, 'My second account');
-    const marker = `basis-${crypto.randomUUID()}`;
-    const args = { ...pair, reason: marker, sources: [impression.id, b.id] };
-    await invoke(f, 'link_person', args);
-    assert.deepEqual(JSON.parse(String(provenance(store))), { via: 'agent', sourceIds: [impression.id, b.id] });
-    if (unlink) await invoke(f, 'unlink_person', { ...args, sources: [src.id] });
-    assert.equal(changes(store).length, unlink ? 2 : 1);
-    for (const entry of changes(store)) assert.deepEqual(entry.data, {
-      personA: A, personB: B, via: 'agent', sourceIds: entry.kind === 'person_linked' ? [impression.id, b.id] : [src.id],
-    });
-    legacyV04(store).forget(unlink ? src.id : impression.id);
-    assert.equal(provenance(store), unlink ? undefined : null);
-    assert.deepEqual(store.linkedPersons(B), unlink ? [B] : [B, A]);
-    assert.equal(changes(store).length, unlink ? 2 : 1);
-    for (const entry of changes(store)) assert.deepEqual(entry.data, { personA: A, personB: B, via: 'agent' });
-  } finally { store.close(); }
-});
-
 test('rejected link arguments keep the reason out of validation errors, live tools and archived messages', async () => {
   const f = fixture();
   const monitor = new Monitor(f.cfg, f.store);
@@ -307,7 +283,7 @@ test('rejected link arguments keep the reason out of validation errors, live too
 });
 
 for (const explicit of [false, true]) for (const unlink of [false, true]) {
-  test(`uncited private recall stays out of link history when opening a legacy database (${explicit ? 'B only' : 'default'}, ${unlink ? 'unlink' : 'keep'})`, async t => {
+  test(`uncited private recall stays out of link history (${explicit ? 'B only' : 'default'}, ${unlink ? 'unlink' : 'keep'})`, async t => {
     const dir = mkdtempSync(join(tmpdir(), 'qiuyue-link-privacy-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const file = join(dir, 'life.sqlite');
@@ -315,7 +291,7 @@ for (const explicit of [false, true]) for (const unlink of [false, true]) {
     const f = fixture(undefined, store);
     const marker = `PrivateA-${crypto.randomUUID()}`;
     const a = observe(store, A, marker);
-    const impression = store.writeMemory({ kind: 'impression', scope: `person:${A}`, title: 'Tea', content: marker, importance: 8, sources: [a.id] }, false);
+    store.writeMemory({ kind: 'impression', scope: `person:${A}`, title: 'Tea', content: marker, importance: 8, sources: [a.id] }, false);
     const other = store.writeMemory({ kind: 'impression', scope: `person:${C}`, title: 'Music', content: 'Plays piano', importance: 6, sources: [observe(store, C, 'I play piano').id] }, false);
     store.linkPersons(C, D);
     const b = observe(store, B, 'I use the other account too', 'private', false);
@@ -348,31 +324,22 @@ for (const explicit of [false, true]) for (const unlink of [false, true]) {
       if (!unlink) assert.deepEqual(JSON.parse(String(provenance(store))), evidence);
     } finally { unsubscribe(); monitor.close(); store.close(); }
 
-    const offline = new Store(file);
-    try { legacyV04(offline).forget(explicit ? a.id : impression.id); }
-    finally { offline.close(); }
-
     const reopened = new Store(file);
-    const restored = new Monitor(f.cfg, reopened);
     try {
-      assert.ok(!JSON.stringify(restored.snapshot()).includes(marker));
       assert.deepEqual(reopened.linkedPersons(B), unlink ? [B] : [B, A]);
       if (unlink) assert.equal(provenance(reopened), undefined);
       else assert.deepEqual(JSON.parse(String(provenance(reopened))), evidence);
       assert.deepEqual(reopened.linkedPersons(C), [C, D]);
       assert.deepEqual(reopened.memory(other.id), other);
-      assert.ok(reopened.event(b.id));
-      assert.deepEqual(reopened.search(marker, 10, [], true), []);
       const traces = readTraceRows(reopened.db, 100).filter(row => row.kind === 'person_linked' || row.kind === 'person_unlinked');
       assert.ok(!JSON.stringify(traces).includes(marker));
       const agent = traces.filter(row => JSON.parse(row.data).via === 'agent');
       assert.deepEqual(agent.map(row => row.kind), unlink ? ['person_unlinked', 'person_linked'] : ['person_linked']);
       for (const row of agent) assert.deepEqual(JSON.parse(row.data), { personA: A, personB: B, ...evidence });
-      for (const id of [a.id, impression.id]) assert.equal(handleControl(reopened, { args: ['memory', 'show', id] }), null);
-      for (const args of [['logs'], ['person', 'list'], ['person', 'list', B]]) {
+      for (const args of [['person', 'list'], ['person', 'list', B]]) {
         assert.ok(!JSON.stringify(handleControl(reopened, { args })).includes(marker));
       }
-    } finally { restored.close(); reopened.close(); }
+    } finally { reopened.close(); }
   });
 }
 

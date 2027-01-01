@@ -31,8 +31,8 @@ export const restFollowUpSql = `EXISTS (
 export const unaddressedGroupSql = `(kind='message' OR kind LIKE 'notice:%')
   AND coalesce(json_extract(source,'$.conversationType'),'') IN ('group','channel','thread') AND addressed=0`;
 export const restHoldsSql = `${unaddressedGroupSql} AND NOT ${restFollowUpSql}`;
-/** Backward-compatible transport check: prefer canonical source.attention='transport', while still matching historical heartbeat rows. */
-export const transportEventSql = "(coalesce(json_extract(source,'$.attention'),'')='transport' OR kind='meta_event:heartbeat' OR kind LIKE 'meta_event:heartbeat:%')";
+/** Transport-level events, such as heartbeats, marked by their publisher. */
+export const transportEventSql = "coalesce(json_extract(source,'$.attention'),'')='transport'";
 /** Backward-compatible ephemeral check: prefer canonical source.ephemeral=true, while still matching historical typing rows. */
 export const nonEphemeralEventSql = "coalesce(json_extract(source,'$.ephemeral'),0)=0 AND kind!='notice:notify:input_status'";
 /** Keep the usage query and its partial index on exactly the same trace kinds. */
@@ -48,17 +48,7 @@ export const recallableSql = `active=1 AND kind NOT IN (${developmentKinds.map(k
 /** Internal scheduling events cannot supply external evidence. */
 export const programEvents = new Set(['wake', 'memory_maintenance', 'memory_revision', 'perception_gap', 'rest_backlog', 'recovery_backlog']);
 
-/** The items of content written as one numbered or bulleted list under at most one heading line; undefined when it is anything else. */
-export function listItems(content: string): string[] | undefined {
-  const lines = content.split(/\r?\n|\\n/).map(line => line.trim()).filter(Boolean);
-  const marker = /^(?:\d+\s*[.、)）:：]|[-*•·])\s*/;
-  const body = marker.test(lines[0] ?? '') ? lines : lines.slice(1);
-  if (body.length < 2 || !body.every(line => marker.test(line))) return;
-  const items = body.map(line => line.replace(marker, '').trim());
-  return items.every(Boolean) ? items : undefined;
-}
-
-/** A handle for what was written without a title, such as an entry split from a list: its opening clause, or its start where that is too short to look for it by. */
+/** A handle for what was written without a title: its opening clause, or its start where that is too short to look for it by. */
 export function entryTitle(item: string): string {
   const opening = (item.split(/[，。；：,;:!?！？（(「]/, 1)[0] ?? '').trim();
   const title = [...([...opening].length >= 4 ? opening : item.trim())];
@@ -140,10 +130,10 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
     db.exec('PRAGMA busy_timeout=5000');
     const version = db.prepare('PRAGMA user_version').get()!.user_version;
     if (version !== 2 && (version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='events'").get())) {
-      throw new Error('Database identity format needs migration. Stop the daemon and run identities migrate --config <path>.');
+      throw new Error(`Unsupported database format (user_version ${version}). This release opens only user_version 2.`);
     }
-    // Publish the schema, settings and identity version together. A reader
-    // must never see a newly created events table with a legacy version.
+    // Publish the schema, settings and format version together. A reader
+    // must never see a newly created events table with another version.
     db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     createSchema(db, lifeEnabled);
     db.exec('PRAGMA user_version=2; COMMIT');
@@ -241,14 +231,13 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE INDEX IF NOT EXISTS trace_model_requests ON trace(at,kind,data) WHERE ${modelRequestTraceSql};
     CREATE INDEX IF NOT EXISTS trace_person_links ON trace(id) WHERE ${personLinkTraceSql};
   `);
-  // Additive columns on existing v2 databases. A null chat_action retains legacy receipt-based classification.
+  // Additive columns on existing v2 databases.
   const eventCols = db.prepare("PRAGMA table_info('events')").all();
   if (!eventCols.some(col => col.name === 'failure_attempts')) db.exec('ALTER TABLE events ADD COLUMN failure_attempts INTEGER NOT NULL DEFAULT 0');
   if (!eventCols.some(col => col.name === 'failure_category')) db.exec('ALTER TABLE events ADD COLUMN failure_category TEXT');
   if (!eventCols.some(col => col.name === 'quarantined_at')) db.exec('ALTER TABLE events ADD COLUMN quarantined_at INTEGER');
   const actionCols = db.prepare("PRAGMA table_info('actions')").all();
   if (!actionCols.some(col => col.name === 'media_refs')) db.exec('ALTER TABLE actions ADD COLUMN media_refs TEXT');
-  if (!actionCols.some(col => col.name === 'chat_action')) db.exec('ALTER TABLE actions ADD COLUMN chat_action INTEGER');
   // Keep private display targets out of event sources, model history and the action ledger payload.
   if (!eventCols.some(col => col.name === 'chat_content')) db.exec('ALTER TABLE events ADD COLUMN chat_content TEXT');
   if (!actionCols.some(col => col.name === 'chat_content')) db.exec('ALTER TABLE actions ADD COLUMN chat_content TEXT');
@@ -260,10 +249,7 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     WHEN new.chat_content IS NOT NULL AND (old.args IS NOT new.args OR json_extract(new.result,'$.redacted')=1)
     BEGIN UPDATE actions SET chat_content=NULL WHERE id=new.id; END;
   `);
-  const wakeCols = db.prepare("PRAGMA table_info('wakes')").all() as { name: string }[];
-  if (!wakeCols.some(col => col.name === 'watch')) db.exec('ALTER TABLE wakes ADD COLUMN watch TEXT');
   const memoryCols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];
-  if (!memoryCols.some(col => col.name === 'description')) db.exec('ALTER TABLE memories ADD COLUMN description TEXT');
   // NULL uses the original creation time and importance, even in databases with many old recall hits.
   for (const [name, type] of Object.entries({
     formed_at: 'INTEGER', stability_days: 'REAL', last_reinforced_at: 'INTEGER', strength_scale: 'REAL', standing: 'INTEGER', retired: 'INTEGER',

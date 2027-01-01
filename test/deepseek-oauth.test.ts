@@ -626,7 +626,7 @@ test('wallet and model operations never move a gateway key to the platform or an
   for (const target of [{ ...saved, baseUrl: b.baseUrl }, { ...saved, baseUrl: a.baseUrl + '/other' }, keyModel]) {
     const provider = { ...profile, apiKeyEnv: saved.apiKeyEnv, name: 'deepseek', baseUrl: 'baseUrl' in target ? target.baseUrl : API };
     await conflict('/api/providers/models', { provider, secretRevision });
-    for (const route of ['test/model', 'probe/model', 'eval/run', 'eval/model']) {
+    for (const route of ['test/model', 'probe/model', 'eval/run']) {
       await conflict('/api/' + route, { model: target, secretRevision, caseIds: ['silence_technical_chatter'] });
     }
     await conflict('/api/onboarding/model', { model: target, secretRevision, hash: config.hash });
@@ -678,7 +678,7 @@ test('all paid operations bind the current revision, including inherited evaluat
       await denied('/api/deepseek/balance?source=' + source + (secretRevision ? '&secretRevision=' + secretRevision : ''));
     }
     for (const route of ['test/model', 'probe/model']) await denied('/api/' + route, { model, secretRevision });
-    for (const route of ['eval/model', 'eval/run']) await denied('/api/' + route, { role: 'review', secretRevision, caseIds: ['silence_technical_chatter'] });
+    await denied('/api/eval/run', { role: 'review', secretRevision, caseIds: ['silence_technical_chatter'] });
     await denied('/api/providers/models', { provider: profile, secretRevision });
     await denied('/api/providers', { providers: [profile], secretRevision }, 'PUT');
     await denied('/api/config', { hash: config.hash, raw: next, secretRevision }, 'PUT');
@@ -922,9 +922,7 @@ for (const existing of [false, true]) test('a saved official provider cannot reu
   await denied('/api/test/model', { model: keyModel });
   await denied('/api/providers/models', { provider: officialProfile });
   await denied('/api/probe/model', { model: keyModel });
-  for (const route of ['/api/eval/model', '/api/eval/run']) {
-    await denied(route, { model: keyModel, caseIds: ['silence_technical_chatter'] });
-  }
+  await denied('/api/eval/run', { model: keyModel, caseIds: ['silence_technical_chatter'] });
   await denied('/api/onboarding/model', { model: keyModel, hash });
   await denied('/api/config', { raw: { ...raw, model: keyModel }, hash }, 'PUT');
   await denied('/api/providers', { providers: [officialProfile] }, 'PUT');

@@ -47,7 +47,6 @@ function assertEssentialInstanceCredentials(
   if (!requiresCredentialToEnable({
     traits: entry.traits,
     manifest: entry.manifest,
-    appId: entry.id,
     effectiveEssential: essential,
     effectiveTokenEnv: tokenEnv,
   })) return;
@@ -282,5 +281,4 @@ export function registerAppInstances(routes: Routes, ctx: AppInstancesContext) {
   routes.on('PUT', '/api/apps/instances/:instanceId', updateAppInstanceConfig);
   routes.on('DELETE', '/api/apps/instances/:instanceId', deleteAppInstanceConfig);
   routes.on('GET', '/api/apps/:appId/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
-  routes.on('GET', '/api/adapters/:driver/catalog', ({ params }) => loadCatalog(decoded(params[0]!)));
 }

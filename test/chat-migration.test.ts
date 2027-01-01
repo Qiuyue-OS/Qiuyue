@@ -91,6 +91,24 @@ test('a failed projection leaves the batch retryable, preserving local replies a
   } finally { store.close(); }
 });
 
+test('a retained event that names its message only in the platform body keeps that ID', async () => {
+  const store = new Store(':memory:');
+  try {
+    const payloads = [
+      { message: { message_id: 7 } }, { edited_channel_post: { message_id: 8 } },
+      { callback_query: { message: { message_id: 9 } } }, { d: { id: '10' } },
+    ];
+    payloads.forEach((payload, i) => store.receive({ key: 'body' + i, kind: 'message', at: i, text: 'old', source, payload }));
+    const seen: unknown[] = [];
+    await migrateChatHistory(store, instance, account, { event(event) {
+      seen.push(event.messageId);
+      return { type: 'message', content: { body: [event.text] } };
+    } });
+    assert.deepEqual(seen, ['7', '8', '9', '10']);
+    assert.deepEqual(store.db.prepare("SELECT json_extract(source,'$.messageId') id FROM events ORDER BY rowid").all().map(row => row.id), seen);
+  } finally { store.close(); }
+});
+
 test('cross-App share receipts retain public summaries without replaying another App’s arguments', async () => {
   const store = new Store(':memory:');
   try {

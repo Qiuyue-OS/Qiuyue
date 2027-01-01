@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
@@ -23,7 +22,7 @@ import { installStaticPackageApp } from './packaged-apps.js';
 import { MOCK_QQ_CATALOG, MOCK_QQ_MANIFEST, createMockQqApp } from './mock-qq-app.js';
 import { createGalleryApp } from '../src/apps/gallery/index.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
-import { ActionNotDispatchedError, definitelyFailed, isActionNotDispatched, isNativeApiError, NativeApiError, nativeErrorResult, nativeToolName } from '../src/platform.js';
+import { ActionNotDispatchedError, definitelyFailed, isActionNotDispatched, isNativeApiError, NativeApiError, nativeErrorResult } from '../src/platform.js';
 import { ChatRecord, observationText } from '../src/record.js';
 import { projectEventDisplay } from '../src/display-message.js';
 import { spawnSync } from 'node:child_process';
@@ -150,7 +149,6 @@ test('one host exposes every QQ mock and Telegram operation and routes each acco
     assert.equal(statusRes.outcome.status, 'failed');
     assert.equal(statusRes.outcome.result.retcode, 100);
     assert.equal(store.actions().find(action => action.kind === 'qq_main__set_diy_online_status')?.status, 'failed');
-    assert.notEqual(nativeToolName('first', 'deleteMessage'), nativeToolName('second', 'deleteMessage'));
   } finally {
     await host.stop(); store.close(); rmSync(dir, { recursive: true, force: true });
   }
@@ -450,11 +448,6 @@ test('a Telegram reply brings the picture it quotes, named after the event that 
     assert.equal((await quoted[0]!.load())!.mimeType, 'image/png');
     assert.deepEqual(host.images(oldReply!).map(image => image.label), [`Telegram photo from message 99 (quoted in event ${oldReply!.id})`]);
     assert.deepEqual(host.images(ownReply!), []);
-    legacyV04(store).forget(held!.id);
-    const after = store.event(reply!.id)!;
-    assert.deepEqual(host.images(after), []);
-    assert.doesNotMatch(JSON.stringify(after), /sky_file|sky/);
-    assert.equal(host.images(oldReply!).length, 1, 'never received is not forgotten');
   } finally { await host.stop(); store.close(); built.cleanupDir(); }
 });
 
@@ -985,10 +978,10 @@ test('Telegram guards uncached numeric targets, aliases, topics and cross-App di
   } finally { await host.stop(); store.close(); built.cleanupDir(); }
 });
 
-test('Telegram forgetting removes callback copies, suppresses replay and cleans legacy receipts without retrying unknown actions', async () => {
+test('Telegram getUpdates publishes a message and its callback and records only the update IDs', async () => {
   const store = new Store(':memory:');
   const host = new AppHost();
-  const message = { date: Math.floor(Date.now() / 1000), chat: { id: -100123, type: 'supergroup' }, message_id: 12, from: { id: 88 }, text: 'ERASE_MARKER' };
+  const message = { date: Math.floor(Date.now() / 1000), chat: { id: -100123, type: 'supergroup' }, message_id: 12, from: { id: 88 }, text: 'Press the button' };
   const updates = [{ update_id: 55, message }, { update_id: 56, callback_query: { id: 'btn', from: { id: 77 }, message } }];
   const built = await makeTelegramInstance(store, host, async url => {
     const method = String(url).split('/').at(-1);
@@ -997,27 +990,12 @@ test('Telegram forgetting removes callback copies, suppresses replay and cleans 
   host.install([built.instance]);
   try {
     await host.start();
-    const { run, thought } = bind(store, host);
+    const { run } = bind(store, host);
     const receipt = await run('tg_main__getUpdates', { timeout: 0, offset: 55 });
     assert.deepEqual(store.actionById(receipt.outcome.id)?.result, [{ update_id: 55 }, { update_id: 56 }]);
     const events = store.claim(20)!.events;
-    const source = events.find(e => e.kind === 'message')!;
     const callback = events.find(e => e.kind === 'notice:callback_query')!;
+    assert.ok(events.some(e => e.kind === 'message'));
     assert.equal(callback.source?.messageId, '12');
-    store.db.prepare("UPDATE events SET source=json_remove(source,'$.messageId') WHERE id=?").run(callback.id);
-    store.bindPlatformAccount('tg_other', { platform: 'telegram', accountId: '901' });
-    const legacy = store.beginAction('legacy', 'tg_main__getUpdates', { offset: 9 }, []).action;
-    const other = store.beginAction('other', 'tg_other__getUpdates', { offset: 9 }, []).action;
-    store.finishAction(legacy.id, 'unknown', updates);
-    store.finishAction(other.id, 'success', updates);
-    assert.ok(legacyV04(store).forget(source.id).includes(callback.id));
-    assert.deepEqual(store.actionById(legacy.id)?.result, { redacted: true });
-    assert.equal(store.actionById(legacy.id)?.status, 'unknown');
-    assert.equal(store.beginAction('retry', 'tg_main__getUpdates', { offset: 9 }, []).action.id, legacy.id);
-    assert.deepEqual(store.actionById(other.id)?.result, updates);
-    thought.generation = store.settings().generation;
-    for (const update of updates) update.update_id += 100;
-    await run('tg_main__getUpdates', { timeout: 0, offset: 155 });
-    assert.equal(store.db.prepare("SELECT count(*) AS n FROM events WHERE instr(payload,'ERASE_MARKER')").get()!.n, 0);
   } finally { await host.stop(); store.close(); built.cleanupDir(); }
 });

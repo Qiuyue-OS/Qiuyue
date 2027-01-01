@@ -7,7 +7,7 @@ import { act } from 'preact/test-utils';
 import { api } from '../src/webui/public/lib.js';
 import { groups, parseRoute } from '../src/webui/public/routes.js';
 
-test('Now and Memory are daily pages, people stay within Memory, legacy links still resolve', () => {
+test('Now and Memory are daily pages, people stay within Memory, unknown links open Overview', () => {
   assert.deepEqual(groups.map(group => group.items.map(item => item.id)), [
     ['now', 'conversations', 'chronicle', 'gallery', 'memories', 'apps'],
     ['overview'],
@@ -22,13 +22,7 @@ test('Now and Memory are daily pages, people stay within Memory, legacy links st
   assert.equal(parseRoute('#/devices').entryId, 'apps');
   assert.equal(parseRoute('#/devices').page?.group, 'daily');
   assert.equal(parseRoute('#/apps').page?.utilityHref, '#/apps/library');
-  assert.deepEqual(parseRoute('#/library'), { ...parseRoute('#/apps/library'), replace: '#/apps/library' });
-  assert.deepEqual(parseRoute('#/plugins/catalog'), { ...parseRoute('#/apps/catalog'), replace: '#/apps/catalog' });
   assert.deepEqual(parseRoute('#/devices').sections, []);
-  assert.deepEqual(parseRoute('#/overview/timeline'), { ...parseRoute('#/now/timeline'), replace: '#/now/timeline' });
-  assert.deepEqual(parseRoute('#/persona/development'), { ...parseRoute('#/memories/habits'), replace: '#/memories/habits' });
-  assert.deepEqual(parseRoute('#/prompt'), parseRoute('#/persona/prompt'));
-  assert.deepEqual(parseRoute('#/plugins/view:desk'), { ...parseRoute('#/apps/view:desk'), replace: '#/apps/view:desk' });
   assert.deepEqual(parseRoute('#/unknown'), parseRoute(''));
 });
 
@@ -45,7 +39,6 @@ test('group participation is an Apps detail reachable by global and scoped links
     assert.equal(route.entryId, 'apps');
     assert.equal(route.page.group, 'daily');
     assert.deepEqual(route.sections, []);
-    assert.equal(route.replace, undefined);
     assert.equal(route.subtab, platform);
     assert.equal(route.detail, instance);
   }

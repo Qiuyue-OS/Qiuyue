@@ -150,8 +150,7 @@ async function run(width, height, lang, columns) {
     assert.ok(await search.evaluate(el => document.activeElement === el));
     await search.fill('');
 
-    await page.goto(base + '/#/persona/development');
-    await page.waitForURL(base + '/#/memories/habits');
+    await page.goto(base + '/#/memories/habits');
     await card(practice.title).locator('summary').click();
     await button(card(practice.title), txt('Retire', '停用')).click();
     await confirm();

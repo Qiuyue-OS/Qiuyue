@@ -215,7 +215,7 @@ async function run(lang, width) {
     await check409(await context.request.get(root + '/api/deepseek/balance?source=apiKey&secretRevision=' + versions.secretRevision));
     await check409(await send('/api/providers/models', { provider: profile, providerId: 'deepseek', ...versions }));
     await check409(await send('/api/providers', { providers: [profile], ...versions }, 'PUT'));
-    for (const path of ['test/model', 'probe/model', 'eval/run', 'eval/model']) {
+    for (const path of ['test/model', 'probe/model', 'eval/run']) {
       await check409(await send('/api/' + path, { model: custom, ...versions }));
     }
     await check409(await send('/api/config', { raw: { ...raw, model: custom }, hash, secretRevision: versions.secretRevision }, 'PUT'));
@@ -319,7 +319,7 @@ async function run(lang, width) {
     assert.equal((await get('/api/config')).hash, prior.hash);
     assert.equal(await method(one).getAttribute('aria-pressed'), 'true');
     await shot(one, 'stale-account');
-    for (const op of ['eval/run', 'eval/model', 'probe/model']) {
+    for (const op of ['eval/run', 'probe/model']) {
       await check409(await send('/api/' + op, { role: 'main', model: account, configHash: prior.hash, secretRevision: rev }));
     }
     // Exercise the actual buttons as well as the direct server guards.

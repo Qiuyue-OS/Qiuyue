@@ -95,7 +95,7 @@ export async function serviceCommand(configPath: string, args: string[], options
     keyFile: plan.keyFile, autostart, configuredUnit: config.webui.service };
   preflightService(spec);
   if (!installedKey) {
-    try { checkDatabaseDaemonLease(config.database, { readOnly: true }); }
+    try { checkDatabaseDaemonLease(config.database); }
     catch { throw new Error('Stop the daemon for this profile before installing services.'); }
   }
   if (!plan.generate) {

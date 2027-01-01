@@ -79,7 +79,7 @@ export function registerConversations(routes: Routes, ctx: ConversationsContext)
         const manifest = loadAppManifestFromDir(join(config.appsDirectory, instance.app), instance.app);
         const presentation = effectivePresentation(manifest);
         if (!presentation || manifest.traits?.account?.platform !== platform) throw missing;
-        const scope = imageScope(hash(ctx.files.configText()), ctx.reader().forgetRevision());
+        const scope = imageScope(hash(ctx.files.configText()), ctx.reader().databaseId());
         const target = conversationImageTarget(ctx.paths().database, scope, key, tuple, token, presentation);
         if (!target) throw missing;
         return { ...target, presentation };

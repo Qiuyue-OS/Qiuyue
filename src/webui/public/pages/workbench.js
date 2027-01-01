@@ -10,7 +10,7 @@ import {
 import { Icon } from '../icons.js';
 import { MemoryDetailModal, memoryKindLabel, sourceKindLabel } from '../memory-modals.js';
 import { ReplayCaptureModal } from '../replay-capture.js';
-import { useForgetRevision } from './chronicle.js';
+import { useDatabaseRevision } from './chronicle.js';
 import { attentionIssue, currentHealth } from '../runtime-state.js';
 
 const categoryTone = cat => ({
@@ -1022,7 +1022,7 @@ function HealthDiagnostics({ daemonRunning, attention, refresh, detail }) {
 }
 
 export function WorkbenchPage({ overview, live, subtab, detail, refresh }) {
-  const revision = useForgetRevision(overview, live);
+  const revision = useDatabaseRevision(overview);
   const [tab, setTab] = useSection('workbench', subtab, ['health', 'eval', 'replay']);
 
   return html`

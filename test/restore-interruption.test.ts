@@ -117,7 +117,7 @@ async function assertMaintenance(ui: Awaited<ReturnType<typeof webui>>, data: Fi
     const reader = new LifeReader(path);
     assert.throws(() => reader.paused(), RestoreUnavailable);
     assert.throws(() => reader.lifeSnapshot(), RestoreUnavailable);
-    assert.throws(() => reader.forgetRevision(), RestoreUnavailable);
+    assert.throws(() => reader.databaseId(), RestoreUnavailable);
     assertExclusiveAvailable(path + RESTORE_GUARD_SUFFIX, !active);
   }
   assertExclusiveAvailable(data.target + DATABASE_LEASE_SUFFIX, !active);
@@ -445,23 +445,4 @@ test('when the policy rollback itself fails, the durable records still block bot
   finally { t.mock.restoreAll(); syncBuiltinESMExports(); }
   for (const db of data.paths) assert.throws(() => new Store(db), RestoreUnavailable);
   verifySafety(data);
-});
-
-test('pending drawing cleanup on either side of a move blocks hot, cold and safety snapshots', t => {
-  const { paths, current, config, snapshot, dest } = fixture(t, true);
-  const cfg = loadConfig(config);
-  for (const db of paths) {
-    const store = new Store(db);
-    store.setSetting('drawingForgetCleanup', [{ id: 'pending' }]);
-    const profile = { ...cfg, database: db };
-    try { assert.throws(() => createBackup(config, profile, undefined, undefined, store), /drawing forget cleanup/); }
-    finally { store.close(); }
-    assert.throws(() => createBackup(config, profile), /drawing forget cleanup/);
-    for (const dryRun of [true, false]) assert.throws(() => restoreBackup(snapshot, config, { dryRun }), /drawing forget cleanup/);
-    assert.ok(!existsSync(join(dest, 'data/backups')));
-    assert.equal(existsSync(current + RESTORE_LOCK_SUFFIX), false);
-    const repair = new Store(db);
-    try { repair.db.exec("DELETE FROM settings WHERE key='drawingForgetCleanup'"); }
-    finally { repair.close(); }
-  }
 });

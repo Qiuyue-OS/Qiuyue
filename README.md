@@ -149,13 +149,13 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
 
 To run before login on Linux, follow the [unattended startup guide](docs/usage.md#unattended-linux-startup) after configuration and build.
 
-> Already running Qiuyue OS? See [Upgrading an installation](docs/apps.md#upgrading-an-installation) and [Offline migration](docs/apps.md#offline-migration).
+> Already running Qiuyue OS? See [Upgrading an installation](docs/apps.md#upgrading-an-installation).
 
 ## Documentation
 
 - [Desktop guide](docs/desktop.md) — installers, portable bundles, system tray, proxies, and upgrades.
 - [Operations guide](docs/usage.md) — models, credentials, memory, backups, TUI, and WebUI.
-- [Apps & accounts](docs/apps.md) — packages, permissions, App SDK v3, and migration.
+- [Apps & accounts](docs/apps.md) — packages, permissions, and App SDK v3.
 - [Online life](docs/online-life.md) — RSS, YouTube, Bilibili, Xiaohongshu, music, speech synthesis, and web tools.
 - [Social Benchmark](docs/benchmark.md) — evaluate how models handle group conversations and memory.
 - [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Security Policy](SECURITY.md) — project direction, release notes, and security boundaries.

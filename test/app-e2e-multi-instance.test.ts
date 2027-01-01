@@ -741,7 +741,7 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   // 7. Cross-instance interop: bili_main__share invokes qq_main via call.apps.query + call.apps.perform.
   const shareResult = parseToolResult(await byName.get('bili_main__share')!.execute(
     's-main',
-    { input: 'BV1MAIN00001', group_id: 888001 },
+    { input: 'BV1MAIN00001', conversation: 'qq:1000000001:group:888001' },
     new AbortController().signal,
   ));
   assert.equal(shareResult.outcome, 'success');

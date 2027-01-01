@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -818,45 +817,3 @@ for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-len
     } finally { store.close(); }
   });
 }
-
-test('the first decision after opening an old database cannot re-seed a redacted reply', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'legacy-seed-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'life.sqlite');
-  const old = new Store(path, true);
-  const sentinel = 'SENTINEL_REDACTED_REPLY';
-  let actionId: string;
-  try {
-    const source = event(old, sentinel, 200);
-    const trigger = event(old, 'What did you remember?');
-    old.acknowledge(old.claim(10)!.batchId);
-    const memory = evidence(old, source.id);
-    const sent = old.beginAction('old-send', 'qq_main__send_group_msg', {
-      group_id: 100, message: textMsg(sentinel),
-    }, [memory.id], [trigger.id], null, trigger.source!.conversation!, true);
-    actionId = sent.action.id;
-    old.finishAction(actionId, 'success', { message_id: 7001 });
-    const other = event(old, 'Another question', 300);
-    old.acknowledge(old.claim(10)!.batchId);
-    const kept = old.beginAction('other-send', 'qq_main__send_group_msg', {
-      group_id: 300, message: textMsg('Independent reply'),
-    }, [other.id], [other.id], null, other.source!.conversation!, true);
-    old.finishAction(kept.action.id, 'success', { message_id: 7002 });
-    legacyV04(old).forget(memory.id);
-  } finally { old.close(); }
-
-  const store = new Store(path, true);
-  try {
-    const redacted = store.actionById(actionId)!;
-    assert.deepEqual(redacted.args, {});
-    assert.deepEqual(redacted.result, { redacted: true });
-    const f = fixture(undefined, store);
-    event(store, 'New conversation', 700);
-    f.faux.setResponses([ctx => {
-      assert.match(JSON.stringify(ctx.messages.filter(m => m.role === 'assistant')), /Independent reply/);
-      assert.ok(!JSON.stringify(ctx.messages).includes(sentinel));
-      return answer('Clean');
-    }]);
-    await f.brain.run(store.claim(10)!);
-  } finally { store.close(); }
-});

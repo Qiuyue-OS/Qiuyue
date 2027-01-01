@@ -7,11 +7,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
 import { Store } from '../src/store.js';
 import { memoryKinds, type Memory } from '../src/domain.js';
-import { handleControl, requestControl } from '../src/control.js';
+import { handleControl } from '../src/control.js';
 import { recallDetail, retrievability, reinforcedStability } from '../src/memory-strength.js';
 import { runCli } from '../src/cli.js';
 import { readMemoryFading } from '../src/config.js';
-import { event, config, fixture } from './helpers.js';
+import { event, fixture } from './helpers.js';
 
 const day = 86_400_000;
 function sandbox(t: TestContext) {
@@ -77,7 +77,6 @@ test('all kinds can be weakened, retired, inspected and restored across reopen w
     assert.deepEqual(store.actionById(action.id), raw);
     assert.ok(store.event(a.id) && store.event(b.id));
     assert.equal(store.db.prepare('SELECT count(*) AS n FROM tombstones').get()!.n, 0);
-    assert.equal(store.setting('forgetSeq', 0), 0);
   } finally { store.close(); }
 });
 
@@ -341,9 +340,6 @@ test('offline CLI edits retain history and reject the obsolete operation before 
     await runCli(['memory',...args,'--config',cfgPath], {log: line=>lines.push(line)});
     return JSON.parse(lines.join(''));
   };
-  await assert.rejects(run('forget',note.id,'--yes'), /removed|移除/);
-  const cfg = config();
-  await assert.rejects(requestControl(cfg,{args:['memory','forget',note.id]}), /removed|移除/);
   assert.equal((await run('weaken',note.id)).strengthScale,0.4);
   assert.equal((await run('retire',note.id)).active,false);
   assert.equal((await run('restore',note.id)).active,true);

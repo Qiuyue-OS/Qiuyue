@@ -121,8 +121,6 @@ export interface AppTestRuntimeConfig extends AppsRuntimeConfig {
     threshold: number;
     searchThreshold: number;
     limit: number;
-    stickerThreshold: number;
-    stickerLimit: number;
     timeoutMs: number;
     selfNames: string[];
   };
@@ -212,8 +210,6 @@ export function makeAppTestConfig(overrides: {
       threshold: 0.65,
       searchThreshold: 0.55,
       limit: 3,
-      stickerThreshold: 0.65,
-      stickerLimit: 3,
       timeoutMs: 15_000,
       selfNames: [],
     },

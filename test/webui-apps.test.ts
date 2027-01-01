@@ -580,7 +580,6 @@ test('POST /api/apps/reload enforces offline 409 and returns structured hot vs r
     assert.equal(qqReload.body.status, 'restart_required');
     assert.equal(qqReload.body.restartRequired, true);
     assert.deepEqual(qqReload.body.skippedRestartRequired, ['qq_main']);
-    assert.ok(qqReload.body.results.some((r: any) => r.instanceId === 'qq_main' && r.status === 'restart_required'));
 
     // 3. Modify both `pulse` (hot) and `qq_main` (restart) in config, then reload target: 'all'
     const upd1 = await call('/api/apps/instances/pulse', {
@@ -598,10 +597,8 @@ test('POST /api/apps/reload enforces offline 409 and returns structured hot vs r
     assert.equal(allReload.status, 200);
     assert.equal(allReload.body.target, 'all');
     assert.equal(allReload.body.status, 'done');
-    assert.ok(allReload.body.reloaded.includes('pulse'));
+    assert.ok(allReload.body.changed.includes('pulse'));
     assert.ok(allReload.body.skippedRestartRequired.includes('qq_main'));
-    assert.ok(allReload.body.results.some((r: any) => r.instanceId === 'pulse' && r.status === 'reloaded'));
-    assert.ok(allReload.body.results.some((r: any) => r.instanceId === 'qq_main' && r.status === 'restart_required'));
   } finally {
     await manager.stop();
     await runtime.stop();
@@ -812,10 +809,10 @@ test('switching from wildcard to allowlist keeps default-denied operations off u
   assert.ok((await instance()).toolNames.includes('qq_main__delete_msg'));
 }));
 
-test('a legacy history change clears Local Chat private views while preserving the room and unsent draft', async t => {
+test('a restore clears Local Chat private views while preserving the room and unsent draft', async t => {
   const { window, mount, root } = mountView(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const dir = mkdtempSync(join(tmpdir(), 'local-chat-forget-'));
+  const dir = mkdtempSync(join(tmpdir(), 'local-chat-restore-'));
   const database = join(dir, 'life.sqlite');
   const store = new Store(database);
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -827,6 +824,8 @@ test('a legacy history change clears Local Chat private views while preserving t
     mediaRef: 'local-upload:local_main:12345678-1234-1234-1234-123456789abc.png' };
   const reads: string[] = [];
   const delayed = deferred();
+  const originalId = reader.databaseId();
+  let databaseId = originalId;
   t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
     if (options.method === 'POST') assert.ok(!('signal' in options), 'a read refresh must not cancel a write');
     if (url === '/api/control') return Response.json(handleControl(store, JSON.parse(String(options.body))));
@@ -835,17 +834,16 @@ test('a legacy history change clears Local Chat private views while preserving t
     if (url.endsWith('/local-chat')) return Response.json({ messageId: 'pending', conversation: 'local:desk:private:lounge' });
     const roomId = new URL(url, 'http://localhost').searchParams.get('roomId')!;
     reads.push(roomId);
-    const refreshing = store.setting('forgetSeq', 0) > 0;
+    const refreshing = databaseId !== originalId;
     if (refreshing) await delayed.promise;
     return Response.json({ data: { roomId, items: roomId === 'lounge' && !refreshing ? [item] : [] } });
   });
   const show = async () => {
     const status = store.settings();
-    const forgetRevision = reader.forgetRevision();
-    const overview = { status, daemon: { running: true }, forgetRevision };
-    const items = forgetRevision.lastForgetTraceId
-      ? [{ type: 'system', id: 'trace:' + forgetRevision.lastForgetTraceId, title: 'memory_forgotten' }]
-      : [{ type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [memory] }) }];
+    const overview = { status, daemon: { running: true }, databaseId };
+    const items = databaseId === originalId
+      ? [{ type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [memory] }) }]
+      : [];
     const live = { connected: true, status, items };
     await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, mount); });
     // Keep the first module load inside act so it flushes the view's effects.
@@ -873,8 +871,7 @@ test('a legacy history change clears Local Chat private views while preserving t
   await show();
   assert.equal(store.settings().paused, false);
   assert.ok(store.settings().generation > generation);
-  assert.equal(reader.forgetRevision().forgetSeq, 0);
-  assert.equal(reader.forgetRevision().lastForgetTraceId, 0);
+  assert.equal(reader.databaseId(), originalId);
   assert.equal(root.querySelector('.local-chat-status')?.getAttribute('data-reply-kind'), 'received');
   checkDraft();
   handleControl(store, { args: ['life', 'on'] });
@@ -887,11 +884,8 @@ test('a legacy history change clears Local Chat private views while preserving t
   assert.match(root.textContent!, /Memory details/);
   assert.ok(root.querySelector('.feed-lightbox img'));
 
-  // An older daemon can invalidate private views even when the open memory survives.
-  store.transaction(() => {
-    store.setSetting('forgetSeq', 1);
-    store.log('memory_forgotten', { ids: ['m:other'] });
-  });
+  // A restore invalidates private views even when the open memory survives it.
+  databaseId = 'restored';
   await show();
   assert.deepEqual(reads, ['main', 'lounge', 'lounge', 'lounge']);
   assert.equal(root.querySelector('.feed-lightbox, .local-chat-image, .mem-prose-box'), null);
@@ -902,7 +896,7 @@ test('a legacy history change clears Local Chat private views while preserving t
   checkDraft();
 });
 
-test('a mounted RSS view drops cards and ignores stale reads across live and offline forgets', async t => {
+test('a mounted RSS view drops cards and ignores stale reads when the database is replaced', async t => {
   const { mount, root } = mountView(t);
   const instance = { instanceId: 'rss_main', appId: 'rss', name: 'RSS', views: [
     { id: 'feeds', title: 'Feeds', layout: 'list' }, { id: 'history', title: 'History', layout: 'cards' },
@@ -920,33 +914,30 @@ test('a mounted RSS view drops cards and ignores stale reads across live and off
     }
     return Response.json({ data: { items, total: items.length } });
   });
-  const show = async (forgetSeq: number, lastForgetTraceId: number, liveId?: number) => {
-    const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
-    const overview = { forgetRevision: { dbId: 'rss', forgetSeq, lastForgetTraceId } };
+  const show = async (databaseId: string) => {
+    const live = { connected: false, items: [] };
+    const overview = { databaseId };
     await act(() => { render(html`<${AppViewModal} instance=${instance} live=${live} overview=${overview} />`, mount); });
     // Keep the first module load inside act so it flushes the view's effects.
     if (root.querySelector('.app-dialog-loader')) await act(async () => { await import('../src/webui/public/pages/apps/view.js'); await setImmediate(); });
     await act(() => setImmediate());
   };
-  await show(0, 0);
+  await show('original');
   await act(() => { root.querySelector<HTMLElement>('[role="tab"]:last-child')!.click(); });
   await act(() => setImmediate());
   assert.match(root.textContent!, /First private article/);
-  await show(0, 0, 9);
+  await show('restored');
   assert.equal(reads, 2);
   assert.doesNotMatch(root.textContent!, /private article/);
-  await show(1, 9, 9);
-  assert.equal(reads, 2, 'a poll confirming the live forget must not discard the replacement request');
+  await show('restored');
+  assert.equal(reads, 2, 'a poll of the same database must not discard the replacement request');
   assert.deepEqual(pending.map(signal => signal.aborted), [false]);
-  await show(2, 10);
+  await show('restored-again');
   assert.equal(reads, 3);
   assert.deepEqual(pending.map(signal => signal.aborted), [true]);
   assert.equal(root.querySelector('[role="tab"].active')?.textContent, 'History');
   await act(async () => { delayed.resolve(); await setImmediate(); });
   assert.doesNotMatch(root.textContent!, /private article/);
-  await show(1, 9, 9);
-  await show(2, 10, 10);
-  assert.equal(reads, 3, 'late updates and the same live trace must not invalidate the new view');
 });
 
 test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Chinese against live WebUI APIs', () => withAppsPage(async ({ call, dir, port }) => {
@@ -1597,7 +1588,7 @@ async function waitUntil(predicate: () => boolean, label: string, root?: Element
 
 test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto-IDs, required creds, and external-service hints', t => {
   mountView(t);
-  // 1. safeAudioUrl allows strict same-origin view media routes and http(s) URLs, rejects traversal & unsafe schemes
+  // 1. safeAudioUrl allows strict same-origin view media routes only
   assert.equal(
     safeAudioUrl('/api/apps/sound_main/view/clips/media/clip%3A123'),
     '/api/apps/sound_main/view/clips/media/clip%3A123',
@@ -1609,8 +1600,9 @@ test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto
   assert.equal(appViewAudioUrl('sound_main', { id: 'clips', mediaCommand: 'read_media' }, { mediaId: '../secret' }), '');
   assert.equal(appViewAudioUrl('sound_main', { id: 'clips', mediaCommand: 'read_media' }, { mediaId: 'a/b' }), '');
   assert.equal(appViewAudioUrl('sound_main', { id: 'clips' }, { mediaId: 'clip:123' }), '', 'without mediaCommand, mediaId must not invent a URL');
-  assert.equal(safeAudioUrl('https://audio.example.com/preview.m4a'), 'https://audio.example.com/preview.m4a');
+  assert.equal(appViewAudioUrl('sound_main', { id: 'clips', mediaCommand: 'read_media' }, { url: '/api/apps/sound_main/view/clips/media/clip' }), '', 'an item URL is never played');
   for (const bad of [
+    'https://audio.example.com/preview.m4a',
     '/api/apps/../secrets',
     '/api/apps/voice_main/view/clips/media/..%2fsecrets',
     '/api/apps/voice_main/view/clips/media/%2e%2e/secrets',
@@ -1653,11 +1645,12 @@ test('apps.js pure helpers validate safeAudioUrl, accountIdGuidance, object auto
   assert.match(generateShortObjectId({ title: '纯中文无链接' }, [], rssIdProp), /^[a-zA-Z0-9_-]{1,48}$/);
 
   // 4. externalServiceHint & requiresCredentialToEnable
-  assert.ok(externalServiceHint('xiaohongshu', 'social'));
-  assert.ok(externalServiceHint('mcp-bridge', 'bridge'));
-  assert.ok(externalServiceHint('custom-bridge', 'bridge'));
-  assert.equal(externalServiceHint('rss', 'social'), '');
-  assert.equal(externalServiceHint('workspace', 'workspace'), '');
+  const management = (id: string) => JSON.parse(readFileSync(new URL(`../packages/${id}/app.json`, import.meta.url), 'utf8')).management;
+  assert.ok(externalServiceHint('social', management('xiaohongshu')));
+  assert.ok(externalServiceHint('bridge', management('mcp-bridge')));
+  assert.ok(externalServiceHint('bridge'));
+  assert.equal(externalServiceHint('social', management('rss')), '');
+  assert.equal(externalServiceHint('workspace'), '');
 
   assert.equal(requiresCredentialToEnable({
     traits: { essential: true, account: { platform: 'qqbot', required: true, defaultTokenEnv: 'QQ_BOT_SECRET' } },
@@ -1923,41 +1916,6 @@ test('A third-party text detail view clicks files to read Markdown with nextOffs
   const rawBtn = [...root.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.includes('notes/raw.txt'))!;
   await act(async () => { rawBtn.click(); await setImmediate(); });
   await t.waitFor(() => assert.match(root.querySelector('.app-text-reader-modal')?.textContent ?? '', /daemon is offline/i));
-});
-
-test('Voice TTS AppView renders <audio> for a same-origin item.url and drops unsafe URLs', async t => {
-  const { mount, root } = mountView(t);
-  setLang('en');
-  const safeSrc = '/api/apps/voice_main/view/library/media/voice%3A12345678-1234-1234-1234-123456789abc';
-  t.mock.method(globalThis, 'fetch', async () => Response.json({
-    data: {
-      items: [
-        { id: 'v1', title: 'Greeting clip', subtitle: 'nova · mp3 · 2.5s', meta: 'tts-1 · 12KB', mediaRef: 'voice:12345678-1234-1234-1234-123456789abc', url: safeSrc },
-        { id: 'v2', title: 'Bad traversal', url: '/api/apps/../secrets' },
-        { id: 'v3', title: 'Bad scheme', url: 'javascript:alert(1)' },
-      ],
-      total: 3,
-    },
-  }));
-
-  const instance = {
-    instanceId: 'voice_main',
-    appId: 'voice-tts',
-    name: 'Voice TTS',
-    category: 'creative',
-    views: [{ id: 'library', title: 'Voice Library', layout: 'audio' }],
-  };
-  await act(async () => {
-    render(html`<${AppViewModal} instance=${instance} />`, mount);
-    await setImmediate();
-  });
-  await t.waitFor(() => assert.ok(root.textContent?.includes('Greeting clip')));
-
-  const players = [...root.querySelectorAll<HTMLAudioElement>('audio.app-view-audio-player')];
-  assert.equal(players.length, 1, 'only the strictly validated same-origin voice clip must render <audio>');
-  assert.equal(players[0]!.getAttribute('src'), safeSrc);
-  assert.equal(players[0]!.getAttribute('preload'), 'none');
-  assert.ok(players[0]!.hasAttribute('controls'));
 });
 
 test('generic audio AppView renders <audio> from declarative mediaCommand + mediaId without app-specific routing and drops unsafe mediaIds', async t => {
@@ -2548,28 +2506,19 @@ test('optional authentication stays optional when SearXNG or YouTube is essentia
 }));
 
 
-test('optional social credentials allow essential instances with both old and current manifests', async t => {
-  for (const legacy of [true, false]) await t.test(legacy ? 'retained 1.0.1' : 'current', () => withAppsPage(async ({ call, dir }) => {
-    for (const id of ['bilibili', 'xiaohongshu']) {
-      installExternalPackage(dir, id);
-      const path = join(dir, 'apps', id, 'app.json');
-      const manifest = JSON.parse(readFileSync(path, 'utf8'));
-      if (legacy) {
-        manifest.version = '1.0.1';
-        delete manifest.traits.account.tokenOptional;
-        writeFileSync(path, JSON.stringify(manifest));
-      } else assert.equal(manifest.traits.account.tokenOptional, true);
-      const data = (await call('/api/apps')).body;
-      assert.equal(data.templates.find((item: any) => item.id === id).tokenPolicy, 'optional');
-      const instanceId = id + '_free';
-      const body = { instanceId, app: id, enabled: true, essential: true, settings: {}, hash: data.configHash };
-      assert.equal((await call('/api/apps/instances', { method: 'POST', body })).status, 200);
-      assert.equal((await call('/api/apps/instances/' + instanceId, {
-        method: 'PUT', body: { enabled: true, essential: true, hash: (await call('/api/apps')).body.configHash },
-      })).status, 200);
-    }
-  }));
-});
+test('optional social credentials allow essential instances', () => withAppsPage(async ({ call, dir }) => {
+  for (const id of ['bilibili', 'xiaohongshu']) {
+    installExternalPackage(dir, id);
+    const data = (await call('/api/apps')).body;
+    assert.equal(data.templates.find((item: any) => item.id === id).tokenPolicy, 'optional');
+    const instanceId = id + '_free';
+    const body = { instanceId, app: id, enabled: true, essential: true, settings: {}, hash: data.configHash };
+    assert.equal((await call('/api/apps/instances', { method: 'POST', body })).status, 200);
+    assert.equal((await call('/api/apps/instances/' + instanceId, {
+      method: 'PUT', body: { enabled: true, essential: true, hash: (await call('/api/apps')).body.configHash },
+    })).status, 200);
+  }
+}));
 
 
 test('a drawing draft uses exactly one current key and never writes the cleared shared override', t => withAppsPage(async ({ dir, port, configPath, call }) => {
@@ -2639,7 +2588,7 @@ test('a drawing draft uses exactly one current key and never writes the cleared 
   return base;
 }));
 
-test('instance status follows configured credential fields and honors legacy packages', () => withAppsPage(async ({ dir, call, configPath }) => {
+test('instance status follows configured credential fields', () => withAppsPage(async ({ dir, call, configPath }) => {
   const raw = JSON.parse(readFileSync(configPath, 'utf8'));
   for (const [id, field, override, expected] of [
     ['bilibili', 'cookieEnv', '', 'SETTING'], ['xiaohongshu', 'tokenEnv', 'ALT', 'ALT'],
@@ -2652,12 +2601,6 @@ test('instance status follows configured credential fields and honors legacy pac
     const data = (await call('/api/apps')).body;
     assert.equal(data.instances.find((x: any) => x.appId === id).tokenEnv, expected, id);
   }
-  const path = join(dir, 'apps/youtube/app.json');
-  const old = JSON.parse(readFileSync(path, 'utf8'));
-  writeFileSync(path, JSON.stringify({ ...old, version: '1.0.1' }));
-  const yt = (await call('/api/apps')).body.instances.find((x: any) => x.appId === 'youtube');
-  assert.equal(yt.tokenEnv, 'SETTING');
-  assert.equal(yt.rawTokenEnv, 'ALT');
 }));
 
 test('SchemaFields Reset to default synchronously clears invalid JSON drafts and errors across ObjectArrayField, plain/nested JSON, Permissions roundtrip, and 409 guard without clearing sibling drafts', t => withAppsPage(async ({ dir, port, configPath }) => {
@@ -2995,19 +2938,10 @@ test('formal traits.credential declarations validate strictly and unify backend/
   });
   assert.deepEqual([...root.querySelectorAll('[data-secret-env]')].map(n => n.getAttribute('data-secret-env')), ['BETA_CLOUD_KEY']);
 
-  // 3. Legacy compatibility boundary: YouTube 1.0.0/1.0.1 vs 1.0.2+ and Bilibili 1.0.0 anonymous + accountDefault precedence
-  const yt100 = { id: 'youtube', apiVersion: 3, version: '1.0.0', defaults: { apiKeyEnv: 'YOUTUBE_API_KEY' } } as any;
-  const yt102 = { id: 'youtube', apiVersion: 3, version: '1.0.2', defaults: { apiKeyEnv: 'YOUTUBE_API_KEY' } } as any;
-  assert.equal(credentialTarget('youtube', yt100, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).effective, 'SET_YT');
-  assert.equal(credentialTarget('youtube', yt100, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).legacySettingsOnly, true);
-  assert.equal(credentialTarget('youtube', yt102, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).effective, 'ALT_YT');
-  assert.equal(credentialTarget('youtube', yt102, '   ', { apiKeyEnv: 'SET_YT' }).effective, 'SET_YT');
-  assert.equal(credentialTarget('youtube', yt102, '   ', { apiKeyEnv: '   ' }).effective, 'YOUTUBE_API_KEY');
-  assert.equal(credentialTarget('youtube', yt102, 'ALT_YT', { apiKeyEnv: 'SET_YT' }).legacySettingsOnly, false);
-
-  const bili100 = { id: 'bilibili', apiVersion: 3, version: '1.0.0', category: 'social', traits: { account: { platform: 'bilibili', required: false, defaultTokenEnv: 'BILIBILI_COOKIE' } } } as any;
-  assert.equal(appCredentialPolicy(bili100), 'optional');
-  assert.equal(credentialTarget('bilibili', bili100, 'BILIBILI_COOKIE', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'CUSTOM_COOKIE');
-  assert.equal(credentialTarget('bilibili', bili100, 'EXPLICIT_BILI', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'EXPLICIT_BILI');
-  assert.equal(credentialTarget('bilibili', bili100, '   ', { cookieEnv: '' }).effective, 'BILIBILI_COOKIE');
+  // 3. A saved alias outranks the account's default token name, but not an explicit override.
+  const bili = JSON.parse(readFileSync(new URL('../packages/bilibili/app.json', import.meta.url), 'utf8'));
+  assert.equal(appCredentialPolicy(bili), 'optional');
+  assert.equal(credentialTarget('bilibili', bili, 'BILIBILI_COOKIE', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'CUSTOM_COOKIE');
+  assert.equal(credentialTarget('bilibili', bili, 'EXPLICIT_BILI', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'EXPLICIT_BILI');
+  assert.equal(credentialTarget('bilibili', bili, '   ', { cookieEnv: '' }).effective, 'BILIBILI_COOKIE');
 }));

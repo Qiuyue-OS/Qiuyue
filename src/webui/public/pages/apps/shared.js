@@ -1,4 +1,4 @@
-import { bundled, forms } from '#app-management';
+import { forms } from '#app-management';
 import { Icon } from '../../icons.js';
 import { confirmAction, fullDate, html, t, toast } from '../../lib.js';
 
@@ -8,7 +8,7 @@ export function appViewHref(instanceId, viewId) {
   return `#/apps/library/${encodeURIComponent(instanceId)}:${encodeURIComponent(viewId)}`;
 }
 
-export function externalServiceHint(appId, category = '', management = bundled[appId]) {
+export function externalServiceHint(category = '', management = undefined) {
   const hint = management?.serviceHint;
   if (hint) return t(hint.en, hint.zh);
   return category === 'bridge' ? t('Requires an external bridge service.', '依赖外部桥接服务。') : '';
@@ -102,7 +102,7 @@ export const categoryIcon = cat => ({
   bridge: 'connection',
 })[cat] ?? 'apps';
 
-export function localizeApp(appId, name, description, management = bundled[appId]) {
+export function localizeApp(appId, name, description, management = undefined) {
   return {
     name: management?.nameZh ? t(name ?? appId, management.nameZh) : name,
     description: management?.descriptionZh ? t(description ?? '', management.descriptionZh) : description,
@@ -111,8 +111,7 @@ export function localizeApp(appId, name, description, management = bundled[appId
 
 export function localizeManifest(appId, manifest) {
   if (!manifest) return manifest;
-  const management = manifest.management ?? bundled[appId];
-  return { ...manifest, management, ...localizeApp(appId, manifest.name, manifest.description, management) };
+  return { ...manifest, ...localizeApp(appId, manifest.name, manifest.description, manifest.management) };
 }
 
 export function setupHint(id, value) {
@@ -147,28 +146,17 @@ export function safeExternalUrl(value) {
 }
 
 export function safeAudioUrl(value) {
-  if (typeof value !== 'string') return '';
-  const trimmed = value.trim();
-  if (!trimmed) return '';
-  if (trimmed.startsWith('/api/apps/')) {
-    if (/[\\\s?#]/.test(trimmed) || /(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(trimmed)) return '';
-    // Same-origin audio comes only from the declarative view media route.
-    if (/^\/api\/apps\/[A-Za-z0-9_-]{1,64}\/view\/[a-z][a-z0-9_-]{0,63}\/media\/[A-Za-z0-9._:%-]{1,128}$/.test(trimmed)) {
-      return trimmed;
-    }
-    return '';
-  }
-  return safeExternalUrl(trimmed);
+  if (typeof value !== 'string' || /[\\\s?#]/.test(value) || /(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(value)) return '';
+  // Same-origin audio comes only from the declarative view media route.
+  return /^\/api\/apps\/[A-Za-z0-9_-]{1,64}\/view\/[a-z][a-z0-9_-]{0,63}\/media\/[A-Za-z0-9._:%-]{1,128}$/.test(value) ? value : '';
 }
 
-/** Resolve a declarative view audio URL from `item.mediaId` + `view.mediaCommand`, falling back to legacy `item.url`. */
+/** Resolve a declarative view audio URL from `item.mediaId` + `view.mediaCommand`. */
 export function appViewAudioUrl(instanceId, view, item) {
   const mediaId = typeof item?.mediaId === 'string' ? item.mediaId.trim() : '';
-  if (mediaId && view?.id && view?.mediaCommand) {
-    if (/[\\/\s?#]/.test(mediaId) || mediaId === '.' || mediaId === '..' || mediaId.includes('..')) return '';
-    return safeAudioUrl(`/api/apps/${encodeURIComponent(instanceId)}/view/${encodeURIComponent(view.id)}/media/${encodeURIComponent(mediaId)}`);
-  }
-  return safeAudioUrl(item?.url);
+  if (!mediaId || !view?.id || !view?.mediaCommand) return '';
+  if (/[\\/\s?#]/.test(mediaId) || mediaId === '.' || mediaId === '..' || mediaId.includes('..')) return '';
+  return safeAudioUrl(`/api/apps/${encodeURIComponent(instanceId)}/view/${encodeURIComponent(view.id)}/media/${encodeURIComponent(mediaId)}`);
 }
 
 export function formatViewTimestamp(value) {

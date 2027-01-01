@@ -152,7 +152,7 @@
     {
       "name": "share",
       "category": "sharing",
-      "summary": "Share a Bilibili video you read or saw into any connected chat app supporting messaging.sendLink as one standalone message; specify target conversation (preferred), channel_id (Discord), or chat_id (Telegram), and send any comment separately.",
+      "summary": "Share a Bilibili video you read or saw into any connected chat app supporting messaging.sendLink as one standalone message; specify the target conversation, and send any comment separately.",
       "readOnly": false,
       "inputSchema": {
         "type": "object",
@@ -175,29 +175,6 @@
             "maxLength": 64,
             "description": "Optional platform disambiguator (e.g. discord, telegram, qqbot, local, or another chat app platform)"
           },
-          "channel_id": {
-            "type": "string",
-            "pattern": "^[1-9][0-9]{16,20}$",
-            "description": "Target Discord channel, thread, or DM channel ID (Snowflake)"
-          },
-          "chat_id": {
-            "anyOf": [
-              {
-                "type": "integer"
-              },
-              {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 128
-              }
-            ],
-            "description": "Target Telegram chat ID or @username"
-          },
-          "message_thread_id": {
-            "type": "integer",
-            "minimum": 1,
-            "description": "Optional Telegram forum topic ID (only valid with chat_id)"
-          },
           "instance": {
             "type": "string",
             "minLength": 1,
@@ -206,7 +183,8 @@
           }
         },
         "required": [
-          "input"
+          "input",
+          "conversation"
         ]
       }
     }

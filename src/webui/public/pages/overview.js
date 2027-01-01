@@ -446,9 +446,6 @@ function AppWidget({ instanceId, appId, widget }) {
 
 export function Overview({ overview, live: snapshot, refresh, subtab, detail, stale, onSetup }) {
   const { revision, live } = useCurrentLive(overview, snapshot);
-  // The polled action arguments may still describe a record just forgotten on SSE.
-  const actionsStale = live.items.some(item => item.title === 'memory_forgotten'
-    && Number(item.id?.split(':')[1]) > (overview.forgetRevision?.lastForgetTraceId ?? 0));
   const [tab, setTab] = useSection('overview', subtab, ['now', 'logs']);
   const [hideOnboarding, setHideOnboarding] = useState(false);
   const [changing, perform] = useOperation();
@@ -498,7 +495,7 @@ export function Overview({ overview, live: snapshot, refresh, subtab, detail, st
     <div hidden=${tab !== 'now'} class="stack overview-now">
       ${showOnboarding ? html`<${OnboardingCard} overview=${overview} refresh=${refresh} onSetup=${onSetup}
         ready=${ready} stale=${stale} onDismiss=${() => setHideOnboarding(true)} />` : null}
-      <${Attention} key=${revision} issues=${issues} mainFailure=${mainFailure} state=${state} overview=${actionsStale ? { ...overview, status: {} } : overview} hiddenSetup=${hideOnboarding} />
+      <${Attention} key=${revision} issues=${issues} mainFailure=${mainFailure} state=${state} overview=${overview} hiddenSetup=${hideOnboarding} />
       <${JobNote} job=${overview.job} />
 
       ${showReplyStrip && html`<${ReplyStatus} overview status=${replyStatus} busy=${busy} />`}

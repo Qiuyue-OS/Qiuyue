@@ -73,8 +73,8 @@ export interface DisplayStatus {
   busy?: DisplayBusy;
   lastRun?: DisplayLastRun;
   temporaryRestChats?: { conversation: string; until: number }[];
-  /** Whether it can think now, decided by the runtime. Absent from a daemon older than this field. */
-  health?: AttentionHealth;
+  /** Whether it can think now, decided by the runtime. */
+  health: AttentionHealth;
 }
 export type BusyStage = 'preparing' | 'compacting' | 'waiting' | 'thinking' | 'writing' | 'calling' | 'tool';
 /** What the current thinking run is doing; `since` is when the run started. */

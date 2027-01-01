@@ -196,7 +196,7 @@ export function AppCatalog({ catalog, instances, category, needle, clearFilters,
     ${packages.error ? html`<${Loading} state=${packages} />` : null}
     ${filteredCatalog.length ? html`<div class="apps-template-grid">
       ${filteredCatalog.map(item => {
-        const extHint = externalServiceHint(item.id, item.category, item.tpl?.manifest.management ?? item.pkg?.management);
+        const extHint = externalServiceHint(item.category, item.tpl?.manifest.management ?? item.pkg?.management);
         if (item.kind === 'template') {
           const tpl = item.tpl;
           const instanceCount = instances.filter(inst => inst.appId === tpl.id && !inst.removedFromConfig).length;

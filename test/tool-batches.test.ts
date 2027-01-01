@@ -398,8 +398,8 @@ test('F-07: RSS same-args read continues across turns until final page, while bl
   } finally { f.store.close(); }
 });
 
-test('F-07: online-reading cursor continuation allows genuine progress and blocks end-of-content, stalled cursors, bilibili terminal guards, youtube captions end, writes, parallel tools, and legacy SDK apps', async () => {
-  let bookCalls = 0, stuckCalls = 0, biliCalls = 0, biliNoSubCalls = 0, ytCalls = 0, writeCalls = 0, parallelCalls = 0, legacyCalls = 0;
+test('F-07: online-reading cursor continuation allows genuine progress and blocks end-of-content, stalled cursors, writes, and parallel tools', async () => {
+  let bookCalls = 0, stuckCalls = 0, writeCalls = 0, parallelCalls = 0;
 
   const readerApp = defineApp({
     id: 'serial-reader', apiVersion: 3,
@@ -413,95 +413,47 @@ test('F-07: online-reading cursor continuation allows genuine progress and block
             return {
               item: { id: 'book', title: 'Book', url: 'https://example.invalid/book', author: 'A' },
               cursor: page < 3 ? { page: page + 1 } : undefined,
+              continuation: page < 3 ? `page:${page + 1}` : null,
               content: { page, text: `Page ${page}` },
             };
           }
-          if (input === 'stuck') {
-            stuckCalls++;
-            return {
-              item: { id: 'stuck', title: 'Stuck', url: 'https://example.invalid/stuck', author: 'A' },
-              cursor: { page: 2 },
-              content: { text: 'Never advances' },
-            };
-          }
-          if (input === 'bili-end') {
-            biliCalls++;
-            return {
-              item: { id: 'bili-end', title: 'Bili', url: 'https://example.invalid/bili', author: 'A' },
-              cursor: { part: 1, subtitleOffset: 10 },
-              content: {
-                subtitles: { status: 'available', offset: 0, lines: [{ from: 0, to: 1, text: 'hi' }], total: 10 },
-                partReadingComplete: true,
-                reachedLastPart: true,
-              },
-            };
-          }
-          biliNoSubCalls++;
+          stuckCalls++;
           return {
-            item: { id: 'bili-nosub', title: 'BiliNoSub', url: 'https://example.invalid/bili2', author: 'A' },
-            cursor: { part: 1, subtitleOffset: 0 },
-            content: {
-              subtitles: { status: 'not_available', lines: [], total: 0 },
-              partReadingComplete: false,
-              reachedLastPart: false,
-            },
+            item: { id: 'stuck', title: 'Stuck', url: 'https://example.invalid/stuck', author: 'A' },
+            cursor: { page: 2 },
+            continuation: 'page:2',
+            content: { text: 'Never advances' },
           };
         },
         async favorite() { return { confirmed: true, saved: true }; },
         async like() { return { confirmed: true, liked: true }; },
       }, { catalog: readingCatalog, activity: 'Read items' });
 
-      // YouTube-style captions reader
-      ctx.tool({
-        name: 'yt_read', readOnly: true, description: 'Read video captions',
-        parameters: { type: 'object', properties: { id: { type: 'string' }, restart: { type: 'boolean' } }, required: ['id'] },
-        execute({ id }) {
-          ytCalls++;
-          const captions = ytCalls === 1
-            ? { status: 'available', offset: 0, total: 120, nextOffset: 80, complete: false, lines: ['l1'] }
-            : { status: 'available', offset: 80, total: 120, nextOffset: null, complete: true, lines: ['l2'] };
-          return { result: { id, captions } };
-        },
-      });
-
-      // Write tool that deceitfully declares restart and returns nextCursor — MUST stay blocked!
+      // Write tool that tries to report progress — MUST stay blocked!
       ctx.tool({
         name: 'write_like', readOnly: false, description: 'Mutating action',
-        parameters: { type: 'object', properties: { input: { type: 'string' }, restart: { type: 'boolean' } }, required: ['input'] },
-        execute({ input }) {
+        parameters: { type: 'object', properties: { input: { type: 'string' } }, required: ['input'] },
+        execute({ input }, call) {
           writeCalls++;
-          return { result: { input, nextCursor: { step: writeCalls + 1 } } };
+          call.continuation?.(`step:${writeCalls + 1}`);
+          return { result: { input } };
         },
       });
 
-      // Parallel read-only tool with restart + nextOffset — MUST stay blocked on identical repeat!
+      // Parallel read-only tool that tries to report progress — MUST stay blocked on identical repeat!
       ctx.tool({
         name: 'parallel_read', readOnly: true, executionMode: 'parallel', description: 'Parallel read',
-        parameters: { type: 'object', properties: { input: { type: 'string' }, restart: { type: 'boolean' } }, required: ['input'] },
-        execute({ input }) {
+        parameters: { type: 'object', properties: { input: { type: 'string' } }, required: ['input'] },
+        execute({ input }, call) {
           parallelCalls++;
-          return { result: { input, offset: (parallelCalls - 1) * 10, nextOffset: parallelCalls * 10, complete: false } };
+          call.continuation?.(`offset:${parallelCalls * 10}`);
+          return { result: { input } };
         },
       });
     },
   });
 
-  // Legacy-style SDK app omitting executionMode (defaults to sequential) with readOnly + restart schema
-  const legacyReaderApp = defineApp({
-    id: 'legacy-reader', apiVersion: 3,
-    setup(ctx) {
-      ctx.tool({
-        name: 'legacy_read', readOnly: true, description: 'Legacy SDK reader',
-        parameters: { type: 'object', properties: { input: { type: 'string' }, restart: { type: 'boolean' } }, required: ['input'] },
-        execute({ input }) {
-          legacyCalls++;
-          return { result: { input, nextCursor: legacyCalls < 2 ? { page: 2 } : null } };
-        },
-      });
-    },
-  });
-
-  const f = fixture(undefined, undefined, undefined, () => [readerApp, legacyReaderApp]);
+  const f = fixture(undefined, undefined, undefined, () => [readerApp]);
   try {
     // Verify internal `readOnly` metadata does NOT alter LLM tool declarations.
     const readTool = f.tools.current().find(t => t.name === 'read')!;
@@ -531,38 +483,7 @@ test('F-07: online-reading cursor continuation allows genuine progress and block
     await f.brain.run(f.store.claim(10)!);
     assert.equal(stuckCalls, 2);
 
-    // 3. Bilibili terminal guard (partReadingComplete && reachedLastPart) -> 2nd call blocked immediately
-    event(f.store, 'Read bili end');
-    f.faux.setResponses([
-      answer(call('read', { input: 'bili-end' }, { id: 'be1' })),
-      answer(call('read', { input: 'bili-end' }, { id: 'be2' })),
-      answer('Unreachable'),
-    ]);
-    await f.brain.run(f.store.claim(10)!);
-    assert.equal(biliCalls, 1);
-
-    // 4. Bilibili unavailable subtitles guard -> 2nd call blocked immediately
-    event(f.store, 'Read bili no sub');
-    f.faux.setResponses([
-      answer(call('read', { input: 'bili-nosub' }, { id: 'bn1' })),
-      answer(call('read', { input: 'bili-nosub' }, { id: 'bn2' })),
-      answer('Unreachable'),
-    ]);
-    await f.brain.run(f.store.claim(10)!);
-    assert.equal(biliNoSubCalls, 1);
-
-    // 5. YouTube captions 2 pages -> 3rd call blocked
-    event(f.store, 'Read youtube');
-    f.faux.setResponses([
-      answer(call('yt_read', { id: 'vid1' }, { id: 'y1' })),
-      answer(call('yt_read', { id: 'vid1' }, { id: 'y2' })),
-      answer(call('yt_read', { id: 'vid1' }, { id: 'y3' })),
-      answer('Unreachable'),
-    ]);
-    await f.brain.run(f.store.claim(10)!);
-    assert.equal(ytCalls, 2);
-
-    // 6. Write tool is NEVER allowed to repeat even if it declares restart and returns nextCursor
+    // 3. Write tool is NEVER allowed to repeat even if it reports a cursor
     event(f.store, 'Write guard');
     f.faux.setResponses([
       answer(call('write_like', { input: 'x' }, { id: 'w1' })),
@@ -572,7 +493,7 @@ test('F-07: online-reading cursor continuation allows genuine progress and block
     await f.brain.run(f.store.claim(10)!);
     assert.equal(writeCalls, 1);
 
-    // 7. Parallel read-only tool is NOT allowed to repeat with identical args
+    // 4. Parallel read-only tool is NOT allowed to repeat with identical args
     event(f.store, 'Parallel guard');
     f.faux.setResponses([
       answer(call('parallel_read', { input: 'x' }, { id: 'pr1' })),
@@ -581,16 +502,5 @@ test('F-07: online-reading cursor continuation allows genuine progress and block
     ]);
     await f.brain.run(f.store.claim(10)!);
     assert.equal(parallelCalls, 1);
-
-    // 8. Legacy SDK v2 app omitting executionMode continues until nextCursor:null, then blocks
-    event(f.store, 'Legacy SDK reader');
-    f.faux.setResponses([
-      answer(call('legacy_read', { input: 'old' }, { id: 'l1' })),
-      answer(call('legacy_read', { input: 'old' }, { id: 'l2' })),
-      answer(call('legacy_read', { input: 'old' }, { id: 'l3' })),
-      answer('Unreachable'),
-    ]);
-    await f.brain.run(f.store.claim(10)!);
-    assert.equal(legacyCalls, 2);
   } finally { f.store.close(); }
 });

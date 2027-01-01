@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AppHost } from '../src/app-host.js';
 import { AppManager } from '../src/app-manager.js';
+import type { AppInspector } from '../src/app-sdk.js';
 import { AppRegistry } from '../src/app-registry.js';
 import { createMockQqRegistration } from './mock-qq-app.js';
 import { createTelegramRegistration } from '../packages/telegram/index.js';
@@ -457,6 +458,7 @@ test('restart recovery reports interrupted jobs and recovers clips whose audio f
     every: (ms: number) => { intervals.push(ms); },
     background: () => {},
     publish: () => {},
+    manage: () => {},
     storage: { get: <T>(key: string, fallback?: T) => (key === 'underWay' ? underWay : fallback) as T, set: () => {} },
     log: () => {},
     onDispose: () => {},
@@ -586,16 +588,16 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
 
   // Verify stale, endsThought, and chatTarget hooks across QQ and Telegram.
   assert.equal(host.endsThought('voice_main__send', {}), true);
-  assert.equal(host.chatTarget('voice_main__send', { voiceId, group_id: 100 }, true), `qq:${QQ_ACCOUNT_ID}:group:100`);
-  const conversation = `qq:${QQ_ACCOUNT_ID}:group:100`;
+  const conversation = `qq:${QQ_ACCOUNT_ID}:group:100`, direct = `qq:${QQ_ACCOUNT_ID}:private:7`;
+  const topic = `telegram:${TG_ACCOUNT_ID}:thread:-100123%2F5`;
   assert.equal(host.chatTarget('voice_main__send', { voiceId, conversation }, true), conversation);
-  await assert.rejects(sendTool.execute('wrong-account', { voiceId, conversation: 'qq:999999999:group:100' }), /No QQ|not available/);
+  await assert.rejects(sendTool.execute('wrong-account', { voiceId, conversation: 'qq:999999999:group:100' }), /No chat app instance providing messaging\.sendVoice/);
   assert.equal(qqSent.length, 0);
-  assert.equal(host.chatTarget('voice_main__send', { voiceId, user_id: 7 }, true), `qq:${QQ_ACCOUNT_ID}:private:7`);
-  assert.equal(host.chatTarget('voice_main__send', { voiceId, chat_id: -100123, message_thread_id: 5 }, true), `telegram:${TG_ACCOUNT_ID}:thread:-100123%2F5`);
+  assert.equal(host.chatTarget('voice_main__send', { voiceId, conversation: direct }, true), direct);
+  assert.equal(host.chatTarget('voice_main__send', { voiceId, conversation: topic }, true), topic);
 
   // 1. Send to QQ group chat -> resolved to base64:// via ctx.resolveMedia + snowluma encodeMedia; action ledger stores only voiceId.
-  const grpRes = jsonOf(await sendTool.execute('s1', { voiceId, group_id: 100 }));
+  const grpRes = jsonOf(await sendTool.execute('s1', { voiceId, conversation }));
   assert.equal(grpRes.outcome, 'success');
   assert.equal(qqSent.at(-1)!.action, 'send_group_msg');
   assert.deepEqual(qqSent.at(-1)!.args, {
@@ -609,14 +611,14 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   assert.ok(!JSON.stringify(grpAction.args).includes('base64://'), 'action args never store raw audio bytes');
 
   // 2. Send to QQ private chat -> send_private_msg.
-  const privRes = jsonOf(await sendTool.execute('s2', { voiceId, user_id: 7 }));
+  const privRes = jsonOf(await sendTool.execute('s2', { voiceId, conversation: direct }));
   assert.equal(privRes.outcome, 'success');
   assert.equal(qqSent.at(-1)!.action, 'send_private_msg');
   assert.equal(qqSent.at(-1)!.args.user_id, 7);
   assert.equal(store.actionById(privRes.actionId)?.conversation, `qq:${QQ_ACCOUNT_ID}:private:7`);
 
   // 3. Send to Telegram chat -> sendVoice multipart upload resolved via ctx.resolveMedia + telegram encodeMedia.
-  const tgRes = jsonOf(await sendTool.execute('s3', { voiceId, chat_id: -100123, message_thread_id: 5, caption: '早安' }));
+  const tgRes = jsonOf(await sendTool.execute('s3', { voiceId, conversation: topic, caption: '早安' }));
   assert.equal(tgRes.outcome, 'success');
   assert.equal(tgUploads.length, 1);
   assert.equal(tgUploads[0]!.fields.chat_id, '-100123');
@@ -632,7 +634,7 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   // 4. ADR-0008 unknown outcome preservation: transport error after dispatch records status='unknown'.
   failQqNext = true;
   let unknownActionId = '';
-  await assert.rejects(sendTool.execute('s4', { voiceId, group_id: 100 }), err => {
+  await assert.rejects(sendTool.execute('s4', { voiceId, conversation }), err => {
     const body = JSON.parse((err as Error).message);
     assert.equal(body.outcome, 'unknown');
     assert.equal(typeof body.actionId, 'string');
@@ -677,53 +679,37 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   t.after(async () => { await deniedMgr.stop(); });
   const deniedTools = createTools(deniedCfg as any, store, () => thought, undefined, asToolsHost(deniedHost));
   const deniedSend = deniedTools.current().find(tool => tool.name === 'voice_main__send')!;
-  await assert.rejects(deniedSend.execute('s5', { voiceId, group_id: 100 }), /has send_group_msg enabled|not enabled/);
+  await assert.rejects(deniedSend.execute('s5', { voiceId, conversation: `qq:${QQ_ACCOUNT_ID}:group:101` }), /not enabled/);
 
   // Missing audio file fails cleanly before recording an action.
   rmSync(audioFile);
   assert.equal(existsSync(audioFile), false);
-  await assert.rejects(deniedSend.execute('s6', { voiceId, user_id: 7 }), /does not exist or its audio file is unavailable/);
+  await assert.rejects(deniedSend.execute('s6', { voiceId, conversation: direct }), /does not exist or its audio file is unavailable/);
 });
 
-test('voice-tts target resolution supports Discord channel_id alongside Telegram and QQ', () => {
-  const inspector = {
-    list: (filter?: { platform?: string; appId?: string }) => {
-      const all = [
-        { instanceId: 'discord_main', appId: 'discord', platform: 'discord', accountId: '1234567890123456789' },
-        { instanceId: 'discord_readonly', appId: 'discord', platform: 'discord', accountId: '1234567890123456790' },
-      ];
-      return all.filter(item => (!filter?.platform || item.platform === filter.platform) && (!filter?.appId || item.appId === filter.appId));
-    },
-    allowed: (instanceId: string, operation: string) => instanceId === 'discord_main' && operation === 'createMessage',
-    chatTarget: (instance: string, _operation: string, args: Record<string, unknown>) =>
-      args.channel_id === '876543210987654321' ? { instance, type: 'private' as const, id: '876543210987654321' } : undefined,
+test('voice-tts target resolution asks the chat App providing messaging.sendVoice', () => {
+  const chatApps = [{ instanceId: 'discord_main', appId: 'discord', platform: 'discord', accountId: '1234567890123456789' }];
+  const voiceId = 'voice:00000000-0000-4000-8000-000000000001';
+  const dm = 'discord:1234567890123456789:channel:876543210987654321';
+  const channel = 'discord:1234567890123456789:channel:987654321098765432';
+  const inspector: AppInspector = {
+    list: () => chatApps,
+    allowed: () => true,
+    chatTarget: () => undefined,
+    providers: capability => chatApps.map(app => ({ ...app, capability })),
+    capabilityTarget: (instance, _capability, args) => args.conversation === dm ? { instance, type: 'private', id: '876543210987654321' } : undefined,
   };
   assert.equal(canSendVoice(inspector), true);
   // A DM the Discord App knows is addressed as that private chat, not as a channel.
-  assert.deepEqual(
-    resolveVoiceTarget(inspector, { voiceId: 'voice:00000000-0000-4000-8000-000000000001', channel_id: '876543210987654321' }).chat,
-    { instance: 'discord_main', type: 'private', id: '876543210987654321' },
-  );
-  const resolved = resolveVoiceTarget(inspector, {
-    voiceId: 'voice:00000000-0000-4000-8000-000000000001',
-    channel_id: '987654321098765432',
-  });
-  assert.deepEqual(resolved, {
+  assert.deepEqual(resolveVoiceTarget(inspector, { voiceId, conversation: dm }).chat, { instance: 'discord_main', type: 'private', id: '876543210987654321' });
+  assert.deepEqual(resolveVoiceTarget(inspector, { voiceId, conversation: channel }), {
     platform: 'discord',
     instance: 'discord_main',
-    operation: 'createMessage',
-    targetFields: { channel_id: '987654321098765432' },
+    targetFields: { conversation: channel },
     chat: { instance: 'discord_main', type: 'channel', id: '987654321098765432' },
-    targetLabel: 'discord:987654321098765432',
   });
-  assert.throws(
-    () => resolveVoiceTarget(inspector, { voiceId: 'voice:00000000-0000-4000-8000-000000000001', platform: 'telegram', channel_id: '987654321098765432' }),
-    /conflicts with platform/,
-  );
-  assert.throws(
-    () => resolveVoiceTarget(inspector, { voiceId: 'voice:00000000-0000-4000-8000-000000000001', instance: 'discord_readonly', channel_id: '987654321098765432' }),
-    /createMessage/,
-  );
+  assert.throws(() => resolveVoiceTarget(inspector, { voiceId, platform: 'telegram', conversation: channel }), /conflicts with platform/);
+  assert.throws(() => resolveVoiceTarget(inspector, { voiceId, instance: 'discord_readonly', conversation: channel }), /No chat app instance providing messaging\.sendVoice/);
 });
 
 test('voice-tts viewLibrary emits declarative mediaId without WebUI routes and exposes read-only read_media descriptor only when clip exists', async t => {

@@ -25,7 +25,6 @@
 - [使用 App SDK v3 开发应用](#使用-app-sdk-v3-开发应用)
 - [命令行、热重载与控制接口](#命令行热重载与控制接口)
 - [升级既有安装](#升级既有安装)
-- [停机迁移](#停机迁移)
 - [管理网页（WebUI）](#管理网页webui)
 
 ## 内置预装应用
@@ -526,13 +525,13 @@ export default defineApp({
 | `ctx.activity(activity)` | 注册生活唤醒活动与可选稳定指令 `instructions`（多实例应用中的 bare 工具名会自动补齐实例前缀） |
 | `ctx.promptNote(note)` | 实例启用期间向系统提示词追加简短平台/协议说明 |
 | `ctx.publish(event)` | 发布环境事件：传入 `origin: 'self' \| 'external'` 生成应用作用域观察（`app:<instanceId>:<kind>`），或在绑定账号的实例上省略 `origin` 发布规范平台事件（`message`、`notice:*`、`request:*` 等） |
-| `ctx.history.lastReceivedAt?.()` | 首次建立恢复进度时，可在接收新推送前查询本实例所绑定账号最近一条已保留平台事件的本地接收时间（毫秒）。没有记录时返回 `undefined`。 |
-| `ctx.publishBacklog?.(messages)` | 将离线期间的群、频道或话题消息一次性写入，沿用实时事件的键、时间和消息 ID。宿主去重并执行会话策略，普通消息合并为一份聊天记录，提及或回复仍按正常规则处理。 |
+| `ctx.history.lastReceivedAt()` | 首次建立恢复进度时，可在接收新推送前查询本实例所绑定账号最近一条已保留平台事件的本地接收时间（毫秒）。没有记录时返回 `undefined`。 |
+| `ctx.publishBacklog(messages)` | 将离线期间的群、频道或话题消息一次性写入，沿用实时事件的键、时间和消息 ID。宿主去重并执行会话策略，普通消息合并为一份聊天记录，提及或回复仍按正常规则处理。 |
 | `ctx.observe(events => string[])` | 随新观察事件注入提示行 |
 | `ctx.images(event => AppEventImage[])` | 为观察与 `view_event_image` 提供按需加载图片 |
 | `ctx.media(event => EventMedia[])` | 为原生多模态感知列出 `voice`、`audio`、`video` 或 `document` 媒体（[ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)） |
 | `ctx.display(projector)` | 通过 `event` / `action` 或 `projectEvent` / `projectAction` 提供[消息展示和行动摘要](app-onboarding.md#action-log)，宿主校验返回的 URL。 |
-| `ctx.messages(projector)` | [消息关系、发送回执与来源](app-messages.md)覆盖推送、断线补收、操作结果和历史查询。使用 `ctx.history.latestMessageId?.(room)` 读取字符串 ID，使用 `hasSentMessage(id, room)` 核对当前会话内的发送。 |
+| `ctx.messages(projector)` | [消息关系、发送回执与来源](app-messages.md)覆盖推送、断线补收、操作结果和历史查询。使用 `ctx.history.latestMessageId(room)` 读取字符串 ID，使用 `hasSentMessage(id, room)` 核对当前会话内的发送。 |
 | `manifest.management` | [静态管理文案与账号接入](app-onboarding.md)说明如何提供多语言标签、表单说明及发行版审核的初始化流程。 |
 | `ctx.recordFormatter(formatter)` | 格式化该平台的规范聊天记录行。时间用 `recordDay(at, context.timeZone)` 与 `recordClock(at, context.timeZone)` 书写，时区参数必填 |
 | `ctx.encodeMedia(encoder)` | 将解析后的本地媒体资产（`AppMediaAsset`）编码为平台上传载荷（如 multipart 对象或 `base64://` URI） |
@@ -554,7 +553,7 @@ export default defineApp({
 
 行动账本分别记录聊天行为类别和执行结果。应用可通过 `ctx.messages` 明确区分发送、编辑、回应和撤回。没有声明时，原生写操作依据 `staleActions` 或 `endsThoughtActions` 识别。自定义工具依据 `chatTarget` 配合 `stale` 或 `endsThought` 识别。通过消息能力或 `call.apps.perform` 派发时，即使调用方另取了行动名，也可以按实际发送行为识别。分类用于运行时预览条数限制和健康诊断。仅有会话目标也可能是管理操作。
 
-运行时首次打开旧版 v2 数据库时会添加允许为空的 `actions.chat_action` 列，旧记录保持原样。工作上下文可按已安装应用的声明判断旧记录。没有声明时，兼容无前缀的旧 `send` 类型，以及同时有会话和消息 ID 的成功发送回执。上一版 v2 运行时会忽略新增列，也可以写入不带该字段的记录。此字段升级和回退均无需手工转换。
+没有 `actions.chat_action` 值的记录保持原样。工作上下文可按已安装应用的声明判断这些记录。没有声明时，它们不算作发送。
 
 在 `execute(args, call)` 内，`AppCall`（仅在当次调用期间有效）提供：
 
@@ -579,7 +578,7 @@ export default defineApp({
 
 原生操作的 `conversation()` 对尚未确定类型的目标返回 `{ possibleTypes, id? }`。只要目标可能受只读策略限制，发送就会被拒绝。Telegram 可以先调用 `getChat` 确认账号、群或频道，再发送。手动调用 `getUpdates` 时，正文留在事件中，回执仅含更新编号。
 
-历史查询可通过 `messageReferences(operation, args, item)` 为单条结果或列表中的每一项返回 `{ type, id, messageId }` 数组，包括嵌入的引用。主机按平台账号隔离这些来源。遇到旧版留下的删除标记时，主机会过滤相应条目，单条命中时返回 `null`。淡化、停用或修正记忆都会保留原始消息。
+历史查询可通过 `messageReferences(operation, args, item)` 为单条结果或列表中的每一项返回 `{ type, id, messageId }` 数组，包括嵌入的引用。主机按平台账号隔离这些来源。淡化、停用或修正记忆都会保留原始消息。
 
 ### 保留未知动作结果（ADR-0008）
 
@@ -682,7 +681,7 @@ npm start -- apps reload all --config config.json
 
 ## 升级既有安装
 
-已经使用 `apps` 的配置无需迁移，但应用的存放位置有两处变化，启动新构建前需要先处理。`loadConfig()` 遇到既非内置、也未安装的应用实例会直接停止（实例已禁用也一样），报错中会给出下面的命令。
+`loadConfig()` 遇到既非内置、也未安装的应用实例会直接停止（实例已禁用也一样），报错中会给出下面的命令。
 
 **聊天应用改为应用包（且 SnowLuma 已剥离为独立第三方应用）。** `discord`、`telegram` 与 `qq-bot` 位于 `packages/` 下，通过 `npm run app:install -- <id>` 安装；`snowluma` 不再包含于主仓库中（[ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)），仍需使用 SnowLuma 的用户请先按独立第三方 `qiuyue-app-snowluma` 仓库的 README 完成目录同步与构建（`npm install && npm run sync && npm run build`），再通过 `apps install /path/to/qiuyue-app-snowluma/dist` 安装其构建产物；接入腾讯官方 QQ 机器人则使用 `npm run app:install -- qq-bot`：
 
@@ -694,77 +693,6 @@ npm start -- validate --config config.json
 ```
 
 会话与人物标识、动作类型以及 Telegram、Discord 的游标均保持不变。原有 SnowLuma 用户安装独立的 `qiuyue-app-snowluma` 包即可完整保留 `platform: "qq"` 历史记录，也可与官方 `qq-bot`（`platform: "qqbot"`）无冲突并行运行。
-
-**`searxng` 并入 `web-search`。** `apps/searxng/` 移除后，`"app": "searxng"` 的实例将无法加载。请改用内置单例，并删除旧目录：
-
-```json
-"web-search": { "tokenEnv": "SEARXNG_API_KEY", "settings": { "provider": "searxng", "baseUrl": "http://127.0.0.1:8080" } }
-```
-
-`provider` 可取 `"searxng"`、`"tavily"`、`"bocha"` 或 `"brave"`；其余设置项名称不变，只有凭据名从 `settings.apiKeyEnv` 改到 `tokenEnv`。`search_web` 同一时间只由一个提供方应答，因此若原先在用 DeepSeek 搜索，它会被替换。
-
-<a id="offline-migration"></a>
-
-## 停机迁移
-
-秋月 OS 已退役早期将聊天通道与扩展拆分为「平台适配器（`adapters`）」「插件（`plugins` / `extensions`）」以及顶层 `web`/`drawing`/`snowluma` 段的旧结构，全面统一为应用层模型（[ADR-0031](adr/0031-unify-adapters-and-plugins-as-apps.md)）。`loadConfig()` 严格拒绝旧版顶层键（`adapters`、`plugins`、`extensions`、`web`、`drawing`、`snowluma`），并提示执行 `apps migrate --config <path>`。常驻进程不保留任何旧版配置兼容分支。
-
-> [!NOTE]
-> 数据库仍处于 SQLite `user_version` 1 的旧安装，必须先执行 `npm run dev -- identities migrate --config config.json`，再运行 `apps migrate`。
-
-### 升级步骤
-
-先停止常驻进程与管理网页（包括可能自动拉起它们的 systemd 用户服务），然后按顺序执行：
-
-```sh
-npm ci
-# 先将旧配置实际用到的官方聊天平台应用安装到 apps/（自定义目录可加 --dir <appsDirectory>）：
-npm run app:install -- discord telegram
-# 如旧配置包含 SnowLuma，请先在独立 qiuyue-app-snowluma 仓库内执行 `npm install && npm run sync && npm run build`，再安装其 dist/：
-# npm run dev -- apps install /path/to/qiuyue-app-snowluma/dist
-npm run dev -- apps migrate --dry-run --config config.json   # 预览转换结果并离线校验，不写盘
-npm run dev -- apps migrate --config config.json             # 生成私有备份并执行原子迁移
-npm run build
-# 如还使用了线上生活/媒体应用，一并更新：
-# npm run app:install -- bilibili xiaohongshu rss youtube music voice-tts
-npm start -- validate --config config.json
-```
-
-`npm run app:install` 只需传入实际使用的应用 ID。若迁移保留了原 `"plugins"` 目录作为 `appsDirectory`，请附加 `--dir plugins`（或将已安装目录移至 `apps/` 并把 `appsDirectory` 改为 `"apps"`）。原 `plugins/searxng/` 可直接移除——SearXNG/Tavily/Bocha/Brave 搜索后端已整合进内置 `src/apps/web-search/`。完成后重新启动常驻进程与管理网页。
-
-### 安全保障
-
-`apps migrate` 与 `identities migrate` 遵循同样的切换保护规范：
-
-1. **进程与锁检查：** 若 SQLite `daemon` 租约仍由运行中进程持有，或存在 `<database>.identities.lock` 则拒绝执行；迁移期间获取排他锁文件 `<database>.apps-migrate.lock`。
-2. **`0600` 私有备份与完整性校验：** 先写出 `<config>.pre-apps-migration.<timestamp>.bak` 与含 WAL 数据的 SQLite 备份 `<database>.pre-apps-migration.<timestamp>.bak`（基于 `node:sqlite` `backup()`），执行 `PRAGMA integrity_check` 通过后才开始修改。
-3. **原子校验与提交：** 在单个 `BEGIN EXCLUSIVE` 事务内更新 SQLite，复核 `PRAGMA integrity_check`、`PRAGMA foreign_key_check` 与 `user_version === 2`，并通过 `loadConfig()` 完整校验候选配置后，才提交数据库事务并原子替换 `config.json`。
-4. **幂等且无损：** 对已迁移安装重复运行会直接返回 `{ "migrated": false }` 且不重复生成备份。历史表（`events`、`memories`、`sources`、`actions`、`person_links`、`tombstones`）及 `adapter:<platform>:<accountId>:*` 游标保持原样（`user_version` 仍为 `2`）；旧 `working_context` 归档为历史 `context_records` 并在下次启动时干净重建。
-
-### 精确转换对照表
-
-| 旧版配置或数据 | 迁移目标 |
-| --- | --- |
-| `adapters[]`（`driver: "snowluma"`）或顶层 `snowluma` | `apps[id]`（`app: "snowluma"`）；`url`/`groups`/`maxStreamBytes` 移入 `settings`；`<id>-qq-stickers`、`<id>-qq-faces`、`<id>-qzone-share` 合并进 `settings.features`；`<id>-snowluma-tools` 映射为 `enabled` |
-| `adapters[]`（`driver: "telegram"`） | `apps[id]`（`app: "telegram"`）；`url`/`receive`/`maxFileBytes` 移入 `settings`；`adapter-<id>` 映射为 `enabled` |
-| `plugins.discord` + `extensions.settings.discord` | `apps[settings.instance ?? "discord_main"]`（`app: "discord"`）；`accountId` 与 `tokenEnv` 提升至实例顶层；`denyTools` 转为 `tools.deny` |
-| `plugins.<id>` + `extensions.settings.<id>` | 多实例外部应用映射为规范实例名（`bili_main`、`xhs_main`、`music_main`、`voice_main` 或 `<app>_main`）；单例保持应用 ID（启用状态的旧版 `plugins.searxng` 折叠进内置 `apps["web-search"]`：未另行指定时凭据名保持 `SEARXNG_API_KEY`，`denyTools: ["search"]` 转为 `tools.deny: ["search_web"]`；已禁用的则丢弃并给出警告，`web-search` 保持原样） |
-| 顶层 `drawing` + `plugins.drawing` / `plugins.gallery` | `apps.drawing` 与 `apps.gallery`（`drawing.apiKeyEnv` 提升为 `apps.drawing.tokenEnv`） |
-| 顶层 `web` + `plugins["web-reader"]` / `plugins["web-search"]` | `apps["web-reader"]` 与 `apps["web-search"]`（`web.searchKeyEnv` 提升为 `apps["web-search"].tokenEnv`） |
-| `extensions.directory` / `dataDirectory` / `reloadTimeoutMs` | `appsDirectory`、`appsDataDirectory`、`appReloadTimeoutMs`（保留 `"plugins"` / `"data/plugins"` 并给出迁移提示，使现有文件在手动搬移前继续可用） |
-| SQLite `settings` 键 `plugin:<oldId>:*` | 迁移为 `app:<instanceId>:*`（原有 `adapter:<platform>:<accountId>:*` 游标保持不变） |
-
-### 将自定义外部插件从 SDK v2 升级至 SDK v3
-
-- 将 `plugin.json` 替换为声明 `"apiVersion": 3`、可选 `"category"` 与 `"traits"` 的 `app.json`；若暴露受权限管理的操作，补充 `catalog.json`。
-- 将类型/SDK 导入从 `qiuyue-digital-life/plugin-sdk` 改为 `qiuyue-digital-life/app-sdk`，并用 `defineApp(...)` 包裹导出。
-- 将 `call.adapters.*` 替换为 `call.apps.*`，将 `ctx.adapter(...)` 替换为 `ctx.catalog(...)` + `ctx.publish(...)` + `ctx.onStart(...)`。
-- 通过 `ctx.tokenEnv`（按需回退设置或默认值）读取实例凭据，不再硬编码单一环境变量名。
-- 若自定义 `systemPromptFile` 中手写了旧版无前缀或 `bili_*`/`xhs_*` 工具名，请手动更新为 `<instanceId>__<op>`；迁移工具不会改写自定义代码或提示词文本。
-
-### 回滚方法
-
-停止全部进程，另行留存已迁移文件，移开迁移后数据库旁的 `-wal` 与 `-shm` 伴生文件，将终端打印的 `config.json` 与 SQLite 备份连同旧版程序与外部包一并恢复。切勿只恢复 `config.json` 而保留迁移后的数据库。
 
 ## 管理网页（WebUI）
 

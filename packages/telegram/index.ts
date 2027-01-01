@@ -99,21 +99,13 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         return next;
       };
 
-      const legacyPrefix = `adapter:telegram:${accountId}:`;
       const readState = <T>(key: string, fallback?: T): T | undefined => {
         if (!ctx.signal.aborted) {
           try {
-            const direct = ctx.storage.get<T>(key);
-            if (direct !== undefined) return direct;
+            return ctx.storage.get<T>(key, fallback);
           } catch {
-            /* fall through to legacy or fallback */
+            /* ignore during shutdown */
           }
-        }
-        try {
-          const legacy = ctx.history.legacySetting<T>(`${legacyPrefix}${key}`);
-          if (legacy !== undefined) return legacy;
-        } catch {
-          /* ignore during shutdown */
         }
         return fallback;
       };
@@ -238,12 +230,12 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         }
       };
 
-      ctx.resources?.fields([
+      ctx.resources.fields([
         'photo', 'audio', 'video', 'animation', 'document', 'sticker', 'video_note', 'voice', 'thumbnail', 'cover', 'media',
         'media.media', 'media.thumbnail', 'media.cover', 'media.*.media', 'media.*.thumbnail', 'media.*.cover',
         'stickers.*.sticker', 'sticker.sticker', 'file', 'photo.photo', 'photo.animation', 'video_note.video_note',
       ]);
-      ctx.messages?.(telegramMessages(accountId, TELEGRAM_SOCIAL_ACTIONS));
+      ctx.messages(telegramMessages(accountId, TELEGRAM_SOCIAL_ACTIONS));
       ctx.catalog({
         version: `@grammyjs/types ${catalog.source?.version ?? TELEGRAM_CATALOG_VERSION}`,
         ...(catalog.source ? { source: catalog.source } : {}),
@@ -300,33 +292,23 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
       const resolveCapabilityTarget = (
         args: Record<string, unknown>,
       ): { targetFields: Record<string, unknown>; chatTarget: UserChatTarget } | undefined => {
-        let chatId: number | string | undefined;
+        if (typeof args.conversation !== 'string' || !args.conversation.trim()) return undefined;
+        const parsed = parseConversationRef(args.conversation.trim());
+        if (!parsed || parsed.platform !== 'telegram' || parsed.accountId !== accountId || !parsed.id) return undefined;
+        let rawChat = parsed.id;
         let threadId: number | undefined;
-        let parsedType: UserChatTarget['type'] | undefined;
-        if (args.chat_id !== undefined && (typeof args.chat_id === 'number' || (typeof args.chat_id === 'string' && args.chat_id.trim()))) {
-          chatId = typeof args.chat_id === 'string' ? args.chat_id.trim() : args.chat_id;
-          if (typeof args.message_thread_id === 'number' && Number.isSafeInteger(args.message_thread_id) && args.message_thread_id > 0) {
-            threadId = args.message_thread_id;
-          }
-        } else if (typeof args.conversation === 'string' && args.conversation.trim()) {
-          const parsed = parseConversationRef(args.conversation.trim());
-          if (!parsed || parsed.platform !== 'telegram' || parsed.accountId !== accountId || !parsed.id) return undefined;
-          parsedType = parsed.type;
-          let rawChat = parsed.id;
-          if (parsed.type === 'thread') {
-            const slash = parsed.id.lastIndexOf('/');
-            if (slash > 0) {
-              const maybeThread = Number(parsed.id.slice(slash + 1));
-              if (Number.isSafeInteger(maybeThread) && maybeThread > 0) {
-                rawChat = parsed.id.slice(0, slash);
-                threadId = maybeThread;
-              }
+        if (parsed.type === 'thread') {
+          const slash = parsed.id.lastIndexOf('/');
+          if (slash > 0) {
+            const maybeThread = Number(parsed.id.slice(slash + 1));
+            if (Number.isSafeInteger(maybeThread) && maybeThread > 0) {
+              rawChat = parsed.id.slice(0, slash);
+              threadId = maybeThread;
             }
           }
-          const asNum = /^-?\d+$/.test(rawChat) ? Number(rawChat) : NaN;
-          chatId = Number.isSafeInteger(asNum) ? asNum : rawChat;
         }
-        if (chatId === undefined) return undefined;
+        const asNum = /^-?\d+$/.test(rawChat) ? Number(rawChat) : NaN;
+        const chatId = Number.isSafeInteger(asNum) ? asNum : rawChat;
         const targetFields: Record<string, unknown> = {
           chat_id: chatId,
           ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
@@ -338,21 +320,18 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
         if (threadId !== undefined) {
           return { targetFields, chatTarget: { instance: ctx.instanceId, type: 'thread', id: `${resolvedChat}/${threadId}` } };
         }
-        const known = readState<'private' | 'group' | 'channel'>(`chat:${resolvedChat}`);
-        const type: UserChatTarget['type'] = known
-          ?? parsedType
-          ?? (resolvedChat.startsWith('-') ? 'group' : resolvedChat.startsWith('@') ? 'channel' : /^[1-9][0-9]*$/.test(resolvedChat) ? 'private' : 'group');
+        const type: UserChatTarget['type'] = readState<'private' | 'group' | 'channel'>(`chat:${resolvedChat}`) ?? parsed.type;
         return { targetFields, chatTarget: { instance: ctx.instanceId, type, id: resolvedChat } };
       };
       const requireTelegramTarget = (args: Record<string, unknown>) => {
         const resolved = resolveCapabilityTarget(args);
         if (!resolved) {
-          throw new ActionNotDispatchedError('Telegram messaging capability requires chat_id or a matching telegram conversation ref.');
+          throw new ActionNotDispatchedError('Telegram messaging capability requires a matching telegram conversation ref.');
         }
         return resolved.targetFields;
       };
 
-      ctx.capability?.('messaging.sendText', {
+      ctx.capability('messaging.sendText', {
         description: 'Send a text message to a Telegram chat, channel, or forum topic.',
         allowed: perms => permitsOperation(perms, 'sendMessage'),
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -363,7 +342,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
           return capCall.dispatch('sendMessage', { ...targetFields, text });
         },
       });
-      ctx.capability?.('messaging.sendLink', {
+      ctx.capability('messaging.sendLink', {
         description: 'Send a link (with optional title or text) to a Telegram chat, channel, or forum topic.',
         allowed: perms => permitsOperation(perms, 'sendMessage'),
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -377,7 +356,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
           return capCall.dispatch('sendMessage', { ...targetFields, text });
         },
       });
-      ctx.capability?.('messaging.sendMedia', {
+      ctx.capability('messaging.sendMedia', {
         description: 'Send a media reference (image, audio, video, or document) to a Telegram chat.',
         allowed: perms =>
           permitsOperation(perms, 'sendPhoto')
@@ -410,7 +389,7 @@ export function createTelegramApp(deps?: TelegramAppDeps): AppDefinition {
           });
         },
       });
-      ctx.capability?.('messaging.sendVoice', {
+      ctx.capability('messaging.sendVoice', {
         description: 'Send a voice clip reference (with optional duration and caption) to a Telegram chat.',
         allowed: perms => permitsOperation(perms, 'sendVoice'),
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,

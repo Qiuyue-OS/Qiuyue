@@ -19,15 +19,11 @@ export function trimCredentialName(value: unknown): string;
 
 export function firstCredentialName(...values: unknown[]): string;
 
-export function appCredentialPolicy(
-  manifest: AppManifest | undefined,
-  id?: string,
-): AppCredentialPolicy;
+export function appCredentialPolicy(manifest: AppManifest | undefined): AppCredentialPolicy;
 
 export function requiresCredentialToEnable(options: {
   traits?: AppTraits;
   manifest?: AppManifest;
-  appId?: string;
   effectiveEssential?: boolean;
   effectiveTokenEnv?: unknown;
   policy?: AppCredentialPolicy;
@@ -43,8 +39,5 @@ export function credentialTarget(
   field?: string;
   fallback: string;
   effective: string;
-  legacyYoutube: boolean;
-  legacySettingsOnly: boolean;
-  policy: AppCredentialPolicy;
   key: string;
 };

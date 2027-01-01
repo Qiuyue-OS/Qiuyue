@@ -14,16 +14,16 @@ import { followPrivateChat, sendMessage } from '../src/webui/public/chat/client.
 import type { LivePacket } from '../src/webui/daemon.js';
 import { deferCleanup } from './cleanup.js';
 
-test('Life combines every embodiment phase with attention health, including older daemons', () => {
+test('Life combines every embodiment phase with attention health', () => {
   const phases: EmbodimentPhase[] = ['idle', 'thinking', 'acting', 'resting', 'paused', 'reviewing'];
-  for (const state of [undefined, 'ok', 'retrying', 'budget_exhausted', 'model_unavailable'] as const) {
+  for (const state of ['ok', 'retrying', 'budget_exhausted', 'model_unavailable'] as const) {
     const status: DisplayStatus = {
       model: 'private', connection: '', phase: '', paused: false, lifeEnabled: true,
       pendingEvents: 1, modelCallsToday: 2, actionsThisHour: 3, activity: '', contextLimit: 100,
-      ...(state && { health: { ...HEALTHY, state, quarantined: 4 } }),
+      health: { ...HEALTHY, state, quarantined: 4 },
     };
     const packet = { type: 'snapshot' as const, connected: true, message: '', status, items: [] };
-    const waiting = state && state !== 'ok';
+    const waiting = state !== 'ok';
     assert.equal(lifePhase(packet), waiting ? 'unavailable' : 'idle');
     assert.equal(lifePhase({ ...packet, status: { ...status, busy: { stage: 'waiting', since: 1 } } }), 'thinking');
     const acting = { ...packet, status: { ...status, busy: { stage: 'tool' as const, tool: 'read_webpage', since: 1 } } };
@@ -37,7 +37,7 @@ test('Life combines every embodiment phase with attention health, including olde
         embodiment: { phase, paused: phase === 'paused', resting: phase === 'resting', lifeEnabled: true, at: 0, activity: 'private' },
       }] };
       const expected = waiting && (phase === 'idle' || phase === 'reviewing') ? 'unavailable' : phase;
-      assert.equal(lifePhase(data), expected, `${phase} with ${state ?? 'no health field'}`);
+      assert.equal(lifePhase(data), expected, `${phase} with ${state}`);
       assert.equal(lifePhase({ ...data, status: { ...status, paused: true } }), 'paused');
       assert.equal(lifePhase({ ...data, connected: false }), 'offline');
       if (expected === 'unavailable') assert.equal(lifeActivity({ ...data, status: { ...status, appActivity: 'drawing' } }), undefined);
@@ -49,7 +49,7 @@ test('Life publishes a phase, never the activity of another conversation, and di
   const data: LivePacket = {
     type: 'snapshot', connected: true, message: '',
     status: { model: 'private', connection: '', phase: '', paused: false, lifeEnabled: true,
-      pendingEvents: 0, modelCallsToday: 0, actionsThisHour: 0, activity: '', contextLimit: 100, appActivity: 'drawing' },
+      pendingEvents: 0, modelCallsToday: 0, actionsThisHour: 0, activity: '', contextLimit: 100, appActivity: 'drawing', health: HEALTHY },
     items: [{
       id: 'embodiment:state', type: 'system', at: 0, title: '', text: '',
       embodiment: { phase: 'resting', paused: false, resting: true, lifeEnabled: true, at: 0, activity: 'private group' },

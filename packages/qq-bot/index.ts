@@ -762,8 +762,8 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       };
 
       // Native catalog registration (ADR-0022 / ADR-0023)
-      ctx.resources?.fields(['media_ref', 'file_image', 'file_data', 'media.file_data']);
-      ctx.messages?.(qqBotMessages(getBotIds));
+      ctx.resources.fields(['media_ref', 'file_image', 'file_data', 'media.file_data']);
+      ctx.messages(qqBotMessages(getBotIds));
       ctx.catalog({
         version: QQ_BOT_API_VERSION,
         source: staticCatalog.source,
@@ -923,7 +923,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         || permitsOperation(perms, 'sendChannelMessage')
         || permitsOperation(perms, 'sendDirectMessage');
 
-      ctx.capability?.('messaging.sendText', {
+      ctx.capability('messaging.sendText', {
         description: 'Send a text message to a QQ Group, C2C private chat, QQ Guild channel, or Guild DM.',
         allowed: canSendAny,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -938,7 +938,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         },
       });
 
-      ctx.capability?.('messaging.sendLink', {
+      ctx.capability('messaging.sendLink', {
         description: 'Share a titled link (with optional summary/note) to a QQ Bot conversation.',
         allowed: canSendAny,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -957,7 +957,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         },
       });
 
-      ctx.capability?.('messaging.sendMedia', {
+      ctx.capability('messaging.sendMedia', {
         description: 'Send a host-resolved or remote media reference (image, video, audio, or document) to a QQ Bot conversation.',
         allowed: canSendAny,
         chatTarget: args => resolveCapabilityTarget(args)?.chatTarget,
@@ -996,7 +996,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
         },
       });
 
-      ctx.capability?.('messaging.sendVoice', {
+      ctx.capability('messaging.sendVoice', {
         description: 'Send a voice clip to a QQ Group or C2C chat (uses native SILK when available, optional silkEncoder transcoding, or configured fallback).',
         allowed: perms =>
           (permitsOperation(perms, 'sendGroupMessage') && permitsOperation(perms, 'uploadGroupMedia'))
@@ -1082,7 +1082,7 @@ export function createQqBotApp(deps?: QqBotAppDeps): AppDefinition {
       });
 
       // Operator diagnostics view (read-only)
-      ctx.manage?.('status', () => ({
+      ctx.manage('status', () => ({
         receive,
         sandbox,
         authMode,

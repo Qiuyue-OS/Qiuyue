@@ -15,7 +15,12 @@ import { setLang } from '../src/webui/public/lib.js';
 const feedItems = browserFeedItems as (records: unknown[], options?: Record<string, unknown>) => any[];
 const presentItem = browserPresentItem as (item: unknown, options?: Record<string, unknown>) => any;
 
-const item = (overrides: Record<string, unknown> = {}) => ({ id: 'event', at: 100, type: 'environment', title: 'Received', text: 'Hello', eventKind: 'message', state: 'processed', ...overrides });
+// The monitor projects a message for every chat event; the feed never builds one from the raw text.
+const item = (overrides: Record<string, unknown> = {}) => {
+  const record: Record<string, unknown> = { id: 'event', at: 100, type: 'environment', title: 'Received', text: 'Hello', eventKind: 'message', state: 'processed', ...overrides };
+  return record.type === 'environment' && record.eventKind === 'message'
+    ? { message: { direction: 'incoming', parts: [{ kind: 'text', text: record.text }] }, ...record } : record;
+};
 
 test('live and restored messages retain ordered text, quotes and image URLs without carrying image bytes', () => {
   const cfg = config(), store = new Store(':memory:');

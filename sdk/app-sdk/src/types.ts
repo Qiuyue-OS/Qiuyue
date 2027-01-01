@@ -414,9 +414,6 @@ export interface AppMediaAsset {
   readonly filename?: string;
 }
 
-/** Alias retained for parity with adapter terminology. */
-export type AdapterMediaAsset = AppMediaAsset;
-
 export interface ResolvedMedia extends AppMediaAsset {
   readonly data: Buffer;
 }
@@ -443,9 +440,6 @@ export interface AppActionResult {
   outcome: { id: string; status: 'pending' | 'success' | 'failed' | 'unknown'; result: unknown };
   reused: boolean;
 }
-
-/** Compatibility alias for action results. */
-export type PluginActionResult = AppActionResult;
 
 export interface AttachImagesResult {
   attached: string[];
@@ -581,9 +575,9 @@ export interface AppInspector {
    */
   chatTarget(instanceId: string, operation: string, args: Record<string, unknown>): UserChatTarget | undefined;
   /** Enabled App Instances providing `capability` whose capability handler exists and passes `allowed(permissions)`. */
-  providers?(capability: string): readonly AppCapabilityProviderInfo[];
+  providers(capability: string): readonly AppCapabilityProviderInfo[];
   /** Resolve the chat conversation addressed by an instance's capability call, as that provider resolves it. */
-  capabilityTarget?(instanceId: string, capability: string, args: Record<string, unknown>): UserChatTarget | undefined;
+  capabilityTarget(instanceId: string, capability: string, args: Record<string, unknown>): UserChatTarget | undefined;
 }
 
 export interface AppActivitySummary {
@@ -595,7 +589,7 @@ export interface AppActivitySummary {
 
 /** Execution context passed to an `AppTool.execute` callback. */
 export interface AppCall {
-  readonly resources?: AppResourceCall;
+  readonly resources: AppResourceCall;
   readonly signal: AbortSignal;
   readonly reviewing: boolean;
   /** Report actual progress in a sequential read. A null cursor explicitly ends continuation. */
@@ -635,7 +629,7 @@ export interface AppCall {
      * Enforces manifest `permissions.peerCapabilities`, ADR-0030 `observe-only` conversation policies
      * BEFORE dispatch, and records under the shared action ledger with ADR-0008 unknown-outcome preservation.
      */
-    invokeCapability?(
+    invokeCapability(
       instanceId: string,
       capability: string,
       args: Record<string, unknown>,
@@ -718,16 +712,12 @@ export interface AppHistory {
   messageById(conversation: { type: ConversationType; id: string } | string, messageId: string | number): AppEvent | undefined;
   hasSentMessage(messageId: string | number, conversation?: { type: ConversationType; id: string } | string): boolean;
   /** Latest native message ID, preserved as an opaque string. */
-  latestMessageId?(conversation: { type: ConversationType; id: string } | string): string | undefined;
+  latestMessageId(conversation: { type: ConversationType; id: string } | string): string | undefined;
   /** Local receipt time (ms) of the last retained platform event for this account, before connecting. */
-  lastReceivedAt?(): number | undefined;
-  /** @deprecated Use latestMessageId. Safe decimal integers retain the historical numeric result. */
-  latestConversationMessage(conversation: { type: ConversationType; id: string } | string): string | number | undefined;
+  lastReceivedAt(): number | undefined;
   lastSuccessfulAction(operation: string): Action | undefined;
   actions(filter?: AppActionQuery): Action[];
   subscribeActions(listener: (action: Action) => void): () => void;
-  /** @deprecated Only for completing pending deletions from older releases (ADR-0042). New memory changes never trigger this callback. */
-  subscribeForgotten?(listener: () => void): () => void;
   /** Read-only lookup of a legacy host setting key (e.g. migrating pre-App shared caches). */
   legacySetting<T = unknown>(key: string, fallback?: T): T | undefined;
 }
@@ -736,10 +726,6 @@ export interface AppHistory {
 export interface AppSemanticsConfig {
   readonly threshold: number;
   readonly searchThreshold: number;
-  /** @deprecated Legacy override. Supply defaults and overrides in the consuming App. */
-  readonly stickerThreshold?: number;
-  /** @deprecated Legacy override. Supply defaults and overrides in the consuming App. */
-  readonly stickerLimit?: number;
 }
 
 /** Optional host semantic embedding capability supplied on `AppContext.semantics` when `embedding.enabled` is true. */
@@ -758,7 +744,7 @@ export interface AppManageOptions {
 
 /** Unified runtime context supplied to `AppDefinition.setup(ctx)`. */
 export interface AppContext {
-  readonly resources?: AppResources;
+  readonly resources: AppResources;
   readonly appId: string;
   readonly instanceId: string;
   readonly account?: AppAccount;
@@ -801,17 +787,17 @@ export interface AppContext {
   tool(tool: AppTool): void;
   catalog(catalog: AppNativeCatalog): void;
   /** Register a declarative cross-app capability handler (e.g. `"messaging.sendLink"`, `"messaging.sendVoice"`). */
-  capability?(name: string, handler: AppCapabilityHandler): void;
+  capability(name: string, handler: AppCapabilityHandler): void;
   /** Obtain a kernel-managed persistent quota handle backed by `ctx.storage` (`__quota:<name>`). */
-  quota?(name: string, options: AppQuotaOptions): AppQuota;
+  quota(name: string, options: AppQuotaOptions): AppQuota;
   activity(activity: AppActivity): void;
   promptNote(note: string): void;
 
   // 2. Perception, media, and display hooks
-  messages?(projector: AppMessages): void;
+  messages(projector: AppMessages): void;
   publish(event: AppPublishEvent): void;
   /** Atomically admit missed group/channel/thread messages using their live event keys. */
-  publishBacklog?(messages: readonly AppPublishEvent[]): void;
+  publishBacklog(messages: readonly AppPublishEvent[]): void;
   observe(provider: (events: readonly AppEvent[]) => string[]): void;
   images(provider: (event: AppEvent) => AppEventImage[]): void;
   media(provider: (event: AppEvent) => EventMedia[]): void;
@@ -820,18 +806,18 @@ export interface AppContext {
   encodeMedia(encoder: (asset: AppMediaAsset) => unknown): void;
   resolveMedia(resolver: (ref: string) => string | ResolvedMedia | undefined): void;
   /** Optional hook mapping a folded image label back to the tool instruction used to view it again. */
-  imageViewer?(resolver: (label: string) => string | undefined): void;
+  imageViewer(resolver: (label: string) => string | undefined): void;
   /** Optional hook mapping an app-owned media reference (e.g. `drawing:<uuid>`) to a browser-safe preview URL. */
-  mediaPreviewUrl?(resolver: (ref: string) => string | undefined): void;
+  mediaPreviewUrl(resolver: (ref: string) => string | undefined): void;
   /** Optional hook supplying platform system emoji/face names for chat records and recall embeddings. */
-  emojiNames?(provider: {
+  emojiNames(provider: {
     known(): Record<string, string>;
     load?(events?: readonly AppEvent[], signal?: AbortSignal): Record<string, string> | Promise<Record<string, string>>;
   }): void;
   /** Optional hook formatting a custom caption for an action in chat records. */
-  actionCaption?(formatter: (action: Action) => string | undefined): void;
+  actionCaption(formatter: (action: Action) => string | undefined): void;
   /** Optional operator-only management command handler (dispatched by daemon control; never exposed as a model tool). */
-  manage?: {
+  manage: {
     (handler: (command: string, args: Record<string, any>) => unknown): void;
     (command: string, handler: (args: Record<string, any>) => unknown, options?: AppManageOptions): void;
   };

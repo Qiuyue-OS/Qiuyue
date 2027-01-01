@@ -305,10 +305,10 @@ type UnderWayEntry = {
 type UnderWay = Record<string, UnderWayEntry>;
 
 export interface DrawingsRuntimeHooks {
-  readonly storage?: AppContext['storage'];
-  readonly publish?: (event: AppPublishEvent) => void;
-  readonly background?: (work: (signal: AbortSignal) => void | Promise<void>) => void;
-  readonly lifetimeSignal?: AbortSignal;
+  readonly storage: AppContext['storage'];
+  readonly publish: (event: AppPublishEvent) => void;
+  readonly background: (work: (signal: AbortSignal) => void | Promise<void>) => void;
+  readonly lifetimeSignal: AbortSignal;
 }
 
 /**
@@ -325,25 +325,18 @@ export class Drawings {
     source: GallerySource,
     private painter: Painter,
     dir: string,
-    private hooks?: DrawingsRuntimeHooks,
+    private hooks: DrawingsRuntimeHooks,
   ) {
     this.storage = asGalleryResources(source);
     this.library = this.storage.open(dir);
   }
 
   private getUnderWay(): UnderWay {
-    if (this.hooks?.storage) {
-      return this.hooks.storage.get<UnderWay>('drawingsUnderWay', {}) ?? {};
-    }
-    return this.storage.legacyJobs<UnderWayEntry>();
+    return this.hooks.storage.get<UnderWay>('drawingsUnderWay', {}) ?? {};
   }
 
   private setUnderWay(value: UnderWay): void {
-    if (this.hooks?.storage) {
-      this.hooks.storage.set('drawingsUnderWay', value);
-    } else {
-      this.storage.replaceLegacyJobs(value);
-    }
+    this.hooks.storage.set('drawingsUnderWay', value);
   }
 
   start(
@@ -351,8 +344,7 @@ export class Drawings {
     sources: string[],
     options?: { references?: PreparedReference[]; transparentBackground?: boolean; size?: string; aspectRatio?: AspectRatio },
   ) {
-    const lifetime = this.hooks?.lifetimeSignal;
-    const signal = AbortSignal.any(lifetime ? [this.shutdown.signal, lifetime] : [this.shutdown.signal]);
+    const signal = AbortSignal.any([this.shutdown.signal, this.hooks.lifetimeSignal]);
     if (signal.aborted) {
       throw new Error('The program is shutting down; image generation is unavailable.');
     }
@@ -386,38 +378,28 @@ export class Drawings {
       },
     });
 
-    const runPaint = (instanceSignal?: AbortSignal) => {
-      const combined = instanceSignal ? AbortSignal.any([instanceSignal, signal]) : signal;
-      return this.paint(id, prompt, startedAt, uniqueSources, context, prepared, transparentBackground, size, aspectRatio, combined);
+    let resolveDone!: () => void;
+    const task = new Promise<void>(resolve => { resolveDone = resolve; });
+    this.work.add(task);
+    const finish = () => {
+      this.work.delete(task);
+      resolveDone();
     };
-
-    if (this.hooks?.background) {
-      let resolveDone!: () => void;
-      const task = new Promise<void>(resolve => { resolveDone = resolve; });
-      this.work.add(task);
-      const finish = () => {
-        this.work.delete(task);
-        resolveDone();
-      };
-      // App shutdown can skip a queued callback. After entry, wait for the painter to drain.
-      if (signal.aborted) finish();
-      else signal.addEventListener('abort', finish, { once: true });
-      try {
-        this.hooks.background(async instanceSignal => {
-          signal.removeEventListener('abort', finish);
-          try { await runPaint(instanceSignal); }
-          finally { finish(); }
-        });
-      } catch (error) {
+    // App shutdown can skip a queued callback. After entry, wait for the painter to drain.
+    if (signal.aborted) finish();
+    else signal.addEventListener('abort', finish, { once: true });
+    try {
+      this.hooks.background(async instanceSignal => {
         signal.removeEventListener('abort', finish);
-        finish();
-        const { [id]: _rolledBack, ...rest } = this.getUnderWay();
-        this.setUnderWay(rest);
-        throw error;
-      }
-    } else {
-      const task = runPaint().finally(() => { this.work.delete(task); });
-      this.work.add(task);
+        try { await this.paint(id, prompt, startedAt, uniqueSources, context, prepared, transparentBackground, size, aspectRatio, AbortSignal.any([instanceSignal, signal])); }
+        finally { finish(); }
+      });
+    } catch (error) {
+      signal.removeEventListener('abort', finish);
+      finish();
+      const { [id]: _rolledBack, ...rest } = this.getUnderWay();
+      this.setUnderWay(rest);
+      throw error;
     }
 
     return {
@@ -443,7 +425,7 @@ export class Drawings {
     signal: AbortSignal,
   ) {
     const references = prepared.length ? prepared.map(item => item.reference) : undefined;
-    const currentJob = () => !this.storage.forgotten(id) && this.getUnderWay()[id]?.startedAt === startedAt;
+    const currentJob = () => this.getUnderWay()[id]?.startedAt === startedAt;
     let failure: string | undefined;
     try {
       const images: ReferenceImageData[] = [];
@@ -491,7 +473,7 @@ export class Drawings {
     if (signal.aborted) return;
     this.storage.transaction(() => {
       const current = this.getUnderWay();
-      if (this.storage.forgotten(id) || current[id]?.startedAt !== startedAt) return;
+      if (current[id]?.startedAt !== startedAt) return;
       const { [id]: _done, ...rest } = current;
       this.setUnderWay(rest);
       this.finish(id, prompt, startedAt, sources, failure, references, transparentBackground, size, aspectRatio, current[id]?.parentDrawingIds);
@@ -528,30 +510,23 @@ export class Drawings {
       ...(aspectRatio ? { aspectRatio } : {}),
       ...(failure !== undefined ? { error: failure } : {}),
     };
-    if (this.hooks?.publish) {
-      this.hooks.publish({
-        key: id,
-        kind: 'drawing',
-        origin: 'self',
-        at: Date.now(),
-        text,
-        data,
-      });
-    } else {
-      this.storage.legacyReceipt(id, text, data);
-    }
+    this.hooks.publish({
+      key: id,
+      kind: 'drawing',
+      origin: 'self',
+      at: Date.now(),
+      text,
+      data,
+    });
   }
 
   /** Keep completed images across event retention, and reconcile interrupted work with durable files. */
   async recover() {
     this.library.initialize();
-    const scopedUnderWay = this.getUnderWay();
-    const legacyUnderWay = this.hooks?.storage ? this.storage.legacyJobs<UnderWayEntry>() : {};
-    const underWay: UnderWay = { ...legacyUnderWay, ...scopedUnderWay };
+    const underWay = this.getUnderWay();
     const recovered = new Set<string>();
     for (const [id, item] of Object.entries(underWay)) {
-      const current = this.getUnderWay()[id] ?? (this.hooks?.storage ? this.storage.legacyJobs<UnderWayEntry>()[id] : undefined);
-      if (this.storage.forgotten(id) || !current || current.startedAt !== item.startedAt) continue;
+      if (this.getUnderWay()[id]?.startedAt !== item.startedAt) continue;
       const verified = await this.library.recoverGeneration(id, {
         prompt: item.prompt,
         model: item.model,
@@ -567,14 +542,11 @@ export class Drawings {
     }
     this.storage.transaction(() => {
       // Recovery yielded to preview generation. Preserve newer jobs and never republish removed ones.
-      const scoped = this.getUnderWay();
-      const legacy = this.hooks?.storage ? this.storage.legacyJobs<UnderWayEntry>() : {};
+      const pending = this.getUnderWay();
       for (const id of Object.keys(underWay)) {
-        const current = scoped[id] ?? legacy[id];
+        const current = pending[id];
         if (!current || current.startedAt !== underWay[id]!.startedAt) continue;
-        delete scoped[id];
-        delete legacy[id];
-        if (this.storage.forgotten(id)) continue;
+        delete pending[id];
         const { prompt, startedAt, sources, references, transparentBackground, size, aspectRatio } = current;
         this.finish(
           id,
@@ -589,10 +561,7 @@ export class Drawings {
           current.parentDrawingIds,
         );
       }
-      this.setUnderWay(scoped);
-      if (this.hooks?.storage && Object.keys(legacyUnderWay).length) {
-        this.storage.replaceLegacyJobs(legacy);
-      }
+      this.setUnderWay(pending);
     });
   }
 
@@ -795,7 +764,7 @@ export function createDrawingApp(deps: DrawingAppDeps): AppDefinition {
             return call.resources.image(input);
           });
           const { prepared, eventIds } = resolveReferences(drawings, resolveImage, args.images);
-          const sources = call.resources?.sources(eventIds) ?? eventIds;
+          const sources = call.resources.sources(eventIds);
           return drawings.start(args.prompt, sources, {
             ...(prepared.length ? { references: prepared } : {}),
             ...(args.transparent_background ? { transparentBackground: true } : {}),

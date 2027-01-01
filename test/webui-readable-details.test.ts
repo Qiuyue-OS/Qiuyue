@@ -42,7 +42,8 @@ function mount(t: TestContext) {
 test('all frequent official tools match the right instance, with identical neutral text in status and feed', t => {
   mount(t);
   const apps = ['local-chat', 'telegram', 'discord', 'qq-bot', 'bilibili', 'rss', 'music', 'youtube', 'xiaohongshu', 'voice-tts', 'mcp-bridge'];
-  const instanceMeta = apps.map((appId, i) => ({ appId, instanceId: 'alias_' + i }));
+  const instanceMeta = apps.map((appId, i) => ({ appId, instanceId: 'alias_' + i,
+    management: JSON.parse(readFileSync(new URL(`../packages/${appId}/app.json`, import.meta.url), 'utf8')).management }));
   const feed = presentItem as (item: unknown, options: unknown) => any;
   const status = computeOverallReplyStatus as (input: unknown) => { detail: string };
   for (const lang of ['en', 'zh']) {

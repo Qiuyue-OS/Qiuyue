@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { sign as cryptoSign } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -40,7 +39,8 @@ import {
   verifyWebhookSignature,
 } from '../packages/qq-bot/index.js';
 import { deferCleanup } from './cleanup.js';
-import { caption, checkReopenedDelivery, drawForDelivery } from './forget-media.js';
+import { Drawings } from '../src/apps/drawing/index.js';
+import { drawingHooks } from './drawing-recovery.js';
 import { createGalleryRegistration } from '../src/apps/gallery/index.js';
 import { config as makeBaseConfig } from './helpers.js';
 
@@ -730,7 +730,7 @@ test('QQ Bot Webhook mode validates Ed25519 challenge (OpCode 13), rejects forge
   assert.equal(isSilkAudio(Buffer.from(uploadPayload.file_data, 'base64')), true);
 });
 
-test('QQ Bot security & protocol regression suite: media path restriction, JPEG base64, Op13 oracle defense, route/policy alignment, forgotten reads, receipts, permissions, auth modes, passive seq, allowlists, events, and attachment indexing', async t => {
+test('QQ Bot security & protocol regression suite: media path restriction, JPEG base64, Op13 oracle defense, route/policy alignment, recorded reads, receipts, permissions, auth modes, passive seq, allowlists, events, and attachment indexing', async t => {
   const dir = makeTempDir(t, 'qiuyue-qqbot-sec-');
   const store = new Store(join(dir, 'life.sqlite'));
   deferCleanup(t, () => store.close());
@@ -1248,27 +1248,19 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   const recB = new ChatRecord(store, convB, {}, { limit: 1000 }, undefined, [fmtA, fmtB]).page(0, 10);
   assert.ok(recB.text.includes('hi B') && !recB.text.includes('<@!bot_B>'), 'formatter for account B must strip bot_B even when registered after A');
 
-  // H4: ADR-0003 forgotten Guild message — read before deletion carries messageReferences so deletion purges the recorded read AND subsequent reads return null
+  // H4: a Guild message read records its source
   mock.dispatch('AT_MESSAGE_CREATE', {
     id: 'gmsg_secret',
     guild_id: 'G_ALLOWED',
     channel_id: 'CH_ALLOWED',
-    content: 'sensitive deleted text',
+    content: 'text read back',
     timestamp: new Date(clock + 7000).toISOString(),
     author: { id: 'U_SEC', username: 'Secret' },
   }, 9);
-  const secretEv = await waitForMessage(store, `qqbot:${APP_ID}:channel:CH_ALLOWED`, 'gmsg_secret');
+  await waitForMessage(store, `qqbot:${APP_ID}:channel:CH_ALLOWED`, 'gmsg_secret');
   const readBefore = await run('qqbot_sec__getChannelMessage', { channel_id: 'CH_ALLOWED', message_id: 'gmsg_secret' });
   assert.ok(readBefore.sourceId, 'getChannelMessage should record its read source');
   assert.equal(readBefore.result?.message?.id, 'gmsg_secret');
-
-  legacyV04(store).forget(secretEv.id);
-  assert.equal(store.event(secretEv.id), undefined, 'original event must be deleted');
-  assert.equal(store.event(readBefore.sourceId), undefined, 'recorded getChannelMessage copy must also be purged by ADR-0003 forgetting');
-
-  thought.generation = store.settings().generation;
-  const forgottenRead = await run('qqbot_sec__getChannelMessage', { channel_id: 'CH_ALLOWED', message_id: 'gmsg_secret' });
-  assert.equal(forgottenRead.result, null, 'forgotten Guild message must be filtered out on subsequent native read');
 });
 
 test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces reconnect handshake timeout, never skips failed dispatch seq, and reports fatal close', async t => {
@@ -1468,8 +1460,8 @@ test('QQ Bot voice send prepares reply mode once before upload and does not adop
   assert.equal(voiceSentBody.msg_seq, undefined);
 });
 
-test('QQ native drawing sends and uploads lose media and captions without retrying a 503 outcome', async t => {
-  const dir = makeTempDir(t, 'qq-drawing-forget-');
+test('QQ native drawing sends and uploads cite the drawing and never retry a 503 outcome', async t => {
+  const dir = makeTempDir(t, 'qq-drawing-send-');
   const file = join(dir, 'life.sqlite'), gallery = join(dir, 'pictures');
   const store = new Store(file);
   const mock = await createMockQqBotServer(t);
@@ -1493,7 +1485,12 @@ test('QQ native drawing sends and uploads lose media and captions without retryi
   try {
     await manager.start();
     const { run } = bindTools(store, host);
-    const { id, root } = await drawForDelivery(store, gallery);
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAFUlEQVQYlWP4/eMzQcQwqohhEAYBAAyyoXAZ6dyqAAAAAElFTkSuQmCC', 'base64');
+    const painter = new Drawings(store, { model: 'fixture', paint: async () => png }, gallery, drawingHooks(store));
+    const id = painter.start('lamp', []).drawingId;
+    await painter.idle();
+    await painter.stop();
+    const caption = 'A lamp';
     const group_openid = 'GRP_OPENID_1';
     const send = async (op: string, args: Record<string, unknown>, expected = 'success') => {
       const outcome = (await run('qqbot_main__' + op, args)).outcome;
@@ -1508,25 +1505,10 @@ test('QQ native drawing sends and uploads lose media and captions without retryi
     const privateUpload = await send('uploadC2CMedia', { openid: 'USER_C2C_1', file_type: 1, file_data: id });
     mock.setForceStatus(503);
     const uncertain = await send('sendChannelMessage', { channel_id: 'CH_200', file_image: id, content: caption + ' timeout' }, 'unknown');
-    const actions = [group, channel, upload, privateUpload, uncertain];
-    for (const action of actions) {
+    for (const action of [group, channel, upload, privateUpload, uncertain]) {
       assert.ok(store.db.prepare('SELECT 1 FROM sources WHERE owner_id=? AND source_id=?').get(action.id, id));
-      store.db.prepare('DELETE FROM sources WHERE owner_id=?').run(action.id);
-    }
-    legacyV04(store).forget(root.id, { deleteDrawings: true });
-    for (const action of actions) {
-      const current = store.actionById(action.id)!;
-      assert.deepEqual(current.result, { redacted: true });
-      assert.equal(current.status, action.status);
-      assert.equal(current.fingerprint, action.fingerprint);
     }
     assert.equal(store.beginAction('repeat', uncertain.kind, uncertain.args, []).fresh, false);
-    for (const action of [group, channel]) {
-      assert.ok(!new ChatRecord(store, action.conversation!, {}, undefined, undefined, host.recordFormatters()).page(0, 20).text.includes(caption));
-    }
-    await manager.stop();
-    store.close();
-    await checkReopenedDelivery(file, actions.map(action => action.id), group.conversation!);
   } finally {
     if (store.db.isOpen) { await manager.stop(); store.close(); }
   }

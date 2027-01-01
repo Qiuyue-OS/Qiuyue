@@ -1,16 +1,26 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { AppAccount, AppMessages, AppPublishEvent, MessageAction } from './app-sdk.js';
 import { encodeChatContent } from './chat-content.js';
+import type { EnvironmentEvent } from './domain.js';
 import { parseConversationRef, parsePersonRef } from './identity.js';
 import type { Store } from './store.js';
 import { messageContext, messageQuotes, writeActionMessage } from './store/messages.js';
-import { nativeMessage } from './store/quotes.js';
 import { receiptReader } from './store/receipts.js';
 
 interface Progress {
   events: number;
   actions: number;
   done: boolean;
+}
+
+// Events saved before App message projections name their message only in the
+// platform's own body.
+function nativeMessageId(source: NonNullable<EnvironmentEvent['source']>, payload: Record<string, any>) {
+  if (source.message && !['message', 'edit', 'snapshot'].includes(source.message.type)) return;
+  const body = payload.message ?? payload.edited_message ?? payload.channel_post ?? payload.edited_channel_post
+    ?? payload.business_message ?? payload.edited_business_message ?? payload.callback_query?.message ?? payload.d;
+  const id = source.messageId ?? payload.message_id ?? body?.message_id ?? body?.id;
+  return id == null ? undefined : String(id);
 }
 
 // Earlier cross-App shares saved a public title or link alongside the chat
@@ -59,7 +69,7 @@ export async function migrateChatHistory(store: Store, instance: string, account
       if (!room || source.platform !== account.platform || source.accountId !== account.accountId
         || source.conversation !== row.conversation_ref) continue;
       const payload = JSON.parse(String(row.payload));
-      const messageId = nativeMessage({ kind: 'message', source, payload })?.id;
+      const messageId = nativeMessageId(source, payload);
       const event: AppPublishEvent = {
         key: String(row.source_key), kind: 'message', at: Number(row.at), text: String(row.text), payload,
         conversation: { type: room.type, id: room.id }, conversationName: source.conversationName,

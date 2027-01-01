@@ -1,7 +1,7 @@
 import { api, t } from '../lib.js';
 
 // Never display an operator feed or let status polling replay a submission.
-// Suppress stale reads that were overtaken by a send, a forget or a restore.
+// Suppress stale reads that were overtaken by a send or a restore.
 export function followPrivateChat(receive, {
   unavailable = () => {}, conceal = () => {}, background = () => false, signedOut = unavailable, alertsOnly = false,
 } = {}) {
@@ -28,7 +28,7 @@ export function followPrivateChat(receive, {
       if (!stopped && !controller.signal.aborted) timer = setTimeout(refresh, document.hidden ? 10_000 : 4000);
     }
   };
-  // An operator may have switched profiles or forgotten content in another
+  // An operator may have switched profiles or restored a snapshot in another
   // window. Hide the old view until a fresh read confirms its revision.
   const hide = () => {
     clearTimeout(timer);

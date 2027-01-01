@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
@@ -6,17 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage as answer, type Message } from '@earendil-works/pi-ai';
-import { eventRef, Store, type StoreNotice } from '../src/store.js';
+import { Store, type StoreNotice } from '../src/store.js';
 import { containsSensitiveHeaderPattern, redactActionText, redactHeaderFragments } from '../src/store/conversations.js';
 import { runtimeActions } from '../src/runtime-context.js';
 import { runCli } from '../src/cli.js';
 import { loadConfig } from '../src/config.js';
 import { Credentials, createRedactionSecretSource } from '../src/credentials.js';
 import { callControl, handleControl, serveControl, type ControlRequest } from '../src/control.js';
-import { LifeReader } from '../src/webui/reader.js';
 import { WebUi } from '../src/webui/server.js';
 import { deferCleanup } from './cleanup.js';
-import { event, fixture, toPublishedInboundEvent } from './helpers.js';
+import { event, fixture } from './helpers.js';
 
 const verified = { status: 'success', reasonCode: 'confirmed_remote_effect', evidence: 'Remote log R-429', operator: 'cli' };
 const rejected = { status: 'failed', reasonCode: 'rejected_by_remote_before_effect', evidence: 'Rejection ticket R-547', operator: 'webui' };
@@ -277,93 +275,20 @@ test('a failed audit or trace insert rolls back the outcome, audit and all notif
   } finally { store.close(); }
 });
 
-test('forget clears evidence for sources, triggers, and references in private notes, preserving audit metadata and pre-existing redaction', () => {
+test('recovering or resolving a redacted action keeps its result and audit evidence redacted', () => {
   const store = new Store(':memory:');
   try {
-    const source = event(store, 'private marker');
-    const memory = store.writeMemory({ kind: 'note', title: 'source', content: source.text, importance: 4, sources: [source.id] }, false);
-    const cited = unknown(store, 'cited', [memory.id]);
-    const trigger = unknown(store, 'trigger', [], [source.id]);
+    const source = event(store);
     const already = unknown(store, 'already', [source.id]);
-    const pending = store.beginAction('pending', 'send', { text: source.text }, [source.id]).action;
-    const separate = unknown(store, 'separate');
-    const reference = unknown(store, 'reference');
-    const short = unknown(store, 'short');
-    const quoted = unknown(store, 'quoted');
-    for (const action of [cited, trigger, separate]) store.resolveUnknownAction({ actionId: action.id, ...verified });
-    store.resolveUnknownAction({ actionId: reference.id, ...verified, evidence: 'See ' + memory.id });
-    store.resolveUnknownAction({ actionId: short.id, ...verified, evidence: 'See ' + eventRef(source.id) });
-    store.resolveUnknownAction({ actionId: quoted.id, ...verified, evidence: 'Log excerpt “' + source.text + '”' });
-    const before = store.inspectActionRedacted(cited.id)!.resolutions[0];
-    legacyV04(store).forget(memory.id);
+    const pending = store.beginAction('pending', 'send', { text: 'x' }, [source.id]).action;
+    const redact = store.db.prepare('UPDATE actions SET result=? WHERE id=?');
+    for (const action of [already, pending]) redact.run(JSON.stringify({ redacted: true }), action.id);
     store.recover();
-    for (const action of [already, pending]) store.resolveUnknownAction({ actionId: action.id, ...rejected });
-    for (const action of [cited, trigger, already, pending]) assert.deepEqual(store.actionById(action.id)?.result, { redacted: true });
-    for (const action of [cited, trigger, already, pending, reference, short, quoted]) {
+    for (const action of [already, pending]) {
+      store.resolveUnknownAction({ actionId: action.id, ...rejected });
+      assert.deepEqual(store.actionById(action.id)?.result, { redacted: true });
       assert.equal(store.inspectActionRedacted(action.id)?.resolutions[0]?.evidence, '[redacted]');
     }
-    assert.deepEqual(store.inspectActionRedacted(cited.id)?.resolutions, [{ ...before, evidence: '[redacted]' }]);
-    assert.equal(store.inspectActionRedacted(separate.id)?.resolutions[0]?.evidence, verified.evidence);
-  } finally { store.close(); }
-});
-
-test('forget redacts independent quotations of a memory title, content and description without changing audit metadata', () => {
-  const store = new Store(':memory:');
-  try {
-    const source = event(store, 'A different source');
-    const memory = store.writeMemory({
-      kind: 'experience', title: 'Private rehearsal schedule', content: 'A separate account of the event',
-      description: 'Violin lessons with Lin', importance: 5, sources: [source.id],
-    }, false);
-    const show = (id: string) => handleControl(store, { args: ['actions', 'show', id] }) as NonNullable<ReturnType<Store['inspectActionRedacted']>>;
-    const audit = (id: string) => store.db.prepare('SELECT * FROM action_resolutions WHERE action_id=?').get(id)!;
-    const actions = [memory.title, memory.content, memory.description].map((quote, i) => {
-      const { id } = unknown(store, 'unrelated-' + i);
-      const evidence = 'Operator verified ' + quote + ' in the log';
-      store.resolveUnknownAction({ actionId: id, ...verified, evidence });
-      const before = show(id);
-      assert.equal(before.resolutions[0]?.evidence, evidence);
-      return { id, before, row: audit(id) };
-    });
-    legacyV04(store).forget(memory.id);
-    for (const { id, before, row } of actions) {
-      assert.deepEqual(show(id), { ...before, resolutions: [{ ...before.resolutions[0], evidence: '[redacted]' }] });
-      assert.deepEqual({ ...audit(id) }, { ...row, evidence: '[redacted]' });
-    }
-  } finally { store.close(); }
-});
-
-test('a short forgotten title must be quoted or match the whole evidence', () => {
-  const store = new Store(':memory:');
-  try {
-    const memory = store.writeMemory({ kind: 'note', title: 'log', content: 'A private note', importance: 4, sources: [event(store).id] }, false);
-    const ids = ['log', 'Ticket “log”', 'Remote log R-429'].map(evidence => {
-      const { id } = unknown(store, evidence);
-      store.resolveUnknownAction({ actionId: id, ...verified, evidence });
-      return id;
-    });
-    legacyV04(store).forget(memory.id);
-    assert.deepEqual(ids.map(id => store.inspectActionRedacted(id)!.resolutions[0]?.evidence),
-      ['[redacted]', '[redacted]', 'Remote log R-429']);
-  } finally { store.close(); }
-});
-
-test('forget still finds sent messages and quotes inside a resolved original receipt', () => {
-  const store = new Store(':memory:');
-  try {
-    const source = store.receive(toPublishedInboundEvent({
-      key: crypto.randomUUID(), kind: 'message', text: 'private text', conversation: { type: 'group', id: 'general' },
-      messageId: '42', payload: {},
-    }, { platform: 'chat', accountId: 'self' }, 'sample'))!;
-    const sent = unknown(store, 'sent', [], [], { message_id: 42, text: source.text });
-    const quote = unknown(store, 'quote', [], [], { message_id: 55, reply_to_message: { message_id: 42, text: source.text } });
-    const imitation = unknown(store, 'imitation', [], [], { message_id: 42, text: source.text, originalResult: {}, resolution: {} });
-    for (const action of [sent, quote]) store.resolveUnknownAction({ actionId: action.id, ...verified });
-    legacyV04(store).forget(source.id);
-    assert.deepEqual(store.actionById(sent.id)?.result, { redacted: true });
-    assert.deepEqual(store.actionById(imitation.id)?.result, { redacted: true });
-    assert.deepEqual((store.actionById(quote.id)?.result as any).originalResult, { message_id: 55 });
-    for (const action of [sent, quote]) assert.equal(store.inspectActionRedacted(action.id)?.resolutions[0]?.evidence, '[redacted]');
   } finally { store.close(); }
 });
 
@@ -385,43 +310,6 @@ test('only audited successful sends can supply a nested message ID and its origi
     assert.deepEqual(store.sentMessageSources(45, account, 'chat:self:group:other'), []);
     assert.equal(store.sentMessage(46, account), false);
     assert.equal(store.sentMessage(47, account), false);
-    legacyV04(store).forget(source.id);
-    assert.equal(store.sentMessage(45, account), false);
-  } finally { store.close(); }
-});
-
-test('forget follows legacy getUpdates arrays inside resolved receipts and respects the Telegram account', () => {
-  const store = new Store(':memory:');
-  try {
-    const account = { platform: 'telegram', accountId: '900' };
-    store.bindPlatformAccount('tg_main', account);
-    store.bindPlatformAccount('tg_other', { ...account, accountId: '901' });
-    const source = store.receive(toPublishedInboundEvent({
-      key: crypto.randomUUID(), kind: 'message', text: 'legacy marker', conversation: { type: 'group', id: '15' },
-      messageId: '42', payload: {},
-    }, account, 'tg_main'))!;
-    const receipt = [{ update_id: 7, message: { chat: { type: 'group', id: 15 }, message_id: 42, text: source.text } }];
-    const [main, other] = ['tg_main', 'tg_other'].map(instance => {
-      const { action } = store.beginAction(instance, instance + '__getUpdates', {}, []);
-      store.finishAction(action.id, 'unknown', receipt);
-      store.resolveUnknownAction({ actionId: action.id, ...verified });
-      return action.id;
-    });
-    const pinned = [{ update_id: 8, message: { chat: { type: 'group', id: 15 }, message_id: 43, pinned_message: receipt[0]!.message } }];
-    const bare = store.beginAction('bare', 'tg_main__getUpdates', { offset: 8 }, []).action;
-    store.finishAction(bare.id, 'success', pinned);
-    const resolved = store.beginAction('resolved', 'tg_main__getUpdates', { offset: 9 }, []).action;
-    store.finishAction(resolved.id, 'unknown', pinned);
-    store.resolveUnknownAction({ actionId: resolved.id, ...verified });
-    const imitation = store.beginAction('unverified', 'tg_main__getUpdates', { offset: 10 }, []).action;
-    store.finishAction(imitation.id, 'success', { originalResult: receipt });
-    legacyV04(store).forget(source.id);
-    assert.deepEqual(store.actionById(main!)?.result, { redacted: true });
-    assert.equal(store.inspectActionRedacted(main!)?.resolutions[0]?.evidence, '[redacted]');
-    for (const { id } of [resolved, bare]) assert.deepEqual(store.actionById(id)?.result, { redacted: true });
-    assert.deepEqual(store.actionById(imitation.id)?.result, { originalResult: receipt });
-    assert.deepEqual((store.actionById(other!)?.result as any).originalResult, receipt);
-    assert.equal(store.inspectActionRedacted(other!)?.resolutions[0]?.evidence, verified.evidence);
   } finally { store.close(); }
 });
 
@@ -697,19 +585,6 @@ test('the management socket preserves large multibyte receipts across stream chu
     await new Promise<void>(resolve => socket.close(() => resolve()));
     store.close();
   }
-});
-
-test('legacy read-only inspection works before a writer adds the audit table', t => {
-  const { config } = managementFixture(t);
-  const store = new Store(config.database);
-  try {
-    const action = unknown(store, 'legacy');
-    store.db.exec('DROP TABLE action_resolutions');
-    const reader = new LifeReader(config.database);
-    assert.equal(reader.listUnknownActions().total, 1);
-    assert.deepEqual(reader.actionDetail(action.id)?.resolutions, []);
-    assert.equal(store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='action_resolutions'").get(), undefined);
-  } finally { store.close(); }
 });
 
 async function webFixture(t: TestContext) {

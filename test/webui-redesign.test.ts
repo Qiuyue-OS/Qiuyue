@@ -207,10 +207,8 @@ test('memories explorer, provenance chains, diary timeline, and people aggregati
   assert.equal(fictionOnly.body.items.length, 1);
   assert.equal(fictionOnly.body.items[0].id, seeded.noteFiction.id);
 
-  // The habits tab skips personal impressions. Older clients still get all three kinds by default.
-  const development = await call('/api/development');
-  assert.ok(development.body.some((entry: { kind: string }) => entry.kind === 'impression'));
-  const habits = await call('/api/development?includeImpressions=false');
+  // The habits tab skips personal impressions.
+  const habits = await call('/api/development');
   assert.equal(habits.body.length, 1);
   assert.equal(habits.body[0].kind, 'habit');
 
@@ -571,7 +569,7 @@ test('eval workbench persists sanitized run history, replay drafts export qiuyue
   assert.ok(loadConfig(join(dir, 'config.json')));
 }));
 
-test('hot backup and cross-platform person links flow exclusively through daemon control and tolerate legacy DBs', () => withWebUi(async ({ call, dir, dbPath }) => {
+test('hot backup and cross-platform person links flow exclusively through daemon control', () => withWebUi(async ({ call, dir, dbPath }) => {
   const seeded = seedRichDatabase(dbPath);
   const configPath = join(dir, 'config.json');
   const cfg = loadConfig(configPath);
@@ -584,18 +582,7 @@ test('hot backup and cross-platform person links flow exclusively through daemon
   assert.equal((await call('/api/backup', { method: 'POST', body: {}, headers: { Authorization: '' } })).status, 401);
   assert.equal((await call('/api/people/link', { method: 'POST', body: { refA: seeded.linRef, refB: 'telegram:user:777' }, headers: { Origin: 'http://evil.example' } })).status, 403);
 
-  // Legacy SQLite v2 database without person_links table stays readable without error
-  const legacyStore = new Store(dbPath, true);
-  legacyStore.db.exec('DROP TABLE person_links');
-  legacyStore.close();
-  const legacyPeople = await call('/api/people');
-  assert.equal(legacyPeople.status, 200);
-  assert.equal(legacyPeople.body.people.find((p: any) => p.personRef === seeded.linRef).linkedCount, 0);
-  const legacyDetail = await call(`/api/people/${encodeURIComponent(seeded.linRef)}`);
-  assert.equal(legacyDetail.status, 200);
-  assert.deepEqual(legacyDetail.body.linkedAccounts, []);
-
-  // Re-open Store (re-creates additive person_links table) and serve live control socket
+  // Serve the live control socket.
   const store = new Store(dbPath, true);
   const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, undefined, undefined, { config: cfg, configPath }));
   try {

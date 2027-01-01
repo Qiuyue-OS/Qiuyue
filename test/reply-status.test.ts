@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   computeOverallReplyStatus as rawOverall,
   computeRoomReplyStatus as rawRoom,
@@ -28,7 +29,8 @@ const onlineLive = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 });
 
-const instance = { instanceId: 'local_main', appId: 'local-chat', accountId: 'default' };
+const instance = { instanceId: 'local_main', appId: 'local-chat', accountId: 'default',
+  management: JSON.parse(readFileSync(new URL('../packages/local-chat/app.json', import.meta.url), 'utf8')).management };
 
 function withLang(lang: 'en' | 'zh', fn: () => void) {
   const prevDocument = (globalThis as Record<string, unknown>).document;

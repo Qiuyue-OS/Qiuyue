@@ -2,7 +2,7 @@ import { useSection, useUnsavedChanges } from '../navigation.js';
 import { api, Card, ContextNote, DiffView, html, Loading, Modal, t, toast, useAsync, useState } from '../lib.js';
 import { History, useFileReview } from '../history.js';
 import { LiveWorkingContext, TokenBreakdown } from '../token-breakdown.js';
-import { useForgetRevision } from './chronicle.js';
+import { useDatabaseRevision } from './chronicle.js';
 
 function FinalPrompt({ policy }) {
   const preview = useAsync(() => api('/api/prompt/preview', { method: 'POST', body: { policy } }), [policy]);
@@ -16,8 +16,8 @@ function FinalPrompt({ policy }) {
   <//>`;
 }
 
-export function PromptWorkspace({ live, overview, active = true, detail, refresh }) {
-  const revision = useForgetRevision(overview, live);
+export function PromptWorkspace({ overview, active = true, detail, refresh }) {
+  const revision = useDatabaseRevision(overview);
   const prompt = useAsync(() => api('/api/prompt'));
   const readonly = prompt.data?.legacy || prompt.data?.redacted;
   const views = [

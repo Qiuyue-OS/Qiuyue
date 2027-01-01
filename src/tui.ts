@@ -35,7 +35,6 @@ const marker = (item: DisplayItem, selected: boolean, theme: TuiTheme) => select
 function argumentsOf(item: DisplayItem): Record<string, unknown> {
   try { const value = JSON.parse(item.text); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; } catch { return {}; }
 }
-const actionKind = (item: DisplayItem) => (item.actionKind ?? item.title.replace(/^(?:Action|行动) · /, '')).split('__').at(-1)!;
 function displayMessageText(message: DisplayMessage): string {
   return message.parts.map(part => {
     if (part.kind === 'text') return plainText(part.text);
@@ -144,7 +143,7 @@ export class Timeline implements Component {
       const destination = item.source;
       const name = item.type === 'environment'
         ? item.sender ? `${item.source ?? ''} / ${item.sender}` : item.title.replace(/^(?:Received|Recorded|收到|已记录) · /, '')
-        : `${plainText(this.model.residentName)}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${operationTitle(item) ?? toolLabel(actionKind(item))}`}`;
+        : `${plainText(this.model.residentName)}${destination ? ` → ${destination}` : ''}${sentMessage ? '' : ` · ${operationTitle(item) ?? toolLabel(item.actionKind!.split('__').at(-1)!)}`}`;
       const stateText = item.type === 'action' ? sentMessage && item.state === 'success' ? ui('Sent', '已发送') : stateLabel ?? item.state ?? ''
         : ['pending', 'processing'].includes(item.state ?? '') ? stateLabel : '';
       // Wrap outcome labels so a long destination or a narrow terminal cannot hide uncertainty.

@@ -994,7 +994,7 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
     }
     if (req.args[0] === 'health') {
       return {
-        ok: false,
+        status: 'warn', ok: true, issues: [{ code: 'app_failed', severity: 'warn' }],
         checkedAt: new Date().toISOString(),
         apps: {
           total: 2,
@@ -1436,7 +1436,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
   // While daemon control socket answers -> restore MUST refuse with 409
   const liveControl = await serveControl(paths.socket, req => {
     if (req.args[0] === 'status') return { pid: process.pid, paused: false, lifeEnabled: false, wakes: [], pursuits: [], actions: [] };
-    if (req.args[0] === 'health') return { ok: true, checkedAt: new Date().toISOString(), apps: { total: 1, running: 1, failed: 0, restartRequired: 0, items: [{ instanceId: 'workspace', appId: 'workspace', state: 'running', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null }] }, warnings: [] };
+    if (req.args[0] === 'health') return { status: 'ok', ok: true, issues: [], checkedAt: new Date().toISOString(), apps: { total: 1, running: 1, failed: 0, restartRequired: 0, items: [{ instanceId: 'workspace', appId: 'workspace', state: 'running', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null }] }, warnings: [] };
     throw new Error('unexpected');
   }, undefined, { configPath, database: paths.database });
   try {
@@ -1530,7 +1530,7 @@ test('GET /api/backups and POST /api/backups/restore enforce offline safety, pat
 
     confirmBtn().click();
     await waitUntil(() => refreshedOverview, 'overview refreshed after restore');
-    assert.notEqual(current.forgetRevision.dbId, initial.forgetRevision.dbId);
+    assert.notEqual(current.databaseId, initial.databaseId);
     await waitUntil(() => !root.querySelector('.modal') && root.innerHTML.includes('生命快照已恢复完成'), 'restore completed via UI');
     assert.equal(refreshedOverview, true);
     const receipt = () => root.querySelector('.backups-panel .note.ok:not(.alert-banner)')?.textContent ?? '';
@@ -1570,7 +1570,7 @@ test('WorkbenchPage App runtime health fold uses compact toolbar without empty c
     const liveControl = await serveControl(paths.socket, req => {
       if (req.args[0] === 'health') {
         return {
-          ok: true,
+          status: 'ok', ok: true, issues: [],
           checkedAt: new Date().toISOString(),
           apps: {
             total: 2,
@@ -1688,10 +1688,10 @@ test('completed stop, failed and cancelled jobs allow offline restore, pending j
     app.jobs.start('managed', 'stop', 'require-live');
     assert.equal((await restore()).status, 409);
     assert.equal(app.jobs.cancel()?.state, 'cancelled');
-    const before = app.reader.forgetRevision().dbId;
+    const before = app.reader.databaseId();
     const results = await Promise.all([restore(true), restore(true)]);
     assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
-    assert.notEqual(app.reader.forgetRevision().dbId, before);
+    assert.notEqual(app.reader.databaseId(), before);
   }, undefined, true));
 
 test('managed stop, config save and start rebind database, socket, reads and live display', async t => {
@@ -1722,7 +1722,7 @@ test('managed stop, config save and start rebind database, socket, reads and liv
     marker.close();
     await start();
     assert.match(JSON.stringify((await call('/api/memories')).body), /Original-A/);
-    const firstRevision = (await call('/api/overview')).body.forgetRevision.dbId;
+    const firstRevision = (await call('/api/overview')).body.databaseId;
     await stop();
     const live = await fetch(`http://127.0.0.1:${port}/api/live`, { headers: { Authorization: 'Bearer ' + token } });
     const events = live.body!.getReader();
@@ -1737,7 +1737,7 @@ test('managed stop, config save and start rebind database, socket, reads and liv
     await start();
     await assert.rejects(daemonStatus(paths.socket, { configPath, database: paths.database }), /configuration/);
     assert.doesNotMatch(JSON.stringify((await call('/api/memories')).body), /Original-A/);
-    assert.notEqual((await call('/api/overview')).body.forgetRevision.dbId, firstRevision);
+    assert.notEqual((await call('/api/overview')).body.databaseId, firstRevision);
     assert.ok(existsSync(app.paths.log));
     const original = readFileSync(configPath, 'utf8');
     assert.equal((await save({ socket: 'other.sock' })).status, 409);
@@ -1836,7 +1836,7 @@ test('offline restore switches the live profile including control, SSE, managed 
     const request = (id: string, dryRun = false) => call('/api/backups/restore', { method: 'POST', body: { id, dryRun, confirm: !dryRun } });
     const memories = async () => JSON.stringify((await call('/api/memories')).body);
     const detail = async (id: string) => (await call('/api/memory/' + encodeURIComponent(id))).body;
-    const dbId = async () => (await call('/api/overview')).body.forgetRevision.dbId;
+    const dbId = async () => (await call('/api/overview')).body.databaseId;
     const original = await dbId();
     const preview = await request(id, true);
     assert.equal(preview.status, 200);

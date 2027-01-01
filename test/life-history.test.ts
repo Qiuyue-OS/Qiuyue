@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -14,7 +13,7 @@ import { Store } from '../src/store.js';
 import { ToolRuntime } from '../src/tool-runtime.js';
 import { readLifeHistory } from '../src/webui/life/history.js';
 import { deferCleanup } from './cleanup.js';
-import { config } from './helpers.js';
+import { config, dropEvents } from './helpers.js';
 import { makeAppTestConfig } from './packaged-apps.js';
 
 const target = { instanceId: 'local_main', accountId: 'desk', roomId: 'home', senderId: 'self' };
@@ -184,7 +183,7 @@ test('Life verifies long reply chains independently of the story length, includi
   }
   assert.deepEqual(read().messages.map(m => m.text), ['Mine', ...Array.from({ length: 15 }, (_, i) => 'Mine ' + (i + 1))]);
   assert.equal(read({ ...target, senderId: 'guest' }).messages.at(-1)?.id, theirs);
-  legacyV04(store).forget(mine.id);
+  dropEvents(store, mine.id!);
   assert.deepEqual(read().messages, []);
 });
 
@@ -251,28 +250,23 @@ test('Life follows indexed uploads and previously shared drawings, excluding tri
   assert.ok(!JSON.stringify(history).includes(encodeURIComponent(hidden)));
 });
 
-test('Life verifies replies and drops forgotten evidence and deleted drawings even with stale App storage', async t => {
-  const { store, gallery, thought, incoming, share, upload, draw, read } = await fixture(t);
-  const source = incoming({ text: 'Forget this', uploadTokens: [upload()] });
+test('Life verifies replies and drops deleted drawings', async t => {
+  const { gallery, thought, incoming, share, upload, draw, read } = await fixture(t);
+  const source = incoming({ text: 'Look at this', uploadTokens: [upload()] });
   const first = await draw();
   const independent = await share({ media: [first] });
-  await share({ media: [first], reply_to: source.source!.messageId });
+  const answer = await share({ media: [first], reply_to: source.source!.messageId });
   const second = await draw([{ eventId: source.id, index: 0 }]);
   thought.sources.add(source.id);
-  await share({ text: 'Forget the reply', media: [second] });
+  await share({ media: [second] });
   assert.deepEqual(read().stories[1]?.entries.map(e => e.from), ['me', 'resident']);
 
-  const cache = store.setting('app:local_main:messages');
-  const owners = store.setting('app:local_main:uploadOwners');
-  legacyV04(store).forget(source.id, { deleteDrawings: true });
-  assert.equal(gallery.get(second), undefined);
-  store.setSetting('app:local_main:messages', cache);
-  store.setSetting('app:local_main:uploadOwners', owners);
+  gallery.delete(second, gallery.get(second)!.revision);
   const after = read();
-  assert.deepEqual(after.messages.map(m => m.id), [independent.id]);
-  assert.deepEqual(after.stories[0]?.entries, after.messages);
+  assert.deepEqual(after.messages.filter(m => m.from === 'resident').map(m => m.id), [independent.id, answer.id]);
   gallery.delete(first, gallery.get(first)!.revision);
-  assert.deepEqual(read(), { messages: [], stories: [] });
+  assert.deepEqual(read().messages.filter(m => m.from === 'resident'), []);
+  assert.deepEqual(read().stories, []);
 });
 
 test('Life keeps the references of drawings shared together separate when following a generation event', async t => {
@@ -351,11 +345,9 @@ test('Life accepts complete audited successes only, with normal recipient, reply
   assert.equal(read().messages.at(-1)?.text, 'Follow-up');
   assert.deepEqual(read().stories.map(s => s.id), [sent.id]);
   assert.doesNotMatch(JSON.stringify(read()), /Private audit|Imitation|Guest/);
-  legacyV04(store).forget(mine.id);
+  dropEvents(store, mine.id);
   assert.deepEqual(read().stories, []);
   assert.doesNotMatch(JSON.stringify(read()), /Follow-up|Verified/);
-  store.db.exec('DROP TABLE action_resolutions');
-  assert.equal(read().messages.length, 200);
 });
 
 test('Life bounds the timeline while verifying older reply targets outside the visible window', async t => {
@@ -380,10 +372,7 @@ test('Life bounds the timeline while verifying older reply targets outside the v
   assert.deepEqual(stories.map(s => s.id), [sent.id]);
   assert.deepEqual(stories[0]?.entries.map(m => m.text), ['Source', '0', 'Older message']);
   assert.deepEqual(stories[0]?.entries[0]?.media, [{ kind: 'image', url: '/api/apps/local_main/local-chat/media/' + token }]);
-  legacyV04(store).forget(photo.id, { deleteDrawings: true });
-  assert.deepEqual(read().stories, []);
-  assert.ok(store.event(original.id));
-  legacyV04(store).forget(original.id);
+  dropEvents(store, original.id);
   assert.deepEqual(read().stories, []);
 });
 
@@ -401,15 +390,12 @@ test('Life keeps old artwork and verified replies across busy chat windows witho
   thought.triggers.clear();
   const unknown = await share({ text: 'Unconfirmed', media: [guestOnly] });
   store.db.prepare("UPDATE actions SET status='unknown' WHERE id=?").run(unknown.actionId);
-  const forgotten = incoming({ text: 'Forget this' });
-  thought.sources.add(forgotten.id);
-  await share({ text: 'Redacted', media: [guestOnly] });
-  thought.sources.clear();
+  const redacted = await share({ text: 'Redacted', media: [guestOnly] });
+  store.db.prepare('UPDATE actions SET result=? WHERE id=?').run(JSON.stringify({ redacted: true }), redacted.actionId);
   await fillOutgoing();
   const revision = await draw([{ drawingId: base }, { drawingId: guestOnly }]);
   await share({ text: 'Guest follow-up', reply_to: hidden.id, media: [revision] });
   const edit = await share({ text: 'Edit', media: [revision], reply_to: note.id });
-  legacyV04(store).forget(forgotten.id);
   const history = read();
   assert.equal(history.messages.length, 200);
   assert.deepEqual(history.messages.slice(-2).map(m => m.text), ['Line 204', 'Edit']);
@@ -423,7 +409,7 @@ test('Life keeps old artwork and verified replies across busy chat windows witho
   store.setAside([guest.id]);
   store.retain(1, Date.now() + 2 * 86_400_000);
   assert.deepEqual(read(), history);
-  legacyV04(store).forget(photo.id, { deleteDrawings: true });
+  dropEvents(store, photo.id);
   // Neither share has a verified participant after the original disappears.
   // A reply to the resident's own note cannot establish who received the edit.
   assert.deepEqual(read().stories, []);

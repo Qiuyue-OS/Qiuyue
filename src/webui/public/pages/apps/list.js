@@ -57,7 +57,7 @@ export function InstanceList({
       const missingCred = inst.enabled && !inst.tokenStatus?.set && requiresCredentialToEnable({
         traits: inst.traits, effectiveTokenEnv: inst.tokenEnv, effectiveEssential: inst.essential, policy: templateMap.get(inst.appId)?.tokenPolicy,
       });
-      const extHint = externalServiceHint(inst.appId, inst.category, inst.management);
+      const extHint = externalServiceHint(inst.category, inst.management);
       const pkgUpdateVer = updates.get(inst.appId)?.bundledVersion;
 
       return html`<article key=${inst.instanceId} class=${`app-card ${!inst.enabled ? 'is-disabled' : ''} ${inst.error ? 'has-error' : ''}`.trim()}>

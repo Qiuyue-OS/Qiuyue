@@ -156,7 +156,7 @@ export interface ChronicleReport {
 }
 
 export type ChronicleConfig = Partial<Pick<Config, 'timeZone' | 'identity' | 'uiLanguage'>> & { drawingDirectory?: string; memory?: Pick<Config['memory'], 'fading'> };
-type ChronicleArchive = { dbId: string; forgetSeq: number; ids: Set<string>; activities: Set<string>; excluded?: Set<string> };
+type ChronicleArchive = { dbId: string; ids: Set<string>; activities: Set<string>; excluded?: Set<string> };
 
 export interface PersonSummary {
   personRef: string;
@@ -259,7 +259,6 @@ export interface ModelUsageReport {
     cacheHitRate: number | null;
     estimatedCost: number | null;
   };
-  groups: UsageGroup[];
   modelGroups: AnalyticsUsageGroup[];
   byPurpose: PurposeBreakdown[];
   series: UsageSeriesPoint[];
@@ -343,11 +342,8 @@ function fileSize(path: string): number {
 
 interface PersonLinkEdge { personA: string; personB: string; createdAt: number }
 
-/** Read person_links safely; legacy SQLite v2 databases without the table return empty arrays. */
 function readPersonLinkGraph(db: DatabaseSync): { edges: PersonLinkEdge[]; adj: Map<string, Set<string>> } {
-  const hasTable = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='person_links'").get();
   const adj = new Map<string, Set<string>>();
-  if (!hasTable) return { edges: [], adj };
   const edges: PersonLinkEdge[] = db.prepare('SELECT person_a, person_b, created_at FROM person_links ORDER BY person_a, person_b')
     .all()
     .map(row => ({ personA: String(row.person_a), personB: String(row.person_b), createdAt: Number(row.created_at) }));
@@ -389,7 +385,6 @@ function emptyUsageReport(now: number, since: number, window: AnalyticsWindow, p
       calls: 0, measuredCalls: 0, success: 0, errors: 0, aborted: 0, unfinished: 0, unknownUsage: 0,
       input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: null, totalTokens: 0, cacheHitRate: null, estimatedCost: null,
     },
-    groups: [],
     modelGroups: [],
     byPurpose: (['thought', 'review', 'compaction'] as const).map(purpose => ({
       purpose, calls: 0, measuredCalls: 0, errors: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
@@ -496,7 +491,7 @@ export class LifeReader {
       // version zero with tables from the newly initialized database.
       const row = db.prepare('SELECT user_version, EXISTS(SELECT 1 FROM sqlite_schema) AS populated FROM pragma_user_version').get()!;
       if (row.user_version === 0 && !row.populated) return fallback;
-      if (row.user_version !== 2) throw new Error('Database identity format needs migration. Stop the daemon and run identities migrate --config <path>.');
+      if (row.user_version !== 2) throw new Error(`Unsupported database format (user_version ${row.user_version}). This release opens only user_version 2.`);
       db.exec('PRAGMA busy_timeout=2000');
       return work(db);
     } finally { db.close(); }
@@ -519,12 +514,9 @@ export class LifeReader {
     const dbId = this.databaseId();
     const empty = { messages: [], stories: [] };
     return this.read(db => {
-      // Read the forget counter in the same snapshot as the private thread.
-      // Unlike the legacy chronicle, this view needs no scan of trace records.
       db.exec('BEGIN');
-      const forgetSeq = readSetting<number>(db, 'forgetSeq', 0);
-      return { dbId, forgetSeq, history: target ? readLifeHistory(db, target) : empty };
-    }, { dbId, forgetSeq: 0, history: empty });
+      return { dbId, history: target ? readLifeHistory(db, target) : empty };
+    }, { dbId, history: empty });
   }
   private gallery<T>(dir: string, work: (library: DrawingLibrary) => T, fallback: T) {
     return this.read(db => work(new DrawingLibrary(db, readSetting<string>(db, 'galleryDirectory') ?? dir)), fallback);
@@ -566,15 +558,9 @@ export class LifeReader {
     };
   }
 
-  chronicleRevision() {
-    using guard = databaseGuard(this.path);
-    return this.databaseId() + '/' + this.read(db => readSetting(db, 'forgetSeq', 0), 0);
-  }
-  private chronicleMedia(db: DatabaseSync) {
-    const dbId = this.databaseId(), forgetSeq = readSetting(db, 'forgetSeq', 0);
-    if (this.unrelatedMedia?.dbId !== dbId || this.unrelatedMedia.forgetSeq !== forgetSeq) {
-      this.unrelatedMedia = { dbId, forgetSeq, ids: new Set(), activities: new Set() };
-    }
+  private chronicleMedia() {
+    const dbId = this.databaseId();
+    if (this.unrelatedMedia?.dbId !== dbId) this.unrelatedMedia = { dbId, ids: new Set(), activities: new Set() };
     return this.unrelatedMedia;
   }
 
@@ -597,7 +583,7 @@ export class LifeReader {
         days.set(day, entry);
       };
       const index = visitEventDays(db, date, limit, count);
-      visitChronicle(db, config.directory, date, this.chronicleMedia(db), {}, (at, kind) => count(date(at), kind), index);
+      visitChronicle(db, config.directory, date, this.chronicleMedia(), {}, (at, kind) => count(date(at), kind), index);
       return [...days.values()].sort((a, b) => b.day.localeCompare(a.day)).slice(0, limit);
     }, []);
   }
@@ -631,7 +617,7 @@ export class LifeReader {
     const snapshot = this.read(db => {
       // Keep events, versions, evidence and the gallery in one read snapshot. The connection closes after the view.
       db.exec('BEGIN');
-      const archive = this.chronicleMedia(db);
+      const archive = this.chronicleMedia();
       // A pending preview must never be interpreted as an empty day or used for export.
       if (preview && !archive.excluded && archiveSources(db, range).needed &&
           (db.prepare('SELECT 1 FROM context_records WHERE rowid>1024 LIMIT 1').get() ||
@@ -760,6 +746,7 @@ export class LifeReader {
    * A pause changes the management generation but leaves a memory editor alone. */
   memoryRevision() {
     return this.read(db => {
+      // v0.4.0 databases gain this table only when the service first opens them, and the console reads before that.
       const changes = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_changes'").get();
       const lastChange = changes ? '(SELECT max(id) FROM memory_changes)' : '0';
       const row = db.prepare(`SELECT (SELECT max(rowid) FROM memories) AS written, ${lastChange} AS changed`).get()!;
@@ -769,23 +756,11 @@ export class LifeReader {
 
   counts(): Record<string, number> { return this.read(db => readMemoryCounts(db), {}); }
 
-  /** Restore replaces the file. Identify it before opening so a concurrent
-   * replacement cannot associate the old counters with the new file. */
-  private databaseId() {
+  /** Restore replaces the database file, so pages and caches key on this ID. */
+  databaseId() {
+    using guard = databaseGuard(this.path);
     const file = this.path === ':memory:' ? undefined : statSync(this.path, { bigint: true, throwIfNoEntry: false });
     return file ? createHash('sha256').update(`${file.dev}:${file.ino}:${file.birthtimeNs}`).digest('hex').slice(0, 16) : '';
-  }
-
-  forgetRevision() {
-    using guard = databaseGuard(this.path);
-    const empty = { dbId: '', forgetSeq: 0, lastForgetTraceId: 0 };
-    const dbId = this.databaseId();
-    if (!dbId) return empty;
-    return this.read(db => {
-      const row = db.prepare(`SELECT (SELECT value FROM settings WHERE key='forgetSeq') AS forgetSeq,
-        coalesce(max(id), 0) AS lastForgetTraceId FROM trace WHERE kind='memory_forgotten'`).get()!;
-      return { dbId, forgetSeq: Number(row.forgetSeq ?? 0), lastForgetTraceId: Number(row.lastForgetTraceId) };
-    }, empty);
   }
 
   /** Browse & search all active and historical memories with filtering by kind, scope, activity state, fiction, and query. */
@@ -1476,9 +1451,6 @@ export class LifeReader {
         cacheHitRate: cacheRate(g.input, g.cacheRead, g.cacheWrite),
       })).sort((a, b) => (b.estimatedCost ?? -1) - (a.estimatedCost ?? -1) || (b.input + b.cacheRead + b.cacheWrite + b.output) - (a.input + a.cacheRead + a.cacheWrite + a.output));
 
-      // Keep `groups` strictly backwards-compatible with UsageGroup (no extra fields).
-      const groupList: UsageGroup[] = modelGroups.map(({ cacheHitRate: _c, estimatedCost: _e, ...base }) => base);
-
       const byPurpose = [...purposeMap.values()].map(p => ({
         ...p,
         cacheHitRate: cacheRate(p.input, p.cacheRead, p.cacheWrite),
@@ -1538,7 +1510,6 @@ export class LifeReader {
         currency: pricing?.currency ?? 'USD',
         cost: coveredCalls > 0 ? { total: roundedTotalCost!, currency: pricing?.currency ?? 'USD', coveredCalls, unpricedCalls } : null,
         totals,
-        groups: groupList,
         modelGroups,
         byPurpose,
         series,
@@ -1949,7 +1920,7 @@ function archiveSources(db: DatabaseSync, range?: DayRange) {
 
 /** Wakes keep only their due date and pursuits keep only their latest revision. When present,
  * use successful archived tool results for the missing timestamps, never a proposed tool call.
- * A forget clears context_records. Each result is also matched back to a surviving row below. */
+ * Each result is also matched back to a surviving row below. */
 function lifeHistory(db: DatabaseSync, archive: ChronicleArchive, range?: DayRange) {
   const unrelatedMedia = archive.ids;
   const scheduled = new Map<string, number>(), finished = new Map<string, number>();

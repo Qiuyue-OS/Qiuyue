@@ -1,4 +1,4 @@
-import { forms, bundled } from '#app-management';
+import { forms } from '#app-management';
 import { credentialTarget, requiresCredentialToEnable, trimCredentialName } from '../../credential-target.js';
 import { useUnsavedChanges } from '../../navigation.js';
 import { Icon } from '../../icons.js';
@@ -25,7 +25,7 @@ const [
 const INSTANCE_ID_RE = /^[a-z][a-z0-9_]{0,23}$/;
 
 function suggestInstanceId(appId, takenSet, manifest) {
-  const rawPrefix = manifest?.defaultInstancePrefix ?? bundled[appId]?.defaultInstancePrefix ?? appId.replace(/[^a-z0-9]/g, '_');
+  const rawPrefix = manifest?.defaultInstancePrefix ?? appId.replace(/[^a-z0-9]/g, '_');
   const prefix = rawPrefix.replace(/_+/g, '_').replace(/^_|_$/g, '').slice(0, 16) || 'app';
   const main = `${prefix}_main`;
   if (!takenSet.has(main) && INSTANCE_ID_RE.test(main) && !main.includes('__')) return main;
@@ -163,10 +163,10 @@ export function InstanceEditorModal({
   const credInfo = effectiveTokenEnv ? secretMap?.get(effectiveTokenEnv) : null;
   const effectiveCredSet = Boolean(credInfo?.set ?? (secretMap?.size === 0 && instance.tokenEnv === effectiveTokenEnv && instance.tokenStatus?.set));
   const effectiveEssential = essentialMode === 'default' ? Boolean(traits.essential) : essentialMode === 'true';
-  const needsRequiredCred = requiresCredentialToEnable({ traits, manifest, appId: instance.appId, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
+  const needsRequiredCred = requiresCredentialToEnable({ traits, manifest, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !effectiveCredSet);
   const showTokenEnv = hasCredentialFields({ traits, manifest, target, instance });
-  const extServiceHint = externalServiceHint(instance.appId, instance.category, manifest?.management);
+  const extServiceHint = externalServiceHint(instance.category, manifest?.management);
 
   const handleSecretSaved = (saved, meta) => applySecretSaveSideEffects({
     saved, meta, onSecretSaved: secretCtx?.onSecretSaved, effectiveTokenEnv, error, setError, accountTrait: traits.account, accountId, setAccountId,
@@ -354,10 +354,10 @@ export function AddInstanceModal({
   const hint = credentialHint(target, tokenEnv);
   const credInfo = effectiveTokenEnv ? secretMap?.get(effectiveTokenEnv) : null;
   const effectiveEssential = essentialMode === 'default' ? Boolean(template?.traits?.essential) : essentialMode === 'true';
-  const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, manifest: template?.manifest, appId: template?.id, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
+  const needsRequiredCred = requiresCredentialToEnable({ traits: template?.traits, manifest: template?.manifest, effectiveEssential, effectiveTokenEnv, policy: template?.tokenPolicy });
   const missingRequiredCred = Boolean(needsRequiredCred && !credInfo?.set);
   const showTokenEnv = hasCredentialFields({ traits: template?.traits, manifest: template?.manifest, target });
-  const extServiceHint = template ? externalServiceHint(template.id, template.category, template.manifest.management) : '';
+  const extServiceHint = template ? externalServiceHint(template.category, template.manifest.management) : '';
 
   const handleSecretSaved = (saved, meta) => applySecretSaveSideEffects({
     saved, meta, onSecretSaved: secretCtx?.onSecretSaved, effectiveTokenEnv, error, setError, accountTrait: template?.traits?.account, accountId, setAccountId,
@@ -409,7 +409,7 @@ export function AddInstanceModal({
         <div class="field-label app-picker-label"><label>${t('1. Choose an app template', '1. 选择应用模板')}</label></div>
         <div class="app-picker-grid">
           ${multiTemplates.map(tpl => {
-            const tplExtHint = externalServiceHint(tpl.id, tpl.category, tpl.manifest.management);
+            const tplExtHint = externalServiceHint(tpl.category, tpl.manifest.management);
             return html`
               <button key=${tpl.id} type="button"
                 class=${`app-picker-tile ${tpl.id === template?.id ? 'selected' : ''}`}

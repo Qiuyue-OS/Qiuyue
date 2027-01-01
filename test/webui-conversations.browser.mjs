@@ -60,7 +60,7 @@ async function run(width, lang, colorScheme) {
       { id: 'p1', updatedAt: now - 860000, title: txt('Street sounds', '街边声音集'), progress: txt('Listen for the last drops after the rain.', '想再找一段雨停时的声音。') },
       { id: 'p2', updatedAt: now - 86399800, fictional: true, title: txt('A cover for each season', '给四季各画一张封面'), progress: txt('The winter cover is ready.', '冬天这张完成了，下一张想试试春天的屋顶。') },
     ], paused: false, lifeEnabled: true, ready: true, actions: [], memories: 12, pendingEvents: 0, modelCallsToday: 2 },
-    activity: {}, counts: {}, live: { connected: true }, forgetRevision: { dbId: 'fixture', forgetSeq: 0, lastForgetTraceId: 0 },
+    activity: {}, counts: {}, live: { connected: true }, databaseId: 'fixture',
     onboarding: { configValid: true, ready: true, modelReady: true, configExists: true, personaExists: true, hasEvents: true,
       hasEnabledChat: true, localChatInstalled: true, localChatInstances: [
         { enabled: true, instanceId: 'local_private', accountId: 'desk', defaultRoom: 'main', defaultSenderName: txt('Sky', '云舟') },
@@ -101,7 +101,7 @@ async function run(width, lang, colorScheme) {
     id: 'private-record-' + index, category, at: now - (index + 1) * 3600000,
     title: [txt('Reading about tides', '读了一篇关于潮汐的文章'), txt('A rainy alley', '雨后的小巷'),
       txt('A page in the diary', '写下一页日记'), txt('A quiet break', '休息片刻')][index],
-    provenance: { verified: true, triggerKinds: ['life_wake'] }, detail: { recordId: 'private-record-' + index },
+    provenance: { verified: true }, detail: { recordId: 'private-record-' + index },
   }));
   const drawing = 'drawing:00000000-0000-0000-0000-000000000001';
   const thumbnail = '/api/gallery/' + encodeURIComponent(drawing) + '/image?thumbnail=true';
@@ -337,8 +337,7 @@ async function run(width, lang, colorScheme) {
     assert.ok(!(await page.locator('main').innerText()).includes(overview.status.activity));
     assert.ok(!reads.some(path => path.startsWith('/api/events/recent')));
     await capture('overview');
-    await page.goto(base + '/#/overview/timeline');
-    await page.waitForURL(base + '/#/now/timeline');
+    await page.goto(base + '/#/now/timeline');
     const feed = page.locator('.autonomous-feed');
     await page.locator('.autonomous-feed .feed-filters').waitFor();
     const records = page.locator('.moment summary');

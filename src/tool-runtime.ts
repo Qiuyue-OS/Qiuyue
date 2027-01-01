@@ -505,65 +505,28 @@ export class ToolRuntime {
     thought.sources.add(event.id);
     return { sourceId: event.id, result };
   }
-  /** Register host-verified canonical `e:...` event IDs referenced by a `recordResult: false` query into active `thought.sources` (ADR-0003). */
-  citeEventIds(instanceId: string, account: { readonly platform: string; readonly accountId: string } | undefined, value: unknown, explicit?: QuerySources): void {
+  /** Register the host-verified events and sends a `recordResult: false` query cites, as its App declares them (ADR-0003). */
+  citeEventIds(instanceId: string, account: { readonly platform: string; readonly accountId: string } | undefined, sources: QuerySources | undefined): void {
     const context = this.context();
-    const seen = new Set<object>();
     const ownsEvent = (event: EnvironmentEvent): boolean => (
       event.kind.startsWith(`app:${instanceId}:`)
       || (event.source?.instance === instanceId
         ? !account || (event.source.platform === account.platform && event.source.accountId === account.accountId)
         : Boolean(account && event.source?.platform === account.platform && event.source.accountId === account.accountId))
     );
-    if (explicit) {
-      for (const id of explicit.eventIds ?? []) {
-        if (typeof id !== 'string' || !id.startsWith('e:')) continue;
-        const event = this.store.eventForModel(id);
-        if (event && ownsEvent(event)) context.sources.add(event.id);
-      }
-      for (const ref of explicit.sent ?? []) {
-        if (!account || typeof ref.conversation !== 'string' || !ref.conversation || typeof ref.messageId !== 'string') continue;
-        for (const sourceId of this.store.sentMessageSources(ref.messageId, account, ref.conversation)) {
-          if (sourceId.startsWith('e:') ? this.store.eventForModel(sourceId) : sourceId.startsWith('m:') && this.store.memory(sourceId)) {
-            context.sources.add(sourceId);
-          }
-        }
-      }
-      return;
+    for (const id of sources?.eventIds ?? []) {
+      if (typeof id !== 'string' || !id.startsWith('e:')) continue;
+      const event = this.store.eventForModel(id);
+      if (event && ownsEvent(event)) context.sources.add(event.id);
     }
-    // Older catalogs returned evidence directly inside their result objects.
-    const visit = (node: unknown, depth: number, conversation?: string) => {
-      if (depth > 8 || node === null || typeof node !== 'object' || seen.has(node)) return;
-      seen.add(node);
-      if (Array.isArray(node)) {
-        for (const item of node) visit(item, depth + 1, conversation);
-        return;
-      }
-      const record = node as Record<string, unknown>;
-      const nextConversation = typeof record.conversation === 'string' && record.conversation
-        ? record.conversation
-        : conversation;
-      if (
-        account
-        && record.direction === 'outgoing'
-        && (typeof record.id === 'string' || typeof record.id === 'number')
-      ) {
-        for (const sourceId of this.store.sentMessageSources(record.id, account, nextConversation)) {
-          if (sourceId.startsWith('e:') ? this.store.event(sourceId) : sourceId.startsWith('m:') ? this.store.memory(sourceId) : false) {
-            context.sources.add(sourceId);
-          }
+    for (const ref of sources?.sent ?? []) {
+      if (!account || typeof ref.conversation !== 'string' || !ref.conversation || typeof ref.messageId !== 'string') continue;
+      for (const sourceId of this.store.sentMessageSources(ref.messageId, account, ref.conversation)) {
+        if (sourceId.startsWith('e:') ? this.store.eventForModel(sourceId) : sourceId.startsWith('m:') && this.store.memory(sourceId)) {
+          context.sources.add(sourceId);
         }
       }
-      for (const [key, item] of Object.entries(record)) {
-        if (key === 'event_id' && typeof item === 'string' && item.startsWith('e:')) {
-          const event = this.store.event(item);
-          if (event && ownsEvent(event)) context.sources.add(event.id);
-        } else {
-          visit(item, depth + 1, nextConversation);
-        }
-      }
-    };
-    visit(value, 0, undefined);
+    }
   }
   async query(name: string, args: Record<string, unknown>, signal?: AbortSignal) {
     this.check(signal);

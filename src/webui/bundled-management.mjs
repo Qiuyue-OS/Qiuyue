@@ -1,4 +1,3 @@
-// Text fallback for retained packages predating AppManifest.management.
 // Only this distribution's separately reviewed protocols have setup forms.
 // Installed manifests can supply names and help but never redirect a token.
 import discord from '../../packages/discord/app.json' with { type: 'json' };
@@ -22,6 +21,7 @@ export const forms = {
   [qqBot.id]: scanForm,
 };
 
+// The browser has these labels, so the overview omits an instance's matching map.
 const registered = [discord, telegram, qqBot, local, bilibili, xhs, rss, youtube, music, voice, mcp];
 export const bundled = Object.fromEntries(registered.map(app => [app.id, {
   ...app.management,
@@ -31,12 +31,12 @@ export const bundled = Object.fromEntries(registered.map(app => [app.id, {
       app.contributes.operations.map(({ id, title }) => [id, title]),
     ) },
   }),
-  defaultInstancePrefix: app.defaultInstancePrefix,
 }]));
 
-// Legacy displays had no projected body. Never infer a new App's message or
-// reveal a custom tool's arguments based on a label or untrusted metadata.
-export const legacySends = {
+// A disabled or failed App projects no message, so its plain sends are read
+// from their arguments. Never infer a new App's message or reveal a custom
+// tool's arguments based on a label or untrusted metadata.
+export const plainSends = {
   [local.id]: ['send_message'], [discord.id]: ['createMessage'], [telegram.id]: ['sendMessage'],
   [qqBot.id]: ['sendGroupMessage', 'sendC2CMessage', 'sendChannelMessage', 'sendDirectMessage'],
 };

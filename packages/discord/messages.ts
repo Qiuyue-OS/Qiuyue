@@ -1,18 +1,15 @@
 import type { AppMessages, MessageAttachment, MessageQuote } from '../../src/app-sdk.js';
 
 type Body = Record<string, any>;
-function quotes(body: Body, path: string[], self: string): MessageQuote[] {
+function quotes(body: Body, self: string): MessageQuote[] {
   const result: MessageQuote[] = [];
-  while (body && path.length < 120) {
+  while (body && result.length < 120) {
     const snapshot = body.referenced_message, ref = body.message_reference;
     const id = snapshot?.id ?? ref?.message_id;
     if (id == null || snapshot === null || (ref?.channel_id != null && ref.channel_id !== body.channel_id)
       || (snapshot?.channel_id != null && snapshot.channel_id !== body.channel_id)
       || (snapshot?.id != null && ref?.message_id != null && snapshot.id !== ref.message_id)) break;
-    const copy = [...path, 'referenced_message'];
-    result.push({ messageId: String(id), ...(snapshot?.author?.id && { own: snapshot.author.id === self }),
-      copies: [copy, [...path, 'message_reference']] });
-    path = copy;
+    result.push({ messageId: String(id), ...(snapshot?.author?.id && { own: snapshot.author.id === self }) });
     body = snapshot;
   }
   return result;
@@ -35,7 +32,7 @@ export function discordMessages(self: string): AppMessages {
       if (event.kind === 'notice:message_delete') return { type: 'retract' };
       if (event.kind !== 'message' && event.kind !== 'notice:message_update') return;
       const body = event.payload?.d as Body;
-      return { type: event.kind === 'message' ? 'message' : 'edit', quotes: quotes(body, ['d'], self), content: { body: [event.text], attachments: attachments(body) } };
+      return { type: event.kind === 'message' ? 'message' : 'edit', quotes: quotes(body, self), content: { body: [event.text], attachments: attachments(body) } };
     },
     action(operation, args) {
       if (operation === 'createReaction') return { effect: 'reaction' };
@@ -44,11 +41,11 @@ export function discordMessages(self: string): AppMessages {
         effect: operation === 'createMessage' ? 'send' : 'edit',
         ...(operation === 'editMessage' && typeof args.message_id === 'string' && { targetId: args.message_id }),
         content: { body: typeof args.content === 'string' ? [args.content] : [] },
-        quotes: quotes(args, [], self),
+        quotes: quotes(args, self),
         receipt(value) {
           const body = value as Body;
           const matches = (!body?.channel_id || body.channel_id === args.channel_id) && (!body?.author?.id || body.author.id === self);
-          return { ids: matches && typeof body?.id === 'string' ? [body.id] : [], quotes: quotes(body, [], self) };
+          return { ids: matches && typeof body?.id === 'string' ? [body.id] : [] };
         },
       };
     },

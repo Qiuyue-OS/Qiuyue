@@ -11,6 +11,7 @@ import type {
   AppAccount,
   AppNativeCatalog,
   AppPermissions,
+  QuerySources,
 } from './app-sdk.js';
 import {
   formatAppToolName,
@@ -85,7 +86,6 @@ export interface BindNativeCatalogOptions {
   readonly permissions?: AppPermissions;
   readonly isActive: () => boolean;
   readonly lifetimeSignal: AbortSignal;
-  readonly isForgotten?: (conversation: string, messageId: string) => boolean;
   /**
    * When true (default), validate every entry in `permissions` against `catalog.actions`.
    * Set to false when the caller validates permissions across the combined set of catalog + custom tools.
@@ -113,6 +113,8 @@ export interface BoundNativeCatalog {
   allowedOperation(operation: string): boolean;
   chatTarget(toolName: string, args: Record<string, unknown>, policies?: PoliciesConfig): string | undefined;
   endsThought(toolName: string, details: unknown): boolean;
+  /** The events and sends the App says a live query's result cites. */
+  querySources(toolName: string, args: Record<string, unknown>, result: unknown): QuerySources | undefined;
   execute(toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   executeOperation(operation: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown>;
   buildTools(runtime: ToolRuntime): PluginTool[];
@@ -250,6 +252,11 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     return status === undefined || status === 'success';
   };
 
+  const querySources = (toolName: string, args: Record<string, unknown>, result: unknown): QuerySources | undefined => {
+    const entry = operations.get(toolName);
+    return entry && catalog.querySources?.(entry.operation, args, result);
+  };
+
   const references = (operation: string, args: Record<string, unknown>, item: unknown) =>
     account && catalog.messageReferences
       ? catalog.messageReferences(operation, args, item).map(ref => ({
@@ -263,13 +270,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     }
     const validated = validateNativeCatalogArgs(entry.toolName, entry.schema, args);
     const combined = AbortSignal.any([lifetimeSignal, ...(signal ? [signal] : [])]);
-    const result = await catalog.execute(entry.operation, validated, combined);
-    const { isForgotten } = options;
-    if (!entry.definition.readOnly || !catalog.messageReferences || !isForgotten) return result;
-    // Filter before returning even to another App. A remote history API can still return deleted local evidence.
-    const keep = (item: unknown) => !references(entry.operation, validated, item)
-      .some(ref => isForgotten(ref.conversation, ref.messageId));
-    return Array.isArray(result) ? result.filter(keep) : keep(result) ? result : null;
+    return await catalog.execute(entry.operation, validated, combined);
   };
 
   const execute = async (toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> => {
@@ -303,7 +304,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
           if (entry.definition.readOnly) {
             const queried = await runtime.query(entry.toolName, validated, signal);
             if (entry.definition.recordResult === false) {
-              runtime.citeEventIds(instanceId, account, queried, catalog.querySources?.(entry.operation, validated, queried));
+              runtime.citeEventIds(instanceId, account, querySources(entry.toolName, validated, queried));
               const serialized = JSON.stringify({ result: queried });
               if (serialized.length > 12_000) {
                 const preview = (JSON.stringify(queried) ?? 'null').slice(0, 12_000);
@@ -380,6 +381,7 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
     allowedOperation,
     chatTarget,
     endsThought,
+    querySources,
     execute,
     executeOperation,
     buildTools,

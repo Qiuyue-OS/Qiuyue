@@ -2701,7 +2701,7 @@ export function setup(ctx: AppContext, options?: McpBridgeServiceOptions) {
       `Inspect available remote MCP tools with ${toolRef('list_tools')} before calling ${toolRef('call_tool')}. Remote tools not marked read-only run through the OS action ledger: if an outcome is unknown, verify remote state before repeating the action.`,
   });
 
-  ctx.manage?.('view', args => service.view(args ?? {}));
+  ctx.manage('view', args => service.view(args ?? {}));
 
   ctx.onDispose(() => service.dispose());
 }

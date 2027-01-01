@@ -333,7 +333,7 @@ export class WebUi {
   }
   private requireIdleDatabase(database: string) {
     if (existsSync(database + RESTORE_LOCK_SUFFIX)) throw new HttpError(409, 'Database open or restore in progress. / 数据库正在打开或恢复。');
-    try { checkDatabaseDaemonLease(database, { readOnly: true }); }
+    try { checkDatabaseDaemonLease(database); }
     catch { throw new HttpError(409, 'Database busy or unavailable. / 数据库被占用或不可用。'); }
   }
   private rebindProfile(targetDatabase: string, targetSocket: string) {
@@ -455,7 +455,7 @@ export class WebUi {
     const target = primaryChat(config);
     const projected = includeHistory && target && config
       ? { ...target, mediaRules: chatMediaBindings(config, target.instanceId).rules } : undefined;
-    const { dbId, forgetSeq, history } = this.reader.lifeSnapshot(projected);
+    const { dbId, history } = this.reader.lifeSnapshot(projected);
     const scope = config && target && dbId ? hash(JSON.stringify([
       dbId, target, appInstanceBinding(config, target.instanceId), config.identity,
     ])) : undefined;
@@ -464,10 +464,10 @@ export class WebUi {
       this.lifeAccess.revoke(session.id);
       throw new HttpError(401, 'Private chat access ended.');
     }
-    const revision = hash(JSON.stringify([configHash, target, dbId, forgetSeq, session?.id]));
-    // Reset private UI state on forget, identity, conversation or session
+    const revision = hash(JSON.stringify([configHash, target, dbId, session?.id]));
+    // Reset private UI state on a restore or an identity, conversation or session
     // change. Other edits invalidate stale writes only, not an unsent draft.
-    const viewKey = hash(JSON.stringify([scope, dbId, forgetSeq, session?.id]));
+    const viewKey = hash(JSON.stringify([scope, dbId, session?.id]));
     return { target, revision, viewKey, config, raw, history, scope };
   }
   private register(credentials: ReturnType<typeof registerCredentials>) {
@@ -818,12 +818,12 @@ export class WebUi {
       // The repair UI can fall back to default credentials on malformed JSON.
       // Subscription calls must never silently select that sibling profile.
       if ((body?.provider?.apiKeyEnv === CHATGPT || body?.model?.apiKeyEnv === CHATGPT)
-        && ['/api/providers/models', '/api/test/model', '/api/probe/model', '/api/eval/model', '/api/eval/run'].includes(url.pathname)) {
+        && ['/api/providers/models', '/api/test/model', '/api/probe/model', '/api/eval/run'].includes(url.pathname)) {
         this.oauthTarget();
         if (body.apiKey) throw new HttpError(400, 'Leave the API key empty for ChatGPT.');
       }
       let origin: string | undefined;
-      const evalConfig = !body?.model && (url.pathname === '/api/eval/run' || url.pathname === '/api/eval/model')
+      const evalConfig = !body?.model && url.pathname === '/api/eval/run'
         ? this.current().config : undefined;
       const accountModel = guards && (body?.model?.apiKeyEnv === DEEPSEEK || body?.provider?.apiKeyEnv === DEEPSEEK
         || (evalConfig && modelUse(evalConfig, body?.role === 'review' ? 'review' : 'main').thinking.apiKeyEnv === DEEPSEEK));
@@ -839,7 +839,7 @@ export class WebUi {
       const input = { origin, port: request.socket.localPort, url, body, params, session, obsolete: () => response.destroyed };
       const result = route.startup ? await this.startupRead(route.handler, input) : await route.handler(input);
       if (result instanceof BinaryMedia) {
-        // An asynchronous voice lookup may have raced a forget or a revoke.
+        // An asynchronous voice lookup may have raced a revoke.
         if (session) this.visibleMedia(session, requestedPath);
         return sendBinaryMedia(request, response, result);
       }
@@ -847,7 +847,7 @@ export class WebUi {
     } catch (error) {
       const details = !session && error instanceof HttpError ? error.details : undefined;
       const status = errorStatus(error);
-      const conflict = !session && status === 409 && /^\/api\/(?:config$|onboarding\/model$|providers(?:\/models)?$|(?:test|probe)\/model$|eval\/(?:run|model)$|deepseek\/balance$|oauth\/deepseek\/)/.test(url.pathname);
+      const conflict = !session && status === 409 && /^\/api\/(?:config$|onboarding\/model$|providers(?:\/models)?$|(?:test|probe)\/model$|eval\/run$|deepseek\/balance$|oauth\/deepseek\/)/.test(url.pathname);
       let secretRevision: string | undefined;
       if (conflict) {
         try { secretRevision = error instanceof ModelRevisionConflict ? error.revision : this.files.credentials().revision; }

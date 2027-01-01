@@ -77,7 +77,7 @@ test('usage merges model traces in insertion order even when the clock moves bac
     trace.run(now - 1000, 'model_request_started', JSON.stringify({ callId: 'call', model: 'first' }));
     trace.run(now - 2000, 'model_request_finished', JSON.stringify({ callId: 'call', model: 'last', status: 'success' }));
     const report = new LifeReader(path).modelUsage(now);
-    assert.equal(report.groups[0]?.model, 'last');
+    assert.equal(report.modelGroups[0]?.model, 'last');
     assert.equal(report.totals.success, 1);
   } finally {
     store.close();

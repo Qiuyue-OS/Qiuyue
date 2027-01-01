@@ -144,9 +144,9 @@ export function readLatestActorName(db: DatabaseSync, person: string): string | 
   return sender?.card || sender?.nickname || undefined;
 }
 
-/** Known human-readable name for a conversation, preferring normalized source.conversationName over legacy payload.group_name. */
+/** Known human-readable name for a conversation. */
 export function readConversationName(db: DatabaseSync, conversation: string): string | undefined {
-  const row = db.prepare("SELECT coalesce(json_extract(source,'$.conversationName'), json_extract(payload,'$.group_name')) AS name FROM events WHERE conversation_ref=? AND (json_extract(source,'$.conversationName') IS NOT NULL OR json_extract(payload,'$.group_name') IS NOT NULL) ORDER BY at DESC LIMIT 1").get(conversation);
+  const row = db.prepare("SELECT json_extract(source,'$.conversationName') AS name FROM events WHERE conversation_ref=? AND json_extract(source,'$.conversationName') IS NOT NULL ORDER BY at DESC LIMIT 1").get(conversation);
   return row?.name ? String(row.name) : undefined;
 }
 

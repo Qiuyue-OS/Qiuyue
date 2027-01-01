@@ -4,7 +4,7 @@ import { Moments, momentCategories, useMoments } from '../moments.js';
 import { ReadNotice } from '../projection.js';
 import { runtimeState } from '../runtime-state.js';
 import { buildLocalChatInstance } from './apps.js';
-import { calendar, DayEntries, moveDay, useCurrentLive } from './chronicle.js';
+import { calendar, DayEntries, moveDay, useDatabaseRevision } from './chronicle.js';
 import { wakeLabel } from '../feed-model.js';
 import { DetailLink, useSection } from '../navigation.js';
 import { ConversationsPage } from './conversations.js';
@@ -42,7 +42,7 @@ function Activity({ overview, shared, starter, clock, today }) {
   const { page, error, reload } = useMoments(overview, 'all', true);
   const [drawing, selectDrawing] = useState();
   const items = page?.items ?? [];
-  const { first, previous } = useLastSeen(overview.forgetRevision?.dbId, items[0]?.at);
+  const { first, previous } = useLastSeen(overview.databaseId, items[0]?.at);
   if (!page) return html`<${ReadNotice} error=${error} retry=${reload} />`;
   const date = at => new Date(at).toLocaleDateString(t('en-US', 'zh-CN'), {
     timeZone: overview.timeZone, weekday: 'short', month: 'long', day: 'numeric',
@@ -152,7 +152,7 @@ function Pursuits({ pursuits = [], clock }) {
 
 export function NowPage(props) {
   const { overview, live, accessLost, stale } = props;
-  const { revision, live: filtered } = useCurrentLive(overview, live);
+  const revision = useDatabaseRevision(overview);
   const clock = useMemo(() => calendar(overview.timeZone), [overview.timeZone]);
   const today = clock.day(Date.now());
   const [tab, setTab] = useSection('now', props.subtab, ['recent', 'today', 'yesterday', 'timeline']);
@@ -160,12 +160,9 @@ export function NowPage(props) {
   const [shared, setShared] = useState('');
   const starter = useRef(null);
   const state = runtimeState(overview, live, stale);
-  const scope = JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, revision]);
+  const scope = JSON.stringify([overview.config.hash, overview.databaseId, revision]);
   const local = buildLocalChatInstance(overview.onboarding);
-  // The live forget notification may arrive before the polled plans catch up.
-  const ahead = filtered.items?.some(item => item.title === 'memory_forgotten'
-    && Number(item.id?.split(':')[1]) > (overview.forgetRevision?.lastForgetTraceId ?? 0));
-  const status = !stale && !ahead ? overview.status : null;
+  const status = !stale ? overview.status : null;
   const activity = status && state.ready && !state.paused && (state.current.activity ?? status.activity);
   if (accessLost || !overview.config.valid) return html`<${PageTitle}>${t('Now', '此刻')}<//><${ReadNotice} error=${{ status: accessLost ? 403 : 0 }} />
     <a href="#/overview">${t('Open management', '打开管理')}</a>`;

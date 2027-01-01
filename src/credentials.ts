@@ -222,11 +222,7 @@ export class Credentials {
   }
 
   private write(revision: string, credentials: SavedCredentials['credentials'], history: Change[], grant = this.#grant, beforeWrite?: () => void) {
-    // Older v1 readers reject unknown actions, but accept extra metadata.
-    const changes = history.map(change => change.action === 'remove'
-      ? { name: change.name, at: change.at, action: 'disable', removed: true }
-      : change);
-    const text = JSON.stringify({ version: 1, credentials, changes, [GRANT]: grant }, null, 2) + '\n';
+    const text = JSON.stringify({ version: 1, credentials, changes: history, [GRANT]: grant }, null, 2) + '\n';
     const written = withCredentialLock(this.paths.file, () => {
       if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
@@ -238,13 +234,6 @@ export class Credentials {
     });
     // A caller compensating a later config failure must compare against our own write.
     return createHash('sha256').update(written).digest('hex');
-  }
-
-  /** Convert early v1 deletion records without requiring an unrelated secret change. */
-  prepareDowngrade(revision: string): boolean {
-    if (!this.#saved.changes.some(change => change.action === 'remove')) return false;
-    this.write(revision, this.#saved.credentials, this.#saved.changes);
-    return true;
   }
 
   /** Null records an explicit operator decision to disable a file credential. */

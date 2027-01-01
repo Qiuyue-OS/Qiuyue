@@ -1,9 +1,7 @@
 import { composerDescriptor } from '../composer.js';
-import { BUILTIN_APP_IDS } from '../../apps/index.js';
 import { appCredentialReferences, declaredFallbackCredentialNames } from '../../credentials.js';
 import { createConfigAppRegistry } from '../../config.js';
-import { errorText } from '../../domain.js';
-import { appActionRevision, type AppManagerStatus, type AppReloadResult } from '../../app-manager.js';
+import { appActionRevision, type AppManagerStatus } from '../../app-manager.js';
 import {
   CREDENTIAL_ENV_PATTERN,
   formatAppToolName,
@@ -30,9 +28,8 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
     const { raw, config, error } = ctx.current();
     const configHash = (() => { try { return hash(ctx.files.configText()); } catch { return ''; } })();
     let running: AppManagerStatus | null = null;
-    let runtimeError: string | undefined;
     try { running = await ctx.callDaemon({ args: ['apps', 'status'] }) as AppManagerStatus; }
-    catch (err) { runtimeError = errorText(err); }
+    catch { /* The daemon is offline; the static inventory is still listed. */ }
 
     const daemonRunning = Boolean(running) || (await ctx.probeDaemon()).running;
     const appsDirectory = config?.appsDirectory ?? ctx.files.appsDirectory(raw);
@@ -43,8 +40,6 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
     const registry = createConfigAppRegistry(appsDirectory);
     const discoveredEntries = registry.list();
     const diagnostics = registry.diagnostics();
-    const metadata = Object.fromEntries(discoveredEntries.map(entry => [entry.id, entry.manifest]));
-    const errors = Object.fromEntries(diagnostics.map(diag => [diag.id, diag.error]));
 
     const { info: updateInfo } = officialPackageUpdates(ctx.bundledAppsDir, appsDirectory);
     const templates = discoveredEntries.map(entry => {
@@ -55,7 +50,7 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
         origin: entry.origin,
         manifest: entry.manifest,
         traits: entry.traits,
-        tokenPolicy: appCredentialPolicy(entry.manifest, entry.id),
+        tokenPolicy: appCredentialPolicy(entry.manifest),
         ...(providerTokenEnvs ? { providerTokenEnvs } : {}),
         category: entry.manifest.category ?? 'utility',
         provides: entry.manifest.provides ?? [],
@@ -239,9 +234,6 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
       };
     });
 
-    const configuredInstances = Object.keys(config?.apps ?? rawAppsObj);
-    const ids = [...new Set([...BUILTIN_APP_IDS, ...discoveredEntries.map(entry => entry.id), ...configuredInstances, ...(running?.apps.map(app => app.instanceId) ?? [])])];
-
     return {
       templates,
       instances,
@@ -251,56 +243,22 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
       appsDataDirectory,
       appReloadTimeoutMs,
       configHash,
-      // Existing compatibility fields retained for seamless consumers and tests:
-      ids,
-      metadata,
-      errors,
-      builtinIds: [...BUILTIN_APP_IDS],
-      discovered: discoveredEntries,
-      configured: config?.apps ?? raw.apps ?? {},
-      switches: config?.apps ?? raw.apps ?? {},
       inspected,
       error: error ?? null,
       running,
-      runtimeError,
-      directory: appsDirectory,
     };
   };
 
   const reloadApps = async ({ body }: { body: any }) => {
-    const target = body.target ?? body.id ?? 'all';
+    const target = body.target ?? 'all';
     if (typeof target !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(target)) {
       throw new HttpError(400, 'Invalid app or instance ID.');
     }
-    const result = await ctx.control(['apps', 'reload', target]) as AppReloadResult;
-    const results: { instanceId: string; status: 'reloaded' | 'restart_required' | 'error'; reason?: string; error?: string }[] = [];
-    for (const instanceId of result.changed ?? []) {
-      results.push({ instanceId, status: 'reloaded' });
-    }
-    for (const instanceId of result.skippedRestartRequired ?? []) {
-      results.push({
-        instanceId,
-        status: 'restart_required',
-        ...(result.reason ? { reason: result.reason } : {}),
-      });
-    }
-    if (result.status === 'failed') {
-      results.push({
-        instanceId: result.target,
-        status: 'error',
-        ...(result.error ? { error: result.error } : {}),
-      });
-    }
+    const result = await ctx.control(['apps', 'reload', target]);
     ctx.invalidate();
-    return {
-      ...result,
-      reloaded: result.changed ?? [],
-      results,
-    };
+    return result;
   };
 
   routes.on('GET', '/api/apps', listApps);
-  routes.on('GET', '/api/plugins', listApps);
   routes.on('POST', '/api/apps/reload', reloadApps);
-  routes.on('POST', '/api/plugins/reload', reloadApps);
 }

@@ -19,7 +19,7 @@ import {
   type BigIntStats,
   type Stats,
 } from 'node:fs';
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { loadAppManifestFromDir } from './app-manifest.js';
 import { discoverExternalAppDirs } from './app-registry.js';
@@ -29,8 +29,7 @@ import { galleryPath } from './apps/gallery/directory.js';
 import { checkSystemPrompt } from './prompts.js';
 import { rejectCredentialHeaders } from './model-config.js';
 import { assertNoOfflineOperation, databaseGuard, lockRestore, RESTORE_GUARD_SUFFIX, RESTORE_LOCK_SUFFIX } from './store/database-lock.js';
-import { drawingCleanupPending, rebindRestoredDrawings } from './store/drawing-files.js';
-import { pendingLegacyAppCleanup } from './store/legacy-cleanup.js';
+import { rebindRestoredDrawings } from './store/drawing-files.js';
 import { assertIdleEndpoint } from './control-connection.js';
 import { isNamedPipe, replaceFileAtomic, sameConfigPath, setPrivateMode, stripWindowsVerbatimPrefix } from './platform-io.js';
 import { acquireDatabaseLeaseLock, assertLeaseLockFree, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, offlineReadPath, type Store } from './store.js';
@@ -47,22 +46,10 @@ export interface BackupAppsDataSummary {
   bytes: number;
 }
 
-export interface BackupManifestV1 {
-  version: 1;
-  /** Originating OS platform (`process.platform`) when recorded, used to disambiguate cross-OS paths. */
-  platform?: NodeJS.Platform;
-  createdAt: string;
-  configFile: string;
-  database: { file: string; bytes: number; method: 'vacuum-into' };
-  files: string[];
-  drawings: { count: number; bytes: number };
-  excluded: string[];
-}
-
 export interface BackupManifest {
   version: 2;
   /** Originating OS platform (`process.platform`) when created, used to disambiguate cross-OS paths. */
-  platform?: NodeJS.Platform;
+  platform: NodeJS.Platform;
   /** Required when files contains the independent policy slot. */
   policySha256?: string;
   createdAt: string;
@@ -75,8 +62,6 @@ export interface BackupManifest {
   excluded: string[];
 }
 
-export type AnyBackupManifest = BackupManifestV1 | BackupManifest;
-
 export interface BackupResult {
   backupDir: string;
   manifest: BackupManifest;
@@ -85,9 +70,9 @@ export interface BackupResult {
 
 export interface BackupInspection {
   snapshotDir: string;
-  version: 1 | 2;
+  version: 2;
   createdAt: string;
-  manifest: AnyBackupManifest;
+  manifest: BackupManifest;
   databasePath: string;
   databaseBytes: number;
   integrityOk: true;
@@ -112,7 +97,7 @@ export interface RestorePlannedFile {
 export interface RestorePlan {
   dryRun: true;
   snapshotDir: string;
-  version: 1 | 2;
+  version: 2;
   createdAt: string;
   configPath: string;
   targetDatabase: string;
@@ -133,7 +118,7 @@ export interface RestoreResult {
   dryRun: false;
   restored: true;
   snapshotDir: string;
-  version: 1 | 2;
+  version: 2;
   createdAt: string;
   configPath: string;
   targetDatabase: string;
@@ -211,8 +196,7 @@ const MANIFEST_PLATFORM_RE = /^[a-z0-9_-]{1,32}$/i;
 
 export interface SnapshotPathNormalizationContext {
   hostPlatform?: NodeJS.Platform;
-  originPlatform?: NodeJS.Platform;
-  provenWindowsOrigin?: boolean;
+  originPlatform: NodeJS.Platform;
   allowNamedPipe?: boolean;
   forbidOuterWhitespace?: boolean;
 }
@@ -221,29 +205,6 @@ export interface NormalizedSnapshotPathEntry {
   label: string;
   raw: string;
   normalized: string;
-}
-
-function hasProvenWindowsSlot(manifest: AnyBackupManifest, raw: Record<string, unknown>): boolean {
-  const checks: ReadonlyArray<readonly [string, string]> = [
-    ['systemPolicyFile', 'system-policy/'],
-    ['systemPromptFile', 'system-prompt/'],
-    ['personaFile', 'persona/'],
-  ];
-  for (const [field, prefix] of checks) {
-    const val = raw[field];
-    if (typeof val !== 'string' || !val.includes('\\') || val.includes('/')) continue;
-    const trimmed = val.trim();
-    if (!trimmed || WINDOWS_DRIVE_PREFIX_RE.test(trimmed) || trimmed.startsWith('\\')) continue;
-    const slot = manifest.files.find(file => file.startsWith(prefix));
-    if (!slot) continue;
-    const slotName = posix.basename(slot);
-    // Since manifest.files forbids backslashes, a pure-backslash relative path whose
-    // win32 basename matches slotName while its POSIX basename does not cannot originate on POSIX.
-    if (posix.basename(trimmed) !== slotName && win32.basename(trimmed) === slotName) {
-      return true;
-    }
-  }
-  return false;
 }
 
 /**
@@ -258,7 +219,7 @@ function hasProvenWindowsSlot(manifest: AnyBackupManifest, raw: Record<string, u
 export function normalizePortableSnapshotPath(
   rawPath: string,
   label: string,
-  context: SnapshotPathNormalizationContext = {},
+  context: SnapshotPathNormalizationContext,
 ): { value: string; normalized: boolean } {
   if (typeof rawPath !== 'string' || !rawPath.trim() || rawPath.includes('\0')) {
     throw new Error(`Invalid ${label} path.`);
@@ -271,7 +232,7 @@ export function normalizePortableSnapshotPath(
   const trimmed = rawPath.trim();
 
   if (hostPlatform === 'win32') {
-    if (originPlatform !== undefined && originPlatform !== 'win32') {
+    if (originPlatform !== 'win32') {
       if (trimmed.includes('\\')) {
         throw new Error(`${label} ("${rawPath}") contains literal backslashes from a POSIX snapshot and cannot be restored faithfully on Windows.`);
       }
@@ -293,7 +254,7 @@ export function normalizePortableSnapshotPath(
   }
 
   // Host is POSIX (linux / darwin / etc.)
-  if (originPlatform !== undefined && originPlatform !== 'win32') {
+  if (originPlatform !== 'win32') {
     if (isNamedPipe(trimmed)) {
       throw new Error(`${label} ("${rawPath}") uses a Windows named pipe and cannot be restored portably on this platform.`);
     }
@@ -321,11 +282,6 @@ export function normalizePortableSnapshotPath(
   if (trimmed.endsWith('\\') || trimmed.includes('\\\\')) {
     throw new Error(`${label} ("${rawPath}") contains invalid backslash path segments.`);
   }
-  if (originPlatform === undefined && !context.provenWindowsOrigin) {
-    throw new Error(
-      `${label} ("${rawPath}") contains backslashes without snapshot platform metadata; cannot determine whether it is a Windows relative path or a literal POSIX filename.`,
-    );
-  }
   const parts = trimmed.split('\\');
   let start = 0;
   while (start < parts.length && parts[start] === '.') start++;
@@ -339,7 +295,7 @@ export function normalizePortableSnapshotPath(
 function normalizeSnapshotConfigPaths(
   raw: Record<string, unknown>,
   configBytes: Buffer | undefined,
-  manifest: AnyBackupManifest,
+  manifest: BackupManifest,
   hostPlatform: NodeJS.Platform = process.platform,
 ): {
   raw: Record<string, unknown>;
@@ -349,7 +305,6 @@ function normalizeSnapshotConfigPaths(
   const next: Record<string, unknown> = structuredClone(raw);
   const normalizedPaths: NormalizedSnapshotPathEntry[] = [];
   const originPlatform = manifest.platform;
-  const provenWindowsOrigin = originPlatform === undefined && hasProvenWindowsSlot(manifest, raw);
 
   const normalizeField = (
     val: string,
@@ -358,7 +313,6 @@ function normalizeSnapshotConfigPaths(
   ) => normalizePortableSnapshotPath(val, label, {
     hostPlatform,
     originPlatform,
-    provenWindowsOrigin,
     ...options,
   });
 
@@ -397,14 +351,6 @@ function normalizeSnapshotConfigPaths(
         normalizedPaths.push({ label: `apps.${appId}.settings.dir`, raw: settings.dir.trim(), normalized: res.value });
         settings.dir = res.value;
       }
-    }
-  }
-  const legacyDrawing = isPlainObject(next.drawing) ? next.drawing : undefined;
-  if (legacyDrawing && typeof legacyDrawing.dir === 'string' && legacyDrawing.dir.trim()) {
-    const res = normalizeField(legacyDrawing.dir, 'drawing.dir');
-    if (res.normalized) {
-      normalizedPaths.push({ label: 'drawing.dir', raw: legacyDrawing.dir.trim(), normalized: res.value });
-      legacyDrawing.dir = res.value;
     }
   }
 
@@ -952,47 +898,6 @@ function checkSnapshotConfig(raw: Record<string, unknown>) {
   }
 }
 
-/** Check a validated instance ID before another App takes over its storage. */
-export function hasAppInstanceState(db: DatabaseSync, instanceId: string, dataDirectory: string): boolean {
-  // GLOB treats underscores in instance IDs literally. Start at depth 1 to skip only root drafts.
-  return !!db.prepare('SELECT 1 FROM settings WHERE key GLOB ? LIMIT 1').get(`app:${instanceId}:*`)
-    || hasTreeEntry(dataDirectory, 'apps-data', (_, stat) => stat.isDirectory() || stat.isFile(), 1);
-}
-
-/** App storage is opaque. Only an instance that has run its cleanup can vouch for its state. */
-export function hasUncleanedAppState(
-  db: DatabaseSync,
-  appsDataDirs: readonly string[],
-  cleanedInstances: ReadonlySet<string> = new Set(),
-): boolean {
-  for (const { key } of db.prepare("SELECT key FROM settings WHERE key LIKE 'app:%'").iterate()) {
-    const instanceId = /^app:([^:]+):/.exec(String(key))?.[1];
-    if (!instanceId || !cleanedInstances.has(instanceId)) return true;
-  }
-  return appsDataDirs.some(dir => hasTreeEntry(dir, 'apps-data', (path, stat, depth) => {
-    if (!stat.isDirectory()) return stat.isFile();
-    return depth > 0 || !cleanedInstances.has(basename(path));
-  }));
-}
-
-function assertAppForgetCleanup(source: DatabaseSync | string, appsDataDirs: readonly string[], offline = false): void {
-  if (typeof source === 'string' && !lstatIfExists(source)) return;
-  const db = typeof source === 'string' ? new DatabaseSync(offline ? offlineReadPath(source) : source, { readOnly: true }) : source;
-  try {
-    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='settings'").get()) return;
-    if (drawingCleanupPending(db)) throw new Error('Cannot create a backup while drawing forget cleanup is pending. Check the configured directory and file permissions.');
-    if (pendingLegacyAppCleanup(db) !== undefined && hasUncleanedAppState(db, appsDataDirs)) {
-      throw new Error(
-        'Cannot create a backup while memory forget cleanup for App data is pending. '
-        + 'Start the daemon with the affected App instances enabled to clear forgotten records. '
-        + 'Stop it again before retrying a restore.',
-      );
-    }
-  } finally {
-    if (typeof source === 'string') db.close();
-  }
-}
-
 /**
  * Create an online-safe hot Life Snapshot (v2) using SQLite `VACUUM INTO`, plus config.json,
  * personaFile, optional systemPromptFile and systemPolicyFile, drawings/, appsDataDirectory (`apps-data/` with
@@ -1047,7 +952,6 @@ export function createBackup(
   if (!store && (dbSource === ':memory:' || !existsSync(dbSource))) {
     throw new Error(`Database file does not exist: ${config.database}`);
   }
-  assertAppForgetCleanup(store?.db ?? dbSource, [appsDataDir]);
   mkdirSync(rootDir, { recursive: true, mode: 0o700 });
 
   const now = new Date();
@@ -1081,10 +985,6 @@ export function createBackup(
     const policySha256 = backupPromptFiles(rawConfig, resolvedConfigPath, backupDir, files, isCredential);
     const drawings = copyDrawingsRecursive(drawingsDir, join(backupDir, 'drawings'), isCredential);
     const appsData = copyAppsDataRecursive(appsDataDir, join(backupDir, 'apps-data'), isCredential);
-    // Direct callers may have no daemon lease. Check the captured state as well
-    // in case a forget committed between preflight and VACUUM INTO.
-    assertAppForgetCleanup(dbDest, [join(backupDir, 'apps-data')]);
-    assertAppForgetCleanup(store?.db ?? dbSource, [appsDataDir]);
     if (readFileSync(resolvedConfigPath, 'utf8') !== configText) {
       throw new Error('Configuration changed during backup. Retry with the current configuration.');
     }
@@ -1131,21 +1031,17 @@ function isNonNegInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-function parseManifest(raw: unknown): AnyBackupManifest {
+function parseManifest(raw: unknown): BackupManifest {
   if (!isPlainObject(raw)) {
     throw new Error('Invalid snapshot manifest.json: expected a JSON object.');
   }
-  const version = raw.version;
-  if (version !== 1 && version !== 2) {
-    throw new Error(`Unsupported snapshot manifest version: ${String(version)} (expected 1 or 2).`);
+  if (raw.version !== 2) {
+    throw new Error(`Unsupported snapshot manifest version: ${String(raw.version)} (expected 2).`);
   }
-  let platform: NodeJS.Platform | undefined;
-  if (raw.platform !== undefined) {
-    if (typeof raw.platform !== 'string' || !MANIFEST_PLATFORM_RE.test(raw.platform)) {
-      throw new Error('Invalid snapshot manifest.json: platform must be a valid platform identifier.');
-    }
-    platform = raw.platform as NodeJS.Platform;
+  if (typeof raw.platform !== 'string' || !MANIFEST_PLATFORM_RE.test(raw.platform)) {
+    throw new Error('Invalid snapshot manifest.json: platform must be a valid platform identifier.');
   }
+  const platform = raw.platform as NodeJS.Platform;
   if (typeof raw.createdAt !== 'string' || !raw.createdAt.trim()) {
     throw new Error('Invalid snapshot manifest.json: createdAt must be a non-empty string.');
   }
@@ -1196,22 +1092,9 @@ function parseManifest(raw: unknown): AnyBackupManifest {
   }
 
   if (seenSlots.has('system-policy') || raw.policySha256 !== undefined) {
-    if (version !== 2 || !seenSlots.has('system-policy') || typeof raw.policySha256 !== 'string' || !/^[a-f0-9]{64}$/.test(raw.policySha256)) {
+    if (!seenSlots.has('system-policy') || typeof raw.policySha256 !== 'string' || !/^[a-f0-9]{64}$/.test(raw.policySha256)) {
       throw new Error('Invalid system policy integrity metadata in snapshot manifest.');
     }
-  }
-
-  if (version === 1) {
-    return {
-      version: 1,
-      ...(platform !== undefined ? { platform } : {}),
-      createdAt: raw.createdAt,
-      configFile: raw.configFile,
-      database: { file: raw.database.file, bytes: raw.database.bytes, method: 'vacuum-into' },
-      files: [...files],
-      drawings: { count: raw.drawings.count, bytes: raw.drawings.bytes },
-      excluded: [...(raw.excluded as string[])],
-    };
   }
 
   if (
@@ -1246,7 +1129,7 @@ function parseManifest(raw: unknown): AnyBackupManifest {
 
   return {
     version: 2,
-    ...(platform !== undefined ? { platform } : {}),
+    platform,
     ...(typeof raw.policySha256 === 'string' ? { policySha256: raw.policySha256 } : {}),
     createdAt: raw.createdAt,
     configFile: raw.configFile,
@@ -1275,7 +1158,7 @@ function parseSnapshotConfig(bytes: Buffer): Record<string, unknown> {
   return parsed;
 }
 
-function validateSnapshotPrompts(resolvedSnapshotDir: string, manifest: AnyBackupManifest, raw: Record<string, unknown>) {
+function validateSnapshotPrompts(resolvedSnapshotDir: string, manifest: BackupManifest, raw: Record<string, unknown>) {
   const template = manifest.files.find(file => file.startsWith('system-prompt/'));
   const ref = raw.systemPromptFile;
   if (typeof ref === 'string') {
@@ -1288,10 +1171,9 @@ function validateSnapshotPrompts(resolvedSnapshotDir: string, manifest: AnyBacku
         throw new Error('Snapshot systemPromptFile must be separate from policy and credentials.');
       }
     }
-  } else if (template && manifest.files.includes('config.json')) {
+  } else if (template) {
     throw new Error('Snapshot template has no systemPromptFile in config.json.');
   }
-  // Historic snapshots without a config can carry standalone files restored by basename.
   if (template) checkSystemPrompt(readOperatorText(join(resolvedSnapshotDir, template)));
   const policyFile = manifest.files.find(file => file.startsWith('system-policy/'));
   if (raw.systemPolicyFile !== undefined || policyFile) {
@@ -1305,7 +1187,7 @@ function validateSnapshotPrompts(resolvedSnapshotDir: string, manifest: AnyBacku
     if (sameConfigPath(resolve(resolvedSnapshotDir, raw.systemPolicyFile), resolve(resolvedSnapshotDir, credRef))) {
       throw new Error('Snapshot systemPolicyFile must be separate from credentials.');
     }
-    if (manifest.version !== 2 || policyDigest(join(resolvedSnapshotDir, policyFile)) !== manifest.policySha256) {
+    if (policyDigest(join(resolvedSnapshotDir, policyFile)) !== manifest.policySha256) {
       throw new Error('Snapshot system policy integrity check failed.');
     }
   }
@@ -1315,12 +1197,9 @@ function inspectSnapshotTree(
   rootDir: string,
   label: SnapshotTree,
   options: { checkSqliteIntegrity?: boolean; expectInstances?: boolean; credentialPath?: string } = {},
-): BackupAppsDataSummary & { restorable: BackupAppsDataSummary } {
-  // Older v2 manifests count staged drafts. Verify those totals in full, but
-  // only advertise files that restore will actually copy.
-  const restorable: BackupAppsDataSummary = { instances: [], count: 0, bytes: 0 };
+): BackupAppsDataSummary {
   if (!existsSync(rootDir)) {
-    return { instances: [], count: 0, bytes: 0, restorable };
+    return { instances: [], count: 0, bytes: 0 };
   }
   const rootStat = lstatSync(rootDir);
   if (rootStat.isSymbolicLink()) {
@@ -1334,7 +1213,7 @@ function inspectSnapshotTree(
   let count = 0;
   let bytes = 0;
 
-  const walk = (currentDir: string, depth: number, staged = false): number => {
+  const walk = (currentDir: string, depth: number): number => {
     let localFiles = 0;
     for (const entry of readdirSync(currentDir).sort()) {
       if (!isSafePathSegment(entry)) {
@@ -1349,11 +1228,12 @@ function inspectSnapshotTree(
         throw new Error(`Snapshot ${label} must not contain credential file: ${fullPath}`);
       }
       if (stat.isDirectory()) {
-        const before = restorable.count;
-        const subFiles = walk(fullPath, depth + 1, staged || isAppStagingDirectory(label, depth, entry));
+        if (isAppStagingDirectory(label, depth, entry)) {
+          throw new Error(`Snapshot ${label} must not contain staged drafts: ${fullPath}`);
+        }
+        const subFiles = walk(fullPath, depth + 1);
         if (options.expectInstances && depth === 0 && subFiles > 0) {
           instances.push(entry);
-          if (restorable.count > before) restorable.instances.push(entry);
         }
         localFiles += subFiles;
       } else if (stat.isFile()) {
@@ -1369,10 +1249,6 @@ function inspectSnapshotTree(
         localFiles++;
         count++;
         bytes += stat.size;
-        if (!staged) {
-          restorable.count++;
-          restorable.bytes += stat.size;
-        }
       } else {
         throw new Error(`Snapshot ${label} contains unsupported non-regular entry: ${fullPath}`);
       }
@@ -1381,12 +1257,12 @@ function inspectSnapshotTree(
   };
 
   walk(rootDir, 0);
-  return { instances, count, bytes, restorable };
+  return { instances, count, bytes };
 }
 
 /**
  * Validate a Life Snapshot directory offline without mutating disk:
- * checks symlink refusal, manifest schema (v1 or v2), `life.sqlite` `PRAGMA integrity_check`,
+ * checks symlink refusal, the manifest schema, `life.sqlite` `PRAGMA integrity_check`,
  * path-traversal/credential-file guards on `files`, `drawings/`, and `apps-data/`,
  * and integrity checks on any SQLite databases inside `apps-data/`.
  */
@@ -1488,29 +1364,25 @@ function inspectContents({ resolvedSnapshotDir, manifest, databasePath, raw }: R
       `Snapshot drawings mismatch: manifest declares ${manifest.drawings.count} file(s) (${manifest.drawings.bytes} bytes), found ${drawingsTree.count} file(s) (${drawingsTree.bytes} bytes).`,
     );
   }
-  let appsData: BackupAppsDataSummary = { instances: [], count: 0, bytes: 0 };
-  if (manifest.version === 2) {
-    const appsDataTree = inspectSnapshotTree(join(resolvedSnapshotDir, 'apps-data'), 'apps-data', {
-      checkSqliteIntegrity: true,
-      expectInstances: true,
-      credentialPath: credentialPath(resolveRawAppsDataPath(raw), 'apps-data'),
-    });
-    if (appsDataTree.count !== manifest.appsData.count || appsDataTree.bytes !== manifest.appsData.bytes) {
-      throw new Error(
-        `Snapshot apps-data mismatch: manifest declares ${manifest.appsData.count} file(s) (${manifest.appsData.bytes} bytes), found ${appsDataTree.count} file(s) (${appsDataTree.bytes} bytes).`,
-      );
-    }
-    const expectedInstances = [...manifest.appsData.instances].sort();
-    const actualInstances = [...appsDataTree.instances].sort();
-    if (
-      expectedInstances.length !== actualInstances.length
-      || expectedInstances.some((name, index) => name !== actualInstances[index])
-    ) {
-      throw new Error(
-        `Snapshot apps-data instances mismatch: manifest declares [${expectedInstances.join(', ')}], found [${actualInstances.join(', ')}].`,
-      );
-    }
-    appsData = appsDataTree.restorable;
+  const appsData = inspectSnapshotTree(join(resolvedSnapshotDir, 'apps-data'), 'apps-data', {
+    checkSqliteIntegrity: true,
+    expectInstances: true,
+    credentialPath: credentialPath(resolveRawAppsDataPath(raw), 'apps-data'),
+  });
+  if (appsData.count !== manifest.appsData.count || appsData.bytes !== manifest.appsData.bytes) {
+    throw new Error(
+      `Snapshot apps-data mismatch: manifest declares ${manifest.appsData.count} file(s) (${manifest.appsData.bytes} bytes), found ${appsData.count} file(s) (${appsData.bytes} bytes).`,
+    );
+  }
+  const expectedInstances = [...manifest.appsData.instances].sort();
+  const actualInstances = [...appsData.instances].sort();
+  if (
+    expectedInstances.length !== actualInstances.length
+    || expectedInstances.some((name, index) => name !== actualInstances[index])
+  ) {
+    throw new Error(
+      `Snapshot apps-data instances mismatch: manifest declares [${expectedInstances.join(', ')}], found [${actualInstances.join(', ')}].`,
+    );
   }
 
   const inspection: BackupInspection = {
@@ -1524,13 +1396,13 @@ function inspectContents({ resolvedSnapshotDir, manifest, databasePath, raw }: R
     files: [...manifest.files],
     drawings: { count: drawingsTree.count, bytes: drawingsTree.bytes },
     appsData,
-    installedApps: manifest.version === 2 ? manifest.installedApps.map(entry => ({ ...entry })) : [],
+    installedApps: manifest.installedApps.map(entry => ({ ...entry })),
   };
   return inspection;
 }
 
 function resolveRawDrawingsPath(rawConfig: Record<string, unknown>): string {
-  return galleryPath(rawConfig, { legacy: true });
+  return galleryPath(rawConfig);
 }
 
 function resolveRawAppsDataPath(rawConfig: Record<string, unknown>): string {
@@ -1648,8 +1520,7 @@ function assertPreBackupRootSafe(params: {
   drawingsDir: string;
   appsDataDir: string;
   targetDrawingsDir: string;
-  targetAppsDataDir?: string;
-  isV2: boolean;
+  targetAppsDataDir: string;
 }): void {
   const {
     preBackupRoot,
@@ -1658,16 +1529,13 @@ function assertPreBackupRootSafe(params: {
     appsDataDir,
     targetDrawingsDir,
     targetAppsDataDir,
-    isV2,
   } = params;
   const realPreBackupRoot = resolveThroughDeepestExistingAncestor(preBackupRoot);
   const realSnapshotDir = snapshotDir ? resolveThroughDeepestExistingAncestor(snapshotDir) : undefined;
   const realDrawingsDir = resolveThroughDeepestExistingAncestor(drawingsDir);
   const realAppsDataDir = resolveThroughDeepestExistingAncestor(appsDataDir);
   const realTargetDrawingsDir = resolveThroughDeepestExistingAncestor(targetDrawingsDir);
-  const realTargetAppsDataDir = targetAppsDataDir !== undefined
-    ? resolveThroughDeepestExistingAncestor(targetAppsDataDir)
-    : undefined;
+  const realTargetAppsDataDir = resolveThroughDeepestExistingAncestor(targetAppsDataDir);
 
   if (snapshotDir && realSnapshotDir && (isSameOrInside(snapshotDir, preBackupRoot) || isSubPath(realSnapshotDir, realPreBackupRoot))) {
     throw new Error('Pre-restore backup directory must not be inside the snapshot being restored.');
@@ -1683,15 +1551,10 @@ function assertPreBackupRootSafe(params: {
     );
   }
   if (
-    isV2
-    && targetAppsDataDir !== undefined
-    && realTargetAppsDataDir !== undefined
-    && (
-      isSameOrInside(targetAppsDataDir, preBackupRoot)
-      || isSameOrInside(preBackupRoot, targetAppsDataDir)
-      || isSubPath(realTargetAppsDataDir, realPreBackupRoot)
-      || isSubPath(realPreBackupRoot, realTargetAppsDataDir)
-    )
+    isSameOrInside(targetAppsDataDir, preBackupRoot)
+    || isSameOrInside(preBackupRoot, targetAppsDataDir)
+    || isSubPath(realTargetAppsDataDir, realPreBackupRoot)
+    || isSubPath(realPreBackupRoot, realTargetAppsDataDir)
   ) {
     throw new Error(
       `Pre-restore backup directory ("${preBackupRoot}") must not overlap with target appsDataDirectory ("${targetAppsDataDir}").`,
@@ -1731,9 +1594,8 @@ function createPreRestoreSafetyBackup(params: {
   fallbackRawConfig: Record<string, unknown>;
   targetDatabase: string;
   targetDrawingsDir: string;
-  targetAppsDataDir?: string;
+  targetAppsDataDir: string;
   plannedFiles: readonly RestorePlannedFile[];
-  isV2: boolean;
   preBackupRoot: string;
   isCredential: (path: string) => boolean;
   now: Date;
@@ -1747,7 +1609,6 @@ function createPreRestoreSafetyBackup(params: {
     targetDrawingsDir,
     targetAppsDataDir,
     plannedFiles,
-    isV2,
     preBackupRoot,
     isCredential,
     now,
@@ -1776,15 +1637,14 @@ function createPreRestoreSafetyBackup(params: {
   const appsDataDir = resolve(configBase, resolveRawAppsDataPath(activeRaw));
   const appsDir = resolveRawAppsDir(activeRaw, configBase);
   const resolvedTargetDrawingsDir = resolve(targetDrawingsDir);
-  const resolvedTargetAppsDataDir = targetAppsDataDir !== undefined ? resolve(targetAppsDataDir) : undefined;
+  const resolvedTargetAppsDataDir = resolve(targetAppsDataDir);
 
   assertPreBackupRootSafe({
     preBackupRoot,
     drawingsDir,
     appsDataDir,
     targetDrawingsDir: resolvedTargetDrawingsDir,
-    ...(resolvedTargetAppsDataDir !== undefined ? { targetAppsDataDir: resolvedTargetAppsDataDir } : {}),
-    isV2,
+    targetAppsDataDir: resolvedTargetAppsDataDir,
   });
 
   mkdirSync(preBackupRoot, { recursive: true, mode: 0o700 });
@@ -1814,7 +1674,6 @@ function createPreRestoreSafetyBackup(params: {
           copyFileSync(dbSource, join(safetyDir, 'life.sqlite.corrupt'));
           setPrivateMode(join(safetyDir, 'life.sqlite.corrupt'), 0o600);
         }
-        if (dbBytes !== undefined) assertAppForgetCleanup(dbDest, []);
         backedUpPaths.add(resolve(dbSource));
       }
     }
@@ -1848,7 +1707,6 @@ function createPreRestoreSafetyBackup(params: {
           method: 'raw-copy',
         };
       }
-      if (targetDatabaseMeta.method === 'vacuum-into') assertAppForgetCleanup(targetDbDest, []);
       backedUpPaths.add(resolvedTargetDatabase);
     }
 
@@ -1913,9 +1771,7 @@ function createPreRestoreSafetyBackup(params: {
     }
     let targetAppsData: BackupAppsDataSummary | undefined;
     if (
-      isV2
-      && resolvedTargetAppsDataDir !== undefined
-      && !sameConfigPath(resolvedTargetAppsDataDir, appsDataDir)
+      !sameConfigPath(resolvedTargetAppsDataDir, appsDataDir)
       && hasNonCredentialFiles(resolvedTargetAppsDataDir, isCredential, 'apps-data')
     ) {
       targetAppsData = copyAppsDataRecursive(
@@ -2009,24 +1865,16 @@ function hasNonCredentialFiles(
   dir: string,
   isCredential: (path: string) => boolean,
   tree: SnapshotTree = 'drawings',
-): boolean {
-  return hasTreeEntry(dir, tree, path => !isCredential(path));
-}
-
-function hasTreeEntry(
-  dir: string,
-  tree: SnapshotTree,
-  include: (path: string, stat: Stats, depth: number) => boolean,
   depth = 0,
 ): boolean {
   if (!lstatIfExists(dir)?.isDirectory()) return false;
   for (const entry of readdirSync(dir)) {
     const full = join(dir, entry);
     const stat = lstatSync(full);
-    if (!include(full, stat, depth)) continue;
+    if (isCredential(full)) continue;
     if (stat.isDirectory()) {
       if (isAppStagingDirectory(tree, depth, entry)) continue;
-      if (hasTreeEntry(full, tree, include, depth + 1)) return true;
+      if (hasNonCredentialFiles(full, isCredential, tree, depth + 1)) return true;
     } else {
       return true;
     }
@@ -2145,7 +1993,7 @@ export async function restoreOffline(snapshotDir: string, configPath: string, dr
 }
 
 /**
- * Preview or perform an offline Life Snapshot restore (supports both v1 and v2 manifests).
+ * Preview or perform an offline Life Snapshot restore.
  * - Never touches, overwrites, or deletes `credentialsFile`.
  * - Refuses to run while a live daemon holds the target DB lease or another restore lock exists.
  * - Verifies `PRAGMA integrity_check` before AND after restoring `life.sqlite`.
@@ -2228,8 +2076,6 @@ export function restoreBackup(
         const settings = entry && isPlainObject(entry.settings) ? entry.settings : undefined;
         recordExisting(settings?.dir);
       }
-      const existingLegacyDrawing = isPlainObject(existingRawConfig.drawing) ? existingRawConfig.drawing : undefined;
-      recordExisting(existingLegacyDrawing?.dir);
     }
     for (const entry of normalizedPaths) {
       const literalPath = resolve(configBase, entry.raw);
@@ -2321,10 +2167,7 @@ export function restoreBackup(
       throw new Error(`Snapshot directory must not reside inside target ${dirLabel} ("${dirPath}").`);
     }
   }
-  if (
-    inspection.version === 2
-    && (isSameOrInside(targetDrawingsDir, targetAppsDataDir) || isSameOrInside(targetAppsDataDir, targetDrawingsDir))
-  ) {
+  if (isSameOrInside(targetDrawingsDir, targetAppsDataDir) || isSameOrInside(targetAppsDataDir, targetDrawingsDir)) {
     throw new Error(
       `Target drawings directory ("${targetDrawingsDir}") must not overlap with target appsDataDirectory ("${targetAppsDataDir}").`,
     );
@@ -2333,35 +2176,13 @@ export function restoreBackup(
   const hasDrawingsSrc = existsSync(drawingsSrc);
   const willClearEmptyDrawings = !hasDrawingsSrc && inspection.manifest.drawings.count === 0;
   const willModifyDrawings = hasDrawingsSrc || (willClearEmptyDrawings && existsSync(targetDrawingsDir));
-  if (inspection.version === 1 && willModifyDrawings) {
-    if (isSameOrInside(targetDrawingsDir, targetAppsDataDir)) {
-      throw new Error(
-        `Target drawings directory ("${targetDrawingsDir}") must not equal or contain target appsDataDirectory ("${targetAppsDataDir}") during a v1 restore.`,
-      );
-    }
-    if (existingRawConfig) {
-      const existingAppsDataDir = resolve(configBase, resolveRawAppsDataPath(existingRawConfig));
-      if (
-        !sameConfigPath(existingAppsDataDir, targetAppsDataDir)
-        && isSameOrInside(targetDrawingsDir, existingAppsDataDir)
-      ) {
-        throw new Error(
-          `Target drawings directory ("${targetDrawingsDir}") must not equal or contain existing appsDataDirectory ("${existingAppsDataDir}") during a v1 restore.`,
-        );
-      }
-    }
-  }
   if (willModifyDrawings) {
     assertNoSymlinksInTargetTree(targetDrawingsDir, isCredential, 'drawings directory');
   }
   const appsDataSrc = join(inspection.snapshotDir, 'apps-data');
   const hasAppsDataSrc = existsSync(appsDataSrc);
-  const willClearEmptyAppsData =
-    inspection.manifest.version === 2 && !hasAppsDataSrc && inspection.manifest.appsData.count === 0;
-  if (
-    inspection.manifest.version === 2
-    && (hasAppsDataSrc || (willClearEmptyAppsData && existsSync(targetAppsDataDir)))
-  ) {
+  const willClearEmptyAppsData = !hasAppsDataSrc && inspection.manifest.appsData.count === 0;
+  if (hasAppsDataSrc || (willClearEmptyAppsData && existsSync(targetAppsDataDir))) {
     assertNoSymlinksInTargetTree(targetAppsDataDir, isCredential, 'appsDataDirectory');
   }
 
@@ -2378,10 +2199,7 @@ export function restoreBackup(
         : basename(rel);
       target = resolveTargetInsideBase(configBase, rawPersona, 'personaFile');
     } else if (rel.startsWith('system-prompt/')) {
-      const rawPrompt = typeof snapshotRawConfig.systemPromptFile === 'string' && snapshotRawConfig.systemPromptFile.trim()
-        ? snapshotRawConfig.systemPromptFile.trim()
-        : basename(rel);
-      target = resolveTargetInsideBase(configBase, rawPrompt, 'systemPromptFile');
+      target = resolveTargetInsideBase(configBase, (snapshotRawConfig.systemPromptFile as string).trim(), 'systemPromptFile');
     } else if (rel.startsWith('system-policy/')) {
       target = resolveTargetInsideBase(configBase, snapshotRawConfig.systemPolicyFile as string, 'systemPolicyFile');
     } else {
@@ -2391,12 +2209,10 @@ export function restoreBackup(
     plannedFiles.push({ source: rel, target });
   }
 
-  const managedDirs: ReadonlyArray<readonly [string, string]> = inspection.version === 2
-    ? [
-        ['drawings directory', targetDrawingsDir],
-        ['appsDataDirectory', targetAppsDataDir],
-      ]
-    : [['drawings directory', targetDrawingsDir]];
+  const managedDirs: ReadonlyArray<readonly [string, string]> = [
+    ['drawings directory', targetDrawingsDir],
+    ['appsDataDirectory', targetAppsDataDir],
+  ];
   const policy = plannedFiles.find(item => item.source.startsWith('system-policy/'));
   // A safety snapshot must be restorable in the opposite direction too. Check both roles
   // before the dry-run return and before creating locks, directories or backup files.
@@ -2488,14 +2304,12 @@ export function restoreBackup(
   const targetDatabaseExists = existsSync(targetDatabase);
   const safetyRawConfig = existingRawConfig ?? snapshotRawConfig;
   const safetyAppsDataDir = resolve(configBase, resolveRawAppsDataPath(safetyRawConfig));
-  const safetyDataDirs = inspection.version === 2 && !sameConfigPath(targetAppsDataDir, safetyAppsDataDir)
-    ? [safetyAppsDataDir, targetAppsDataDir] : [safetyAppsDataDir];
   const needsSafetyBackup =
     targetDatabaseExists
     || targetConfigExists
     || Boolean(existingDbPath && existsSync(existingDbPath))
     || hasNonCredentialFiles(targetDrawingsDir, isCredential)
-    || (inspection.version === 2 && hasNonCredentialFiles(targetAppsDataDir, isCredential, 'apps-data'))
+    || hasNonCredentialFiles(targetAppsDataDir, isCredential, 'apps-data')
     || plannedFiles.some(item => {
       const resolvedTarget = resolve(item.target);
       return lstatIfExists(resolvedTarget) !== undefined && !isCredential(resolvedTarget);
@@ -2530,8 +2344,7 @@ export function restoreBackup(
       drawingsDir: safetyDrawingsDir,
       appsDataDir: safetyAppsDataDir,
       targetDrawingsDir,
-      ...(inspection.version === 2 ? { targetAppsDataDir } : {}),
-      isV2: inspection.version === 2,
+      targetAppsDataDir,
     });
   }
 
@@ -2547,16 +2360,11 @@ export function restoreBackup(
       || targetDatabaseExists !== existsSync(targetDatabase)) {
     throw new Error('The profile changed during restore. Preview again.');
   }
-  // A safety backup can include two databases and two App data trees. Check both
-  // here and again under the wx locks, preserving corrupt-DB recovery.
+  // Check both databases here and again under the wx locks, preserving corrupt-DB recovery.
   const checkDatabase = (db: string) => {
     if (absent.has(db)) return;
     const { corruptTargetWarning } = checkDaemonStopped(db);
-    if (corruptTargetWarning) {
-      if (!warnings.includes(corruptTargetWarning)) warnings.push(corruptTargetWarning);
-    } else if (needsSafetyBackup) {
-      assertAppForgetCleanup(db, safetyDataDirs, true);
-    }
+    if (corruptTargetWarning && !warnings.includes(corruptTargetWarning)) warnings.push(corruptTargetWarning);
   };
   for (const db of databases) checkDatabase(db);
 
@@ -2611,9 +2419,8 @@ export function restoreBackup(
         fallbackRawConfig: snapshotRawConfig,
         targetDatabase,
         targetDrawingsDir,
-        ...(inspection.version === 2 ? { targetAppsDataDir } : {}),
+        targetAppsDataDir,
         plannedFiles,
-        isV2: inspection.version === 2,
         preBackupRoot,
         isCredential,
         now,
@@ -2658,7 +2465,7 @@ export function restoreBackup(
         copyFileAtomicPrivate(join(inspection.snapshotDir, item.source), item.target, staged => {
           const text = readOperatorText(staged);
           if (item === template) checkSystemPrompt(text);
-          else if (inspection.manifest.version !== 2 || policyDigest(staged) !== inspection.manifest.policySha256) {
+          else if (policyDigest(staged) !== inspection.manifest.policySha256) {
             throw new Error('System policy integrity check failed.');
           }
         });
@@ -2712,7 +2519,7 @@ export function restoreBackup(
       copyFileAtomicPrivate(item.source === 'config.json' && configBytes ? configBytes : srcPath, item.target);
     }
 
-    // Restore drawings/ and (for v2 snapshots) apps-data/, clearing stale files when rolling back to an empty snapshot tree.
+    // Restore drawings/ and apps-data/, clearing stale files when rolling back to an empty snapshot tree.
     let restoredDrawings: { instances: string[]; count: number; bytes: number } = { instances: [], count: 0, bytes: 0 };
     if (hasDrawingsSrc) {
       restoredDrawings = restoreTree(drawingsSrc, targetDrawingsDir, configBase, isCredential, { label: 'drawings' });
@@ -2722,16 +2529,14 @@ export function restoreBackup(
     }
 
     let restoredAppsData: { instances: string[]; count: number; bytes: number } = { instances: [], count: 0, bytes: 0 };
-    if (inspection.manifest.version === 2) {
-      if (hasAppsDataSrc) {
-        restoredAppsData = restoreTree(appsDataSrc, targetAppsDataDir, configBase, isCredential, {
-          label: 'apps-data',
-          verifySqlite: true,
-        });
-      } else if (willClearEmptyAppsData && existsSync(targetAppsDataDir)) {
-        assertNoSymlinkBetween(configBase, targetAppsDataDir, 'appsDataDirectory');
-        cleanDirectoryPreservingCredentials(targetAppsDataDir, isCredential);
-      }
+    if (hasAppsDataSrc) {
+      restoredAppsData = restoreTree(appsDataSrc, targetAppsDataDir, configBase, isCredential, {
+        label: 'apps-data',
+        verifySqlite: true,
+      });
+    } else if (willClearEmptyAppsData && existsSync(targetAppsDataDir)) {
+      assertNoSymlinkBetween(configBase, targetAppsDataDir, 'appsDataDirectory');
+      cleanDirectoryPreservingCredentials(targetAppsDataDir, isCredential);
     }
 
     const installed = statSync(targetDatabase, { bigint: true });
@@ -2746,7 +2551,7 @@ export function restoreBackup(
       if (!readFileSync(item.target).equals(expected)) throw new Error(`Restored file failed verification: ${item.target}`);
     }
     verifyRestoredTree(drawingsSrc, targetDrawingsDir, inspection.drawings, isCredential);
-    if (inspection.version === 2) verifyRestoredTree(appsDataSrc, targetAppsDataDir, inspection.appsData, isCredential);
+    verifyRestoredTree(appsDataSrc, targetAppsDataDir, inspection.appsData, isCredential);
     locks.verified();
 
     return {

@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
@@ -12,7 +11,7 @@ import { localChatRecordFormatter } from '../packages/local-chat/index.js';
 import { discordChatRecordFormatter } from '../packages/discord/record.js';
 import { qqBotChatRecordFormatter } from '../packages/qq-bot/record.js';
 import { telegramChatRecordFormatter } from '../packages/telegram/record.js';
-import { event, fixture } from './helpers.js';
+import { dropEvents, event, fixture } from './helpers.js';
 
 test('five event spellings agree only on a unique, retained event', t => {
   const store = new Store(':memory:');
@@ -27,8 +26,7 @@ test('five event spellings agree only on a unique, retained event', t => {
   store.db.prepare('UPDATE events SET id=? WHERE id=?').run(collision, other.id);
   for (const ref of short) assert.throws(() => store.resolve(ref), /ambiguous/);
   for (const id of [source.id, collision]) assert.equal(store.resolve(id), id);
-  legacyV04(store).forget(collision);
-  legacyV04(store).forget(source.id);
+  dropEvents(store, collision, source.id);
   for (const ref of short) assert.throws(() => store.resolve(ref), /deleted/);
   assert.throws(() => store.resolve('e:00000000'), /does not exist/);
 });

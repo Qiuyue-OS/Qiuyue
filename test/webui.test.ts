@@ -1,4 +1,3 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -38,6 +37,7 @@ import { createTools } from '../src/tools.js';
 import { contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
+import { receiptReader } from '../src/store/receipts.js';
 import { daemonStatus, handleControl, serveControl } from '../src/control.js';
 import { Monitor } from '../src/monitor.js';
 import { deferred, event, fixture } from './helpers.js';
@@ -142,11 +142,12 @@ test('an empty file is read as an absent life database, but old and corrupt data
     old.exec(version === 1 ? 'CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)' : 'CREATE TABLE events(id TEXT PRIMARY KEY)');
     old.exec('PRAGMA user_version=' + version);
     old.close();
-    assert.throws(() => new Store(path), /identity format needs migration/);
+    const unsupported = new RegExp(`Unsupported database format \\(user_version ${version}\\)`);
+    assert.throws(() => new Store(path), unsupported);
     for (const route of ['/api/overview', '/api/life']) {
       const reply = await call(route);
       assert.equal(reply.status, 400);
-      assert.match(reply.body.error, /identity format needs migration/);
+      assert.match(reply.body.error, unsupported);
     }
   }
   writeFileSync(path, 'damaged database');
@@ -184,8 +185,8 @@ test('persistent SQLite contention is bounded and does not become a migration er
   assert.equal((await call('/api/overview')).status, 200);
 }));
 
-test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resubscribes without a cursor after legacy offline deletion', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'webui-forget-'));
+test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resubscribes without a cursor', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'webui-mirror-'));
   const database = join(dir, 'life.sqlite');
   const { cfg, store, brain, faux } = fixture(undefined, new Store(database));
   cfg.database = database;
@@ -220,9 +221,6 @@ test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resu
   }, { timeout: 5000 });
   await stopControl();
   await waitForConnection(false);
-  legacyV04(store).forget(memory.id);
-  assert.equal(store.memory(memory.id), undefined);
-  assert.doesNotMatch(JSON.stringify(store.logs(50)), /thought_xray|Private title/);
   const received: LivePacket[] = [];
   mirror.subscribe(packet => received.push(packet));
   for (const packet of [atDisconnect, received[0]]) {
@@ -238,10 +236,9 @@ test('LiveMirror drops X-Ray before notifying listeners of a disconnect and resu
   await waitForConnection(true);
   assert.equal(subscribe.mock.calls[0]!.arguments[0], undefined, 'a reconnect must request a complete snapshot');
   assert.ok(received.some(packet => packet.type === 'snapshot' && packet.connected && JSON.stringify(packet.items).includes('Fresh event')));
-  assert.doesNotMatch(JSON.stringify(received), /thought_xray|Private title/);
 });
 
-test('the fallback Local Chat X-Ray clears cards and memory details on daemon and SSE disconnects until a fresh snapshot', async t => {
+test('the Local Chat modal X-Ray clears cards and memory details on daemon and SSE disconnects until a fresh snapshot', async t => {
   const { document, window } = parseHTML('<html><body><div id="app"></div></body></html>');
   const app = document.getElementById('app')!;
   const root = document.body;
@@ -253,7 +250,7 @@ test('the fallback Local Chat X-Ray clears cards and memory details on daemon an
     close() {}
   }
   const globals = {
-    document, window, location: { hash: '#/conversations/local' }, EventSource: TestStream,
+    document, window, location: { hash: '#/apps/library' }, EventSource: TestStream,
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
     addEventListener() {}, removeEventListener() {},
   };
@@ -272,7 +269,11 @@ test('the fallback Local Chat X-Ray clears cards and memory details on daemon an
       lang: 'en', daemon: { running: true, changed: [] }, config: { valid: true }, activity: {}, status: { ready: true },
       onboarding: { ready: true, hasEvents: true, localChatInstalled: true, localChatInstances: [{ enabled: true, instanceId: 'local_main', accountId: 'main' }] },
     });
-    if (url.startsWith('/api/conversations?')) return Response.json({}, { status: 404 });
+    // A second account opens in the modal; the primary one has its own page under Conversations.
+    if (url === '/api/apps') return Response.json({ daemonRunning: true, instances: [{
+      instanceId: 'local_desk', appId: 'local-chat', name: 'Local Chat', enabled: true, state: 'running',
+      views: [{ id: 'messages', title: 'Messages', layout: 'list' }],
+    }] });
     if (url.startsWith('/api/memory/')) return Response.json({ sources: [], memory: { id: 'm1', kind: 'note', title: 'Private detail', content: 'Details' } });
     if (url.includes('/view/messages')) return Response.json({ data: { items: [{ id: 'e1', title: historyTitle }] } });
     return Response.json({ data: { items: [] } });
@@ -285,7 +286,7 @@ test('the fallback Local Chat X-Ray clears cards and memory details on daemon an
   });
   const snapshot = (title: string) => push({ type: 'snapshot', connected: true, items: [trace(title)], status: { activity: 'Live activity marker' } });
   await snapshot('Initial title');
-  const rooms = '.conversation-rows > button';
+  const rooms = '.app-library button';
   await t.waitFor(() => assert.ok(root.querySelector(rooms)));
   await act(() => { root.querySelector<HTMLElement>(rooms)!.click(); });
   await t.waitFor(() => assert.equal(root.querySelector('.app-view-item-title')?.textContent, historyTitle));
@@ -326,48 +327,29 @@ test('the fallback Local Chat X-Ray clears cards and memory details on daemon an
   }
 });
 
-test('overview reads only committed legacy revisions and resets them when a snapshot replaces the database', () => page(async (call, dir) => {
+test('overview reports a new database ID only when a snapshot replaces the database', () => page(async (call, dir) => {
   const configPath = join(dir, 'config.json');
   const config = loadConfig(configPath);
-  const revision = async () => {
+  const databaseId = async () => {
     const result = await call('/api/overview');
     assert.equal(result.status, 200);
-    return result.body.forgetRevision;
+    return result.body.databaseId;
   };
   const store = new Store(config.database);
-  let backup: string, target: string;
-  const initial = await revision();
+  let backup: string;
+  const initial = await databaseId();
   try {
-    assert.match(initial.dbId, /^[a-f0-9]{16}$/);
-    assert.deepEqual(initial, { dbId: initial.dbId, forgetSeq: 0, lastForgetTraceId: 0 });
-    target = event(store, 'snapshot target').id;
+    assert.match(initial, /^[a-f0-9]{16}$/);
+    event(store, 'snapshot target');
     backup = createBackup(configPath, config, join(dir, 'snapshots'), undefined, store).backupDir;
     for (const args of [['pause'], ['resume'], ['life', 'on']]) handleControl(store, { args });
     assert.ok(store.settings().generation >= 3);
-    assert.deepEqual(await revision(), initial);
-    // A previous release can leave a sequence number and only its latest trace.
-    store.db.exec("BEGIN IMMEDIATE; INSERT INTO settings VALUES ('forgetSeq','4')");
-    const trace = store.db.prepare("INSERT INTO trace(at, kind, data) VALUES (?, 'memory_forgotten', '{}')").run(Date.now());
-    assert.deepEqual(await revision(), initial);
-    store.db.exec('COMMIT');
-    const advanced = await revision();
-    assert.equal(advanced.dbId, initial.dbId);
-    assert.equal(advanced.forgetSeq, 4);
-    assert.equal(advanced.lastForgetTraceId, Number(trace.lastInsertRowid));
-    store.retain(1, Date.now() + 2 * 86_400_000);
-    assert.deepEqual(await revision(), { ...advanced, lastForgetTraceId: 0 });
+    assert.equal(await databaseId(), initial);
   } finally { store.close(); }
   restoreBackup(backup, configPath);
-  const restored = await revision();
-  assert.match(restored.dbId, /^[a-f0-9]{16}$/);
-  assert.notEqual(restored.dbId, initial.dbId);
-  assert.deepEqual(restored, { dbId: restored.dbId, forgetSeq: 0, lastForgetTraceId: 0 });
-  const priorWriter = new Store(config.database);
-  try { legacyV04(priorWriter).forget(target); } finally { priorWriter.close(); }
-  const next = await revision();
-  assert.equal(next.dbId, restored.dbId);
-  assert.equal(next.forgetSeq, 1);
-  assert.ok(next.lastForgetTraceId > 0);
+  const restored = await databaseId();
+  assert.match(restored, /^[a-f0-9]{16}$/);
+  assert.notEqual(restored, initial);
 }));
 
 test('switching or closing a memory modal aborts the pending detail request', async t => {
@@ -400,7 +382,7 @@ test('switching or closing a memory modal aborts the pending detail request', as
   assert.equal(requests[1]!.init.signal?.aborted, true);
 });
 
-test('a mounted workbench drops action lists, open receipts and pending reads on offline and live forgets', async t => {
+test('a mounted workbench drops action lists, open receipts and pending reads when the database is replaced', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'webui-workbench-'));
   const database = join(dir, 'life.sqlite');
   const store = new Store(database);
@@ -451,9 +433,9 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
     }
     return Response.json(detail);
   });
-  const show = async (forgetRevision = reader.forgetRevision(), liveId?: number) => {
-    const overview = { daemon: { running: Boolean(liveId) }, status: null, forgetRevision };
-    const live = { connected: Boolean(liveId), items: liveId ? [{ id: 'trace:' + liveId, type: 'system', title: 'memory_forgotten' }] : [] };
+  const show = async (databaseId = 'original') => {
+    const overview = { daemon: { running: false }, status: null, databaseId };
+    const live = { connected: false, items: [] };
     await act(() => { render(html`<${WorkbenchPage} overview=${overview} live=${live} subtab="health" />`, mountNode); });
     await act(() => setImmediate());
     const receipts = root.querySelector<HTMLDetailsElement>('.health-fold.receipts');
@@ -473,10 +455,10 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   assert.match(root.textContent!, /Private receipt/);
   await act(() => { [...root.querySelectorAll('button')].find(button => button.textContent === 'Re-check')!.click(); });
   assert.equal(reads.health, 2);
-  legacyV04(store).forget(source.id);
-  assert.doesNotMatch(JSON.stringify(reader.actionDetail(action.id)), /Private argument|Private receipt/);
-  const first = reader.forgetRevision();
-  await show(first);
+  // The restored snapshot predates the first action.
+  const remove = (id: string) => store.db.prepare('DELETE FROM actions WHERE id=?').run(id);
+  remove(action.id);
+  await show('restored');
   assert.deepEqual(inFlight.map(signal => signal.aborted), [true]);
   assert.doesNotMatch(root.textContent!, /Private argument|Private receipt/);
   assert.equal(reads.health, 3);
@@ -484,37 +466,24 @@ test('a mounted workbench drops action lists, open receipts and pending reads on
   assert.match(root.textContent!, /Later receipt/);
   await open(pending.id);
   assert.equal(reads.detail, 2);
-  legacyV04(store).forget(later.id);
-  const second = reader.forgetRevision();
-  await show(first, second.lastForgetTraceId);
+  remove(pending.id);
+  await show('restored-again');
   assert.deepEqual(inFlight.map(signal => signal.aborted), [true, true]);
   assert.equal(reads.health, 4);
   assert.equal(root.querySelector('[role="dialog"]'), null);
-  await open(action.id);
-  assert.match(root.querySelector('[role="dialog"]')!.textContent!, /redacted/);
-  await show(second);
-  assert.equal(reads.health, 4, 'polling the same live forget must not close a new inspector');
-  assert.ok(root.querySelector('[role="dialog"]'));
-  legacyV04(store).forget(event(store, 'pruned before polling').id);
-  store.retain(1, Date.now() + 2 * 86_400_000);
-  assert.equal(reader.forgetRevision().lastForgetTraceId, 0);
-  await show();
-  assert.equal(reads.health, 5, 'a forget still invalidates the view after its trace was pruned');
-  assert.equal(root.querySelector('[role="dialog"]'), null);
-  await show(second);
-  assert.equal(reads.health, 5, 'a late poll must not move the same database backwards');
   await act(async () => { delayedHealth.resolve(); delayedDetail.resolve(); await setImmediate(); });
   assert.doesNotMatch(root.textContent!, /(?:Private|Later) (?:argument|receipt)/);
+  await show('restored-again');
+  assert.equal(reads.health, 4, 'polling the same database must not reload diagnostics');
 });
 
 test('optional app forms and credentials come from manifests even offline, without importing user code', () => page(async (call, dir) => {
   const absent = await call('/api/apps');
-  assert.deepEqual([...absent.body.ids].sort(), ['drawing', 'gallery', 'web-reader', 'web-search', 'workspace']);
-  assert.ok(!absent.body.ids.includes('discord'));
-  assert.ok(!absent.body.ids.includes('telegram'));
-  assert.ok(!absent.body.ids.includes('snowluma'));
-  assert.ok(!absent.body.ids.includes('video-reader'));
-  assert.ok(!absent.body.ids.includes('notes-feed'));
+  const builtins = ['drawing', 'gallery', 'web-reader', 'web-search', 'workspace'];
+  assert.deepEqual(absent.body.templates.map((item: any) => item.id).sort(), builtins);
+  for (const id of ['discord', 'telegram', 'snowluma', 'video-reader', 'notes-feed']) {
+    assert.ok(!absent.body.instances.some((item: any) => item.appId === id), id);
+  }
   assert.ok(!(await call('/api/secrets')).body.entries.some((entry: any) => entry.name === 'VIDEO_READER_COOKIE'));
 
   mkdirSync(join(dir, 'apps/video-reader'), { recursive: true });
@@ -543,16 +512,12 @@ test('optional app forms and credentials come from manifests even offline, witho
 
   const appsRes = await call('/api/apps');
   assert.equal(appsRes.status, 200);
-  assert.equal(appsRes.body.metadata['video-reader'].defaults.cookieEnv, 'VIDEO_READER_COOKIE');
-  assert.equal(appsRes.body.metadata['notes-feed'].defaults.baseUrl, 'http://127.0.0.1:18060');
-  assert.equal(appsRes.body.metadata['reading-room'].name, 'Reading room');
-  assert.ok(appsRes.body.errors.broken);
-  assert.ok(!appsRes.body.builtinIds.includes('video-reader'));
-
-  // Legacy /api/plugins alias returns the same payload.
-  const pluginsAlias = await call('/api/plugins');
-  assert.equal(pluginsAlias.status, 200);
-  assert.equal(pluginsAlias.body.metadata['reading-room'].name, 'Reading room');
+  const template = (id: string) => appsRes.body.templates.find((item: any) => item.id === id);
+  assert.equal(template('video-reader').manifest.defaults.cookieEnv, 'VIDEO_READER_COOKIE');
+  assert.equal(template('notes-feed').manifest.defaults.baseUrl, 'http://127.0.0.1:18060');
+  assert.equal(template('reading-room').manifest.name, 'Reading room');
+  assert.ok(appsRes.body.diagnostics.some((item: any) => item.id === 'broken' && item.error));
+  assert.notEqual(template('video-reader').origin, 'builtin');
 
   // Enable and configure reading-room with a custom credential name; verify /api/secrets & credentialNames reflect it.
   const config = await call('/api/config');
@@ -1249,14 +1214,14 @@ test('the capabilities page discovers external apps without importing them in th
   writeFileSync(join(path, 'index.mjs'), 'throw new Error("The web page must never execute this module");');
   const result = await call('/api/apps');
   assert.equal(result.status, 200);
-  assert.ok(result.body.ids.includes('unloaded'));
+  assert.ok(result.body.templates.some((item: any) => item.id === 'unloaded'));
   assert.equal(result.body.running, null);
   assert.equal(result.body.inspected.unknown, true);
   const preview = await call('/api/prompt/preview', { method: 'POST' });
   assert.equal(preview.status, 200); assert.equal(preview.body.pluginSource, 'builtin');
   assert.ok(preview.body.activities.every((item: any) => item.plugin !== 'unloaded'));
-  assert.equal((await call('/api/apps/reload', { method: 'POST', body: { id: 'unloaded' }, headers: { Authorization: '' } })).status, 401);
-  assert.equal((await call('/api/apps/reload', { method: 'POST', body: { id: '../unloaded' } })).status, 400);
+  assert.equal((await call('/api/apps/reload', { method: 'POST', body: { target: 'unloaded' }, headers: { Authorization: '' } })).status, 401);
+  assert.equal((await call('/api/apps/reload', { method: 'POST', body: { target: '../unloaded' } })).status, 400);
 }));
 
 test('capabilities show daemon versions and schema, and apply saved settings through a tracked reload', () => page(async (call, dir) => {
@@ -1320,7 +1285,7 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
     const clock = listed.body.running.apps.find((item: any) => item.instanceId === 'clock');
     assert.equal(clock.state, 'running');
     assert.equal(clock.version, '1.0.0');
-    assert.equal(listed.body.metadata.clock.configSchema.properties.timeZone.type, 'string');
+    assert.equal(listed.body.templates.find((item: any) => item.id === 'clock').manifest.configSchema.properties.timeZone.type, 'string');
     const preview = await call('/api/prompt/preview', { method: 'POST', body: { template: 'Draft {{persona}}\n<!-- current-context -->' } });
     assert.equal(preview.body.pluginSource, 'running');
     assert.equal(preview.body.text, systemInstructions({ ...cfg, systemPrompt: 'Draft {{persona}}\n<!-- current-context -->' }, host.activityPrompts(new Set(tools.current().map(tool => tool.name))), [], host.platformNotes()));
@@ -1332,7 +1297,7 @@ test('capabilities show daemon versions and schema, and apply saved settings thr
     assert.equal(pending.body.running.apps.find((item: any) => item.instanceId === 'clock').pending, true);
     assert.ok((await call('/api/prompt/preview', { method: 'POST' })).body.text.includes('Clock guidance from the active app.'), 'saved switches do not hide the running contribution before reload');
 
-    const reload = await call('/api/apps/reload', { method: 'POST', body: { id: 'clock' } });
+    const reload = await call('/api/apps/reload', { method: 'POST', body: { target: 'clock' } });
     assert.equal(reload.status, 200);
     assert.equal(reload.body.status, 'done');
     assert.equal(reload.body.contextReset, true);
@@ -1470,6 +1435,24 @@ test('a configuration that is not JSON still opens the page, so its editor can r
   assert.equal(editor.status, 200); assert.equal(editor.body.text, '{ "model": '); assert.equal(editor.body.raw, null);
 }));
 
+test('the console reads a v0.4.0 database before the service has added its newer tables', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-v040-')); const path = join(dir, 'life.sqlite');
+  try {
+    const store = new Store(path);
+    const source = event(store);
+    const conversation = source.source!.conversation!;
+    const { action } = store.beginAction('sent', 'send', { text: 'Hi' }, [source.id], [], null, conversation, true);
+    store.finishAction(action.id, 'success', { message_id: '7' });
+    store.db.exec('DROP TRIGGER remove_action_messages; DROP TABLE memory_changes; DROP TABLE action_messages; DROP TABLE sent_message_ids');
+    store.close();
+    const reader = new LifeReaderClass(path);
+    assert.equal(reader.memoryRevision(), '0/0');
+    assert.doesNotThrow(() => reader.chronicle());
+    const db = new DatabaseSync(path, { readOnly: true });
+    try { assert.deepEqual(receiptReader(db).find('7', 'success', { conversation }).map(row => row.id), [action.id]); } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a review left open by a daemon that died is not under way, and the next start closes it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-review-')); const path = join(dir, 'life.sqlite');
   try {
@@ -1538,7 +1521,7 @@ test('the page probes a model endpoint using managed credentials and returns cap
   }
 }));
 
-test('app catalog API serves installed app catalogs via unified /api/apps route and removes legacy /api/snowluma', () => page(async (call, dir) => {
+test('app catalog API serves installed app catalogs through the /api/apps route', () => page(async (call, dir) => {
   installStaticPackageApp(join(dir, 'apps'), 'discord');
   installStaticPackageApp(join(dir, 'apps'), 'telegram');
   const dc = await call('/api/apps/discord/catalog');
@@ -1547,16 +1530,11 @@ test('app catalog API serves installed app catalogs via unified /api/apps route 
   const tg = await call('/api/apps/telegram/catalog');
   assert.equal(tg.status, 200);
   assert.ok(Array.isArray(tg.body.actions) && tg.body.actions.some((a: any) => a.name === 'sendMessage'));
-  const tgAlias = await call('/api/adapters/telegram/catalog');
-  assert.equal(tgAlias.status, 200);
-  assert.ok(Array.isArray(tgAlias.body.actions) && tgAlias.body.actions.some((a: any) => a.name === 'sendMessage'));
-  const removed = await call('/api/snowluma');
-  assert.equal(removed.status, 404);
   const unknown = await call('/api/apps/unknown-driver/catalog');
   assert.equal(unknown.status, 404);
 }));
 
-test('both WebUI eval endpoints use the effective key and hide overridden and rotated credentials in reports and history', () => page(async (call, dir) => {
+test('the WebUI eval endpoint uses the effective key and hides overridden and rotated credentials in reports and history', () => page(async (call, dir) => {
   const previous = process.env;
   let authorized = false;
   let rotated = '';
@@ -1590,26 +1568,24 @@ test('both WebUI eval endpoints use the effective key and hide overridden and ro
         baseUrl: `http://127.0.0.1:${port}/v1`, input: ['text', 'image'], contextWindow: 65536, maxTokens: 4096, reasoning: false,
       },
     };
-    for (const route of ['/api/eval/model', '/api/eval/run']) {
-      rotated = route.endsWith('/model') ? 'rotatedEvalOne' : 'rotatedEvalTwo';
-      body.model.provider = 'eval-gw-' + rotated;
-      const config = (await call('/api/config')).body;
-      writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config.raw, model: body.model }));
-      const secretRevision = (await call('/api/secrets')).body.revision;
-      const evaluated = await call(route, { method: 'POST', body: { ...body, secretRevision } });
-      assert.equal(evaluated.status, 200);
-      assert.ok(authorized);
-      assert.ok(!JSON.stringify(evaluated.body).includes('eval-secret'), `${route} exposed the saved value`);
-      const report = evaluated.body.report ?? evaluated.body;
-      assert.equal(report.id, '[redacted]');
-      assert.equal(report.provider, '[redacted]');
-      assert.equal(report.ok, true);
-      assert.equal(report.passed, 1);
-      assert.equal(report.results[0].id, 'silence_technical_chatter');
-      const unmatched = await call(route, { method: 'POST', body: { ...body, secretRevision: (await call('/api/secrets')).body.revision, caseIds: ['eval-secret'] } });
-      assert.ok(unmatched.status >= 400);
-      assert.doesNotMatch(JSON.stringify(unmatched.body), /eval-secret/);
-    }
+    rotated = 'rotatedEval';
+    body.model.provider = 'eval-gw-' + rotated;
+    const config = (await call('/api/config')).body;
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ ...config.raw, model: body.model }));
+    const secretRevision = (await call('/api/secrets')).body.revision;
+    const evaluated = await call('/api/eval/run', { method: 'POST', body: { ...body, secretRevision } });
+    assert.equal(evaluated.status, 200);
+    assert.ok(authorized);
+    assert.ok(!JSON.stringify(evaluated.body).includes('eval-secret'), 'the report exposed the saved value');
+    const report = evaluated.body.report;
+    assert.equal(report.id, '[redacted]');
+    assert.equal(report.provider, '[redacted]');
+    assert.equal(report.ok, true);
+    assert.equal(report.passed, 1);
+    assert.equal(report.results[0].id, 'silence_technical_chatter');
+    const unmatched = await call('/api/eval/run', { method: 'POST', body: { ...body, secretRevision: (await call('/api/secrets')).body.revision, caseIds: ['eval-secret'] } });
+    assert.ok(unmatched.status >= 400);
+    assert.doesNotMatch(JSON.stringify(unmatched.body), /eval-secret/);
     const history = (await call('/api/eval/history')).body.entries;
     assert.equal(history.length, 1);
     assert.doesNotMatch(JSON.stringify(history), /eval-secret|rotatedEval/);
@@ -2055,7 +2031,6 @@ test('WebUI rejects obsolete forget requests and keeps evidence through weakenin
     assert.equal(store.settings().activity, 'Choose a book');
     assert.ok(store.wakes().some(item => item.id === wake.id));
     assert.ok(store.pursuits().some(item => item.id === pursuit.id));
-    assert.equal(store.setting('forgetSeq', 0), 0);
     const corrected = await post('correct', { content: 'Updated takeaway' });
     assert.equal(corrected.status, 200);
     const old = (await call(url)).body;

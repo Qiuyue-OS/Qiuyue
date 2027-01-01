@@ -84,7 +84,7 @@ npm start -- apps manage local_main send '{"roomId":"cafe_group","addressed":tru
 npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 ```
 
-- `defaultRoom` 和旧版房间按私聊处理。首次发消息后，房间 ID 对应的类型固定。私聊恒为点名。群聊中的发言人由不同的人物引用区分，例如 `local:user:alice`。
+- `defaultRoom` 按私聊处理。首次发消息后，房间 ID 对应的类型固定。私聊恒为点名。群聊中的发言人由不同的人物引用区分，例如 `local:user:alice`。
 - 原生工具 `send_message` 和只读的 `list_messages` 根据 `room_id` 自动识别类型。新建群聊时可指定 `room_type`。与已有类型冲突的请求会被拒绝。目标房间未知时，派发前会检查两种可能的会话类型（ADR-0030）。
 - `messaging.sendText`、`sendLink`、`sendMedia` 和 `sendVoice` 支持 `local:<accountId>:private:<roomId>` 与 `local:<accountId>:group:<roomId>`。回复可以展示 `drawing:<uuid>` 缩略图或播放已保存的 `voice:<uuid>` 语音。
 - 只读视图 `messages` 返回 `roomDetails` 和按时间倒序排列的消息。使用 `roomId: "*"` 查看所有房间。配置变更支持热重载。升级宿主和应用后，请重新构建并重启常驻进程与 WebUI，以加载新路由和遥测。

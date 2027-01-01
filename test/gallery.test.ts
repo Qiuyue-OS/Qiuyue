@@ -2,7 +2,7 @@ import { beginAction } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { stageDrawingOriginal } from './drawing-recovery.js';
+import { drawingHooks, stageDrawingOriginal } from './drawing-recovery.js';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -98,10 +98,10 @@ test('startup uses only the catalog and finishes interrupted deletions without i
 
 test('a tracked generation interrupted after file commit recovers its catalog and completion exactly once', async () => {
   const h = setup();
-  const drawings = new Drawings(h.store, { model: 'new-model', paint: async () => png }, h.library.dir);
+  const drawings = new Drawings(h.store, { model: 'new-model', paint: async () => png }, h.library.dir, drawingHooks(h.store));
   try {
     const key = id(), sources = [{ id: 'e:source', person: 'qq:user:7', conversation: 'qq:900:group:100', text: 'A fox' }];
-    h.store.setSetting('drawingsUnderWay', { [key]: { prompt: 'A fox', model: 'original-model', startedAt: 1234, sources: ['e:source'], context: sources } });
+    h.store.setSetting('app:drawing:drawingsUnderWay', { [key]: { prompt: 'A fox', model: 'original-model', startedAt: 1234, sources: ['e:source'], context: sources } });
     mkdirSync(h.library.dir, { recursive: true });
     stageDrawingOriginal(h.store, h.library.dir, key, png);
     await drawings.recover();
@@ -109,11 +109,12 @@ test('a tracked generation interrupted after file commit recovers its catalog an
     assert.equal(h.library.get(key)?.createdAt, 1234); assert.deepEqual(h.library.get(key)?.sources, sources);
     assert.deepEqual(drawings.image(key)?.data, png);
     const observation = h.store.claim(20)!.events[0]!;
-    assert.equal(observation.payload.error, undefined); assert.equal(observation.payload.origin, 'self');
-    assert.deepEqual(observation.payload.sources, ['e:source']);
-    assert.deepEqual(h.store.setting('drawingsUnderWay'), {});
+    const completion = observation.payload.data as { error?: string; sources: string[] };
+    assert.equal(completion.error, undefined); assert.equal(observation.payload.origin, 'self');
+    assert.deepEqual(completion.sources, ['e:source']);
+    assert.deepEqual(h.store.setting('app:drawing:drawingsUnderWay'), {});
     await drawings.recover(); assert.equal(h.library.all().length, 1);
-    assert.equal(h.store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='drawing'").get()!.n, 1);
+    assert.equal(h.store.db.prepare("SELECT count(*) AS n FROM events WHERE kind='app:drawing:drawing'").get()!.n, 1);
     // A tracked task may still refer to an explicitly deleted work; recovery never resurrects it.
     h.library.delete(key, 1);
     writeFileSync(join(h.library.dir, `${key.slice(8)}.png`), png);

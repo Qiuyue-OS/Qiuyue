@@ -44,15 +44,9 @@ export interface EvalEventSpec {
   /** Target room ID in the synthetic eval chat app. */
   roomId?: string;
   conversationType?: 'group' | 'private';
-  /** Optional channel ID alias kept compatible with existing declarative JSON cases. */
-  channelId?: string;
-  /** Optional numeric group/channel alias kept compatible with existing declarative JSON cases. */
-  groupId?: number;
   addressed?: boolean;
   /** Optional mock attachments (e.g. shared images). */
   attachments?: { filename: string; contentType?: string; url?: string }[];
-  /** Optional legacy message segments; image entries are converted to mock image attachments. */
-  segments?: { type: string; data: Record<string, unknown> }[];
   /** Seconds before "now" to stamp this event. */
   offsetSeconds?: number;
 }
@@ -1118,27 +1112,19 @@ function seedEvents(store: Store, specs: readonly EvalEventSpec[], processed = f
   const now = Date.now();
   let messageSeq = 1000 + store.recent(1000).length;
   return specs.map((spec, i) => {
-    const roomId = spec.roomId ?? spec.channelId ?? (spec.groupId !== undefined ? String(spec.groupId) : EVAL_ROOM_ID);
+    const roomId = spec.roomId ?? EVAL_ROOM_ID;
     const conversationType = spec.conversationType ?? 'group';
     const actorId = String(spec.actorId ?? 101 + i);
     const actorName = spec.actorName ?? `成员${actorId}`;
     const offset = spec.offsetSeconds ?? (specs.length - i) * 5;
     const at = now - offset * 1000;
     const messageId = String(++messageSeq);
-    const segmentAttachments = (spec.segments ?? [])
-      .filter(seg => seg.type === 'image')
-      .map((seg, idx) => ({
-        id: `${messageId}-img-${idx}`,
-        filename: typeof seg.data?.file === 'string' && seg.data.file ? seg.data.file : `image-${idx + 1}.jpg`,
-        content_type: 'image/jpeg',
-      }));
-    const explicitAttachments = (spec.attachments ?? []).map((att, idx) => ({
+    const attachments = (spec.attachments ?? []).map((att, idx) => ({
       id: `${messageId}-att-${idx}`,
       filename: att.filename,
       content_type: att.contentType ?? 'image/jpeg',
       ...(att.url ? { url: att.url } : {}),
     }));
-    const attachments = explicitAttachments.length ? explicitAttachments : segmentAttachments;
     const content = spec.addressed ? `@${EVAL_NAME} ${spec.text}` : spec.text;
     const source: EventSource = {
       ...account,

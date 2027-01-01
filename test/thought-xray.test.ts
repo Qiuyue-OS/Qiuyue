@@ -1,6 +1,5 @@
-import { legacyV04 } from './legacy-v04/store.js';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { Socket, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -226,24 +225,6 @@ test('a telemetry write failure cannot turn an accepted message into a retry', a
   await brain.run(store.claim(10)!);
   assert.equal(store.event(source.id)?.status, 'processed');
   assert.deepEqual(store.actions().map(action => action.status), ['success']);
-});
-
-test('reopening a legacy database does not rebuild previously erased thought projections', async t => {
-  const { cfg, brain, store, send, faux } = await localBrain(t);
-  const source = send('Hello');
-  faux.setResponses([answer(call('remember', { kind: 'experience', title: 'A private title', content: 'A detail', sources: [source.id] })), answer('')]);
-  await brain.run(store.claim(10)!);
-  const offline = new Store(cfg.database);
-  try {
-    assert.match(JSON.stringify(offline.logs(50)), /A private title/);
-    legacyV04(offline).forget(source.id);
-  } finally { offline.close(); }
-  const reopened = new Store(cfg.database);
-  const rebuilt = new Monitor(cfg, reopened);
-  try {
-    assert.doesNotMatch(JSON.stringify(reopened.logs(50)), /A private title|thought_xray/);
-    assert.deepEqual(xray(rebuilt.snapshot().items), []);
-  } finally { rebuilt.close(); reopened.close(); }
 });
 
 test('the live WebUI stream carries preemption, tool and memory summaries', async t => {
@@ -514,10 +495,6 @@ test('the drawer pairs only structured X-Ray traces by run, limits to five and d
   assert.equal(cards[0]?.recalled[0]?.matchedLine, 'Cream');
   assert.equal(cards[0]?.outcome, 'silent');
   assert.doesNotMatch(JSON.stringify(cards), /forbidden/);
-  const reset = runs([...items, { type: 'system', title: 'memory_forgotten' }, trace(8, 'prepared')]);
-  assert.equal(reset.length, 1);
-  assert.equal(reset[0]?.runId, 'run-8');
-  assert.equal(reset[0]?.outcome, undefined);
 });
 
 test('group status separates debounce, rest, addressing and silence from other rooms and failed actions', () => {
@@ -663,22 +640,22 @@ test('group composer switches identities, isolates private drafts and stages sel
   assert.equal(root.querySelectorAll('.local-chat-attachments img').length, 0);
 });
 
-test('chat renders trusted images and voice, shows memory evidence, and invalidates open previews when forgotten', async t => {
+test('chat renders trusted images and voice, shows memory evidence, and invalidates open previews after a restore', async t => {
   const uuid = '12345678-1234-1234-1234-123456789abc';
   const item = { id: 'm1', roomId: 'main', title: 'Photo caption', media: [
     { ref: 'local-upload:local_main:' + uuid + '.png' }, { ref: 'drawing:' + uuid }, { ref: 'voice:' + uuid },
     { ref: 'local-upload:elsewhere:' + uuid + '.png', url: 'https://attacker.invalid/' },
   ] };
-  let forgotten = false;
+  let restored = false;
   const { root, show, click } = mountChat(t, async url => url.startsWith('/api/memory/')
     ? Response.json({ sources: [], memory: { id: 'm1', title: 'Memory evidence', kind: 'experience', content: 'Details' } })
-    : Response.json({ data: { items: forgotten ? [] : [item] } }));
+    : Response.json({ data: { items: restored ? [] : [item] } }));
   const traces = [
     { stage: 'prepared', runId: 'r1', recalled: [{ id: 'm1', title: 'Night sky', matchedLine: 'A full moon', similarity: 0.8 }],
       activeDevelopment: { habits: [{ id: 'h1', title: 'Have tea' }] } },
     { stage: 'settled', runId: 'r1', outcome: 'acted', actionKinds: ['remember'], memoriesWritten: [{ id: 'm2', title: 'New note' }] },
   ].map(row => ({ type: 'system', title: 'thought_xray', text: JSON.stringify(row) }));
-  await show(traces);
+  await show(traces, { databaseId: 'original' });
   const images = [...root.querySelectorAll<HTMLImageElement>('.local-chat-media img')];
   assert.deepEqual(images.map(image => image.src), [
     '/api/apps/local_main/local-chat/media/' + uuid + '.png', '/api/gallery/drawing%3A' + uuid + '/image?thumbnail=true',
@@ -700,8 +677,8 @@ test('chat renders trusted images and voice, shows memory evidence, and invalida
   assert.match(details.textContent!, /remember/);
   await click('.thought-xray-recall button');
   assert.match(root.textContent!, /Memory evidence/);
-  forgotten = true;
-  await show([{ type: 'system', title: 'memory_forgotten', id: 'trace:9' }]);
+  restored = true;
+  await show([], { databaseId: 'restored' });
   assert.doesNotMatch(root.textContent!, /Night sky|Memory evidence|Have tea|Photo caption|New note/);
   assert.equal(root.querySelector('.local-chat-media'), null);
 });
@@ -757,8 +734,9 @@ test('local chat workbench uses unified header, symmetric inline sender bar, and
 
 test('X-Ray labels invocations without inferring a receipt and clears retained traces across database changes', async t => {
   const { root, show, click } = mountChat(t, async () => Response.json({ data: { items: [] } }));
-  const instanceMeta = [{ instanceId: 'desk', appId: 'local-chat' }, { instanceId: 'other', appId: 'local-chat' }];
-  const overview = { instanceMeta, forgetRevision: { dbId: 'a', forgetSeq: 1 } };
+  const { management } = JSON.parse(readFileSync(new URL('../packages/local-chat/app.json', import.meta.url), 'utf8'));
+  const instanceMeta = ['desk', 'other'].map(instanceId => ({ instanceId, appId: 'local-chat', management }));
+  const overview = { instanceMeta, databaseId: 'a' };
   const rows = ['acted', 'error', 'unknown', 'interrupted', 'preempted'].flatMap((outcome, index) => [
     { stage: 'prepared', conversations: ['local:desk:group:tea'], recalled: [{ id: 'm:old', title: 'Old note' }] },
     { stage: 'settled', outcome, actionKinds: ['desk__send_message', 'other__send_message', 'recall', 'remember'], memoriesWritten: [] },
@@ -776,8 +754,8 @@ test('X-Ray labels invocations without inferring a receipt and clears retained t
     for (const n of [1, 2]) assert.ok(visible.includes('Send message · Local Chat · Account ' + n));
     assert.equal(Boolean(card.querySelector('a[href="#/workbench/health/receipts"]')), card.getAttribute('data-outcome') === 'unknown');
   }
-  await show(rows, { instanceMeta, forgetRevision: { dbId: 'b', forgetSeq: 0 } });
+  await show(rows, { instanceMeta, databaseId: 'b' });
   assert.doesNotMatch(root.textContent!, /Old note|Search memories/);
-  await show(rows.map(item => ({ ...item })), { instanceMeta, forgetRevision: { dbId: 'b', forgetSeq: 0 } });
+  await show(rows.map(item => ({ ...item })), { instanceMeta, databaseId: 'b' });
   assert.match(root.textContent!, /Old note/);
 });

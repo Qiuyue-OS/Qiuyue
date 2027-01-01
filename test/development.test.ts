@@ -123,59 +123,19 @@ test('a habit or practice entry says one thing: one too long is refused, and rev
   } finally { store.close(); }
 });
 
-test('a list splits once into distinct entries that retain their evidence and can be retired independently', async () => {
-  const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
+test('whoever still holds the ID of a list kept as several entries hears all of them, not one', () => {
+  const store = new Store(':memory:');
   try {
-    const store = f.store; store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
-    f.cfg.development.entryChars = 40; f.cfg.compaction.idleAfterMs = 60_000;
-    const seen = say(store, 7, '绷'); const other = say(store, 8, '神了');
-    store.acknowledge(store.claim(10)!.batchId);
-    const group = 'conversation:qq:900:group:100';
-    const write = (kind: 'habit' | 'practice', content: string, scope = 'global', sources = [seen.id]) => store.writeMemory({ kind, title: '群聊节奏（昨晚修）', content, importance: 8, scope, sources }, false);
-    const list = write('habit', '群聊节奏（昨晚修）：\n1. 一句就够，接当下那口气。\n2、反应词换着来：绷、神了。\n3) 复读链三四人以上原样抄一遍就停，抄完不加评论；只有一两条就不动，这一条本身就超过了四十个字的上限。');
-    const bullets = write('practice', '- 极短句不带句末标点，两到六个字就是一条完整的话\n- 单发问号是没看懂，连发是集体懵，不用解释', group);
-    const prose = write('practice', '这个群说话很短，多半不带标点。\n有人讲翻车的事先接具体感受，不给建议，也不替人安排。', 'global', [other.id]);
-    const mixed = write('habit', '对熟人：\n1. 被逗了回一句嘴硬就收，不解释也不追问为什么\n私聊时：\n2. 先接具体感受，再说自己的事情，不抢话', group);
-    const brief = write('habit', '1. 早上只回一次早\n2. 揉一揉回一个就停', group, [other.id]);
-    const terse = write('practice', '1. 绷，是这里最常见的单字反应，谁都会用，不必解释它的意思\n2. 「笑死」连发会被当成模子，他们会换着词来', 'conversation:qq:900:group:200');
-    const person = store.writeMemory({ kind: 'impression', title: 'P7（昨晚修）', content: 'P7（昨晚修）：\n1. 群里的老朋友，爱拿我的长消息开玩笑，但从不过火\n2. 他说的“我老婆”指的是 P8，是个固定玩笑', importance: 7, scope: 'person:qq:user:7', sources: [seen.id] }, false);
-    runtime.start(); await runtime.idle();
-    // Items keep their wording, order, scope, importance, and time; the heading and the numbering go.
-    const habits = store.development(['global']).filter(memory => memory.kind === 'habit');
-    assert.deepEqual(habits.map(memory => memory.content), ['一句就够，接当下那口气。', '反应词换着来：绷、神了。', '复读链三四人以上原样抄一遍就停，抄完不加评论；只有一两条就不动，这一条本身就超过了四十个字的上限。']);
-    assert.deepEqual(habits.map(memory => memory.title), ['一句就够', '反应词换着来', '复读链三四人以上原样抄一遍就停']);
-    for (const entry of habits) assert.deepEqual({ supersedes: entry.supersedes, sources: entry.sources, importance: entry.importance, createdAt: entry.createdAt, conversations: entry.conversations }, { supersedes: list.id, sources: [list.id], importance: 8, createdAt: list.createdAt, conversations: list.conversations });
-    assert.equal(store.memory(list.id)?.active, false);
-    assert.deepEqual(store.development([group]).filter(memory => memory.kind === 'practice').map(memory => memory.content), ['极短句不带句末标点，两到六个字就是一条完整的话', '单发问号是没看懂，连发是集体懵，不用解释']);
-    assert.equal(store.memory(bullets.id)?.active, false);
-    // An opening too short to look an entry up by gives way to the start of the item.
-    assert.deepEqual(store.development(['conversation:qq:900:group:200']).map(memory => memory.title), ['绷，是这里最常见的单字反应，谁都会用，不必解释它的意思', '「笑死」连发会被当成模子，他们会换着词来']);
-    assert.equal(store.memory(terse.id)?.active, false);
-    // What is not plainly one list, or is short enough already, stays as written.
-    for (const kept of [prose, mixed, brief]) assert.equal(store.memory(kept.id)?.active, true);
-    // What was known of a person as one list becomes entries about that person.
-    const known = store.development(['person:qq:user:7']);
-    assert.deepEqual(known.map(memory => [memory.kind, memory.title, memory.content, memory.importance]), [['impression', '群里的老朋友', '群里的老朋友，爱拿我的长消息开玩笑，但从不过火', 7], ['impression', '他说的“我老婆”指的是 P8', '他说的“我老婆”指的是 P8，是个固定玩笑', 7]]);
-    assert.deepEqual(known.map(memory => memory.subjects), [['qq:user:7'], ['qq:user:7']]);
-    assert.equal(store.memory(person.id)?.active, false);
-    assert.equal(store.logs(80).filter(log => log.kind === 'development_split').length, 4);
-    assert.equal(store.logs(50).filter(log => log.kind === 'memory_written' && (log.data as { supersedes?: string }).supersedes === list.id).length, 3);
-    // An item rests on others through the list, so it can be revised with new evidence alone, and its siblings stay.
-    const revised = store.writeMemory({ kind: 'habit', title: '一句就够', content: '一句就够；同一件事可以分几口气发。', importance: 8, sources: [other.id], supersedes: habits[0]!.id }, false, { ...f.cfg.development });
-    assert.deepEqual(store.development(['global']).filter(memory => memory.kind === 'habit').map(memory => memory.id).sort(), [revised.id, habits[1]!.id, habits[2]!.id].sort());
-    // Whoever still holds the list's ID hears what it became.
-    assert.throws(() => store.writeMemory({ kind: 'habit', title: 'x', content: 'x', importance: 5, sources: [seen.id], supersedes: list.id }, false), new RegExp(`already been revised\\. It was split into 3 entries, which hold now: .*${habits[1]!.id} \\(反应词换着来\\).*The one you mean is among them\\.`));
-    // It happens once: a list an operator writes afterwards stays one entry.
-    const corrected = handleControl(store, { args: ['memory', 'correct', prose.id, '1. 这个群说话很短，多半不带标点，一条两到六个字\n2. 有人讲翻车的事先接具体感受，不给建议'] }) as { id: string };
-    assert.equal(store.splitDevelopment(40), 0);
-    assert.equal(store.memory(corrected.id)?.active, true);
-    store.retireMemory(habits[1]!.id);
-    assert.ok(!store.development(['global']).some(m => m.id === habits[1]!.id));
-    assert.ok(store.memory(habits[2]!.id)?.active);
-    assert.ok(store.memory(revised.id)?.active);
-    assert.deepEqual(store.memory(list.id)?.sources, [seen.id]);
-    assert.ok(store.search('反应词换着来', 8, [], true).some(m => m.id === habits[1]!.id));
-  } finally { await runtime.stop(); f.store.close(); }
+    const seen = event(store, 'A way of speaking');
+    const write = (title: string) => store.writeMemory({ kind: 'habit', title, content: title, importance: 5, sources: [seen.id] }, false);
+    const list = write('Two ways'); const first = write('One line'); const second = write('No lecture');
+    // Databases keep lists that were split in place: every entry supersedes the list.
+    store.db.prepare('UPDATE memories SET supersedes=? WHERE id IN (?,?)').run(list.id, first.id, second.id);
+    store.db.prepare('UPDATE memories SET active=0 WHERE id=?').run(list.id);
+    const both = `It was split into 2 entries, which hold now: ${first.id} \\(One line\\); ${second.id} \\(No lecture\\)\\. The one you mean is among them\\.`;
+    assert.throws(() => store.writeMemory({ kind: 'habit', title: 'x', content: 'x', importance: 5, sources: [seen.id], supersedes: list.id }, false), new RegExp(`already been revised\\. ${both}`));
+    assert.throws(() => store.writeMemory({ kind: 'note', title: 'x', content: 'x', importance: 5, sources: [list.id] }, false), new RegExp(`read its current version first: ${list.id}\\. ${both}`));
+  } finally { store.close(); }
 });
 
 test('only a review moves the review point, by reading on or jumping ahead, while a conversation looking back leaves it', async () => {

@@ -297,7 +297,7 @@ export function createGalleryApp(deps: GalleryAppDeps): AppDefinition {
             work => ctx.background(work),
           )
         : undefined;
-      ctx.resources?.watch({ appId: 'drawing', instanceId: 'drawing', kind: 'drawing' }, () => recall?.index());
+      ctx.resources.watch({ appId: 'drawing', instanceId: 'drawing', kind: 'drawing' }, () => recall?.index());
 
       const changed = (id: string) => {
         storage.log('gallery_changed', { id });
@@ -452,9 +452,9 @@ export function createGalleryApp(deps: GalleryAppDeps): AppDefinition {
       });
 
       ctx.resolveMedia(value => resolveDrawingMedia(library, value));
-      ctx.imageViewer?.(galleryImageViewer);
-      ctx.mediaPreviewUrl?.(galleryMediaPreviewUrl);
-      ctx.manage?.(controller.manage);
+      ctx.imageViewer(galleryImageViewer);
+      ctx.mediaPreviewUrl(galleryMediaPreviewUrl);
+      ctx.manage(controller.manage);
 
       ctx.display({
         projectEvent: (event, imageUrl) => {

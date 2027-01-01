@@ -14,7 +14,7 @@ import { toolExecution, type Monitor } from './monitor.js';
 import type { Action, EnvironmentEvent, Observation } from './domain.js';
 import { eventChat } from './domain.js';
 import { Store, digest } from './store.js';
-import { legacyChatDelivery, redactActionRecord } from './store/conversations.js';
+import { redactActionRecord } from './store/conversations.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks } from './image.js';
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer, type PluginTool } from './tool-runtime.js';
@@ -721,8 +721,7 @@ export class PiBrain implements Brain {
     return changed.size > 0;
   }
   private isPrimaryChatAction(action: Action): boolean {
-    return action.chatAction ?? this.tools.plugins.chatAction(action.kind)
-      ?? legacyChatDelivery(action.kind, action.conversation, action.status, action.result);
+    return action.chatAction ?? this.tools.plugins.chatAction(action.kind) ?? false;
   }
   private runtimeContext(thinking = false, memoryView?: MemoryView, secrets = readRedactionSecrets(this.secrets)): RuntimeSnapshot {
     const runtime = buildRuntimeSnapshot({

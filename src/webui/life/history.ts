@@ -199,11 +199,9 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
     ) AS unsafe_trigger
     FROM actions a WHERE a.conversation=? AND a.status='success'`;
   const scope = [instanceId, actor, actor, chat];
-  // Older read-only databases may predate operator resolution. Never trust
-  // a nested receipt just because the tool returned a resolution-shaped object.
-  const audit = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_resolutions'").get()
-    ? db.prepare(`SELECT 1 FROM action_resolutions WHERE action_id=? AND id=?
-        AND before_status='unknown' AND after_status='success'`) : undefined;
+  // Never trust a nested receipt just because the tool returned a resolution-shaped object.
+  const audit = db.prepare(`SELECT 1 FROM action_resolutions WHERE action_id=? AND id=?
+    AND before_status='unknown' AND after_status='success'`);
   const newest = `AND (json_extract(a.result,'$.message_id') IS NOT NULL OR json_extract(a.result,'$.originalResult.message_id') IS NOT NULL)
     ORDER BY a.created_at DESC,a.rowid DESC LIMIT ?`;
   // The unique source key can verify an older message outside both the
@@ -211,7 +209,7 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
   const original = db.prepare(`SELECT rowid,* FROM events WHERE source_key=? AND kind='message'
     AND conversation_ref=? AND actor_ref=? AND at<=?`);
   const sent = db.prepare(`${receipts} AND json_extract(a.result,'$.message_id')=? LIMIT 1`);
-  const resolved = audit && db.prepare(`${receipts} AND json_extract(a.result,'$.originalResult.message_id')=?
+  const resolved = db.prepare(`${receipts} AND json_extract(a.result,'$.originalResult.message_id')=?
     AND json_extract(a.result,'$.message_id') IS NULL LIMIT 1`);
   const visible = new Map<string, Item>();
   const gallery = new DrawingLibrary(db, readSetting(db, 'galleryDirectory', ''));
@@ -238,7 +236,7 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
     if (receipt.message_id == null) {
       const resolution = receipt.resolution as Record<string, unknown> | undefined;
       if (typeof resolution?.id !== 'string' || resolution.afterStatus !== 'success'
-        || !audit?.get(String(row.id), resolution.id)) return;
+        || !audit.get(String(row.id), resolution.id)) return;
       receipt = receipt.originalResult as Record<string, unknown>;
     }
     const { message_id: id, at } = receipt;
@@ -260,7 +258,7 @@ function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncomin
         const event = original.get(`adapter:local:${accountId}:msg:${replyTo}`, chat, actor, at);
         if (event) parent = projectIncoming(event);
         else if (!row.unsafe_trigger && depth < historyLimit) {
-          const previous = sent.get(...scope, replyTo) ?? resolved?.get(...scope, replyTo);
+          const previous = sent.get(...scope, replyTo) ?? resolved.get(...scope, replyTo);
           if (previous && Number(previous.rowid) < sequence) parent = project(previous, depth + 1);
         }
       }

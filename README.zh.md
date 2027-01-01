@@ -149,13 +149,13 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
 
 Linux 用户若希望无人登录时也能启动，请在配置和构建完成后按[无人值守启动指南](docs/usage.zh.md#linux-无人值守启动)安装用户服务。
 
-> 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#升级既有安装)和[停机迁移](docs/apps.zh.md#停机迁移)。
+> 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#升级既有安装)。
 
 ## 文档
 
 - [桌面客户端指南](docs/desktop.zh.md) — 安装包、便携版、托盘常驻、代理与升级。
 - [运维与使用指南](docs/usage.zh.md) — 模型、凭据、记忆、备份、TUI 与 WebUI。
-- [应用与账号](docs/apps.zh.md) — 应用包、权限、App SDK v3 与迁移。
+- [应用与账号](docs/apps.zh.md) — 应用包、权限与 App SDK v3。
 - [外部线上生活](docs/online-life.zh.md) — RSS、YouTube、B 站、小红书、音乐、语音合成与网页工具。
 - [开源社交评测基准（Benchmark）](docs/benchmark.zh.md) — 评测模型如何参与群聊、处理记忆。
 - [路线图（Roadmap）](ROADMAP.md) · [更新日志（Changelog）](CHANGELOG.md) · [安全策略（Security）](SECURITY.md) — 项目规划、版本记录与安全边界。

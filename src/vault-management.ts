@@ -113,7 +113,7 @@ async function withProfile<T>(configPath: string, action: (p: ReturnType<typeof 
 }
 
 function stopped(database: string) {
-  try { checkDatabaseDaemonLease(database, { readOnly: true }); }
+  try { checkDatabaseDaemonLease(database); }
   catch { throw new Error('Stop the daemon and check the database before changing the credential vault.'); }
 }
 

@@ -6,10 +6,7 @@ import type { Config } from './config.js';
 import { embeddingIndexKey } from './embedding.js';
 import { developmentKinds, type DevelopmentKind } from './domain.js';
 import type { Store } from './store.js';
-import { legacyChatDelivery } from './store/conversations.js';
 import { readRestUntil, readScopeName, readSetting, watchMatchedIds } from './store/queries.js';
-import { drawingCleanupPending } from './store/drawing-files.js';
-import { pendingLegacyAppCleanup } from './store/legacy-cleanup.js';
 import { characters, claimableSql, recallableSql, restHoldsSql, transportEventSql } from './store/schema.js';
 
 export interface ScopeCapWarning {
@@ -317,15 +314,10 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   const anomalySince = now - 86_400_000;
   const counts = new Map<string, number>();
   let totalActions24h = 0;
-  // Project receipts only for legacy rows. Modern counts do not require loading Apps or inspecting arguments.
-  for (const row of db.prepare(`SELECT kind,chat_action,conversation,status,
-    CASE WHEN chat_action IS NULL AND conversation IS NOT NULL AND status='success' THEN result END AS receipt
-    FROM actions WHERE created_at >= ?`).iterate(anomalySince)) {
+  // The recorded behavior flag answers this without loading Apps or inspecting arguments.
+  for (const row of db.prepare('SELECT kind,chat_action FROM actions WHERE created_at >= ?').iterate(anomalySince)) {
     totalActions24h++;
-    const chat = row.chat_action == null
-      ? legacyChatDelivery(String(row.kind), row.conversation, row.status, row.receipt ? JSON.parse(String(row.receipt)) : undefined)
-      : row.chat_action === 1;
-    if (!chat) counts.set(String(row.kind), (counts.get(String(row.kind)) ?? 0) + 1);
+    if (row.chat_action !== 1) counts.set(String(row.kind), (counts.get(String(row.kind)) ?? 0) + 1);
   }
   const dominantNonSendTools: DominantToolAnomaly[] = [];
   for (const [kind, count] of counts) {
@@ -370,12 +362,6 @@ export function inspectHealth(config: Config, store: Store, options: HealthOptio
   if (health.state === 'retrying') warnings.push('The main model is waiting to retry.');
   if (health.state === 'budget_exhausted') warnings.push('Daily model call limit reached.');
   if (health.quarantined) warnings.push(`${health.quarantined} quarantined event(s) awaiting review.`);
-  if (drawingCleanupPending(db)) {
-    warnings.push('Legacy drawing cleanup is pending. Backups are blocked until the original files can be verified and removed.');
-  }
-  if (pendingLegacyAppCleanup(db) !== undefined) {
-    warnings.push('Legacy App cleanup is pending. Start or reload the owning Apps to finish cleanup before backing up their data.');
-  }
   for (const tool of dominantNonSendTools) {
     warnings.push(`Non-send tool ${tool.kind} accounted for ${Math.round(tool.share * 100)}% of actions in the last 24h (${tool.count}/${tool.totalActions}).`);
   }

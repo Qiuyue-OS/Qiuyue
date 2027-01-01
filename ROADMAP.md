@@ -14,7 +14,7 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 - **Conversations and people** — The workbench brings Local Chat and read-only external conversations together. The digital life and the operator can both link a contact's accounts and correct mistakes.
 
-- **Digital Life Kernel (`src/`)** — Persistent SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory with cascading `forget`, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s (on by default), and `Unknown Action Outcome` accounting with operator CLI resolution.
+- **Digital Life Kernel (`src/`)** — Persistent SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory that is revised and retired without erasing history, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s (on by default), and `Unknown Action Outcome` accounting with operator CLI resolution.
 - **Process-Isolated Management Shell** — Independent WebUI (with four selectable themes, Persimmon default), TUI, and CLI communicating over a local control socket / Windows Named Pipe ([ADR-0020](docs/adr/0020-a-management-page-apart-from-the-daemon.md)).
 - **Desktop Distribution (`desktop/`)** — Tauri v2 installers and portable bundles for Windows, macOS (Apple Silicon & Intel), and Linux with bundled Node.js 24, system tray controls, OS proxy support, and a 3-step first-run wizard ([ADR-0036](docs/adr/0036-desktop-distribution-and-managed-runtime.md)).
 - **11 Official Zero-Dependency Apps & Published SDK (`packages/`, `sdk/app-sdk/`)** — `local-chat` (dual-room memory, simulated group chats, native images, Thought X-Ray), `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `mcp-bridge`, alongside published [`@qiuyue-os/app-sdk`](https://www.npmjs.com/package/@qiuyue-os/app-sdk) on npm and the standalone [`Qiuyue-OS/qiuyue-app-template`](https://github.com/Qiuyue-OS/qiuyue-app-template) starter repository.
@@ -34,7 +34,7 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ## Exploring (Longer-Term)
 
-- **Optional Associative / Graph Retrieval Experiments** — Evaluate rebuildable associative indexes alongside local SQLite while keeping SQLite as the authoritative source of truth and preserving full cascading `forget`.
+- **Optional Associative / Graph Retrieval Experiments** — Evaluate rebuildable associative indexes alongside local SQLite while keeping SQLite as the authoritative source of truth and keeping memory revision and retirement intact.
 - **Live Audio / Voice Architecture** — Investigate streaming audio capture, barge-in interruption, and playback receipts without compromising single-attention accounting.
 - **Broader Platform & Tool Integrations** — Community-maintained chat platforms, calendar/note tools, and MCP workflows built on App SDK v3.
 

@@ -694,11 +694,11 @@ test('Discord and Telegram register messaging capabilities supporting both canon
   assert.equal(discordPosts.at(-1)!.path, '/api/v10/channels/987654321098765432/messages');
   assert.deepEqual(JSON.parse(discordPosts.at(-1)!.body), { content: 'https://example.com/dc' });
 
-  // Discord via legacy channel_id with voice mediaRef upload
+  // Discord voice mediaRef upload
   const dcVoice = parseJsonToolResult(await invokeTool.execute('d2', {
     instance: 'dc_main',
     capability: 'messaging.sendVoice',
-    payload: { channel_id: '987654321098765432', mediaRef: 'sample:voice', caption: 'Voice note' },
+    payload: { conversation: `discord:${DISCORD_ID}:channel:987654321098765432`, mediaRef: 'sample:voice', caption: 'Voice note' },
   }));
   assert.equal(dcVoice.outcome.status, 'success');
   assert.match(discordPosts.at(-1)!.contentType, /multipart\/form-data/);
@@ -714,11 +714,11 @@ test('Discord and Telegram register messaging capabilities supporting both canon
   assert.equal(tgText.outcome.status, 'success');
   assert.deepEqual(tgCalls.at(-1), { method: 'sendMessage', body: { chat_id: -100123, message_thread_id: 42, text: 'Hello topic!' } });
 
-  // Telegram via legacy chat_id
+  // Telegram link to a group
   const tgLink = parseJsonToolResult(await invokeTool.execute('t2', {
     instance: 'tg_main',
     capability: 'messaging.sendLink',
-    payload: { chat_id: -100123, url: 'https://example.com', title: 'Example' },
+    payload: { conversation: 'telegram:1000000002:group:-100123', url: 'https://example.com', title: 'Example' },
   }));
   assert.equal(tgLink.outcome.status, 'success');
   assert.deepEqual(tgCalls.at(-1), { method: 'sendMessage', body: { chat_id: -100123, text: 'Example\nhttps://example.com' } });

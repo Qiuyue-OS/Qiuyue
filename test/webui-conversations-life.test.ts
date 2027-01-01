@@ -514,7 +514,7 @@ test('pause and a backfilled message leave an existing history cursor usable', a
   assert.equal((await env.req(more)).json.items[0].text, 'Message 2');
 });
 
-test('Case 3: zero false-409 on live appends vs deterministic 409/404 on forget, config, DB swap, same-path restore', async () => {
+test('Case 3: zero false-409 on live appends vs deterministic 409/404 on config, DB swap, same-path restore', async () => {
   const env = await createEnv();
   try {
     const refA = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
@@ -560,27 +560,19 @@ test('Case 3: zero false-409 on live appends vs deterministic 409/404 on forget,
     assert.equal(page2Live.status, 200, 'live appends must NOT trigger 409');
     assert.equal(page2Live.json.revision, rev1, 'revision must stay stable on normal appends');
 
-    // (a) forgetSeq bump -> 409
-    const dbForget = new DatabaseSync(env.dbPath);
-    dbForget.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES ('forgetSeq','1')").run();
-    dbForget.close();
-    const afterForget = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(cursor1)}&revision=${encodeURIComponent(rev1)}`);
-    assert.equal(afterForget.status, 409);
-    assert.equal(afterForget.json.code, 'revision_mismatch');
-
-    // Reset forgetSeq & get a fresh cursor before backup restore test
+    // Get a fresh cursor before the restore cases.
     const fresh1 = await env.req(`/api/conversations/${keyA}/messages?limit=4`);
     assert.equal(fresh1.status, 200);
     const freshCursor = fresh1.json.nextBefore;
 
-    // (b) In-place same-path, same-ID backup restore (overwrite exact file path!)
+    // (a) In-place same-path, same-ID backup restore (overwrite exact file path!)
     rmSync(env.dbPath + '-wal', { force: true });
     rmSync(env.dbPath + '-shm', { force: true });
     copyFileSync(backupPath, env.dbPath);
     const afterInPlaceRestore = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(freshCursor)}`);
     assert.equal(afterInPlaceRestore.status, 409, 'in-place backup restore must invalidate old cursor');
 
-    // (c) Atomic rename DB swap
+    // (b) Atomic rename DB swap
     const fresh2 = await env.req(`/api/conversations/${keyA}/messages?limit=4`);
     const freshCursor2 = fresh2.json.nextBefore;
     const swapTmp = join(env.dir, 'swap.sqlite');
@@ -591,7 +583,7 @@ test('Case 3: zero false-409 on live appends vs deterministic 409/404 on forget,
     const afterSwap = await env.req(`/api/conversations/${keyA}/messages?limit=4&before=${encodeURIComponent(freshCursor2)}`);
     assert.equal(afterSwap.status, 409, 'atomic DB swap must invalidate old cursor');
 
-    // (d) Disable instance -> 404
+    // (c) Disable instance -> 404
     env.writeConfig(cfg => { cfg.apps.local_main.enabled = false; });
     const afterDisable = await env.req(`/api/conversations/${keyA}/messages?limit=4`);
     assert.equal(afterDisable.status, 404);
@@ -733,8 +725,17 @@ test('large-history bounded query plan & fast latency on 2,000+ events', async (
 
 test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous rest, outgoing voice delta_ms', async () => {
   const env = await createEnv();
+  // Stands in for the running voice-tts App; the WebUI still verifies the file it names.
+  const daemon = await serveControl(join(env.dir, 'control.sock'), request => {
+    const { id } = JSON.parse(request.args!.at(-1)!);
+    return { path: `${id.slice('voice:'.length)}.wav`, kind: 'audio', ext: 'wav' };
+  }, undefined, { configPath: env.configPath, database: env.dbPath });
+  const stopDaemon = async () => {
+    if (!daemon.listening) return;
+    daemon.closeClients();
+    await new Promise<void>(resolve => daemon.close(() => resolve()));
+  };
   try {
-    // Enable voice-tts static manifest so authorized voice URLs resolve via legacy fallback in temp dir.
     const voiceDir = join(env.dir, 'apps', 'voice-tts');
     mkdirSync(voiceDir, { recursive: true });
     installStaticPackageApp(join(env.dir, 'apps'), 'voice-tts');
@@ -864,7 +865,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
       ['rest:w:auto-done', idAutoEventEdit, idAuto],
       `unexpected life-feed items: ${JSON.stringify(feedIds)}`,
     );
-    assert.deepEqual(feed.json.items[0].provenance.triggerKinds, ['life_wake']);
+    assert.deepEqual(feed.json.items[0].provenance, { verified: true });
 
     // Assert Bug 3 on /api/conversations/:key/messages
     const mainKey = encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main']);
@@ -889,7 +890,12 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
     assert.equal(otherMsgs.status, 200);
     assert.equal(otherMsgs.json.items.length, 1);
     assert.equal(otherMsgs.json.items[0].media.length, 0);
+
+    // With the daemon stopped, a clip still plays from the Voice TTS library on disk.
+    await stopDaemon();
+    assert.equal((await env.req(voiceItems[0].media[0].url)).status, 200);
   } finally {
+    await stopDaemon();
     await env.close();
   }
 });
@@ -1066,7 +1072,7 @@ test('untitled external DM peer name resolution & pre-pagination q search across
   }
 });
 
-test('autonomous reading provenance aligned with 87b333ab ToolRuntime.record & cards.ts', async () => {
+test('autonomous reading provenance aligned with ToolRuntime.record & cards.ts', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1092,11 +1098,15 @@ test('autonomous reading provenance aligned with 87b333ab ToolRuntime.record & c
         VALUES (?, ?, ?, ?, '{}', ?, ?, ?, 0, NULL, ?, NULL, 0)
       `).run(
         opts.id, opts.key, opts.kind ?? 'app:web-reader:reading', opts.at,
-        JSON.stringify(opts.payload), opts.status ?? 'processed', opts.at, opts.conversation ?? null,
+        // A record made while living her own life carries the reader's activity summary.
+        JSON.stringify('lifeOnly' in opts.payload
+          ? { ...opts.payload, activity: { kind: 'reading', firstPage: true, title: (opts.payload.result as { title: string }).title } }
+          : opts.payload),
+        opts.status ?? 'processed', opts.at, opts.conversation ?? null,
       );
     };
 
-    // Positive 1: exact 87b333ab ToolRuntime.record shape (from reader-probe.log)
+    // Positive 1: a first page as ToolRuntime.record stores it
     insertReading({
       id: 'e:read-ok-lifeonly', key: 'tool:ok-1', at: 2100,
       payload: { lifeOnly: true, result: { title: 'Autonomous reading', offset: 0, totalChars: 1999, url: 'https://example.test/article?token=SECRET_Q' } },
@@ -1109,11 +1119,12 @@ test('autonomous reading provenance aligned with 87b333ab ToolRuntime.record & c
     });
     db.prepare("INSERT INTO event_derivations(derived_id, origin_id) VALUES ('e:read-ok-deriv', 'e:life-wake')").run();
 
-    // Positive 3: URL query params / secrets inside title are scrubbed
+    // Positive 3: URL query params / secrets inside a linked record's title are scrubbed
     insertReading({
       id: 'e:read-scrub', key: 'tool:ok-3', at: 2300,
-      payload: { lifeOnly: true, result: { title: 'Note https://example.test/x?token=TOP_SECRET sk-synthetic-secret-value-999', offset: 0, totalChars: 500 } },
+      payload: { result: { title: 'Note https://example.test/x?token=TOP_SECRET sk-synthetic-secret-value-999' } },
     });
+    db.prepare("INSERT INTO event_derivations(derived_id, origin_id) VALUES ('e:read-scrub', 'e:life-wake')").run();
 
     // Negative 1: chat-commanded (lifeOnly=false)
     insertReading({
@@ -1197,7 +1208,7 @@ test('autonomous reading provenance aligned with 87b333ab ToolRuntime.record & c
   }
 });
 
-test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after forget; selfReceipt diary preserved', async () => {
+test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after deletion; selfReceipt diary preserved', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1274,19 +1285,12 @@ test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after forget;
       assert.deepEqual(art.json.items.map((x: any) => x.id), [idSelfEdit, idSelf], `${stage}: only autonomous art must pass`);
     };
 
-    await checkFeed('before-forget');
-    const p1 = await env.req('/api/life-feed?category=all&limit=2');
-    assert.equal(p1.status, 200);
+    await checkFeed('before-deletion');
 
-    // Simulate Store.forget deleting the private chat message and bumping forgetSeq.
-    const dbForget = new DatabaseSync(env.dbPath);
-    dbForget.prepare("DELETE FROM events WHERE id='e:p1-msg'").run();
-    dbForget.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES ('forgetSeq','1')").run();
-    dbForget.close();
-
-    const stale = await env.req(`/api/life-feed?category=all&limit=2&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`);
-    assert.equal(stale.status, 409);
-    await checkFeed('after-forget');
+    const dbDelete = new DatabaseSync(env.dbPath);
+    dbDelete.prepare("DELETE FROM events WHERE id='e:p1-msg'").run();
+    dbDelete.close();
+    await checkFeed('after-deletion');
   } finally {
     await env.close();
   }
@@ -1604,7 +1608,7 @@ test('quoted local text stays scoped, redacted and limited to eligible send rece
   }
 });
 
-test('cross-page echo dedup, on-demand cross-page quotes, edited latest version & cross-chat non-binding', async () => {
+test('cross-page echo dedup, on-demand cross-page quotes and the edited latest version', async () => {
   const env = await createEnv();
   try {
     env.writeConfig(cfg => {
@@ -2043,11 +2047,10 @@ test('QQ group pictures and avatars are available as same-origin conversation im
     assert.doesNotMatch(JSON.stringify(expired.json), /SYNTHETIC/);
     onFetch = () => {
       const writer = new DatabaseSync(env.dbPath);
-      writer.exec("DELETE FROM events WHERE id='e:photo'; INSERT OR REPLACE INTO settings(key,value) VALUES ('forgetSeq','1')");
+      writer.exec("DELETE FROM events WHERE id='e:photo'");
       writer.close();
     };
     assert.equal((await env.req(peer.media[0].url)).status, 404);
-    assert.equal((await env.req(peer.avatarUrl)).status, 404);
     assert.equal(requests.length, 7);
   } finally {
     await env.close();
@@ -2242,7 +2245,7 @@ test('expired projected images refresh once through the bound read-only App, wit
   const stored = 'https://gchat.qpic.cn/pic?sig=old';
   const fresh = 'https://gchat.qpic.cn/pic?sig=fresh';
   let returned = fresh;
-  let forget = false;
+  let deleted = false;
   let requests = 0;
   const calls: string[][] = [];
   const env = await createEnv({ async fetchConversationImage(url, options) {
@@ -2256,7 +2259,7 @@ test('expired projected images refresh once through the bound read-only App, wit
   const server = await serveControl(join(env.dir, 'control.sock'), request => {
     if (request.args[0] !== 'apps' || request.args[1] !== 'manage') return {};
     calls.push(request.args);
-    if (forget) db.exec("DELETE FROM events WHERE id='e:stale'");
+    if (deleted) db.exec("DELETE FROM events WHERE id='e:stale'");
     return { url: returned };
   }, undefined, { configPath: env.configPath, database: env.dbPath });
   try {
@@ -2284,7 +2287,7 @@ test('expired projected images refresh once through the bound read-only App, wit
     assert.equal((await env.req(url)).status, 404);
     assert.equal(requests, 3);
     returned = fresh;
-    forget = true;
+    deleted = true;
     assert.equal((await env.req(url)).status, 404);
     assert.equal(requests, 4);
   } finally {

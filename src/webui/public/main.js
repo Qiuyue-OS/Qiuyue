@@ -10,20 +10,12 @@ import { setIdentityName } from './feed-model.js';
 import { Icon } from './icons.js';
 import { awaitingLifeStartup, openLifeAtLaunch, rememberSetupLanguage, setupLanguage, shouldOpenSetup, verifyLocalChatView } from './setup-flow.js';
 import { OnboardingWizard } from './onboarding-wizard.js';
-import { AppViewModal, buildLocalChatInstance } from './pages/apps.js';
+import { buildLocalChatInstance } from './pages/apps.js';
 import { ConfigPage } from './pages/config.js';
 import { VaultPanel } from './vault.js';
 import { LifeCompanion } from './chat/companion.js';
 import { useConversationDrafts } from './pages/conversations.js';
 import { groups, parseRoute } from './routes.js';
-
-function readRoute() {
-  const route = parseRoute(location.hash);
-  if (route.replace) {
-    try { history.replaceState(null, '', route.replace); } catch { /* The alias still works. */ }
-  }
-  return route;
-}
 
 const [daily, ...management] = groups;
 const dailyPages = daily.items.filter(page => !page.utilityHref);
@@ -222,7 +214,7 @@ function PageBoundary({ children }) {
 }
 
 export function App({ initial }) {
-  const [route, setRoute] = useState(readRoute);
+  const [route, setRoute] = useState(() => parseRoute(location.hash));
   const current = route.page;
   const lastDaily = useRef('#/now');
   const compactNav = useMediaQuery('(max-width: 980px)');
@@ -232,14 +224,13 @@ export function App({ initial }) {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const live = useLive();
-  const draftSession = useConversationDrafts(overview, live, accessLost);
+  const draftSession = useConversationDrafts(overview, accessLost);
   const person = useRef(null);
   const showPerson = ref => {
     person.current = { ref, session: draftSession.id };
     location.hash = '#/memories/people';
   };
   const [restartOpen, setRestartOpen] = useState(false);
-  const [localChatOpen, setLocalChatOpen] = useState(false);
 
   const focusHeading = useRef(false);
   useLayoutEffect(() => {
@@ -255,7 +246,7 @@ export function App({ initial }) {
   useLayoutEffect(() => {
     let previous = location.hash;
     const change = async () => {
-      const next = readRoute();
+      const next = parseRoute(location.hash);
       const target = location.hash;
       const switchingView = current.id === 'apps' && (route.subtab !== next.subtab || route.detail !== next.detail)
         && [route.subtab, next.subtab].some(tab => tab === 'library' || tab?.startsWith('view:'));
@@ -269,8 +260,6 @@ export function App({ initial }) {
           history.replaceState(null, '', previous || '#/overview');
           return;
         }
-        // A subtab history change leaves the in-place chat and its draft mounted.
-        setLocalChatOpen(false);
         window.scrollTo?.(0, 0);
       }
       if (next.page.id !== 'memories' || next.subtab !== 'people') person.current = null;
@@ -344,9 +333,6 @@ export function App({ initial }) {
   const pending = overview.daemon.running && overview.daemon.changed.length > 0;
   const desktop = overview.desktop;
   const localChatInstance = buildLocalChatInstance(overview.onboarding);
-  const openLocalChat = () => {
-    if (localChatInstance && state.ready) setLocalChatOpen(true);
-  };
   const panelLabel = overview.identityName || t('Qiuyue OS', '秋月 OS');
   const restartTitle = pending ? pendingRestartTitle(overview.daemon.changed, Boolean(overview.service)) : '';
   const handlePendingRestart = () => {
@@ -374,7 +360,7 @@ export function App({ initial }) {
       <header class="topbar">
         <div class="row panel-identity">
           <${ResidentIdentity} name=${panelLabel} showIcon=${!accessLost && overview.config.valid}
-            dbId=${overview.forgetRevision?.dbId} state=${state} admin=${admin} />
+            dbId=${overview.databaseId} state=${state} admin=${admin} />
           ${state.liveNotice ? html`<span class="live-notice" role="status" title=${state.liveNotice.title} aria-label=${state.liveNotice.label}>
             <${Icon} name="alert" />
             <span class="live-notice-text">${state.liveNotice.label}</span>
@@ -431,22 +417,12 @@ export function App({ initial }) {
               live=${live}
               refresh=${refresh}
               subtab=${route.subtab}
-              onOpenLocalChat=${openLocalChat}
             />
           <//>
         <//>
       </main>
       ${admin && html`<${ManagementFooter} desktop=${desktop} />`}
     </div>
-    ${localChatOpen && localChatInstance && !accessLost ? html`<${AppViewModal}
-      key=${JSON.stringify([overview.config.hash, overview.forgetRevision?.dbId, localChatInstance.accountId])}
-      stale=${Boolean(error)}
-      instance=${localChatInstance}
-      overview=${overview}
-      live=${live}
-      refresh=${refresh}
-      onClose=${() => setLocalChatOpen(false)}
-    />` : null}
     ${restartOpen && overview.service && overview.daemon.running ? html`<${ServiceActionModal}
       action="restart"
       overview=${overview}

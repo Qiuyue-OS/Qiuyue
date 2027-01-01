@@ -5,7 +5,6 @@ import { createServer, createConnection, type Server, type Socket } from 'node:n
 import { existsSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { controlEndpoint, isNamedPipe, sameConfigPath, setPrivateMode } from './platform-io.js';
-import { retryDrawingCleanup } from './store/drawing-files.js';
 import { Store, entryTitle } from './store.js';
 import { redactStatusActions } from './store/conversations.js';
 import { Credentials, redactionSecrets } from './credentials.js';
@@ -17,7 +16,7 @@ import type { DisplayCursor, Monitor } from './monitor.js';
 import { createBackup } from './backup.js';
 import { databaseHealthFailure, inspectHealth, type HealthAppInstanceSummary } from './health.js';
 
-export interface ControlRequest { args: string[]; identify?: boolean; yes?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
+export interface ControlRequest { args: string[]; identify?: boolean; cursor?: DisplayCursor; operator?: 'cli' | 'webui' }
 export interface ControlContext {
   config?: Config;
   configPath?: string;
@@ -87,15 +86,7 @@ function handleActions(store: Store, request: ControlRequest, context?: ControlC
   }, secrets);
 }
 
-function rejectObsoleteMemoryCommand(request: ControlRequest) {
-  if (request.args[0] === 'memory' && request.args[1] === 'forget') {
-    throw new Error(ui('Permanent forgetting has been removed. Use memory weaken or memory retire to keep history.',
-      '已移除永久遗忘。可用 memory weaken 淡化或 memory retire 停用记忆，历史记录会保留。'));
-  }
-}
-
 export function handleControl(store: Store, request: ControlRequest, runtime?: LifeRuntime, apps?: { request(args: string[]): unknown }, context?: ControlContext): unknown {
-  rejectObsoleteMemoryCommand(request);
   const [command, sub, ...rest] = request.args;
   if (command === 'shutdown') {
     if (!context?.requestShutdown) throw new Error('Shutdown requires a running daemon.');
@@ -321,7 +312,6 @@ export function daemonStatus(socket: string, profile?: ControlProfile) {
 
 /** Ask the daemon, or with none running, answer from the database under the daemon lease as the daemon would. */
 export async function requestControl(config: Config, request: ControlRequest, configPath?: string, beforeOffline?: () => Promise<void>): Promise<unknown> {
-  rejectObsoleteMemoryCommand(request);
   try { return await callControl(config.socket, request, configPath ? { configPath, database: config.database } : undefined); }
   catch (error) { if (!['ENOENT', 'ECONNREFUSED'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error; }
   // Only a life that already exists answers: opening the store would otherwise create one and use up its first-start settings.
@@ -334,7 +324,6 @@ export async function requestControl(config: Config, request: ControlRequest, co
     store = new Store(config.database, config.life.enabled, config.timeZone, config.memory.fading);
     const release = store.acquireDaemon();
     try {
-      retryDrawingCleanup(store.db);
       return handleControl(store, request, undefined, undefined, { config, ...(configPath ? { configPath } : {}) });
     } finally { release(); }
   } catch (error) {

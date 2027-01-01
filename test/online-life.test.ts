@@ -13,6 +13,8 @@ import { bilibiliReference } from '../packages/bilibili/index.js';
 import { xiaohongshuReference, xiaohongshuShareLink } from '../packages/xiaohongshu/index.js';
 import { PlatformNetwork, ReadingHistory, canShareInChat, chatShareTarget, networkDefaults, type AppStorage } from '../packages/online-reading/index.js';
 import { AppHost } from '../src/app-host.js';
+import type { AppInspector } from '../src/app-sdk.js';
+import { conversationRef } from '../src/identity.js';
 import { AppManager, type AppInstanceConfig } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
 import { createMockQqRegistration } from './mock-qq-app.js';
@@ -29,6 +31,8 @@ import {
 
 const QQ_MAIN_ID = '1000000001';
 const QQ_ALT_ID = '1000000002';
+const group = (id: number, account = QQ_MAIN_ID) => `qq:${account}:group:${id}`;
+const friend = (id: number) => `qq:${QQ_MAIN_ID}:private:${id}`;
 const video = 'BV1xx411c7mD', note = '64f1a2b3c4d5e6f7a8b9c0d1';
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 function fastClock(t: TestContext) { let now = Date.now(); t.mock.method(Date, 'now', () => now += 2000); return (ms: number) => { now += ms; }; }
@@ -478,12 +482,8 @@ test('a Bilibili reading holds its video, found afresh as one MP4 when watched, 
     const playurl = transport.requests.find(r => r.url.pathname === '/x/player/wbi/playurl')!;
     assert.deepEqual(['bvid', 'cid', 'qn', 'fnval', 'platform'].map(key => playurl.url.searchParams.get(key)), [video, '102', '16', '1', 'html5']);
     assert.ok(playurl.url.searchParams.has('w_rid'));
-    // A reading recorded before its part's cid was kept finds the cid among the video's parts.
-    const older = h.store.receive({ key: 'older-reading', kind: 'app:bili_main:reading', at: Date.now(), text: '', payload: { result: { id: video, part: 1, durationSeconds: 200 } } }, true)!;
-    const views = transport.requests.filter(r => r.url.pathname === '/x/web-interface/wbi/view').length;
-    await h.host.media(older)[0]!.locate!();
-    assert.equal(transport.requests.filter(r => r.url.pathname === '/x/web-interface/wbi/view').length, views + 1);
-    assert.equal(transport.requests.findLast(r => r.url.pathname === '/x/player/wbi/playurl')!.url.searchParams.get('cid'), '101');
+    const partless = h.store.receive({ key: 'reading-without-cid', kind: 'app:bili_main:reading', at: Date.now(), text: '', payload: { result: { id: video, part: 1, durationSeconds: 200 } } }, true)!;
+    assert.deepEqual(h.host.media(partless), [], 'a reading that names no part of the video holds none');
     // Only Bilibili's own video hosts are taken, and only what this instance recorded is its to describe.
     transport.state.videoUrl = 'https://evil.example/clouds.mp4';
     await assert.rejects(media[0]!.locate!(), /Unexpected video host/);
@@ -896,8 +896,8 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
 
   assert.ok(tool('bili_main__share'));
   assert.ok(!f.reviewTools.current().some(item => item.name === 'bili_main__share'));
-  assert.equal(f.host.chatTarget('bili_main__share', { input: video, group_id: 100 }), `qq:${QQ_MAIN_ID}:group:100`);
-  assert.equal(f.host.chatTarget('bili_main__share', { input: video, group_id: 100 }, true), `qq:${QQ_MAIN_ID}:group:100`);
+  assert.equal(f.host.chatTarget('bili_main__share', { input: video, conversation: group(100) }), `qq:${QQ_MAIN_ID}:group:100`);
+  assert.equal(f.host.chatTarget('bili_main__share', { input: video, conversation: group(100) }, true), `qq:${QQ_MAIN_ID}:group:100`);
 
   // Read once so aid, title, and cover are cached locally.
   await run('bili_main__read', { input: video });
@@ -905,7 +905,7 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
 
   // Unpatched SnowLuma (missing qqdocurl) and unsigned cards fail before sending (status=failed).
   arkMode = 'unpatched';
-  await assert.rejects(run('bili_main__share', { input: video, group_id: 100 }), (error: Error) => {
+  await assert.rejects(run('bili_main__share', { input: video, conversation: group(100) }), (error: Error) => {
     assert.match(error.message, /without qqdocurl/);
     assert.doesNotMatch(error.message, /inspect_actions/);
     return true;
@@ -913,15 +913,15 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
   assert.equal(qqCalls.filter(c => c.action === 'send_group_msg').length, 0);
   assert.equal(f.store.actions().at(-1)?.status, 'failed');
   arkMode = 'unsigned';
-  await assert.rejects(run('bili_main__share', { input: video, group_id: 100 }), /signature token/);
+  await assert.rejects(run('bili_main__share', { input: video, conversation: group(100) }), /signature token/);
   assert.equal(qqCalls.filter(c => c.action === 'send_group_msg').length, 0);
   assert.equal(f.store.actions().at(-1)?.status, 'failed');
   assert.equal(transport.requests.length, biliRequestsAfterRead, 'cached aid and cover avoid extra Bilibili HTTP reads');
 
   // Patched SnowLuma sends the signed json card and records one conversation-scoped action.
   arkMode = 'patched';
-  const shared = await run('bili_main__share', { input: video, group_id: 100 });
-  assert.equal(shared.outcome, 'success'); assert.equal(shared.id, video); assert.equal(shared.group_id, 100);
+  const shared = await run('bili_main__share', { input: video, conversation: group(100) });
+  assert.equal(shared.outcome, 'success'); assert.equal(shared.id, video); assert.equal(shared.conversation, group(100));
   assert.equal(shared.message_id, -101); assert.equal(transport.requests.length, biliRequestsAfterRead);
   const arkCall = qqCalls.filter(c => c.action === 'get_mini_app_ark').at(-1)!;
   assert.deepEqual(arkCall.args, {
@@ -939,20 +939,20 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
   assert.equal(f.store.sentMessage(-101, { platform: 'qq', accountId: QQ_MAIN_ID }), true);
 
   // A short b23.tv link with ?p=2 routes to private chat and keeps the part in web_url.
-  const privateShare = await run('bili_main__share', { input: 'https://b23.tv/abc123', user_id: 7 });
-  assert.equal(privateShare.user_id, 7); assert.equal(privateShare.url, `https://www.bilibili.com/video/${video}?p=2`);
+  const privateShare = await run('bili_main__share', { input: 'https://b23.tv/abc123', conversation: friend(7) });
+  assert.equal(privateShare.conversation, friend(7)); assert.equal(privateShare.url, `https://www.bilibili.com/video/${video}?p=2`);
   assert.equal(f.store.actions().find(item => item.id === privateShare.actionId)?.conversation, `qq:${QQ_MAIN_ID}:private:7`);
 
   // A lost send receipt leaves an unknown outcome and prevents repeating get_mini_app_ark or send.
   loseSend = true;
-  await assert.rejects(run('bili_main__share', { input: video, group_id: 200 }), /"outcome":"unknown"/);
+  await assert.rejects(run('bili_main__share', { input: video, conversation: group(200) }), /"outcome":"unknown"/);
   const callsBeforeRetry = qqCalls.length;
-  await assert.rejects(run('bili_main__share', { input: video, group_id: 200 }), /"reused":true/);
+  await assert.rejects(run('bili_main__share', { input: video, conversation: group(200) }), /"reused":true/);
   assert.equal(qqCalls.length, callsBeforeRetry);
   loseSend = false;
 
   // Input validation.
-  await assert.rejects(run('bili_main__share', { input: video, group_id: 100, user_id: 7 }), /exactly one/);
+  await assert.rejects(run('bili_main__share', { input: video }), /Invalid arguments/);
 
   // Operator permission boundaries on qq_main.
   const noPrivate = await createBrainFixture(t, 'bilibili', transport.fetcher, {
@@ -970,7 +970,7 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
   noPrivate.brain.thought.lifeOnly = false;
   const npShare = noPrivate.tools.current().find(item => item.name === 'bili_main__share')!;
   assert.ok(npShare);
-  await assert.rejects(npShare.execute('np', { input: video, user_id: 8 }), /send_private_msg/);
+  await assert.rejects(npShare.execute('np', { input: video, conversation: friend(8) }), /send_private_msg/);
 
   const noArkCalls: { action: string; args: Record<string, unknown> }[] = [];
   const noArk = await createBrainFixture(t, 'bilibili', transport.fetcher, {
@@ -991,7 +991,7 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
   noArk.brain.thought.lifeOnly = false;
   const noArkShare = noArk.tools.current().find(item => item.name === 'bili_main__share')!;
   assert.ok(noArkShare, 'share stays available and falls back to plain canonical link when get_mini_app_ark is denied');
-  await noArkShare.execute('no-ark', { input: video, group_id: 100 });
+  await noArkShare.execute('no-ark', { input: video, conversation: group(100) });
   assert.deepEqual(noArkCalls.map(c => c.action), ['send_group_msg']);
   assert.deepEqual(noArkCalls[0]!.args.message, [{ type: 'text', data: { text: `https://www.bilibili.com/video/${video}` } }]);
 
@@ -1014,7 +1014,7 @@ test('Bilibili card sharing uses cached aid, validates patched get_mini_app_ark 
   );
 });
 
-test('Bilibili card sharing requires explicit instance when multiple QQ app instances are eligible', async t => {
+test('Bilibili card sharing goes through the QQ account the conversation names, and asks for an instance when it names none', async t => {
   fastClock(t);
   const transport = biliTransport();
   const sentTo: string[] = [];
@@ -1043,17 +1043,14 @@ test('Bilibili card sharing requires explicit instance when multiple QQ app inst
   });
   f.brain.thought.lifeOnly = false;
   const share = (args: Record<string, unknown>) => f.tools.current().find(item => item.name === 'bili_main__share')!.execute('test', args);
-  await assert.rejects(share({ input: video, group_id: 100 }), /Multiple QQ app instances/);
-  const response = await share({ input: video, group_id: 100, instance: 'qq_alt' });
+  await assert.rejects(share({ input: video, conversation: '100' }), /Multiple chat app instances/);
+  await assert.rejects(share({ input: video, conversation: group(100), instance: 'qq_alt' }), /does not match/);
+  const response = await share({ input: video, conversation: group(100, QQ_ALT_ID) });
   const result = JSON.parse((response.content[0] as { text: string }).text);
   assert.equal(result.instance, 'qq_alt');
   assert.deepEqual(sentTo, ['qq_alt']);
-  assert.equal(f.store.actions().find(item => item.id === result.actionId)?.conversation, `qq:${QQ_ALT_ID}:group:100`);
-
-  // A canonical address already names the account, even with a pre-capability QQ App.
-  const conversation = `qq:${QQ_MAIN_ID}:group:100`;
-  await assert.rejects(share({ input: video, conversation, instance: 'qq_alt' }), /not available|does not match/);
-  await share({ input: video, conversation });
+  assert.equal(f.store.actions().find(item => item.id === result.actionId)?.conversation, group(100, QQ_ALT_ID));
+  await share({ input: video, conversation: group(100) });
   assert.deepEqual(sentTo, ['qq_alt', 'qq_main']);
 });
 
@@ -1082,16 +1079,16 @@ test('Xiaohongshu sharing sends the note link alone in one QQ message, with the 
 
   assert.ok(tool('xhs_main__share'));
   assert.ok(!f.reviewTools.current().some(item => item.name === 'xhs_main__share'));
-  assert.equal(f.host.chatTarget('xhs_main__share', { id: note, group_id: 100 }), `qq:${QQ_MAIN_ID}:group:100`);
+  assert.equal(f.host.chatTarget('xhs_main__share', { id: note, conversation: group(100) }), `qq:${QQ_MAIN_ID}:group:100`);
   assert.ok(activities().some(item => item.tools.includes('xhs_main__share')));
 
   // Without the access token the link would not open for anyone, so nothing is sent.
-  await assert.rejects(run('xhs_main__share', { id: note, group_id: 100 }), /access token/);
+  await assert.rejects(run('xhs_main__share', { id: note, conversation: group(100) }), /access token/);
   assert.equal(sends().length, 0);
 
   await run('xhs_main__browse');
   const requestsAfterBrowse = transport.requests.length;
-  const shared = await run('xhs_main__share', { id: note, group_id: 100 });
+  const shared = await run('xhs_main__share', { id: note, conversation: group(100) });
   const link = xiaohongshuShareLink(note, 'note-access-token');
   assert.equal(shared.outcome, 'success'); assert.equal(shared.url, link); assert.equal(shared.title, 'Cloud painting');
   assert.equal(shared.message_id, -101); assert.equal(transport.requests.length, requestsAfterBrowse, 'sharing asks nothing of Xiaohongshu');
@@ -1102,21 +1099,21 @@ test('Xiaohongshu sharing sends the note link alone in one QQ message, with the 
   assert.equal(f.store.sentMessage(-101, { platform: 'qq', accountId: QQ_MAIN_ID }), true);
 
   // A note URL that carries its token is shared with that token.
-  const privateShare = await run('xhs_main__share', { id: `https://www.xiaohongshu.com/explore/${note}?xsec_token=from-link`, user_id: 7 });
+  const privateShare = await run('xhs_main__share', { id: `https://www.xiaohongshu.com/explore/${note}?xsec_token=from-link`, conversation: friend(7) });
   assert.equal(privateShare.url, xiaohongshuShareLink(note, 'from-link'));
   assert.equal(f.store.actions().find(item => item.id === privateShare.actionId)?.conversation, `qq:${QQ_MAIN_ID}:private:7`);
 
   // A lost receipt leaves an unknown outcome, and the share is not sent again.
   loseSend = true;
-  await assert.rejects(run('xhs_main__share', { id: note, group_id: 200 }), /"outcome":"unknown"/);
+  await assert.rejects(run('xhs_main__share', { id: note, conversation: group(200) }), /"outcome":"unknown"/);
   const sendsBeforeRetry = sends().length;
-  await assert.rejects(run('xhs_main__share', { id: note, group_id: 200 }), /"reused":true/);
+  await assert.rejects(run('xhs_main__share', { id: note, conversation: group(200) }), /"reused":true/);
   assert.equal(sends().length, sendsBeforeRetry);
   loseSend = false;
 
-  await assert.rejects(run('xhs_main__share', { id: note, group_id: 100, user_id: 7 }), /exactly one/);
+  await assert.rejects(run('xhs_main__share', { id: note }), /Invalid arguments/);
   // A valid xhslink.com short link resolves safely and carries its resolved token + xsec_source into the shared link.
-  const shortShare = await run('xhs_main__share', { id: 'https://xhslink.com/a/abc', user_id: 9 });
+  const shortShare = await run('xhs_main__share', { id: 'https://xhslink.com/a/abc', conversation: friend(9) });
   assert.equal(shortShare.url, xiaohongshuShareLink(note, 'short-link-token', 'app_share'));
   assert.equal(new Headers(transport.requests.find(r => r.url.hostname === 'xhslink.com')!.init?.headers).get('authorization'), null);
 
@@ -1136,7 +1133,7 @@ test('Xiaohongshu sharing sends the note link alone in one QQ message, with the 
   noPrivate.brain.thought.lifeOnly = false;
   const npShare = noPrivate.tools.current().find(item => item.name === 'xhs_main__share')!;
   assert.ok(npShare);
-  await assert.rejects(npShare.execute('np', { id: note, user_id: 8 }), /send_private_msg/);
+  await assert.rejects(npShare.execute('np', { id: `https://www.xiaohongshu.com/explore/${note}?xsec_token=from-link`, conversation: friend(8) }), /send_private_msg/);
 
   const noSend = await createBrainFixture(t, 'xiaohongshu', transport.fetcher, {
     qqExecute: qqExec,
@@ -1244,45 +1241,40 @@ test('Bilibili following reads subscriptions feed with cursor pagination and req
   } finally { guest.store.close(); }
 });
 
-test('chatShareTarget resolves Discord, Telegram (including forum threads), and QQ targets with strict validation', () => {
-  const inspector = {
-    list: (filter?: { platform?: string; appId?: string }) => {
-      const all = [
-        { instanceId: 'discord_main', appId: 'discord', platform: 'discord', accountId: '1234567890123456789' },
-        { instanceId: 'telegram_main', appId: 'telegram', platform: 'telegram', accountId: '1000000002' },
-        { instanceId: 'qq_main', appId: 'snowluma', platform: 'qq', accountId: '1000000001' },
-      ];
-      return all.filter(item => (!filter?.platform || item.platform === filter.platform) && (!filter?.appId || item.appId === filter.appId));
-    },
-    allowed: (_instanceId: string, operation: string) => ['createMessage', 'sendMessage', 'send_group_msg'].includes(operation),
-    // What the sending App knows about a chat: one Discord ID is a DM, one Telegram alias is a channel it has seen.
-    chatTarget: (instance: string, _operation: string, args: Record<string, unknown>) =>
-      args.channel_id === '876543210987654321' ? { instance, type: 'private' as const, id: '876543210987654321' }
-        : args.chat_id === '@clouds' ? { instance, type: 'channel' as const, id: '-100987' }
-          : undefined,
+test('chatShareTarget resolves a conversation through the chat App providing the capability, with strict validation', () => {
+  const chatApps = [
+    { instanceId: 'discord_main', appId: 'discord', platform: 'discord', accountId: '1234567890123456789' },
+    { instanceId: 'telegram_main', appId: 'telegram', platform: 'telegram', accountId: '1000000002' },
+  ];
+  const dm = 'discord:1234567890123456789:channel:876543210987654321';
+  const channel = 'discord:1234567890123456789:channel:987654321098765432';
+  const topic = conversationRef({ platform: 'telegram', accountId: '1000000002' }, 'thread', '-100123/17');
+  const inspector: AppInspector = {
+    list: () => chatApps,
+    allowed: () => true,
+    chatTarget: () => undefined,
+    providers: capability => chatApps.map(app => ({ ...app, capability })),
+    // What the sending App knows about a chat: one Discord channel ID is a DM.
+    capabilityTarget: (instance, _capability, args) => args.conversation === dm ? { instance, type: 'private', id: '876543210987654321' } : undefined,
   };
   assert.equal(canShareInChat(inspector), true);
 
-  // The sending App's own answer wins over what a bare ID suggests, so policy and the action record see the real chat.
-  assert.deepEqual(chatShareTarget(inspector, { channel_id: '876543210987654321' }).chat, { instance: 'discord_main', type: 'private', id: '876543210987654321' });
-  assert.deepEqual(chatShareTarget(inspector, { chat_id: '@clouds' }).chat, { instance: 'telegram_main', type: 'channel', id: '-100987' });
+  // The sending App's own answer wins over what the reference suggests, so policy and the action record see the real chat.
+  assert.deepEqual(chatShareTarget(inspector, { conversation: dm }).chat, { instance: 'discord_main', type: 'private', id: '876543210987654321' });
 
-  const dc = chatShareTarget(inspector, { channel_id: '987654321098765432' });
+  const dc = chatShareTarget(inspector, { conversation: channel });
   assert.equal(dc.platform, 'discord');
-  assert.equal(dc.operation, 'createMessage');
+  assert.deepEqual(dc.target, { conversation: channel });
   assert.deepEqual(dc.chat, { instance: 'discord_main', type: 'channel', id: '987654321098765432' });
-  assert.deepEqual(dc.formatTextPayload('https://example.com'), { channel_id: '987654321098765432', content: 'https://example.com' });
   assert.equal(dc.extractMessageId({ id: '555555555555555555' }), '555555555555555555');
 
-  const tg = chatShareTarget(inspector, { chat_id: -100123, message_thread_id: 17 });
+  const tg = chatShareTarget(inspector, { conversation: topic });
   assert.equal(tg.platform, 'telegram');
-  assert.equal(tg.operation, 'sendMessage');
   assert.deepEqual(tg.chat, { instance: 'telegram_main', type: 'thread', id: '-100123/17' });
-  assert.deepEqual(tg.formatTextPayload('https://example.com'), { chat_id: -100123, message_thread_id: 17, text: 'https://example.com' });
   assert.equal(tg.extractMessageId({ message_id: 42 }), 42);
 
-  assert.throws(() => chatShareTarget(inspector, { channel_id: '987654321098765432', message_thread_id: 1 }), /message_thread_id/);
-  assert.throws(() => chatShareTarget(inspector, { channel_id: '987654321098765432', chat_id: 1 }), /exactly one/);
-  assert.throws(() => chatShareTarget(inspector, { platform: 'qq', channel_id: '987654321098765432' }), /conflicts with platform/);
-  assert.throws(() => chatShareTarget(inspector, { user_id: 7 }), /send_private_msg/);
+  assert.throws(() => chatShareTarget(inspector, { conversation: ' ' }), /must not be blank/);
+  assert.throws(() => chatShareTarget(inspector, { platform: 'qq', conversation: channel }), /conflicts with platform/);
+  assert.throws(() => chatShareTarget(inspector, { instance: 'telegram_main', conversation: channel }), /does not match app instance/);
+  assert.throws(() => chatShareTarget(inspector, { conversation: 'qq:1000000001:private:7' }), /No chat app instance providing messaging\.sendLink/);
 });

@@ -59,7 +59,7 @@ function PersonaFile({ identityName, refresh }) {
   </div>`;
 }
 
-export function PersonaPage({ subtab, detail, live, overview, refresh }) {
+export function PersonaPage({ subtab, detail, overview, refresh }) {
   const [tab, setTab] = useSection('persona', subtab, ['file', 'prompt']);
   return html`
     <${PageHeader} title=${t('Persona & prompt', '人格与提示词')}>
@@ -70,5 +70,5 @@ export function PersonaPage({ subtab, detail, live, overview, refresh }) {
       ['prompt', t('Behavior', '行为偏好')],
     ]} />
     <div hidden=${tab !== 'file'}><${PersonaFile} refresh=${refresh} identityName=${overview?.identityName} /></div>
-    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} live=${live} overview=${overview} /></div>`;
+    <div hidden=${tab !== 'prompt'}><${PromptWorkspace} refresh=${refresh} detail=${detail} active=${tab === 'prompt'} overview=${overview} /></div>`;
 }

@@ -222,8 +222,8 @@ test('usage aggregates charged attempts once and leaves missing historical or fa
     store.log('model_request_started', { ...common, callId: pending });
     const usage = new LifeReader(path).modelUsage();
     assert.equal(usage.total, 4); assert.equal(usage.unclassified, 1); assert.equal(usage.cost, null);
-    assert.equal(usage.groups.length, 1);
-    assert.deepEqual(usage.groups[0], { owner: 'review', purpose: 'compaction', provider: 'same', model: 'summary', api: 'openai-completions', calls: 3, success: 1, errors: 1, aborted: 0, unfinished: 1, unknownUsage: 2, measuredCalls: 1, input: 10, output: 20, cacheRead: 90, cacheWrite: 0, reasoning: 15 });
+    assert.equal(usage.modelGroups.length, 1);
+    assert.deepEqual(usage.modelGroups[0], { cacheHitRate: 0.9, estimatedCost: null, owner: 'review', purpose: 'compaction', provider: 'same', model: 'summary', api: 'openai-completions', calls: 3, success: 1, errors: 1, aborted: 0, unfinished: 1, unknownUsage: 2, measuredCalls: 1, input: 10, output: 20, cacheRead: 90, cacheWrite: 0, reasoning: 15 });
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 

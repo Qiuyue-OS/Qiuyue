@@ -63,7 +63,7 @@ export class LiveMirror {
           this.items.clear();
           this.status = undefined;
           if (wasConnected) {
-            // Offline forget can invalidate the entire display. Cancel the follower's
+            // A restore or offline edit can invalidate the entire display. Cancel the follower's
             // retry after its close handler finishes and start without its replay cursor.
             const previousStop = this.stop;
             queueMicrotask(previousStop);

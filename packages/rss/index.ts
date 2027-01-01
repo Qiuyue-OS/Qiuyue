@@ -30,7 +30,6 @@ interface Entry {
   discoveryId?: string;
   readAt?: number;
   sourceId?: string;
-  pageSourceId?: string; // Older caches tracked only the first and last reads.
   sliceSourceIds?: string[];
   offset?: number;
   readRevision?: string;
@@ -328,7 +327,7 @@ function parseFeed(source: string, feed: Feed, base: string): FeedItem[] {
 }
 
 function requests(ctx: AppContext, settings: Settings) {
-  const quota = ctx.quota?.('requests', {
+  const quota = ctx.quota('requests', {
     limit: settings.requestsPerDay, windowMs: 86_400_000, minGapMs: settings.requestGapMs, cooldownMs: settings.cooldownMs,
   });
   return async (input: string, maxBytes: number, signal: AbortSignal) => {
@@ -356,7 +355,7 @@ function requests(ctx: AppContext, settings: Settings) {
 }
 
 const recent = (item: Entry) => Math.max(item.readAt ?? 0, item.savedAt ?? 0, item.discoveredAt);
-const entrySources = (item: Entry) => readingSourceIds(item.sourceId, item.pageSourceId, ...(item.sliceSourceIds ?? []), item.discoveryId);
+const entrySources = (item: Entry) => readingSourceIds(item.sourceId, ...(item.sliceSourceIds ?? []), item.discoveryId);
 const matches = (article: Article, query: string, note = '') => !query || [
   article.title, article.author, article.summary, article.feedId, article.tag, article.url, note,
 ].join('\n').toLowerCase().includes(query);
@@ -416,7 +415,6 @@ export function setup(ctx: AppContext) {
     return retained;
   }
   ctx.onStart(() => { entries(); });
-  ctx.history.subscribeForgotten?.(entries);
 
   const feedKeys = new Map(settings.feeds.map(feed => [feed.id, digest([feed.id, feed.url])]));
   const statuses = () => ctx.storage.get<Record<string, FeedStatus>>('feeds', {})!;
@@ -490,7 +488,6 @@ export function setup(ctx: AppContext) {
           delete entry.offset;
           delete entry.readRevision;
           delete entry.sliceSourceIds;
-          delete entry.pageSourceId;
           delete entry.sourceId;
           delete entry.readAt;
         }
@@ -576,7 +573,7 @@ export function setup(ctx: AppContext) {
       });
       save([...latest, {
         discoveredAt: Date.now(), ...current, article, contentSource, body, sourceId: record.sourceId, readAt: Date.now(),
-        discoveryId: bodyOriginId, pageSourceId: undefined, sliceSourceIds: [...slices, record.sourceId], readRevision,
+        discoveryId: bodyOriginId, sliceSourceIds: [...slices, record.sourceId], readRevision,
         offset: summaryOnly && end === text.length ? undefined : end,
       }]);
       call.continuation?.(!args.restart && args.offset === undefined && end < text.length && end > offset
@@ -591,11 +588,11 @@ export function setup(ctx: AppContext) {
     const keyword = search.replace(/(^|\s)is:saved(?=\s|$)/g, '').trim();
     const filtered = entries().filter(item => (!onlySaved || item.saved) && matches(item.article, keyword, item.note));
     const items = filtered.slice(offset, offset + Math.min(limit, 100))
-      .map(({ article, body, pageSourceId, sliceSourceIds, readRevision, noteSourceIds, ...item }) => ({ ...article, ...item }));
+      .map(({ article, body, sliceSourceIds, readRevision, noteSourceIds, ...item }) => ({ ...article, ...item }));
     return { items, total: filtered.length, nextOffset: offset + items.length < filtered.length ? offset + items.length : null };
   }
   ctx.tool({ ...operation('history'), execute: args => history(args) });
-  ctx.manage?.('view', (args): AppDeclarativeViewData => {
+  ctx.manage('view', (args): AppDeclarativeViewData => {
     const { items, total } = history({ limit: 50, ...args });
     return { total, items: items.map(item => ({
       id: item.id, title: item.title, subtitle: [item.author, item.feedId].filter(Boolean).join(' · '),
@@ -622,7 +619,7 @@ export function setup(ctx: AppContext) {
   });
   ctx.tool({
     ...operation('share'), experienceKind: 'share', stale: true,
-    available: apps => !!apps.providers?.('messaging.sendLink').length,
+    available: apps => apps.providers('messaging.sendLink').length > 0,
     chatTarget: (args, apps) => chatShareChat(apps, args),
     async execute(args, call) {
       const input = inputOf(args);
@@ -632,7 +629,6 @@ export function setup(ctx: AppContext) {
       const { article } = entry;
       const sourceIds = entrySources(entry);
       const target = chatShareTarget(call.apps, args);
-      if (!target.viaCapability || !call.apps.invokeCapability) throw new Error('This chat does not provide messaging.sendLink.');
       const { instance } = target;
       const { outcome, reused } = await sendChatLink(call, target, { title: article.title, url }, { instance, ...target.target, id: article.id }, sourceIds);
       const result = { id: article.id, url, instance, ...target.target, actionId: outcome.id, outcome: outcome.status, reused };

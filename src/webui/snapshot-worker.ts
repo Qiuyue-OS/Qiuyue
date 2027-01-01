@@ -17,7 +17,7 @@ function listLifeSnapshots(backupsDir: string) {
     id: string;
     kind: 'backup' | 'safety';
     path: string;
-    version: 1 | 2 | null;
+    version: 2 | null;
     createdAt: string;
     valid: boolean;
     integrityOk: boolean;

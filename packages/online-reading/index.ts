@@ -45,159 +45,61 @@ export interface OnlineReader {
 export interface FavoriteResult { confirmed: boolean; saved: boolean; collectionId?: number; unchanged?: boolean; action?: AppActionResult }
 export interface LikeResult { confirmed: boolean; liked: boolean; unchanged?: boolean; action?: AppActionResult }
 
-/** A canonical conversation or a single older platform address. */
+/** A canonical conversation, and which chat App to use when more than one can send to it. */
 export interface ChatShareArgs {
-  conversation?: string;
+  conversation: string;
   platform?: string;
   instance?: string;
-  channel_id?: string;
-  chat_id?: number | string;
-  message_thread_id?: number;
-  group_id?: number;
-  user_id?: number;
 }
 
 type ChatCapability = 'messaging.sendLink' | 'messaging.sendVoice';
-type NativeOperation = 'createMessage' | 'sendMessage' | 'sendVoice' | 'send_group_msg' | 'send_private_msg';
 
 export interface ChatTarget {
   platform: string;
   instance: string;
-  operation: NativeOperation | ChatCapability;
-  viaCapability?: true;
-  targetFields: Record<string, unknown>;
+  targetFields: { conversation: string };
   chat?: UserChatTarget;
-  targetLabel: string;
 }
 
-export function canSendToChat(apps: AppInspector, capability: ChatCapability): boolean {
-  if (apps.providers?.(capability).length) return true;
-  return apps.list().some(({ instanceId, platform }) =>
-    (platform === 'discord' && apps.allowed(instanceId, 'createMessage'))
-    || (platform === 'telegram' && apps.allowed(instanceId, capability === 'messaging.sendVoice' ? 'sendVoice' : 'sendMessage'))
-    || (platform === 'qq' && (apps.allowed(instanceId, 'send_group_msg') || apps.allowed(instanceId, 'send_private_msg'))),
-  );
-}
-
-/** Only old target fields need a native operation and a fallback chat identity. */
-function nativeTarget(args: ChatShareArgs, capability: ChatCapability): {
-  platform: 'discord' | 'telegram' | 'qq';
-  operation: NativeOperation;
-  fields: Record<string, unknown>;
-  type: UserChatTarget['type'];
-  id: string;
-} {
-  if (args.channel_id !== undefined) {
-    return {
-      platform: 'discord', operation: 'createMessage', fields: { channel_id: args.channel_id },
-      type: 'channel', id: args.channel_id,
-    };
-  }
-  if (args.chat_id !== undefined) {
-    const chat = String(args.chat_id), thread = args.message_thread_id;
-    const type: UserChatTarget['type'] = thread !== undefined ? 'thread'
-      : chat.startsWith('-') ? 'group' : chat.startsWith('@') ? 'channel' : 'private';
-    return {
-      platform: 'telegram', operation: capability === 'messaging.sendVoice' ? 'sendVoice' : 'sendMessage',
-      fields: { chat_id: args.chat_id, ...(thread !== undefined && { message_thread_id: thread }) },
-      type, id: thread !== undefined ? `${chat}/${thread}` : chat,
-    };
-  }
-  return args.group_id !== undefined
-    ? { platform: 'qq', operation: 'send_group_msg', fields: { group_id: args.group_id }, type: 'group', id: String(args.group_id) }
-    : { platform: 'qq', operation: 'send_private_msg', fields: { user_id: args.user_id! }, type: 'private', id: String(args.user_id) };
-}
+export const canSendToChat = (apps: AppInspector, capability: ChatCapability) => apps.providers(capability).length > 0;
 
 /** Link and voice shares use the same account, target and permission checks. */
 export function resolveChatTarget(apps: AppInspector, args: ChatShareArgs, capability: ChatCapability): ChatTarget {
-  const targets = [args.conversation, args.channel_id, args.chat_id, args.group_id, args.user_id];
-  if (targets.filter(value => value !== undefined).length !== 1) {
-    throw new Error('Specify exactly one target: conversation, channel_id (Discord), chat_id (Telegram), group_id (QQ group), or user_id (QQ private).');
-  }
-  if (args.message_thread_id !== undefined && args.chat_id === undefined) {
-    throw new Error('message_thread_id can only be specified together with chat_id (Telegram).');
-  }
-
-  const providers = apps.providers?.(capability) ?? [];
   const conversation = args.conversation?.trim();
-  const parsed = conversation ? parseConversationRef(conversation) : undefined;
-  let address = args;
-  if (args.conversation !== undefined) {
-    if (!conversation) throw new Error('conversation must not be blank.');
-    if (parsed && args.platform && args.platform !== parsed.platform) {
-      throw new Error(`Target conversation conflicts with platform "${args.platform}".`);
-    }
-    const eligible = providers.filter(item => {
-      if (args.instance !== undefined) return item.instanceId === args.instance;
-      if (parsed) return item.platform === parsed.platform && (!item.accountId || item.accountId === parsed.accountId);
-      return !args.platform || item.platform === args.platform;
-    });
-    if (eligible.length > 1) throw new Error('Multiple chat app instances match the conversation; specify instance.');
-    const provider = eligible[0];
-    if (provider) {
-      const instance = provider.instanceId;
-      if (parsed && provider.platform && provider.platform !== parsed.platform) {
-        throw new Error(`Conversation platform "${parsed.platform}" does not match app instance ${instance} (${provider.platform}).`);
-      }
-      if (parsed && provider.accountId && provider.accountId !== parsed.accountId) {
-        throw new Error(`Conversation account "${parsed.accountId}" does not match app instance ${instance} (${provider.accountId}).`);
-      }
-      const targetFields = { conversation };
-      const chat = apps.capabilityTarget?.(instance, capability, targetFields)
-        ?? (parsed ? { instance, type: parsed.type, id: parsed.id } : undefined);
-      return {
-        platform: provider.platform ?? parsed?.platform ?? args.platform ?? provider.appId,
-        instance, operation: capability, viaCapability: true, targetFields, chat, targetLabel: conversation,
-      };
-    }
-    // Older personal QQ Apps accept native targets only. Keep the account from the canonical reference.
-    if (!parsed || parsed.platform !== 'qq' || !['group', 'private'].includes(parsed.type) || !/^[1-9]\d*$/.test(parsed.id)) {
-      throw new Error(`No chat app instance providing ${capability} matches conversation "${conversation}".`);
-    }
-    address = parsed.type === 'group' ? { group_id: Number(parsed.id) } : { user_id: Number(parsed.id) };
+  if (!conversation) throw new Error('conversation must not be blank.');
+  const parsed = parseConversationRef(conversation);
+  if (parsed && args.platform && args.platform !== parsed.platform) {
+    throw new Error(`Target conversation conflicts with platform "${args.platform}".`);
   }
-
-  const { platform, operation, fields, type, id } = nativeTarget(address, capability);
-  if (args.platform && args.platform !== platform) throw new Error(`Target field conflicts with platform "${args.platform}".`);
-  const label = platform === 'qq' ? 'QQ' : platform === 'discord' ? 'Discord' : 'Telegram';
-  const providerIds = new Set(providers.filter(p => p.platform === platform).map(p => p.instanceId));
-  const candidates = apps.list({ platform }).filter(item =>
-    (args.instance === undefined || item.instanceId === args.instance)
-    && (!parsed || item.accountId === parsed.accountId));
-  if (args.instance !== undefined && !candidates.length) throw new Error(`${label} app instance ${args.instance} is not available.`);
-  // QQ may advertise the capability when only one of its group and private operations is enabled.
-  const eligible = candidates.filter(({ instanceId }) =>
-    (platform !== 'qq' && providerIds.has(instanceId)) || apps.allowed(instanceId, operation));
-  if (eligible.length > 1) throw new Error(`Multiple ${label} app instances can send (${eligible.map(item => item.instanceId).join(', ')}); specify instance.`);
-  if (!eligible[0]) throw new Error(args.instance
-    ? `The operator has not enabled ${operation} on ${args.instance}.`
-    : `No ${label} app instance has ${operation} enabled.`);
-  const instance = eligible[0].instanceId;
-  const viaCapability = providerIds.has(instance);
-  const chat = (viaCapability ? apps.capabilityTarget?.(instance, capability, fields) : undefined)
-    ?? apps.chatTarget(instance, operation, fields) ?? { instance, type, id };
-  return {
-    platform, instance, operation, ...(viaCapability && { viaCapability: true }), targetFields: fields, chat,
-    targetLabel: platform === 'qq' ? `qq:${chat.type}:${chat.id}` : `${platform}:${id}`,
-  };
+  const eligible = apps.providers(capability).filter(item => {
+    if (args.instance !== undefined) return item.instanceId === args.instance;
+    if (parsed) return item.platform === parsed.platform && (!item.accountId || item.accountId === parsed.accountId);
+    return !args.platform || item.platform === args.platform;
+  });
+  if (eligible.length > 1) throw new Error('Multiple chat app instances match the conversation; specify instance.');
+  const provider = eligible[0];
+  if (!provider) throw new Error(`No chat app instance providing ${capability} matches conversation "${conversation}".`);
+  const instance = provider.instanceId;
+  if (parsed && provider.platform && provider.platform !== parsed.platform) {
+    throw new Error(`Conversation platform "${parsed.platform}" does not match app instance ${instance} (${provider.platform}).`);
+  }
+  if (parsed && provider.accountId && provider.accountId !== parsed.accountId) {
+    throw new Error(`Conversation account "${parsed.accountId}" does not match app instance ${instance} (${provider.accountId}).`);
+  }
+  const targetFields = { conversation };
+  const chat = apps.capabilityTarget(instance, capability, targetFields)
+    ?? (parsed ? { instance, type: parsed.type, id: parsed.id } : undefined);
+  return { platform: provider.platform ?? parsed?.platform ?? args.platform ?? provider.appId, instance, targetFields, chat };
 }
 
 export const canShareInChat = (apps: AppInspector) => canSendToChat(apps, 'messaging.sendLink');
 
 export function chatShareTarget(apps: AppInspector, args: ChatShareArgs) {
-  const { platform, instance, operation, viaCapability, chat, targetFields: target } =
-    resolveChatTarget(apps, args, 'messaging.sendLink');
+  const { platform, instance, chat, targetFields: target } = resolveChatTarget(apps, args, 'messaging.sendLink');
   return {
-    platform, instance, operation, viaCapability, chat, target,
-    formatTextPayload(text: string) {
-      if (operation === 'createMessage') return { ...target, content: text };
-      if (operation === 'sendMessage' || operation === 'messaging.sendLink') return { ...target, text };
-      return { ...target, message: [{ type: 'text', data: { text } }] };
-    },
+    platform, instance, chat, target,
     extractMessageId(receipt: Record<string, unknown> | null) {
-      if (operation === 'createMessage') return typeof receipt?.id === 'string' && receipt.id ? receipt.id : undefined;
       if (typeof receipt?.message_id === 'number') return receipt.message_id;
-      if (operation !== 'messaging.sendLink') return;
       if (typeof receipt?.message_id === 'string' && receipt.message_id) return receipt.message_id;
       if (typeof receipt?.id === 'number' || (typeof receipt?.id === 'string' && receipt.id)) return receipt.id;
     },
@@ -221,7 +123,7 @@ export function liveReadings<T>(history: AppContext['history'], items: T[], sour
   });
 }
 
-/** Dispatch a link share through `messaging.sendLink` capability when provided, falling back to native operations for legacy apps. */
+/** Dispatch a link share through the chat App's `messaging.sendLink` capability. */
 export function sendChatLink(
   call: AppCall,
   resolved: ReturnType<typeof chatShareTarget>,
@@ -229,20 +131,11 @@ export function sendChatLink(
   actionArgs: Record<string, unknown>,
   sourceIds?: readonly string[],
 ): Promise<AppActionResult> {
-  if (resolved.viaCapability && typeof call.apps.invokeCapability === 'function') {
-    return call.apps.invokeCapability(
-      resolved.instance,
-      'messaging.sendLink',
-      { ...resolved.target, ...payload },
-      { actionKind: 'share', actionArgs, sourceIds },
-    );
-  }
-  const body = payload.text ?? payload.url;
-  return call.apps.perform(
-    'share',
-    actionArgs,
-    dispatch => dispatch(resolved.instance, resolved.operation, resolved.formatTextPayload(body)),
-    { target: resolved.chat, sourceIds },
+  return call.apps.invokeCapability(
+    resolved.instance,
+    'messaging.sendLink',
+    { ...resolved.target, ...payload },
+    { actionKind: 'share', actionArgs, sourceIds },
   );
 }
 
@@ -462,5 +355,5 @@ export function registerOnlineReading(
       return { ...receipt, localUpdated: true, local: history.keep(id, saved, note, receipt.collectionId) };
     },
   });
-  ctx.manage?.('view', args => history.view(args));
+  ctx.manage('view', args => history.view(args));
 }

@@ -114,11 +114,11 @@ path as its `id`. This example uses a fixed list in memory.
 
 ```ts
 const notes = new Map([['notes/first.md', '# First note']])
-ctx.manage?.('view', () => ({
+ctx.manage('view', () => ({
   items: [...notes.keys()].map(path => ({ id: path, title: path })),
   total: notes.size,
 }), { readOnly: true })
-ctx.manage?.('read', ({ path, offset = 0, limit = 4096 }) => {
+ctx.manage('read', ({ path, offset = 0, limit = 4096 }) => {
   const text = notes.get(path)
   if (text === undefined) throw new Error('Note unavailable')
   const content = text.slice(offset, offset + limit)

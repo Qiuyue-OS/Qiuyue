@@ -86,102 +86,100 @@ function createBaseSnapshot(t: test.TestContext, options: { withTemplate?: boole
   return { srcDir, backupDir, raw };
 }
 
-test('cross-OS snapshot with unambiguous Windows backslash relative paths restores consistently across inspect, dryRun, execute, and loadConfig (both win32 manifest and legacy proven-slot manifest)', t => {
-  for (const manifestMode of ['win32', undefined] as const) {
-    const { backupDir, raw } = createBaseSnapshot(t, { withTemplate: true });
-    setManifestPlatform(backupDir, manifestMode);
-    const winConfig = structuredClone(raw) as Record<string, any>;
-    winConfig.personaFile = '.\\personas\\resident.md';
-    winConfig.systemPromptFile = 'prompts\\system-prompt.md';
-    winConfig.systemPolicyFile = '.\\prompts\\system-policy.md';
-    winConfig.database = 'data\\nested\\life.sqlite';
-    winConfig.socket = 'data\\ipc\\control.sock';
-    winConfig.credentialsFile = 'secrets\\keys.json';
-    winConfig.appsDirectory = 'ext\\apps';
-    winConfig.appsDataDirectory = 'data\\apps-state';
-    winConfig.apps.drawing.settings.dir = 'data\\drawings-art';
-    writeFileSync(join(backupDir, 'config.json'), JSON.stringify(winConfig, null, 2) + '\n');
+test('cross-OS snapshot with unambiguous Windows backslash relative paths restores consistently across inspect, dryRun, execute, and loadConfig', t => {
+  const { backupDir, raw } = createBaseSnapshot(t, { withTemplate: true });
+  setManifestPlatform(backupDir, 'win32');
+  const winConfig = structuredClone(raw) as Record<string, any>;
+  winConfig.personaFile = '.\\personas\\resident.md';
+  winConfig.systemPromptFile = 'prompts\\system-prompt.md';
+  winConfig.systemPolicyFile = '.\\prompts\\system-policy.md';
+  winConfig.database = 'data\\nested\\life.sqlite';
+  winConfig.socket = 'data\\ipc\\control.sock';
+  winConfig.credentialsFile = 'secrets\\keys.json';
+  winConfig.appsDirectory = 'ext\\apps';
+  winConfig.appsDataDirectory = 'data\\apps-state';
+  winConfig.apps.drawing.settings.dir = 'data\\drawings-art';
+  writeFileSync(join(backupDir, 'config.json'), JSON.stringify(winConfig, null, 2) + '\n');
 
-    const inspected = inspectBackup(backupDir);
-    assert.equal(inspected.integrityOk, true);
-    assert.ok(inspected.files.includes('system-policy/system-policy.md'));
-    assert.ok(inspected.files.includes('system-prompt/system-prompt.md'));
-    assert.ok(inspected.files.includes('persona/resident.md'));
+  const inspected = inspectBackup(backupDir);
+  assert.equal(inspected.integrityOk, true);
+  assert.ok(inspected.files.includes('system-policy/system-policy.md'));
+  assert.ok(inspected.files.includes('system-prompt/system-prompt.md'));
+  assert.ok(inspected.files.includes('persona/resident.md'));
 
-    const targetDir = mkdtempSync(join(tmpdir(), 'qiuyue-portable-dst-'));
-    t.after(() => rmSync(targetDir, { recursive: true, force: true }));
-    const destConfig = join(targetDir, 'config.json');
+  const targetDir = mkdtempSync(join(tmpdir(), 'qiuyue-portable-dst-'));
+  t.after(() => rmSync(targetDir, { recursive: true, force: true }));
+  const destConfig = join(targetDir, 'config.json');
 
-    const plan = restoreBackup(backupDir, destConfig, { dryRun: true });
-    assert.equal(plan.dryRun, true);
-    assert.equal(plan.targetDatabase, join(targetDir, 'data', 'nested', 'life.sqlite'));
-    assert.equal(plan.targetSocket, join(targetDir, 'data', 'ipc', 'control.sock'));
-    assert.equal(plan.targetAppsDirectory, join(targetDir, 'ext', 'apps'));
-    assert.equal(plan.drawings.targetDir, join(targetDir, 'data', 'drawings-art'));
-    assert.equal(plan.appsData.targetDir, join(targetDir, 'data', 'apps-state'));
-    assert.ok(plan.files.some(f => f.source === 'system-policy/system-policy.md' && f.target === join(targetDir, 'prompts', 'system-policy.md')));
-    assert.ok(plan.files.some(f => f.source === 'system-prompt/system-prompt.md' && f.target === join(targetDir, 'prompts', 'system-prompt.md')));
-    assert.ok(plan.files.some(f => f.source === 'persona/resident.md' && f.target === join(targetDir, 'personas', 'resident.md')));
-    assert.deepEqual(readdirSync(targetDir), [], 'dryRun must not write anything to disk');
+  const plan = restoreBackup(backupDir, destConfig, { dryRun: true });
+  assert.equal(plan.dryRun, true);
+  assert.equal(plan.targetDatabase, join(targetDir, 'data', 'nested', 'life.sqlite'));
+  assert.equal(plan.targetSocket, join(targetDir, 'data', 'ipc', 'control.sock'));
+  assert.equal(plan.targetAppsDirectory, join(targetDir, 'ext', 'apps'));
+  assert.equal(plan.drawings.targetDir, join(targetDir, 'data', 'drawings-art'));
+  assert.equal(plan.appsData.targetDir, join(targetDir, 'data', 'apps-state'));
+  assert.ok(plan.files.some(f => f.source === 'system-policy/system-policy.md' && f.target === join(targetDir, 'prompts', 'system-policy.md')));
+  assert.ok(plan.files.some(f => f.source === 'system-prompt/system-prompt.md' && f.target === join(targetDir, 'prompts', 'system-prompt.md')));
+  assert.ok(plan.files.some(f => f.source === 'persona/resident.md' && f.target === join(targetDir, 'personas', 'resident.md')));
+  assert.deepEqual(readdirSync(targetDir), [], 'dryRun must not write anything to disk');
 
-    const result = restoreBackup(backupDir, destConfig);
-    assert.equal(result.restored, true);
-    assert.equal(result.targetDatabase, plan.targetDatabase);
-    assert.equal(result.targetSocket, plan.targetSocket);
+  const result = restoreBackup(backupDir, destConfig);
+  assert.equal(result.restored, true);
+  assert.equal(result.targetDatabase, plan.targetDatabase);
+  assert.equal(result.targetSocket, plan.targetSocket);
 
-    for (const name of readdirSync(targetDir)) {
-      assert.ok(!name.includes('\\'), `unexpected literal backslash entry: ${name}`);
-    }
-    assert.equal(existsSync(join(targetDir, 'prompts', 'system-policy.md')), true);
-    assert.equal(existsSync(join(targetDir, 'prompts', 'system-prompt.md')), true);
-    assert.equal(existsSync(join(targetDir, 'personas', 'resident.md')), true);
-    assert.equal(existsSync(join(targetDir, 'data', 'nested', 'life.sqlite')), true);
-    assert.equal(existsSync(join(targetDir, 'data', 'drawings-art', 'star.png')), true);
-    assert.equal(existsSync(join(targetDir, 'data', 'apps-state', 'demo', 'state.json')), true);
-
-    const persisted = JSON.parse(readFileSync(destConfig, 'utf8'));
-    if (process.platform === 'win32') {
-      // Same-platform Windows restore preserves native Windows paths verbatim.
-      assert.equal(persisted.personaFile, '.\\personas\\resident.md');
-      assert.equal(persisted.systemPromptFile, 'prompts\\system-prompt.md');
-      assert.equal(persisted.systemPolicyFile, '.\\prompts\\system-policy.md');
-      assert.equal(persisted.database, 'data\\nested\\life.sqlite');
-      assert.equal(persisted.socket, 'data\\ipc\\control.sock');
-      assert.equal(persisted.credentialsFile, 'secrets\\keys.json');
-      assert.equal(persisted.appsDirectory, 'ext\\apps');
-      assert.equal(persisted.appsDataDirectory, 'data\\apps-state');
-      assert.equal(persisted.apps.drawing.settings.dir, 'data\\drawings-art');
-    } else {
-      assert.equal(persisted.personaFile, 'personas/resident.md');
-      assert.equal(persisted.systemPromptFile, 'prompts/system-prompt.md');
-      assert.equal(persisted.systemPolicyFile, 'prompts/system-policy.md');
-      assert.equal(persisted.database, 'data/nested/life.sqlite');
-      assert.equal(persisted.socket, 'data/ipc/control.sock');
-      assert.equal(persisted.credentialsFile, 'secrets/keys.json');
-      assert.equal(persisted.appsDirectory, 'ext/apps');
-      assert.equal(persisted.appsDataDirectory, 'data/apps-state');
-      assert.equal(persisted.apps.drawing.settings.dir, 'data/drawings-art');
-    }
-
-    const loaded = loadConfig(destConfig);
-    assert.equal(loaded.systemPolicy, 'Independent policy: stay concise and grounded.\n');
-    assert.match(loaded.systemPrompt ?? '', /^Custom template/);
-    assert.match(loaded.persona, /Portable persona/);
-    assert.equal(loaded.database, join(targetDir, 'data', 'nested', 'life.sqlite'));
-    assert.equal(loaded.socket, join(targetDir, 'data', 'ipc', 'control.sock'));
-
-    const db = new Store(loaded.database);
-    assert.equal(db.settings().activity, 'portable-check');
-    db.close();
-
-    // Subsequent restore over the restored target produces a valid safety backup and rolls back cleanly.
-    writeFileSync(join(targetDir, 'prompts', 'system-policy.md'), 'Edited policy on Linux.\n');
-    const second = restoreBackup(backupDir, destConfig);
-    assert.ok(second.safetyBackupDir);
-    assert.equal(loadConfig(destConfig).systemPolicy, 'Independent policy: stay concise and grounded.\n');
-    restoreBackup(second.safetyBackupDir!, destConfig);
-    assert.equal(loadConfig(destConfig).systemPolicy, 'Edited policy on Linux.\n');
+  for (const name of readdirSync(targetDir)) {
+    assert.ok(!name.includes('\\'), `unexpected literal backslash entry: ${name}`);
   }
+  assert.equal(existsSync(join(targetDir, 'prompts', 'system-policy.md')), true);
+  assert.equal(existsSync(join(targetDir, 'prompts', 'system-prompt.md')), true);
+  assert.equal(existsSync(join(targetDir, 'personas', 'resident.md')), true);
+  assert.equal(existsSync(join(targetDir, 'data', 'nested', 'life.sqlite')), true);
+  assert.equal(existsSync(join(targetDir, 'data', 'drawings-art', 'star.png')), true);
+  assert.equal(existsSync(join(targetDir, 'data', 'apps-state', 'demo', 'state.json')), true);
+
+  const persisted = JSON.parse(readFileSync(destConfig, 'utf8'));
+  if (process.platform === 'win32') {
+    // Same-platform Windows restore preserves native Windows paths verbatim.
+    assert.equal(persisted.personaFile, '.\\personas\\resident.md');
+    assert.equal(persisted.systemPromptFile, 'prompts\\system-prompt.md');
+    assert.equal(persisted.systemPolicyFile, '.\\prompts\\system-policy.md');
+    assert.equal(persisted.database, 'data\\nested\\life.sqlite');
+    assert.equal(persisted.socket, 'data\\ipc\\control.sock');
+    assert.equal(persisted.credentialsFile, 'secrets\\keys.json');
+    assert.equal(persisted.appsDirectory, 'ext\\apps');
+    assert.equal(persisted.appsDataDirectory, 'data\\apps-state');
+    assert.equal(persisted.apps.drawing.settings.dir, 'data\\drawings-art');
+  } else {
+    assert.equal(persisted.personaFile, 'personas/resident.md');
+    assert.equal(persisted.systemPromptFile, 'prompts/system-prompt.md');
+    assert.equal(persisted.systemPolicyFile, 'prompts/system-policy.md');
+    assert.equal(persisted.database, 'data/nested/life.sqlite');
+    assert.equal(persisted.socket, 'data/ipc/control.sock');
+    assert.equal(persisted.credentialsFile, 'secrets/keys.json');
+    assert.equal(persisted.appsDirectory, 'ext/apps');
+    assert.equal(persisted.appsDataDirectory, 'data/apps-state');
+    assert.equal(persisted.apps.drawing.settings.dir, 'data/drawings-art');
+  }
+
+  const loaded = loadConfig(destConfig);
+  assert.equal(loaded.systemPolicy, 'Independent policy: stay concise and grounded.\n');
+  assert.match(loaded.systemPrompt ?? '', /^Custom template/);
+  assert.match(loaded.persona, /Portable persona/);
+  assert.equal(loaded.database, join(targetDir, 'data', 'nested', 'life.sqlite'));
+  assert.equal(loaded.socket, join(targetDir, 'data', 'ipc', 'control.sock'));
+
+  const db = new Store(loaded.database);
+  assert.equal(db.settings().activity, 'portable-check');
+  db.close();
+
+  // Subsequent restore over the restored target produces a valid safety backup and rolls back cleanly.
+  writeFileSync(join(targetDir, 'prompts', 'system-policy.md'), 'Edited policy on Linux.\n');
+  const second = restoreBackup(backupDir, destConfig);
+  assert.ok(second.safetyBackupDir);
+  assert.equal(loadConfig(destConfig).systemPolicy, 'Independent policy: stay concise and grounded.\n');
+  restoreBackup(second.safetyBackupDir!, destConfig);
+  assert.equal(loadConfig(destConfig).systemPolicy, 'Edited policy on Linux.\n');
 });
 
 test('dot-backslash root relative systemPolicyFile (.\\system-policy.md) normalizes and preserves POSIX snapshot config bytes when no backslash exists', t => {
@@ -195,8 +193,8 @@ test('dot-backslash root relative systemPolicyFile (.\\system-policy.md) normali
   assert.deepEqual(readFileSync(join(posixTarget, 'config.json')), origBytes);
   assert.equal(loadConfig(join(posixTarget, 'config.json')).systemPolicy, 'Independent policy: stay concise and grounded.\n');
 
-  // 2. Windows `.\\system-policy.md` normalizes to `system-policy.md` (with legacy undefined platform too!).
-  setManifestPlatform(backupDir, undefined);
+  // 2. Windows `.\\system-policy.md` normalizes to `system-policy.md`.
+  setManifestPlatform(backupDir, 'win32');
   writeFileSync(join(backupDir, 'config.json'), JSON.stringify({ ...raw, systemPolicyFile: '.\\system-policy.md' }, null, 2) + '\n');
   const winTarget = mkdtempSync(join(tmpdir(), 'qiuyue-dot-backslash-'));
   t.after(() => rmSync(winTarget, { recursive: true, force: true }));
@@ -303,27 +301,22 @@ test('real POSIX host: legal POSIX literal-backslash filenames and directories s
   assert.equal(readFileSync(unrelatedPolicy, 'utf8'), 'UNRELATED-SLASH-POLICY-DO-NOT-OVERWRITE');
 });
 
-test('target literal-backslash collision and unproven legacy backslash snapshots fail closed with zero overwrites on POSIX', t => {
+test('a snapshot without its platform and a literal-backslash target collision fail closed with zero overwrites on POSIX', t => {
   if (process.platform === 'win32') return;
 
-  // 1. Legacy snapshot (no manifest.platform) with NO Windows-proven slot and backslash in database is ambiguous -> reject.
-  const { backupDir: legacyAmbiguous, raw: rawA } = createBaseSnapshot(t, { withTemplate: false, policyRel: 'system-policy.md' });
-  setManifestPlatform(legacyAmbiguous, undefined);
-  writeFileSync(join(legacyAmbiguous, 'config.json'), JSON.stringify({ ...rawA, personaFile: 'persona.md', database: 'data\\life.sqlite' }, null, 2) + '\n');
-  // Also make sure manifest persona slot matches persona.md (no backslash slot evidence).
-  const mA = JSON.parse(readFileSync(join(legacyAmbiguous, 'manifest.json'), 'utf8'));
-  mA.files = mA.files.map((f: string) => (f.startsWith('persona/') ? 'persona/persona.md' : f));
-  writeFileSync(join(legacyAmbiguous, 'manifest.json'), JSON.stringify(mA, null, 2) + '\n');
-  renameSync(join(legacyAmbiguous, 'persona', 'resident.md'), join(legacyAmbiguous, 'persona', 'persona.md'));
+  // 1. A manifest without its platform cannot say what a backslash means, and is refused.
+  const { backupDir: unmarked, raw: rawA } = createBaseSnapshot(t, { withTemplate: false, policyRel: 'system-policy.md' });
+  setManifestPlatform(unmarked, undefined);
+  writeFileSync(join(unmarked, 'config.json'), JSON.stringify({ ...rawA, database: 'data\\life.sqlite' }, null, 2) + '\n');
 
-  const targetA = mkdtempSync(join(tmpdir(), 'qiuyue-ambig-legacy-'));
+  const targetA = mkdtempSync(join(tmpdir(), 'qiuyue-unmarked-'));
   t.after(() => rmSync(targetA, { recursive: true, force: true }));
   mkdirSync(join(targetA, 'data'), { recursive: true });
   writeFileSync(join(targetA, 'data', 'life.sqlite'), 'UNRELATED-DB-MUST-SURVIVE');
 
-  assert.throws(() => inspectBackup(legacyAmbiguous), /without snapshot platform metadata/i);
+  assert.throws(() => inspectBackup(unmarked), /platform must be a valid platform identifier/);
   for (const dryRun of [true, false]) {
-    assert.throws(() => restoreBackup(legacyAmbiguous, join(targetA, 'config.json'), { dryRun }), /without snapshot platform metadata/i);
+    assert.throws(() => restoreBackup(unmarked, join(targetA, 'config.json'), { dryRun }), /platform must be a valid platform identifier/);
   }
   assert.equal(readFileSync(join(targetA, 'data', 'life.sqlite'), 'utf8'), 'UNRELATED-DB-MUST-SURVIVE');
   assert.equal(existsSync(join(targetA, 'config.json')), false);
@@ -449,40 +442,39 @@ test('policy-only snapshots reject input and destination collisions without writ
 
 test('portable platform simulation: same-host Windows normal paths/pipes/verbatim paths pass unchanged, while cross-OS POSIX and Windows paths normalize or fail closed symmetrically', () => {
   // Portable unit simulation of win32 host semantics (distinct from real native Windows filesystem tests).
-  for (const originPlatform of ['win32', undefined] as const) {
-    assert.deepEqual(
-      normalizePortableSnapshotPath('data\\life.sqlite', 'database', { hostPlatform: 'win32', originPlatform }),
-      { value: 'data\\life.sqlite', normalized: false },
-    );
-    assert.deepEqual(
-      normalizePortableSnapshotPath('\\\\?\\C:\\Users\\Demo\\Qiuyue\\policy.md', 'systemPolicyFile', { hostPlatform: 'win32', originPlatform }),
-      { value: '\\\\?\\C:\\Users\\Demo\\Qiuyue\\policy.md', normalized: false },
-    );
-    assert.deepEqual(
-      normalizePortableSnapshotPath('\\\\fileserver\\share\\credentials.json', 'credentialsFile', { hostPlatform: 'win32', originPlatform }),
-      { value: '\\\\fileserver\\share\\credentials.json', normalized: false },
-    );
-    assert.deepEqual(
-      normalizePortableSnapshotPath('\\\\.\\pipe\\qiuyue-custom', 'socket', { hostPlatform: 'win32', originPlatform, allowNamedPipe: true }),
-      { value: '\\\\.\\pipe\\qiuyue-custom', normalized: false },
-    );
-    assert.deepEqual(
-      normalizePortableSnapshotPath('data\\apps\\', 'appsDataDirectory', { hostPlatform: 'win32', originPlatform }),
-      { value: 'data\\apps\\', normalized: false },
-    );
-    assert.deepEqual(
-      normalizePortableSnapshotPath('data/drawings\\art', 'apps.drawing.settings.dir', { hostPlatform: 'win32', originPlatform }),
-      { value: 'data/drawings\\art', normalized: false },
-    );
-    assert.throws(
-      () => normalizePortableSnapshotPath('C:policy.md', 'systemPolicyFile', { hostPlatform: 'win32', originPlatform }),
-      /drive-relative/i,
-    );
-    assert.throws(
-      () => normalizePortableSnapshotPath('\\\\.\\pipe\\not-a-policy', 'systemPolicyFile', { hostPlatform: 'win32', originPlatform }),
-      /named pipe/i,
-    );
-  }
+  const originPlatform = 'win32';
+  assert.deepEqual(
+    normalizePortableSnapshotPath('data\\life.sqlite', 'database', { hostPlatform: 'win32', originPlatform }),
+    { value: 'data\\life.sqlite', normalized: false },
+  );
+  assert.deepEqual(
+    normalizePortableSnapshotPath('\\\\?\\C:\\Users\\Demo\\Qiuyue\\policy.md', 'systemPolicyFile', { hostPlatform: 'win32', originPlatform }),
+    { value: '\\\\?\\C:\\Users\\Demo\\Qiuyue\\policy.md', normalized: false },
+  );
+  assert.deepEqual(
+    normalizePortableSnapshotPath('\\\\fileserver\\share\\credentials.json', 'credentialsFile', { hostPlatform: 'win32', originPlatform }),
+    { value: '\\\\fileserver\\share\\credentials.json', normalized: false },
+  );
+  assert.deepEqual(
+    normalizePortableSnapshotPath('\\\\.\\pipe\\qiuyue-custom', 'socket', { hostPlatform: 'win32', originPlatform, allowNamedPipe: true }),
+    { value: '\\\\.\\pipe\\qiuyue-custom', normalized: false },
+  );
+  assert.deepEqual(
+    normalizePortableSnapshotPath('data\\apps\\', 'appsDataDirectory', { hostPlatform: 'win32', originPlatform }),
+    { value: 'data\\apps\\', normalized: false },
+  );
+  assert.deepEqual(
+    normalizePortableSnapshotPath('data/drawings\\art', 'apps.drawing.settings.dir', { hostPlatform: 'win32', originPlatform }),
+    { value: 'data/drawings\\art', normalized: false },
+  );
+  assert.throws(
+    () => normalizePortableSnapshotPath('C:policy.md', 'systemPolicyFile', { hostPlatform: 'win32', originPlatform }),
+    /drive-relative/i,
+  );
+  assert.throws(
+    () => normalizePortableSnapshotPath('\\\\.\\pipe\\not-a-policy', 'systemPolicyFile', { hostPlatform: 'win32', originPlatform }),
+    /named pipe/i,
+  );
 
   // POSIX-origin snapshot restored onto simulated Windows host:
   assert.deepEqual(
@@ -507,34 +499,30 @@ test('portable platform simulation: same-host Windows normal paths/pipes/verbati
   );
 
   // Windows-origin snapshot restored onto simulated Linux host (runs on both Linux and Windows CI):
-  for (const ctx of [
-    { hostPlatform: 'linux' as const, originPlatform: 'win32' as const },
-    { hostPlatform: 'linux' as const, originPlatform: undefined, provenWindowsOrigin: true },
-  ]) {
-    assert.deepEqual(
-      normalizePortableSnapshotPath('.\\personas\\resident.md', 'personaFile', ctx),
-      { value: 'personas/resident.md', normalized: true },
-    );
-    assert.deepEqual(
-      normalizePortableSnapshotPath('.\\system-policy.md', 'systemPolicyFile', ctx),
-      { value: 'system-policy.md', normalized: true },
-    );
-    for (const bad of [
-      ['C:\\Users\\demo\\system-policy.md', /Windows drive path/i],
-      ['c:/Users/demo/life.sqlite', /Windows drive path/i],
-      ['C:resident.md', /Windows drive path/i],
-      ['\\\\server\\share\\system-policy.md', /UNC or network path/i],
-      ['//server/share/system-prompt.md', /UNC or network path/i],
-      ['\\prompts\\system-policy.md', /root-relative Windows path/i],
-      ['\\\\.\\pipe\\qiuyue-win-only', /Windows named pipe/i],
-      ['prompts/sub\\system-policy.md', /mixes/i],
-      ['data\\apps\\', /invalid backslash/i],
-      ['prompts\\\\system-policy.md', /invalid backslash/i],
-      ['prompts\\..\\system-policy.md', /unsafe or ambiguous/i],
-      ['prompts\\.\\system-policy.md', /unsafe or ambiguous/i],
-    ] as const) {
-      assert.throws(() => normalizePortableSnapshotPath(bad[0], 'systemPolicyFile', ctx), bad[1], bad[0]);
-    }
+  const ctx = { hostPlatform: 'linux' as const, originPlatform: 'win32' as const };
+  assert.deepEqual(
+    normalizePortableSnapshotPath('.\\personas\\resident.md', 'personaFile', ctx),
+    { value: 'personas/resident.md', normalized: true },
+  );
+  assert.deepEqual(
+    normalizePortableSnapshotPath('.\\system-policy.md', 'systemPolicyFile', ctx),
+    { value: 'system-policy.md', normalized: true },
+  );
+  for (const bad of [
+    ['C:\\Users\\demo\\system-policy.md', /Windows drive path/i],
+    ['c:/Users/demo/life.sqlite', /Windows drive path/i],
+    ['C:resident.md', /Windows drive path/i],
+    ['\\\\server\\share\\system-policy.md', /UNC or network path/i],
+    ['//server/share/system-prompt.md', /UNC or network path/i],
+    ['\\prompts\\system-policy.md', /root-relative Windows path/i],
+    ['\\\\.\\pipe\\qiuyue-win-only', /Windows named pipe/i],
+    ['prompts/sub\\system-policy.md', /mixes/i],
+    ['data\\apps\\', /invalid backslash/i],
+    ['prompts\\\\system-policy.md', /invalid backslash/i],
+    ['prompts\\..\\system-policy.md', /unsafe or ambiguous/i],
+    ['prompts\\.\\system-policy.md', /unsafe or ambiguous/i],
+  ] as const) {
+    assert.throws(() => normalizePortableSnapshotPath(bad[0], 'systemPolicyFile', ctx), bad[1], bad[0]);
   }
 });
 

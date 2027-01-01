@@ -27,6 +27,8 @@ Even after [ADR-0032](0032-extract-snowluma-as-optional-external-app.md) isolate
 - Remove the SnowLuma third-party notice from `THIRD_PARTY_NOTICES.md`, remove `packages/tsconfig.json` exclusions, update CLI/WebUI/docs first-party chat listings to `qq-bot`, and delete residual runtime QQ/OneBot special-casing in `src/brain-observation.ts` (replacing hardcoded `QQ system face ` deduplication with the standard platform-neutral `AppEventImage.dedupKey` contract).
 - Retain offline legacy migrators (`src/apps-migration.ts`, `src/identity-migration.ts`) so existing v0.x installations migrating to App SDK v3 with an externally installed third-party `snowluma` package continue to upgrade cleanly without data loss.
 
+Revision of 2027-01-01. Both legacy migrators have been removed. An installation that still needs one has to run it with an earlier release.
+
 ### 3. First-party official Tencent QQ Bot compatible App (`packages/qq-bot/`)
 
 Add `packages/qq-bot/` as a zero-external-dependency, MIT-licensed App SDK v3 package built by default in `npm run build:apps` and installed via `npm run app:install -- qq-bot` or `apps install qq-bot`:
