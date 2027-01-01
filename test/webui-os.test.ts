@@ -1718,7 +1718,7 @@ test('managed stop, config save and start rebind database, socket, reads and liv
       return call('/api/config', { method: 'PUT', body: { raw: { ...raw, ...update }, hash } });
     };
     const marker = new Store(paths.database);
-    marker.writeMemory({ kind: 'fiction', title: 'Original-A', content: 'A', importance: 5, sources: [] }, true);
+    marker.writeMemory({ kind: 'experience', fictional: true, title: 'Original-A', content: 'A', importance: 5, sources: [] }, true);
     marker.close();
     await start();
     assert.match(JSON.stringify((await call('/api/memories')).body), /Original-A/);
@@ -1820,7 +1820,7 @@ test('a failed config save rebind requires reopening before any managed start', 
 test('offline restore switches the live profile including control, SSE, managed startup, and safety rollback', async t =>
   withOsWebUi(async ({ app, call, configPath, paths, dir, port }) => {
     const storeA = new Store(paths.database);
-    const memoryA = storeA.writeMemory({ kind: 'fiction', title: 'Mark-A', content: 'Fixture A.', importance: 5, sources: [] }, true);
+    const memoryA = storeA.writeMemory({ kind: 'experience', fictional: true, title: 'Mark-A', content: 'Fixture A.', importance: 5, sources: [] }, true);
     storeA.close();
     const rootB = join(dir, 'fixture-B');
     mkdirSync(rootB);
@@ -1830,7 +1830,7 @@ test('offline restore switches the live profile including control, SSE, managed 
     writeFileSync(configB, JSON.stringify(raw));
     const cfg = loadConfig(configB);
     const storeB = new Store(cfg.database);
-    const memoryB = storeB.writeMemory({ kind: 'fiction', title: 'Mark-B', content: 'Fixture B.', importance: 5, sources: [] }, true);
+    const memoryB = storeB.writeMemory({ kind: 'experience', fictional: true, title: 'Mark-B', content: 'Fixture B.', importance: 5, sources: [] }, true);
     const id = basename(createBackup(configB, cfg, join(dir, 'data/backups'), undefined, storeB).backupDir);
     storeB.close();
     const request = (id: string, dryRun = false) => call('/api/backups/restore', { method: 'POST', body: { id, dryRun, confirm: !dryRun } });

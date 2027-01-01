@@ -32,14 +32,10 @@ export function resourcePreviewType(data: Buffer, declared: string): AppResource
   if (mimeType.startsWith('audio/') && detectVerifiedAudioMime(data, ext) === mimeType) return 'audio';
 }
 
-function hasTable(db: DatabaseSync, table: string) {
-  return !!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(table);
-}
-
 /** Collection reads require an exact owner and a catalogued work. A social caller without a
  * collection must separately verify the actual send, conversation and retained media reference. */
 export function readResourcePreview(db: DatabaseSync, id: string, scope?: ResourceScope) {
-  if (!resourceId.test(id) || !hasTable(db, scope ? 'app_resource_works' : 'app_resources')) return;
+  if (!resourceId.test(id)) return;
   const row = db.prepare(`SELECT r.media, r.mime FROM app_resources r
     ${scope ? 'JOIN app_resource_works w ON w.id=r.id' : ''}
     WHERE r.id=? AND r.event_id IS NOT NULL AND length(r.media) BETWEEN 1 AND ?
@@ -55,7 +51,6 @@ export function readResourcePreview(db: DatabaseSync, id: string, scope?: Resour
  * display fields. It survives event retention and travels inside the existing SQLite snapshot. */
 export function listResourceWorks(db: DatabaseSync, scope: ResourceScope, input: AppResourceQuery = {}) {
   const { query, limit, offset } = checkResourceQuery(input);
-  if (!hasTable(db, 'app_resource_works')) return { items: [], total: 0, nextOffset: null };
   const where = `FROM app_resources r JOIN app_resource_works w ON r.id=w.id
     WHERE r.app=? AND r.instance=? AND r.kind=? AND r.event_id IS NOT NULL
       AND instr(lower(w.title || char(10) || coalesce(w.description,'')),lower(?))>0`;

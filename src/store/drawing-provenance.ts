@@ -2,15 +2,14 @@ import type { DatabaseSync } from 'node:sqlite';
 import { drawingIdPattern, drawingKeys } from './drawing-files.js';
 
 export function drawingReceipt(kind: string, key: string, payload: Record<string, any>): string | undefined {
-  if (!['drawing', 'app:drawing:drawing', 'app:gallery:drawing'].includes(kind)) return;
-  const work = payload.data?.drawingId ?? payload.drawingId;
+  if (kind !== 'app:drawing:drawing' && kind !== 'app:gallery:drawing') return;
+  const work = payload.data?.drawingId;
   const producer = kind.split(':')[1];
   if (typeof work !== 'string' || !drawingIdPattern.test(work)
     || (payload.origin !== undefined && payload.origin !== 'self')
-    || (producer && ((payload.app !== undefined && payload.app !== producer)
-      || (payload.instance !== undefined && payload.instance !== producer)))
-    || (payload.drawingId !== undefined && payload.drawingId !== work)
-    || (/^(?:app:(?:drawing|gallery):event:)?drawing:/.test(key) && !drawingKeys(work).includes(key))) return;
+    || (payload.app !== undefined && payload.app !== producer)
+    || (payload.instance !== undefined && payload.instance !== producer)
+    || (/^app:(?:drawing|gallery):event:drawing:/.test(key) && !drawingKeys(work).includes(key))) return;
   return work;
 }
 
@@ -30,7 +29,7 @@ export function drawingParents(db: DatabaseSync, events: string[]) {
   return [...parents];
 }
 
-/** Older ledgers and Apps did not declare their media paths. Restrict their fallback to known slots. */
+/** Operations of Apps that declare no media paths name drawings in these known argument slots. */
 const mediaFields = new Set(['media', 'mediaRef', 'images', 'file', 'files', 'media_ref', 'file_image',
   'file_data', 'photo', 'document', 'sticker', 'animation', 'thumbnail']);
 export function drawingMedia(value: unknown) {

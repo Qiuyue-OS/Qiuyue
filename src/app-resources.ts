@@ -64,8 +64,6 @@ export function appResources(options: Options) {
     const app = watches.get(event.kind);
     if (event.source || !app) return false;
     const instance = event.kind.split(':')[1]!;
-    // Early singleton events had only their qualified kind and no publisher envelope.
-    if (event.payload.app === undefined && event.payload.instance === undefined) return app === instance;
     return event.payload.app === app && event.payload.instance === instance;
   };
   const owns = (id: string) => resourceId.test(id) && !!db.prepare(

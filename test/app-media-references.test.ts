@@ -9,6 +9,7 @@ import { validateInstalledAppManifest } from '../src/app-manifest.js';
 import { validateAppManifest } from '../src/app-sdk.js';
 import { loadConfig } from '../src/config.js';
 import { Store } from '../src/store.js';
+import { writeActionMessage } from '../src/store/messages.js';
 import { chatMediaBindings } from '../src/webui/app-media.js';
 import { encodeConversationKey } from '../src/webui/conversations-life.js';
 import { chatMediaReference } from '../src/webui/public/media-reference.js';
@@ -111,6 +112,7 @@ test('offline composer media follows the retained send, owner and source App wit
   store.db.prepare(`INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,created_at,conversation,chat_action)
     VALUES ('sent','sent','sent','home__send_message','{}','[]','success',?,2,?,1)`)
     .run(JSON.stringify({ message_id: 'sent', media, ok: true }), conversation);
+  writeActionMessage(store.db, 'sent', { instance: 'home', effect: 'send', ids: ['sent'] });
   store.db.prepare(`INSERT INTO app_resources(id,app,instance,kind,started_at,origins,event_id,media,mime)
     VALUES (?,'chorus','chorus','image',1,'[]','completed',?,'image/png')`).run(resource, png);
   const resourceUrl = chatMediaReference(resource, 'home', rules)!.url;

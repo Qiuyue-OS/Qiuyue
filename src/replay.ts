@@ -5,7 +5,7 @@ import type { Config } from './config.js';
 import type { EnvironmentEvent } from './domain.js';
 import { developmentKinds } from './domain.js';
 import { closestLine, type Embedder, type Line } from './embedding.js';
-import { SemanticRecall, memoriesInViewAsync, queryText, type RecallReranker } from './recall.js';
+import { SemanticRecall, memoriesInViewAsync, semanticText, type RecallReranker } from './recall.js';
 import { Store } from './store.js';
 import type { SearchReranker } from './search-rerank.js';
 
@@ -70,7 +70,7 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
   const replayConfig = reranker && config.embedding.rerank
     ? { ...config, embedding: { ...config.embedding, rerank: { ...config.embedding.rerank, generateDescriptions: false } } }
     : config;
-  const recall = new SemanticRecall(replayConfig, store, embedder, undefined, reranker, undefined, searchReranker);
+  const recall = new SemanticRecall(replayConfig, store, embedder, reranker, undefined, searchReranker);
   try {
     const memories = live.prepare('SELECT * FROM memories').all();
     const links = live.prepare("SELECT owner_id, source_id FROM sources WHERE owner_id LIKE 'm:%'").all().map(row => [String(row.owner_id), String(row.source_id)] as const);
@@ -88,13 +88,10 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
     // Use snapshots of actual reinforcement and status changes. Old access counters cannot tell
     // us whether the Agent used a memory or merely saw it, and the latest strength can be in the future.
     const changes = new Map<string, typeof memories>();
-    // Read without migrating: a v0.4.0 database gains this table only when the service opens it.
-    if (live.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='memory_changes'").get()) {
-      for (const row of live.prepare('SELECT * FROM memory_changes ORDER BY at,id').iterate()) {
-        const id = String(row.memory_id);
-        if (!changes.has(id)) changes.set(id, []);
-        changes.get(id)!.push(row);
-      }
+    for (const row of live.prepare('SELECT * FROM memory_changes ORDER BY at,id').iterate()) {
+      const id = String(row.memory_id);
+      if (!changes.has(id)) changes.set(id, []);
+      changes.get(id)!.push(row);
     }
     // When each memory was held: from when it was written until it was replaced, retired, or withdrawn.
     const sourcesOf = new Map<string, string[]>();
@@ -179,10 +176,10 @@ export async function replay(databasePath: string, config: Config, embedder: Emb
           const chats = new Set(events.flatMap(event => event.source?.conversation ? [event.source.conversation] : []));
           const inChat = ranked.filter(entry => concerns.get(entry.memoryId)!.some(chat => chats.has(chat))).findIndex(entry => held.has(entry.memoryId));
           if (inChat >= 0 && queries.length) result.chatRank = inChat + 1;
-          const said = events.map(event => queryText(event.text, {}, config.embedding.selfNames)).join(' ').slice(0, 500);
+          const said = events.map(event => semanticText(event, config.embedding.selfNames)).join(' ').slice(0, 500);
           const saidPlace = said.trim() ? (await recall.search(said, config.memory.recallLimit)).findIndex(memory => held.has(memory.id)) : -1;
           if (saidPlace >= 0) result.saidRank = saidPlace + 1;
-          const query = item.query ?? events.map(event => queryText(event.text, {}, config.embedding.selfNames)).join(' ');
+          const query = item.query ?? events.map(event => semanticText(event, config.embedding.selfNames)).join(' ');
           const searched = (await recall.search(query.slice(0, 500), config.memory.recallLimit)).map(memory => memory.id);
           const searchPlace = searched.findIndex(memoryId => held.has(memoryId));
           if (searchPlace >= 0) result.searchRank = searchPlace + 1;

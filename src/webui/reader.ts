@@ -1,7 +1,7 @@
 import { recentActionPresentations } from '../store/action-presentations.js';
 import { HEALTHY, type AttentionHealth } from '../attention-health.js';
 import { assessHealth, type HealthAssessment, readHealthState, scopeUnderPressure, WARNING_SCOPE_RATIO } from '../health.js';
-import { receiptReader } from '../store/receipts.js';
+import { readActionMessage } from '../store/messages.js';
 import { readResourcePreview, resourceCollection } from '../store/resource-works.js';
 import type { AppResourceQuery } from '../app-sdk.js';
 import type { AppCollectionLink } from './app-contributions.js';
@@ -32,7 +32,6 @@ import {
   readDaemonActivity,
   readDevelopmentMemories,
   readLatestActorName,
-  memoryClassification,
   readMemoryCounts,
   readMemoryDetail,
   readMemoryRow,
@@ -697,7 +696,7 @@ export class LifeReader {
       const base = readMemoryDetail(db, memoryId);
       if (!base) return undefined;
       const related = (row: Record<string, unknown>) => ({
-        id: String(row.id), ...memoryClassification(row), title: String(row.title), active: Boolean(row.active), createdAt: Number(row.created_at),
+        id: String(row.id), kind: row.kind, fictional: Boolean(row.fictional), title: String(row.title), active: Boolean(row.active), createdAt: Number(row.created_at),
       });
       const supersededBy = db.prepare('SELECT id, kind, fictional, title, active, created_at FROM memories WHERE supersedes=? ORDER BY created_at DESC').all(memoryId).map(related);
       const dependents = db.prepare("SELECT m.id, m.kind, m.fictional, m.title, m.active, m.created_at FROM sources s JOIN memories m ON m.id=s.owner_id WHERE s.source_id=? AND m.id!=? ORDER BY m.created_at DESC LIMIT 40").all(memoryId, memoryId).map(related);
@@ -747,10 +746,7 @@ export class LifeReader {
    * A pause changes the management generation but leaves a memory editor alone. */
   memoryRevision() {
     return this.read(db => {
-      // v0.4.0 databases gain this table only when the service first opens them, and the console reads before that.
-      const changes = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='memory_changes'").get();
-      const lastChange = changes ? '(SELECT max(id) FROM memory_changes)' : '0';
-      const row = db.prepare(`SELECT (SELECT max(rowid) FROM memories) AS written, ${lastChange} AS changed`).get()!;
+      const row = db.prepare('SELECT (SELECT max(rowid) FROM memories) AS written, (SELECT max(id) FROM memory_changes) AS changed').get()!;
       return `${row.written ?? 0}/${row.changed ?? 0}`;
     }, '0/0');
   }
@@ -807,13 +803,12 @@ export class LifeReader {
         if (activeMode === 'active' && !active) continue;
         if (activeMode === 'inactive' && active) continue;
 
-        const { kind: rowKind, fictional } = memoryClassification(row);
+        const rowKind = String(row.kind), fictional = Boolean(row.fictional);
         countsByKind[rowKind] = (countsByKind[rowKind] ?? 0) + 1;
         const rowScope = row.scope ? String(row.scope) : undefined;
         if (rowScope) scopeCounts.set(rowScope, (scopeCounts.get(rowScope) ?? 0) + 1);
 
         if (kind && rowKind !== kind) continue;
-        if (query.kind === 'fiction' && (!fictional || rowKind !== 'experience')) continue;
         if (fictionalMode === 'real' && fictional) continue;
         if (fictionalMode === 'fiction' && !fictional) continue;
 
@@ -1756,12 +1751,12 @@ function visitChronicle(db: DatabaseSync, directory: string, date: Calendar, arc
   const columns = range ? ',m.title,m.content,m.supersedes' : '';
   // A single entry can be retired and restored multiple times. Identify each change by its trace.
   for (const row of db.prepare(`SELECT m.id,m.kind,m.fictional,m.created_at AS at,NULL AS change_kind,NULL AS change_id${columns}
-      FROM memories m WHERE m.kind IN ('note','fiction','habit','practice','impression') AND ${within('m.created_at')}
+      FROM memories m WHERE m.kind IN ('note','habit','practice','impression') AND ${within('m.created_at')}
     UNION ALL SELECT m.id,m.kind,m.fictional,t.at,t.kind,t.id${columns}
       FROM trace t JOIN memories m ON m.id=json_extract(t.data,'$.id')
       WHERE t.kind IN ('memory_retired','memory_restored') AND m.kind IN ('habit','practice','impression')
       AND ${oldest !== undefined ? 't.at>=?' : within('t.at')}`).iterate(...bounds, ...(oldest !== undefined ? [oldest] : bounds))) {
-    const fictional = Boolean(row.fictional) || row.kind === 'fiction';
+    const fictional = Boolean(row.fictional);
     if (!includeFiction && fictional) continue;
     const at = Number(row.at), memoryId = String(row.id), kind = String(row.kind);
     const base = () => ({ id: memoryId, memoryId, at, fictional, title: String(row.title), content: String(row.content) });
@@ -1850,15 +1845,10 @@ function visitEventDays(db: DatabaseSync, date: Calendar, remaining: number, cou
 }
 
 function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: boolean, visit: Visit, range: DayRange) {
-  const ledger = receiptReader(db);
   const bounds = [range.start, range.end];
-  // A capability can record its caller's operation instead of the underlying send. Project only
-  // delivery evidence, never the receipt payload. A bare "ok" also occurs on reactions.
-  const receipt = `(coalesce(nullif(json_extract(result,'$.message_id'),''),nullif(json_extract(result,'$.messageId'),'')) IS NOT NULL
-    OR (json_extract(result,'$.ok')=1 AND json_extract(result,'$.conversation')=conversation))`;
-  const outgoing = `UNION ALL SELECT id,created_at,conversation,kind,status,${receipt} FROM actions
+  const outgoing = `UNION ALL SELECT id,created_at,conversation,kind,status FROM actions
       WHERE ${chronicleActions} AND created_at>=? AND created_at<?`;
-  const rows = db.prepare(`SELECT id,at,conversation_ref AS chat,kind,NULL AS outcome,0 AS receipt FROM events
+  const rows = db.prepare(`SELECT id,at,conversation_ref AS chat,kind,NULL AS outcome FROM events
     WHERE ${chronicleEventRange} AND (${chronicleEvents(social)}) ${social ? outgoing : ''} ORDER BY at,id`)
     .iterate(...bounds, ...(social ? bounds : []));
   const detail = db.prepare('SELECT text,payload FROM events WHERE id=?');
@@ -1894,19 +1884,8 @@ function visitEvents(db: DatabaseSync, activity: Map<string, string>, social: bo
       if (row.kind === 'message') window.messages++;
       else window.notices++;
     } else if (row.outcome !== 'success') window.unconfirmed++;
-    else {
-      const message = ledger.metadata(id);
-      if (message) {
-        if (message.effect === 'send') window.repliesSent++;
-        else window.otherActions++;
-        continue;
-      }
-      const operation = kind.split(/__|[.:]/).at(-1)!.replace(/_/g, '');
-      const send = /^(reply|createMessage|share|send((?:.+)?(?:msg|message)|media(?:group)?|text|link|photo|image|video|voice|audio|file|document|sticker|animation)?)$/i;
-      if (send.test(operation) || /(?:^|:)messaging\.send\w+$/i.test(kind)
-        || (row.receipt && !/reaction|^(?:edit|delete|pin|unpin|react)/i.test(operation))) window.repliesSent++;
-      else window.otherActions++;
-    }
+    else if (readActionMessage(db, id)?.effect === 'send') window.repliesSent++;
+    else window.otherActions++;
   }
 }
 

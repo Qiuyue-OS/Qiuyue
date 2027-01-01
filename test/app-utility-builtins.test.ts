@@ -904,25 +904,6 @@ test('drawing generates asynchronously, publishes observation with primary image
     assert.deepEqual(store.setting('app:drawing:drawingsUnderWay'), {});
     assert.ok(existsSync(join(drawingsDir, `${writtenBeforeRestart.drawingId.slice(8)}.png`)));
 
-    // Legacy `kind: 'drawing'` events also project cleanly when only `drawing` is enabled (`gallery` disabled).
-    const legacyProjected = projectEventDisplay(
-      {
-        id: 'e:legacy-drawing',
-        key: writtenBeforeRestart.drawingId,
-        kind: 'drawing',
-        at: Date.now(),
-        text: 'Legacy drawing ready',
-        payload: { origin: 'self', drawingId: writtenBeforeRestart.drawingId, prompt: 'Legacy prompt' },
-        status: 'pending',
-      },
-      host2.displayProjectors(),
-    );
-    assert.equal(legacyProjected.message?.parts[0]?.kind, 'image');
-    assert.equal(
-      legacyProjected.message?.parts[0]?.url,
-      `/api/gallery/${encodeURIComponent(writtenBeforeRestart.drawingId)}/image`,
-    );
-
     await manager2.stop();
   } finally {
     store.close();
@@ -1532,7 +1513,7 @@ test('createStaticBuiltinRegistrations registers all 5 platform-neutral built-in
   }
 });
 
-test('AppHost.images serves app:drawing:drawing and legacy drawing events through gallery when drawing is disabled', async () => {
+test('AppHost.images serves drawing events through gallery when drawing is disabled', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-apps-index-gallery-'));
   const store = new Store(':memory:');
   try {
@@ -1543,23 +1524,14 @@ test('AppHost.images serves app:drawing:drawing and legacy drawing events throug
       create: { width: 8, height: 8, channels: 4, background: { r: 220, g: 120, b: 60, alpha: 1 } },
     }).png().toBuffer();
     const idNew = 'drawing:11111111-1111-4111-8111-111111111111';
-    const idLegacy = 'drawing:22222222-2222-4222-8222-222222222222';
     await library.save(idNew, png, 'png', { prompt: 'new', model: 'm', createdAt: 1000, sources: [] });
-    await library.save(idLegacy, png, 'png', { prompt: 'legacy', model: 'm', createdAt: 2000, sources: [] });
 
     const newEvent = store.receive({
       key: 'draw:new',
       kind: 'app:drawing:drawing',
       at: 1000,
       text: 'Drawing completed',
-      payload: { drawingId: idNew, prompt: 'new' },
-    })!;
-    const legacyEvent = store.receive({
-      key: 'draw:legacy',
-      kind: 'drawing',
-      at: 2000,
-      text: 'Legacy drawing completed',
-      payload: { drawingId: idLegacy, prompt: 'legacy' },
+      payload: { origin: 'self', app: 'drawing', instance: 'drawing', data: { drawingId: idNew, prompt: 'new' } },
     })!;
 
     const host = new AppHost();
@@ -1595,18 +1567,13 @@ test('AppHost.images serves app:drawing:drawing and legacy drawing events throug
     try {
       await manager.start();
 
-      // While drawing is enabled, drawing supplies the single image for both new and legacy drawing events (no gallery duplicate).
+      // While drawing is enabled, drawing supplies the single image for the event (no gallery duplicate).
       const enabledNew = host.images(newEvent);
       assert.equal(enabledNew.length, 1);
       assert.match(enabledNew[0]!.label, /generated image/);
       assert.ok((await enabledNew[0]!.load())?.data.length);
 
-      const enabledLegacy = host.images(legacyEvent);
-      assert.equal(enabledLegacy.length, 1);
-      assert.match(enabledLegacy[0]!.label, /generated image/);
-      assert.ok((await enabledLegacy[0]!.load())?.data.length);
-
-      // Disable drawing via hot reload -> gallery immediately takes over both app:drawing:drawing and legacy drawing events.
+      // Disable drawing via hot reload -> gallery immediately takes over drawing events.
       cfg = structuredClone(cfg);
       cfg.apps.drawing = { enabled: false, settings: { dir: drawingsDir } };
       const reloadRes = await manager.reload('drawing');
@@ -1616,11 +1583,6 @@ test('AppHost.images serves app:drawing:drawing and legacy drawing events throug
       assert.equal(fallbackNew.length, 1);
       assert.equal(fallbackNew[0]!.label, `Your saved image ${idNew}`);
       assert.ok((await fallbackNew[0]!.load())?.data.length);
-
-      const fallbackLegacy = host.images(legacyEvent);
-      assert.equal(fallbackLegacy.length, 1);
-      assert.equal(fallbackLegacy[0]!.label, `Your saved image ${idLegacy}`);
-      assert.ok((await fallbackLegacy[0]!.load())?.data.length);
     } finally {
       await manager.stop();
     }

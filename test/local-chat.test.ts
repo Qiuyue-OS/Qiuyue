@@ -31,6 +31,7 @@ import { projectActionDisplay, projectEventDisplay } from '../src/display-messag
 import { ChatRecord } from '../src/record.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
+import { writeActionMessage } from '../src/store/messages.js';
 import { handleControl, serveControl } from '../src/control.js';
 import { loadConfig } from '../src/config.js';
 import { WebUi } from '../src/webui/server.js';
@@ -2251,6 +2252,7 @@ test('Store.sentMessageSources without conversation matches account prefix liter
       const conv = `local:${acct}:private:main`;
       const attempt = store.beginAction(`send:${acct}`, 'local__send', {}, [ev.id], [], null, conv);
       store.finishAction(attempt.action.id, 'success', { message_id: 'shared-msg-1' }, conv);
+      writeActionMessage(store.db, attempt.action.id, { instance: 'local', effect: 'send', ids: ['shared-msg-1'] });
     }
     assert.deepEqual(store.sentMessageSources('shared-msg-1', { platform: 'local', accountId: 'desk_1' }), [ev1.id]);
     assert.deepEqual(store.sentMessageSources('shared-msg-1', { platform: 'local', accountId: 'deskX1' }), [evX.id]);

@@ -1,5 +1,4 @@
 import type { ChatContent } from '../src/app-sdk.js';
-import { migrateChatHistory } from '../src/chat-migration.js';
 import { writeActionMessage } from '../src/store/messages.js';
 import { qqBotContent } from '../packages/qq-bot/display.js';
 import assert from 'node:assert/strict';
@@ -224,8 +223,11 @@ function insertAction(db: DatabaseSync, opts: {
   const text = opts.args?.text ?? opts.args?.content;
   const content = opts.content === undefined && typeof text === 'string' ? { body: [text] } : opts.content;
   if (content) db.prepare('UPDATE actions SET chat_content=? WHERE id=?').run(JSON.stringify(content), opts.id);
-  if (opts.quote) writeActionMessage(db, opts.id, { instance: opts.kind.split('__')[0]!, effect: 'send',
-    quotes: [{ messageId: opts.quote }], ids: [String(opts.result?.message_id)] });
+  // As the host does for every send, keep the App's projection with the receipt IDs.
+  if (opts.chatAction === 0) return;
+  const native = opts.result?.redacted ? undefined : opts.result?.message_id ?? opts.result?.id;
+  writeActionMessage(db, opts.id, { instance: opts.kind.split('__')[0]!, effect: 'send',
+    ids: native === undefined ? [] : [String(native)], quotes: opts.quote ? [{ messageId: opts.quote }] : [] });
 }
 
 async function pairLife(env: TestEnv) {
@@ -773,7 +775,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
 
     // Bug 1: drawing completion events
     saveWork(idChat, 'Chat commission', 1100, [{ id: 'e:ask', conversation: chatRef, at: 1000 }]);
-    insertEvent(db, { id: 'e:draw-chat', kind: 'drawing', at: 1101, text: 'done', payload: { origin: 'self', drawingId: idChat } });
+    insertEvent(db, { id: 'e:draw-chat', kind: 'app:drawing:drawing', at: 1101, text: 'done', payload: { origin: 'self', data: { drawingId: idChat } } });
     saveWork(idEventEditFromChat, 'Event reference edit', 3100, [{ id: 'e:wake2', at: 3000 }, { id: 'e:draw-chat', at: 1101 }], [{ eventId: 'e:draw-chat', index: 1 }]);
 
     insertEvent(db, { id: 'e:draw-missing', kind: 'app:drawing:drawing', at: 3150, text: 'missing', payload: { origin: 'self' } });
@@ -1111,18 +1113,18 @@ test('autonomous reading provenance aligned with ToolRuntime.record & cards.ts',
       id: 'e:read-ok-lifeonly', key: 'tool:ok-1', at: 2100,
       payload: { lifeOnly: true, result: { title: 'Autonomous reading', offset: 0, totalChars: 1999, url: 'https://example.test/article?token=SECRET_Q' } },
     });
-    // Positive 2: existing event_derivations autonomous reading path
+    // Positive 2: a first page derived from an autonomous root
     insertReading({
       id: 'e:read-ok-deriv', key: 'tool:ok-2', at: 2200,
       kind: 'app:rss:read',
-      payload: { result: { title: 'Linked RSS reading' } },
+      payload: { lifeOnly: true, result: { title: 'Linked RSS reading' } },
     });
     db.prepare("INSERT INTO event_derivations(derived_id, origin_id) VALUES ('e:read-ok-deriv', 'e:life-wake')").run();
 
-    // Positive 3: URL query params / secrets inside a linked record's title are scrubbed
+    // Positive 3: URL query params / secrets inside a title are scrubbed
     insertReading({
       id: 'e:read-scrub', key: 'tool:ok-3', at: 2300,
-      payload: { result: { title: 'Note https://example.test/x?token=TOP_SECRET sk-synthetic-secret-value-999' } },
+      payload: { lifeOnly: true, result: { title: 'Note sk-synthetic-secret-value-999\nhttps://example.test/x?token=TOP_SECRET' } },
     });
     db.prepare("INSERT INTO event_derivations(derived_id, origin_id) VALUES ('e:read-scrub', 'e:life-wake')").run();
 
@@ -1171,11 +1173,16 @@ test('autonomous reading provenance aligned with ToolRuntime.record & cards.ts',
       id: 'e:read-continuation', key: 'tool:neg-9', at: 2480,
       payload: { lifeOnly: true, result: { title: 'Autonomous reading', offset: 12000, totalChars: 19990 } },
     });
-    // Negative 9: legacy un-evidenced reading (no lifeOnly, no triggerSources/event_derivations)
+    // Negative 9: no activity declaration, with or without an autonomous origin
     insertReading({
-      id: 'e:read-legacy', key: 'tool:neg-10', at: 2490,
-      payload: { result: { title: 'Legacy read', offset: 0, totalChars: 800 } },
+      id: 'e:read-undeclared', key: 'tool:neg-10', at: 2490,
+      payload: { result: { title: 'Undeclared read', offset: 0, totalChars: 800 } },
     });
+    insertReading({
+      id: 'e:read-undeclared-linked', key: 'tool:neg-11', at: 2495,
+      payload: { result: { title: 'Undeclared linked read' } },
+    });
+    db.prepare("INSERT INTO event_derivations(derived_id, origin_id) VALUES ('e:read-undeclared-linked', 'e:life-wake')").run();
     // Flood 100 newer chat messages AFTER positive readings to prove pre-LIMIT filtering
     for (let i = 0; i < 100; i++) {
       insertEvent(db, {
@@ -1238,12 +1245,12 @@ test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after deletio
 
     saveWork(idComm, `Commission ${marker}`, 1100, [{ id: 'e:p1-msg', conversation: chatRef, at: 1000 }]);
     insertEvent(db, {
-      id: 'e:p1-comm-ev', key: idComm, kind: 'app:drawing:drawing', at: 1101, text: 'done',
+      id: 'e:p1-comm-ev', key: 'app:drawing:event:' + idComm, kind: 'app:drawing:drawing', at: 1101, text: 'done',
       payload: { origin: 'self', data: { drawingId: idComm, sources: ['e:p1-msg'] } },
     });
     saveWork(idCommEdit, `Edit ${marker}`, 2200, [{ id: 'e:p1-wake', at: 2000 }, { id: 'e:p1-comm-ev', at: 1101 }], [{ eventId: 'e:p1-comm-ev', index: 0 }]);
     insertEvent(db, {
-      id: 'e:p1-comm-edit-ev', key: idCommEdit, kind: 'app:drawing:drawing', at: 2201, text: 'done',
+      id: 'e:p1-comm-edit-ev', key: 'app:drawing:event:' + idCommEdit, kind: 'app:drawing:drawing', at: 2201, text: 'done',
       payload: { origin: 'self', data: { drawingId: idCommEdit, sources: ['e:p1-wake', 'e:p1-comm-ev'] } },
     });
 
@@ -1254,7 +1261,7 @@ test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after deletio
       .run(JSON.stringify(['e:p1-wake', 'e:p1-msg']), truncated);
     saveWork(idSelf, 'Independent watercolor', 2100, [{ id: 'e:p1-wake', at: 2000 }]);
     insertEvent(db, {
-      id: 'e:p1-self-ev', key: idSelf, kind: 'app:drawing:drawing', at: 2101, text: 'done',
+      id: 'e:p1-self-ev', key: 'app:drawing:event:' + idSelf, kind: 'app:drawing:drawing', at: 2101, text: 'done',
       payload: { origin: 'self', data: { drawingId: idSelf, sources: ['e:p1-wake'] } },
     });
     saveWork(idSelfEdit, 'Independent watercolor edit', 2300, [{ id: 'e:p1-wake', at: 2000 }], [{ eventId: 'e:p1-self-ev', index: 0 }]);
@@ -2433,54 +2440,5 @@ test('offline history reads App content without selectors and rechecks current p
     assert.equal(revoked.cards[0].imageUrl, undefined);
     assert.equal(revoked.cards[0].title, 'Hill');
     assert.equal(fetched.length, 2);
-  } finally { await env.close(); }
-});
-
-test('an offline pre-projection database opens before upgrade and keeps legacy and new rows together', async () => {
-  const env = await createEnv({ async fetchConversationImage(url, options) {
-    options.checkUrl!(new URL(url));
-    return { url, data: Buffer.from('GIF89a'), type: 'image/gif' };
-  } });
-  try {
-    enableQq(env);
-    const conversation = conversationRef({ platform: 'qq', accountId: '12345' }, 'group', '23456');
-    const db = new DatabaseSync(env.dbPath);
-    try {
-      db.exec(`DROP TRIGGER invalidate_event_content;
-        DROP TRIGGER invalidate_action_content;
-        ALTER TABLE events DROP COLUMN chat_content;
-        ALTER TABLE actions DROP COLUMN chat_content;`);
-      insertEvent(db, { id: 'e:old', at: 10, conversation, text: '[image]',
-        source: { instance: 'qq_main', platform: 'qq', accountId: '12345', conversation, own: false, messageId: '42' },
-        payload: { message: [{ type: 'image', data: { url: 'https://gchat.qpic.cn/photo' } }] } });
-      insertAction(db, { id: 'a:old', at: 11, conversation, kind: 'qq_main__send_group_msg',
-        status: 'success', args: { message: 'Old reply' }, result: { message_id: 43 } });
-    } finally { db.close(); }
-    const [room] = (await env.req('/api/conversations?platform=qq')).json.items;
-    assert.equal(room.snippet.text, null);
-    const url = '/api/conversations/' + room.key + '/messages';
-    const before = (await env.req(url)).json.items;
-    assert.deepEqual(before[0].media, []);
-    const store = new Store(env.dbPath);
-    try {
-      assert.equal(store.db.prepare("SELECT chat_content FROM events WHERE id='e:old'").get()!.chat_content, null);
-      const counts = await migrateChatHistory(store, 'qq_main', { platform: 'qq', accountId: '12345' }, {
-        event: () => ({ type: 'message', content: { body: [], attachments: [{ kind: 'image', target: 'https://gchat.qpic.cn/photo' }] } }),
-        action: (_, args) => ({ effect: 'send', content: { body: [String(args.message)] } }),
-      });
-      assert.deepEqual(counts, { events: 1, actions: 1 });
-      store.receive({ key: 'new', kind: 'message', at: 20, text: 'TRANSPORT', payload: { message: [
-        { type: 'image', data: { url: 'https://gchat.qpic.cn/not-a-preview' } },
-      ] }, source: { platform: 'qq', accountId: '12345', conversation, conversationType: 'group',
-        instance: 'qq_main', messageId: '44', own: false, addressed: false, attention: 'normal',
-        message: { type: 'message', quotes: [{ messageId: '42' }] } } }, false, { body: ['New reply'] });
-    } finally { store.close(); }
-    const after = (await env.req(url)).json.items;
-    assert.equal(after.length, 3);
-    assert.equal(after[1].text, 'Old reply');
-    assert.equal(after[2].text, 'New reply');
-    assert.deepEqual(after[2].media, []);
-    assert.equal(after[2].replyTo.imageUrl, after[0].media[0].url);
-    assert.equal((await env.req(after[0].media[0].url)).status, 200);
   } finally { await env.close(); }
 });

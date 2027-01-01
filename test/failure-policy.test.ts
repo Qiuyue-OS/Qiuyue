@@ -346,24 +346,6 @@ test('quarantine survives retention, retry resets attempts and dismissed events 
   } finally { store.close(); }
 });
 
-test('opening a previous v2 database adds attempt metadata without changing any event status', t => {
-  const db = join(scratch(t), 'old.sqlite');
-  let store = new Store(db);
-  event(store, 'done'); store.acknowledge(store.claim(1)!.batchId);
-  event(store, 'in flight'); store.claim(1);
-  event(store, 'pending');
-  const rows = () => store.db.prepare('SELECT id,status,batch_id FROM events ORDER BY rowid').all();
-  const previous = rows();
-  store.db.exec('ALTER TABLE events DROP COLUMN failure_attempts; ALTER TABLE events DROP COLUMN failure_category; ALTER TABLE events DROP COLUMN quarantined_at');
-  store.close();
-  store = new Store(db);
-  try {
-    assert.deepEqual(rows(), previous);
-    assert.equal(store.db.prepare('SELECT sum(failure_attempts) AS attempts FROM events').get()?.attempts, 0);
-    assert.deepEqual(store.attentionHealth(), HEALTHY);
-  } finally { store.close(); }
-});
-
 for (const error of [new ThoughtTimeoutError(100), new Error('unclassified')]) {
   test(error.name + ' isolates after two failures and keeps unknown action outcomes', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: start });

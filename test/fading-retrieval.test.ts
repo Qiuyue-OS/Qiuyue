@@ -30,7 +30,7 @@ function scenario(t: TestContext, reranker?: RecallReranker) {
     model: 'synthetic',
     // Identical vector scores leave ordering up to strength. The lexical branch must cope without vector help too.
     async embed(texts) { return texts.map(text => Float32Array.from(text.includes('LexOnly') ? [0, 1] : [1, 0])); },
-  }, undefined, reranker);
+  }, reranker);
   t.after(async () => { await recall.stop(); store.close(); });
   return { config, store, recall, write };
 }

@@ -370,7 +370,7 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     },
   };
 
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, reranker);
+  const recall = new SemanticRecall(cfg, store, topics(), reranker);
   try {
     const t0 = Date.now() - 120_000;
     const srcA = store.receive(qqEvent({ key: 's-a', kind: 'message', at: t0, text: 'A说了夜曲', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
@@ -461,7 +461,7 @@ test('automatic rerank measures timeout and HTTP fallback without logging privat
       if (calls === 2) caller.abort();
     });
   }, () => 'private token');
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, client);
+  const recall = new SemanticRecall(cfg, store, topics(), client);
   try {
     const source = event(store, 'private source');
     const song = store.writeMemory({ kind: 'experience', title: 'private title', content: '夜曲 private text', importance: 6, sources: [source.id] }, false);
@@ -514,7 +514,7 @@ test('a rerank reply that is not a selection fails the call, so recall falls bac
     async () => Response.json({ choices: [{ message: { content: ++calls === 1 ? '' : 'private reply quoting a title' } }] }),
     () => 'secret-token',
   );
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, client);
+  const recall = new SemanticRecall(cfg, store, topics(), client);
   try {
     const t0 = Date.UTC(2026, 11, 6, 4, 0, 0);
     const src = store.receive(qqEvent({ key: 'src', kind: 'message', at: t0, text: '练歌', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
@@ -559,7 +559,7 @@ test('description backfill backs off on a reply that describes nothing, and asks
   const bad = store.writeMemory({ kind: 'experience', title: '坏记录', content: '会触发422', importance: 5, sources: [src.id] }, false);
 
   // A reply that describes nothing: one call, one log line, nothing set aside, and the pass stops instead of walking the store.
-  let recall = new SemanticRecall(cfg, store, topics(), undefined, reranker, 0);
+  let recall = new SemanticRecall(cfg, store, topics(), reranker, 0);
   try {
     recall.start();
     await recall.idle();
@@ -573,7 +573,7 @@ test('description backfill backs off on a reply that describes nothing, and asks
   // A refused batch is asked about one memory at a time: the others get theirs, and only the refused one is set aside.
   mode = 'refuse-bad';
   batches.length = 0;
-  recall = new SemanticRecall(cfg, store, topics(), undefined, reranker, 0);
+  recall = new SemanticRecall(cfg, store, topics(), reranker, 0);
   try {
     recall.start();
     await recall.idle();
@@ -591,7 +591,7 @@ test('description backfill revalidates after the gap and before each single retr
   const retired = make('retired'), revised = make('revised'), manual = make('manual'), keep = make('keep');
   for (let i = 0; i < 8; i++) make('first' + i);
   const calls: string[][] = [];
-  const recall = new SemanticRecall(rerankConfig(), store, topics(), undefined, {
+  const recall = new SemanticRecall(rerankConfig(), store, topics(), {
     model: 'test',
     async select() { return { selectedIds: [], latencyMs: 1 }; },
     async describe(items) {
@@ -626,7 +626,7 @@ test('memory writes share a single description retry timer, including ones arriv
   const src = event(store);
   const write = () => store.writeMemory({ kind: 'experience', title: 'title', content: 'test', importance: 5, sources: [src.id] }, false);
   let calls = 0;
-  const recall = new SemanticRecall(rerankConfig(), store, topics(), undefined, {
+  const recall = new SemanticRecall(rerankConfig(), store, topics(), {
     model: 'test',
     async select() { return { selectedIds: [], latencyMs: 1 }; },
     async describe(items) {
@@ -671,7 +671,7 @@ test('background description backfill populates missing descriptions on start an
       return Object.fromEntries(items.map(item => [item.id, `线索：${item.title}`]));
     },
   };
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, reranker);
+  const recall = new SemanticRecall(cfg, store, topics(), reranker);
   try {
     const src = event(store, '来源消息');
     const pre = store.writeMemory({ kind: 'experience', title: '已有记忆', content: '昨天聊了夜曲', importance: 5, sources: [src.id] }, false);
@@ -717,7 +717,7 @@ test('PiBrain caches Stage-2 rerank across multi-turn tool loops and re-evaluate
       return { selectedIds: picked, latencyMs: 5 };
     },
   };
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, reranker);
+  const recall = new SemanticRecall(cfg, store, topics(), reranker);
   const f = fixture(undefined, store, recall);
   try {
     recall.start(); await recall.idle();

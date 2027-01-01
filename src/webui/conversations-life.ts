@@ -286,6 +286,7 @@ function decodeCursor(raw: string, expectedKind: PaginationCursor['kind']): Pagi
       || typeof parsed.maxEventRowidAtIssue !== 'number' || !Number.isSafeInteger(parsed.maxEventRowidAtIssue)
       || typeof parsed.maxActionRowidAtIssue !== 'number' || !Number.isSafeInteger(parsed.maxActionRowidAtIssue)
       || (expectedKind !== 'conv_list' && typeof parsed.anchorFingerprint !== 'string')
+      || (expectedKind === 'conv_messages' && (parsed.anchorStream === undefined || parsed.anchorRowid === undefined))
       || (parsed.pinned !== undefined && typeof parsed.pinned !== 'boolean')
       || (parsed.anchorStream !== undefined && parsed.anchorStream !== 'event' && parsed.anchorStream !== 'action')
       || (parsed.anchorRowid !== undefined && (typeof parsed.anchorRowid !== 'number' || !Number.isSafeInteger(parsed.anchorRowid) || parsed.anchorRowid < 1))
@@ -538,12 +539,7 @@ function composerOutgoingMedia(
 }
 
 function belongsToInstance(sourceJson: string | null, instanceId: string): boolean {
-  if (!sourceJson) return true;
-  const source = safeParse<{ instance?: unknown }>(sourceJson, {});
-  if (typeof source.instance === 'string' && source.instance && source.instance !== instanceId) {
-    return false;
-  }
-  return true;
+  return safeParse<{ instance?: unknown }>(sourceJson ?? '{}', {}).instance === instanceId;
 }
 
 /** Resolve a verified peer display name for an untitled external private chat, strictly scoped to this conversation_ref + instance + non-own incoming events. */
@@ -556,9 +552,9 @@ function readScopedExternalDmPeerName(db: DatabaseSync, chatRef: string, inst: C
   const row = db.prepare(`
     SELECT coalesce(${candidates.map(expr => `nullif(trim(${expr}),'')`).join(', ')}, NULL) AS name FROM events
     WHERE conversation_ref=? AND kind='message' AND coalesce(json_extract(source,'$.own'), 0)=0
-      AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=? AND name IS NOT NULL
+      AND json_extract(source,'$.instance')=? AND name IS NOT NULL
     ORDER BY at DESC, rowid DESC LIMIT 1
-  `).get(...fields.flatMap(path => ['$.' + path, '$.' + path]), chatRef, inst.instanceId, inst.instanceId);
+  `).get(...fields.flatMap(path => ['$.' + path, '$.' + path]), chatRef, inst.instanceId);
   return typeof row?.name === 'string' ? row.name : undefined;
 }
 
@@ -624,7 +620,7 @@ function latestAvatarEvent(db: DatabaseSync, inst: ConfiguredChatInstance, ref: 
   const avatars = inst.presentation?.avatars;
   if (!avatars || !(type === 'group' ? avatars.groupField : avatars.userField)) return;
   const row = db.prepare(`SELECT rowid, id, payload, source, actor_ref FROM events WHERE conversation_ref=? AND kind='message'
-    AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=? ORDER BY at DESC, rowid DESC LIMIT 1`).get(ref, inst.instanceId, inst.instanceId);
+    AND json_extract(source,'$.instance')=? ORDER BY at DESC, rowid DESC LIMIT 1`).get(ref, inst.instanceId);
   return avatarEvent(inst, type, id, row);
 }
 
@@ -1016,9 +1012,6 @@ export function readConversationMessagesReadOnly(
       status === 'success' ? 'success' : status === 'failed' ? 'failed' : status === 'pending' ? 'pending' : 'unknown';
 
     if (cursor) {
-      if (!cursor.anchorStream || !cursor.anchorRowid) {
-        throw new RevisionMismatchError(revision, 'Conversation cursor format upgraded; reload required.');
-      }
       let anchorFp: string | undefined;
       let anchorRowid: number | undefined;
       if (cursor.anchorStream === 'action') {
@@ -1263,10 +1256,7 @@ export function readConversationMessagesReadOnly(
             if (!media.some(other => other.url === item.url)) media.push(item);
           }
         }
-        // A send stored without a message projection still names its quote in the arguments.
-        const args = safeParse<Record<string, any>>(row.args, {});
-        const reply = result?.redacted ? undefined : message ? message.quotes?.[0]?.messageId
-          : typeof args.reply_to === 'string' ? args.reply_to.trim() : undefined;
+        const reply = result?.redacted ? undefined : message?.quotes?.[0]?.messageId;
         const item: ConversationMessageItem = {
           id: entry.id,
           at: entry.at,
@@ -1378,7 +1368,7 @@ function isChatOrSocialEventRow(row: Record<string, any>): boolean {
 
 function isDrawingEventRow(row: Record<string, any>): boolean {
   const kind = String(row.kind ?? '');
-  return kind === 'drawing' || kind.endsWith(':drawing');
+  return kind.endsWith(':drawing');
 }
 
 function collectDrawingIdsFromValue(value: unknown, out: Set<string>, depth = 0): void {
@@ -1432,7 +1422,7 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
   const pursuitStmt = db.prepare('SELECT id, fictional FROM pursuits WHERE id=?');
   const sourcesStmt = db.prepare('SELECT source_id FROM sources WHERE owner_id=?');
   const rawSourceCountStmt = db.prepare('SELECT count(*) AS n FROM sources WHERE owner_id=?');
-  const completionsStmt = db.prepare('SELECT id, kind, source_key, status, conversation_ref, actor_ref, source, payload FROM events WHERE source_key IN (?,?,?)');
+  const completionsStmt = db.prepare('SELECT id, kind, source_key, status, conversation_ref, actor_ref, source, payload FROM events WHERE source_key IN (?,?)');
   const derivOriginsStmt = db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?');
   const rawDerivCountStmt = db.prepare('SELECT count(*) AS n FROM event_derivations WHERE derived_id=?');
 
@@ -1578,7 +1568,7 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
           }
           if (valid) {
             // Merge completion receipt event sources without cycling back into this drawing ID.
-            for (const row of completionsStmt.all(id, `app:drawing:event:${id}`, `app:gallery:event:${id}`) as Record<string, any>[]) {
+            for (const row of completionsStmt.all(`app:drawing:event:${id}`, `app:gallery:event:${id}`) as Record<string, any>[]) {
               const evParents = collectEventParents(row, id);
               if (!evParents) { valid = false; break; }
               for (const p of evParents) parents.add(p);
@@ -1599,7 +1589,6 @@ function createAutonomousProvenanceVerifier(db: DatabaseSync, gallery: DrawingLi
           !mem
           || mem.active !== 1
           || mem.fictional !== 0
-          || mem.kind === 'fiction'
           || String(mem.conversations_json ?? '') !== '[]'
           || (mem.scope != null && String(mem.scope) !== 'global')
         ) {
@@ -1812,7 +1801,6 @@ export function readAutonomousLifeFeed(
     }
 
     // 4. Online reading. Titles are proposed by Apps, never authority to publish.
-    // Preserve the explicit-origin fallback only for records without an activity declaration.
     if (rawCategory === 'all' || rawCategory === 'read') {
       const derivOrigins = db.prepare('SELECT origin_id FROM event_derivations WHERE derived_id=?');
       for (const row of db.prepare(`
@@ -1858,13 +1846,9 @@ export function readAutonomousLifeFeed(
         if (origins.some(originId => !provenance.verifyNode(originId))) continue;
 
         const candidate = readingTitle(payload);
-        const firstPage = candidate && status === 'processed' && !row.source && sourceKey.startsWith('tool:');
-        const legacyLinked = payload.activity === undefined && origins.length > 0;
-        if ((!firstPage && !legacyLinked) || !provenance.verifyEvent(id)) continue;
+        if (!candidate || status !== 'processed' || row.source || !sourceKey.startsWith('tool:') || !provenance.verifyEvent(id)) continue;
 
-        const data = resultObj ?? payload.data ?? payload;
-        const rawTitle = candidate ?? (typeof data?.title === 'string' && data.title.trim() ? data.title.trim() : kind);
-        const cleanTitle = scrubText(payload.activity ? cardText(rawTitle, secrets) : rawTitle, secrets, 160);
+        const cleanTitle = scrubText(cardText(candidate, secrets), secrets, 160);
         if (!cleanTitle || cleanTitle === '…') continue;
         add({
           id,
@@ -1875,7 +1859,7 @@ export function readAutonomousLifeFeed(
           provenance: { verified: true },
           detail: {
             recordId: id,
-            text: payload.activity ? cleanTitle : scrubText(rawTitle, secrets, 400),
+            text: cleanTitle,
           },
           media: null,
         });

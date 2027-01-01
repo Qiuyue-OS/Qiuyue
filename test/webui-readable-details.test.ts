@@ -74,7 +74,7 @@ test('all frequent official tools match the right instance, with identical neutr
     for (const name of ['find_tools', 'view_event_media', 'update_drawing', 'search_drawings', 'workspace_list', 'workspace_read', 'workspace_write', 'workspace_delete']) {
       assert.notEqual(actionLabel(name, []), name);
     }
-    for (const kind of ['message', 'missing', 'operator_correction', 'notice:reaction', 'app:custom:read', 'memory_revision', 'experience', 'habit', 'practice', 'impression', 'understanding', 'note', 'fiction']) {
+    for (const kind of ['message', 'missing', 'operator_correction', 'notice:reaction', 'app:custom:read', 'memory_revision', 'experience', 'habit', 'practice', 'impression', 'understanding', 'note']) {
       assert.notEqual(sourceKindLabel(kind), kind);
     }
   }

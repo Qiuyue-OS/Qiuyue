@@ -26,6 +26,7 @@ import {
   type AppCatalogFile,
   type AppDefinition,
   type AppManifest,
+  type AppMessages,
   type AppPublishEvent,
   type ChatRecordContext,
   type ChatRecordFormatter,
@@ -215,6 +216,36 @@ export function parseMockCq(raw: string): { type: string; data: Record<string, s
   return segments;
 }
 
+const replyQuotes = (value: unknown) => Array.isArray(value) ? value.flatMap(segment =>
+  segment?.type === 'reply' && segment.data?.id != null ? [{ messageId: String(segment.data.id) }] : []) : [];
+
+/** The projector a chat App registers: what each event and operation means as a message. */
+export const mockQqMessages: Required<AppMessages> = {
+  event(event) {
+    if (!event.conversation) return;
+    if (event.messageId && /^notice:(?:group|friend)_recall(?:$|:)/.test(event.kind)) return { type: 'retract' };
+    if (event.kind !== 'message') return;
+    const segments = event.payload?.message;
+    // Without segments the event's own text is the reading.
+    const semanticText = Array.isArray(segments) && segments.length
+      ? segments.map(segment => segment?.type === 'text' ? segment.data?.text ?? '' : '').join(' ').trim() : undefined;
+    return { type: 'message', ...(semanticText !== undefined && { semanticText }), quotes: replyQuotes(segments) };
+  },
+  action(operation, args) {
+    if (['set_group_reaction', 'set_msg_emoji_like', 'send_poke', 'friend_poke', 'group_poke'].includes(operation)) return { effect: 'reaction' };
+    if (!['send_group_msg', 'send_private_msg', 'send_msg', 'send_custom_face'].includes(operation)) return;
+    const quotes = replyQuotes(args.message);
+    if (!quotes.length && args.reply_to != null && String(args.reply_to)) quotes.push({ messageId: String(args.reply_to) });
+    return {
+      effect: 'send', quotes,
+      receipt(result) {
+        const id = (result as { message_id?: unknown })?.message_id;
+        return { ids: (typeof id === 'string' && id) || Number.isSafeInteger(id) ? [String(id)] : [] };
+      },
+    };
+  },
+};
+
 export function normalizeMockQqEvent(
   raw: Record<string, any>,
   accountId: string,
@@ -263,7 +294,7 @@ export function normalizeMockQqEvent(
     || (kind === 'notice:notify:poke' && own);
   const attention: AppPublishEvent['attention'] = isHeartbeat(kind) ? 'transport' : ambient ? 'ambient' : 'normal';
   const conversationName = typeof raw.group_name === 'string' && raw.group_name ? raw.group_name : undefined;
-  const messageId = kind === 'message' && raw.message_id != null ? String(raw.message_id) : undefined;
+  const messageId = (kind === 'message' || /^notice:(?:group|friend)_recall(?:$|:)/.test(kind)) && raw.message_id != null ? String(raw.message_id) : undefined;
   const ephemeral = kind === 'notice:notify:input_status' ? true : undefined;
   const hasConversation = target !== undefined && (kind === 'message' || kind.startsWith('notice:') || (groupId !== undefined && kind === 'perception_gap'));
   const conversationKey = raw.message_type !== 'private' && groupId !== undefined
@@ -473,6 +504,7 @@ export function createMockQqApp(deps: MockQqAppDeps = {}): AppDefinition {
       capability('messaging.sendLink', args => ({ type: 'text', data: { text: args.text ?? (args.title ? `${args.title}\n${args.url}` : args.url) } }));
       capability('messaging.sendVoice', args => ({ type: 'record', data: { file: args.mediaRef } }));
       ctx.encodeMedia(asset => `base64://${Buffer.from(asset.data).toString('base64')}`);
+      ctx.messages(mockQqMessages);
       ctx.recordFormatter(mockQqRecordFormatter);
       ctx.activity({ activity: 'Browse friends\' Qzone feeds', tools: ['get_qzone_feeds', 'like_qzone', 'comment_qzone'] });
       ctx.activity({ activity: 'Post to your Qzone', tools: ['send_qzone_msg'] });

@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage as answer, type Message } from '@earendil-works/pi-ai';
 import { Store, type StoreNotice } from '../src/store.js';
+import { writeActionMessage } from '../src/store/messages.js';
 import { containsSensitiveHeaderPattern, redactActionText, redactHeaderFragments } from '../src/store/conversations.js';
 import { runtimeActions } from '../src/runtime-context.js';
 import { runCli } from '../src/cli.js';
@@ -299,6 +300,11 @@ test('only audited successful sends can supply a nested message ID and its origi
     const source = event(store);
     const sent = unknown(store, 'sent', [source.id], [], { message_id: 45 });
     const rejectedSend = unknown(store, 'rejected', [source.id], [], { message_id: 47 });
+    // The projection stored with each unconfirmed send keeps its receipt ID.
+    for (const [id, native] of [[sent.id, '45'], [rejectedSend.id, '47']] as const) {
+      writeActionMessage(store.db, id, { instance: 'chat_main', effect: 'send', ids: [native] });
+    }
+    // A resolution written by the tool itself confirms nothing.
     const { action } = store.beginAction('imitation', 'send', { text: 'other' }, [], [], null, chat);
     store.finishAction(action.id, 'success', { originalResult: { message_id: 46 }, resolution: {} });
     assert.equal(store.sentMessage(45, account), false);

@@ -72,13 +72,6 @@ export function readEvent(db: DatabaseSync, eventId: string): EnvironmentEvent |
   return row ? readEventRow(row) : undefined;
 }
 
-// Before ADR-0005's flag-only representation, a fictional episode had its own kind.
-export function memoryClassification(row: Row): Pick<Memory, 'kind' | 'fictional'> {
-  return row.kind === 'fiction'
-    ? { kind: 'experience', fictional: true }
-    : { kind: row.kind, fictional: Boolean(row.fictional) };
-}
-
 export function readStrength(row: Row) {
   return {
     ...(row.formed_at != null && { formedAt: Number(row.formed_at) }),
@@ -91,7 +84,7 @@ export function readStrength(row: Row) {
 
 export function readMemoryRow(db: DatabaseSync, row: Row): Memory {
   return {
-    id: row.id, ...memoryClassification(row), title: row.title,
+    id: row.id, kind: row.kind, fictional: Boolean(row.fictional), title: row.title,
     ...(row.description ? { description: String(row.description) } : {}),
     content: row.content, importance: row.importance,
     subjects: parse(row.subjects), conversations: parse(row.conversations_json),
@@ -188,13 +181,13 @@ export function readMemoryDetail(db: DatabaseSync, memoryId: string) {
     const event = db.prepare('SELECT id, kind, at, text FROM events WHERE id=?').get(id);
     if (event) return { id, kind: String(event.kind), at: Number(event.at), text: String(event.text).slice(0, 600) };
     const source = db.prepare('SELECT id, kind, fictional, title, created_at FROM memories WHERE id=?').get(id);
-    return source ? { id, ...memoryClassification(source), at: Number(source.created_at), text: String(source.title) } : { id, kind: 'missing', at: 0, text: '' };
+    return source ? { id, kind: source.kind, fictional: Boolean(source.fictional), at: Number(source.created_at), text: String(source.title) } : { id, kind: 'missing', at: 0, text: '' };
   });
   return { memory, versions, sources, ...(memory.scope ? { scopeName: readScopeName(db, memory.scope) } : {}) };
 }
 
 export function readMemoryCounts(db: DatabaseSync): Record<string, number> {
-  return Object.fromEntries(db.prepare("SELECT CASE kind WHEN 'fiction' THEN 'experience' ELSE kind END AS kind, count(*) AS n FROM memories WHERE active=1 GROUP BY 1").all().map(row => [String(row.kind), Number(row.n)]));
+  return Object.fromEntries(db.prepare('SELECT kind, count(*) AS n FROM memories WHERE active=1 GROUP BY 1').all().map(row => [String(row.kind), Number(row.n)]));
 }
 
 /** The working context the next start would continue, if its identity and the current management generation still match. */

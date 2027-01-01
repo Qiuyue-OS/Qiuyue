@@ -7,7 +7,6 @@ const memoryKinds = () => ({
   experience: t('Experience', '经历'),
   note: t('Diary note', '日记随笔'),
   understanding: t('Understanding', '理解'),
-  fiction: t('Fiction', '虚构日常'),
   habit: t('Habit', '习惯'),
   practice: t('Practice', '惯例'),
   impression: t('Impression', '印象'),
@@ -42,7 +41,6 @@ export const memoryKindTone = kind => ({
   impression: 'info',
   habit: 'ok',
   practice: 'ok',
-  fiction: 'warn',
   understanding: 'info',
   experience: '',
 })[kind] ?? '';

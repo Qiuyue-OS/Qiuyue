@@ -108,13 +108,13 @@ export class BrainRun {
     const chat = eventChat(event);
     // A steered message can already be in view before the first action engages its conversation.
     if (!chat) return false;
-    const targetId = event.source?.messageId ?? event.payload.message_id;
+    const targetId = event.source?.messageId;
     if (targetId === undefined || targetId === null) return false;
     const target = String(targetId);
     return this.observations.some(observed =>
       observed.kind === 'message'
       && eventChat(observed) === chat
-      && String(observed.source?.messageId ?? observed.payload.message_id ?? '') === target,
+      && String(observed.source?.messageId ?? '') === target,
     );
   }
 }

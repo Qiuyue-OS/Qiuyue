@@ -196,11 +196,9 @@ export interface AppRuntimeInstance {
   imageViewer(label: string): string | undefined;
   mediaPreviewUrl(ref: string): string | undefined;
   emojiNames(events?: EnvironmentEvent[], signal?: AbortSignal): Record<string, string> | Promise<Record<string, string>>;
-  knownEmojiNames(): Record<string, string>;
   actionCaption(action: Action): string | undefined;
   manage?(command: string, args: Record<string, any>, readOnlyOnly?: boolean): unknown;
   runOperatorAction?(command: AppActionContribution['command']): Promise<void>;
-  migrateChatHistory?(signal?: AbortSignal): Promise<void>;
   start(): Promise<void>;
   quiesce(): () => void;
   idle(): Promise<void>;
@@ -339,7 +337,6 @@ export function createDisabledAppInstance(options: {
     imageViewer: () => undefined,
     mediaPreviewUrl: () => undefined,
     emojiNames: () => ({}),
-    knownEmojiNames: () => ({}),
     actionCaption: () => undefined,
     start: async () => {},
     quiesce: () => () => {},
@@ -1917,11 +1914,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
     chatActions: () => chatActionsList,
     chatAction,
     messageAction,
-    migrateChatHistory: async signal => {
-      if (!account || !messages || historyDenied || definition.category !== 'chat') return;
-      const { migrateChatHistory } = await import('./chat-migration.js');
-      await migrateChatHistory(store, instanceId, account, messages, signal);
-    },
     staleActions: () => staleActionsList,
     chatTarget: (toolName, args, policies) => {
       const custom = registeredToolsByName.get(toolName);
@@ -2045,10 +2037,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         emojiProviders.map(provider => (provider.load ? provider.load(events, signal) : provider.known())),
       );
       return Object.assign({}, ...entries);
-    },
-    knownEmojiNames: () => {
-      if (!emojiProviders.length) return {};
-      return Object.assign({}, ...emojiProviders.map(provider => provider.known()));
     },
     actionCaption: action => {
       for (const captioner of actionCaptions) {
@@ -2814,10 +2802,6 @@ export class AppHost implements ToolExtensions {
       this.instances.filter(item => item.enabled()).map(item => item.emojiNames(events, signal)),
     );
     return Object.assign({}, ...entries);
-  }
-
-  knownEmojiNames(): Record<string, string> {
-    return Object.assign({}, ...this.instances.filter(item => item.enabled()).map(item => item.knownEmojiNames()));
   }
 
   imageViewer(label: string): string | undefined {

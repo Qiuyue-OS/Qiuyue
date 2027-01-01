@@ -329,7 +329,7 @@ export class ConversationStore {
   private get db() { return this.host.db; }
 
   latestGroupMessage(conversation: string): string | undefined {
-    const row = this.db.prepare(`SELECT coalesce(json_extract(source,'$.messageId'), json_extract(payload,'$.message_id')) AS message_id FROM events WHERE conversation_ref=? AND kind='message' ORDER BY at DESC,rowid DESC LIMIT 1`).get(conversation);
+    const row = this.db.prepare(`SELECT json_extract(source,'$.messageId') AS message_id FROM events WHERE conversation_ref=? AND kind='message' ORDER BY at DESC,rowid DESC LIMIT 1`).get(conversation);
     return row?.message_id == null ? undefined : String(row.message_id);
   }
 
@@ -391,11 +391,7 @@ export class ConversationStore {
   /** The message a reply or reaction points at, when it is still retained. */
   messageById(conversation: string, messageId: string | number): EnvironmentEvent | undefined {
     const filter = recordFilter(conversation);
-    const textId = String(messageId);
-    const numericId = Number(messageId);
-    const row = Number.isSafeInteger(numericId) && String(numericId) === textId
-      ? this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND kind='message' AND (json_extract(source,'$.messageId')=? OR (json_extract(source,'$.messageId') IS NULL AND json_extract(payload,'$.message_id')=?)) ORDER BY at DESC LIMIT 1`).get(filter.target, textId, numericId)
-      : this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND kind='message' AND json_extract(source,'$.messageId')=? ORDER BY at DESC LIMIT 1`).get(filter.target, textId);
+    const row = this.db.prepare(`SELECT * FROM events WHERE ${filter.events} AND kind='message' AND json_extract(source,'$.messageId')=? ORDER BY at DESC LIMIT 1`).get(filter.target, String(messageId));
     return row ? readEventRow(row) : undefined;
   }
 
@@ -564,7 +560,7 @@ export class ConversationStore {
       this.db.prepare(`INSERT INTO actions(id,action_key,fingerprint,kind,args,source_ids,status,result,
         created_at,conversation,chat_action,media_refs,chat_content) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(actionId, key, fingerprint, kind, json(args), json(sources), 'pending', null, Date.now(), conversation ?? null,
-          chatAction === undefined ? null : Number(chatAction), mediaFields ? json(media) : null,
+          chatAction === undefined ? null : Number(chatAction), mediaFields || media.length ? json(media) : null,
           meta?.effect === 'send' ? encodeChatContent(message?.content, 'outgoing') : null);
       for (const work of media) this.db.prepare('INSERT OR IGNORE INTO sources VALUES (?,?)').run(actionId, work);
       for (const trigger of triggers) this.db.prepare('INSERT OR IGNORE INTO action_triggers VALUES (?,?)').run(actionId, trigger);

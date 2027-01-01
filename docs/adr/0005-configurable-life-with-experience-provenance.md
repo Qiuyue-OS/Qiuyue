@@ -14,4 +14,6 @@ The kind of a memory describes what it holds. An episode is an `experience` and 
 
 A memory inherits the flag from any fictional source and from any version it replaces. Turning off fictional daily life prevents the Agent from saving fictional records or revisions that retain fictional content. Existing records remain readable and follow the same [fading](0041-fade-and-reinforce-memories.md) and [revision rules](0042-revise-and-retire-memories-without-erasing-history.md) as other memories. Fictional episodes stay out of chat review and the one-time revisit of old experience digests.
 
-Earlier `kind: "fiction"` calls and stored rows represent fictional episodes. Reads preserve the original IDs, content and provenance without rewriting the database. The chronicle keeps its old cards. For new entries, only notes count as diary entries.
+Only notes count as diary entries.
+
+Revision of 2027-01-01. The separate `fiction` memory kind is no longer accepted or read. Stored rows of that kind were converted in place to experiences with `fictional: true`, keeping their IDs, content and provenance, so the chronicle no longer shows them as diary cards.

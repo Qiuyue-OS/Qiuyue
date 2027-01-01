@@ -817,7 +817,7 @@ test('a restore clears Local Chat private views while preserving the room and un
   const store = new Store(database);
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   const reader = new LifeReader(database);
-  const memory = store.writeMemory({ kind: 'fiction', title: 'Private memory', content: 'Memory details', importance: 5, sources: [] }, true);
+  const memory = store.writeMemory({ kind: 'experience', fictional: true, title: 'Private memory', content: 'Memory details', importance: 5, sources: [] }, true);
   const instance = { instanceId: 'local_main', appId: 'local-chat', accountId: 'desk', name: 'Local Chat',
     views: [{ id: 'messages', title: 'Messages', layout: 'list' }] };
   const item = { id: 'photo', roomId: 'lounge', title: 'Private photo',

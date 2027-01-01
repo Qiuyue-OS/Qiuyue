@@ -77,7 +77,7 @@ test('startup uses only the catalog and finishes interrupted deletions without i
     const old = id(), orphan = id();
     writeFileSync(join(h.library.dir, `${old.slice(8)}.png`), png);
     writeFileSync(join(h.library.dir, `${orphan.slice(8)}.png`), png);
-    h.store.receive({ key: old, kind: 'drawing', at: 1000, text: 'Old work', payload: { drawingId: old, prompt: 'A cat' } });
+    h.store.receive({ key: old, kind: 'app:drawing:drawing', at: 1000, text: 'Old work', payload: { data: { drawingId: old, prompt: 'A cat' } } });
     // Simulate interruption after the deletion tombstone was committed, before file removal.
     h.library.delete(deleted, 1);
     writeFileSync(join(h.library.dir, `${deleted.slice(8)}.png`), png);
@@ -267,7 +267,7 @@ test('gallery supports first-class reference anchor marking, tag recognition, an
     await assert.rejects(run('search_drawings', { reference: 'yes' }), /Invalid reference|Invalid arguments/);
 
     // Drawing observation mentions reference anchor organization guidance.
-    const note = f.plugins.observation([{ id: 'e:d', key: 'drawing:1', kind: 'drawing', at: Date.now(), text: 'done', payload: { drawingId: sheet }, status: 'pending' }], f.brain.thought).join('\n');
+    const note = f.plugins.observation([{ id: 'e:d', key: 'drawing:1', kind: 'app:drawing:drawing', at: Date.now(), text: 'done', payload: { data: { drawingId: sheet } }, status: 'pending' }], f.brain.thought).join('\n');
     assert.match(note, /reference:true.*character-sheet/);
   } finally { await f.plugins.stop(); h.close(); }
 });

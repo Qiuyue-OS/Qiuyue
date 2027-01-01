@@ -56,7 +56,7 @@ test('memory controls leave receipts, unfinished work, drawings and their origin
   const memory = store.writeMemory({ kind: 'experience', title: marker, content: source.text, sources: [source.id], importance: 5 }, false);
   const art = await save([memory.id]);
   const original = hash(file(art));
-  const delivered = receipt('drawing', { origin: 'self', drawingId: art }, art);
+  const delivered = receipt('app:drawing:drawing', { origin: 'self', data: { drawingId: art } }, 'app:drawing:event:' + art);
   const job = deferred<Buffer>();
   const painter = new Drawings(store, { model: 'delayed', paint: () => job.promise }, gallery.dir, drawingHooks(store));
   const { drawingId } = painter.start(marker, [memory.id]);

@@ -591,7 +591,6 @@ export class AppManager {
         // Validate against already staged instances before starting (catches tool name collisions early).
         this.host.validate(staged.map(item => item.instance));
         if (plan.enabled) {
-          await record.instance.migrateChatHistory?.(signal);
           await waitFor(record.instance.start(), startupDeadline());
           signal?.throwIfAborted();
           started.push(record);

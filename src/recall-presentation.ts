@@ -39,7 +39,7 @@ export function recallPreview(message: ToolResultMessage, recordId: string, limi
   const excerpt = (entry: RecallEntry, content: string) => ({
     id: entry.id, content, preview: true,
     ...(entry.active === false || entry.historical ? { active: false, historical: true } : {}),
-    ...(entry.fictional || entry.kind === 'fiction' ? { fictional: true } : {}),
+    ...(entry.fictional ? { fictional: true } : {}),
   });
   const memories = first === last
     ? [excerpt(first, start.length <= limit * 2 ? first.content : head + '…' + tail)]

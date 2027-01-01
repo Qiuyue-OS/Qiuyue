@@ -11,10 +11,12 @@ import {
   MOCK_QQ_ACTION_NAMES,
   createMockQqApp,
   createMockQqRegistration,
+  mockQqMessages,
   normalizeMockQqEvent,
 } from './mock-qq-app.js';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
-import { conversationRef, personRef } from '../src/identity.js';
+import { conversationRef, parseConversationRef, personRef } from '../src/identity.js';
+import { messageContext } from '../src/store/messages.js';
 import { Store } from '../src/store.js';
 export type InboundEvent = Parameters<Store['receive']>[0];
 import { PiBrain } from '../src/brain.js';
@@ -259,6 +261,7 @@ export function toPublishedInboundEvent(
   account: { platform: string; accountId: string },
   instanceId: string,
 ): InboundEvent {
+  const message = mockQqMessages.event(published);
   return {
     key: `adapter:${account.platform}:${account.accountId}:${published.key}`,
     kind: published.kind,
@@ -277,6 +280,7 @@ export function toPublishedInboundEvent(
             actor: personRef(account.platform, published.actor),
             ...(published.actorName === undefined ? {} : { actorName: published.actorName }),
           }),
+      ...(message && { message: messageContext(message, published.messageId) }),
       ...(published.messageId === undefined ? {} : { messageId: published.messageId }),
       ...(published.ephemeral ? { ephemeral: true } : {}),
       ...(published.conversation
@@ -410,5 +414,18 @@ export function beginAction(store: Store, ...values: Parameters<Store['beginActi
   if (!conversation && kind.startsWith('qq_main__') && (args.group_id != null || args.user_id != null)) {
     conversation = `qq:900:${args.group_id != null ? 'group' : 'private'}:${args.group_id ?? args.user_id}`;
   }
-  return store.beginAction(key, kind, args, sources, triggers, limit, conversation);
+  return store.beginAction(key, kind, args, sources, triggers, limit, conversation, undefined, qqDispatch(kind, args, conversation));
+}
+
+/** The message projection the host stores for a mock QQ operation. */
+function qqDispatch(kind: string, args: Record<string, unknown>, conversation?: string) {
+  const action = kind.startsWith('qq_main__') ? mockQqMessages.action(kind.slice('qq_main__'.length), args) : undefined;
+  if (!action) return;
+  const scope = conversation ? parseConversationRef(conversation) : undefined;
+  return { ...action, instance: 'qq_main', account: { platform: 'qq', accountId: scope?.accountId ?? '900' } };
+}
+
+/** Confirm a send as the host does, keeping the message IDs its receipt names. */
+export function finishSend(store: Store, action: { id: string; kind: string; args: Record<string, unknown>; conversation?: string }, result: unknown) {
+  store.finishAction(action.id, 'success', result, undefined, qqDispatch(action.kind, action.args, action.conversation));
 }

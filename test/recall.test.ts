@@ -4,8 +4,9 @@ import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
 import { Store } from '../src/store.js';
 import { handleControl } from '../src/control.js';
-import { EmbeddingClient, SemanticRecall, adaptiveThreshold, contextBoost, memoriesInView, memoryLines, queryText } from '../src/recall.js';
+import { EmbeddingClient, SemanticRecall, adaptiveThreshold, contextBoost, memoriesInView, memoryLines, semanticText } from '../src/recall.js';
 import type { Embedder } from '../src/embedding.js';
+import type { EnvironmentEvent } from '../src/domain.js';
 import { readHealthState } from '../src/health.js';
 import { deferred, event, fixture } from './helpers.js';
 import { topics, embeddingConfig } from './embedding-helpers.js';
@@ -16,11 +17,13 @@ const updates = (messages: Message[]) => messages.flatMap(message => message.rol
 const remember = (store: Store, title: string, content: string, kind: 'note' | 'experience' | 'habit' = 'note') =>
   store.writeMemory({ kind, title, content, importance: 5, sources: [event(store, `source of ${title}`).id] }, false);
 const vectorRows = (store: Store) => store.db.prepare('SELECT memory_id, model FROM memory_vectors ORDER BY memory_id, chunk').all().map(row => [String(row.memory_id), String(row.model)]);
-test('memories are embedded line by line, and messages without placeholders, mentions, or her names', () => {
+test('memories are embedded line by line, and messages by their App reading without her names', () => {
   assert.deepEqual(memoryLines({ content: '傍晚的群聊小记：\n1. 群友们聊新番聊得很热闹，大家都在追\\n2. 太好了\r\n3. 地铁说下次带小笼包来群里分享' }), ['1. 群友们聊新番聊得很热闹，大家都在追', '3. 地铁说下次带小笼包来群里分享']);
   assert.deepEqual(memoryLines({ content: ' 短句 ' }), ['短句']);
-  assert.equal(queryText('[Quoted message -42][@900] 秋月姐姐你看[face 212][face 9999][image]这个', { 212: '托腮' }, ['秋月', '秋月姐姐']), '你看 托腮 这个');
-  assert.equal(queryText('[face 1][record]', {}, []), '');
+  const said = (text: string, reading?: string) => semanticText({ text,
+    source: reading === undefined ? undefined : { message: { type: 'message', semanticText: reading } } } as EnvironmentEvent, ['秋月', '秋月姐姐']);
+  assert.equal(said('[@900] 秋月姐姐你看[face 212][image]这个', ' 秋月姐姐你看 托腮  这个'), '你看 托腮 这个');
+  assert.equal(said('秋月，周末去看展吗'), '，周末去看展吗');
 });
 
 test('what people say calls up the memory and line it is about, never development, their shared group alone, or her own messages', async () => {

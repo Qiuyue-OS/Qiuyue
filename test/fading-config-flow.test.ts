@@ -44,7 +44,7 @@ for (const mode of ['vector', 'rerank', 'fallback']) {
     const recall = new SemanticRecall(cfg, store, {
       model: 'synthetic',
       async embed(texts) { return texts.map(text => Float32Array.from(text.startsWith('Lexical') ? [0, 1] : [1, 0])); },
-    }, undefined, reranker);
+    }, reranker);
     t.after(async () => { await recall.stop(); store.close(); });
     const source = event(store, 'Source');
     store.acknowledge(store.claim(1)!.batchId);

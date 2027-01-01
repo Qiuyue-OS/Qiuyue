@@ -21,7 +21,7 @@ import { deferred, fixture, makeTestAppInstance, qqEvent } from './helpers.js';
 const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('picture')]);
 const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
 const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x04, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.from('VP8 ')]);
-const isDrawingEvent = (kind: string) => kind === 'app:drawing:drawing' || kind === 'drawing';
+const isDrawingEvent = (kind: string) => kind === 'app:drawing:drawing';
 /** A painter whose pictures arrive when the test lets them. */
 function painter() {
   const calls: string[] = []; const options: (PaintOptions | undefined)[] = []; const pending: ReturnType<typeof deferred<Buffer | Error>>[] = [];

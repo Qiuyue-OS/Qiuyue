@@ -5,7 +5,7 @@ import sharp from 'sharp';
 import type { AppResourceQuery, ResolvedMedia } from '../../app-sdk.js';
 import { closestLine, unit } from '../../embedding.js';
 import { parsePersonRef, requireConversationRef, type EventSource } from '../../identity.js';
-import { drawingMedia, drawingParents } from '../../store/drawing-provenance.js';
+import { drawingParents } from '../../store/drawing-provenance.js';
 import { drawingIdPattern, initializeDrawingOwners, matchesDrawingDirectory, ownDrawing, prepareThumbnail, recordDrawingFile, verifiedDrawingOriginal } from '../../store/drawing-files.js';
 
 export { drawingIdPattern };
@@ -154,18 +154,11 @@ export function validateDrawingPatch(value: DrawingPatch) {
   validateDrawingQuery({ tags: value.tags, favorite: value.favorite, reference: value.reference, archived: value.archived });
 }
 
-/** Parse either a legacy `drawing` event or an App SDK v3 `app:drawing:drawing` / `app:gallery:drawing` event. */
+/** Parse an `app:drawing:drawing` or `app:gallery:drawing` event. */
 export function parseDrawingEvent(event: { kind: string; payload: Record<string, unknown> }): DrawingEventInfo | undefined {
-  if (event.kind !== 'drawing' && event.kind !== 'app:drawing:drawing' && event.kind !== 'app:gallery:drawing') {
-    return undefined;
-  }
-  const raw =
-    (event.kind === 'app:drawing:drawing' || event.kind === 'app:gallery:drawing')
-    && event.payload.data
-    && typeof event.payload.data === 'object'
-      ? (event.payload.data as Record<string, unknown>)
-      : event.payload;
-  if (typeof raw.drawingId !== 'string' || !drawingIdPattern.test(raw.drawingId)) return undefined;
+  if (event.kind !== 'app:drawing:drawing' && event.kind !== 'app:gallery:drawing') return undefined;
+  const raw = event.payload.data as Record<string, unknown> | undefined;
+  if (typeof raw?.drawingId !== 'string' || !drawingIdPattern.test(raw.drawingId)) return undefined;
   return {
     drawingId: raw.drawingId,
     ...(typeof raw.prompt === 'string' ? { prompt: raw.prompt } : {}),
@@ -419,12 +412,9 @@ export class DrawingLibrary {
   private usages(ids: string[]) {
     const found = new Map<string, { id: string; kind: string; status: string; at: number; target: string }[]>(ids.map(id => [id, []]));
     if (ids.length) {
-      const typed = this.#db.prepare("PRAGMA table_info('actions')").all().some(col => col.name === 'media_refs');
-      const refs = typed ? 'media_refs' : 'NULL';
-      for (const row of this.#db.prepare(`SELECT id,kind,args,status,created_at,conversation,${refs} AS refs
-          FROM actions WHERE instr(coalesce(${refs},args),'drawing:')>0 ORDER BY created_at DESC`).iterate()) {
-        // Pre-SDK rows can only be identified by their known legacy media slots.
-        for (const id of row.refs ? parse<string[]>(row.refs) : drawingMedia(parse(row.args))) {
+      for (const row of this.#db.prepare(`SELECT id,kind,status,created_at,conversation,media_refs
+          FROM actions WHERE instr(media_refs,'drawing:')>0 ORDER BY created_at DESC`).iterate()) {
+        for (const id of parse<string[]>(row.media_refs)) {
           found.get(id)?.push({
             id: String(row.id),
             kind: String(row.kind),

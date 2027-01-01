@@ -239,13 +239,13 @@ test('stopped WebUI rebinds across database/socket config save, portable cross-O
 
   const paths = WebUi.paths(configPath);
   const storeA = new Store(paths.database);
-  storeA.writeMemory({ kind: 'fiction', title: 'Alpha-Memory', content: 'In DB A.', importance: 5, sources: [] }, true);
+  storeA.writeMemory({ kind: 'experience', fictional: true, title: 'Alpha-Memory', content: 'In DB A.', importance: 5, sources: [] }, true);
   storeA.close();
 
   // Prepare a second DB for config-save profile switch.
   const dbB = join(dir, 'db-b', 'life.sqlite');
   const storeB = new Store(dbB);
-  storeB.writeMemory({ kind: 'fiction', title: 'Beta-Memory', content: 'In DB B.', importance: 5, sources: [] }, true);
+  storeB.writeMemory({ kind: 'experience', fictional: true, title: 'Beta-Memory', content: 'In DB B.', importance: 5, sources: [] }, true);
   storeB.close();
 
   // Prepare a portable cross-OS backslash snapshot targeting a third DB, socket, and independent policy.
@@ -265,7 +265,7 @@ test('stopped WebUI rebinds across database/socket config save, portable cross-O
   writeFileSync(snapConfig, JSON.stringify(snapRaw, null, 2) + '\n');
   const snapCfg = loadConfig(snapConfig);
   const storeC = new Store(snapCfg.database);
-  storeC.writeMemory({ kind: 'fiction', title: 'Gamma-CrossOS', content: 'From Windows-style snapshot.', importance: 5, sources: [] }, true);
+  storeC.writeMemory({ kind: 'experience', fictional: true, title: 'Gamma-CrossOS', content: 'From Windows-style snapshot.', importance: 5, sources: [] }, true);
   const snapDir = createBackup(snapConfig, snapCfg, join(dir, 'data', 'backups'), undefined, storeC).backupDir;
   storeC.close();
   // Rewrite snapshot manifest + config.json to simulate a Windows-origin snapshot with backslash relative paths.

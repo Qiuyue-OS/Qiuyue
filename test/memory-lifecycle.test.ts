@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
 import { Store } from '../src/store.js';
 import { memoryKinds, type Memory } from '../src/domain.js';
@@ -260,32 +259,6 @@ test('retiring an experience through Pi keeps its history explicitly labelled on
     await r.brain.run(store.claim(1)!);
     assert.equal(store.memory(m.id)?.active, false);
   } finally {store.close();}
-});
-
-test('older databases start with original strength and only verifiable retirements can be restored', t => {
-  const { path } = sandbox(t);
-  const db = new DatabaseSync(path);
-  db.exec(`PRAGMA user_version=2;
-    CREATE TABLE memories(id TEXT PRIMARY KEY,kind TEXT,title TEXT,content TEXT,importance INTEGER,subjects TEXT,conversations_json TEXT,fictional INTEGER,supersedes TEXT,active INTEGER,created_at INTEGER,scope TEXT,description TEXT);
-    CREATE TABLE trace(id INTEGER PRIMARY KEY,at INTEGER,kind TEXT,data TEXT);
-    INSERT INTO memories VALUES ('m:was','note','Old','Old',5,'[]','[]',0,NULL,0,0,NULL,NULL),
-      ('m:retired','habit','Old habit','Old habit',4,'[]','[]',0,NULL,0,0,'global',NULL),
-      ('m:dependent','habit','Old habit','Old habit',4,'[]','[]',0,NULL,0,0,'global',NULL),
-      ('m:new','note','Revised','Revised',5,'[]','[]',0,'m:was',1,5,NULL,NULL);
-    CREATE TABLE sources(owner_id TEXT,source_id TEXT,PRIMARY KEY(owner_id,source_id));
-    INSERT INTO sources VALUES('m:dependent','m:was');
-    INSERT INTO trace VALUES(1,3,'memory_retired','{"id":"m:retired"}');
-    INSERT INTO trace VALUES(2,3,'memory_retired','{"id":"m:dependent"}');
-    CREATE TABLE memory_recalls(memory_id TEXT PRIMARY KEY,spontaneous INTEGER,deliberate INTEGER,last_at INTEGER);
-    INSERT INTO memory_recalls VALUES ('m:new',400,100,999999);`);
-  db.close();
-  const store = new Store(path);
-  try {
-    assert.throws(()=>store.restoreMemory('m:was'), /retired entry/);
-    assert.throws(()=>store.restoreMemory('m:dependent'), /retired entry/);
-    assert.equal(store.restoreMemory('m:retired').active, true);
-    assert.equal(retrievability(store.memory('m:new')!, 14 * day + 5), 0.5);
-  } finally { store.close(); }
 });
 
 test('effective weights and reinforcement gap are local to each Store', t => {

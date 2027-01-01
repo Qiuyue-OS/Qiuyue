@@ -39,6 +39,7 @@ ctx.messages({
 - A quote identifies a message **within the same canonical conversation**. Check native topic, channel and account identity before emitting it. The first quote is the immediate parent, including when the platform supplies no copied text. Additional entries can describe the quotes nested under it. Use `own` when the quoted author is known. Keep the sender's own words separate from quoted text both in `text` and in the optional `semanticText`. Supply display-only attachment descriptions in `attachments`. A description cannot authorize a media download.
 - Use `effect: 'edit'` and `targetId` when updating an earlier message. Only sends can add to the confirmed send history. A capability implemented without native dispatch can declare its capability ID in `action`. For a capability delegating to a native operation, the actual dispatch determines the sending instance, conversation and native IDs.
 - Each projected ID remains subject to the ledger outcome. Unknown results can be shown as unverified and never authorize an automatic retry. A successful audited resolution can confirm an existing receipt. The App still supplies its target before sending for policy enforcement. A service that learns a canonical room ID on first send should update its cache before returning.
+- Declare every operation that delivers a chat message. Only a declared `send` appears in conversation history, counts as a reply in the chronicle and can be recognized when someone replies to it. Only a projected event carries quoted-message context.
 - Use `ctx.history.latestMessageId(room)` for the latest message ID and `ctx.history.hasSentMessage(id, room)` for scoped confirmation. `hasSentMessage` without a conversation looks across the account.
 
 ## Display a retained message
@@ -60,7 +61,7 @@ return {
 - Strings in `body` are literal. Supply inline objects for mentions, emoji and other typed parts. Use an empty array for a photo without a caption. Keep copies of the parent out of `content`. WebUI resolves the first quote within the same conversation and instance.
 - The host accepts up to 160 body parts and 64,000 text characters, four cards and ten incoming attachments. Only images and card covers can have private HTTPS fetch targets. Never include media bytes or credentials. [Static host permissions](apps.md#chat-history-presentation) apply on every read, including refreshed URLs.
 - A send can supply `content` alongside `effect: 'send'` and `receipt`. Use `drawings` for up to ten gallery references. A drawing preview requires a successful send with a message ID. A saved caption cannot establish delivery.
-- The host keeps display data separate from model input, semantic search and receipts. WebUI only reads the saved fields. It can show an incoming event's own text while waiting for its App to migrate older records.
+- The host keeps display data separate from model input, semantic search and receipts. WebUI only reads the saved fields. An incoming event saved without them shows its own text.
 
 ## Interactive chat
 
@@ -107,13 +108,3 @@ The WebUI checks that the instance and account still match before dispatch. A co
 For a native query with `recordResult: false`, supply `querySources(operation, args, result)` returning `{ eventIds, sent: [{ conversation, messageId }] }`; without it the query cites nothing. The host checks retained events against the caller and looks up confirmed sends in the account's canonical conversation. For queries that create a snapshot, keep using `messageReferences` per item.
 
 A `ChatRecordFormatter` can add `sources` to its `ChatRecordPage`. Supply one array of full event or action IDs per line. Give headings an empty list and include all items merged into a line. Only IDs from the query and the retained page participate. The host resolves action evidence. Existing formatters without this field retain the older line-based fallback.
-
-## Upgrading a chat App
-
-Provide synchronous, side-effect-free `event` and `action` projectors for both incoming messages and sends. On the first daemon start with an upgraded App, the host uses those same functions to fill missing display data for that account and instance. They run before the App connects. Do not require a live connection, send requests, or load credentials to interpret a message. Existing display data wins. The host preserves action outcomes and receipt IDs without executing receipt callbacks.
-
-Stop the daemon and back up the database before upgrading. The migration commits batches of 256 rows per stream and saves its version and progress in the database. An interrupted migration resumes at the last commit. Restoring a pre-upgrade snapshot repeats the migration on the next daemon start. Disabled Apps wait until enabled. An App denied history access cannot backfill messages. Only the daemon loads Apps. Offline restore and WebUI never run their projectors.
-
-## Compatibility
-
-The runtime adds `action_messages` and `sent_message_ids` to the life database and saves normalized inbound fields in the existing event source. No offline import of a third-party App is needed. Older rows keep their original data. Legacy readers remain for older receipts and message formats. [Memory changes](adr/0042-revise-and-retire-memories-without-erasing-history.md) preserve messages, evidence and action outcomes.

@@ -33,8 +33,8 @@ export const unaddressedGroupSql = `(kind='message' OR kind LIKE 'notice:%')
 export const restHoldsSql = `${unaddressedGroupSql} AND NOT ${restFollowUpSql}`;
 /** Transport-level events, such as heartbeats, marked by their publisher. */
 export const transportEventSql = "coalesce(json_extract(source,'$.attention'),'')='transport'";
-/** Backward-compatible ephemeral check: prefer canonical source.ephemeral=true, while still matching historical typing rows. */
-export const nonEphemeralEventSql = "coalesce(json_extract(source,'$.ephemeral'),0)=0 AND kind!='notice:notify:input_status'";
+/** Events published as ephemeral, such as typing notices, stay out of records. */
+export const nonEphemeralEventSql = "coalesce(json_extract(source,'$.ephemeral'),0)=0";
 /** Keep the usage query and its partial index on exactly the same trace kinds. */
 export const modelRequestTraceSql = "kind IN ('model_request_started','model_request_finished')";
 export const personLinkTraceSql = "kind IN ('person_linked','person_unlinked')";
@@ -115,8 +115,7 @@ export interface RevisionReach { activityEvidence?: { version: string; sourceIds
 export interface DevelopmentLimits { entryChars: number; scopeChars: number; experienceChars?: number }
 /** A memory to go back over, with the stretch of each chat its events come from. */
 export interface Revisit { memory: Memory; spans: { conversation: string; from: number; to: number; events: number }[] }
-// Older calls can still say 'fiction'. Only the canonical kind and flag are written.
-export interface MemoryInput { kind: MemoryKind | 'fiction'; title: string; description?: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean; standing?: boolean }
+export interface MemoryInput { kind: MemoryKind; title: string; description?: string; content: string; importance: number; subjects?: string[]; sources: string[]; supersedes?: string; scope?: string; fictional?: boolean; standing?: boolean }
 /** Local receive times of claimable events: earliest waking, latest of any kind, earliest ambient, and optional earliest urgent (non-unaddressed-group) waking event. */
 export interface PendingTiming { first?: number; last?: number; ambient?: number; urgentFirst?: number }
 export type StoreNotice =
@@ -147,8 +146,12 @@ export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
 function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', batch_id TEXT, received_at INTEGER, addressed INTEGER NOT NULL DEFAULT 0, source TEXT, conversation_ref TEXT, actor_ref TEXT, ambient_flag INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, source_key TEXT UNIQUE NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, text TEXT NOT NULL, payload TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', batch_id TEXT, received_at INTEGER, addressed INTEGER NOT NULL DEFAULT 0, source TEXT, conversation_ref TEXT, actor_ref TEXT, ambient_flag INTEGER NOT NULL DEFAULT 0, failure_attempts INTEGER NOT NULL DEFAULT 0, failure_category TEXT, quarantined_at INTEGER, chat_content TEXT);
     CREATE INDEX IF NOT EXISTS events_pending ON events(status, at);
+    CREATE INDEX IF NOT EXISTS event_conversation ON events(conversation_ref,at);
+    CREATE INDEX IF NOT EXISTS event_actor ON events(actor_ref,at);
+    -- lifeWakesSince runs once a minute while idle; without this it scans the whole table.
+    CREATE INDEX IF NOT EXISTS event_wakes ON events(at) WHERE kind='wake';
     CREATE TABLE IF NOT EXISTS rest_attention(
       conversation TEXT PRIMARY KEY, event_id TEXT NOT NULL UNIQUE REFERENCES events(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL
     );
@@ -156,7 +159,8 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TRIGGER IF NOT EXISTS release_rest_attention AFTER UPDATE OF status ON events
       WHEN old.status='processing' AND new.status IN ('pending','quarantined')
       BEGIN DELETE FROM rest_attention WHERE event_id=old.id; END;
-    CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, importance INTEGER NOT NULL, subjects TEXT NOT NULL, conversations_json TEXT NOT NULL, fictional INTEGER NOT NULL, supersedes TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, scope TEXT, description TEXT);
+    -- A NULL strength column stands for the value given by the entry's creation time and importance.
+    CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, kind TEXT NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, importance INTEGER NOT NULL, subjects TEXT NOT NULL, conversations_json TEXT NOT NULL, fictional INTEGER NOT NULL, supersedes TEXT, active INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, scope TEXT, description TEXT, formed_at INTEGER, stability_days REAL, last_reinforced_at INTEGER, strength_scale REAL, standing INTEGER, retired INTEGER);
     CREATE TABLE IF NOT EXISTS sources(owner_id TEXT NOT NULL, source_id TEXT NOT NULL, PRIMARY KEY(owner_id,source_id));
     CREATE INDEX IF NOT EXISTS source_dependents ON sources(source_id);
     CREATE TABLE IF NOT EXISTS app_resources(
@@ -191,8 +195,10 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     CREATE TABLE IF NOT EXISTS tombstones(source_key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS wakes(id TEXT PRIMARY KEY, title TEXT NOT NULL, kind TEXT NOT NULL, due_at INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending', rest INTEGER NOT NULL DEFAULT 0, watch TEXT);
     CREATE TABLE IF NOT EXISTS pursuits(id TEXT PRIMARY KEY, title TEXT NOT NULL, progress TEXT NOT NULL, fictional INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active', started_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT, chat_action INTEGER, media_refs TEXT);
+    CREATE TABLE IF NOT EXISTS actions(id TEXT PRIMARY KEY, action_key TEXT UNIQUE NOT NULL, fingerprint TEXT NOT NULL, kind TEXT NOT NULL, args TEXT NOT NULL, source_ids TEXT NOT NULL, status TEXT NOT NULL, result TEXT, created_at INTEGER NOT NULL, conversation TEXT, chat_action INTEGER, media_refs TEXT, chat_content TEXT);
     CREATE INDEX IF NOT EXISTS action_fingerprint ON actions(fingerprint,status);
+    CREATE INDEX IF NOT EXISTS action_conversation ON actions(conversation,created_at);
+    CREATE INDEX IF NOT EXISTS action_message ON actions(json_extract(result,'$.message_id')) WHERE status='success';
     CREATE TABLE IF NOT EXISTS action_presentations(action_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TRIGGER IF NOT EXISTS remove_action_presentation AFTER DELETE ON actions BEGIN
       DELETE FROM action_presentations WHERE action_id=old.id;
@@ -230,18 +236,8 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     -- Keep the small model usage records together, apart from unrelated trace payloads.
     CREATE INDEX IF NOT EXISTS trace_model_requests ON trace(at,kind,data) WHERE ${modelRequestTraceSql};
     CREATE INDEX IF NOT EXISTS trace_person_links ON trace(id) WHERE ${personLinkTraceSql};
-  `);
-  // Additive columns on existing v2 databases.
-  const eventCols = db.prepare("PRAGMA table_info('events')").all();
-  if (!eventCols.some(col => col.name === 'failure_attempts')) db.exec('ALTER TABLE events ADD COLUMN failure_attempts INTEGER NOT NULL DEFAULT 0');
-  if (!eventCols.some(col => col.name === 'failure_category')) db.exec('ALTER TABLE events ADD COLUMN failure_category TEXT');
-  if (!eventCols.some(col => col.name === 'quarantined_at')) db.exec('ALTER TABLE events ADD COLUMN quarantined_at INTEGER');
-  const actionCols = db.prepare("PRAGMA table_info('actions')").all();
-  if (!actionCols.some(col => col.name === 'media_refs')) db.exec('ALTER TABLE actions ADD COLUMN media_refs TEXT');
-  // Keep private display targets out of event sources, model history and the action ledger payload.
-  if (!eventCols.some(col => col.name === 'chat_content')) db.exec('ALTER TABLE events ADD COLUMN chat_content TEXT');
-  if (!actionCols.some(col => col.name === 'chat_content')) db.exec('ALTER TABLE actions ADD COLUMN chat_content TEXT');
-  db.exec(`
+    CREATE INDEX IF NOT EXISTS trace_time ON trace(at);
+    -- chat_content holds private display targets, kept out of event sources, model history and the action ledger payload.
     CREATE TRIGGER IF NOT EXISTS invalidate_event_content AFTER UPDATE OF payload,text ON events
     WHEN new.chat_content IS NOT NULL AND (old.payload IS NOT new.payload OR old.text IS NOT new.text)
     BEGIN UPDATE events SET chat_content=NULL WHERE id=new.id; END;
@@ -249,37 +245,6 @@ function createSchema(db: DatabaseSync, lifeEnabled: boolean) {
     WHEN new.chat_content IS NOT NULL AND (old.args IS NOT new.args OR json_extract(new.result,'$.redacted')=1)
     BEGIN UPDATE actions SET chat_content=NULL WHERE id=new.id; END;
   `);
-  const memoryCols = db.prepare("PRAGMA table_info('memories')").all() as { name: string }[];
-  // NULL uses the original creation time and importance, even in databases with many old recall hits.
-  for (const [name, type] of Object.entries({
-    formed_at: 'INTEGER', stability_days: 'REAL', last_reinforced_at: 'INTEGER', strength_scale: 'REAL', standing: 'INTEGER', retired: 'INTEGER',
-  })) {
-    if (memoryCols.some(col => col.name === name)) continue;
-    db.exec(`ALTER TABLE memories ADD COLUMN ${name} ${type}`);
-    if (name === 'retired') {
-      // Only a recorded retirement can distinguish pre-upgrade retirements from withdrawn judgments.
-      // A later correction to supporting evidence could also have invalidated an already retired entry.
-      db.exec(`WITH RECURSIVE
-        retirements(id, at) AS (
-          SELECT json_extract(data,'$.id'), max(at) FROM trace WHERE kind='memory_retired' AND json_valid(data) GROUP BY 1
-        ), evidence(root, source) AS (
-          SELECT id,id FROM retirements UNION
-          SELECT root,source_id FROM evidence JOIN sources ON owner_id=source WHERE source_id GLOB 'm:*'
-        ), invalidated(id) AS (
-          SELECT root FROM evidence JOIN retirements r ON root=r.id JOIN memories m ON m.supersedes=source
-          WHERE root=source OR m.created_at>=r.at
-        )
-        INSERT INTO memory_changes(memory_id,at,operation,active,retired)
-          SELECT m.id,r.at,'retire',0,1 FROM retirements r JOIN memories m ON m.id=r.id
-          WHERE m.active=0 AND m.id NOT IN (SELECT id FROM invalidated);
-        UPDATE memories SET retired=1 WHERE id IN (SELECT memory_id FROM memory_changes WHERE operation='retire');`);
-    }
-  }
-  const linkCols = db.prepare("PRAGMA table_info('person_links')").all();
-  if (!linkCols.some(col => col.name === 'provenance')) db.exec('ALTER TABLE person_links ADD COLUMN provenance TEXT');
-  db.exec('CREATE INDEX IF NOT EXISTS event_conversation ON events(conversation_ref,at); CREATE INDEX IF NOT EXISTS event_actor ON events(actor_ref,at); CREATE INDEX IF NOT EXISTS action_conversation ON actions(conversation,created_at)');
-  // sentMessage runs for every quoted message and lifeWakesSince once a minute while idle; without these each scanned its whole table.
-  db.exec("CREATE INDEX IF NOT EXISTS action_message ON actions(json_extract(result,'$.message_id')) WHERE status='success'; CREATE INDEX IF NOT EXISTS event_wakes ON events(at) WHERE kind='wake'; CREATE INDEX IF NOT EXISTS trace_time ON trace(at)");
   for (const [key, value] of Object.entries({ paused: false, lifeEnabled, generation: 0, activity: '', reflectionWatermark: 0, processedTotal: 0, reviewMarks: {}, restingSince: null })) {
     db.prepare('INSERT OR IGNORE INTO settings VALUES (?,?)').run(key, json(value));
   }

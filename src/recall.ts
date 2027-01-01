@@ -1,4 +1,3 @@
-import { legacyFace, legacyReplyId, legacyUnquotedText, queryText } from './legacy-recall.js';
 import { chooseImpressions, presentMemory, recallWeight, specificCue, type PresentedMemory } from './memory-visibility.js';
 import { recallDetail, retrievability, type FadingConfig } from './memory-strength.js';
 import type { Config } from './config.js';
@@ -96,11 +95,9 @@ export function memoryLines(memory: Pick<Memory, 'content'>): string[] {
   return (lines.length ? lines : [memory.content.trim()]).slice(0, MAX_MEMORY_LINES).map(line => safeSlice(line, 1000));
 }
 
-/** What a message says, for recall: placeholders for what text cannot carry and mentions go, faces read as their names, and so do the names people call the digital life, which every memory about it would match. */
-export { queryText } from './legacy-recall.js';
-function semanticText(event: EnvironmentEvent, faces: Record<string, string>, names: readonly string[]) {
-  if (!event.source?.message) return queryText(event.text, faces, names);
-  let text = event.source.message.semanticText ?? event.text;
+/** What a message says, for recall: the App's reading of it where it gives one, without the names people call the digital life, which every memory about it would match. */
+export function semanticText(event: EnvironmentEvent, names: readonly string[]) {
+  let text = event.source?.message?.semanticText ?? event.text;
   for (const name of [...names].sort((a, b) => b.length - a.length)) text = text.replaceAll(name, ' ');
   return text.replace(/\s+/g, ' ').trim();
 }
@@ -178,7 +175,6 @@ export class SemanticRecall implements SemanticSource {
     private config: Config,
     private store: Store,
     private embedder: Embedder,
-    private emojiNames: () => Record<string, string> = () => ({}),
     private reranker?: RecallReranker,
     private describeGapMs = DESCRIBE_GAP_MS,
     private readonly searchReranker?: SearchReranker,
@@ -278,12 +274,11 @@ export class SemanticRecall implements SemanticSource {
     return this.store.missingHistoricalMemoryIds(model).filter(id => !this.rejected.has(id)).length;
   }
   private cueQueries(events: EnvironmentEvent[]) {
-    const faces = events.some(legacyFace) ? this.emojiNames() : {};
     return events.flatMap(event => {
       if (event.kind !== 'message' || ownEvent(event)) return [];
-      const own = semanticText(event, faces, this.config.embedding.selfNames);
+      const own = semanticText(event, this.config.embedding.selfNames);
       if (!own) return [];
-      const quoted = this.quotedText(event, faces);
+      const quoted = this.quotedText(event);
       return quoted ? [`“${quoted}”`, own] : [own];
     });
   }
@@ -436,17 +431,16 @@ export class SemanticRecall implements SemanticSource {
     }
     return [...names];
   }
-  private formatRerankLine(event: EnvironmentEvent, faces: Record<string, string>): string {
+  private formatRerankLine(event: EnvironmentEvent): string {
     const who = ownEvent(event)
       ? 'me'
       : (event.source?.actorName ?? (event.source?.actor ? this.store.latestActorName(event.source.actor) : undefined) ?? 'someone');
     let text = (event.source?.message?.semanticText ?? event.text).replace(/\s+/g, ' ').trim();
-    const quoted = this.quotedText(event, faces);
-    if (quoted) text = `[Reply:"${safeSlice(quoted, 50)}"] ${event.source?.message ? text : legacyUnquotedText(text)}`;
+    const quoted = this.quotedText(event);
+    if (quoted) text = `[Reply:"${safeSlice(quoted, 50)}"] ${text}`;
     return `${safeSlice(who, 24)}: ${safeSlice(text, 160)}`;
   }
   private buildRerankChatContext(messageEvents: EnvironmentEvent[]): string {
-    const faces = messageEvents.some(legacyFace) ? this.emojiNames() : {};
     const earliestByConv = new Map<string, number>();
     for (const event of messageEvents) {
       const conv = event.source?.conversation;
@@ -456,10 +450,10 @@ export class SemanticRecall implements SemanticSource {
     const lines: string[] = [];
     for (const [conv, firstAt] of earliestByConv) {
       for (const prev of this.store.recentMessages(conv, firstAt, firstAt - CONTEXT_LOOKBACK_MS, CONTEXT_PREV_MESSAGES)) {
-        lines.push(`[Before] ${this.formatRerankLine(prev, faces)}`);
+        lines.push(`[Before] ${this.formatRerankLine(prev)}`);
       }
     }
-    for (const event of messageEvents) lines.push(`[Current] ${this.formatRerankLine(event, faces)}`);
+    for (const event of messageEvents) lines.push(`[Current] ${this.formatRerankLine(event)}`);
     return lines.join('\n');
   }
   private recallQueries(events: EnvironmentEvent[]): Float32Array[] {
@@ -643,16 +637,12 @@ export class SemanticRecall implements SemanticSource {
       const memory = this.store.memory(id); return memory ? [{ memory, line, similarity }] : [];
     });
   }
-  private quotedText(event: EnvironmentEvent, faces: Record<string, string>): string {
+  private quotedText(event: EnvironmentEvent): string {
     const conversation = event.source?.conversation;
-    if (!conversation) return '';
-    const message = event.source?.message;
-    const replyId = message ? message.quotes?.[0]?.messageId : legacyReplyId(event);
-    if (!replyId) return '';
+    const replyId = event.source?.message?.quotes?.[0]?.messageId;
+    if (!conversation || !replyId) return '';
     const target = this.store.messageById(conversation, replyId);
-    if (!target) return '';
-    const targetFaces = legacyFace(target) && !Object.keys(faces).length ? this.emojiNames() : faces;
-    return safeSlice(semanticText(target, targetFaces, this.config.embedding.selfNames), MAX_QUOTED_CHARS);
+    return target ? safeSlice(semanticText(target, this.config.embedding.selfNames), MAX_QUOTED_CHARS) : '';
   }
   private observe(event: EnvironmentEvent) {
     if (event.kind !== 'message') return;
@@ -685,8 +675,7 @@ export class SemanticRecall implements SemanticSource {
       this.rejectedMessages.has(event.id) ||
       this.rejectedMessages.has(burstKey)
     ) return;
-    const faces = legacyFace(event) ? this.emojiNames() : {};
-    const own = semanticText(event, faces, this.config.embedding.selfNames);
+    const own = semanticText(event, this.config.embedding.selfNames);
     let burstText = '';
     if (conversation) {
       const actor = event.source.actor;
@@ -711,7 +700,7 @@ export class SemanticRecall implements SemanticSource {
       }
     }
     if (Date.now() < this.pausedUntil) return;
-    const quoted = own ? this.quotedText(event, faces) : '';
+    const quoted = own ? this.quotedText(event) : '';
     const text = safeSlice(quoted ? `${quoted} ${own}` : own, MAX_QUERY_CHARS);
     let queued = false;
     if ([...text].length >= 2) {

@@ -89,7 +89,6 @@ export function readActionPresentation(db: DatabaseSync, id: string, secrets: re
 
 /** The operator can read a stopped daemon's records. No App code or native payloads are needed. */
 export function recentActionPresentations(db: DatabaseSync, limit: number, secrets: readonly string[]): DisplayItem[] {
-  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='action_presentations'").get()) return [];
   const rows = db.prepare(`SELECT a.id,a.created_at,a.kind,a.status,p.data
     FROM (SELECT id,created_at,kind,status FROM actions ORDER BY created_at DESC,rowid DESC LIMIT ?) a
     JOIN action_presentations p ON p.action_id=a.id ORDER BY a.created_at DESC`).all(limit);

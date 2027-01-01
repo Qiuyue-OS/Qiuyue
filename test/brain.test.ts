@@ -1,4 +1,4 @@
-import { beginAction } from './helpers.js';
+import { beginAction, finishSend } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -536,7 +536,8 @@ test('fictional daily life is allowed by default for update_pursuit and remember
             fictional: true,
           }),
           call('remember', {
-            kind: 'fiction',
+            kind: 'experience',
+            fictional: true,
             title: '傍晚散步',
             content: '路过旧唱片店听到一段喜欢的吉他前奏',
             importance: 4,
@@ -755,7 +756,7 @@ test('in a group only a mention of or reply to the digital life cancels the call
   const f = fixture(); const groupMessage = (actorId: number, text: string, segments: unknown[]) => f.store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, groupId: 100, actorId, payload: { message: segments } }, f.store))!;
   try {
     const earlier = beginAction(f.store, 'earlier-send', "qq_main__send_group_msg", { group_id: 100, message: 'Tea is nice' }, []);
-    f.store.finishAction(earlier.action.id, 'success', { message_id: -42 });
+    finishSend(f.store, earlier.action, { message_id: -42 });
     for (const addressed of [[{ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: ' you?' } }], [{ type: 'reply', data: { id: '-42' } }, { type: 'text', data: { text: 'Which tea?' } }]]) {
       const calling = deferred();
       event(f.store, 'Anyone like tea?', 100); f.faux.setResponses([deciding(calling, 'unused')]);

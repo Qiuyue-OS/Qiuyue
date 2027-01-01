@@ -210,7 +210,7 @@ test('same thought refreshes reranking, both recall selectors and runtime impres
     timeoutMs: 2000, candidates: 18, disableThinking: true, generateDescriptions: false,
   } });
   let reranks = 0;
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, {
+  const recall = new SemanticRecall(cfg, store, topics(), {
     model: 'test', async select() { reranks++; return { selectedIds: [], latencyMs: 1 }; },
   });
   const f = fixture(undefined, store, recall);
@@ -343,18 +343,16 @@ for (const explicit of [false, true]) for (const unlink of [false, true]) {
   });
 }
 
-test('old v2 preserves manual links and restarts with the original provenance after a reverse duplicate', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-link-upgrade-'));
+test('a manual link has no provenance, and a relinked pair keeps its first provenance after a reverse duplicate', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-link-restart-'));
   const file = join(dir, 'life.sqlite');
   try {
-    const legacy = new Store(file);
-    legacy.linkPersons(C, D);
-    legacy.db.exec('ALTER TABLE person_links DROP COLUMN provenance');
-    legacy.close();
+    const first = new Store(file);
+    first.linkPersons(C, D);
+    first.close();
     const store = new Store(file);
     const { src } = acquaintance(store);
     try {
-      assert.equal(store.db.prepare('PRAGMA user_version').get()!.user_version, 2);
       assert.equal(store.db.prepare('SELECT provenance FROM person_links').get()!.provenance, null);
       assert.deepEqual(store.linkedPersons(D), [D, C]);
       assert.ok(store.unlinkPersons(D, C).removed);

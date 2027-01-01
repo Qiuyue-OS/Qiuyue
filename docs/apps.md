@@ -295,7 +295,9 @@ Declare identity rules and permitted hosts in `app.json`.
 - For expiring image URLs, set `chatPresentation.refreshCommand` to a read-only command such as `read_image_url`. After HTTP 400, 401, 403, 404 or 410, WebUI asks the daemon to pass `{ eventId, index }` to the bound App Instance. Check the retained event, conversation and zero-based index in `content.attachments` before returning `{ url }`. Return `null` if the image cannot be verified. WebUI rechecks the source and event, retries once and does not persist the new URL.
 - Received covers use the same `imageHosts` rules as chat images. Only HTTPS links on exact `linkHosts` without credentials, custom ports, query strings or fragments open on click. A card without an eligible link still shows its content.
 
-`chatPresentation` accepts only `label`, `imageHosts`, `linkHosts`, `refreshCommand`, `avatars` and `privatePeer`. Any other key stops the App from being discovered. The daemon uses the App's projectors to fill in display data for older messages; see [Upgrading a chat App](app-messages.md#upgrading-a-chat-app).
+`chatPresentation` accepts only `label`, `imageHosts`, `linkHosts`, `refreshCommand`, `avatars` and `privatePeer`. Any other key stops the App from being discovered.
+
+The host saves the content an App returns from `ctx.messages` with each event and send, so history reads never run App code. A record saved without it shows its own text. See [message projection](app-messages.md).
 
 ### Declarative traits
 

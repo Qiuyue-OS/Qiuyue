@@ -5,7 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { digest, json } from './schema.js';
 
 export const drawingIdPattern = /^drawing:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
-export const drawingKeys = (id: string) => [id, 'app:drawing:event:' + id, 'app:gallery:event:' + id];
+export const drawingKeys = (id: string) => ['app:drawing:event:' + id, 'app:gallery:event:' + id];
 
 type Fingerprint = { file: string; bytes: number; sha256: string };
 type Ownership = {

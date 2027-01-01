@@ -29,7 +29,7 @@ export function inspectConfig(config: Config, credential: CredentialReader = env
   try {
     host = new AppHost([]);
     const recall = config.embedding.enabled
-      ? new SemanticRecall(config, store, new EmbeddingClient(config.embedding, fetch, credential), () => host!.knownEmojiNames())
+      ? new SemanticRecall(config, store, new EmbeddingClient(config.embedding, fetch, credential))
       : undefined;
     const registry = createConfigAppRegistry(config.appsDirectory);
     const builtinDefs = new Map(

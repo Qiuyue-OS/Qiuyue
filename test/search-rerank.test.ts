@@ -39,7 +39,7 @@ test('flat search reranking reorders only fused deliberate results, preserving l
     posts.push({ url: String(url), init: init! });
     return answerFlat([1, 0]);
   });
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, chat, undefined, rerank);
+  const recall = new SemanticRecall(cfg, store, topics(), chat, undefined, rerank);
   const f = fixture(undefined, store, recall);
   try {
     recall.start();
@@ -101,7 +101,7 @@ test('nested search reranking keeps the request text in English regardless of ui
     posts.push({ url: String(url), body: JSON.parse(String(init?.body)) });
     return answerNested([1, 0]);
   });
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, rerank);
+  const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, rerank);
   try {
     const hits = await recall.search('夜曲', 2);
     assert.deepEqual(hits.map(x => x.id), [b.id, a.id]);
@@ -129,10 +129,10 @@ test('search reranking is opt-in, rejects invalid permutations and missing keys,
   ];
   const baseline = new SemanticRecall(cfg, store, topics());
   const search = createSearchReranker(cfg, () => 'key', async () => replies.shift() ?? answerFlat([1, 0]));
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, search);
+  const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, search);
   const missingKeyCalls: string[] = [];
   const unauthed = createSearchReranker(cfg, name => { missingKeyCalls.push(name); return name === 'MODEL_API_KEY' ? 'embed-key' : undefined; });
-  const recallUnauthed = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, unauthed);
+  const recallUnauthed = new SemanticRecall(cfg, store, topics(), undefined, undefined, unauthed);
   try {
     const expected = await baseline.search('夜曲', 8);
     assert.deepEqual(await recallUnauthed.search('夜曲', 8), expected);
@@ -165,7 +165,7 @@ test('timeout and successful reranking both drop newly retired hits, and caller 
     else store.retireMemory(b.id);
     return answerFlat([1, 0]);
   });
-  const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, undefined, search);
+  const recall = new SemanticRecall(cfg, store, topics(), undefined, undefined, search);
   try {
     assert.deepEqual((await recall.search('夜曲', 8)).map(x => x.id), [a.id, b.id]);
     assert.match(JSON.stringify(store.logs().filter(x => x.kind === 'recall_error')), /TimeoutError/);

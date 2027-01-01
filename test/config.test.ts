@@ -559,7 +559,7 @@ test('resolveDrawingsDirectory and resolveDefaultGalleryDirectory avoid double d
       });
       try {
         await manager.start();
-        const eventFor = (id: string) => ({ id: `e:${id}`, key: `k:${id}`, kind: 'app:drawing:drawing', at: Date.now(), text: 'done', payload: { drawingId: id }, status: 'pending' as const });
+        const eventFor = (id: string) => ({ id: `e:${id}`, key: `k:${id}`, kind: 'app:drawing:drawing', at: Date.now(), text: 'done', payload: { app: 'drawing', instance: 'drawing', data: { drawingId: id } }, status: 'pending' as const });
         // Initially reads from gallery.settings.dir (data/old-gallery), not art-1.
         assert.ok(await host.images(eventFor(idOld))[0]!.load());
         assert.equal(await host.images(eventFor(idArt1))[0]!.load(), undefined);

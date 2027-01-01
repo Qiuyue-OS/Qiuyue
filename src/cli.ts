@@ -681,7 +681,7 @@ async function runDaemon(config: Config, configPath: string, credentials: Creden
   const recall = config.embedding.enabled
     ? new SemanticRecall(
       config, store, new EmbeddingClient(config.embedding, fetch, credentials.get),
-      () => host.knownEmojiNames(), reranker, undefined, createSearchReranker(config, credentials.get),
+      reranker, undefined, createSearchReranker(config, credentials.get),
     )
     : undefined;
   cleanup.defer(() => recall?.stop());

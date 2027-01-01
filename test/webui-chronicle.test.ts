@@ -15,6 +15,7 @@ import { createBackup, restoreBackup } from '../src/backup.js';
 import { loadConfig } from '../src/config.js';
 import { OPENING_LIFE_WAKES } from '../src/domain.js';
 import { Store } from '../src/store.js';
+import { writeActionMessage, type ActionMessage } from '../src/store/messages.js';
 import { inspectChronicleMedia } from '../src/webui/chronicle-media.js';
 import { html } from '../src/webui/public/lib.js';
 import { ChroniclePage } from '../src/webui/public/pages/chronicle.js';
@@ -93,34 +94,28 @@ function mountChronicle(t: TestContext, request: (url: string, options: RequestI
   return { root, mount, window, show, click, frame, frames };
 }
 
-test('legacy fiction and flagged episodes share one experience filter without turning new episodes into diary entries', t => {
+test('flagged episodes share the experience filter with real ones without becoming diary entries', t => {
   const { store, reader } = fixture(t);
   const input = { kind: 'experience' as const, title: 'Cloud', content: 'x'.repeat(700), importance: 5, sources: [], fictional: true };
   const old = store.writeMemory(input, true);
-  store.db.prepare("UPDATE memories SET kind='fiction', fictional=0 WHERE id=?").run(old.id);
   const episode = store.writeMemory({ ...input, title: 'Mountain' }, true);
   const note = store.writeMemory({ ...input, kind: 'note', title: 'Reflection' }, true);
-  assert.equal(store.memory(old.id)?.fictional, true);
-  assert.equal(reader.memory(old.id)?.memory.kind, 'experience');
   assert.equal(reader.memory(old.id)?.memory.content, input.content);
   assert.deepEqual(reader.counts(), { experience: 2, note: 1 });
   const episodes = reader.memories({ kind: 'experience', fictional: 'fiction' });
   assert.deepEqual(episodes.items.map(item => item.id), [episode.id, old.id]);
   assert.deepEqual(episodes.countsByKind, reader.counts());
   assert.equal(reader.memories({ fictional: 'real' }).total, 0);
-  assert.equal(reader.memories({ kind: 'fiction' }).total, 2);
   assert.deepEqual(reader.diary().items.map(item => item.id), [note.id]);
   assert.equal(store.revisitPending(600), false);
   assert.deepEqual(store.revisitDue(2, 600, Date.now() + 172_800_000), []);
   assert.throws(() => store.writeMemory({ ...input, fictional: false, sources: [old.id] }, false), /Fictional daily life is disabled/);
-  assert.equal(store.db.prepare('SELECT kind FROM memories WHERE id=?').get(old.id)?.kind, 'fiction');
 });
 
-test('memory details classify old and new fictional sources alike', t => {
+test('memory details flag fictional sources and dependents', t => {
   const { store, reader } = fixture(t);
   const input = { kind: 'experience' as const, title: 'Hill', content: 'Walking', importance: 5, sources: [], fictional: true };
   const old = store.writeMemory(input, true);
-  store.db.prepare("UPDATE memories SET kind='fiction', fictional=0 WHERE id=?").run(old.id);
   const newer = store.writeMemory({ ...input, title: 'Beach' }, true);
   const note = store.writeMemory({ ...input, kind: 'note', fictional: false, sources: [old.id, newer.id] }, true);
   const detail = reader.memory(note.id)!;
@@ -156,9 +151,8 @@ test('the Shanghai calendar includes midnight through the last millisecond, coun
     payload: { since: midnight - 30 * 60_000, until: halfPast, chats: [{ messages: 5, notices: 1 }, { messages: 7, notices: 0 }] } });
   store.writeMemory({ kind: 'note', title: 'Diary', content: 'Real note', importance: 4, sources: [yesterday.id] }, true);
   store.writeMemory({ kind: 'note', title: 'Imagined note', content: 'A walk on the moon', importance: 4, sources: [], fictional: true }, true);
-  // Older chronicle days included fiction rows among their diary cards.
-  const old = store.writeMemory({ kind: 'experience', fictional: true, title: 'Imagined scene', content: 'An island of clouds', importance: 5, sources: [] }, true);
-  store.db.prepare("UPDATE memories SET kind='fiction' WHERE id=?").run(old.id);
+  // An episode is not a diary entry, whether or not it happened.
+  store.writeMemory({ kind: 'experience', fictional: true, title: 'Imagined scene', content: 'An island of clouds', importance: 5, sources: [] }, true);
   store.writeMemory({ kind: 'habit', title: 'Habit', content: 'Use shorter answers', importance: 5, sources: [event.id] }, true);
   store.updatePursuit({ title: 'Play a song', progress: 'Verse one', fictional: false }, [], true);
   store.updatePursuit({ title: 'Imagined pursuit', progress: 'Magic', fictional: true }, [], true);
@@ -170,13 +164,13 @@ test('the Shanghai calendar includes midnight through the last millisecond, coun
   assert.equal(report.summary.identityName, 'Luna');
   assert.equal(report.summary.activePursuits.length, 2);
   assert.deepEqual(report.summary.stats, { socialConversations: 1, repliesSent: 0, silentThoughts: null, onlineReads: 3, drawingsCreated: 1,
-    diaryEntries: 3, growthUpdates: 1, restHoursEstimate: 0.5 });
+    diaryEntries: 2, growthUpdates: 1, restHoursEstimate: 0.5 });
   const items = report.items;
   assert.deepEqual([...new Set(items.map(item => item.kind))].sort(), ['diary', 'drawing', 'growth', 'life_wake', 'online', 'pursuit', 'rest', 'social']);
   assert.ok(items.every((item, i) => typeof item.fictional === 'boolean' && (!i || item.at >= items[i - 1]!.at)));
   assert.equal(items[0]!.at, midnight);
   assert.equal(items.at(-1)!.at, midnight + 86_400_000 - 1);
-  assert.equal(items.filter(item => item.fictional).length, 3);
+  assert.equal(items.filter(item => item.fictional).length, 2);
   assert.doesNotMatch(JSON.stringify(report), /A new day|Other plan|Private (?:prompt|article|workspace|message)/);
   assert.ok(items.some(item => item.kind === 'drawing' && item.available && item.tags[0] === 'sky' && item.thumbnailUrl.endsWith('/image?thumbnail=true')));
   assert.ok(items.some(item => item.kind === 'life_wake' && item.freeTime && item.activity === 'Listening to rain'));
@@ -193,7 +187,7 @@ test('the Shanghai calendar includes midnight through the last millisecond, coun
   assert.ok(actual.items.every(item => !item.fictional && item.kind !== 'social'));
   assert.doesNotMatch(JSON.stringify(actual), /Imagined/);
   assert.deepEqual(reader.chronicleDays(2).map(entry => entry.day), ['2026-07-03', day]);
-  assert.deepEqual(reader.chronicleDays()[1], { day, totalItems: items.length, diaryCount: 3, drawingCount: 1, growthCount: 1, lifeWakeCount: 1, socialCount: 2 });
+  assert.deepEqual(reader.chronicleDays()[1], { day, totalItems: items.length, diaryCount: 2, drawingCount: 1, growthCount: 1, lifeWakeCount: 1, socialCount: 2 });
 });
 
 test('civil dates include a DST gap, both repeated hours and a non-hour offset', t => {
@@ -219,8 +213,10 @@ test('social windows start at the first interaction in each conversation and onl
   message(halfPast, 'Echo of own message', true);
   message(halfPast, 'Different group', false, 'chat:987654321:group:222');
   message(halfPast + 14 * 60_000);
-  for (const [kind, status] of [['chat__send_message', 'success'], ['chat__add_reaction', 'success'], ['chat__sendMessage', 'unknown'], ['chat__createMessage', 'failed']] as const) {
+  for (const [kind, status, effect] of [['chat__send_message', 'success', 'send'], ['chat__add_reaction', 'success', 'reaction'],
+    ['chat__sendMessage', 'unknown', 'send'], ['chat__createMessage', 'failed', 'send']] as const) {
     const action = store.beginAction(kind, kind, {}, [], [], null, chat).action;
+    writeActionMessage(store.db, action.id, { instance: 'chat', effect });
     store.finishAction(action.id, status, {});
   }
   const report = reader.chronicle({ day });
@@ -474,33 +470,34 @@ test('a large list of remaining plans still closes a cross-midnight rest at the 
   }
 });
 
-test('successful cross-app shares and message receipts count as replies only once in the target conversation', t => {
+test('cross-app shares and capability sends count as replies only when their stored projection says they were sent', t => {
   const { store, reader } = fixture(t);
   t.mock.timers.enable({ apis: ['Date'], now: halfPast });
   const conversation = 'local:default:private:main';
-  const record = (kind: string, status: 'success' | 'unknown' | 'failed' | 'pending', result: unknown) => {
+  const record = (kind: string, status: 'success' | 'unknown' | 'failed' | 'pending', result: unknown, effect?: ActionMessage['effect']) => {
     const action = store.beginAction(randomUUID(), kind, { id: randomUUID() }, [], [], null, conversation).action;
+    if (effect) writeActionMessage(store.db, action.id, { instance: 'chat_main', effect });
     store.finishAction(action.id, status, result);
   };
-  record('app:rss_main:share', 'success', { conversation, ok: true, message_id: 'article' });
-  record('app:yt_main:share', 'success', { conversation, ok: true, message_id: 'video' });
-  record('app:yt_main:share', 'unknown', { message_id: 'uncertain' });
-  record('app:rss_main:share', 'failed', { ok: false });
+  record('app:rss_main:share', 'success', { conversation, ok: true, message_id: 'article' }, 'send');
+  record('app:yt_main:share', 'success', { conversation, ok: true, message_id: 'video' }, 'send');
+  record('app:yt_main:share', 'unknown', { message_id: 'uncertain' }, 'send');
+  record('app:rss_main:share', 'failed', { ok: false }, 'send');
   assert.equal(reader.chronicle({ day }).summary.stats.repliesSent, 2);
+  // A delivery-looking result without a projection is not a reply.
   record('app:feed:recommend', 'success', { messageId: 'recommendation' });
-  record('app:feed:publish', 'success', { ok: true, conversation });
-  record('cap:chat:messaging.sendCard', 'success', { ok: true });
-  record('chat__add_reaction', 'success', { ok: true });
-  record('chat__edit_message', 'success', { message_id: 'article' });
+  record('cap:chat:messaging.sendCard', 'success', { ok: true }, 'send');
+  record('chat__add_reaction', 'success', { ok: true }, 'reaction');
+  record('chat__edit_message', 'success', { message_id: 'article' }, 'edit');
   record('app:feed:share', 'pending', {});
   const report = reader.chronicle({ day });
   const [card] = report.items;
   assert.ok(card?.kind === 'social' && card.conversation === conversation);
-  assert.equal(card.repliesSent, 5);
-  assert.equal(card.otherActions, 2);
+  assert.equal(card.repliesSent, 3);
+  assert.equal(card.otherActions, 3);
   assert.equal(card.unconfirmed, 2);
-  assert.equal(report.summary.stats.repliesSent, 5);
-  assert.match(reader.exportChronicle({ day }).body, /已发出 5 条回复/);
+  assert.equal(report.summary.stats.repliesSent, 3);
+  assert.match(reader.exportChronicle({ day }).body, /已发出 3 条回复/);
 });
 
 test('excluding social counts keeps rest periods without backlog chats, messages or notices in JSON and exports', t => {

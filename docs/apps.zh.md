@@ -295,7 +295,9 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 - 若图片地址会失效，可在 `chatPresentation.refreshCommand` 声明只读命令（例如 `read_image_url`）。原地址返回 HTTP 400、401、403、404 或 410 时，WebUI 通过守护进程向同一应用实例传入 `{ eventId, index }`。应用按历史事件核对会话及 `content.attachments` 中下标为 `index` 的图片（从 0 开始），确认后返回 `{ url }`，否则返回 `null`。WebUI 仍校验图片来源和保留状态，只重试一次，不保存新地址。
 - 收到的卡片封面沿用聊天图片的 `imageHosts` 规则。点击卡片时，只能打开主机与 `linkHosts` 精确匹配、没有凭据、自定义端口、查询串和片段的 HTTPS 链接。没有可用链接时仍展示卡片内容。
 
-`chatPresentation` 只接受 `label`、`imageHosts`、`linkHosts`、`refreshCommand`、`avatars` 和 `privatePeer`，出现其他键时应用无法被识别。较早消息缺少的展示数据由守护进程用应用的投射函数补齐，见[升级聊天应用](app-messages.md#upgrading-a-chat-app)。
+`chatPresentation` 只接受 `label`、`imageHosts`、`linkHosts`、`refreshCommand`、`avatars` 和 `privatePeer`，出现其他键时应用无法被识别。
+
+宿主把应用在 `ctx.messages` 中返回的展示内容随每条事件和发送一起保存，因此读取历史时不运行应用代码。没有展示内容的记录显示自身文本。详见[消息映射](app-messages.md)。
 
 ### 声明式特征（`traits`）
 

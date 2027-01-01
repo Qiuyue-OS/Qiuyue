@@ -1,4 +1,4 @@
-import { beginAction } from './helpers.js';
+import { beginAction, finishSend } from './helpers.js';
 import { qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -322,7 +322,7 @@ for (const trigger of ['mention', 'reply', 'private', 'poke', 'commitment'] as c
     try {
       if (trigger === 'reply') {
         const { action } = beginAction(store, 'earlier-reply', "qq_main__send_group_msg", { group_id: 100, message: 'Hi' }, []);
-        store.finishAction(action.id, 'success', { message_id: -42 });
+        finishSend(store, action, { message_id: -42 });
       }
       store.schedule('Get up', 'life', Date.now() + 8 * 3_600_000, [], true);
       runtime.start(); await flush();

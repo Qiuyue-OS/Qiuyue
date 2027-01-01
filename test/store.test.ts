@@ -1,4 +1,4 @@
-import { beginAction } from './helpers.js';
+import { beginAction, finishSend } from './helpers.js';
 import { normalizeQqInbound, qqEvent } from './helpers.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -242,12 +242,10 @@ test('a plan or pursuit that ended before the period leaves with what it had in 
 test('fiction retains provenance and cannot become real evidence', () => {
   const store = new Store(':memory:');
   try {
-    const input = { kind: 'fiction' as const, title: 'Dream', content: 'Drinking tea on the Moon', importance: 5, sources: [] };
-    assert.throws(() => store.writeMemory(input, false), /Fictional daily life is disabled/);
-    const fiction = store.writeMemory(input, true);
-    assert.equal(fiction.kind, 'experience');
+    const input = { kind: 'experience' as const, title: 'Dream', content: 'Drinking tea on the Moon', importance: 5, sources: [] };
+    assert.throws(() => store.writeMemory({ ...input, fictional: true }, false), /Fictional daily life is disabled/);
+    const fiction = store.writeMemory({ ...input, fictional: true }, true);
     assert.equal(fiction.fictional, true);
-    assert.equal(store.db.prepare('SELECT kind FROM memories WHERE id=?').get(fiction.id)?.kind, 'experience');
     const derived = store.writeMemory({ ...input, kind: 'understanding', sources: [fiction.id] }, true);
     assert.equal(derived.fictional, true);
     const source = event(store);
@@ -303,7 +301,7 @@ test('while the digital life rests, group chat not addressed to it is neither cl
   const store = new Store(':memory:', true); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
   try {
     const { action } = beginAction(store, 'send-1', "qq_main__send_group_msg", { group_id: 100, message: 'Hi' }, []);
-    store.finishAction(action.id, 'success', { message_id: -42 });
+    finishSend(store, action, { message_id: -42 });
     const receive = (kind: string, payload: Record<string, unknown>, groupId: number | undefined = 100, actorId = 7) => store.receive(qqEvent({ key: crypto.randomUUID(), kind, at: Date.now(), groupId, actorId, text: kind, payload }, store))!;
     const say = (...message: unknown[]) => receive('message', { message_type: 'group', message });
     const chatter = say({ type: 'text', data: { text: 'Chatter' } });

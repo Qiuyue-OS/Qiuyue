@@ -47,6 +47,8 @@ Changing a credential or receiving an answer to a different message gives little
 
 The additive v2 migration gives existing events zero attempts and empty category and quarantine time. It leaves statuses intact. There is no second copy of the message. [Memory management](0042-revise-and-retire-memories-without-erasing-history.md) leaves the event and its quarantine status intact. Quarantined rows survive retention, remain out of pending and processed counts, and stay out of chat lookups, review and chronicle ranges.
 
+Revision of 2027-01-01. The additive migration has been removed. A database is created with these columns, and a copy saved before them no longer opens.
+
 Only the operator can inspect the redacted list, request a manual retry or dismiss an event. Dismissal keeps the source until normal retention removes it, without recording perception. Neither operation changes pause or model waits. [Limited Life sessions](0037-limited-life-access.md) have no access. Before downgrading, resolve quarantined events using the current version. Older runtimes do not provide quarantine controls.
 
 Note of 2027-01-01: the "Limited Life sessions" above are the linked browsers of [ADR-0037](0037-limited-life-access.md). The separate Life screen has been retired.

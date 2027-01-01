@@ -135,6 +135,7 @@ test('Apps identify native edits, quotes and retractions without exposing transp
   assert.equal(tg.event!({ ...event, payload })?.type, 'edit');
   assert.equal(tg.event!({ ...event, payload })?.quotes?.[0]?.messageId, '6');
   assert.deepEqual(tg.action!('sendMessage', {})?.receipt?.([{ message_id: 41 }, { message_id: 42 }]).ids, ['41','42']);
+  for (const operation of ['sendChecklist', 'sendGame', 'sendInvoice', 'sendPaidMedia']) assert.equal(tg.action!(operation, {})?.effect, 'send');
   assert.deepEqual(qqBotMessages(() => ['123']).action!('sendC2CMessage', {})?.receipt?.({ id: 'C2C/opaque' }).ids, ['C2C/opaque']);
   const f = await fixture(':memory:', discordMessages(account.accountId));
   try {

@@ -51,8 +51,7 @@ function elapsed(entry: Entry, now: number) {
 }
 
 export function fadesWithTime(entry: Entry) {
-  // Older impressions lack an explicit distinction between an ordinary fact and a standing request.
-  return entry.kind !== 'habit' && !(entry.kind === 'impression' && (entry.standing ?? entry.importance >= 9));
+  return entry.kind !== 'habit' && !(entry.kind === 'impression' && entry.standing);
 }
 
 export function retrievability(entry: Entry, now = Date.now(), curve: FadingConfig = defaultFading): number {

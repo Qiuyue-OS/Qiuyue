@@ -130,7 +130,7 @@ function drawingProvenance(
         const saved = parseDrawingEvent(event);
         if (event.payload.origin === 'self' && saved && saved.error === undefined) {
           sources.set(eventId, { at: event.at, drawingId: saved.drawingId });
-        } else if (!saved && event.kind !== 'drawing' && !event.kind.endsWith(':drawing')) {
+        } else if (!saved && !event.kind.endsWith(':drawing')) {
           sources.set(eventId, { at: event.at });
         }
       }

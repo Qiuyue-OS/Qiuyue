@@ -20,14 +20,14 @@ export function welcomeState(now: number, timeZone: string, name: string, person
 function independentSources(db: DatabaseSync, library: DrawingLibrary) {
   const links = db.prepare(`SELECT source_id AS id FROM sources WHERE owner_id=?
     UNION ALL SELECT origin_id FROM event_derivations WHERE derived_id=?`);
-  const memory = db.prepare(`SELECT 1 FROM memories WHERE id=? AND fictional=0 AND kind!='fiction'
+  const memory = db.prepare(`SELECT 1 FROM memories WHERE id=? AND fictional=0
     AND conversations_json='[]' AND (scope IS NULL OR scope='global')`);
   const pursuit = db.prepare('SELECT 1 FROM pursuits WHERE id=? AND fictional=0');
   const plan = db.prepare(`SELECT 1 FROM wakes WHERE id=? AND kind='life'
     AND coalesce(json_array_length(watch,'$.people'),0)=0 AND coalesce(json_array_length(watch,'$.conversations'),0)=0`);
   const eventFields = 'SELECT id,kind,source_key,conversation_ref,actor_ref,payload FROM events';
   const event = db.prepare(eventFields + ' WHERE id=?');
-  const completions = db.prepare(eventFields + ' WHERE source_key IN (?,?,?)');
+  const completions = db.prepare(eventFields + ' WHERE source_key IN (?,?)');
 
   function addLinks(id: string, parents: Set<string>) {
     for (const row of links.iterate(id, id)) parents.add(String(row.id));
@@ -87,7 +87,7 @@ function independentSources(db: DatabaseSync, library: DrawingLibrary) {
       if (work.sourceIds !== undefined && (!Array.isArray(work.sourceIds) || !addSources(work.sourceIds, parents))) return;
       // Legacy catalogs store only the first 20 triggers. Merge the full receipt
       // by its unique source key, without following the work back to itself.
-      for (const row of completions.iterate(id, 'app:drawing:event:' + id, 'app:gallery:event:' + id)) {
+      for (const row of completions.iterate('app:drawing:event:' + id, 'app:gallery:event:' + id)) {
         if (!addEvent(row, parents, id)) return;
       }
     } else if (id.startsWith('w:')) {
@@ -162,7 +162,7 @@ export function readLifeCard(db: DatabaseSync | undefined, display: Display, req
     let drawingUrl: string | null = null;
     // Only a direct citation can illustrate this entry. Never guess by date.
     for (const row of db.prepare(`SELECT e.kind,e.payload FROM sources s JOIN events e ON e.id=s.source_id
-      WHERE s.owner_id=? AND e.at<=? AND e.kind IN ('drawing','app:drawing:drawing','app:gallery:drawing')`).iterate(request.id, now)) {
+      WHERE s.owner_id=? AND e.at<=? AND e.kind IN ('app:drawing:drawing','app:gallery:drawing')`).iterate(request.id, now)) {
       const info = parseDrawingEvent({ kind: String(row.kind), payload: JSON.parse(String(row.payload)) });
       if (!info || info.error !== undefined) continue;
       const image = drawing(info.drawingId);

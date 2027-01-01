@@ -2327,6 +2327,8 @@ test('SDK v3 host capabilities expose timeZone, http, isolated history + subscri
           ],
           execute: async () => ({ ok: true }),
         });
+        ctx.messages({ action: operation => operation !== 'post' ? undefined
+          : { effect: 'send', receipt: result => ({ ids: [String((result as { message_id: number }).message_id)] }) } });
         ctx.history.subscribeActions(action => { bucket.push(action.kind); });
       },
     });

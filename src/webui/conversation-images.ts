@@ -81,7 +81,7 @@ export function conversationImageTarget(dbPath: string, scope: string, key: stri
     try {
       const chat = conversationRef({ platform, accountId }, type, roomId);
       const row = db.prepare(`SELECT * FROM events WHERE rowid=? AND kind='message' AND conversation_ref=?
-        AND coalesce(nullif(json_extract(source,'$.instance'),''),?)=?`).get(Number(rowid ?? id), chat, instance, instance);
+        AND json_extract(source,'$.instance')=?`).get(Number(rowid ?? id), chat, instance);
       if (!row) return;
       eventId = String(row.id);
       if (role === 'group' || role === 'user') {

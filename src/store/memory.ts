@@ -189,7 +189,6 @@ export class MemoryStore {
    * the old version unless it only goes back over how a memory is kept (ADR-0027), which leaves what rested on it in place.
    */
   writeMemory(input: MemoryInput, allowFiction: boolean, limits?: DevelopmentLimits, keepDependents = false, use?: MemoryUse): Memory {
-    if (input.kind === 'fiction') input = { ...input, kind: 'experience', fictional: true };
     if (!input.content.trim() || characters(input.content) > 12_000 || characters(input.title) > 200) throw new Error('Memory content is empty or too long.');
     const description = typeof input.description === 'string' && input.description.trim()
       ? input.description.trim().replace(/[\r\n]+/g, ' ').replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '')

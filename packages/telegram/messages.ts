@@ -25,6 +25,9 @@ function quotes(body: Body, self: string): MessageQuote[] {
   return refs;
 }
 
+// Sends outside the social set, which also decides which operations end a thought.
+const otherSends = ['sendChecklist', 'sendGame', 'sendInvoice', 'sendPaidMedia'];
+
 export function telegramMessages(self: string, social: readonly string[]): AppMessages {
   return {
     event(event) {
@@ -43,14 +46,15 @@ export function telegramMessages(self: string, social: readonly string[]): AppMe
     },
     action(operation, args: Body) {
       if (operation === 'setMessageReaction') return { effect: 'reaction' };
-      if (!social.includes(operation) && !operation.startsWith('editMessage')) return;
+      const send = social.includes(operation) || otherSends.includes(operation);
+      if (!send && !operation.startsWith('editMessage')) return;
       const p = args.reply_parameters;
       const target = p && p.chat_id != null && String(p.chat_id) !== String(args.chat_id)
         ? undefined : p?.message_id ?? args.reply_to_message_id;
       const text = args.text ?? args.caption;
       return {
         content: { body: typeof text === 'string' ? [text] : [] },
-        effect: social.includes(operation) ? 'send' : 'edit',
+        effect: send ? 'send' : 'edit',
         ...(operation.startsWith('editMessage') && args.message_id != null && { targetId: String(args.message_id) }),
         quotes: target == null ? [] : [{ messageId: String(target) }],
         receipt(result) {

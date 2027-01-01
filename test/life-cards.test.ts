@@ -122,7 +122,7 @@ test('away summaries and share cards use independent persisted work and hide cha
   assert.equal((await request('/api/life/share-card?kind=diary&id=' + privateNote.id)).status, 404);
   assert.equal((await request('/api/life/share-card?kind=diary&id=m:' + crypto.randomUUID())).status, 404);
   const id = await work('Gold hidden-value');
-  const art = store.receive({ key: 'paint', kind: 'drawing', text: 'private prompt', payload: { drawingId: id, origin: 'self' }, at: Date.now() })!;
+  const art = store.receive({ key: 'paint', kind: 'app:drawing:drawing', text: 'private prompt', payload: { data: { drawingId: id }, origin: 'self' }, at: Date.now() })!;
   const diary = note('Dusk old-account', 'Amber light\nhidden-value\ncards-test-token\napi_key=secret-marker\nchat:user:99887766\n/home/pat/notes', art.id);
   const pursuit = store.updatePursuit({ title: 'Watercolour', progress: 'Sketched a tree', fictional: false }, [source.id], false);
   const reflection = store.writeMemory({ kind: 'understanding', title: 'Patience', content: 'Layer dry colours', importance: 8, sources: [source.id] }, false);

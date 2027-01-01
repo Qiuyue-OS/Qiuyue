@@ -157,7 +157,6 @@ export function registerEvents(routes: Routes, ctx: EventsContext) {
       if (!existsSync(ctx.paths().database)) return { items: [] };
       const db = new DatabaseSync(ctx.paths().database, { readOnly: true });
       try {
-        if (!db.prepare("SELECT 1 FROM pragma_table_info('events') WHERE name='quarantined_at'").get()) return { items: [] };
         return readQuarantinedEvents(db, secrets);
       } finally { db.close(); }
     }

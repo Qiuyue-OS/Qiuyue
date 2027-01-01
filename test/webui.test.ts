@@ -37,7 +37,6 @@ import { createTools } from '../src/tools.js';
 import { contextIdentity } from '../src/brain.js';
 import { LifeRuntime } from '../src/runtime.js';
 import { Store } from '../src/store.js';
-import { receiptReader } from '../src/store/receipts.js';
 import { daemonStatus, handleControl, serveControl } from '../src/control.js';
 import { Monitor } from '../src/monitor.js';
 import { deferred, event, fixture } from './helpers.js';
@@ -1434,24 +1433,6 @@ test('a configuration that is not JSON still opens the page, so its editor can r
   const editor = await call('/api/config');
   assert.equal(editor.status, 200); assert.equal(editor.body.text, '{ "model": '); assert.equal(editor.body.raw, null);
 }));
-
-test('the console reads a v0.4.0 database before the service has added its newer tables', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-v040-')); const path = join(dir, 'life.sqlite');
-  try {
-    const store = new Store(path);
-    const source = event(store);
-    const conversation = source.source!.conversation!;
-    const { action } = store.beginAction('sent', 'send', { text: 'Hi' }, [source.id], [], null, conversation, true);
-    store.finishAction(action.id, 'success', { message_id: '7' });
-    store.db.exec('DROP TRIGGER remove_action_messages; DROP TABLE memory_changes; DROP TABLE action_messages; DROP TABLE sent_message_ids');
-    store.close();
-    const reader = new LifeReaderClass(path);
-    assert.equal(reader.memoryRevision(), '0/0');
-    assert.doesNotThrow(() => reader.chronicle());
-    const db = new DatabaseSync(path, { readOnly: true });
-    try { assert.deepEqual(receiptReader(db).find('7', 'success', { conversation }).map(row => row.id), [action.id]); } finally { db.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
 
 test('a review left open by a daemon that died is not under way, and the next start closes it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-review-')); const path = join(dir, 'life.sqlite');
