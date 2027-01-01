@@ -491,7 +491,7 @@ npm start -- restore data/backups/<快照目录> --dry-run --config config.json
 npm start -- restore data/backups/<快照目录> --yes --config config.json
 ```
 
-不带 `--yes` 时 `restore` 只做预览。它在写盘前校验快照完整性；常驻进程占用数据库时拒绝执行；先为现有文件生成 `pre-restore-*` 安全备份，再替换数据库（清理残留的 `-wal`/`-shm` 文件）并复核；列出恢复后的配置用到但尚未安装的应用；绝不覆盖或删除 `credentialsFile`。它只读取记录了来源平台的第 2 版快照。
+不带 `--yes` 时 `restore` 只做预览。它在写盘前校验快照完整性；常驻进程占用数据库时拒绝执行；先为现有文件生成 `pre-restore-*` 安全备份，再替换数据库（清理残留的 `-wal`/`-shm` 文件）并复核；列出恢复后的配置用到但尚未安装的应用；绝不覆盖或删除 `credentialsFile`。它读取记录了来源平台的第 2 版快照格式。快照里的数据库仍是生成它的版本的格式，`restore` 既不转换也不检查，所以恢复 0.4.0 及更早版本的快照后，常驻进程会无法启动，见[升级指南](upgrading.zh.md#040-及更早版本的快照)。
 
 恢复期间不能启动或离线写入，结束后再试。异常退出后如果留下 `<数据库路径>.restore.lock`，请先核对其中记录的进程和数据库状态，确认没有操作在进行再删除。
 

@@ -4,7 +4,7 @@
 
 How to move an installation to a newer release, and how to go back. Follow the section for the way you installed Qiuyue OS.
 
-**Coming from 0.4.0?** Read [Upgrading from 0.4.0](#upgrading-from-040-to-the-next-release) first. Some of its steps have to happen before you replace the program.
+**Coming from 0.4.0 or earlier?** 0.5.0 does not open your existing database. Read [Upgrading from 0.4.0 or earlier](#upgrading-from-040-or-earlier-to-050) before you replace the program.
 
 - [Back up first](#back-up-first)
 - [One-line Docker install](#one-line-docker-install)
@@ -12,7 +12,7 @@ How to move an installation to a newer release, and how to go back. Follow the s
 - [From source and systemd](#from-source-and-systemd)
 - [Desktop](#desktop)
 - [Rolling back](#rolling-back)
-- [Upgrading from 0.4.0 to the next release](#upgrading-from-040-to-the-next-release)
+- [Upgrading from 0.4.0 or earlier to 0.5.0](#upgrading-from-040-or-earlier-to-050)
 
 ## Back up first
 
@@ -24,11 +24,11 @@ Each recipe takes a backup with the version you are running. Going back needs:
 
 The copies contain secrets. Keep them private.
 
-An upgrade normally keeps your data: the new version reads the same configuration and database. The release after 0.4.0 is the exception for the database, [described below](#upgrading-from-040-to-the-next-release). An upgrade does not update installed App packages, so each recipe does that as a separate step.
+An upgrade normally keeps your data: the new version reads the same configuration and database. Upgrading from 0.4.0 or earlier to 0.5.0 is the exception: 0.5.0 [refuses the old database](#upgrading-from-040-or-earlier-to-050). An upgrade does not update installed App packages, so each recipe does that as a separate step.
 
 ## One-line Docker install
 
-The installer creates a container named `qiuyue` and a data volume `qiuyue-data`. Releases after 0.4.0 also use a key volume, `qiuyue-vault`. Running the installer again only starts the existing container, so an upgrade replaces the container and keeps the volumes.
+The installer creates a container named `qiuyue` and a data volume `qiuyue-data`. Releases since 0.5.0 also use a key volume, `qiuyue-vault`. Running the installer again only starts the existing container, so an upgrade replaces the container and keeps the volumes.
 
 1. Download the new image, keep the current one under a second name, and stop the container.
 
@@ -88,7 +88,7 @@ Run these in the folder that holds `docker-compose.yml`, so that the project nam
    docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /run/qiuyue-vault -cf - . > ../qiuyue-backup/vault.tar
    ```
 
-2. Get the new version. Replace `docker-compose.yml` with the one attached to the new [release](https://github.com/Qiuyue-OS/Qiuyue/releases) and apply your own edits again. The release does not attach `docker-compose.vault.yml`; if you use the overlay, take it from the repository at the same tag. If you set `QIUYUE_IMAGE`, point it at the new version. Coming from 0.4.0, [encrypt the profile](#after-you-upgrade) between `pull` and `up -d`.
+2. Get the new version. Replace `docker-compose.yml` with the one attached to the new [release](https://github.com/Qiuyue-OS/Qiuyue/releases) and apply your own edits again. The release does not attach `docker-compose.vault.yml`; if you use the overlay, take it from the repository at the same tag. If you set `QIUYUE_IMAGE`, point it at the new version. Coming from 0.4.0 or earlier, [encrypt the profile](#after-you-upgrade) between `pull` and `up -d`.
 
    ```sh
    docker compose pull
@@ -134,14 +134,14 @@ Run these in your checkout. The commands assume that `config.json`, the credenti
 
    `apps upgrade all` reinstalls each package from where it was installed and lists any that failed. The daemon does not start while `config.json` names an App that is neither built in nor installed, even on a disabled instance. For an official package, the error names the command that installs it.
 
-4. Start the units or processes again. If you use units from `service install` and changed the Node.js version, stop both units and [install them again](usage.md#unattended-linux-startup).
+4. Coming from 0.4.0 or earlier, [start with a new database](#start-with-a-new-database) first. Start the units or processes again. If you use units from `service install` and changed the Node.js version, stop both units and [install them again](usage.md#unattended-linux-startup).
 
 ## Desktop
 
 1. Quit from the tray.
 2. Copy the data folder: `%APPDATA%\QiuyueOS` on Windows, `~/Library/Application Support/QiuyueOS` on macOS, `~/.local/share/qiuyue-os` on Linux, or `userdata/` for a portable build.
 3. Install the new version as the [desktop guide](desktop.md#data-upgrades-and-multiple-lives) describes.
-4. Open it, select **Update official apps** under **Apps → App marketplace**, and restart the service.
+4. Coming from 0.4.0 or earlier, [start with a new database](#start-with-a-new-database). Open the app, select **Update official apps** under **Apps → App marketplace**, and restart the service.
 
 ## Rolling back
 
@@ -197,19 +197,32 @@ If you enabled a credential vault after the backup, move `credentials.vault.json
 
 Quit from the tray and install the previous version from [GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases). Move the current data folder aside, put your copy back, and start the app. For a portable build, put the copied `userdata/` into the old program folder.
 
-## Upgrading from 0.4.0 to the next release
+<a id="upgrading-from-040-to-the-next-release"></a>
 
-These notes are for the release that follows 0.4.0. The [changelog](../CHANGELOG.md) lists everything that changed.
+## Upgrading from 0.4.0 or earlier to 0.5.0
 
-**A 0.4.0 database does not work with this release.** The release no longer adds the columns a 0.4.0 database lacks, and it no longer reads the older record formats in it. The daemon and the management page refuse to open it, naming its `user_version`. No conversion tool ships with the release, so stay on 0.4.0 or start with a new database. The steps below still apply to your configuration, credentials and Apps.
+The [changelog](../CHANGELOG.md) lists everything that changed.
+
+**0.5.0 does not open a database made by 0.4.0 or any earlier release.** Those databases have `user_version` 2 or lower, and 0.5.0 opens only 3. The daemon does not start, and commands that read the database, such as `status`, `memory` and `backup`, stop with this error (for a version 2 database):
+
+```text
+Unsupported database format (user_version 2). This release opens only user_version 3.
+```
+
+The management page still opens, and its overview, memory and life chronicle pages show the same error. `validate` does not open the database, so it still passes. The data in the old database is left as it was, and no tool converts it. Starting an older release first makes no difference.
+
+You can:
+
+- **Stay on your current version** and keep using your memories and history.
+- **Move to 0.5.0 with a new database.** Your configuration, persona, behavior preferences, credentials, installed Apps and App data folders carry over once you have done the steps below. Memories, what it knows about people, chat history, plans and the gallery stay in the old database, and the new one starts empty.
 
 ### Before you upgrade
 
-Do these while 0.4.0 is still installed.
+Do these while your current version is still installed.
 
-1. **Keep a plaintext copy of your credentials.** The new release can move them into an encrypted vault that 0.4.0 cannot read. The backup step of each recipe keeps such a copy.
-2. **Set `timeZone` if `config.json` has none.** 0.4.0 then used `Asia/Shanghai`. The new release uses the host's time zone, which in a container is normally UTC. `init` in 0.4.0 wrote this key, so check files you wrote or trimmed yourself.
-3. **Create one Life Snapshot** with `backup` or under **Backup & restore** in the WebUI. If 0.4.0 reports that forget cleanup is pending, an earlier `memory forget` has not finished deleting. Follow the message until the snapshot succeeds, because the new release does not retry that deletion. Under Docker:
+1. **Keep a plaintext copy of your credentials.** 0.5.0 can move them into an encrypted vault that older releases cannot read. The backup step of each recipe keeps such a copy.
+2. **Set `timeZone` if `config.json` has none.** Earlier releases then used `Asia/Shanghai`. 0.5.0 uses the host's time zone, which in a container is normally UTC. `init` wrote this key, so check files you wrote or trimmed yourself.
+3. **Create one Life Snapshot** with `backup` or under **Backup & restore** in the WebUI. It is for going back: 0.5.0 can neither back up the old database nor use it from a snapshot. If the backup reports that forget cleanup is pending, an earlier `memory forget` has not finished deleting. Follow the message until the snapshot succeeds, because App data folders carry over and 0.5.0 does not retry that deletion. Under Docker:
 
    ```sh
    # One-line install
@@ -218,10 +231,9 @@ Do these while 0.4.0 is still installed.
    docker compose run --rm --no-deps qiuyue-webui backup --config /data/config.json
    ```
 
-4. **Check for symbolic links.** If the drawings folder or `appsDataDirectory` is a symbolic link, a 0.4.0 snapshot leaves out its files without saying so, and the new release refuses to back it up. Copy those files yourself and point the setting at the real folder.
+4. **Check for symbolic links.** If the drawings folder or `appsDataDirectory` is a symbolic link, a snapshot from 0.4.0 or earlier leaves out its files without saying so, and 0.5.0 refuses to back it up. Copy those files yourself and point the setting at the real folder.
 5. **Shorten a very long `socket` path.** A path over 107 bytes on Linux, or 103 on macOS, is now refused at startup. By default the socket is `data/control.sock` beside the configuration.
-6. **Coming from 0.1.3 or earlier, start 0.4.0 once.** Databases from those releases lack a column that 0.4.0 adds on startup and the new release does not, so sending messages and `health` fail with a `chat_action` column error. The new release also cannot restore snapshots made by 0.1.3 or earlier. Snapshots made by 0.4.0 restore, but their database has the limitation above.
-7. **Convert installations older than 0.1.0**, as [described below](#installations-older-than-010).
+6. **To keep the configuration of an installation older than 0.1.0, convert it** as [described below](#installations-older-than-010).
 
 ### After you upgrade
 
@@ -243,10 +255,11 @@ Then back up the key volume with the `vault.tar` command from your recipe.
 
 **Desktop: confirm the credential migration** when the app asks. The installed edition protects the vault with your system account. The portable edition asks for a password of at least 12 characters, and a lost password cannot be recovered.
 
-**From source: nothing is required.** Credentials stay in plaintext until you enable a [credential vault](usage.md#credential-vault). If you want the units from [`service install`](usage.md#unattended-linux-startup), retire your own units first.
+**From source: no credential step is required.** Credentials stay in plaintext until you enable a [credential vault](usage.md#credential-vault). If you want the units from [`service install`](usage.md#unattended-linux-startup), retire your own units first.
 
 **All installations:**
 
+- [Start with a new database](#start-with-a-new-database). The daemon does not start while the old one is in place.
 - Update the official Apps; each recipe above includes the step. Until you do, the Bilibili and Xiaohongshu packages from 0.4.0 do not load, and Local Chat from 0.4.0 offers no chat in the WebUI.
 - If `embedding.searchRerank.api` in `config.json` is `"standard"` or `"dashscope"`, rename it to `"flat"` or `"nested"` respectively. The new release does not start with the old names.
 - If `config.json` has `systemPromptFile`, which saving the prompt in the 0.4.0 WebUI added, that full template still takes precedence and the page shows it read-only. To follow the built-in rules and edit only behavior preferences, open **Persona & prompt → Behavior** and select **Disable full template**.
@@ -255,9 +268,42 @@ Then back up the key volume with the `vault.tar` command from your recipe.
 - `memory forget`, `apps migrate` and `identities migrate` no longer exist. Update scripts that call them. To manage memories, use `memory weaken`, `retire`, `restore` or `correct`.
 - Third-party Apps need to stop using `AdapterMediaAsset`, `PluginActionResult`, `history.latestConversationMessage` (use `latestMessageId`), `history.subscribeForgotten`, `history.legacySetting`, the `settings-over-default-token` credential precedence and the sticker fields of `AppSemanticsConfig`. A chat App has to declare every operation that sends a message in `ctx.messages`. A native query with `recordResult: false` cites nothing unless the App supplies [`querySources`](app-messages.md#record-sources-when-presenting-history).
 
+### Start with a new database
+
+Do this once 0.5.0 is installed. The commands move `life.sqlite`, together with its `-wal`, `-shm` and lock files, into a `before-0.5.0` folder beside it, and 0.5.0 then creates an empty database. Keep that folder: it holds your history, which your old version can still open. If `database` in `config.json` names another file, move that file and the ones beside it with the same prefix.
+
+- One-line Docker install, after step 4:
+
+  ```sh
+  docker exec qiuyue sh -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
+  docker restart qiuyue
+  ```
+
+- Docker Compose, after step 3:
+
+  ```sh
+  docker compose stop qiuyue-webui qiuyue-daemon
+  docker compose run --rm --no-deps --entrypoint sh qiuyue-webui -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
+  docker compose up -d
+  ```
+
+- From source, in your checkout, with the daemon and management page stopped (between steps 3 and 4):
+
+  ```sh
+  mkdir data/before-0.5.0 && mv data/life.sqlite* data/before-0.5.0/
+  ```
+
+- Desktop: quit from the tray, open the `data` folder inside your [data folder](#desktop), move every file whose name starts with `life.sqlite` into a new `before-0.5.0` folder there, and open the app again.
+
+Pause and autonomous life are stored in the database, so the new one starts unpaused, with autonomous life set by `life.enabled` in `config.json` (on by default). Check them under **Manage → Overview**.
+
+### Snapshots from 0.4.0 and earlier
+
+0.5.0 does not restore them. `restore` and its dry run refuse a snapshot made by 0.4.0, naming its `user_version`, and change nothing. Snapshots made by 0.1.3 or earlier are rejected outright. To read an old snapshot, restore it with the release that made it.
+
 ### Installations older than 0.1.0
 
-Every release since 0.1.0 uses the `apps` configuration (a database from 0.1.0–0.1.3 still needs step 6 above). Convert anything older with 0.4.0. The new release has no migration commands: it ignores the old top-level keys `adapters`, `plugins`, `extensions`, `web`, `drawing` and `snowluma`, and refuses an old database.
+Every release since 0.1.0 uses the `apps` configuration. Convert anything older with 0.4.0 if you want to keep its settings. 0.5.0 has no migration commands and ignores the old top-level keys `adapters`, `plugins`, `extensions`, `web`, `drawing` and `snowluma`, so what they set up is silently missing. The conversion does not make the database usable by 0.5.0: you still [start with a new one](#start-with-a-new-database).
 
 Stop the daemon and management page, back up, and run the following in a checkout of `v0.4.0`. Install only the chat packages your configuration uses, adding `--dir <appsDirectory>` if your Apps folder is not `apps/`.
 
@@ -272,4 +318,4 @@ npm start -- apps migrate --config config.json
 npm start -- validate --config config.json
 ```
 
-SnowLuma is a third-party App ([ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)). Before migrating a SnowLuma configuration, build `qiuyue-app-snowluma` as its README says and install its `dist/` folder with `apps install`. Conversation and person references, action kinds, and the Telegram and Discord cursors stay the same. SnowLuma history keeps `platform: "qq"` and can sit beside the official QQ Bot.
+SnowLuma is a third-party App ([ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)). Before migrating a SnowLuma configuration, build `qiuyue-app-snowluma` as its README says and install its `dist/` folder with `apps install`. Conversation and person references stay the same, so settings that name them still apply, and SnowLuma keeps `platform: "qq"`, beside the official QQ Bot.

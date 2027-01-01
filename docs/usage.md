@@ -491,7 +491,7 @@ npm start -- restore data/backups/<snapshot-dir> --dry-run --config config.json
 npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 ```
 
-`restore` only previews unless you pass `--yes`. It checks the snapshot's integrity before touching disk, refuses to run while a daemon holds the database, makes a `pre-restore-*` safety backup of existing files, replaces the database (removing stale `-wal`/`-shm` files) and checks it again, lists apps the restored configuration uses that are not installed, and never overwrites or deletes `credentialsFile`. It reads version 2 snapshots that record their source platform.
+`restore` only previews unless you pass `--yes`. It checks the snapshot's integrity before touching disk, refuses to run while a daemon holds the database, makes a `pre-restore-*` safety backup of existing files, replaces the database (removing stale `-wal`/`-shm` files) and checks it again, lists apps the restored configuration uses that are not installed, and never overwrites or deletes `credentialsFile`. It reads snapshot format version 2 with a recorded source platform. A snapshot keeps its database in the format of the release that made it, and `restore` does not convert or check that. A snapshot from 0.4.0 or earlier therefore leaves the daemon unable to start; see [Upgrading](upgrading.md#snapshots-from-040-and-earlier).
 
 While a restore runs, startup and offline writes are refused; retry once it finishes. If a crash leaves `<database>.restore.lock`, check the recorded process and the database, and remove the lock only when nothing is running.
 

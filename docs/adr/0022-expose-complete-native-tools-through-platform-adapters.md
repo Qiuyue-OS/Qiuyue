@@ -10,7 +10,7 @@ The initial implementations are SnowLuma at its pinned canonical catalog revisio
 
 The cutover is a one-time `identities migrate` command, with configuration and SQLite backups before conversion and a transactional database rewrite. It preserves record IDs, native payloads, provenance links, plans and receipt outcomes; namespaced action fingerprints retain deduplication for pending and unknown attempts. Old working contexts are archived and rebuilt because their tool declarations no longer match. Derived sticker vectors are rebuilt per account. Startup refuses an unmigrated database or configuration instead of silently rewriting it. Public plugins use SDK v2; `call.adapters` replaces the unnamed `call.snowluma` connection.
 
-Revision of 2027-01-01. The `identities migrate` command has been removed. The runtime opens only `user_version` 2 databases, so an older installation has to convert with an earlier release first.
+Revision of 2027-01-01. The `identities migrate` command has been removed. The runtime opens only `user_version` 3 databases and refuses every database made by an earlier release, converted or not.
 
 See also: [ADR-0023](0023-load-seldom-used-tools-on-demand.md) revises that every call carries every parameter schema: under a model that can take a tool mid-conversation, seldom-used operations are listed by name and declared when asked for. The tool set, permissions, and native names are unchanged, and `find_tools` returns the schema prose that each adapter's `describe_api` did.
 

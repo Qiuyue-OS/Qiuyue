@@ -98,7 +98,7 @@
 docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 </code></pre>
-<p>Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run <code>docker compose up -d</code> in the same directory. Keep <code>./docker-data</code>, the Compose project name and its <code>qiuyue-vault</code> volume when upgrading.</p>
+<p>Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run <code>docker compose up -d</code> in the same directory. Keep <code>./docker-data</code>, the Compose project name and its <code>qiuyue-vault</code> volume when upgrading. 0.5.0 cannot open a database from 0.4.0 or earlier, so read <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/upgrading.md">Upgrading</a> before moving from one of those.</p>
 <p>Developers can <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#quick-start">run from source</a> with the repository’s Node.js version. Install dependencies, initialize and validate the configuration, then start the daemon and WebUI separately.</p>
 <p><strong>Does running locally keep every message on my computer?</strong> Memories live on disk. When you use a cloud model, the context sent to that model leaves your computer. External apps also communicate with their platforms.</p>
 <p>See the <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/desktop.md#three-step-first-run">desktop walkthrough</a> and <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md#models">model settings</a>, or <a href="../../../en/guides/one-mind/">connect QQ and Discord</a>.</p>

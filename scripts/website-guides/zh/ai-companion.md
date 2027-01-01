@@ -41,7 +41,7 @@ QIUYUE_LANG=zh docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 ```
 
-复制本次启动的登录令牌，按 Ctrl+C 退出日志。按上面的方式登录管理页，保存模型和密钥后，回到同一目录运行 `docker compose up -d`。升级时保留 `./docker-data`、原 Compose 项目名称和对应的 `qiuyue-vault` 密钥卷。
+复制本次启动的登录令牌，按 Ctrl+C 退出日志。按上面的方式登录管理页，保存模型和密钥后，回到同一目录运行 `docker compose up -d`。升级时保留 `./docker-data`、原 Compose 项目名称和对应的 `qiuyue-vault` 密钥卷。0.5.0 打不开 0.4.0 及更早版本的数据库，从这些版本升级前先看[升级指南](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/upgrading.zh.md)。
 
 开发者可以按[源码部署步骤](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.zh.md#快速开始)选用仓库指定的 Node.js 版本，安装依赖、初始化并验证配置，再分别启动常驻进程和管理页。
 

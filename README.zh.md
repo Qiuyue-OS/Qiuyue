@@ -148,7 +148,7 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
 
 Linux 用户若希望无人登录时也能启动，请在配置和构建完成后按[无人值守启动指南](docs/usage.zh.md#linux-无人值守启动)安装用户服务。
 
-> 已经在使用秋月 OS？请参阅[升级指南](docs/upgrading.zh.md)。
+> 已经在使用秋月 OS？先看[升级指南](docs/upgrading.zh.md)：0.5.0 打不开 0.4.0 及更早版本的数据库。
 
 ## 文档
 

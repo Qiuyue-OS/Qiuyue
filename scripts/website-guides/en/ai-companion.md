@@ -41,7 +41,7 @@ docker compose up -d qiuyue-webui
 docker compose logs -f qiuyue-webui
 ```
 
-Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run `docker compose up -d` in the same directory. Keep `./docker-data`, the Compose project name and its `qiuyue-vault` volume when upgrading.
+Copy the current token and press Ctrl+C to leave the logs. Sign in as above, save your model and key and run `docker compose up -d` in the same directory. Keep `./docker-data`, the Compose project name and its `qiuyue-vault` volume when upgrading. 0.5.0 cannot open a database from 0.4.0 or earlier, so read [Upgrading](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/upgrading.md) before moving from one of those.
 
 Developers can [run from source](https://github.com/Qiuyue-OS/Qiuyue/blob/main/README.md#quick-start) with the repository’s Node.js version. Install dependencies, initialize and validate the configuration, then start the daemon and WebUI separately.
 

@@ -148,7 +148,7 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
 
 To run before login on Linux, follow the [unattended startup guide](docs/usage.md#unattended-linux-startup) after configuration and build.
 
-> Already running Qiuyue OS? See [Upgrading](docs/upgrading.md).
+> Already running Qiuyue OS? Read [Upgrading](docs/upgrading.md) first: 0.5.0 cannot open a database from 0.4.0 or earlier.
 
 ## Documentation
 

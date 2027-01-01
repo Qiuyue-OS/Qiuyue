@@ -4,7 +4,7 @@
 
 本页说明怎样把现有安装升级到新版本，以及怎样退回去。按你当初的安装方式看对应章节。
 
-**从 0.4.0 升级？** 先看[从 0.4.0 升级](#从-040-升级到下一个版本)。其中有几步必须在换程序之前做。
+**从 0.4.0 及更早版本升级？** 0.5.0 打不开你现有的数据库。换程序之前先看[从 0.4.0 及更早版本升级](#从-040-及更早版本升级到-050)。
 
 - [先备份](#先备份)
 - [一键 Docker 安装](#一键-docker-安装)
@@ -12,7 +12,7 @@
 - [源码与 systemd](#源码与-systemd)
 - [桌面端](#桌面端)
 - [回退](#回退)
-- [从 0.4.0 升级到下一个版本](#从-040-升级到下一个版本)
+- [从 0.4.0 及更早版本升级到 0.5.0](#从-040-及更早版本升级到-050)
 
 ## 先备份
 
@@ -24,11 +24,11 @@
 
 备份里有密钥，请妥善保管。
 
-升级通常不会丢数据，新版本沿用原来的配置和数据库。0.4.0 之后的那个版本对数据库是例外，[见下文](#从-040-升级到下一个版本)。已安装的应用包不会跟着升级，所以每套步骤都单独有一步更新应用。
+升级通常不会丢数据，新版本沿用原来的配置和数据库。从 0.4.0 及更早版本升到 0.5.0 是例外：0.5.0 [拒绝打开旧数据库](#从-040-及更早版本升级到-050)。已安装的应用包不会跟着升级，所以每套步骤都单独有一步更新应用。
 
 ## 一键 Docker 安装
 
-安装脚本创建的是名为 `qiuyue` 的容器和数据卷 `qiuyue-data`；0.4.0 之后的版本还有一个密钥卷 `qiuyue-vault`。再次运行安装脚本只会启动原来的容器，所以升级要换掉容器、保留数据卷。
+安装脚本创建的是名为 `qiuyue` 的容器和数据卷 `qiuyue-data`；0.5.0 起还有一个密钥卷 `qiuyue-vault`。再次运行安装脚本只会启动原来的容器，所以升级要换掉容器、保留数据卷。
 
 1. 下载新镜像，给当前镜像另起一个名字，然后停掉容器。
 
@@ -88,7 +88,7 @@
    docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /run/qiuyue-vault -cf - . > ../qiuyue-backup/vault.tar
    ```
 
-2. 换成新版本。把 `docker-compose.yml` 换成新版[发布页](https://github.com/Qiuyue-OS/Qiuyue/releases)附带的那份，再补上你自己的改动。发布页不附带 `docker-compose.vault.yml`，用了扩展配置的，从仓库同一标签处取。如果设过 `QIUYUE_IMAGE`，改成新版本。从 0.4.0 升级的，要在 `pull` 和 `up -d` 之间[加密实例](#升级之后)。
+2. 换成新版本。把 `docker-compose.yml` 换成新版[发布页](https://github.com/Qiuyue-OS/Qiuyue/releases)附带的那份，再补上你自己的改动。发布页不附带 `docker-compose.vault.yml`，用了扩展配置的，从仓库同一标签处取。如果设过 `QIUYUE_IMAGE`，改成新版本。从 0.4.0 及更早版本升级的，要在 `pull` 和 `up -d` 之间[加密实例](#升级之后)。
 
    ```sh
    docker compose pull
@@ -134,14 +134,14 @@
 
    `apps upgrade all` 按各应用包当初的安装来源重新安装，失败的会列出来。只要 `config.json` 里有实例指向既非内置、也未安装的应用（停用的实例也算），常驻进程就不会启动，缺的是官方应用包时，报错里给出安装命令。
 
-4. 重新启动服务或进程。如果用的是 `service install` 装的服务，又换了 Node.js 版本，要先停掉两个服务再[重新安装](usage.zh.md#linux-无人值守启动)。
+4. 从 0.4.0 及更早版本升级的，先[换一个新数据库](#换一个新数据库)。然后重新启动服务或进程。如果用的是 `service install` 装的服务，又换了 Node.js 版本，要先停掉两个服务再[重新安装](usage.zh.md#linux-无人值守启动)。
 
 ## 桌面端
 
 1. 从托盘退出。
 2. 复制数据目录：Windows 是 `%APPDATA%\QiuyueOS`，macOS 是 `~/Library/Application Support/QiuyueOS`，Linux 是 `~/.local/share/qiuyue-os`，便携版是 `userdata/`。
 3. 按[桌面端指南](desktop.zh.md#数据存放升级与多数字生命)安装新版本。
-4. 打开应用，在**应用 → 应用市场**点**更新官方应用**，然后重启服务。
+4. 从 0.4.0 及更早版本升级的，先[换一个新数据库](#换一个新数据库)。打开应用，在**应用 → 应用市场**点**更新官方应用**，然后重启服务。
 
 ## 回退
 
@@ -197,19 +197,30 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 
 从托盘退出，从 [GitHub Releases](https://github.com/Qiuyue-OS/Qiuyue/releases) 装回上一个版本。把当前数据目录挪开，放回之前复制的那份，再启动应用。便携版则把复制的 `userdata/` 放进旧程序目录。
 
-## 从 0.4.0 升级到下一个版本
+## 从 0.4.0 及更早版本升级到 0.5.0
 
-这部分针对 0.4.0 之后的那个版本。全部变更见[更新日志](../CHANGELOG.md)。
+全部变更见[更新日志](../CHANGELOG.md)。
 
-**0.4.0 的数据库不能用于这个版本。** 新版本不再给 0.4.0 的数据库补上缺少的列，也不再读取其中旧格式的记录：常驻进程和管理页会拒绝打开它，并报出它的 `user_version`。新版本不附带转换工具，请继续使用 0.4.0，或用一个新数据库。下面的步骤对配置、凭据和应用仍然适用。
+**0.5.0 打不开 0.4.0 及更早任何版本建的数据库。** 这些数据库的 `user_version` 是 2 或更低，0.5.0 只打开 3。常驻进程不会启动，`status`、`memory`、`backup` 这类要读数据库的命令会报下面的错误（版本 2 的数据库）后退出：
+
+```text
+Unsupported database format (user_version 2). This release opens only user_version 3.
+```
+
+管理页仍能打开，概览、记忆和生活年表页面显示同样的错误。`validate` 不打开数据库，所以照样通过。旧数据库里的内容不会被改动，也没有任何转换工具。先用某个旧版本启动一次同样没有用。
+
+你可以：
+
+- **留在现在的版本**，记忆和历史照常使用。
+- **换一个新数据库升到 0.5.0。** 做完下面的步骤后，配置、人设、行为偏好、凭据、已安装的应用和应用数据目录都能沿用。记忆、对人的认识、聊天记录、计划和画廊留在旧数据库里，新数据库从空白开始。
 
 ### 升级之前
 
-趁 0.4.0 还装着时做完。
+趁现在的版本还装着时做完。
 
-1. **留一份明文凭据。** 新版本可以把凭据移进加密的凭据库，0.4.0 读不了加密后的文件。各套步骤里的备份已经包含这一份。
-2. **`config.json` 里没有 `timeZone` 的，补上。** 没写时 0.4.0 按 `Asia/Shanghai` 处理，新版本改用宿主机时区，容器里通常是 UTC。0.4.0 的 `init` 会写入这个键，手写或删改过的配置要检查一下。
-3. **做一次生命快照**，用 `backup` 命令或 WebUI 的**备份与恢复**页。如果 0.4.0 报告遗忘清理尚未完成（forget cleanup is pending），说明以前某次 `memory forget` 还没删完。按提示处理到快照能做成为止，新版本不会再重试这次删除。Docker 下的命令：
+1. **留一份明文凭据。** 0.5.0 可以把凭据移进加密的凭据库，旧版本读不了加密后的文件。各套步骤里的备份已经包含这一份。
+2. **`config.json` 里没有 `timeZone` 的，补上。** 没写时旧版本按 `Asia/Shanghai` 处理，0.5.0 改用宿主机时区，容器里通常是 UTC。`init` 会写入这个键，手写或删改过的配置要检查一下。
+3. **做一次生命快照**，用 `backup` 命令或 WebUI 的**备份与恢复**页。它是回退用的：0.5.0 既不能备份旧数据库，也用不了快照里的旧数据库。如果备份时报告遗忘清理尚未完成（forget cleanup is pending），说明以前某次 `memory forget` 还没删完。按提示处理到快照能做成为止，因为应用数据目录会沿用，而 0.5.0 不会再重试这次删除。Docker 下的命令：
 
    ```sh
    # 一键安装
@@ -218,10 +229,9 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
    docker compose run --rm --no-deps qiuyue-webui backup --config /data/config.json
    ```
 
-4. **检查符号链接。** 如果画作目录或 `appsDataDirectory` 是符号链接，0.4.0 的快照会漏掉里面的文件且不提示，新版本则拒绝备份。自己复制一份这些文件，再把配置改为真实目录。
+4. **检查符号链接。** 如果画作目录或 `appsDataDirectory` 是符号链接，0.4.0 及更早版本的快照会漏掉里面的文件且不提示，0.5.0 则拒绝备份。自己复制一份这些文件，再把配置改为真实目录。
 5. **`socket` 路径很长的要改短。** 超过 107 字节（Linux）或 103 字节（macOS）的路径，现在启动时会被拒绝。默认位置是配置文件旁的 `data/control.sock`。
-6. **从 0.1.3 或更早版本过来的，先用 0.4.0 启动一次。** 这些版本建的数据库缺少一列，0.4.0 启动时会补上，新版本不会补，于是发消息和 `health` 都会报 `chat_action` 列的错误。另外，0.1.3 及更早版本生成的快照，新版本无法恢复；0.4.0 生成的可以恢复，但其中的数据库同样受上面的限制。
-7. **早于 0.1.0 的安装先做转换**，见[下文](#早于-010-的安装)。
+6. **早于 0.1.0 的安装想保留配置的，先做转换**，见[下文](#早于-010-的安装)。
 
 ### 升级之后
 
@@ -243,10 +253,11 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 
 **桌面端：按提示确认迁移凭据。** 安装版用系统账户保护凭据库；便携版要求设置至少 12 个字符的密码，忘记后无法找回。
 
-**源码安装：不强制做任何事。** 启用[凭据库](usage.zh.md#凭据库)之前，凭据仍是明文。想改用 [`service install`](usage.zh.md#linux-无人值守启动) 生成的服务，先停用自己写的服务。
+**源码安装：凭据不需要处理。** 启用[凭据库](usage.zh.md#凭据库)之前，凭据仍是明文。想改用 [`service install`](usage.zh.md#linux-无人值守启动) 生成的服务，先停用自己写的服务。
 
 **所有安装方式：**
 
+- [换一个新数据库](#换一个新数据库)。旧数据库还在原处时，常驻进程不会启动。
 - 更新官方应用，上面每套步骤里都有这一步。更新之前，0.4.0 的哔哩哔哩和小红书应用包无法加载，本地对话在 WebUI 里也无法聊天。
 - `config.json` 里的 `embedding.searchRerank.api` 如果是 `"standard"` 或 `"dashscope"`，分别改成 `"flat"` 或 `"nested"`。用旧名称时新版本无法启动。
 - 如果 `config.json` 里有 `systemPromptFile`（在 0.4.0 的 WebUI 里保存过提示词就会有），这份完整模板仍然优先，页面上只读。想跟随内置规则、只改行为偏好，打开**人格与提示词 → 行为偏好**，选择**停用完整模板**。
@@ -255,9 +266,42 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 - `memory forget`、`apps migrate`、`identities migrate` 已移除，调用它们的脚本要改。管理记忆改用 `memory weaken`、`retire`、`restore` 或 `correct`。
 - 第三方应用不能再使用 `AdapterMediaAsset`、`PluginActionResult`、`history.latestConversationMessage`（改用 `latestMessageId`）、`history.subscribeForgotten`、`history.legacySetting`、`settings-over-default-token` 凭据优先级和 `AppSemanticsConfig` 的贴纸字段。聊天应用要在 `ctx.messages` 里声明每一个发送消息的操作。`recordResult: false` 的原生查询，应用不提供 [`querySources`](app-messages.md#record-sources-when-presenting-history) 就不会引用任何来源。
 
+### 换一个新数据库
+
+装好 0.5.0 后做。下面的命令把 `life.sqlite` 连同它的 `-wal`、`-shm` 和锁文件移进旁边的 `before-0.5.0` 目录，0.5.0 随后会建一个空数据库。这个目录要留好：你的历史在里面，旧版本仍能打开。`config.json` 的 `database` 指向别的文件时，移走那个文件和旁边同名开头的几个文件。
+
+- 一键 Docker 安装，在第 4 步之后：
+
+  ```sh
+  docker exec qiuyue sh -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
+  docker restart qiuyue
+  ```
+
+- Docker Compose，在第 3 步之后：
+
+  ```sh
+  docker compose stop qiuyue-webui qiuyue-daemon
+  docker compose run --rm --no-deps --entrypoint sh qiuyue-webui -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
+  docker compose up -d
+  ```
+
+- 源码安装，停掉常驻进程和管理页后在源码目录执行（在第 3 步和第 4 步之间）：
+
+  ```sh
+  mkdir data/before-0.5.0 && mv data/life.sqlite* data/before-0.5.0/
+  ```
+
+- 桌面端：从托盘退出，打开[数据目录](#桌面端)里的 `data` 文件夹，把名字以 `life.sqlite` 开头的文件都移进那里新建的 `before-0.5.0` 文件夹，再打开应用。
+
+暂停状态和自主生活开关存在数据库里，所以新数据库起来时没有暂停，自主生活按 `config.json` 的 `life.enabled` 设置（默认开启）。到**管理 → 概览**确认一下。
+
+### 0.4.0 及更早版本的快照
+
+0.5.0 不会恢复它们。`restore` 及其预演会拒绝 0.4.0 生成的快照，报出它的 `user_version`，不做任何改动。0.1.3 及更早版本生成的快照会被直接拒绝。要读旧快照，用生成它的版本恢复。
+
 ### 早于 0.1.0 的安装
 
-0.1.0 起的所有发布版本都使用 `apps` 配置结构（0.1.0 至 0.1.3 的数据库仍要按上面第 6 步处理）。更早的安装要先用 0.4.0 转换。新版本没有迁移命令：旧的顶层键 `adapters`、`plugins`、`extensions`、`web`、`drawing`、`snowluma` 会被忽略，旧数据库会被拒绝打开。
+0.1.0 起的所有发布版本都使用 `apps` 配置结构。更早的安装想保留设置，先用 0.4.0 转换。0.5.0 没有迁移命令，旧的顶层键 `adapters`、`plugins`、`extensions`、`web`、`drawing`、`snowluma` 会被忽略，它们配置的东西会不声不响地缺失。转换不会让数据库变得能用：仍然要[换一个新数据库](#换一个新数据库)。
 
 停掉常驻进程和管理页，做好备份，在 `v0.4.0` 的源码目录执行。聊天应用包只装配置里用到的；应用目录不是 `apps/` 的，加上 `--dir <appsDirectory>`。
 
@@ -272,4 +316,4 @@ npm start -- apps migrate --config config.json
 npm start -- validate --config config.json
 ```
 
-SnowLuma 是第三方应用（[ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)）。迁移 SnowLuma 配置前，按 `qiuyue-app-snowluma` 仓库的 README 构建，再用 `apps install` 安装它的 `dist/` 目录。会话与人物标识、行动类型、Telegram 和 Discord 的游标都不变。SnowLuma 的历史记录仍是 `platform: "qq"`，可以和官方 QQ Bot 并存。
+SnowLuma 是第三方应用（[ADR-0035](adr/0035-remove-snowluma-and-add-official-qq-bot.md)）。迁移 SnowLuma 配置前，按 `qiuyue-app-snowluma` 仓库的 README 构建，再用 `apps install` 安装它的 `dist/` 目录。会话与人物标识不变，配置里引用它们的地方照常生效；SnowLuma 仍是 `platform: "qq"`，可以和官方 QQ Bot 并存。
