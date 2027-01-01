@@ -61,6 +61,10 @@ test('one command initializes the selected language and starts a loopback-only m
     assert.match(calls, /dist\/docker-init\.js/);
     assert.ok(calls.includes('-v qiuyue-vault:/run/qiuyue-vault:ro -e CREDENTIALS_DIRECTORY=/run/qiuyue-vault'));
     assert.ok(calls.includes(`-p 127.0.0.1:${port}:8848 -v qiuyue-data:/data`));
+    // The WebUI is told about the loopback-only publish; the offline vault helper is not.
+    const told = calls.split('\n').filter(line => line.includes('QIUYUE_PUBLISHED_ON_LOOPBACK'));
+    assert.equal(told.length, 1);
+    assert.match(told[0]!, /^create .* -p 127\.0\.0\.1:\d+:8848 .* -e QIUYUE_PUBLISHED_ON_LOOPBACK=1 /);
     assert.match(calls, /webui --config \/data\/config.json --host 0\.0\.0\.0 --managed --auto-start/);
     assert.match(stdout, /test-token/);
     assert.ok(stdout.includes(`http://127.0.0.1:${port} `));

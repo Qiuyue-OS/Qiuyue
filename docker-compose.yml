@@ -74,6 +74,11 @@ services:
     # Bind 0.0.0.0 inside the container without editing config.json, while keeping host exposure loopback-only below.
     command: ["webui", "--config", "/data/config.json", "--host", "0.0.0.0"]
     ports: ["127.0.0.1:8848:8848"]
+    environment:
+      CREDENTIALS_DIRECTORY: /run/qiuyue-vault
+      # Lets setup and DeepSeek sign-in work through the port above. Remove this line
+      # before publishing it on any other address or using host networking.
+      QIUYUE_PUBLISHED_ON_LOOPBACK: "1"
     # The WebUI can set up or repair a model before the daemon starts.
     depends_on: *initialized
     restart: unless-stopped

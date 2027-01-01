@@ -272,6 +272,10 @@ test('the Compose file uses prebuilt GHCR images and binds WebUI inside the cont
   assert.match(compose, /image:\s*\$\{QIUYUE_IMAGE:-ghcr\.io\/qiuyue-os\/qiuyue:latest\}/);
   assert.match(compose, /command:\s*\["webui",\s*"--config",\s*"\/data\/config\.json",\s*"--host",\s*"0\.0\.0\.0"\]/);
   assert.match(compose, /ports:\s*\["127\.0\.0\.1:8848:8848"\]/);
+  // Only the service with that publish says so, and the image never does.
+  assert.deepEqual(compose.match(/QIUYUE_PUBLISHED_ON_LOOPBACK: .*/g), ['QIUYUE_PUBLISHED_ON_LOOPBACK: "1"']);
+  assert.match(compose.slice(compose.indexOf('\n  qiuyue-webui:')), /QIUYUE_PUBLISHED_ON_LOOPBACK/);
+  assert.doesNotMatch(readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8'), /QIUYUE_PUBLISHED_ON_LOOPBACK/);
 });
 
 test('the website ships the same first-run files as the repository', () => {
@@ -317,13 +321,16 @@ test('Compose prepares the shared mount before either service and allows WebUI s
     assert.deepEqual(service.volumes.find((v: { target: string }) => v.target === key.target), { ...key, read_only: true });
     assert.equal(service.environment.CREDENTIALS_DIRECTORY, key.target);
     assert.equal(service.user, undefined); // Keep the image's unprivileged USER node.
+    assert.equal(service.environment.QIUYUE_PUBLISHED_ON_LOOPBACK, name === 'qiuyue-webui' ? '1' : undefined);
   }
+  assert.equal(init.environment.QIUYUE_PUBLISHED_ON_LOOPBACK, undefined);
   assert.equal(services['qiuyue-webui'].depends_on['qiuyue-daemon'], undefined);
   writeFileSync(join(cwd, 'docker-compose.vault.yml'), readFileSync(new URL('../docker-compose.vault.yml', import.meta.url)));
   const overlay = await run('docker', ['compose', '-f', 'docker-compose.yml', '-f', 'docker-compose.vault.yml', 'config', '--format', 'json'], {
     cwd, env: { ...process.env, QIUYUE_VAULT_SECRET_PATH: join(cwd, 'external.key') },
   });
   const external = JSON.parse(overlay.stdout).services;
+  assert.equal(external['qiuyue-webui'].environment.QIUYUE_PUBLISHED_ON_LOOPBACK, '1');
   for (const name of ['qiuyue-init', 'qiuyue-webui', 'qiuyue-daemon']) {
     assert.equal(external[name].environment.QIUYUE_VAULT_KEY_FILE, '/run/secrets/qiuyue-vault.key');
     assert.equal(external[name].secrets[0].source, 'qiuyue-vault.key');

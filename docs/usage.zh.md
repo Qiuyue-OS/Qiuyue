@@ -74,7 +74,7 @@ CLI 会先监听 `127.0.0.1:1455` 再打开浏览器。端口被占用时，加 
 
 在**模型与凭据 → 主模型**（独立配置时也可以在**记忆复盘**或**上下文压缩**）选择 **DeepSeek 登录**，再点**在浏览器中登录**。请求费用从 DeepSeek 账户余额扣除，页面会显示余额。
 
-- 只能在管理页或桌面端登录，没有对应的 CLI 命令。页面须用带端口的回环地址打开，例如 `http://127.0.0.1:8848`；从其他机器访问请用 SSH 隧道。[Docker 部署](#需要本机连接的功能)无法登录，请改用 DeepSeek API Key。
+- 只能在管理页或桌面端登录，没有对应的 CLI 命令。页面须用带端口的回环地址打开，例如 `http://127.0.0.1:8848`；从其他机器访问请用 SSH 隧道。Docker 部署见[需要本机连接的功能](#需要本机连接的功能)。
 - 仅限 `https://api.deepseek.com` 上的内置 DeepSeek 模型，主模型和复盘模型须支持图片。配置中写入 `"apiKeyEnv": "DEEPSEEK_PLATFORM_OAUTH"`，令牌与其他凭据保存在一起。
 - **切换账号**可登录另一个账号。**退出登录**会清除本地令牌，并请 DeepSeek 撤销授权；如果页面提示撤销尚未确认，本机仍已退出。页面要求重新登录时，照做即可。
 
@@ -404,7 +404,18 @@ npm start -- webui --config config.json
 
 扫码添加机器人、**自检**、**发测试消息**、DeepSeek 登录和 DeepSeek 余额查询只接受回环连接：在同一台机器上用 `127.0.0.1`、`localhost` 或 `[::1]` 打开页面，或通过 SSH 隧道访问。经由其他主机名的反向代理会被拒绝。
 
-**Docker 部署的现有限制：** 一键安装和 Compose 部署中，容器看到的来源是 Docker 网络地址而不是回环地址，即使走 SSH 隧道，这些功能也会被拒绝。请改为手动填写 AppID 和 AppSecret 或机器人令牌，在**应用**页查看账号状态，再直接在聊天里发消息测试。DeepSeek 请用 API Key。
+**Docker 部署：** 经由发布端口的连接，在容器看来是从它的网络网关发来的。一键安装和 Compose 文件只把管理页发布到宿主机的 `127.0.0.1`，并设置 `QIUYUE_PUBLISHED_ON_LOOPBACK=1`，这些功能因此也接受网关这一个地址。仍按上面的方式在宿主机上或通过 SSH 隧道打开页面；登录令牌照常需要。旧版安装脚本或 Compose 文件创建的容器没有这项设置，请按[升级指南](upgrading.zh.md)换成新的。
+
+**只要端口还发布在别的地址上（`-p 8848:8848`、`0.0.0.0`、局域网或 VPN 地址），就绝不要设置 `QIUYUE_PUBLISHED_ON_LOOPBACK`。** 容器使用 host、macvlan 或 ipvlan 网络，或宿主机把其他机器路由进容器网络时，同样不要设置。否则这些连接可能被当作本机。
+
+这套做法在 Linux 的 Docker Engine 29 上试过，同一网络上的另一个容器会被拒绝。其他环境：
+
+- **28.0.0 之前的 Docker Engine：** 同一网段的机器[能访问发布到 `127.0.0.1` 的端口](https://docs.docker.com/engine/network/port-publishing/)，请升级。
+- **Docker Desktop：** Docker 文档没有说明容器看到的发布端口来源地址，这些功能可能仍被拒绝。其中的容器可以通过 `host.docker.internal` [访问宿主机上的服务](https://docs.docker.com/desktop/features/networking/networking-how-tos/)，能否访问到这个端口，我们不确定；如果能，这些容器会被当作本机。
+- **Rootless Docker：** [默认不传递客户端地址](https://docs.docker.com/engine/security/rootless/troubleshoot/)，区分本机和远程只靠 `127.0.0.1` 这条发布规则。未试过。
+- **Podman：** 未试过，这些功能可能仍被拒绝。默认的 rootless 模式下，容器[照搬宿主机的路由](https://docs.podman.io/en/latest/markdown/podman-run.1.html)，它的网关就是你的路由器。
+
+这些功能被拒绝时，请手动填写 AppID 和 AppSecret 或机器人令牌，在**应用**页查看账号状态，再直接在聊天里发消息测试。DeepSeek 请用 API Key。
 
 ### 接入机器人账号
 

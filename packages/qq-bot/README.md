@@ -42,7 +42,7 @@ In the WebUI, open **Apps → App marketplace** and select **Scan QR** on the QQ
 
 The installed package has to be the unmodified official one. A build that bundles it offline, such as the desktop app, can install it during the scan.
 
-Scanning works only over a local connection. The browser must use `localhost`, `127.0.0.1` or `[::1]` and connect from a loopback address, either on the same machine or through an SSH tunnel to an installation running directly on the host. **Docker deployments do not meet this, even through an SSH tunnel**, because the container sees the Docker gateway as the client. The dialog then reports **Result unknown** and saves nothing. Set the bot up by hand instead.
+Scanning works only over a local connection. The browser must use `localhost`, `127.0.0.1` or `[::1]`, either on the same machine or through an SSH tunnel. Under Docker this needs the current installer or Compose file; see [features that need a local connection](../../docs/usage.md#features-that-need-a-local-connection). Where scanning is refused, the dialog says so and saves nothing. Set the bot up by hand instead.
 
 ### Set up by hand
 

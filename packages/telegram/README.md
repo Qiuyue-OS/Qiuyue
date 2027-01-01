@@ -48,7 +48,7 @@ Once installed, either start the WebUI (`npm start -- webui --config config.json
 
 Set `TELEGRAM_BOT_TOKEN` in `credentials.json` (under `credentials`) or as an environment variable.
 
-When you enter a new token in the WebUI instance form, **Diagnose** checks the token and group privacy mode without saving it, and **Send test message** sends one message to a chat ID. Both need a local connection (a `localhost` or `127.0.0.1` address, on the same machine or through an SSH tunnel to a direct install). Docker deployments do not meet this, so there Diagnose reports **Could not verify token**. Saving the token and adding the instance still work.
+When you enter a new token in the WebUI instance form, **Diagnose** checks the token and group privacy mode without saving it, and **Send test message** sends one message to a chat ID. Both need a local connection (a `localhost` or `127.0.0.1` address, on the same machine or through an SSH tunnel). Under Docker this needs the current installer or Compose file; see [features that need a local connection](../../docs/usage.md#features-that-need-a-local-connection). Where they are refused, saving the token and adding the instance still work.
 
 ### Settings
 

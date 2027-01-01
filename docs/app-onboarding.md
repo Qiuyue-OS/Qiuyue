@@ -205,9 +205,11 @@ identity before a test send. An unconfirmed result stays unknown.
 
 WebUI serves these setup routes only over a local connection, where the
 browser connects from a loopback address using `localhost`, `127.0.0.1` or
-`[::1]`. Docker deployments do not meet this, even through an SSH tunnel,
-because the container sees the Docker gateway as the client. Operators there
-use manual credential setup.
+`[::1]`. A container sees the Docker gateway as the client instead. The shipped
+installer and Compose file publish the page on the host's `127.0.0.1` only and
+set `QIUYUE_PUBLISHED_ON_LOOPBACK=1`, and the routes then also accept that
+gateway (`src/local-peer.ts`). Every other requirement stays. See the
+[conditions](usage.md#features-that-need-a-local-connection).
 
 The platform implementations live beside the corresponding App in
 `packages/<id>/account-setup.ts` and `account-form.json`. Only the explicit

@@ -6,6 +6,7 @@ import { arch, platform, release } from 'node:os';
 import type { CredentialReader } from './credentials.js';
 import { deepSeekProfile, platformRequest, type Locale } from './deepseek-http.js';
 import { PLATFORM, changed, deepSeekStore, DeepSeekError, type DeepSeekProfile, unavailable } from './deepseek-store.js';
+import { isPublishedLoopbackPeer } from './local-peer.js';
 
 const random = () => randomBytes(32).toString('base64url');
 const callback = '/oauth/callback';
@@ -36,7 +37,8 @@ function destination(value: unknown, path: string) {
 const validOrigin = (origin: string) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):[1-9]\d{0,4}$/.test(origin) && URL.canParse(origin);
 
 export function loopbackOrigin(host: string | undefined, peer: string | undefined) {
-  if (!validOrigin('http://' + host) || !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '')) {
+  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer ?? '') || isPublishedLoopbackPeer(peer);
+  if (!validOrigin('http://' + host) || !local) {
     throw new DeepSeekError(400, 'Use a local loopback address with an explicit port or SSH forwarding.');
   }
   return 'http://' + host;

@@ -1,6 +1,7 @@
 import { chatMediaBindings } from './app-media.js';
 import { DEEPSEEK, DeepSeekError } from '../deepseek-store.js';
 import { DeepSeekLogins, loopbackOrigin } from '../oauth-deepseek.js';
+import { isPublishedLoopbackPeer } from '../local-peer.js';
 import { CHATGPT } from '../oauth-store.js';
 import { OpenAILogins } from '../oauth-openai.js';
 import { piAccount } from '../pi-accounts.js';
@@ -110,7 +111,7 @@ function requireLocalSetup(request: IncomingMessage) {
   const peer = request.socket.remoteAddress?.replace(/^::ffff:/, '');
   const host = request.headers.host;
   const origin = request.headers.origin;
-  if (!(peer === '::1' || peer?.startsWith('127.'))
+  if (!(peer === '::1' || peer?.startsWith('127.') || isPublishedLoopbackPeer(peer))
     || !host || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
     || (origin !== undefined && origin !== 'http://' + host)
     || ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site'] ?? '')) {

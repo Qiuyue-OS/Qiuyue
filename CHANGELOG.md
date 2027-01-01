@@ -57,7 +57,7 @@ The rest of a 0.4.0 installation needs some manual steps too. Read [Upgrading](d
 ### Fixed
 
 - Setup waits up to 30 seconds for the service to become ready. It no longer reports an unfinished start while a systemd service is still booting.
-- Under Docker, the setup and DeepSeek features that need a local connection now say so instead of reporting an unknown result.
+- Under Docker, QR onboarding, **Diagnose**, **Send test message**, and DeepSeek sign-in and balance now work with the new installer and Compose file, which publish the page on the host's `127.0.0.1` only and say so with `QIUYUE_PUBLISHED_ON_LOOPBACK=1` ([conditions](docs/usage.md#features-that-need-a-local-connection)). Where they are still refused, the page says a local connection is needed instead of reporting an unknown result.
 - `restore` refuses a snapshot whose database this release cannot open, instead of replacing a working database with it.
 - One refused tool result or message no longer makes every later thought fail.
 - A thought that reaches its time limit keeps its completed turns and action receipts. Only messages still awaiting a decision return.

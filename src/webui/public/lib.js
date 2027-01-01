@@ -81,8 +81,8 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       if (data?.code === LOCAL_ACCESS) {
         error.code = data.code;
         error.message = t(
-          `Needs a local connection: open this page at 127.0.0.1 or through an SSH tunnel. Docker deployments are not supported yet. (${data.error})`,
-          `需要本机连接：请用 127.0.0.1 打开本页，或通过 SSH 隧道访问。Docker 部署暂不支持。（${data.error}）`,
+          `Needs a local connection: open this page at 127.0.0.1 or through an SSH tunnel. Under Docker, use the current installer or Compose file. (${data.error})`,
+          `需要本机连接：请用 127.0.0.1 打开本页，或通过 SSH 隧道访问。Docker 部署请使用当前的一键安装脚本或 Compose 文件。（${data.error}）`,
         );
       }
       throw Object.assign(error, { status: response.status });

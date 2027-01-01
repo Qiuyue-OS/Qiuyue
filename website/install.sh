@@ -40,7 +40,8 @@ install_qiuyue() {
 
     container=$(docker create --name qiuyue --label "$label=1" --restart unless-stopped \
         --stop-timeout 30 -p "127.0.0.1:$port:8848" -v "$mount" \
-        -v "$keys:ro" -e CREDENTIALS_DIRECTORY=/run/qiuyue-vault "$image" \
+        -v "$keys:ro" -e CREDENTIALS_DIRECTORY=/run/qiuyue-vault \
+        -e QIUYUE_PUBLISHED_ON_LOOPBACK=1 "$image" \
         webui --config /data/config.json --host 0.0.0.0 --managed --auto-start)
     if ! docker start "$container" >/dev/null; then
         # A failed port bind leaves the name reserved. Release only the new,

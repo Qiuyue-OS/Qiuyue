@@ -74,7 +74,7 @@ Sign-ins are stored in `credentials.oauth.json` in the credentials directory, an
 
 Choose **Sign in with DeepSeek** under **Models & keys → Primary** (or under **Review** or **Compaction** when configured independently), then **Continue in browser**. Requests are billed to your DeepSeek account balance, which the page shows.
 
-- Sign-in happens on the management page or in the desktop app; there is no CLI command. The page must be open at a loopback address with a port, such as `http://127.0.0.1:8848`; from another machine, use an SSH tunnel. It does not work in [Docker deployments](#features-that-need-a-local-connection), so use a DeepSeek API key there.
+- Sign-in happens on the management page or in the desktop app; there is no CLI command. The page must be open at a loopback address with a port, such as `http://127.0.0.1:8848`; from another machine, use an SSH tunnel. Under Docker, see [features that need a local connection](#features-that-need-a-local-connection).
 - Only built-in DeepSeek models at `https://api.deepseek.com` can use it, and the primary and review models need image input. The configuration holds `"apiKeyEnv": "DEEPSEEK_PLATFORM_OAUTH"`, and the token is saved with your other credentials.
 - **Switch account** signs in to another account. **Sign out** clears the local token and asks DeepSeek to revoke it. If the page says revocation is unconfirmed, you are still signed out on this machine. Sign in again when the page asks.
 
@@ -404,7 +404,18 @@ The management page runs apart from the daemon and never executes external app c
 
 Scanning a QR code to add a bot, **Diagnose**, **Send test message**, DeepSeek sign-in, and DeepSeek balance checks work only over a loopback connection: the page opened at `127.0.0.1`, `localhost`, or `[::1]` on the same machine, or through an SSH tunnel to it. A reverse proxy under another host name is refused.
 
-**Current limitation under Docker:** in the one-command and Compose deployments the container sees a Docker network address rather than loopback, so these are refused even through an SSH tunnel. Instead, enter the AppID and AppSecret or bot token by hand, check the account under **Apps**, and send a message from the chat itself. For DeepSeek, use an API key.
+**Under Docker,** a container sees connections to a published port as coming from its network gateway. The one-command installer and the Compose file publish the page on the host's `127.0.0.1` only and set `QIUYUE_PUBLISHED_ON_LOOPBACK=1`, so these features also accept that one address. Open the page on the host or through an SSH tunnel as above; the login token is still required. A container from an earlier installer or Compose file lacks the setting; replace it as described in [Upgrading](upgrading.md).
+
+**Never set `QIUYUE_PUBLISHED_ON_LOOPBACK` if the port is published on any other address** (`-p 8848:8848`, `0.0.0.0`, a LAN or VPN address), with host, macvlan or ipvlan networking, or if the host routes other machines into the container network. Their connections could then count as local.
+
+This was tried with Docker Engine 29 on Linux, where another container on the same network was refused. Elsewhere:
+
+- **Docker Engine older than 28.0.0** lets machines on the same network segment [reach ports published to `127.0.0.1`](https://docs.docker.com/engine/network/port-publishing/). Update it.
+- **Docker Desktop:** Docker does not say which address a container sees for a published port, so these features may still be refused. Its containers can [reach services on the host](https://docs.docker.com/desktop/features/networking/networking-how-tos/) through `host.docker.internal`. We don't know whether that includes this port; if it does, they count as local.
+- **Rootless Docker** [does not pass on client addresses by default](https://docs.docker.com/engine/security/rootless/troubleshoot/), so only the `127.0.0.1` publish separates local from remote. Not tried.
+- **Podman:** not tried, and the features may still be refused. In its default rootless mode the container [copies the host's routes](https://docs.podman.io/en/latest/markdown/podman-run.1.html), so its gateway is your router.
+
+Where these are refused, enter the AppID and AppSecret or bot token by hand, check the account under **Apps**, and send a message from the chat itself. For DeepSeek, use an API key.
 
 ### Connecting bot accounts
 

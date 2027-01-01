@@ -1,6 +1,7 @@
-// A Docker deployment publishes the page on the host's loopback address, but the
-// container sees a bridge address. The setup and DeepSeek endpoints refuse that
-// before running anything, and every page that calls them has to say so.
+// A container sees a bridge address, not loopback. Unless the deployment says its
+// port is published on the host's loopback only (local-peer.test.ts), the setup and
+// DeepSeek endpoints refuse it before running anything, and every page that calls
+// them has to say so.
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo, Socket } from 'node:net';
