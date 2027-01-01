@@ -4,7 +4,7 @@
 
 How to move an installation to a newer release, and how to go back. Follow the section for the way you installed Qiuyue OS.
 
-**Coming from 0.4.0 or earlier?** 0.5.0 does not open your existing database. Read [Upgrading from 0.4.0 or earlier](#upgrading-from-040-or-earlier-to-050) before you replace the program.
+**Coming from 0.4.0 or earlier?** 0.5.0 does not open your existing database. Read [Upgrading from 0.4.0 or earlier](#upgrading-from-040-or-earlier-to-050) before you start. Each recipe below sets the old database aside right after the backup, before the new version is installed or started.
 
 - [Back up first](#back-up-first)
 - [One-line Docker install](#one-line-docker-install)
@@ -22,7 +22,7 @@ Each recipe takes a backup with the version you are running. Going back needs:
 - the installed App packages,
 - your credentials. A [Life Snapshot](usage.md#life-snapshot-backup-and-offline-restore) leaves out credentials and App code, so it is not enough on its own.
 
-The copies contain secrets. Keep them private.
+The copies contain secrets. Keep them private. The backup commands stop if the backup folder already exists, so that a second run cannot replace the copy you would go back to. Rename an earlier backup before you upgrade again.
 
 An upgrade normally keeps your data: the new version reads the same configuration and database. Upgrading from 0.4.0 or earlier to 0.5.0 is the exception: 0.5.0 [refuses the old database](#upgrading-from-040-or-earlier-to-050). An upgrade does not update installed App packages, so each recipe does that as a separate step.
 
@@ -41,26 +41,38 @@ The installer creates a container named `qiuyue` and a data volume `qiuyue-data`
 2. Back up the data volume.
 
    ```sh
-   mkdir -m 700 qiuyue-backup
-   docker run --rm --network none --volumes-from qiuyue --entrypoint tar qiuyue:previous -C /data -cf - . > qiuyue-backup/data.tar
+   mkdir -m 700 qiuyue-backup &&
+     docker run --rm --network none --volumes-from qiuyue --entrypoint tar qiuyue:previous -C /data -cf - . > qiuyue-backup/data.tar
    ```
 
-   If the install has a `qiuyue-vault` volume, copy the key too and store it apart from `data.tar`. Do not create that volume by hand, because the installer refuses a volume it did not create.
+   A container from 0.5.0 or later also mounts the `qiuyue-vault` volume. Copy the key too and store it apart from `data.tar`. Do not create that volume by hand, because the installer refuses a volume it did not create. A 0.4.0 container has no key to copy.
 
    ```sh
    docker run --rm --network none --volumes-from qiuyue --entrypoint tar qiuyue:previous -C /run/qiuyue-vault -cf - . > qiuyue-backup/vault.tar
    ```
 
-3. Remove the container and run the installer again. It creates a new container on the same volumes.
+3. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now. Do not start the old version again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
+
+   ```sh
+   docker run --rm --network none -v qiuyue-data:/data --entrypoint sh ghcr.io/qiuyue-os/qiuyue:latest -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
+   ```
+
+4. Remove the container and run the installer again. It creates a new container on the same volumes.
 
    ```sh
    docker rm qiuyue
    curl -fsSL https://qiuyue-os.github.io/install.sh | sh
    ```
 
-   For Chinese, end the command with `sh -s -- zh`. If you chose a port with `QIUYUE_PORT`, set it again (`| QIUYUE_PORT=9000 sh`). Changes you made to the old container by hand are not carried over. If the installer says the profile is not encrypted, see [After you upgrade](#after-you-upgrade).
+   Coming from 0.4.0 or earlier, run this in place of the second line. It [encrypts the profile](#after-you-upgrade). Then back up the new key volume with the `vault.tar` command from step 2.
 
-4. Update the installed Apps and restart.
+   ```sh
+   curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- en migrate
+   ```
+
+   For Chinese, end the commands with `sh -s -- zh` and `sh -s -- zh migrate`. If you chose a port with `QIUYUE_PORT`, set it again on either command (`| QIUYUE_PORT=9000 sh -s -- en migrate`). Changes you made to the old container by hand are not carried over.
+
+5. Update the installed Apps and restart.
 
    ```sh
    docker exec qiuyue node dist/cli.js apps upgrade all --config /data/config.json
@@ -76,28 +88,45 @@ Run these in the folder that holds `docker-compose.yml`, so that the project nam
 1. Stop the services and back up.
 
    ```sh
-   mkdir -m 700 ../qiuyue-backup
-   cp docker-compose.yml ../qiuyue-backup/
-   docker compose stop qiuyue-webui qiuyue-daemon
-   docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /data -cf - . > ../qiuyue-backup/data.tar
+   mkdir -m 700 ../qiuyue-backup &&
+     cp docker-compose.yml ../qiuyue-backup/ &&
+     docker compose stop qiuyue-webui qiuyue-daemon &&
+     docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /data -cf - . > ../qiuyue-backup/data.tar
    ```
 
-   If the project has a `qiuyue-vault` volume, copy the key and store it apart from `data.tar`. With the overlay, back up your own key file instead.
+   If your Compose file mounts a `qiuyue-vault` volume, as it does since 0.5.0, copy the key and store it apart from `data.tar`. With the overlay, back up your own key file instead.
 
    ```sh
    docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /run/qiuyue-vault -cf - . > ../qiuyue-backup/vault.tar
    ```
 
-2. Get the new version. Replace `docker-compose.yml` with the one attached to the new [release](https://github.com/Qiuyue-OS/Qiuyue/releases) and apply your own edits again. The release does not attach `docker-compose.vault.yml`; if you use the overlay, take it from the repository at the same tag. If you set `QIUYUE_IMAGE`, point it at the new version. Coming from 0.4.0 or earlier, [encrypt the profile](#after-you-upgrade) between `pull` and `up -d`.
+2. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now, while your current Compose file is still in place. Do not start the old version again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
+
+   ```sh
+   docker compose run --rm --no-deps --entrypoint sh qiuyue-webui -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
+   ```
+
+3. Get the new version. Replace `docker-compose.yml` with the one attached to the new [release](https://github.com/Qiuyue-OS/Qiuyue/releases) and apply your own edits again. The release does not attach `docker-compose.vault.yml`; if you use the overlay, take it from the repository at the same tag. If you set `QIUYUE_IMAGE`, point it at the new version. Then download the image:
 
    ```sh
    docker compose pull
+   ```
+
+   If you build from a checkout, run `git pull && docker compose build` instead.
+
+   Coming from 0.4.0 or earlier, [encrypt the profile](#after-you-upgrade) before you start it, and back up the new key volume with the `vault.tar` command from step 1.
+
+   ```sh
+   docker compose run --rm --no-deps qiuyue-init migrate
+   ```
+
+   Then start the services:
+
+   ```sh
    docker compose up -d
    ```
 
-   If you build from a checkout, run `git pull` and then `docker compose up -d --build`.
-
-3. Update the installed Apps and restart.
+4. Update the installed Apps and restart.
 
    ```sh
    docker compose run --rm --no-deps qiuyue-webui apps upgrade all --config /data/config.json
@@ -113,16 +142,22 @@ Run these in your checkout. The commands assume that `config.json`, the credenti
 2. Back up with the current build. Note the snapshot folder that `backup` prints.
 
    ```sh
-   mkdir -m 700 ../qiuyue-backup
-   git rev-parse HEAD > ../qiuyue-backup/commit
-   npm start -- backup --config config.json
-   cp -p credentials*.json ../qiuyue-backup/
-   cp -a apps ../qiuyue-backup/
+   mkdir -m 700 ../qiuyue-backup &&
+     git rev-parse HEAD > ../qiuyue-backup/commit &&
+     npm start -- backup --config config.json &&
+     cp -p config.json credentials*.json ../qiuyue-backup/ &&
+     cp -a apps ../qiuyue-backup/
    ```
 
-   Skip the last command if you have installed no Apps. If `credentialsFile` or `appsDirectory` point elsewhere, copy those instead.
+   Also copy the files that `config.json` names in `personaFile`, `systemPromptFile` and `systemPolicyFile`. `init` installs Local Chat into `apps/`, so skip the last command only if there is no such folder. If `credentialsFile` or `appsDirectory` point elsewhere, copy those instead.
 
-3. Update, build, upgrade the installed Apps and check the result. To install a particular release, replace `git pull` with `git fetch --tags && git checkout v<version>`. [`.nvmrc`](../.nvmrc) names the Node.js version.
+3. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now. Do not start the old build again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
+
+   ```sh
+   mkdir data/before-0.5.0 && mv data/life.sqlite* data/before-0.5.0/
+   ```
+
+4. Update, build, upgrade the installed Apps and check the result. To install a particular release, replace `git pull` with `git fetch --tags && git checkout v<version>`. After a rollback, run `git switch main` first, because the checkout is on the old commit rather than a branch. [`.nvmrc`](../.nvmrc) names the Node.js version.
 
    ```sh
    git pull
@@ -134,18 +169,21 @@ Run these in your checkout. The commands assume that `config.json`, the credenti
 
    `apps upgrade all` reinstalls each package from where it was installed and lists any that failed. The daemon does not start while `config.json` names an App that is neither built in nor installed, even on a disabled instance. For an official package, the error names the command that installs it.
 
-4. Coming from 0.4.0 or earlier, [start with a new database](#start-with-a-new-database) first. Start the units or processes again. If you use units from `service install` and changed the Node.js version, stop both units and [install them again](usage.md#unattended-linux-startup).
+5. Start the units or processes again. If you use units from `service install` and changed the Node.js version, stop both units and [install them again](usage.md#unattended-linux-startup).
 
 ## Desktop
 
 1. Quit from the tray.
 2. Copy the data folder: `%APPDATA%\QiuyueOS` on Windows, `~/Library/Application Support/QiuyueOS` on macOS, `~/.local/share/qiuyue-os` on Linux, or `userdata/` for a portable build.
-3. Install the new version as the [desktop guide](desktop.md#data-upgrades-and-multiple-lives) describes.
-4. Coming from 0.4.0 or earlier, [start with a new database](#start-with-a-new-database). Open the app, select **Update official apps** under **Apps → App marketplace**, and restart the service.
+3. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now: open the `data` folder inside the data folder and move every file whose name starts with `life.sqlite` into a new `before-0.5.0` folder there. Do not open the old version again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
+4. Install the new version as the [desktop guide](desktop.md#data-upgrades-and-multiple-lives) describes.
+5. Open the app. Coming from 0.4.0 or earlier, confirm the credential migration, select **Update official apps** under **Apps → App marketplace**, and restart the service.
 
 ## Rolling back
 
 Install the previous version and restore the backup you took before the upgrade. Do not run the old version on upgraded data. Everything since the backup is lost, so archive the current data under another name first if you may need it.
+
+Releases before 0.5.0 cannot read a credential vault. If you encrypted the credentials and have no plaintext copy from before, delete `credentials.json`, `credentials.vault.json` and, if present, `credentials.oauth.json` beside `config.json`, then enter your keys and sign in again.
 
 ### One-line Docker install
 
@@ -162,23 +200,29 @@ docker start qiuyue
 
 These options are for going back to 0.4.0. When you go back to a later release, add `-v qiuyue-vault:/run/qiuyue-vault:ro -e CREDENTIALS_DIRECTORY=/run/qiuyue-vault` before the image name. Use your own port if it is not 8848.
 
-### Docker Compose
-
-Set the version to return to, restore the old Compose file and the data, and start. Put `QIUYUE_IMAGE` in a `.env` file beside `docker-compose.yml` to keep it. The third command replaces the contents of `docker-data`. Never add `-v` to `down`.
+If you removed the container without doing step 1, there is no `qiuyue:previous`. Use the image of the release you were on, such as `ghcr.io/qiuyue-os/qiuyue:0.4.0`, in its place. If you also have no `data.tar` and never ran `migrate`, your data is still in the volume: leave out the second command, and if you set the database aside, move it back first:
 
 ```sh
-export QIUYUE_IMAGE=ghcr.io/qiuyue-os/qiuyue:0.4.0
+docker run --rm --network none -v qiuyue-data:/data --entrypoint sh ghcr.io/qiuyue-os/qiuyue:0.4.0 -c 'mv /data/data/before-0.5.0/life.sqlite* /data/data/'
+```
+
+### Docker Compose
+
+Name the version to return to, restore the old Compose file and the data, and start. The third command replaces the contents of `docker-data`. Never add `-v` to `down`.
+
+```sh
+echo 'QIUYUE_IMAGE=ghcr.io/qiuyue-os/qiuyue:0.4.0' >> .env
 docker compose down
 cp ../qiuyue-backup/docker-compose.yml .
 tar -tf ../qiuyue-backup/data.tar > /dev/null && docker compose run --rm -T --no-deps --entrypoint sh qiuyue-webui -c 'find /data -mindepth 1 -delete && tar -C /data -xf -' < ../qiuyue-backup/data.tar
 docker compose up -d
 ```
 
-If you build from a checkout, check out the old commit and rebuild instead of setting `QIUYUE_IMAGE`.
+The line in `.env` keeps later `docker compose` commands on that version. Remove it when you upgrade again. If you build from a checkout, leave the line out, check out the old commit and rebuild.
 
 ### From source and systemd
 
-Stop everything, then build the old commit and put back the Apps and credentials. Preview the restore before you apply it, using the snapshot from step 2. Leave out the `mv` and `cp -a` lines if you have installed no Apps.
+Stop everything, then build the old commit and put back the Apps and credentials. Preview the restore before you apply it, using the snapshot from step 2. Leave out the `mv` and `cp -a` lines if there is no `apps/` folder.
 
 ```sh
 git checkout "$(cat ../qiuyue-backup/commit)"
@@ -191,7 +235,14 @@ npm start -- restore data/backups/<snapshot-dir> --dry-run --config config.json
 npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 ```
 
-If you enabled a credential vault after the backup, move `credentials.vault.json` out of the folder too. Then start the services.
+If you enabled a credential vault after the backup, move `credentials.vault.json` out of the folder too. Then start the services. Rename `data/before-0.5.0` before you upgrade again.
+
+`restore` writes only inside the folder that holds `config.json` and not through symbolic links, so it refuses a database, drawings folder or `appsDataDirectory` that lies elsewhere or is a link. Coming from 0.4.0 or earlier, your old database is still in `before-0.5.0`, so you can put it back by hand. Run these in place of the two `restore` commands, then copy back the persona and prompt files you saved in step 2. Drawings and App data stay where they are.
+
+```sh
+mkdir data/from-0.5.0 && mv data/life.sqlite* data/from-0.5.0/ && mv data/before-0.5.0/life.sqlite* data/
+cp -p ../qiuyue-backup/config.json .
+```
 
 ### Desktop
 
@@ -209,12 +260,17 @@ The [changelog](../CHANGELOG.md) lists everything that changed.
 Unsupported database format (user_version 2). This release opens only user_version 3.
 ```
 
-The management page still opens, and its overview, memory and life chronicle pages show the same error. `validate` does not open the database, so it still passes. The data in the old database is left as it was, and no tool converts it. Starting an older release first makes no difference.
+The management page then shows only this error, in place of all its pages. `validate` does not open the database, so it does not report this. The data in the old database is left as it was, and no tool converts it. Starting an older release first makes no difference.
 
 You can:
 
 - **Stay on your current version** and keep using your memories and history.
-- **Move to 0.5.0 with a new database.** Your configuration, persona, behavior preferences, credentials, installed Apps and App data folders carry over once you have done the steps below. Memories, what it knows about people, chat history, plans and the gallery stay in the old database, and the new one starts empty.
+- **Move to 0.5.0 with a new database.** Your configuration, persona, behavior preferences, credentials, installed Apps and App data folders carry over once you have done the steps of your recipe. What the old database holds stays there, and the new one starts empty:
+  - memories, what it knows about people, chat history, plans, pursuits and the gallery,
+  - activity and model usage records,
+  - what Apps saved: bookmarks and their notes, reading and listening history, the Voice TTS clip library and Local Chat groups.
+
+  Files in the drawings and App data folders stay on disk, such as voice clips and the pictures sent in Local Chat, but only the old database lists them.
 
 ### Before you upgrade
 
@@ -237,21 +293,7 @@ Do these while your current version is still installed.
 
 ### After you upgrade
 
-**Docker: encrypt the profile.** With the new installer or Compose file, a Docker profile with plaintext credentials does not start until you encrypt it. The unlock key goes into a separate `qiuyue-vault` volume that you must keep ([Docker key storage](usage.md#docker-key-storage)).
-
-- One-line install: in step 3, run this after `docker rm qiuyue`. If you already ran the installer without `migrate`, it stopped before creating a container, so run this now. Use `zh` in place of `en` for Chinese.
-
-  ```sh
-  curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- en migrate
-  ```
-
-- Docker Compose: in step 2, run this between `pull` and `up -d`. For a checkout build, run `docker compose build`, then this, then `docker compose up -d`.
-
-  ```sh
-  docker compose run --rm --no-deps qiuyue-init migrate
-  ```
-
-Then back up the key volume with the `vault.tar` command from your recipe.
+**Docker: the profile is encrypted.** With the new installer or Compose file, a Docker profile with plaintext credentials does not start until the `migrate` command in your recipe has encrypted it. The unlock key goes into a separate `qiuyue-vault` volume that you must keep ([Docker key storage](usage.md#docker-key-storage)). `migrate` refuses while the old database is still in place, because older releases cannot read encrypted credentials and the encryption cannot be undone for them.
 
 **Desktop: confirm the credential migration** when the app asks. The installed edition protects the vault with your system account. The portable edition asks for a password of at least 12 characters, and a lost password cannot be recovered.
 
@@ -259,8 +301,7 @@ Then back up the key volume with the `vault.tar` command from your recipe.
 
 **All installations:**
 
-- [Start with a new database](#start-with-a-new-database). The daemon does not start while the old one is in place.
-- Update the official Apps; each recipe above includes the step. Until you do, the Bilibili and Xiaohongshu packages from 0.4.0 do not load, and Local Chat from 0.4.0 offers no chat in the WebUI.
+- Update the official Apps; each recipe above includes the step. Until you do, the Bilibili, Xiaohongshu and Local Chat packages from 0.4.0 do not load, and the daemon does not start while `config.json` names one of them.
 - If `embedding.searchRerank.api` in `config.json` is `"standard"` or `"dashscope"`, rename it to `"flat"` or `"nested"` respectively. The new release does not start with the old names.
 - If `config.json` has `systemPromptFile`, which saving the prompt in the 0.4.0 WebUI added, that full template still takes precedence and the page shows it read-only. To follow the built-in rules and edit only behavior preferences, open **Persona & prompt → Behavior** and select **Disable full template**.
 - A model call now times out after 2 minutes without data, and an App tool call after 5 minutes. For a slow local model, raise [`limits.modelIdleTimeoutMs`](configuration.md#limits).
@@ -270,30 +311,13 @@ Then back up the key volume with the `vault.tar` command from your recipe.
 
 ### Start with a new database
 
-Do this once 0.5.0 is installed. The commands move `life.sqlite`, together with its `-wal`, `-shm` and lock files, into a `before-0.5.0` folder beside it, and 0.5.0 then creates an empty database. Keep that folder: it holds your history, which your old version can still open. If `database` in `config.json` names another file, move that file and the ones beside it with the same prefix.
+Each recipe above does this right after the backup. The command moves `life.sqlite`, together with its `-wal`, `-shm` and lock files, into a `before-0.5.0` folder beside it, and 0.5.0 then creates an empty database. Keep that folder: it holds your history, which your old version can still open. If `database` in `config.json` names another file, move that file and the ones beside it with the same prefix instead.
 
-- One-line Docker install, after step 4:
+If you installed 0.5.0 first, stop Qiuyue, run your recipe's command and start it again:
 
-  ```sh
-  docker exec qiuyue sh -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
-  docker restart qiuyue
-  ```
-
-- Docker Compose, after step 3:
-
-  ```sh
-  docker compose stop qiuyue-webui qiuyue-daemon
-  docker compose run --rm --no-deps --entrypoint sh qiuyue-webui -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
-  docker compose up -d
-  ```
-
-- From source, in your checkout, with the daemon and management page stopped (between steps 3 and 4):
-
-  ```sh
-  mkdir data/before-0.5.0 && mv data/life.sqlite* data/before-0.5.0/
-  ```
-
-- Desktop: quit from the tray, open the `data` folder inside your [data folder](#desktop), move every file whose name starts with `life.sqlite` into a new `before-0.5.0` folder there, and open the app again.
+- One-line Docker install: `docker stop qiuyue`, the command in step 3, then `docker start qiuyue`. If the installer stopped before it created a container, run the command and then the installer with `migrate`, as in step 4.
+- Docker Compose: `docker compose stop qiuyue-webui qiuyue-daemon`, the command in step 2, `migrate` as in step 3 if you have not run it, then `docker compose up -d`.
+- From source and Desktop: stop the daemon and management page, or quit from the tray, then do step 3.
 
 Pause and autonomous life are stored in the database, so the new one starts unpaused, with autonomous life set by `life.enabled` in `config.json` (on by default). Check them under **Manage → Overview**.
 

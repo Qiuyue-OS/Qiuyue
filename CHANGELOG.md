@@ -8,7 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [0.5.0] - 2027-01-01
 
-**This release cannot open a database from 0.4.0 or any earlier release.** The daemon refuses to start on it, and the management page's database pages report an error; both name its `user_version` and leave it unchanged. No conversion tool ships. Stay on 0.4.0, or start 0.5.0 with a new database, which begins with no memories, diary or chat history. To start over, stop Qiuyue and move the database file (`data/life.sqlite` unless `database` in `config.json` names another), with any `-wal` and `-shm` files beside it, somewhere safe.
+**This release cannot open a database from 0.4.0 or any earlier release.** The daemon refuses to start on it, and the management page shows only that error; both name its `user_version` and leave it unchanged. No conversion tool ships. Stay on 0.4.0, or start 0.5.0 with a new database, which begins with no memories, diary or chat history, and without the bookmarks and histories Apps had saved. To start over, stop Qiuyue, back up, and move the database file (`data/life.sqlite` unless `database` in `config.json` names another), with any `-wal` and `-shm` files beside it, somewhere safe before you install or start 0.5.0.
 
 The rest of a 0.4.0 installation needs some manual steps too. Read [Upgrading](docs/upgrading.md#upgrading-from-040-to-the-next-release) before you install.
 
@@ -25,9 +25,10 @@ The rest of a 0.4.0 installation needs some manual steps too. Read [Upgrading](d
 ### Changed
 
 - **Docker requires an encrypted profile.** An existing plaintext profile does not start until you run the `migrate` step. The unlock key lives in a separate `qiuyue-vault` volume that you must keep ([Docker key storage](docs/usage.md#docker-key-storage)).
+- **Credentials are not encrypted beside an old database.** While the database is one this release cannot open, `migrate`, the desktop app and `vault enable` leave the credentials as they are, because older releases could not read them encrypted.
 - **Desktop asks to move saved credentials into a vault.** The portable edition needs a vault password of at least 12 characters, and a lost password cannot be recovered ([credential vault](docs/usage.md#credential-vault)).
 - **The macOS app requires macOS 13.5 or later.** The bundled Node.js 24 runtime already needed it, although earlier releases declared 11.0.
-- **Official App packages have new versions.** Update them together with this release, with **Update official apps** in the App marketplace or with `apps upgrade all`. Until then the Bilibili and Xiaohongshu packages from 0.4.0 do not load, and Local Chat from 0.4.0 offers no chat in the WebUI.
+- **Official App packages have new versions.** Update them together with this release, with **Update official apps** in the App marketplace or with `apps upgrade all`. Until then the Bilibili, Xiaohongshu and Local Chat packages from 0.4.0 do not load, and the daemon does not start while one of them is configured.
 - **The default time zone is the host's** instead of `Asia/Shanghai` when `timeZone` is not set. Configurations created by `init` in earlier releases set it explicitly. Pick a zone under **Configuration → Identity & language**.
 - **A saved full system prompt still takes precedence.** The WebUI edits behavior preferences under **Persona & prompt → Behavior** instead of a full template. If `systemPromptFile` is set (earlier releases set it when you saved the prompt), choose **Disable full template** to use your preferences and follow built-in rule updates.
 - **Built-in behavior rules are shorter.** Daily planning and continuity stay. When to join in, reflect or write a diary is left to the Agent.
@@ -59,6 +60,7 @@ The rest of a 0.4.0 installation needs some manual steps too. Read [Upgrading](d
 - Setup waits up to 30 seconds for the service to become ready. It no longer reports an unfinished start while a systemd service is still booting.
 - Under Docker, QR onboarding, **Diagnose**, **Send test message**, and DeepSeek sign-in and balance now work with the new installer and Compose file, which publish the page on the host's `127.0.0.1` only and say so with `QIUYUE_PUBLISHED_ON_LOOPBACK=1` ([conditions](docs/usage.md#features-that-need-a-local-connection)). Where they are still refused, the page says a local connection is needed instead of reporting an unknown result.
 - `restore` refuses a snapshot whose database this release cannot open, instead of replacing a working database with it.
+- Local Chat deletes only the pictures it recorded itself, once retention has removed their message. Starting on a new database, or with an older one restored, no longer deletes the pictures that database does not mention.
 - One refused tool result or message no longer makes every later thought fail.
 - A thought that reaches its time limit keeps its completed turns and action receipts. Only messages still awaiting a decision return.
 - Cancelling a thought or a tool timeout keeps action receipts. A lost send receipt no longer blocks a reply to a later message.

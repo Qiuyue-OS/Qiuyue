@@ -527,6 +527,8 @@ Settings such as `apiKeyEnv`, `tokenEnv`, and app fields marked `credential: tru
 
 Save API keys and cookies in **Models & keys → Credentials**. The page shows the storage mode. A new desktop profile uses the system account. The portable edition asks for a password of at least 12 characters. When upgrading, confirm migration before existing credentials are encrypted. Command-line and server installations outside Docker keep the plaintext format until you enable a vault or configure a key file for a fresh installation.
 
+The vault is not enabled while the configured database is one this release cannot open, because older releases cannot read encrypted credentials ([upgrading from an earlier release](upgrading.md#upgrading-from-040-or-earlier-to-050)).
+
 **Before migration**, stop the daemon and other credential writers. Keep each profile's credentials in its own directory. You can export existing plaintext credentials directly to a protected archive before migrating. Run the following from a built checkout, replacing the configuration path as needed.
 
 ```sh
