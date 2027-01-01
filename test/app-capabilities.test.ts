@@ -902,7 +902,6 @@ test('manifest permissions enforce least privilege on network, history, peerCapa
         execute: (args: { op: string }) => {
           if (args.op === 'event') return ctx.history.event('e1') ?? null;
           if (args.op === 'actions') return ctx.history.actions();
-          if (args.op === 'legacy') return ctx.history.legacySetting('k') ?? null;
           if (args.op === 'subscribe') return ctx.history.subscribeActions(() => {});
           return ctx.history.lastSuccessfulAction('probe_http') ?? null;
         },
@@ -1008,7 +1007,7 @@ test('manifest permissions enforce least privilege on network, history, peerCapa
   redirectTarget = undefined;
 
   // 2. History: 'none' blocks every ctx.history method
-  for (const op of ['event', 'actions', 'legacy', 'subscribe', 'last']) {
+  for (const op of ['event', 'actions', 'subscribe', 'last']) {
     await assert.rejects(run('probe_history', { op }), /Permission denied.*history = "none"/);
   }
 

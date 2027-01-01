@@ -819,7 +819,8 @@ test('a restore clears Local Chat private views while preserving the room and un
   const reader = new LifeReader(database);
   const memory = store.writeMemory({ kind: 'experience', fictional: true, title: 'Private memory', content: 'Memory details', importance: 5, sources: [] }, true);
   const instance = { instanceId: 'local_main', appId: 'local-chat', accountId: 'desk', name: 'Local Chat',
-    views: [{ id: 'messages', title: 'Messages', layout: 'list' }] };
+    views: [{ id: 'messages', title: 'Messages', layout: 'list' }], composer: { binding: 'desk-binding', platform: 'local', view: 'messages', groups: true, imageUploads: true, xray: true,
+      defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: '' }, };
   const item = { id: 'photo', roomId: 'lounge', title: 'Private photo',
     mediaRef: 'local-upload:local_main:12345678-1234-1234-1234-123456789abc.png' };
   const reads: string[] = [];
@@ -831,12 +832,13 @@ test('a restore clears Local Chat private views while preserving the room and un
     if (url === '/api/control') return Response.json(handleControl(store, JSON.parse(String(options.body))));
     if (url === '/api/context/breakdown?summary=1') return Response.json(reader.contextBreakdown({ secrets: [], includeItems: false }));
     if (url.startsWith('/api/memory/')) return Response.json(reader.memory(memory.id));
-    if (url.endsWith('/local-chat')) return Response.json({ messageId: 'pending', conversation: 'local:desk:private:lounge' });
+    if (url.endsWith('/composer')) return Response.json({ messageId: 'pending', conversation: 'local:desk:private:lounge' });
     const roomId = new URL(url, 'http://localhost').searchParams.get('roomId')!;
     reads.push(roomId);
     const refreshing = databaseId !== originalId;
     if (refreshing) await delayed.promise;
-    return Response.json({ data: { roomId, items: roomId === 'lounge' && !refreshing ? [item] : [] } });
+    return Response.json({ data: { roomId, rooms: ['main', 'lounge'], items: roomId === 'lounge' && !refreshing ? [item] : [] },
+      mediaRules: { route: 'local-chat', upload: ['local-upload'], audio: ['voice'], artwork: ['drawing'] } });
   });
   const show = async () => {
     const status = store.settings();
@@ -1087,9 +1089,11 @@ test('AppsPage, ConfigPage, and ModelsPage render cleanly in both English and Ch
       cookie.value = 'CUSTOM_COOKIE';
       cookie.dispatchEvent(new window.Event('input', { bubbles: true }));
       await waitUntil(() => !!root.querySelector('[data-secret-env="CUSTOM_COOKIE"]'), `${lang}: custom cookie target`);
-      assert.match(cookie.closest('.field')!.textContent!, lang === 'zh' ? /tokenEnv.*留空.*默认/ : /tokenEnv.*blank.*default/);
-      assert.match(root.querySelector('#add-token-env')!.closest('.field')!.textContent!,
-        lang === 'zh' ? /保存密钥时将写入 CUSTOM_COOKIE/ : /Saving the key updates CUSTOM_COOKIE/);
+      assert.match(cookie.closest('.field')!.textContent!, lang === 'zh' ? /tokenEnv 留空/ : /tokenEnv is blank/);
+      // No default is prefilled over the alias: the instance name stays blank and shows what will be used.
+      const tokenEnv = root.querySelector<HTMLInputElement>('#add-token-env')!;
+      assert.equal(tokenEnv.value, '');
+      assert.equal(tokenEnv.getAttribute('placeholder'), 'CUSTOM_COOKIE');
 
       // Unmount AppsPage cleanly (clears polling interval)
       render(null, mountRoot);
@@ -2356,6 +2360,8 @@ test('Thought X-Ray shows friendly embedding hint with #/models/embedding link w
     accountId: 'desk',
     name: 'Local Chat',
     views: [{ id: 'messages', title: 'Local Chat', layout: 'list' }],
+    composer: { binding: 'desk-binding', platform: 'local', view: 'messages', groups: true, imageUploads: true, xray: true,
+      defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: '' },
   };
   const traceItems = [
     { type: 'system', title: 'thought_xray', text: JSON.stringify({ stage: 'prepared', runId: 'r1', recalled: [] }) },
@@ -2622,7 +2628,6 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
     configSchema: {
       type: 'object',
       properties: {
-        retired: { type: 'array', items: { type: 'integer' }, deprecated: true, readOnly: true },
         extra: { type: 'object', title: 'Extra JSON' },
         nested: {
           type: 'object',
@@ -2650,7 +2655,6 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
     app: 'schema-probe',
     enabled: false,
     settings: {
-      retired: [1],
       extra: { mode: 'custom' },
       nested: { alpha: { a: 10 } },
     },
@@ -2771,7 +2775,6 @@ test('SchemaFields Reset to default synchronously clears invalid JSON drafts and
 
   // --- Part 2: Plain + nested generic JSON fields (including initially-unset nested.beta) preserve sibling drafts ---
   await openCard('probe_main');
-  assert.equal(root.querySelector('#edit-probe_main-retired'), null);
   await enterText('#edit-probe_main-extra', '{bad-extra');
   await enterText('#edit-probe_main-nested-alpha', '{bad-alpha');
   await enterText('#edit-probe_main-nested-beta', '{bad-beta');
@@ -2938,10 +2941,10 @@ test('formal traits.credential declarations validate strictly and unify backend/
   });
   assert.deepEqual([...root.querySelectorAll('[data-secret-env]')].map(n => n.getAttribute('data-secret-env')), ['BETA_CLOUD_KEY']);
 
-  // 3. A saved alias outranks the account's default token name, but not an explicit override.
+  // 3. A saved alias applies until an instance token name overrides it.
   const bili = JSON.parse(readFileSync(new URL('../packages/bilibili/app.json', import.meta.url), 'utf8'));
   assert.equal(appCredentialPolicy(bili), 'optional');
-  assert.equal(credentialTarget('bilibili', bili, 'BILIBILI_COOKIE', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'CUSTOM_COOKIE');
+  assert.equal(credentialTarget('bilibili', bili, undefined, { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'CUSTOM_COOKIE');
   assert.equal(credentialTarget('bilibili', bili, 'EXPLICIT_BILI', { cookieEnv: 'CUSTOM_COOKIE' }).effective, 'EXPLICIT_BILI');
   assert.equal(credentialTarget('bilibili', bili, '   ', { cookieEnv: '' }).effective, 'BILIBILI_COOKIE');
 }));

@@ -27,7 +27,7 @@ const player = {
 test('media declarations bind a local prefix to a read-only view and never accept storage paths', () => {
   assert.deepEqual(validateAppManifest(player).contributes?.media, player.contributes.media);
   const [audio] = player.contributes.media;
-  for (const rule of [{ ...audio, prefix: 'voice' }, { ...audio, prefix: 'drawing' }, { kind: 'artwork', prefix: 'mine' }]) {
+  for (const rule of [{ ...audio, prefix: 'drawing' }, { kind: 'artwork', prefix: 'mine' }]) {
     assert.throws(() => validateInstalledAppManifest({ ...player, contributes: { ...player.contributes, media: [rule] } }), /reserved/);
   }
   for (const media of [[audio, audio], [{ ...audio, prefix: 'resource' }], [{ ...audio, view: 'missing' }],

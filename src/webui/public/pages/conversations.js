@@ -98,12 +98,6 @@ function composerAccounts(onboarding) {
       account: { platform: composer.platform, accountId: composer.accountId },
       settings: { defaultRoom: composer.defaultRoom, defaultSenderName: composer.defaultSenderName }, composer });
   }
-  // Older Local Chat manifests do not declare the composer protocol.
-  for (const item of onboarding?.localChatInstances ?? []) {
-    if (!item.enabled || !item.accountId || onboarding.composers?.some(c => c.instanceId === item.instanceId)) continue;
-    const instance = buildLocalChatInstance(onboarding, item.instanceId);
-    if (instance) add(instance);
-  }
   return [...accounts.values()].filter(Boolean);
 }
 

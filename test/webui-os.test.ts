@@ -8,14 +8,14 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
-import { validateAppManifest } from '../src/app-manifest.js';
+import { loadAppManifestFromDir, validateAppManifest } from '../src/app-manifest.js';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
 import { installPackagedApp } from './packaged-apps.js';
 import { packageCatalogText } from './package-catalog.js';
 import { runCli } from '../src/cli.js';
 import { Monitor } from '../src/monitor.js';
 import { WebUi } from '../src/webui/server.js';
-import { AppManager } from '../src/app-manager.js';
+import { appComposerBinding, AppManager } from '../src/app-manager.js';
 import { AppRegistry } from '../src/app-registry.js';
 import { AppHost } from '../src/app-host.js';
 import { createBuiltinAppRegistrations } from '../src/apps/index.js';
@@ -82,12 +82,17 @@ function installSyntheticLocalChat(dir: string, mode: 'runnable' | 'poison' = 'r
         manageCommand: 'view',
       },
     ],
-    defaults: { defaultRoom: 'main', defaultSenderName: 'Operator' },
+    contributes: { composer: {
+      protocol: 'social-chat-v1', view: 'messages', groups: true, imageUploads: false, xray: true,
+      bindings: { room: 'defaultRoom', senderId: 'defaultSenderId', senderName: 'defaultSenderName' },
+    } },
+    defaults: { defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: 'Operator' },
     configSchema: {
       type: 'object',
       additionalProperties: false,
       properties: {
         defaultRoom: { type: 'string' },
+        defaultSenderId: { type: 'string' },
         defaultSenderName: { type: 'string' },
       },
     },
@@ -121,7 +126,8 @@ function installSyntheticLocalChat(dir: string, mode: 'runnable' | 'poison' = 'r
         const list = getMessages();
         list.unshift(msg);
         ctx.storage.set('messages', list);
-        return { ok: true, messageId: msg.id, roomId, senderId, senderName, receivedArgs: args };
+        const conversation = ['local', ctx.account.accountId, args.roomType, roomId].join(':');
+        return { ok: true, messageId: msg.id, conversation, roomId, roomType: args.roomType, receivedArgs: args };
       });
       ctx.manage('view', args => {
         const roomId = typeof args.roomId === 'string' && args.roomId ? args.roomId : undefined;
@@ -397,25 +403,27 @@ test('GET /api/apps/:instanceId/view/:viewId validates static views, rejects non
   return base;
 }));
 
-test('POST /api/apps/:instanceId/local-chat enforces auth/origin/app type/enabled state and forwards social messages (ADR-0003)', () => withOsWebUi(async ({ call, configPath }) => {
+test('POST /api/apps/:instanceId/composer enforces auth/origin/app type/enabled state and forwards social messages (ADR-0003)', () => withOsWebUi(async ({ call, configPath, dir }) => {
+  const binding = appComposerBinding(loadConfig(configPath), 'local_main', loadAppManifestFromDir(join(dir, 'apps', 'local-chat'), 'local-chat'));
+  const target = { binding, roomId: 'main', roomType: 'private' };
   // 1. Auth, Origin, Content-Type enforcement
-  assert.equal((await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'Hi' }, headers: { Authorization: '' } })).status, 401);
-  assert.equal((await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'Hi' }, headers: { Origin: 'http://attacker.example' } })).status, 403);
-  assert.equal((await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'Hi' }, headers: { 'Content-Type': 'text/plain' } })).status, 415);
+  assert.equal((await call('/api/apps/local_main/composer', { method: 'POST', body: { text: 'Hi' }, headers: { Authorization: '' } })).status, 401);
+  assert.equal((await call('/api/apps/local_main/composer', { method: 'POST', body: { text: 'Hi' }, headers: { Origin: 'http://attacker.example' } })).status, 403);
+  assert.equal((await call('/api/apps/local_main/composer', { method: 'POST', body: { text: 'Hi' }, headers: { 'Content-Type': 'text/plain' } })).status, 415);
 
   // 2. Rejects unknown, non-local-chat, and disabled instances
-  assert.equal((await call('/api/apps/missing_inst/local-chat', { method: 'POST', body: { text: 'Hi' } })).status, 404);
-  assert.equal((await call('/api/apps/workspace/local-chat', { method: 'POST', body: { text: 'Hi' } })).status, 400);
-  assert.equal((await call('/api/apps/local_off/local-chat', { method: 'POST', body: { text: 'Hi' } })).status, 409);
+  assert.equal((await call('/api/apps/missing_inst/composer', { method: 'POST', body: { text: 'Hi' } })).status, 404);
+  assert.equal((await call('/api/apps/workspace/composer', { method: 'POST', body: { text: 'Hi' } })).status, 400);
+  assert.equal((await call('/api/apps/local_off/composer', { method: 'POST', body: { text: 'Hi' } })).status, 409);
 
   // 3. Payload validation
-  assert.equal((await call('/api/apps/local_main/local-chat', { method: 'POST', body: {} })).status, 400);
-  assert.equal((await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: '   ' } })).status, 400);
-  assert.equal((await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'a'.repeat(4001) } })).status, 400);
-  assert.equal((await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'Hi', roomId: 'bad\nroom' } })).status, 400);
+  assert.equal((await call('/api/apps/local_main/composer', { method: 'POST', body: target })).status, 400);
+  assert.equal((await call('/api/apps/local_main/composer', { method: 'POST', body: { ...target, text: '   ' } })).status, 400);
+  assert.equal((await call('/api/apps/local_main/composer', { method: 'POST', body: { ...target, text: 'a'.repeat(4001) } })).status, 400);
+  assert.equal((await call('/api/apps/local_main/composer', { method: 'POST', body: { ...target, text: 'Hi', roomId: 'bad\nroom' } })).status, 400);
 
   // 4. Offline daemon -> 503 bilingual message
-  const offline = await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'Hello offline' } });
+  const offline = await call('/api/apps/local_main/composer', { method: 'POST', body: { ...target, text: 'Hello offline' } });
   assert.equal(offline.status, 503);
   assert.match(offline.body.error, /offline/i);
   assert.match(offline.body.error, /常驻进程/);
@@ -432,13 +440,19 @@ test('POST /api/apps/:instanceId/local-chat enforces auth/origin/app type/enable
   const brain = { thought, streaming: false, run: async () => {}, review: async () => {}, steer: async () => false, consolidate: async () => {}, cancelCompaction: () => false, cancelThought: () => {}, abort: () => {} };
   const runtime = new LifeRuntime(cfg, store, brain, brain);
   const manager = new AppManager({ config: cfg, registry, host, store });
-  const controlServer = await serveControl(cfg.socket, req => handleControl(store, req, runtime, manager, { config: cfg, configPath }));
+  const requests: string[][] = [];
+  const controlServer = await serveControl(cfg.socket, req => {
+    requests.push([...req.args]);
+    return handleControl(store, req, runtime, manager, { config: cfg, configPath });
+  });
 
   try {
     await manager.start();
-    const sent = await call('/api/apps/local_main/local-chat', {
+    const sent = await call('/api/apps/local_main/composer', {
       method: 'POST',
       body: {
+        binding,
+        roomType: 'private',
         text: 'Good evening, how is the rain?',
         roomId: 'tea_room',
         senderId: 'alice',
@@ -447,12 +461,12 @@ test('POST /api/apps/:instanceId/local-chat enforces auth/origin/app type/enable
       },
     });
     assert.equal(sent.status, 200);
-    assert.equal(sent.body.ok, true);
-    assert.equal(sent.body.roomId, 'tea_room');
-    assert.equal(sent.body.senderId, 'alice');
-    assert.equal(sent.body.senderName, 'Alice');
-    assert.deepEqual(sent.body.receivedArgs, {
+    assert.deepEqual(sent.body, {
+      ok: true, messageId: 'lc-1', conversation: 'local:main:private:tea_room', roomId: 'tea_room', roomType: 'private',
+    });
+    assert.deepEqual(JSON.parse(requests.find(args => args.includes('send'))!.at(-1)!), {
       text: 'Good evening, how is the rain?',
+      roomType: 'private',
       roomId: 'tea_room',
       senderId: 'alice',
       senderName: 'Alice',
@@ -761,12 +775,9 @@ test('AppsPage, WorkbenchPage, BackupsPage, and Overview render OS categories, c
       lcViewBtn.click();
       await waitUntil(() => Boolean(root.querySelector('.local-chat-composer')), `${lang}: local-chat composer rendered`);
       assert.ok(!root.innerHTML.includes('ADR-'), `${lang}: zero user-visible ADR codes in modal`);
-      // Both starter room pills (main and lounge) and collapsed dual-room walkthrough render immediately.
+      // The declared default room renders immediately.
       const pillTexts = [...root.querySelectorAll('.kind-pill')].map((el: any) => el.textContent.trim());
-      assert.ok(pillTexts.includes('main') && pillTexts.includes('lounge'), `${lang}: starter two-room pills rendered`);
-      assert.ok(root.querySelector('.local-chat-guide'), `${lang}: dual-room walkthrough rendered`);
-      assert.match(root.querySelector('.local-chat-guide')!.textContent!,
-        lang === 'zh' ? /@TA.*优先.*是否回复/ : /mentions.*priority.*whether to reply/i);
+      assert.ok(pillTexts.includes('main'), `${lang}: default room pill rendered`);
 
       // Compose and send a local social message via the modal composer -> refreshes declarative view!
       const msgBox = root.querySelector('.local-chat-composer textarea') as any;
@@ -976,20 +987,19 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
     recordedRequests.push([...req.args]);
     if (req.args[0] === 'apps' && req.args[1] === 'manage') {
       const rest = req.args.slice(2);
-      while (rest[0] === '--read-only' || rest[0] === '--expect-app') {
+      let expectedApp: string | undefined;
+      while (rest[0] === '--read-only' || rest[0] === '--expect-app' || rest[0] === '--expect-composer') {
         const flag = rest.shift();
-        if (flag === '--expect-app') {
-          const expectedApp = rest.shift();
-          const instIdx = rest[0] === '--read-only' ? 1 : 0;
-          const targetInst = rest[instIdx];
-          if (targetInst === 'slot_a' && expectedApp !== 'other-app') {
-            throw new Error(`App instance "slot_a" is running as "other-app", which does not match expected app "${expectedApp}". Reload or restart the daemon before retrying.`);
-          }
-          if (targetInst === 'missing_inst') {
-            throw new Error(`App instance "missing_inst" is unavailable for management.`);
-          }
-        }
+        if (flag === '--expect-app') expectedApp = rest.shift();
+        if (flag === '--expect-composer') rest.shift();
       }
+      if (rest[0] === 'slot_a' && expectedApp && expectedApp !== 'other-app') {
+        throw new Error(`App instance "slot_a" is running as "other-app", which does not match expected app "${expectedApp}". Reload or restart the daemon before retrying.`);
+      }
+      if (rest[0] === 'missing_inst' && expectedApp) {
+        throw new Error(`App instance "missing_inst" is unavailable for management.`);
+      }
+      if (rest[1] === 'send') return { ok: true, messageId: 'm1', conversation: 'local:main:private:main', roomId: 'main', roomType: 'private' };
       return { items: [], total: 0, echoedArgs: req.args };
     }
     if (req.args[0] === 'health') {
@@ -1060,19 +1070,29 @@ test('GET /api/apps/:instanceId/view/:viewId enforces read-only manageCommand an
     assert.match(reboundView.body.error, /常驻进程/);
     assert.equal(recordedRequests.length, 1);
 
-    recordedRequests.length = 0;
-    const reboundSend = await call('/api/apps/slot_a/local-chat', { method: 'POST', body: { text: 'hello' } });
+    // A composer write needs a configuration that loads, without the deliberately invalid Apps.
+    const valid = JSON.parse(readFileSync(configPath, 'utf8'));
+    for (const id of ['bad_send', 'bad_update', 'bad_delete']) delete valid.apps[id];
+    writeFileSync(configPath, JSON.stringify(valid));
+    const composerWrite = async (instanceId: string) => {
+      const { instances } = (await call('/api/apps')).body;
+      const { binding } = instances.find((item: { instanceId: string }) => item.instanceId === instanceId).composer;
+      recordedRequests.length = 0;
+      return { method: 'POST', body: { binding, roomId: 'main', roomType: 'private', text: 'hello' } };
+    };
+    const reboundSend = await call('/api/apps/slot_a/composer', await composerWrite('slot_a'));
     assert.equal(reboundSend.status, 409);
     assert.match(reboundSend.body.error, /other-app/);
     assert.match(reboundSend.body.error, /local-chat/);
     assert.match(reboundSend.body.error, /常驻进程/);
     assert.equal(recordedRequests.length, 1);
 
-    // 4. POST /api/apps/:instanceId/local-chat forwards --expect-app without --read-only
-    recordedRequests.length = 0;
-    const okSend = await call('/api/apps/local_main/local-chat', { method: 'POST', body: { text: 'hello' } });
+    // 4. POST /api/apps/:instanceId/composer forwards --expect-app without --read-only
+    const write = await composerWrite('local_main');
+    const okSend = await call('/api/apps/local_main/composer', write);
     assert.equal(okSend.status, 200);
-    assert.deepEqual(okSend.body.echoedArgs, ['apps', 'manage', '--expect-app', 'local-chat', 'local_main', 'send', JSON.stringify({ text: 'hello' })]);
+    assert.deepEqual(recordedRequests, [['apps', 'manage', '--expect-app', 'local-chat', '--expect-composer', write.body.binding,
+      'local_main', 'send', JSON.stringify({ text: 'hello', roomType: 'private', roomId: 'main' })]]);
 
     // 5. GET /api/health merges deduplicated liveHealth.warnings alongside liveHealth.apps
     const health = await call('/api/health');

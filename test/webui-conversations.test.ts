@@ -11,13 +11,16 @@ import { NowPage } from '../src/webui/public/pages/now.js';
 import { Overview } from '../src/webui/public/pages/overview.js';
 
 const live = { connected: true, status: {}, items: [] };
+const localComposer = (instanceId: string, accountId: string) => ({ appId: 'local-chat', instanceId, accountId, platform: 'local',
+  binding: instanceId + '-binding', view: 'messages', groups: true, imageUploads: true, xray: true,
+  defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: '' });
 const overview = {
   config: { valid: true, hash: 'cfg' }, daemon: { running: true, changed: [] }, identityName: 'Fixture',
   databaseId: 'db',
   status: { ready: true, paused: false }, activity: {}, counts: {},
   onboarding: { localChatInstalled: true, localChatInstances: [
     { instanceId: 'home', accountId: 'owner', enabled: true, defaultRoom: 'main' },
-  ], configExists: true, personaExists: true, configValid: true, modelReady: true, hasEnabledChat: true, hasEvents: true },
+  ], composers: [localComposer('home', 'owner')] as Record<string, unknown>[], configExists: true, personaExists: true, configValid: true, modelReady: true, hasEnabledChat: true, hasEvents: true },
 };
 const room = {
   key: 'opaque/a + b', conversationRef: 'local:owner:private:main', platform: 'local', accountId: 'owner',
@@ -179,13 +182,14 @@ for (const cause of ['database', 'config', 'directory revision', 'account', 'roo
     await type('Prior binding');
     const next = structuredClone(overview);
     const instance = next.onboarding.localChatInstances[0]!;
+    const composer = next.onboarding.composers[0] as ReturnType<typeof localComposer>;
     await chat(overview, live, true);
     if (cause === 'database') next.databaseId = 'replaced';
     if (cause === 'config') next.config.hash = 'new';
     if (cause === 'directory revision') revision = 'restored';
-    if (cause === 'account') instance.accountId = target.accountId = 'new';
-    if (cause === 'room') instance.defaultRoom = target.roomId = 'new';
-    if (cause === 'instance') instance.instanceId = target.instanceId = 'new';
+    if (cause === 'account') instance.accountId = composer.accountId = target.accountId = 'new';
+    if (cause === 'room') instance.defaultRoom = composer.defaultRoom = target.roomId = 'new';
+    if (cause === 'instance') instance.instanceId = composer.instanceId = target.instanceId = 'new';
     if (cause === 'revocation') {
       target.readOnly = true;
       await chat();
@@ -222,7 +226,7 @@ test('a late matching receipt clears only the dispatched draft even if the poll 
     await setImmediate();
   });
   assert.equal(root.querySelector<HTMLTextAreaElement>('textarea')?.value, '');
-  assert.deepEqual(writes, ['/api/apps/home/local-chat']);
+  assert.deepEqual(writes, ['/api/apps/home/composer']);
 });
 
 test('conversation keys stay opaque, a mismatched response cannot open a composer or expose history, and a new app is read-only', async t => {
@@ -294,7 +298,8 @@ test('a new group uses the selected local account and opens only its returned ke
     if (path.startsWith('/api/conversations/new-key/messages')) return Response.json({ revision: 'r', conversation: group, items: [] });
     return Response.json(history);
   });
-  const setup = { ...overview.onboarding, localChatInstances: [...overview.onboarding.localChatInstances, second] };
+  const setup = { ...overview.onboarding, localChatInstances: [...overview.onboarding.localChatInstances, second],
+    composers: [...overview.onboarding.composers, localComposer('studio', 'work')] };
   await chat({ ...overview, onboarding: setup });
   await click('.new-group-toggle');
   const form = root.querySelector('form.new-local-group')!;
@@ -311,7 +316,7 @@ test('a new group uses the selected local account and opens only its returned ke
     await setImmediate();
   });
   await act(() => setImmediate());
-  assert.deepEqual(writes, [['/api/apps/studio/local-chat/groups', { accountId: 'work', title: 'Book club' }]]);
+  assert.deepEqual(writes, [['/api/apps/studio/composer/groups', { binding: 'studio-binding', accountId: 'work', title: 'Book club' }]]);
   assert.equal(root.querySelector('.thread-head h2')?.textContent, group.displayName);
   await act(() => setImmediate());
   assert.ok(root.querySelector('.thread-dock .local-chat-speakers'));
@@ -427,7 +432,7 @@ for (const result of ['revoked', 'unconfirmed', 'wrong target']) {
       assert.deepEqual(writes, []);
       assert.equal(root.querySelector('.conversation-row, .thread-dock, .thread-stream'), null);
     } else {
-      assert.deepEqual(writes, ['/api/apps/home/local-chat']);
+      assert.deepEqual(writes, ['/api/apps/home/composer']);
       assert.equal(textarea.value, 'Draft');
       assert.match(root.textContent!, /Delivery is unconfirmed/);
     }

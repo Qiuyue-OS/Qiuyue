@@ -8,6 +8,9 @@ export function appViewHref(instanceId, viewId) {
   return `#/apps/library/${encodeURIComponent(instanceId)}:${encodeURIComponent(viewId)}`;
 }
 
+// A prefilled account default counts as an operator override, which would shadow a declared settings alias.
+export const initialTokenEnv = traits => traits?.credential ? '' : traits?.account?.defaultTokenEnv ?? '';
+
 export function externalServiceHint(category = '', management = undefined) {
   const hint = management?.serviceHint;
   if (hint) return t(hint.en, hint.zh);
@@ -187,10 +190,11 @@ export function buildLocalChatInstance(onboarding, instanceId) {
   const primary = onboarding?.localChatInstalled
     ? (onboarding.localChatInstances?.find(inst => inst.enabled && (instanceId == null || inst.instanceId === instanceId)) ?? null)
     : null;
-  if (!primary) return null;
+  const composer = primary && onboarding.composers?.find(c => c.appId === 'local-chat' && c.instanceId === primary.instanceId && c.accountId === primary.accountId);
+  if (!composer) return null;
   return {
     instanceId: primary.instanceId,
-    composer: onboarding.composers?.find(c => c.appId === 'local-chat' && c.instanceId === primary.instanceId && c.accountId === primary.accountId),
+    composer,
     appId: 'local-chat',
     name: t('Local Chat', '本地对话'),
     category: 'chat',

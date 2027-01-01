@@ -186,7 +186,7 @@ test('guardedFetch and fetchImage enforce permissions.network on every redirect 
   );
 });
 
-test('permissions.history = "self" isolates events, conversations, and legacySetting across instances while preserving omitted permissions', async t => {
+test('permissions.history = "self" isolates events and conversations across instances while preserving omitted permissions', async t => {
   const dir = makeTempDir(t);
   const store = new Store(':memory:');
   t.after(() => store.close());
@@ -309,29 +309,10 @@ test('permissions.history = "self" isolates events, conversations, and legacySet
   assert.equal(ctxSingleton.history.messageById('chat:100:group:g1', '101'), undefined);
   assert.equal(ctxSingleton.history.latestMessageId('chat:100:group:g1'), undefined);
 
-  // legacySetting scoping
-  store.setSetting('app:chat_a:own', { v: 1 });
-  store.setSetting('adapter:chat:100:legacy', { v: 2 });
-  store.setSetting('app:chat_b:secret', { v: 3 });
-  store.setSetting('app:chat_a_extra:secret', { v: 4 });
-  store.setSetting('global_secret', { v: 5 });
-  store.setSetting('app:note_s:own', { v: 6 });
-
-  assert.deepEqual(ctxA.history.legacySetting('app:chat_a:own'), { v: 1 });
-  assert.deepEqual(ctxA.history.legacySetting('adapter:chat:100:legacy'), { v: 2 });
-  assert.throws(() => ctxA.history.legacySetting('app:chat_b:secret'), /Permission denied.*history = "self"/);
-  assert.throws(() => ctxA.history.legacySetting('app:chat_a_extra:secret'), /Permission denied.*history = "self"/);
-  assert.throws(() => ctxA.history.legacySetting('global_secret'), /Permission denied.*history = "self"/);
-
-  assert.deepEqual(ctxSingleton.history.legacySetting('app:note_s:own'), { v: 6 });
-  assert.throws(() => ctxSingleton.history.legacySetting('adapter:chat:100:legacy'), /Permission denied.*history = "self"/);
-  assert.throws(() => ctxSingleton.history.legacySetting('global_secret'), /Permission denied.*history = "self"/);
-
-  // Omitted permissions remains completely unchanged for legacy apps.
+  // Omitted permissions keep unrestricted history.
   assert.equal(ctxLegacy.history.event(evA.id)?.text, 'hello from A');
   assert.equal(ctxLegacy.history.event(evB.id)?.text, 'hello from B');
   assert.equal(ctxLegacy.history.messageById('chat:200:group:g2', '202')?.text, 'hello from B');
-  assert.deepEqual(ctxLegacy.history.legacySetting('global_secret'), { v: 5 });
 });
 
 test('VIEW_MANAGE_COMMAND_PATTERN restricts manifest views[].manageCommand to read-only view/read commands', () => {

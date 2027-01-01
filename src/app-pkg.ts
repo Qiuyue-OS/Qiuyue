@@ -120,7 +120,7 @@ export interface InstalledAppPackageInfo {
   /**
    * `true` when tracked in `.qiuyue-apps.lock.json` and the current directory SHA-256 matches `lock.integrity`;
    * `false` when tracked and tampered/mismatched/symlinked;
-   * `null` when no lockfile entry exists (untracked / pre-lockfile install).
+   * `null` when no lockfile entry exists (an untracked install).
    */
   readonly integrityOk: boolean | null;
   readonly currentIntegrity?: string;
@@ -188,8 +188,8 @@ export interface RemoveAppPackageResult {
   readonly id: string;
   readonly removedDir: string;
   readonly removedLockEntry: boolean;
-  /** All configured instances referencing this app, including disabled ones (name retained for compatibility). */
-  readonly activeInstances: string[];
+  /** All configured instances referencing this app, including disabled ones. */
+  readonly referencedInstances: string[];
 }
 
 export interface UpgradeAppPackagesOptions extends InstallAppPackageOptions {
@@ -1499,10 +1499,10 @@ export function removeAppPackage(
   }
 
   const appsMap = options.configuredApps ?? parsedConfigApps;
-  const activeInstances = appsMap ? findReferencedInstancesForApp(appId, appsMap) : [];
-  if (activeInstances.length > 0 && !options.force) {
+  const referencedInstances = appsMap ? findReferencedInstancesForApp(appId, appsMap) : [];
+  if (referencedInstances.length > 0 && !options.force) {
     throw new Error(
-      `Refusing to remove app "${appId}": still referenced by instance(s) ${activeInstances.join(', ')} in config.json. Remove those entries from config.json first (even disabled instances must resolve an installed app at startup), or pass force: true.`,
+      `Refusing to remove app "${appId}": still referenced by instance(s) ${referencedInstances.join(', ')} in config.json. Remove those entries from config.json first (even disabled instances must resolve an installed app at startup), or pass force: true.`,
     );
   }
 
@@ -1524,14 +1524,13 @@ export function removeAppPackage(
     id: appId,
     removedDir: targetDir,
     removedLockEntry,
-    activeInstances,
+    referencedInstances,
   };
 }
 
 /**
  * Upgrade specific installed Apps or `'all'` installed Apps by re-installing from each App's
- * recorded source in `.qiuyue-apps.lock.json` (falling back to first-party `packages/<id>/`
- * for pre-lockfile installations).
+ * recorded source in `.qiuyue-apps.lock.json`. An App without a recorded source is skipped.
  */
 export async function upgradeAppPackages(
   targets: 'all' | string | readonly string[],
@@ -1584,23 +1583,9 @@ export async function upgradeAppPackages(
       continue;
     }
 
-    const lockEntry = lockfile.apps[id];
-    const bundledDir = bundledAppsDirForRoot(repoRoot, options.bundledAppsDir);
-    let upgradeSource: string | undefined;
-    if (lockEntry) {
-      upgradeSource = lockEntry.source.ref;
-    } else if (
-      (bundledDir && existsSync(join(bundledDir, id, 'app.json')))
-      || existsSync(join(repoRoot, 'packages', id, 'app.json'))
-    ) {
-      upgradeSource = id;
-    }
-
+    const upgradeSource = lockfile.apps[id]?.source.ref;
     if (!upgradeSource) {
-      skipped.push({
-        id,
-        reason: `No source recorded in ${APPS_LOCKFILE_NAME} and no first-party package found at packages/${id}.`,
-      });
+      skipped.push({ id, reason: `No source recorded in ${APPS_LOCKFILE_NAME}.` });
       continue;
     }
 

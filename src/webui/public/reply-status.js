@@ -150,7 +150,7 @@ function collectRuns(live) {
       summary: lastRun.summary ?? existing?.summary,
     });
   }
-  // On older displays, only the settled X-Ray identifies the decision.
+  // Display run items carry no outcome; the settled X-Ray identifies the decision.
   for (const card of thoughtXrayRuns(items)) {
     const run = byId.get(card.runId);
     if (run) run.outcome ??= card.outcome;
@@ -158,17 +158,14 @@ function collectRuns(live) {
   return [...byId.values()].sort((a, b) => b.at - a.at);
 }
 
-function latestErrorTrace(live, run, latestRun) {
+function latestErrorTrace(live, run) {
   const items = Array.isArray(live?.items) ? live.items : [];
   let latest = null;
   for (const item of items) {
     if (item?.type !== 'system' || !ERROR_TRACE_NAMES.has(item.title)) continue;
     if (run) {
       if (run.state !== 'error' || item.title !== 'thought_error') continue;
-      // Older daemons only identify the most recent failure by its position after the run.
-      if (item.runId) {
-        if (item.runId !== run.runId) continue;
-      } else if (run !== latestRun || item.at < run.at) continue;
+      if (item.runId !== run.runId) continue;
     }
     if (!latest || Number(item.at ?? 0) >= Number(latest.at ?? 0)) latest = item;
   }
@@ -270,7 +267,7 @@ export function computeOverallReplyStatus({ overview, live, now = Date.now() } =
         kind: 'error',
         tone: 'bad',
         label: t('Error occurred', '出错了'),
-        detail: parseErrorText(latestErrorTrace(live, lastDone, runs[0])) || lastDone.summary || t('The latest thought ended with an error.', '最近一轮思考因错误结束。'),
+        detail: parseErrorText(latestErrorTrace(live, lastDone)) || lastDone.summary || t('The latest thought ended with an error.', '最近一轮思考因错误结束。'),
       };
     }
     if (lastDone.state === 'unknown') {
@@ -535,7 +532,7 @@ export function computeRoomReplyStatus({
           kind: 'error',
           tone: 'bad',
           label: t('Error occurred', '出错了'),
-          detail: parseErrorText(latestErrorTrace(live, matchingRun, runs[0])) || matchingRun.summary || t('Failed while handling this message.', '处理消息时出错。'),
+          detail: parseErrorText(latestErrorTrace(live, matchingRun)) || matchingRun.summary || t('Failed while handling this message.', '处理消息时出错。'),
         };
       }
       if (matchingRun.state === 'unknown') {

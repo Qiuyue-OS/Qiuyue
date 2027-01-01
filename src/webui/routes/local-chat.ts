@@ -6,7 +6,7 @@ import { lstatSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { setPrivateMode } from '../../platform-io.js';
 import { extname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { chatComposer, DEFAULT_LOCAL_CHAT_APP_ID } from '../../chat-composer.js';
+import { DEFAULT_LOCAL_CHAT_APP_ID } from '../../chat-composer.js';
 import { appComposerBinding, appInstanceBinding } from '../../app-manager.js';
 import { readResourcePreview } from '../../store/resource-works.js';
 import { chatMediaReference, imageToken as LOCAL_IMAGE_TOKEN } from '../public/media-reference.js';
@@ -81,8 +81,8 @@ export function registerLocalChat(routes: Routes, ctx: LocalChatContext) {
   const { resolveStaticInstance, readDescriptorViaDaemon, rethrowManageConflict } = ctx.views;
   const localChat = (encodedId: string, generic = false) => {
     const { instanceId, entry, enabled, raw, config, registry } = resolveStaticInstance(decoded(encodedId));
-    const composer = generic ? entry.manifest.contributes?.composer
-      : entry.id === DEFAULT_LOCAL_CHAT_APP_ID && chatComposer(entry.id, entry.manifest);
+    // Private Life chat and its media URLs address Local Chat only.
+    const composer = (generic || entry.id === DEFAULT_LOCAL_CHAT_APP_ID) && entry.manifest.contributes?.composer;
     if (!composer) throw new HttpError(400, 'This App does not support the requested chat interface.');
     if (!enabled) {
       throw new HttpError(409, `Chat instance "${instanceId}" is disabled.`);
@@ -103,8 +103,8 @@ export function registerLocalChat(routes: Routes, ctx: LocalChatContext) {
     return { ...chat, guard: ['--expect-composer', expected] };
   };
 
-  const createGroup = async ({ params, body }: Parameters<Handler>[0], generic = false) => {
-    const { instanceId, entry, config, composer, guard } = target(params[0]!, body, generic);
+  const createGroup = async ({ params, body }: Parameters<Handler>[0]) => {
+    const { instanceId, entry, config, composer, guard } = target(params[0]!, body, true);
     if (!composer.groups) throw new HttpError(400, 'This chat does not support groups.');
     const accountId = config?.apps[instanceId]?.accountId;
     if (!isPlainObject(body)) throw new HttpError(400, 'Request body must be a JSON object.');
@@ -114,8 +114,7 @@ export function registerLocalChat(routes: Routes, ctx: LocalChatContext) {
     if (!config || !platform || !accountId || accountId !== body.accountId) throw new HttpError(409, 'Chat account changed.');
     try {
       const result = await ctx.callDaemon({
-        args: ['apps', 'manage', '--expect-app', entry.id, ...(generic ? guard : ['--expect-binding', appInstanceBinding(config, instanceId)]),
-          instanceId, 'create_group', JSON.stringify({ title })],
+        args: ['apps', 'manage', '--expect-app', entry.id, ...guard, instanceId, 'create_group', JSON.stringify({ title })],
       });
       if (!isPlainObject(result) || typeof result.roomId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(result.roomId)) {
         throw new HttpError(502, 'Invalid chat group.');
@@ -130,8 +129,8 @@ export function registerLocalChat(routes: Routes, ctx: LocalChatContext) {
     }
   };
 
-  const stage = ({ params, body }: Parameters<Handler>[0], generic = false) => {
-    const { root, instanceId, composer } = target(params[0]!, body, generic);
+  const stage = ({ params, body }: Parameters<Handler>[0]) => {
+    const { root, instanceId, composer } = target(params[0]!, body, true);
     if (!composer.imageUploads) throw new HttpError(400, 'This chat does not support image uploads.');
     return stageLocalImage(root, instanceId, body);
   };
@@ -266,13 +265,8 @@ export function registerLocalChat(routes: Routes, ctx: LocalChatContext) {
   };
 
   routes.on('POST', '/api/apps/:instanceId/composer', request => sendLocalChat(request, undefined, true));
-  routes.on('POST', '/api/apps/:instanceId/composer/groups', request => createGroup(request, true));
-  routes.on('POST', '/api/apps/:instanceId/composer/uploads', request => stage(request, true));
-  // Existing bookmarks, operator clients and limited paired sessions are
-  // bound to Local Chat. They cannot address another composer.
-  routes.on('POST', '/api/apps/:instanceId/local-chat', sendLocalChat);
-  routes.on('POST', '/api/apps/:instanceId/local-chat/groups', createGroup);
-  routes.on('POST', '/api/apps/:instanceId/local-chat/uploads', stage);
+  routes.on('POST', '/api/apps/:instanceId/composer/groups', createGroup);
+  routes.on('POST', '/api/apps/:instanceId/composer/uploads', stage);
 
   return { sendLocalChat, stage: (id: string, data: unknown) => stageLocalImage(localChat(id).root, id, data) };
 }

@@ -272,6 +272,8 @@ test('the Local Chat modal X-Ray clears cards and memory details on daemon and S
     if (url === '/api/apps') return Response.json({ daemonRunning: true, instances: [{
       instanceId: 'local_desk', appId: 'local-chat', name: 'Local Chat', enabled: true, state: 'running',
       views: [{ id: 'messages', title: 'Messages', layout: 'list' }],
+      composer: { binding: 'desk-binding', platform: 'local', view: 'messages', groups: true, imageUploads: true, xray: true,
+        defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: '' },
     }] });
     if (url.startsWith('/api/memory/')) return Response.json({ sources: [], memory: { id: 'm1', kind: 'note', title: 'Private detail', content: 'Details' } });
     if (url.includes('/view/messages')) return Response.json({ data: { items: [{ id: 'e1', title: historyTitle }] } });

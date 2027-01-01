@@ -7,8 +7,7 @@ import type { AppMediaDescriptor } from '@qiuyue-os/app-sdk';
 import type { AppRegistry } from '../app-registry.js';
 import { createConfigAppRegistry, type Config } from '../config.js';
 import { DEFAULT_LOCAL_CHAT_APP_ID } from '../chat-composer.js';
-import { legacyVoice } from '../app-manifest.js';
-import { legacyMediaRules, type ChatMediaRules } from './public/media-reference.js';
+import type { ChatMediaRules } from './public/media-reference.js';
 import { readSetting } from '../store/queries.js';
 import { isRealDirectoryPath, readVerifiedRegularFile } from './fs-guards.js';
 
@@ -117,8 +116,6 @@ export function chatMediaBindings(config: Config, instanceId: string, registry: 
   if (manifest) for (const item of manifest.contributes?.media ?? []) {
     if (item.kind === 'upload') rules.upload.push(item.prefix);
   }
-  // Keep old profiles readable without granting new Apps these prefixes.
-  if (local && !rules.upload.length) rules.upload.push(...legacyMediaRules.upload);
   const enabled = new Map(Object.entries(config.apps).filter(([, value]) => value.enabled).map(([id, value]) => [id, value.app]));
   for (const entry of registry.list()) {
     if (!entry.traits.multiInstance && entry.manifest.defaultEnabled && !Object.hasOwn(config.apps, entry.id)) {
@@ -134,9 +131,7 @@ export function chatMediaBindings(config: Config, instanceId: string, registry: 
     if (!INSTANCE_PATH_ID_RE.test(id)) continue;
     const entry = registry.get(producer);
     if (!entry || entry.catalogError) continue;
-    const declared = entry.manifest.contributes?.media;
-    const references = declared ?? (entry.id === legacyVoice.appId ? [legacyVoice.rule] : []);
-    for (const reference of references) {
+    for (const reference of entry.manifest.contributes?.media ?? []) {
       if (reference.kind !== 'audio') continue;
       const { prefix, view, offlineIndex } = reference;
       const owners = producers.get(prefix) ?? [];

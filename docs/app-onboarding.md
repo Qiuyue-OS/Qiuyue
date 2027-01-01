@@ -183,8 +183,8 @@ also display the stored values.
 
 To catch missing text in an App's tests, check the validated manifest with
 the SDK. The check returns dotted field paths for missing titles, missing
-Chinese help, or unlabeled string choices. It skips retired fields marked
-both `deprecated` and `readOnly`. Translation coverage is optional at install time.
+Chinese help, or unlabeled string choices. Translation coverage is optional at
+install time.
 
 ```ts
 import assert from 'node:assert/strict';

@@ -14,6 +14,8 @@ import { Overview } from '../src/webui/public/pages/overview.js';
 const instance = {
   appId: 'local-chat', instanceId: 'local_main',
   views: [{ id: 'messages', title: 'Messages', layout: 'list' }],
+  composer: { binding: 'desk-binding', platform: 'local', view: 'messages', groups: true, imageUploads: true, xray: true,
+    defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: '' },
 };
 const incoming = {
   id: 'e:1', type: 'environment', eventKind: 'message', source: 'local:default:private:main',
@@ -382,7 +384,7 @@ test('local chat shows turn limits from the live run or a retained X-Ray without
 test('a chat send waits for the matching server event and stays acknowledged after eviction', async t => {
   const { root, show } = mount(t);
   const sent = { messageId: 'm-new', roomId: 'main', conversation: incoming.source };
-  t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('/local-chat')
+  t.mock.method(globalThis, 'fetch', async (url: string) => url.endsWith('/composer')
     ? Response.json(sent)
     : Response.json({ data: { items: [] } }));
   const chat = (items: unknown[]) => show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${{ ...live, items }} />`);
@@ -409,15 +411,19 @@ test('a chat send waits for the matching server event and stays acknowledged aft
 });
 test('switching Local Chat rooms restores only the draft for that room, and closing can be cancelled', async t => {
   const { root, show } = mount(t);
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { items: [] } }));
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { items: [], rooms: ['main', 'lounge'] } }));
   let closed = 0;
   await show(html`<${AppViewModal} instance=${instance} overview=${overview} live=${live} onClose=${() => { closed++; }} />`);
   const field = () => root.querySelector<HTMLTextAreaElement>('.local-chat-composer textarea')!;
-  const select = async (name: string) => act(async () => {
-    const room = [...root.querySelectorAll<HTMLButtonElement>('.local-chat-rooms .kind-pill')].find(b => b.textContent?.trim() === name)!;
-    room.click();
-    await setImmediate();
-  });
+  const select = async (name: string) => {
+    await act(async () => {
+      const room = [...root.querySelectorAll<HTMLButtonElement>('.local-chat-rooms .kind-pill')].find(b => b.textContent?.trim() === name)!;
+      room.click();
+      await setImmediate();
+    });
+    // The room list comes with each room's read.
+    await act(() => setImmediate());
+  };
   const type = async (value: string) => act(() => {
     field().value = value;
     field().dispatchEvent(new window.Event('input'));

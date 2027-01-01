@@ -2,15 +2,12 @@
 export const imageToken = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(png|jpe?g|webp|gif)$/i;
 const itemId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-// Pre-contribution packets have no routing metadata.
-export const legacyMediaRules = { route: 'local-chat', upload: ['local-upload'], audio: ['voice'], artwork: ['drawing'] };
-
-export function chatMediaUrl(instanceId, file, rules = legacyMediaRules) {
+export function chatMediaUrl(instanceId, file, rules) {
   const route = rules.route === 'composer' ? 'composer' : 'local-chat';
   return '/api/apps/' + encodeURIComponent(instanceId) + '/' + route + '/media/' + encodeURIComponent(file);
 }
 
-export function chatMediaReference(ref, instanceId, rules = legacyMediaRules) {
+export function chatMediaReference(ref, instanceId, rules) {
   if (typeof ref !== 'string' || ref.length > 200) return;
   const [prefix, value, token, ...tail] = ref.split(':');
   if (tail.length || !/^[a-z][a-z0-9_-]{0,63}$/.test(prefix)) return;

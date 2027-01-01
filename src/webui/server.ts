@@ -97,7 +97,7 @@ const profileIndependent = new Set([
   'GET /api/persona/starters', 'POST /api/persona/import-card', 'POST /api/life/logout',
 ]);
 
-const LOCAL_UPLOAD_ROUTE = /^\/api\/(?:apps\/[^/]+\/(?:local-chat|composer)|life)\/uploads$/;
+const LOCAL_UPLOAD_ROUTE = /^\/api\/(?:apps\/[^/]+\/composer|life)\/uploads$/;
 
 function errorStatus(error: unknown) {
   if (error instanceof RestoreUnavailable) return 503;

@@ -5,7 +5,7 @@ import { Icon } from '../../icons.js';
 import {
   api, Badge, confirmAction, EmptyState, FieldLabel, html, Modal, Toggle, t, time, toast, useMemo, useOperation, useState,
 } from '../../lib.js';
-import { externalServiceHint, accountIdGuidance, categoryLabel, ParticipationLink } from './shared.js';
+import { externalServiceHint, accountIdGuidance, categoryLabel, initialTokenEnv, ParticipationLink } from './shared.js';
 import { PermissionsModal } from './dialog.js';
 
 // A failed module fetch is cached by URL. Retry the form's dependencies
@@ -324,7 +324,7 @@ export function AddInstanceModal({
   const [enabled, setEnabled] = useState(true);
   const account = useAccountDraft();
   const { accountId, setAccountId } = account;
-  const [tokenEnv, setTokenEnv] = useState(() => template?.traits?.account?.defaultTokenEnv ?? '');
+  const [tokenEnv, setTokenEnv] = useState(() => initialTokenEnv(template?.traits));
   const [essentialMode, setEssentialMode] = useState('default');
   const validation = useJsonValidation();
   const [settings, setSettings] = useState(() => structuredClone(template?.manifest?.defaults ?? {}));
@@ -340,7 +340,7 @@ export function AddInstanceModal({
     setSelectedAppId(nextAppId);
     setInstanceId(next ? suggestInstanceId(next.id, takenIds, next.manifest) : '');
     setAccountId('');
-    setTokenEnv(next?.traits?.account?.defaultTokenEnv ?? '');
+    setTokenEnv(initialTokenEnv(next?.traits));
     setEssentialMode('default');
     setSettings(structuredClone(next?.manifest?.defaults ?? {}));
     setError('');

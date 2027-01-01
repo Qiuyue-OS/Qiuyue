@@ -83,7 +83,7 @@ With the collection still declared, the operator can browse saved works even if 
 
 ## Media references
 
-Use `contributes.media` to explain an App's existing chat references to the WebUI. Each rule names a unique local prefix. The host constructs the media links. It reserves `resource` for host resources and keeps `voice` bound to Voice TTS. The following fragment describes a producer of short audio clips.
+Use `contributes.media` to explain an App's existing chat references to the WebUI. Each rule names a unique local prefix. The host constructs the media links. It reserves `resource` for host resources. The following fragment describes a producer of short audio clips.
 
 ```json
 {
@@ -124,7 +124,7 @@ ctx.encodeMedia(asset => ({
 }))
 ```
 
-A path starts at an operation's argument object. Each `*` selects array items. These paths apply to operations of the registering instance. Use the same field consistently across operations. For native and peer dispatch, the host resolves declared slots and calls the receiving App's encoder with the original reference in `asset.ref`. A text field can mention a resource without implying it was sent. Custom tools that use `call.action` supply the stable arguments for the ledger and still implement their own dispatch. Applications without declarations retain legacy media handling for pre-existing reference formats.
+A path starts at an operation's argument object. Each `*` selects array items. These paths apply to operations of the registering instance. Use the same field consistently across operations. For native and peer dispatch, the host resolves declared slots and calls the receiving App's encoder with the original reference in `asset.ref`. A text field can mention a resource without implying it was sent. Custom tools that use `call.action` supply the stable arguments for the ledger and still implement their own dispatch. For an App that declares no paths, the ledger records drawing IDs found in the usual media argument names.
 
 ## Listening for a particular producer
 

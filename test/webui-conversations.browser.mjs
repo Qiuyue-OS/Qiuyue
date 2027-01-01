@@ -64,6 +64,9 @@ async function run(width, lang, colorScheme) {
     onboarding: { configValid: true, ready: true, modelReady: true, configExists: true, personaExists: true, hasEvents: true,
       hasEnabledChat: true, localChatInstalled: true, localChatInstances: [
         { enabled: true, instanceId: 'local_private', accountId: 'desk', defaultRoom: 'main', defaultSenderName: txt('Sky', '云舟') },
+      ], composers: [
+        { appId: 'local-chat', instanceId: 'local_private', accountId: 'desk', platform: 'local', binding: 'fixture-binding', view: 'messages',
+          groups: true, imageUploads: true, xray: true, defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: txt('Sky', '云舟') },
       ] },
   };
   const platforms = [{ platform: 'local', label: 'Local' }, { platform: 'telegram', label: 'Telegram' }];
@@ -95,7 +98,7 @@ async function run(width, lang, colorScheme) {
     ['owner', txt('I will walk over after work.', '下班后我从河边走过来。')],
     ['resident', rooms[0].snippet.text],
   ];
-  const groupPath = '/api/apps/local_private/local-chat/groups';
+  const groupPath = '/api/apps/local_private/composer/groups';
   const groupMessages = [];
   const moments = ['read', 'create', 'diary', 'rest'].map((category, index) => ({
     id: 'private-record-' + index, category, at: now - (index + 1) * 3600000,
@@ -131,8 +134,8 @@ async function run(width, lang, colorScheme) {
           conversationRef: 'local:desk:group:new-group', snippet: null });
         return reply({ key: 'new-room' });
       }
-      if (path === '/api/apps/local_private/local-chat/uploads') return reply({ token: 'local-photo.png' });
-      if (path !== '/api/apps/local_private/local-chat') { failures.push('unexpected write'); return reply({}, 400); }
+      if (path === '/api/apps/local_private/composer/uploads') return reply({ token: 'local-photo.png' });
+      if (path !== '/api/apps/local_private/composer') { failures.push('unexpected write'); return reply({}, 400); }
       if (req.postDataJSON().roomType === 'group') {
         const { senderName, text } = req.postDataJSON();
         groupMessages.push({ id: 'g1', speakerRole: 'peer', at: now, speakerName: senderName, text });
@@ -511,13 +514,13 @@ async function run(width, lang, colorScheme) {
     await dock.locator('.local-chat-speakers button').nth(1).click();
     assert.equal(await page.locator('.local-chat-modal, .thread-nickname').count(), 0);
     assert.equal(await input.inputValue(), '');
-    assert.deepEqual(writes[2], [groupPath, { accountId: 'desk', title: '果园小组' }]);
+    assert.deepEqual(writes[2], [groupPath, { binding: 'fixture-binding', accountId: 'desk', title: '果园小组' }]);
     await capture('group');
     await dock.locator('input[name=addressed]').check();
     await input.fill('Hello');
     await input.press('Enter');
     await page.locator('.conversation-bubble').filter({ hasText: 'Hello' }).waitFor();
-    assert.deepEqual(writes[3][1], { roomId: 'new-group', roomType: 'group', senderId: 'bob', senderName: 'Bob', text: 'Hello', addressed: true });
+    assert.deepEqual(writes[3][1], { binding: 'fixture-binding', roomId: 'new-group', roomType: 'group', senderId: 'bob', senderName: 'Bob', text: 'Hello', addressed: true });
     if (mobile) await back();
     await row(0).click();
     await input.waitFor();

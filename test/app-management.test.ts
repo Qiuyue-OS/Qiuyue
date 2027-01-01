@@ -23,7 +23,6 @@ test('settings translations are optional and report gaps by dotted path, includi
     return validateAppManifest({
       id: 'example', apiVersion: 3,
       configSchema: { type: 'object', properties: {
-        retired: { type: 'string', deprecated: true, readOnly: true },
         group: { type: 'object', title: 'Group', description: 'Group help', properties: { rows, url } },
       } },
       management: { fieldsZh: {

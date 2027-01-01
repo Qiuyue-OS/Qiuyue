@@ -23,33 +23,6 @@
   border-radius: var(--radius-bubble);
   gap: var(--space-compact);
 }
-.local-chat-guide {
-  border-radius: var(--radius-field);
-  border: 1px solid var(--line);
-  background: var(--panel-2);
-  font-size: var(--type-caption);
-  color: var(--muted);
-}
-.local-chat-guide summary {
-  margin: 0;
-  cursor: pointer;
-  font-weight: 500;
-  color: var(--muted);
-  display: flex;
-  align-items: center;
-  gap: var(--space-compact);
-}
-.local-chat-guide summary:hover, .local-chat-guide[open] summary { color: var(--text); }
-.local-chat-guide ol {
-  margin: var(--space-control) 0 0;
-  padding: var(--space-control) 0 0 var(--space-panel);
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-small);
-  color: var(--muted);
-  text-align: left;
-}
 .app-view-list-item.is-outgoing {
   border-left: 3px solid var(--accent);
 }

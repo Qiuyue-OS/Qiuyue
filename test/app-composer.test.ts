@@ -94,7 +94,7 @@ test('a third-party social composer works offline and live without access to pai
   assert.deepEqual(room.capabilities, { canSend: true, canUpload: false, canXray: false });
   const message = { binding, roomId: 'study', roomType: 'private', text: 'Good morning', command: 'delete' };
   assert.equal((await invoke('desk/composer', message)).status, 503);
-  assert.equal((await invoke('desk/local-chat', message)).status, 400);
+  assert.equal((await invoke('desk/local-chat', message)).status, 404);
   assert.equal((await invoke('off/composer', message)).status, 409);
   assert.equal((await invoke('desk/composer/uploads', message)).status, 400);
   assert.equal((await invoke('office/composer', message)).status, 409);

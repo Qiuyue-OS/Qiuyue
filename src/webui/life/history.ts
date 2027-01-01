@@ -24,7 +24,9 @@ export interface LifeStory {
   entries: LifeMessage[];
 }
 
-export interface Target { mediaRules?: ChatMediaRules; instanceId: string; accountId: string; roomId: string; senderId: string }
+export interface Target { instanceId: string; accountId: string; roomId: string; senderId: string }
+/** Projecting messages also needs the media rules the instance's App declares. */
+export type HistoryTarget = Target & { mediaRules: ChatMediaRules };
 interface SharedDrawing { id: string; media: LifeMedia; references: (string | LifeMessage)[] }
 type Row = Record<string, unknown>;
 interface Item {
@@ -65,7 +67,7 @@ export function lastInteraction(db: DatabaseSync, target: Target, now: number) {
   return null;
 }
 
-function incoming(db: DatabaseSync, target: Target, chat: string) {
+function incoming(db: DatabaseSync, target: HistoryTarget, chat: string) {
   const { instanceId, senderId } = target;
   const actor = personRef('local', senderId);
   const rows = db.prepare(incomingRows).all(chat, actor, instanceId, Number.MAX_SAFE_INTEGER, historyLimit);
@@ -183,7 +185,7 @@ function drawingProvenance(
   return { references, permits };
 }
 
-function outgoing(db: DatabaseSync, target: Target, chat: string, projectIncoming: (row: Row) => Item | undefined) {
+function outgoing(db: DatabaseSync, target: HistoryTarget, chat: string, projectIncoming: (row: Row) => Item | undefined) {
   const { instanceId, accountId, roomId } = target;
   const send = formatAppToolName(instanceId, 'send_message', true);
   const capability = `cap:${instanceId}:messaging.`;
@@ -400,7 +402,7 @@ function stories(messages: Map<string, Item>): LifeStory[] {
 }
 
 /** The caller owns the consistent read transaction and the configured private target. */
-export function readLifeHistory(db: DatabaseSync, target: Target): { messages: LifeMessage[]; stories: LifeStory[] } {
+export function readLifeHistory(db: DatabaseSync, target: HistoryTarget): { messages: LifeMessage[]; stories: LifeStory[] } {
   const chat = conversationRef({ platform: 'local', accountId: target.accountId }, 'private', target.roomId);
   const received = incoming(db, target, chat);
   const sent = outgoing(db, target, chat, received.project);

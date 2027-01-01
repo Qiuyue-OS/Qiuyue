@@ -197,70 +197,6 @@
   background: var(--accent-soft);
 }
 
-/* Compact menu guide when messages are present */
-.local-chat-guide.is-menu {
-  position: relative;
-  border: 0;
-  background: transparent;
-  flex-shrink: 0;
-}
-.local-chat-guide.is-menu > summary {
-  min-height: 30px;
-  padding: 0 var(--space-page) 0 var(--space-button);
-  --fold-inset: var(--space-tight);
-  border-radius: var(--radius-chip);
-  border: 1px solid transparent;
-  font-size: var(--type-caption);
-  white-space: nowrap;
-}
-.local-chat-guide .short-label { display: none; }
-.local-chat-guide.is-menu > summary:hover,
-.local-chat-guide.is-menu[open] > summary {
-  background: var(--panel-2);
-  border-color: var(--line);
-  color: var(--text);
-}
-.local-chat-guide.is-menu > ol {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 15;
-  width: min(360px, calc(100vw - 56px));
-  margin: 0;
-  padding: var(--space-field) var(--space-row) var(--space-field) var(--space-stack);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-field);
-  background: var(--panel);
-  box-shadow: var(--shadow-modal);
-}
-
-/* Inline centered guide inside empty state */
-.local-chat-guide.is-inline {
-  width: fit-content;
-  max-width: min(460px, 100%);
-  padding: var(--space-compact) var(--space-row);
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--line);
-  background: color-mix(in srgb, var(--panel-2) 65%, var(--panel));
-  transition: border-color var(--motion-control) ease, background-color var(--motion-control) ease;
-}
-.local-chat-guide.is-inline:hover {
-  border-color: var(--line-strong);
-}
-.local-chat-guide.is-inline[open] {
-  width: min(460px, 100%);
-  padding: var(--space-item) var(--space-group) var(--space-field);
-  border-radius: var(--radius-card);
-}
-.local-chat-guide.is-inline > summary {
-  justify-content: center;
-}
-.local-chat-guide.is-inline[open] > summary {
-  justify-content: flex-start;
-}
-.local-chat-guide button.link { text-align: start; text-decoration: none; font-size: inherit; }
-.local-chat-guide button.link:hover { text-decoration: underline; }
-
 /* Collapsible search strip */
 .local-chat-room .app-view-toolbar {
   padding: var(--space-control) var(--space-card);
@@ -724,8 +660,6 @@
   .local-chat-modal .modal > .card-head { height: 48px; padding: 0 var(--space-item) 0 var(--space-row); gap: var(--space-control); }
   .local-chat-modal .modal > .card-head h2 { font-size: var(--type-body); }
   .local-chat-rooms { padding: var(--space-inline) var(--space-row); }
-  .local-chat-guide.is-menu .short-label { display: inline; }
-  .local-chat-guide.is-menu .full-label { display: none; }
   .local-chat-room .app-view-toolbar { padding: var(--space-control) var(--space-row); }
   .local-chat-room .app-view-room-input { width: 106px; flex: 1 0 106px; }
   .local-chat-status-wrap { padding: var(--space-item) var(--space-row) 0; }

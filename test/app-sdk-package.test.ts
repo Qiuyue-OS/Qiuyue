@@ -57,7 +57,7 @@ test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', (
   assert.equal(hostManifest.VALID_CREDENTIAL_POLICIES, sdk.VALID_CREDENTIAL_POLICIES);
   assert.equal(hostManifest.VALID_CREDENTIAL_PRECEDENCES, sdk.VALID_CREDENTIAL_PRECEDENCES);
   assert.deepEqual(sdk.VALID_CREDENTIAL_POLICIES, ['optional', 'essential', 'required']);
-  assert.deepEqual(sdk.VALID_CREDENTIAL_PRECEDENCES, ['token-first', 'settings-first', 'settings-over-default-token']);
+  assert.deepEqual(sdk.VALID_CREDENTIAL_PRECEDENCES, ['token-first', 'settings-first']);
   assert.equal(sdk.validateAppManifest({ id: 'sample-app', apiVersion: 3 }).id, 'sample-app');
   assert.throws(() => sdk.validateAppManifest({ id: 'Bad_ID', apiVersion: 3 }), /must match/);
   assert.equal(hostSdk.formatAppToolName, sdk.formatAppToolName);
@@ -104,7 +104,7 @@ test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', (
     defaultEnv: 'DEMO_API_KEY',
     providerField: 'provider',
     providerDefaultEnvs: { primary: 'DEMO_API_KEY', alt: 'DEMO_ALT_KEY' },
-    precedence: 'settings-over-default-token',
+    precedence: 'settings-first',
     policy: 'essential',
   };
   const declarativeView: sdk.AppDeclarativeView = {

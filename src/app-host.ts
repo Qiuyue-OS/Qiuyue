@@ -525,13 +525,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
       return false;
     }
   };
-  const isScopedSettingKey = (key: string): boolean => (
-    typeof key === 'string' && (
-      key.startsWith(`app:${instanceId}:`)
-      || (account !== undefined && key.startsWith(`adapter:${account.platform}:${account.accountId}:`))
-    )
-  );
-
   const pruneFinishedBackgroundJobs = () => {
     let finishedCount = 0;
     for (let i = backgroundJobs.length - 1; i >= 0; i--) {
@@ -900,16 +893,6 @@ function buildAppInstanceCore(options: CreateAppInstanceOptions) {
         };
         storeSubscriptions.add(wrapped);
         return wrapped;
-      },
-      legacySetting: <T = unknown>(key: string, fallback?: T): T | undefined => {
-        assertHistoryAllowed();
-        if (state === 'stopped') throw new Error(`App instance "${instanceId}" is stopped.`);
-        if (historySelfOnly && !isScopedSettingKey(key)) {
-          throw new Error(
-            `Permission denied: app instance "${instanceId}" declares permissions.history = "self" and cannot read unscoped setting "${key}".`,
-          );
-        }
-        return structuredClone(store.setting<T | undefined>(key, fallback));
       },
     },
     ...(semantics ? { semantics } : {}),

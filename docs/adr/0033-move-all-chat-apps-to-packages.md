@@ -62,3 +62,5 @@ Installed chat Apps supply display projectors and chat record formatters through
 - **Extra initial step for chat setup:** New operators run `npm run app:install -- <id>` once for whichever chat platform(s) they choose before configuring an instance.
 - **Offline migration prerequisite:** Before running `apps migrate` on a legacy installation, operators must install whichever chat packages (`discord`, `telegram`, `snowluma`) their configuration references into `appsDirectory` so offline schema and catalog validation succeed.
 - **Offline rendering behavior:** Without an active `AppHost` providing installed app hooks, `ChatRecord` falls back to `GenericChatRecordSession`, preserving canonical timestamps, event refs, actors, and text without embedding platform-specific formatting logic inside core.
+
+Revision of 2027-01-01. `ctx.history.legacySetting` has been removed. The Discord and Telegram packages no longer read `adapter:<platform>:<accountId>:*` state.

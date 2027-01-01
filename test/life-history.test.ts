@@ -16,7 +16,8 @@ import { deferCleanup } from './cleanup.js';
 import { config, dropEvents } from './helpers.js';
 import { makeAppTestConfig } from './packaged-apps.js';
 
-const target = { instanceId: 'local_main', accountId: 'desk', roomId: 'home', senderId: 'self' };
+const target = { instanceId: 'local_main', accountId: 'desk', roomId: 'home', senderId: 'self',
+  mediaRules: { route: 'local-chat' as const, upload: ['local-upload'], audio: ['voice'], artwork: ['drawing'] } };
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
 
 async function fixture(t: TestContext, maxHistory = 20) {

@@ -85,7 +85,7 @@ npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 
 ## Images and history
 
-The authenticated WebUI stages up to four PNG, JPEG, WebP or GIF files per message. Each `POST /api/apps/:instanceId/local-chat/uploads` accepts JSON with `mimeType`, `dataBase64` and optional `filename` (8 MiB JSON, 5 MiB decoded). Files still unclaimed after ten minutes are removed: the App checks at startup and every minute, and each new upload checks too. Only `uploadTokens` and social fields go through `POST /api/apps/:instanceId/local-chat` to the daemon.
+The authenticated WebUI stages up to four PNG, JPEG, WebP or GIF files per message. Each `POST /api/apps/:instanceId/composer/uploads` accepts JSON with the composer `binding`, `mimeType`, `dataBase64` and optional `filename` (8 MiB JSON, 5 MiB decoded). Files still unclaimed after ten minutes are removed: the App checks at startup and every minute, and each new upload checks too. Only `uploadTokens` and social fields go through `POST /api/apps/:instanceId/composer` to the daemon.
 
 The App moves claimed files from `.staging/` into `uploads/` under its private data directory. Events hold references. The model sees native images, which fold after the thought and can be reopened using `view_event_image` while the source event is retained. `maxHistory` limits the recent list, independently of evidence retention.
 

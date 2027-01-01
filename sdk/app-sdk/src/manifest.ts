@@ -52,7 +52,6 @@ export const VALID_VIEW_LAYOUTS: readonly AppDeclarativeViewLayout[] = ['list', 
 export const VALID_CREDENTIAL_PRECEDENCES: readonly AppCredentialPrecedence[] = [
   'token-first',
   'settings-first',
-  'settings-over-default-token',
 ];
 export const VALID_CREDENTIAL_POLICIES: readonly AppCredentialPolicy[] = ['optional', 'essential', 'required'];
 
@@ -162,7 +161,7 @@ export function missingAppFieldTranslations(manifest: AppManifest): string[] {
   function visit(schema: unknown, prefix = '') {
     if (!isPlainObject(schema) || !isPlainObject(schema.properties)) return;
     for (const [key, field] of Object.entries(schema.properties)) {
-      if (!isPlainObject(field) || (field.deprecated === true && field.readOnly === true)) continue;
+      if (!isPlainObject(field)) continue;
       const path = prefix + key;
       const zh = fields && Object.hasOwn(fields, path) ? fields[path] : undefined;
       const labels = field.enumLabels;

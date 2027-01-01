@@ -2,18 +2,10 @@ import type { AppComposerContribution, AppManifest } from './app-sdk.js';
 
 export const DEFAULT_LOCAL_CHAT_APP_ID = 'local-chat';
 
-// Retained installs and paired clients predate contributes.composer. No other
-// App receives social input by virtue of its platform or account name.
-const localChat: AppComposerContribution = {
-  protocol: 'social-chat-v1', view: 'messages', groups: true, imageUploads: true, xray: true,
-  bindings: { room: 'defaultRoom', senderId: 'defaultSenderId', senderName: 'defaultSenderName' },
-};
+// The setup wizard and previews summarize Local Chat instances before its manifest is read.
+const localChatBindings = { room: 'defaultRoom', senderId: 'defaultSenderId', senderName: 'defaultSenderName' };
 
-export function chatComposer(appId: string, manifest?: AppManifest) {
-  return manifest?.contributes?.composer ?? (appId === DEFAULT_LOCAL_CHAT_APP_ID ? localChat : undefined);
-}
-
-export function composerSettings(composer: AppComposerContribution, manifest?: AppManifest, settings?: Record<string, unknown>) {
+export function composerSettings(composer: Pick<AppComposerContribution, 'bindings'>, manifest?: AppManifest, settings?: Record<string, unknown>) {
   const value = (key: string, fallback: string) => {
     const current = settings?.[key];
     const base = manifest?.defaults?.[key];
@@ -28,5 +20,5 @@ export function composerSettings(composer: AppComposerContribution, manifest?: A
 }
 
 export function localChatSettings(manifest?: AppManifest, settings?: Record<string, unknown>) {
-  return composerSettings(manifest?.contributes?.composer ?? localChat, manifest, settings);
+  return composerSettings(manifest?.contributes?.composer ?? { bindings: localChatBindings }, manifest, settings);
 }

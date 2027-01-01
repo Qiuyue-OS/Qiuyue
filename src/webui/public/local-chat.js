@@ -18,8 +18,7 @@ function readChatImage(file) {
 
 export function composerRequest(instance) {
   const id = encodeURIComponent(instance.instanceId);
-  const binding = instance.composer?.binding;
-  return { url: `/api/apps/${id}/${binding ? 'composer' : 'local-chat'}`, binding };
+  return { url: `/api/apps/${id}/composer`, binding: instance.composer.binding };
 }
 
 export function LocalChatComposer({ roomId, group, instance, onSent, sending, setSending, error, setError, drafts, onDirty, reading, setReading, draftKey = roomId,
@@ -92,7 +91,7 @@ export function LocalChatComposer({ roomId, group, instance, onSent, sending, se
     event.preventDefault();
     if (disabled || composing.current || busy.current || (!text.trim() && !images.length)) return;
     if (!active.current || (!canUpload && images.length) || !instance.instanceId || !roomId || roomId === '*') return;
-    if (!instance.composer?.binding && instance.appId !== 'local-chat') return;
+    if (!instance.composer?.binding) return;
     if (group && (!/^[a-zA-Z0-9_-]{1,64}$/.test(person.senderId.trim()) || !person.senderName.trim()
       || people.some((entry, i) => i !== speaker && entry.senderId.trim() === person.senderId.trim()))) {
       return setError(t('Each speaker needs a name and a unique ID using letters, digits, _ or -.', '请为每位群友填写昵称和不同的 ID，ID 仅可用英文字母、数字、_ 或 -。'));
@@ -245,7 +244,7 @@ export function LocalChatMedia({ item, instanceId, mediaRules, onPreview }) {
   if (!media.length) return null;
   return html`<div class="local-chat-media">
     ${media.map(({ ref, filename, mimeType }, index) => {
-      const reference = chatMediaReference(ref, instanceId, mediaRules);
+      const reference = mediaRules && chatMediaReference(ref, instanceId, mediaRules);
       if (!reference) return null;
       const { url, kind } = reference;
       const mime = typeof mimeType === 'string' ? mimeType : '';

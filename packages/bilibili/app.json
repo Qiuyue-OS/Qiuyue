@@ -1,7 +1,7 @@
 {
   "id": "bilibili",
   "apiVersion": 3,
-  "version": "1.0.6",
+  "version": "1.0.7",
   "name": "Bilibili",
   "description": "Search videos, check followed creators' video feeds, read descriptions, available subtitles, and comments, watch videos in segments with saved offsets, like/favorite on a logged-in account, and share videos to Discord, Telegram, or QQ chats (signed mini-app cards on QQ when supported).",
   "management": {
@@ -24,7 +24,7 @@
     },
     "fieldsZh": {
       "favoriteFolderId": { "title": "B 站收藏夹 ID", "description": "0 表示唯一名为“默认收藏夹”的收藏夹；也可指定账号下的收藏夹 ID，keep 仅修改该收藏夹。" },
-      "cookieEnv": { "title": "B 站 Cookie 凭据名称（可选）", "description": "顶层 tokenEnv 留空或沿用默认值时使用此名称。公开视频可匿名读取，字幕、关注动态、点赞与收藏需登录 Cookie。" },
+      "cookieEnv": { "title": "B 站 Cookie 凭据名称（可选）", "description": "顶层 tokenEnv 留空时使用此名称。公开视频可匿名读取，字幕、关注动态、点赞与收藏需登录 Cookie。" },
       "timeoutMs": { "title": "请求超时（毫秒）", "description": "" },
       "requestGapMs": { "title": "最小请求间隔（毫秒）", "description": "" },
       "requestsPerDay": { "title": "每日请求上限（UTC）", "description": "" },
@@ -49,7 +49,7 @@
     },
     "credential": {
       "aliasField": "cookieEnv",
-      "precedence": "settings-over-default-token",
+      "precedence": "token-first",
       "policy": "optional"
     }
   },
@@ -106,7 +106,7 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
         "credential": true,
         "title": "Bilibili cookie credential name (optional)",
-        "description": "Used when the instance tokenEnv is blank or default. Public videos allow anonymous access. Subtitles, feeds, likes and favorites require a login cookie."
+        "description": "Used when the instance tokenEnv is blank. Public videos allow anonymous access. Subtitles, feeds, likes and favorites require a login cookie."
       },
       "favoriteFolderId": {
         "type": "integer",

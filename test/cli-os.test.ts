@@ -228,10 +228,10 @@ test('CLI apps install, apps packages, apps upgrade, and apps remove respect con
   // 5. `apps remove memo --config <path> --force` removes package cleanly and preserves data/apps/memo
   const removed = JSON.parse(
     await captureCli(['apps', 'remove', 'memo', '--config', configPath, '--force']),
-  ) as { id: string; removedLockEntry: boolean; activeInstances: string[] };
+  ) as { id: string; removedLockEntry: boolean; referencedInstances: string[] };
   assert.equal(removed.id, 'memo');
   assert.equal(removed.removedLockEntry, true);
-  assert.deepEqual(removed.activeInstances, ['memo']);
+  assert.deepEqual(removed.referencedInstances, ['memo']);
   assert.equal(existsSync(join(appsDir, 'memo')), false);
   assert.equal(readFileSync(join(workDir, 'data', 'apps', 'memo', 'notes.txt'), 'utf8'), 'keep-me\n');
 

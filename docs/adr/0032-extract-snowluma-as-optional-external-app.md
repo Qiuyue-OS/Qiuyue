@@ -58,3 +58,5 @@ To eliminate the remaining privilege gap without introducing QQ-specific hooks i
 - **Historical/offline display tradeoff:** Without the `snowluma` app running, historical QQ records fall back to the host's generic chat record formatter (`GenericChatRecordSession`) and raw canonical conversation refs in offline monitoring views; installing and running `snowluma` restores rich QQ record formatting and display projection.
 
 Revision of 2027-01-01. The `identities migrate` and `apps migrate` commands and `latestConversationMessage` have been removed. `legacySetting` remains while the installed SnowLuma App reads through it.
+
+Later on 2027-01-01, `ctx.history.legacySetting` was removed. The cached face names were copied once into `app:<instanceId>:faces`, and SnowLuma reads them only from `ctx.storage`.

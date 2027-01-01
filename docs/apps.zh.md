@@ -130,7 +130,7 @@ npm run build:apps
 npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 ```
 
-`packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`（源码中没有该 JSON 文件的包由 `catalog.ts` 生成），使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。手动复制的包没有安装记录，「更新官方应用」不会为它提供更新。`apps upgrade <id>` 会从 `packages/<id>` 重新安装并记下来源。
+`packages/build.mjs` 会校验 `app.json`（`apiVersion: 3`）与 `catalog.json`（源码中没有该 JSON 文件的包由 `catalog.ts` 生成），使用 esbuild 打包为 Node 24 ESM，并在存在 `LICENSE` 文件时一并复制；显式指定自带 `build.mjs` 的包时会自动委托执行。手动复制到既有目录且避免嵌套时，请使用 `mkdir -p apps/<id> && cp -R output/apps/<id>/. apps/<id>/`（若产物 `package.json` 声明了 `dependencies`，再执行 `npm --prefix apps/<id> install --omit=dev`）。手动复制的包没有安装记录，「更新官方应用」不会为它提供更新。`apps upgrade` 也会跳过它。用 `apps install <id>` 从 `packages/<id>` 安装并记下来源。
 
 发布前，先构建内核和全部官方应用，再执行 `npm run check:app-upgrades`（会在临时目录中自动构建最近可达的 `v*` 发布标签作为基线；也可用 `--base-ref <ref>` 指定基线，或用 `node scripts/check-app-upgrades.mjs /path/to/previous/output/apps` 直接传入预构建目录）。该检查在临时目录安装旧版，比较所有随包文件（含共用代码），显式拒绝浅克隆或自比较空跑，并验证新版版本号、离线升级与锁文件完整性。有变化的官方应用包需要更高的版本号才能出现在桌面端更新列表中。
 
@@ -307,7 +307,7 @@ npm run build:apps -- local-chat discord telegram qq-bot mcp-bridge
 | `reload` | `'hot' \| 'restart'` | `'hot'` | `'hot'` 允许通过 `apps reload` 在思考间隙热重载（[ADR-0021](adr/0021-reload-scoped-plugins-between-thoughts.md)）；`'restart'` 标记持有持久连接、长轮询或独占消费流的应用（`qq-bot`、`telegram`、`discord`），拒绝热重载以避免新旧实例争抢事件流。 |
 | `essential` | `boolean` | 声明 `account` 且 `reload === 'restart'` 时默认 `true`，否则 `false` | 为 `true` 时，实例启动失败会干净中止常驻进程启动，避免在缺失主社交账号的情况下继续运行并意外重置工作上下文；为 `false` 时，启动错误隔离在该实例内。可在 `config.json` 按实例覆写 `essential`。 |
 | `account` | `{ platform, accountIdPattern?, required?, defaultTokenEnv?, tokenOptional?, tokenFormat? }` | `undefined` | 将实例绑定到外部或本地平台身份。`required` 默认 `true`（`bilibili`、`xiaohongshu` 等支持匿名/登录双模的应用设为 `false`）；`tokenOptional: true` 标记无需凭据的本地账号（如 `local-chat`）。`${platform}:${accountId}` 在所有已启用实例中必须唯一。静态校验可通过 `tokenFormat` 要求非空值（`non-empty`）或数字 ID、冒号和 URL 安全令牌（`id-token`）。 |
-| `credential` | `{ aliasField?, defaultEnv?, providerField?, providerDefaultEnvs?, precedence?, policy?, missingDiagnostic? }` | `undefined` | 正式声明 WebUI 与校验逻辑如何解析实例凭据键名与启用策略，避免按应用 ID 硬编码：`aliasField` 将顶层 `credential: true` 设置字段关联为 `tokenEnv` 别名；`defaultEnv` 或 `providerField` + `providerDefaultEnvs` 声明默认凭据名；`precedence` 指定 `'token-first'`（默认）、`'settings-first'` 或 `'settings-over-default-token'` 优先级；`policy` 声明 `'optional'`、`'essential'` 或 `'required'` 启用策略。 |
+| `credential` | `{ aliasField?, defaultEnv?, providerField?, providerDefaultEnvs?, precedence?, policy?, missingDiagnostic? }` | `undefined` | 正式声明 WebUI 与校验逻辑如何解析实例凭据键名与启用策略，避免按应用 ID 硬编码：`aliasField` 将顶层 `credential: true` 设置字段关联为 `tokenEnv` 别名；`defaultEnv` 或 `providerField` + `providerDefaultEnvs` 声明默认凭据名；`precedence` 指定 `'token-first'`（默认）或 `'settings-first'` 优先级；`policy` 声明 `'optional'`、`'essential'` 或 `'required'` 启用策略。 |
 
 ### `catalog.json`
 
@@ -779,7 +779,7 @@ npm start -- apps reload all --config config.json
 - **`validate`**：离线校验配置、所有已启用内置与外部应用（`settings` 与 `configSchema`、`accountIdPattern`、`tools.allow`/`deny` 与 `catalog.json`、`provides`/`requires`、`permissions`、`views`、全局账号唯一性、凭据）、模型与预算，不建立网络连接、不执行外部代码。
 - **`apps packages [--dir <目录>]`**：静态列出 `appsDirectory` 中已安装应用包（合并 `.qiuyue-apps.lock.json` 来源记录与 SHA-256 `integrityOk` 校验结果）及 `packages/` 下全部官方可安装包。
 - **`apps install <来源...> [--dir <目录>] [--allow-missing-catalog]`**：支持从官方包 ID、本地目录、`.tgz`/`.tar.gz` 压缩包（拦截路径穿越与符号链接）或 Git 地址安装一个或多个应用包，并写入 `.qiuyue-apps.lock.json`（权限 `0600`）。
-- **`apps upgrade [ID...|all] [--dir <目录>] [--allow-missing-catalog]`**：按锁文件记录的来源重新安装指定或全部已安装包。没有记录的官方包（例如手动复制的）从 `packages/<id>` 安装。更新秋月 OS 不会更新已安装的应用包，请执行这条命令或使用[更新官方应用](#管理网页webui)，再热重载或重启。
+- **`apps upgrade [ID...|all] [--dir <目录>] [--allow-missing-catalog]`**：按锁文件记录的来源重新安装指定或全部已安装包。没有记录来源的包会跳过。更新秋月 OS 不会更新已安装的应用包，请执行这条命令或使用[更新官方应用](#管理网页webui)，再热重载或重启。
 - **`apps remove <ID> [--dir <目录>] [--force]`**：删除 `<appsDir>/<ID>/` 下的包代码并更新锁文件（若 `config.json` 中仍有任何实例——含已停用实例——引用该应用，未传 `--force` 时会拒绝卸载，因为启动时会解析所有已配置应用）；绝不删除 `data/apps/<instanceId>/` 或 SQLite 历史。
 - **`apps list`**：列出所有已配置、运行中、已停用或异常的实例，包含来源（`builtin`/`external`）、版本、分类、`reload` 模式、`restartRequired`、`essential`、绑定账号、待生效修改与错误信息。
 - **`apps status`**：完整管理器快照，包含实例状态、已发现应用包、注册表诊断、待重启实例与 `lastReload`。

@@ -76,7 +76,6 @@ PUT /api/prompt operator 401 403 403
 DELETE /api/prompt operator 401 403 403
 GET /api/context/breakdown operator 401 403 200
 POST /api/prompt/preview operator 401 403 403
-POST /api/apps/:instanceId/local-chat/uploads operator 401 403 403
 GET /api/apps/:instanceId/local-chat/media/:file operator 401 403 404
 GET /api/apps/:instanceId/composer/media/:file operator 401 403 404
 GET /api/life-access operator 401 403 200
@@ -105,8 +104,6 @@ POST /api/apps/:instanceId/actions/:actionId operator 401 403 403
 GET /api/apps/:instanceId/view/:viewId/media/:mediaId operator 401 403 404
 GET /api/apps/:instanceId/view/:viewId operator 401 403 404
 GET /api/apps/:instanceId/read operator 401 403 404
-POST /api/apps/:instanceId/local-chat operator 401 403 403
-POST /api/apps/:instanceId/local-chat/groups operator 401 403 403
 POST /api/apps/:instanceId/composer operator 401 403 403
 POST /api/apps/:instanceId/composer/groups operator 401 403 403
 POST /api/apps/:instanceId/composer/uploads operator 401 403 403

@@ -25,7 +25,7 @@ import { DEFAULT_TIME_ZONE, dayStartMs, isValidTimeZone, recordClock, recordDay 
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
 import { withoutSecrets } from './life/share-text.js';
 import { legacyActivityItem } from './app-activity.js';
-import { lastInteraction, readLifeHistory, type Target } from './life/history.js';
+import { lastInteraction, readLifeHistory, type HistoryTarget, type Target } from './life/history.js';
 import { readLifeCard, savedAccountIds, type CardRequest } from './life/cards.js';
 import {
   readConversationName,
@@ -509,7 +509,7 @@ export class LifeReader {
     }, null);
     return card === null ? readLifeCard(undefined, display, request, privateValues, now) : card;
   }
-  lifeSnapshot(target?: Target) {
+  lifeSnapshot(target?: HistoryTarget) {
     using guard = databaseGuard(this.path);
     const dbId = this.databaseId();
     const empty = { messages: [], stories: [] };

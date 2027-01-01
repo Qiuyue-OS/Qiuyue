@@ -560,7 +560,7 @@ test('listInstalledPackages verifies integrityOk true when clean, ignores runtim
   writeSampleApp(srcDir, { id: 'checker', name: 'Checker', version: '1.0.0' });
   await installAppPackage(srcDir, { appsDir });
 
-  // Seed an untracked pre-lockfile app alongside it.
+  // Seed an untracked app alongside it.
   writeSampleApp(join(appsDir, 'untracked'), { id: 'untracked', name: 'Untracked' });
 
   let list = listInstalledPackages(appsDir);
@@ -596,7 +596,7 @@ test('listInstalledPackages verifies integrityOk true when clean, ignores runtim
 // 6. Upgrade workflow (`upgradeAppPackages`)
 // ============================================================================
 
-test('upgradeAppPackages re-installs recorded local/git sources, falls back to first-party packages, skips untracked custom apps, and guards against ID hijacking', async t => {
+test('upgradeAppPackages re-installs recorded local/git sources, skips untracked apps, and guards against ID hijacking', async t => {
   const dir = makeTempDir('qiuyue-pkg-upgrade-');
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const appsDir = join(dir, 'apps');
@@ -609,10 +609,8 @@ test('upgradeAppPackages re-installs recorded local/git sources, falls back to f
   // Update local source to v1.1.0
   writeSampleApp(localSrc, { id: 'local-notes', version: '1.1.0', extraFiles: { 'CHANGELOG.md': 'v1.1.0\n' } });
 
-  // Seed a pre-lockfile first-party app (`music`) without a lock entry
+  // Seed untracked apps, one of them sharing its id with a first-party package
   writeSampleApp(join(appsDir, 'music'), { id: 'music', version: '0.1.0' });
-
-  // Seed an untracked custom app with no matching packages/<id>
   writeSampleApp(join(appsDir, 'custom-orphan'), { id: 'custom-orphan', version: '0.1.0' });
 
   const report = await upgradeAppPackages('all', {
@@ -621,23 +619,15 @@ test('upgradeAppPackages re-installs recorded local/git sources, falls back to f
   });
 
   assert.deepEqual(report.failed, []);
-  assert.deepEqual(
-    report.upgraded.map(item => item.id),
-    ['local-notes', 'music'],
-  );
-  assert.equal(report.skipped.length, 1);
-  assert.equal(report.skipped[0]!.id, 'custom-orphan');
+  assert.deepEqual(report.upgraded.map(item => item.id), ['local-notes']);
+  assert.deepEqual(report.skipped.map(item => item.id), ['custom-orphan', 'music']);
 
   const upgradedLocal = report.upgraded.find(item => item.id === 'local-notes')!;
   assert.equal(upgradedLocal.manifest.version, '1.1.0');
   assert.notEqual(upgradedLocal.lockEntry.integrity, v1.lockEntry.integrity);
   assert.ok(existsSync(join(appsDir, 'local-notes', 'CHANGELOG.md')));
 
-  // Pre-lockfile `music` was upgraded from checkout packages/music and backfilled into lockfile!
-  const lockfile = readAppsLockfile(appsDir);
-  assert.equal(lockfile.apps.music?.source.kind, 'builtin-package');
-  assert.equal(lockfile.apps.music?.source.ref, 'music');
-  assert.equal(listInstalledPackages(appsDir).find(item => item.id === 'music')?.integrityOk, true);
+  assert.equal(readAppsLockfile(appsDir).apps.music, undefined);
 
   // Also test upgrading a mocked git-source app from its recorded git URL.
   let gitVersion = '1.0.0';
@@ -738,7 +728,7 @@ test('removeAppPackage enforces config protection, validates targets, updates lo
   assert.equal(removed.id, 'notes');
   assert.equal(removed.removedDir, join(appsDir, 'notes'));
   assert.equal(removed.removedLockEntry, true);
-  assert.deepEqual(removed.activeInstances, []);
+  assert.deepEqual(removed.referencedInstances, []);
   assert.equal(existsSync(join(appsDir, 'notes')), false);
   assert.equal(readAppsLockfile(appsDir).apps.notes, undefined);
 
@@ -765,7 +755,7 @@ test('removeAppPackage enforces config protection, validates targets, updates lo
     configuredApps: { notes: false },
     force: true,
   });
-  assert.deepEqual(forcedDisabled.activeInstances, ['notes']);
+  assert.deepEqual(forcedDisabled.referencedInstances, ['notes']);
   assert.equal(existsSync(join(appsDir, 'notes')), false);
 
   await installAppPackage(srcDir, { appsDir });
@@ -774,7 +764,7 @@ test('removeAppPackage enforces config protection, validates targets, updates lo
     configuredApps: { notes_implicit: { app: 'notes' } },
     force: true,
   });
-  assert.deepEqual(forced.activeInstances, ['notes_implicit']);
+  assert.deepEqual(forced.referencedInstances, ['notes_implicit']);
   assert.equal(existsSync(join(appsDir, 'notes')), false);
   assert.equal(readFileSync(join(instanceDataDir, 'state.json'), 'utf8'), '{"saved":true}\n');
 

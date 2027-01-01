@@ -550,6 +550,8 @@ function mountChat(t: TestContext, fetch: (url: string, options: RequestInit) =>
   const instance = {
     instanceId: 'local_main', appId: 'local-chat', accountId: 'desk', name: 'Local Chat',
     views: [{ id: 'messages', title: 'Messages', layout: 'list' }],
+    composer: { binding: 'desk-binding', platform: 'local', view: 'messages', groups: true, imageUploads: true, xray: true,
+      defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: '' },
   };
   const show = async (items: unknown[] = [], overview = {}) => {
     await act(() => { render(html`<${AppViewModal} instance=${instance} overview=${overview} live=${{ connected: true, items }} />`, mount); });
@@ -597,14 +599,13 @@ test('group composer switches identities, isolates private drafts and stages sel
   const { root, show, click, dispatch } = mountChat(t, async (url, options) => {
     if (options.method === 'POST') {
       requests.push([url, JSON.parse(String(options.body))]);
-      return Response.json(url.endsWith('/uploads') ? { token } : { messageId: 'm1', conversation: 'local:desk:group:cafe_group' });
+      return Response.json(url.endsWith('/uploads') ? { token } : { messageId: 'm1', conversation: 'local:desk:group:group' });
     }
     return Response.json({ data: { items: [], roomDetails: [], rooms: ['main'] } });
   });
   await show();
   const form = '.local-chat-composer';
   const textarea = form + ' textarea';
-  assert.equal(root.querySelectorAll('.local-chat-guide li button').length, 4);
   assert.equal(root.querySelector('.local-chat-speakers'), null);
   root.querySelector<HTMLTextAreaElement>(textarea)!.value = 'private draft';
   await dispatch(textarea, 'input');
@@ -634,8 +635,8 @@ test('group composer switches identities, isolates private drafts and stages sel
   await dispatch('input[name="addressed"]', 'change');
   await dispatch(form, 'submit');
   assert.deepEqual(requests, [
-    ['/api/apps/local_main/local-chat/uploads', { filename: 'sample.png', mimeType: 'image/png', dataBase64: 'aW1hZ2U=' }],
-    ['/api/apps/local_main/local-chat', { roomId: 'cafe_group', roomType: 'group', addressed: true, senderId: 'bob', senderName: 'Bob', text: '', uploadTokens: [token] }],
+    ['/api/apps/local_main/composer/uploads', { binding: 'desk-binding', filename: 'sample.png', mimeType: 'image/png', dataBase64: 'aW1hZ2U=' }],
+    ['/api/apps/local_main/composer', { binding: 'desk-binding', roomId: 'group', roomType: 'group', addressed: true, senderId: 'bob', senderName: 'Bob', text: '', uploadTokens: [token] }],
   ]);
   assert.equal(root.querySelectorAll('.local-chat-attachments img').length, 0);
 });
@@ -649,7 +650,8 @@ test('chat renders trusted images and voice, shows memory evidence, and invalida
   let restored = false;
   const { root, show, click } = mountChat(t, async url => url.startsWith('/api/memory/')
     ? Response.json({ sources: [], memory: { id: 'm1', title: 'Memory evidence', kind: 'experience', content: 'Details' } })
-    : Response.json({ data: { items: restored ? [] : [item] } }));
+    : Response.json({ data: { items: restored ? [] : [item] },
+      mediaRules: { route: 'local-chat', upload: ['local-upload'], audio: ['voice'], artwork: ['drawing'] } }));
   const traces = [
     { stage: 'prepared', runId: 'r1', recalled: [{ id: 'm1', title: 'Night sky', matchedLine: 'A full moon', similarity: 0.8 }],
       activeDevelopment: { habits: [{ id: 'h1', title: 'Have tea' }] } },
@@ -683,7 +685,7 @@ test('chat renders trusted images and voice, shows memory evidence, and invalida
   assert.equal(root.querySelector('.local-chat-media'), null);
 });
 
-test('local chat workbench uses unified header, symmetric inline sender bar, and repositions guide once messages exist', async t => {
+test('local chat workbench uses a unified header and a symmetric inline sender bar', async t => {
   let viewItems: unknown[] = [];
   let reloads = 0;
   const requests: [string, any][] = [];
@@ -702,8 +704,8 @@ test('local chat workbench uses unified header, symmetric inline sender bar, and
   assert.equal(root.querySelector('.local-chat-instance-badge')?.textContent, 'Local Chat');
   assert.ok(root.querySelector('.modal-head-actions .local-chat-xray-toggle'));
   assert.ok(root.querySelector('.modal-head-actions .modal-close-btn'));
-  // Empty state renders inline guide inside empty-wrap and no separate side-by-side sender box in fields.
-  assert.ok(root.querySelector('.local-chat-empty-wrap .local-chat-guide.is-inline'));
+  // Empty state renders inside empty-wrap and no separate side-by-side sender box in fields.
+  assert.ok(root.querySelector('.local-chat-empty-wrap .empty-box'));
   assert.equal(root.querySelector('.local-chat-composer-fields input'), null);
   const senderInput = root.querySelector<HTMLInputElement>('.local-chat-composer-bar .local-chat-sender-pill input')!;
   assert.ok(senderInput);
@@ -714,7 +716,7 @@ test('local chat workbench uses unified header, symmetric inline sender bar, and
   await dispatch('.local-chat-composer textarea', 'input');
   await dispatch('.local-chat-composer', 'submit');
   assert.deepEqual(requests, [
-    ['/api/apps/local_main/local-chat', { roomId: 'main', roomType: 'private', senderName: 'Qiuyue Friend', text: 'Hello redesigned workbench' }],
+    ['/api/apps/local_main/composer', { binding: 'desk-binding', roomId: 'main', roomType: 'private', senderName: 'Qiuyue Friend', text: 'Hello redesigned workbench' }],
   ]);
   // Header Search button toggles toolbar; Refresh reloads view; X-Ray header + body render cleanly.
   assert.equal(root.querySelector<HTMLElement>('.app-view-toolbar')?.hidden, true);
@@ -725,8 +727,6 @@ test('local chat workbench uses unified header, symmetric inline sender bar, and
   await click('.modal-head-actions button[aria-label="Refresh"]');
   assert.ok(reloads > beforeReload);
   assert.equal(root.querySelector('.local-chat-empty-wrap'), null);
-  assert.ok(root.querySelector('.local-chat-rooms .local-chat-guide.is-menu'));
-  assert.equal(root.querySelectorAll('.local-chat-guide li button').length, 4);
   await click('.local-chat-xray-toggle');
   assert.ok(root.querySelector('.thought-xray-head'));
   assert.ok(root.querySelector('.thought-xray-body'));

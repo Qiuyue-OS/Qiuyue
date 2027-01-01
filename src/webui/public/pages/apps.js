@@ -7,7 +7,7 @@ import {
   api, confirmAction, EmptyState, failed, html, Loading, PageTitle, Tabs, t, toast, useAsync, useEffect, useOperation, useRef, useState,
 } from '../lib.js';
 import {
-  appViewHref, CATEGORIES, categoryCounts, categoryIcon, categoryLabel, localizeApp, localizeManifest, notifyAppReload,
+  appViewHref, CATEGORIES, categoryCounts, categoryIcon, categoryLabel, initialTokenEnv, localizeApp, localizeManifest, notifyAppReload,
 } from './apps/shared.js';
 import { dialogModule, PermissionsModal } from './apps/dialog.js';
 import { InstanceList } from './apps/list.js';
@@ -284,7 +284,7 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, detail, sta
         essential: tpl.traits.essential,
         essentialOverride: null,
         accountId: null,
-        tokenEnv: tpl.traits.account?.defaultTokenEnv ?? null,
+        tokenEnv: initialTokenEnv(tpl.traits) || null,
         rawTokenEnv: null,
         tools: { allow: '*', deny: [] },
         rawSettings: structuredClone(tpl.manifest.defaults ?? {}),
@@ -422,7 +422,7 @@ function AppManagement({ activeTab, overview, live, refresh, subtab, detail, sta
       onClose=${() => setPermInstance(null)}
       onSaved=${reloadAllData} />` : null}
 
-    ${viewingInstance && !(accessLost && (viewingInstance.composer || viewingInstance.appId === 'local-chat')) ? html`<${AppViewModal}
+    ${viewingInstance && !(accessLost && viewingInstance.composer) ? html`<${AppViewModal}
       instance=${viewingInstance}
       stale=${stale}
       overview=${overview}

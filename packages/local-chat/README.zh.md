@@ -85,7 +85,7 @@ npm start -- apps manage local_main view '{"roomId":"cafe_group","limit":20}'
 
 ## 图片和历史记录
 
-已登录的 WebUI 每条消息最多暂存 4 张 PNG、JPEG、WebP 或 GIF 图片。每次 `POST /api/apps/:instanceId/local-chat/uploads` 的 JSON 包含 `mimeType`、`dataBase64` 和可选的 `filename`，JSON 上限为 8 MiB，解码后上限为 5 MiB。超过 10 分钟仍未认领的文件会被清理：应用启动时和每分钟检查一次，每次新上传时也会检查。`POST /api/apps/:instanceId/local-chat` 只把 `uploadTokens` 和社交消息字段通过控制套接字传给常驻进程。
+已登录的 WebUI 每条消息最多暂存 4 张 PNG、JPEG、WebP 或 GIF 图片。每次 `POST /api/apps/:instanceId/composer/uploads` 的 JSON 包含 composer `binding`、`mimeType`、`dataBase64` 和可选的 `filename`，JSON 上限为 8 MiB，解码后上限为 5 MiB。超过 10 分钟仍未认领的文件会被清理：应用启动时和每分钟检查一次，每次新上传时也会检查。`POST /api/apps/:instanceId/composer` 只把 `uploadTokens` 和社交消息字段通过控制套接字传给常驻进程。
 
 应用在自己的私有数据目录中把图片从 `.staging/` 移入 `uploads/`。事件只保存引用。模型原生看图，思考结束后图片折叠。只要来源事件仍保留，仍可使用 `view_event_image` 回看。`maxHistory` 限制的是近期消息列表，证据另按其保留规则管理。
 

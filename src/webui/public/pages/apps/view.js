@@ -18,12 +18,9 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   const [activeViewId, setActiveViewId] = useState(initialView ?? '');
   const activeView = views.find(v => v.id === activeViewId) ?? views[0];
   const composer = instance.composer;
-  const legacy = !composer && instance.appId === 'local-chat';
-  const isLocalChat = legacy || Boolean(composer && composer.view === activeView?.id);
+  const isLocalChat = Boolean(composer && composer.view === activeView?.id);
   const disconnected = isLocalChat && (stale || live?.connected === false);
-  const defaultRoom = composer?.defaultRoom ?? (typeof instance.settings?.defaultRoom === 'string' && instance.settings.defaultRoom.trim()
-    ? instance.settings.defaultRoom.trim() : 'main');
-  const secondaryRoom = defaultRoom === 'lounge' ? 'study' : 'lounge';
+  const defaultRoom = composer?.defaultRoom ?? 'main';
   const accountId = instance.account?.accountId ?? instance.accountId ?? 'default';
   const platform = composer?.platform ?? 'local';
   const canInspect = isLocalChat && composer?.xray !== false;
@@ -89,7 +86,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     && viewState.data.room === appliedRoom && viewState.data.viewId === activeView?.id && viewState.data.query === appliedQuery
     ? viewState.data.data : undefined;
   const currentRoom = !isLocalChat || !payload?.roomId || payload.roomId === appliedRoom;
-  // The legacy modal keeps its own room drafts. After a failed overview
+  // This modal keeps its own room drafts. After a failed overview
   // poll, wait for its replacement room read and any outstanding send.
   const recovering = useRef(false);
   if (stale) recovering.current = true;
@@ -103,7 +100,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   const rooms = isLocalChat && Array.isArray(payload?.rooms) ? payload.rooms.filter(r => typeof r === 'string' && r) : [];
   const roomDetails = Array.isArray(payload?.roomDetails) ? payload.roomDetails : [];
   const roomOptions = isLocalChat
-    ? [...new Set([defaultRoom, ...(legacy ? [secondaryRoom] : []), ...rooms, ...roomDetails.map(r => r.roomId), ...groupRooms, ...(appliedRoom && appliedRoom !== '*' ? [appliedRoom] : [])])]
+    ? [...new Set([defaultRoom, ...rooms, ...roomDetails.map(r => r.roomId), ...groupRooms, ...(appliedRoom && appliedRoom !== '*' ? [appliedRoom] : [])])]
     : [];
   const isGroupRoom = room => {
     const known = roomDetails.find(r => r.roomId === room)?.roomType ?? items.find(item => item.roomId === room)?.roomType;
@@ -177,10 +174,9 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
 
   const addGroup = () => {
     if (sending || !canGroup) return;
-    let room = legacy ? 'cafe_group' : 'group';
+    let room = 'group';
     let suffix = 2;
-    if (legacy && roomOptions.includes(room)) room = 'dev_group';
-    while (roomOptions.includes(room)) room = (legacy ? 'cafe_group_' : 'group_') + suffix++;
+    while (roomOptions.includes(room)) room = 'group_' + suffix++;
     setGroupRooms([...groupRooms, room]);
     selectRoom(room);
   };
@@ -312,7 +308,6 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     </article>`;
   };
 
-  const showInlineGuide = legacy && !items.length && !appliedQuery && !(!payload && (viewState.loading || viewState.error));
   const roomStrip = useRef(null);
   useEffect(() => {
     const strip = roomStrip.current;
@@ -324,19 +319,6 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
     resize.observe(strip);
     return () => resize.disconnect();
   }, [appliedRoom]);
-  const localChatGuide = variant => html`<details class=${`local-chat-guide ${variant}`}>
-    <summary><span class="full-label">${t('Try four ways to chat', '四步体验本地对话')}</span><span class="short-label">${t('Guide', '指南')}</span></summary>
-    <ol class="small">
-      <li><button type="button" class="link" onClick=${() => selectRoom(defaultRoom)}>${t(`Share a photo and a favorite drink in ${defaultRoom}.`, `在「${defaultRoom}」私聊发图，聊聊喜欢的饮品。`)}</button></li>
-      <li><button type="button" class="link" onClick=${() => selectRoom(secondaryRoom)}>${t(`Ask about your preference in ${secondaryRoom} to explore shared memory.`, `切到「${secondaryRoom}」追问刚才的偏好，体验跨房间记忆。`)}</button></li>
-      <li><button type="button" class="link" onClick=${() => {
-        const room = roomOptions.find(isGroupRoom);
-        if (room) selectRoom(room); else addGroup();
-      }}>${t('Try a group chat. Mentions get priority. Your digital life decides whether to reply.', '试试模拟群聊。@TA 的消息优先处理，是否回复由 TA 决定。')}</button></li>
-      <li><button type="button" class="link" onClick=${() => setXrayOpen(true)}>${t('Open Thought X-Ray to inspect recall and actions.', '打开思考透视窗，查看唤醒的记忆和本轮行动。')}</button></li>
-    </ol>
-  </details>`;
-
   const filterForm = html`<form class="row wrap app-view-toolbar" hidden=${isLocalChat && !showFilter && !appliedQuery} onSubmit=${applyFilter}>
     <div class="search-field app-view-search">
       <${Icon} name="search" />
@@ -393,7 +375,6 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
       ${canGroup && html`<button type="button" class="ghost tiny local-chat-add-group" disabled=${sending} onClick=${addGroup}>
         ${t('+ Group', '+ 模拟群聊')}
       </button>`}
-      ${legacy && !showInlineGuide ? localChatGuide('is-menu') : null}
     </div>` : null}
 
     ${filterForm}
@@ -414,10 +395,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
         : !payload && (viewState.loading || viewState.error)
           ? html`<div class="local-chat-stage-notice"><${Loading} state=${viewState} /></div>`
           : !items.length
-            ? html`<div class="local-chat-empty-wrap">
-                ${emptyStateNode}
-                ${showInlineGuide ? localChatGuide('is-inline') : null}
-              </div>`
+            ? html`<div class="local-chat-empty-wrap">${emptyStateNode}</div>`
             : html`<div ref=${scroll.ref} onScroll=${scroll.remember} tabindex="0" class=${`app-view-container layout-${activeView?.layout ?? 'list'} local-chat-stream`}>
                 <div class="local-chat-stream-inner">
                   ${displayItems.map(renderItem)}
@@ -474,7 +452,7 @@ export function AppView({ instance, onClose, live, overview, refresh, onReloaded
   return html`<${Modal} wide class=${isLocalChat ? 'local-chat-modal' : ''}
     title=${isLocalChat ? viewTitle : `${instance.name} (${instance.instanceId}) · ${viewTitle}`}
     ariaLabel=${isLocalChat ? viewTitle : undefined}
-    headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge">${legacy ? t('Local Chat', '本地对话') : instance.name}</span>` : null}
+    headerBadge=${isLocalChat ? html`<span class="local-chat-instance-badge">${instance.name}</span>` : null}
     headerActions=${localChatHeaderActions}
     onClose=${preview ? () => setPreview(null) : readingFile ? () => setReadingFile(null) : memoryId ? () => setMemoryId('') : closeView}
     footer=${isLocalChat ? null : html`

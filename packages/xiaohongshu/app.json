@@ -1,7 +1,7 @@
 {
   "id": "xiaohongshu",
   "apiVersion": 3,
-  "version": "1.0.6",
+  "version": "1.0.7",
   "name": "Xiaohongshu",
   "description": "Search and read notes with attached images through a logged-in xiaohongshu-mcp service, resolve xhslink.com short links, watch video notes in segments, like/favorite on the account, and share note links to Discord, Telegram, or QQ chats.",
   "management": {
@@ -24,7 +24,7 @@
     },
     "fieldsZh": {
       "baseUrl": { "title": "小红书服务地址", "description": "已部署并登录的 xpzouying/xiaohongshu-mcp HTTP 地址，支持本机服务。" },
-      "tokenEnv": { "title": "服务鉴权凭据名称（可选）", "description": "顶层 tokenEnv 留空或沿用默认值时使用此名称。仅开启鉴权时填写 AUTH_TOKEN 凭据名，请勿填写浏览器 Cookie。" },
+      "tokenEnv": { "title": "服务鉴权凭据名称（可选）", "description": "顶层 tokenEnv 留空时使用此名称。仅开启鉴权时填写 AUTH_TOKEN 凭据名，请勿填写浏览器 Cookie。" },
       "timeoutMs": { "title": "请求超时（毫秒）", "description": "" },
       "requestGapMs": { "title": "最小请求间隔（毫秒）", "description": "" },
       "requestsPerDay": { "title": "每日请求上限（UTC）", "description": "" },
@@ -48,7 +48,7 @@
     },
     "credential": {
       "aliasField": "tokenEnv",
-      "precedence": "settings-over-default-token",
+      "precedence": "token-first",
       "policy": "optional"
     }
   },
@@ -111,7 +111,7 @@
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
         "credential": true,
         "title": "Service credential name (optional)",
-        "description": "Used when the instance tokenEnv is blank or default. Name the AUTH_TOKEN credential if required. Do not enter browser cookies."
+        "description": "Used when the instance tokenEnv is blank. Name the AUTH_TOKEN credential if required. Do not enter browser cookies."
       }
     },
     "required": [

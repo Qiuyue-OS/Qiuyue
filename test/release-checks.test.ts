@@ -8,7 +8,7 @@ import { preProcessFile } from 'typescript';
 import { pathToFileURL } from 'node:url';
 import { buildAppsFromGitRef, compareAppBundles, parseCheckAppUpgradesArgs, resolveGitBaseline } from '../scripts/check-app-upgrades.mjs';
 import { checkReleaseMetadata, parseChangelog, parseReleaseMetadataArgs } from '../scripts/check-release-metadata.mjs';
-import { computeAppIntegrity, installAppPackage, listInstalledPackages, upgradeAppPackages } from '../src/app-pkg.js';
+import { computeAppIntegrity, installAppPackage, listInstalledPackages, readAppsLockfile, upgradeAppPackages, writeAppsLockfile } from '../src/app-pkg.js';
 import { compareSemver, isSemver } from '../src/webui/desktop.js';
 
 const repoRoot = resolve(process.cwd());
@@ -17,6 +17,8 @@ const deps = {
   installAppPackage,
   listInstalledPackages,
   upgradeAppPackages,
+  readAppsLockfile,
+  writeAppsLockfile,
   compareSemver,
   isSemver,
 };

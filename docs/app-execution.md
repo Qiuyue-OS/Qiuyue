@@ -39,7 +39,7 @@ An App without a platform account can use the same credential settings as an acc
 `resolveAppCredential(manifest, tokenEnv, settings)` is a pure SDK function. It returns the effective credential **name**, its fallback, the alias field, the policy and any missing-key diagnostic. During setup, read the credential with `ctx.tokenEnv && ctx.credential(ctx.tokenEnv)`. The operator can override the name per instance. Keep credential values out of settings and tool results.
 
 - `token-first` prefers the top-level override. If omitted, fallback order is the alias field, account default, credential default and provider-specific default.
-- `settings-first` prefers the alias. `settings-over-default-token` prefers the alias when the top-level value matches the account default, preserving older configurations.
+- `settings-first` prefers the alias.
 - `required` checks every enabled instance. `essential` checks only instances marked essential. `optional` supports anonymous access. With an explicit policy, the manager checks required credentials before instance setup and on reload. A failed replacement leaves the running instance in place.
 - `missingDiagnostic` sets an offline validation message independently of startup criticality. Use `"warning"`, `"error"`, or a map selected by `providerField`. It cannot downgrade a required credential.
 - Settings support `if`, `then` and `else` within the existing schema subset. `http-url` rejects credentials, query parameters and fragments. `http-url-with-query` additionally permits queries. A top-level `profile-directory` setting resolves relative to the configuration directory when loading a profile. `allowEmptyWhenDisabled: true` validates an empty string against the manifest default while the instance is disabled.

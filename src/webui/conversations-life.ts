@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { conversationRef, parseConversationRef, personRef, type ConversationType } from '../identity.js';
 import { OPENING_LIFE_WAKES } from '../domain.js';
 import { createConfigAppRegistry, type Config } from '../config.js';
-import { chatComposer, composerSettings, DEFAULT_LOCAL_CHAT_APP_ID } from '../chat-composer.js';
+import { composerSettings, DEFAULT_LOCAL_CHAT_APP_ID } from '../chat-composer.js';
 import { DrawingLibrary, drawingIdPattern, type GalleryDrawing } from '../apps/gallery/store.js';
 import { redactActionText } from '../store/conversations.js';
 import { readConversationName, readLatestActorName, readSetting } from '../store/queries.js';
@@ -326,7 +326,7 @@ export function listConfiguredChatInstances(config?: Config): ConfiguredChatInst
       ? inst.accountId.trim()
       : platform === 'local' ? 'local' : '';
     if (!accountId) continue;
-    const composer = chatComposer(inst.app, entry?.manifest);
+    const composer = entry?.manifest.contributes?.composer;
     const presentation = entry && effectivePresentation(entry.manifest);
     const settings = composer && composerSettings(composer, entry?.manifest, inst.settings);
     result.push({
@@ -459,7 +459,7 @@ function composerIncomingMedia(
   const { instanceId } = instance;
   const result: SafeMediaDescriptor[] = [];
   for (const image of payload.images.slice(0, 4)) {
-    const reference = chatMediaReference(image?.ref, instanceId, instance.mediaRules);
+    const reference = chatMediaReference(image?.ref, instanceId, instance.mediaRules!);
     if (reference?.kind !== 'upload') continue;
     const { token } = reference;
     ownersCache.value ??= readSetting(db, `app:${instanceId}:uploadOwners`, {});
@@ -503,7 +503,7 @@ function composerOutgoingMedia(
   for (const part of result.media.slice(0, 10)) {
     const ref = part?.ref;
     if (typeof ref !== 'string') continue;
-    const reference = chatMediaReference(ref, instanceId, instance.mediaRules);
+    const reference = chatMediaReference(ref, instanceId, instance.mediaRules!);
     if (reference?.kind === 'artwork') {
       items.push(...drawingPreview(gallery, ref));
       continue;

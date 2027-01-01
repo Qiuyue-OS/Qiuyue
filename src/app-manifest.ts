@@ -533,21 +533,12 @@ export function manifestCredentialFields(manifest: Pick<AppManifest, 'configSche
     .map(([key]) => key);
 }
 
-// These namespaces were already saved in operator data before Apps could declare media.
-// A new installation must never reinterpret them, even if the original producer is absent.
-export const legacyVoice = {
-  appId: 'voice-tts', rule: { kind: 'audio', prefix: 'voice', view: 'library', offlineIndex: 'library' },
-} as const;
-
 /** Distribution policy for external packages, shared by static discovery and executable snapshots. */
 export function validateInstalledAppManifest(raw: unknown, expectedId?: string): AppManifest {
   const manifest = validateAppManifest(raw, expectedId);
   for (const rule of manifest.contributes?.media ?? []) {
     if (rule.kind === 'artwork' || rule.prefix === 'drawing') {
       throw new Error(`App "${manifest.id}".contributes.media: artwork and the drawing prefix are reserved for the built-in Gallery.`);
-    }
-    if (rule.prefix === legacyVoice.rule.prefix && (manifest.id !== legacyVoice.appId || rule.kind !== 'audio')) {
-      throw new Error(`App "${manifest.id}".contributes.media: the voice prefix is reserved for existing voice clips.`);
     }
   }
   return manifest;

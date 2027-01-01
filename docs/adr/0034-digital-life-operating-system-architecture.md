@@ -134,3 +134,7 @@ Only lookup follows the connected accounts. Each memory keeps its original scope
 Snapshot v2 adds a single optional `system-policy/<filename>` entry with `policySha256` for installations that configure `systemPolicyFile`. It is required whenever the backed-up configuration refers to that policy, including when a complete prompt takes precedence. Restoring an older snapshot with a missing policy would produce a configuration that cannot load or accidentally adopt an unrelated local policy. Inspection therefore refuses that combination before replacement. Existing v1 and v2 snapshots without a policy keep their previous meaning.
 
 The Management Shell requests verification and offline restore from a separate process using the same snapshot engine and locks as the CLI ([ADR-0020](0020-a-management-page-apart-from-the-daemon.md)). No external App code runs in either the management page or the snapshot process.
+
+### Revision of 2027-01-01 · One composer route
+
+The Local Chat social bridge is the composer route, `POST /api/apps/:instanceId/composer`, as for every App that declares a composer. The `local-chat` POST aliases and the stand-in for manifests without `contributes.composer` have been removed.

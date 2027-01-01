@@ -36,7 +36,7 @@ export interface Action {
   result: unknown;
   createdAt: number;
   conversation?: string;
-  /** Whether this attempt was a communicative chat action. Absent on older ledger records. */
+  /** Whether this attempt was a communicative chat action. Absent when the App says nothing about it. */
   chatAction?: boolean;
 }
 
@@ -50,7 +50,7 @@ export type AppCategory = 'chat' | 'social' | 'creative' | 'utility' | 'embodime
 export type AppReloadMode = 'hot' | 'restart';
 export type AppHistoryPermission = 'none' | 'self';
 export type AppDeclarativeViewLayout = 'list' | 'grid' | 'audio' | 'cards';
-export type AppCredentialPrecedence = 'token-first' | 'settings-first' | 'settings-over-default-token';
+export type AppCredentialPrecedence = 'token-first' | 'settings-first';
 export type AppCredentialPolicy = 'optional' | 'essential' | 'required';
 
 /** Optional static least-privilege permissions declared in `app.json`. Omitting `permissions` keeps legacy unrestricted behavior. */
@@ -718,8 +718,6 @@ export interface AppHistory {
   lastSuccessfulAction(operation: string): Action | undefined;
   actions(filter?: AppActionQuery): Action[];
   subscribeActions(listener: (action: Action) => void): () => void;
-  /** Read-only lookup of a legacy host setting key (e.g. migrating pre-App shared caches). */
-  legacySetting<T = unknown>(key: string, fallback?: T): T | undefined;
 }
 
 /** Threshold and limit configuration shared from the host's `embedding` section. */

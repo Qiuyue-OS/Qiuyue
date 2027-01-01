@@ -16,6 +16,7 @@ import {
 } from '../src/app-sdk.js';
 import {
   loadAppCatalogFromFile,
+  loadAppManifestFromDir,
   validateAccountId,
   validateAppManifest,
   validateSettings,
@@ -23,7 +24,7 @@ import {
 import { AppRegistry, type BuiltinAppRegistration } from '../src/app-registry.js';
 import { loadExternalAppModule } from '../src/app-loader.js';
 import { AppHost } from '../src/app-host.js';
-import { AppManager } from '../src/app-manager.js';
+import { appComposerBinding, AppManager } from '../src/app-manager.js';
 import { DrawingLibrary } from '../src/apps/gallery/store.js';
 import { createBackup } from '../src/backup.js';
 import { listPackageApps, packageApp } from '../packages/build.mjs';
@@ -711,10 +712,13 @@ async function localWebUi(t: TestContext, { voice = false } = {}) {
     await new Promise<void>(resolve => server.close(() => resolve()));
   });
   const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const path = '/api/apps/local_main/local-chat';
+  const path = '/api/apps/local_main/composer';
+  const binding = appComposerBinding(config, 'local_main', loadAppManifestFromDir(join(dir, 'apps', 'local-chat'), 'local-chat'));
+  // A composer write echoes the instance binding, and a message names its room.
   const request = (route: string, body?: unknown, headers?: Record<string, string>) => fetch(origin + route, {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer local-test-token', ...headers },
-    ...(body !== undefined ? { method: 'POST', body: JSON.stringify(body) } : {}),
+    ...(body !== undefined ? { method: 'POST', body: JSON.stringify(!/\/composer(\/|$)/.test(route) ? body
+      : { binding, ...route.endsWith('/composer') && { roomId: 'main', roomType: 'private' }, ...body as object }) } : {}),
   });
   return { origin, path, request, store, host, frames, manager, config, configPath, root: config.appsDataDirectory, dataDirectory: join(config.appsDataDirectory, 'local_main') };
 }
@@ -731,7 +735,7 @@ test('creating a named local group opens an empty conversation without publishin
   assert.equal(created.status, 200);
   const { key } = await created.json();
   assert.ok(key);
-  assert.equal(frames.filter(frame => frame.includes('create_group') && frame.includes('--expect-binding')).length, 1);
+  assert.equal(frames.filter(frame => frame.includes('create_group') && frame.includes('--expect-composer')).length, 1);
   assert.equal(allEvents(store).length, 0);
   assert.equal((await manager.reload('local_main')).status, 'done');
   const groups = async () => (await (await request('/api/conversations?platform=local&type=group&q=读书')).json()).items;
@@ -817,7 +821,7 @@ test('Life browser grants isolate controls, media, staging tokens, logout and pr
     '/api/life/welcome', '/api/life/away-summary', '/api/life/share-card?kind=week', '/api/persona/avatar']) {
     assert.equal((await a(path)).status, 403, path);
   }
-  for (const path of ['/api/life-access/issue', '/api/control', '/api/apps/local_main/local-chat', '/api/onboarding/init',
+  for (const path of ['/api/life-access/issue', '/api/control', '/api/apps/local_main/composer', '/api/onboarding/init',
     '/api/persona/export-card-png']) {
     assert.equal((await a(path, {})).status, 403, path);
   }
@@ -996,12 +1000,12 @@ test('authenticated WebUI stages four image formats, sends only tokens and previ
   }
   const result = await request(path, { roomId: 'cafe', roomType: 'group', senderId: 'alice', senderName: 'Alice', addressed: false, text: '@Leaf photo', uploadTokens: tokens });
   assert.equal(result.status, 200);
-  assert.equal((await result.json()).addressed, true);
   const frame = frames.find(line => line.includes('uploadTokens'))!;
   assert.ok(frame.length < 1000 && !frame.includes('dataBase64'));
   const event = allEvents(store)[0]!;
   assert.equal(event.source?.conversation, 'local:desk:group:cafe');
   assert.equal(event.source?.actor, 'local:user:alice');
+  assert.equal(event.source?.addressed, true);
   for (const [i, token] of tokens.entries()) {
     const route = path + '/media/' + token;
     const response = await request(route);
@@ -1271,7 +1275,7 @@ test('local-chat media preview and upload loader distinguish 64-bit NTFS-style i
 });
 
 test('local-chat resolves drawing thumbnails and previews only sent, unredacted voice clips', async t => {
-  const { path, request, host, store, root } = await localWebUi(t, { voice: true });
+  const { request, host, store, root } = await localWebUi(t, { voice: true });
   const id = crypto.randomUUID();
   const voice = 'voice:' + id;
   const drawing = 'drawing:' + crypto.randomUUID();
@@ -1279,7 +1283,7 @@ test('local-chat resolves drawing thumbnails and previews only sent, unredacted 
   mkdirSync(join(root, 'voice_local'), { recursive: true });
   writeFileSync(join(root, 'voice_local', id + '.wav'), bytes);
   store.setSetting('app:voice_local:library', [{ id: voice, ext: 'wav', mimeType: 'audio/wav' }]);
-  const route = path + '/media/' + encodeURIComponent(voice);
+  const route = '/api/apps/local_main/local-chat/media/' + encodeURIComponent(voice);
   assert.equal((await request(route)).status, 404);
   const { run, thought } = bindAppHost(store, host);
   host.manage('local_main', 'send', { text: 'Any music?' });
@@ -1868,7 +1872,6 @@ test('local-chat promotes a send once history holds it and drops what history no
       lastSuccessfulAction: () => undefined,
       actions: () => [],
       subscribeActions: () => () => {},
-      legacySetting: () => undefined,
     },
     recordAction: async () => { throw new Error('unused'); },
     tool: () => {},

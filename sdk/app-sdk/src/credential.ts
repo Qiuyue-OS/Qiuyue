@@ -32,9 +32,7 @@ export function resolveAppCredential(
   // Preserve the original WebUI order for manifests declaring multiple fallbacks.
   const fallback = firstCredentialName(alias, accountDefault, spec?.defaultEnv, providerKey);
   const override = trimCredentialName(tokenEnv);
-  const preferAlias = spec?.precedence === 'settings-first'
-    || (spec?.precedence === 'settings-over-default-token' && !!accountDefault && override === accountDefault);
-  const effective = (preferAlias && alias) || override || fallback;
+  const effective = (spec?.precedence === 'settings-first' && alias) || override || fallback;
   const policy: AppCredentialPolicy = spec?.policy ?? (
     !account || account.tokenOptional ? 'optional' : account.tokenFormat || account.required !== false ? 'required' : 'essential'
   );

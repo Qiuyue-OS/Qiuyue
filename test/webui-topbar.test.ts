@@ -56,11 +56,15 @@ function makeOverview(overrides: Partial<OverviewFixture> = {}): OverviewFixture
       localChatInstalled: true,
       localChatInstances: [{ instanceId: 'local_main', enabled: true, accountId: 'main', defaultRoom: 'main', defaultSenderName: 'Operator' }],
       localChatViews: [{ id: 'messages', title: 'Messages', titleZh: '对话记录', layout: 'list' }],
+      composers: [localComposer],
     },
     job: null,
     ...overrides,
   };
 }
+
+const localComposer = { appId: 'local-chat', instanceId: 'local_main', accountId: 'main', platform: 'local', binding: 'main-binding',
+  view: 'messages', groups: true, imageUploads: true, xray: true, defaultRoom: 'main', defaultSenderId: 'owner', defaultSenderName: 'Operator' };
 
 const conversation = {
   key: 'desk', platform: 'local', accountId: 'main', instanceId: 'local_main', chatType: 'private',
@@ -817,10 +821,11 @@ test('Local Chat opened from Apps keeps unsent text and pictures and confirms cl
       // A second account opens in place; the primary one has its own page under Conversations.
       if (url === '/api/apps') return Response.json({ daemonRunning: true, instances: [{
         instanceId: 'local_desk', appId: 'local-chat', name: 'Local Chat', enabled: true, state: 'running', views: initial.onboarding!.localChatViews,
+        composer: { ...localComposer, instanceId: 'local_desk' },
       }] });
       if (url === '/api/overview') return Response.json(initial);
       if (url.endsWith('/uploads')) return Response.json({ token: 'upload' });
-      if (url.endsWith('/local-chat')) { sent++; return pending; }
+      if (url.endsWith('/composer')) { sent++; return pending; }
       return Response.json({ data: { items: [] }, items: [] });
     },
   });

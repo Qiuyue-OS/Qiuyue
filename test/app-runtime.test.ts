@@ -2305,7 +2305,6 @@ test('explicitly configured instances default to enabled while defaultEnabled go
 test('SDK v3 host capabilities expose timeZone, http, isolated history + subscription cleanup, semantics, and ADR-0008 recordAction', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-sdk-v3-caps-'));
   const store = new Store(':memory:');
-  store.setSetting('legacy_cache', { warmed: true });
   const host = new AppHost();
   const seenUrls: string[] = [];
   const seenSubA: string[] = [];
@@ -2379,7 +2378,6 @@ test('SDK v3 host capabilities expose timeZone, http, isolated history + subscri
 
     assert.equal(ctxA.timeZone, 'America/New_York');
     assert.equal(ctxB.timeZone, 'Asia/Tokyo');
-    assert.deepEqual(ctxA.history.legacySetting('legacy_cache'), { warmed: true });
     const httpRes = await ctxA.http.fetch('https://example.com/a.png', { maxBytes: 1024, timeoutMs: 1000 });
     assert.equal(httpRes.data.toString(), 'ok');
     assert.deepEqual(seenUrls, ['https://example.com/a.png']);

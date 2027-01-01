@@ -149,7 +149,7 @@ test('reply status separates errors, disconnections, pause, thinking, received, 
         items: [
           { id: 'e:4', at: 400, type: 'environment', eventKind: 'message', source: 'local:default:private:main', state: 'processed', runId: 'r4' },
           { id: 'run:r4', at: 420, type: 'run', runId: 'r4', state: 'error', actionCount: 0, eventIds: ['e:4'] },
-          { id: 'trace:4', at: 421, type: 'system', title: 'thought_error', state: 'error', text: JSON.stringify({ message: 'rate limit' }) },
+          { id: 'trace:4', at: 421, type: 'system', title: 'thought_error', state: 'error', runId: 'r4', text: JSON.stringify({ message: 'rate limit' }) },
         ],
       }),
       instance,

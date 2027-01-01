@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -414,9 +414,28 @@ async function loadCompiledDeps() {
     installAppPackage: appPkg.installAppPackage,
     listInstalledPackages: appPkg.listInstalledPackages,
     upgradeAppPackages: appPkg.upgradeAppPackages,
+    readAppsLockfile: appPkg.readAppsLockfile,
+    writeAppsLockfile: appPkg.writeAppsLockfile,
     compareSemver: desktop.compareSemver,
     isSemver: desktop.isSemver,
   };
+}
+
+/**
+ * Put a bundle where its own release's host installed it. Today's manifest rules need not
+ * accept an older manifest; only the upgrade over it has to work.
+ */
+function placePreviousInstall(source, appsDir, id, { computeAppIntegrity, readAppsLockfile, writeAppsLockfile }) {
+  const manifest = JSON.parse(readFileSync(join(source, 'app.json'), 'utf8'));
+  assert.equal(manifest.id, id);
+  const targetDir = join(appsDir, id);
+  cpSync(source, targetDir, { recursive: true });
+  const lockfile = readAppsLockfile(appsDir);
+  writeAppsLockfile(appsDir, { ...lockfile, apps: { ...lockfile.apps, [id]: {
+    id, version: manifest.version, source: { kind: 'builtin-package', ref: id },
+    installedAt: new Date().toISOString(), integrity: computeAppIntegrity(targetDir),
+  } } });
+  return { targetDir, manifest };
 }
 
 /**
@@ -491,7 +510,7 @@ export async function compareAppBundles(previousDir, currentDir, {
         throw new Error(`Previous official app bundle missing: ${join(resolvedPrevious, id)}`);
       }
 
-      const old = await installAppPackage(id, { ...options, bundledAppsDir: resolvedPrevious });
+      const old = placePreviousInstall(join(resolvedPrevious, id), appsDir, id, runtime);
       assert.ok(isSemver(old.manifest.version), `${id}: invalid previous version "${old.manifest.version}"`);
       const changed = computeAppIntegrity(next) !== computeAppIntegrity(old.targetDir);
       const canUpgrade = compareSemver(manifest.version, old.manifest.version) > 0;
