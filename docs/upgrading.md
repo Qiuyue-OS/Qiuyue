@@ -4,7 +4,7 @@
 
 How to move an installation to a newer release, and how to go back. Follow the section for the way you installed Qiuyue OS.
 
-**Coming from 0.4.0 or earlier?** 0.5.0 does not open your existing database. Read [Upgrading from 0.4.0 or earlier](#upgrading-from-040-or-earlier-to-050) before you start. Each recipe below sets the old database aside right after the backup, before the new version is installed or started.
+**Coming from 0.4.0 or earlier?** 0.5.0 does not open your existing database. Read [Upgrading from 0.4.0 or earlier](#upgrading-from-040-or-earlier-to-050) before you start. Each recipe below sets the old database aside after the backup and before the new version first runs.
 
 - [Back up first](#back-up-first)
 - [One-line Docker install](#one-line-docker-install)
@@ -30,7 +30,7 @@ An upgrade normally keeps your data: the new version reads the same configuratio
 
 The installer creates a container named `qiuyue` and a data volume `qiuyue-data`. Releases since 0.5.0 also use a key volume, `qiuyue-vault`. Running the installer again only starts the existing container, so an upgrade replaces the container and keeps the volumes.
 
-1. Download the new image, keep the current one under a second name, and stop the container.
+1. Download the new image, keep the current one under a second name, and stop the container. Run this step once: after the container has been replaced, it would give the new image the name `qiuyue:previous`.
 
    ```sh
    docker pull ghcr.io/qiuyue-os/qiuyue:latest
@@ -51,7 +51,7 @@ The installer creates a container named `qiuyue` and a data volume `qiuyue-data`
    docker run --rm --network none --volumes-from qiuyue --entrypoint tar qiuyue:previous -C /run/qiuyue-vault -cf - . > qiuyue-backup/vault.tar
    ```
 
-3. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now. Do not start the old version again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
+3. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now. Do not start the old version after this: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention. If you give up on the upgrade, [move the files back](#start-with-a-new-database) first.
 
    ```sh
    docker run --rm --network none -v qiuyue-data:/data --entrypoint sh ghcr.io/qiuyue-os/qiuyue:latest -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
@@ -88,9 +88,9 @@ Run these in the folder that holds `docker-compose.yml`, so that the project nam
 1. Stop the services and back up.
 
    ```sh
+   docker compose stop qiuyue-webui qiuyue-daemon
    mkdir -m 700 ../qiuyue-backup &&
      cp docker-compose.yml ../qiuyue-backup/ &&
-     docker compose stop qiuyue-webui qiuyue-daemon &&
      docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /data -cf - . > ../qiuyue-backup/data.tar
    ```
 
@@ -100,31 +100,29 @@ Run these in the folder that holds `docker-compose.yml`, so that the project nam
    docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /run/qiuyue-vault -cf - . > ../qiuyue-backup/vault.tar
    ```
 
-2. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now, while your current Compose file is still in place. Do not start the old version again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
+   If you build from a checkout, also record the commit: `git rev-parse HEAD > ../qiuyue-backup/commit`.
+
+2. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now, while your current Compose file is still in place. Do not start the old version after this: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention. If you give up on the upgrade, [move the files back](#start-with-a-new-database) first.
 
    ```sh
    docker compose run --rm --no-deps --entrypoint sh qiuyue-webui -c 'mkdir /data/data/before-0.5.0 && mv /data/data/life.sqlite* /data/data/before-0.5.0/'
    ```
 
-3. Get the new version. Replace `docker-compose.yml` with the one attached to the new [release](https://github.com/Qiuyue-OS/Qiuyue/releases) and apply your own edits again. The release does not attach `docker-compose.vault.yml`; if you use the overlay, take it from the repository at the same tag. If you set `QIUYUE_IMAGE`, point it at the new version. Then download the image:
+3. Get the new version. Replace `docker-compose.yml` with the one attached to the new [release](https://github.com/Qiuyue-OS/Qiuyue/releases) and apply your own edits again. The release does not attach `docker-compose.vault.yml`; if you use the overlay, take it from the repository at the same tag. If you set `QIUYUE_IMAGE`, point it at the new version. Then download the image and start the services:
 
    ```sh
-   docker compose pull
+   docker compose pull && docker compose up -d
    ```
 
-   If you build from a checkout, run `git pull && docker compose build` instead.
-
-   Coming from 0.4.0 or earlier, [encrypt the profile](#after-you-upgrade) before you start it, and back up the new key volume with the `vault.tar` command from step 1.
+   Coming from 0.4.0 or earlier, run this instead. It [encrypts the profile](#after-you-upgrade) before the services start:
 
    ```sh
-   docker compose run --rm --no-deps qiuyue-init migrate
+   docker compose pull &&
+     docker compose run --rm --no-deps qiuyue-init migrate &&
+     docker compose up -d
    ```
 
-   Then start the services:
-
-   ```sh
-   docker compose up -d
-   ```
+   Then back up the new key volume with the `vault.tar` command from step 1. If you build from a checkout, write `git pull && docker compose build` in place of `docker compose pull`. If a command fails, stop there: an `up -d` that still finds the old image would start the old version.
 
 4. Update the installed Apps and restart.
 
@@ -151,33 +149,36 @@ Run these in your checkout. The commands assume that `config.json`, the credenti
 
    Also copy the files that `config.json` names in `personaFile`, `systemPromptFile` and `systemPolicyFile`. `init` installs Local Chat into `apps/`, so skip the last command only if there is no such folder. If `credentialsFile` or `appsDirectory` point elsewhere, copy those instead.
 
-3. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now. Do not start the old build again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
+3. Update and build. To install a particular release, replace `git pull` with `git fetch --tags && git checkout v<version>`. After a rollback, run `git switch main` first, because the checkout is on the old commit rather than a branch. [`.nvmrc`](../.nvmrc) names the Node.js version. If this fails, your data is still as it was.
+
+   ```sh
+   git pull && npm ci && npm run build
+   ```
+
+4. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now. Do not check out and start the old build after this: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention. If you give up on the upgrade, [move the files back](#start-with-a-new-database) first.
 
    ```sh
    mkdir data/before-0.5.0 && mv data/life.sqlite* data/before-0.5.0/
    ```
 
-4. Update, build, upgrade the installed Apps and check the result. To install a particular release, replace `git pull` with `git fetch --tags && git checkout v<version>`. After a rollback, run `git switch main` first, because the checkout is on the old commit rather than a branch. [`.nvmrc`](../.nvmrc) names the Node.js version.
+5. Upgrade the installed Apps and check the result.
 
    ```sh
-   git pull
-   npm ci
-   npm run build
-   npm start -- apps upgrade all --config config.json
-   npm start -- validate --config config.json
+   npm start -- apps upgrade all --config config.json && npm start -- validate --config config.json
    ```
 
    `apps upgrade all` reinstalls each package from where it was installed and lists any that failed. The daemon does not start while `config.json` names an App that is neither built in nor installed, even on a disabled instance. For an official package, the error names the command that installs it.
 
-5. Start the units or processes again. If you use units from `service install` and changed the Node.js version, stop both units and [install them again](usage.md#unattended-linux-startup).
+6. Start the units or processes again. If you use units from `service install` and changed the Node.js version, stop both units and [install them again](usage.md#unattended-linux-startup).
 
 ## Desktop
 
 1. Quit from the tray.
 2. Copy the data folder: `%APPDATA%\QiuyueOS` on Windows, `~/Library/Application Support/QiuyueOS` on macOS, `~/.local/share/qiuyue-os` on Linux, or `userdata/` for a portable build.
-3. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now: open the `data` folder inside the data folder and move every file whose name starts with `life.sqlite` into a new `before-0.5.0` folder there. Do not open the old version again afterwards: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention.
-4. Install the new version as the [desktop guide](desktop.md#data-upgrades-and-multiple-lives) describes.
-5. Open the app. Coming from 0.4.0 or earlier, confirm the credential migration, select **Update official apps** under **Apps → App marketplace**, and restart the service.
+3. Download the new version, but do not install or open it yet.
+4. Coming from 0.4.0 or earlier, [set the old database aside](#start-with-a-new-database) now: open the `data` folder inside the data folder and move every file whose name starts with `life.sqlite` into a new `before-0.5.0` folder there. Do not open the old version after this: it would create a database in the old format, and its Local Chat deletes the pictures that database does not mention. If you give up on the upgrade, [move the files back](#start-with-a-new-database) first.
+5. Install the new version as the [desktop guide](desktop.md#data-upgrades-and-multiple-lives) describes.
+6. Open the app. Coming from 0.4.0 or earlier, confirm the credential migration, select **Update official apps** under **Apps → App marketplace**, and restart the service.
 
 ## Rolling back
 
@@ -198,7 +199,7 @@ docker create --name qiuyue --label io.github.qiuyue-os.installer=1 --restart un
 docker start qiuyue
 ```
 
-These options are for going back to 0.4.0. When you go back to a later release, add `-v qiuyue-vault:/run/qiuyue-vault:ro -e CREDENTIALS_DIRECTORY=/run/qiuyue-vault` before the image name. Use your own port if it is not 8848.
+These options are for going back to 0.4.0. When you go back to a later release, add `-v qiuyue-vault:/run/qiuyue-vault:ro -e CREDENTIALS_DIRECTORY=/run/qiuyue-vault -e QIUYUE_PUBLISHED_ON_LOOPBACK=1` before the image name. Use your own port if it is not 8848.
 
 If you removed the container without doing step 1, there is no `qiuyue:previous`. Use the image of the release you were on, such as `ghcr.io/qiuyue-os/qiuyue:0.4.0`, in its place. If you also have no `data.tar` and never ran `migrate`, your data is still in the volume: leave out the second command, and if you set the database aside, move it back first:
 
@@ -218,7 +219,17 @@ tar -tf ../qiuyue-backup/data.tar > /dev/null && docker compose run --rm -T --no
 docker compose up -d
 ```
 
-The line in `.env` keeps later `docker compose` commands on that version. Remove it when you upgrade again. If you build from a checkout, leave the line out, check out the old commit and rebuild.
+The line in `.env` keeps later `docker compose` commands on that version. Remove it when you upgrade again.
+
+If you build from a checkout, run these instead. They return to the commit you recorded in step 1 and rebuild it:
+
+```sh
+docker compose down
+git checkout "$(cat ../qiuyue-backup/commit)"
+docker compose build
+tar -tf ../qiuyue-backup/data.tar > /dev/null && docker compose run --rm -T --no-deps --entrypoint sh qiuyue-webui -c 'find /data -mindepth 1 -delete && tar -C /data -xf -' < ../qiuyue-backup/data.tar
+docker compose up -d
+```
 
 ### From source and systemd
 
@@ -237,12 +248,17 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 
 If you enabled a credential vault after the backup, move `credentials.vault.json` out of the folder too. Then start the services. Rename `data/before-0.5.0` before you upgrade again.
 
-`restore` writes only inside the folder that holds `config.json` and not through symbolic links, so it refuses a database, drawings folder or `appsDataDirectory` that lies elsewhere or is a link. Coming from 0.4.0 or earlier, your old database is still in `before-0.5.0`, so you can put it back by hand. Run these in place of the two `restore` commands, then copy back the persona and prompt files you saved in step 2. Drawings and App data stay where they are.
+`restore` writes only inside the folder that holds `config.json` and not through symbolic links, so it refuses a database, drawings folder or `appsDataDirectory` that lies elsewhere or is a link. Coming from 0.4.0 or earlier, your old database is still in `before-0.5.0`, so you can put it back by hand. Run these in place of the two `restore` commands, one at a time, then copy back the persona and prompt files you saved in step 2. Drawings and App data stay where they are.
 
 ```sh
-mkdir data/from-0.5.0 && mv data/life.sqlite* data/from-0.5.0/ && mv data/before-0.5.0/life.sqlite* data/
+ls data/before-0.5.0/life.sqlite
+mkdir data/from-0.5.0
+mv data/life.sqlite* data/from-0.5.0/
+mv data/before-0.5.0/life.sqlite* data/
 cp -p ../qiuyue-backup/config.json .
 ```
+
+Stop if the first command finds no file. Rename an earlier `data/from-0.5.0` before the second. The third reports an error if 0.5.0 never created a database; carry on. If `database` names another file, use its folder in place of `data` and its name in place of `life.sqlite`. Start nothing until the old database is back.
 
 ### Desktop
 
@@ -260,7 +276,7 @@ The [changelog](../CHANGELOG.md) lists everything that changed.
 Unsupported database format (user_version 2). This release opens only user_version 3.
 ```
 
-The management page then shows only this error, in place of all its pages. `validate` does not open the database, so it does not report this. The data in the old database is left as it was, and no tool converts it. Starting an older release first makes no difference.
+From source, the management page then shows only this error, in place of all its pages. Under Docker, a profile that is not yet encrypted does not start at all, and the installer or `qiuyue-init` says why. On desktop, the refusal appears when you confirm the credential migration. `validate` does not open the database, so it does not report this. The data in the old database is left as it was, and no tool converts it. Starting an older release first makes no difference.
 
 You can:
 
@@ -311,13 +327,20 @@ Do these while your current version is still installed.
 
 ### Start with a new database
 
-Each recipe above does this right after the backup. The command moves `life.sqlite`, together with its `-wal`, `-shm` and lock files, into a `before-0.5.0` folder beside it, and 0.5.0 then creates an empty database. Keep that folder: it holds your history, which your old version can still open. If `database` in `config.json` names another file, move that file and the ones beside it with the same prefix instead.
+Each recipe above does this after the backup, before the new version first runs. The command moves `life.sqlite`, together with its `-wal`, `-shm` and lock files, into a `before-0.5.0` folder beside it, and 0.5.0 then creates an empty database. Keep that folder: it holds your history, which your old version can still open. If `database` in `config.json` names another file, move that file and the ones beside it with the same prefix instead. If you give up on the upgrade before the new version has run, move the files back out of `before-0.5.0` before you start the old version.
 
-If you installed 0.5.0 first, stop Qiuyue, run your recipe's command and start it again:
+If you installed 0.5.0 first, your data is as it was: 0.5.0 refuses the old database, and `migrate` refuses while that database is there. Stop Qiuyue and back up before you go on. Your old version's `backup` command is gone, and encrypting credentials cannot be undone for older releases, so copy the files:
 
-- One-line Docker install: `docker stop qiuyue`, the command in step 3, then `docker start qiuyue`. If the installer stopped before it created a container, run the command and then the installer with `migrate`, as in step 4.
-- Docker Compose: `docker compose stop qiuyue-webui qiuyue-daemon`, the command in step 2, `migrate` as in step 3 if you have not run it, then `docker compose up -d`.
-- From source and Desktop: stop the daemon and management page, or quit from the tray, then do step 3.
+- One-line Docker install: if the installer got as far as creating the container, run `docker stop qiuyue`. Run this in place of step 2, then continue with steps 3 to 5, using `migrate` in step 4.
+
+  ```sh
+  mkdir -m 700 qiuyue-backup &&
+    docker run --rm --network none -v qiuyue-data:/data --entrypoint tar ghcr.io/qiuyue-os/qiuyue:0.4.0 -C /data -cf - . > qiuyue-backup/data.tar
+  ```
+
+- Docker Compose: do steps 1 to 4. The `docker-compose.yml` that step 1 copies is then the new one, so to roll back, take the one attached to the release you came from. If you build from a checkout, take the old commit from `git reflog`.
+- From source: stop the daemon and management page, copy `data/`, `config.json`, the credential files and `apps/` to a safe place, note the commit you came from (`git reflog`), then continue with steps 4 to 6.
+- Desktop: quit from the tray, do step 2, then continue with steps 4 and 6.
 
 Pause and autonomous life are stored in the database, so the new one starts unpaused, with autonomous life set by `life.enabled` in `config.json` (on by default). Check them under **Manage → Overview**.
 
