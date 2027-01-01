@@ -59,7 +59,7 @@ Start the WebUI (`npm start -- webui --config config.json`) and add an instance 
 
 ## Try it in the WebUI
 
-With the daemon running, open **Conversations**. If upgrading, first update and reload `local-chat` to version 1.1.0 or later in **Apps & accounts**.
+With the daemon running, open **Conversations**. If upgrading, first update and reload `local-chat` to version 1.2.0 or later in **Apps & accounts**.
 
 1. Open the pinned private chat. Select its title to temporarily change your nickname. Send a message or choose, drop or paste an image.
 2. Select **New local group** in the conversation list. Choose an account if you have several, enter a name and select **Create group**. The group opens in place and stays in the list, and creating it sends no message.

@@ -247,7 +247,8 @@ Then back up the key volume with the `vault.tar` command from your recipe.
 
 **All installations:**
 
-- Update the official Apps; each recipe above includes the step. The Bilibili and Xiaohongshu packages from 0.4.0 do not load until you do.
+- Update the official Apps; each recipe above includes the step. Until you do, the Bilibili and Xiaohongshu packages from 0.4.0 do not load, and Local Chat from 0.4.0 offers no chat in the WebUI.
+- If `embedding.searchRerank.api` in `config.json` is `"standard"` or `"dashscope"`, rename it to `"flat"` or `"nested"` respectively. The new release does not start with the old names.
 - If `config.json` has `systemPromptFile`, which saving the prompt in the 0.4.0 WebUI added, that full template still takes precedence and the page shows it read-only. To follow the built-in rules and edit only behavior preferences, open **Persona & prompt → Behavior** and select **Disable full template**.
 - A model call now times out after 2 minutes without data, and an App tool call after 5 minutes. For a slow local model, raise [`limits.modelIdleTimeoutMs`](configuration.md#limits).
 - The `/life` page is gone. Use **Now** and **Conversations** in the WebUI. Linked browsers open `/chat` and connect again.

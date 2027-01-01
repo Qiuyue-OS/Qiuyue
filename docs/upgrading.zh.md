@@ -247,7 +247,8 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 
 **所有安装方式：**
 
-- 更新官方应用，上面每套步骤里都有这一步。0.4.0 的哔哩哔哩和小红书应用包在更新之前无法加载。
+- 更新官方应用，上面每套步骤里都有这一步。更新之前，0.4.0 的哔哩哔哩和小红书应用包无法加载，本地对话在 WebUI 里也无法聊天。
+- `config.json` 里的 `embedding.searchRerank.api` 如果是 `"standard"` 或 `"dashscope"`，分别改成 `"flat"` 或 `"nested"`。用旧名称时新版本无法启动。
 - 如果 `config.json` 里有 `systemPromptFile`（在 0.4.0 的 WebUI 里保存过提示词就会有），这份完整模板仍然优先，页面上只读。想跟随内置规则、只改行为偏好，打开**人格与提示词 → 行为偏好**，选择**停用完整模板**。
 - 模型调用连续 2 分钟收不到数据、应用工具调用超过 5 分钟，现在会超时。本地模型较慢的，调大 [`limits.modelIdleTimeoutMs`](configuration.zh.md#limits)。
 - `/life` 页面已移除，请用 WebUI 的**此刻**和**对话**。已配对的浏览器打开 `/chat` 重新连接。

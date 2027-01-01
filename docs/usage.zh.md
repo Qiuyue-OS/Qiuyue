@@ -232,7 +232,7 @@ LM Studio 默认监听 `http://127.0.0.1:1234/v1`，**自定义接口 → 本地
 - `disableThinking`（默认 `true`）时发送 `enable_thinking: false`，在 `api.deepseek.com` 上发送 `thinking: { "type": "disabled" }`。网关需要另一种字段时，将 `thinkingFormat` 设为 `"thinking"` 或 `"enable_thinking"`。网关只透传指定字段时，在 `allowed_openai_params` 中列出，例如 `["thinking"]`。
 - 设置 `timeoutMs` 时，对比追踪记录中 `recall_reranked` 的耗时 `latencyMs` 与 `stage` 为 `rerank` 的 `recall_error` 超时频率。超时后改用向量检索结果。
 
-**主动回忆重排。** 启用 Embedding 后添加 `embedding.searchRerank`：设置 `enabled: true`、完整接口地址 `url`（例如 `https://rerank.example/v1/rerank`）、`model` 和单独的 `apiKeyEnv`（不会从 `embedding` 继承），然后重启。`api: "flat"`（默认）时，请求的 `query`、`documents` 和响应的 `results` 都在顶层；`"nested"` 时，查询和文档放在 `input` 下，选项放在 `parameters` 下，从 `output.results` 读取结果。`"standard"` 和 `"dashscope"` 分别是这两种格式的别名。用 `recall` 按文本检索且至少命中两条时，接口会收到查询词、当地日期和最多 `memory.recallLimit` 条结果（含日期、类型、人物、标题、摘要和最多 600 字正文），只调整顺序。出错或超时（`timeoutMs` 默认 `2000`）时沿用本地顺序。按 ID 或范围读取不经过重排。追踪记录中记为 `search_reranked`。即使已有向量缓存，`replay` 也会调用已开启的重排服务。
+**主动回忆重排。** 启用 Embedding 后添加 `embedding.searchRerank`：设置 `enabled: true`、完整接口地址 `url`（例如 `https://rerank.example/v1/rerank`）、`model` 和单独的 `apiKeyEnv`（不会从 `embedding` 继承），然后重启。`api: "flat"`（默认）时，请求的 `query`、`documents` 和响应的 `results` 都在顶层；`"nested"` 时，查询和文档放在 `input` 下，选项放在 `parameters` 下，从 `output.results` 读取结果。用 `recall` 按文本检索且至少命中两条时，接口会收到查询词、当地日期和最多 `memory.recallLimit` 条结果（含日期、类型、人物、标题、摘要和最多 600 字正文），只调整顺序。出错或超时（`timeoutMs` 默认 `2000`）时沿用本地顺序。按 ID 或范围读取不经过重排。追踪记录中记为 `search_reranked`。即使已有向量缓存，`replay` 也会调用已开启的重排服务。
 
 ### 查阅记忆与回看旧经历
 
