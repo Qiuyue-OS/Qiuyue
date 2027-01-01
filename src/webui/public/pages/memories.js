@@ -404,7 +404,7 @@ function HabitEntry({ entry, scope, clock, onInspect, onAction, target }) {
   return html`<details class="habit-entry" ref=${target} onToggle=${event => setOpen(event.currentTarget.open)}>
     <summary>
       <strong>${entry.title || t('Untitled memory', '未命名记忆')}</strong>
-      <span class="scope-tag">${scope}</span>
+      ${scope && html`<span class="scope-tag">${scope}</span>`}
     </summary>
     ${open && html`<div class="habit-body">
       <${Markdown} text=${entry.content} />
@@ -418,6 +418,15 @@ function HabitEntry({ entry, scope, clock, onInspect, onAction, target }) {
       </div>
     </div>`}
   </details>`;
+}
+
+function globalHabitCounts(entries) {
+  const habits = entries.filter(entry => entry.kind === 'habit').length;
+  const practices = entries.length - habits;
+  return [
+    habits && t(plural(habits, 'habit', 'habits'), `${habits} 条习惯`),
+    practices && t(plural(practices, 'practice', 'practices'), `${practices} 条惯例`),
+  ].filter(Boolean).join(' · ');
 }
 
 function HabitsAndPractices({ identityName, timeZone, detail, onInspect, onAction, version }) {
@@ -443,10 +452,21 @@ function HabitsAndPractices({ identityName, timeZone, detail, onInspect, onActio
   const visible = entries.filter(entry =>
     (!scope || entry.scope === 'global' || entry.scope === scope) &&
     (!needle || [entry.title, entry.content, entry.scope, scopes.get(entry.scope)].join('\n').toLowerCase().includes(needle)));
+  const inConversation = scope && scope !== 'global';
+  const primary = inConversation ? visible.filter(entry => entry.scope === scope) : visible;
+  const globals = inConversation ? visible.filter(entry => entry.scope === 'global') : [];
   const groups = [
     ['habit', 'spark', t(`${identityName}’s habits`, `${identityName}的习惯`)],
     ['practice', 'people', t('Shared practices', '大家的惯例')],
   ];
+  const renderGroups = items => groups.map(([kind, icon, heading]) => {
+    const group = items.filter(entry => entry.kind === kind);
+    return group.length ? html`<${Card} key=${kind} class="habit-group" title=${html`<span class="row"><${Icon} name=${icon} />${heading} <span class="muted small">${group.length}</span></span>`}>
+      ${group.map(entry => html`<${HabitEntry} key=${entry.id} entry=${entry} clock=${clock}
+        scope=${inConversation ? null : name(entry.scope, scopes.get(entry.scope))} target=${detail === encodeURIComponent(entry.id) ? target : null}
+        onInspect=${onInspect} onAction=${onAction} />`)}
+    <//>` : null;
+  });
   const search = t('Search habits or practices', '搜索习惯或惯例');
   return html`<div class="stack">
     <div class="row wrap habit-filters">
@@ -464,14 +484,16 @@ function HabitsAndPractices({ identityName, timeZone, detail, onInspect, onActio
       </div>
       <button class="ghost icon" aria-label=${t('Refresh', '刷新')} disabled=${state.loading} onClick=${state.reload}><${Icon} name="refresh" /></button>
     </div>
-    ${groups.map(([kind, icon, heading]) => {
-      const group = visible.filter(entry => entry.kind === kind);
-      return group.length ? html`<${Card} key=${kind} class="habit-group" title=${html`<span class="row"><${Icon} name=${icon} />${heading} <span class="muted small">${group.length}</span></span>`}>
-        ${group.map(entry => html`<${HabitEntry} key=${entry.id} entry=${entry} clock=${clock}
-          scope=${name(entry.scope, scopes.get(entry.scope))} target=${detail === encodeURIComponent(entry.id) ? target : null}
-          onInspect=${onInspect} onAction=${onAction} />`)}
-      <//>` : null;
-    })}
+    ${renderGroups(primary)}
+    ${globals.length > 0 && html`
+      ${!primary.length && html`<p class="small muted">${t('No matches in this conversation.', '此会话中没有匹配的习惯或惯例。')}</p>`}
+      <details key=${JSON.stringify([scope, needle])} class="card habit-globals" open=${Boolean(needle)}>
+        <summary class="row wrap">
+          <strong>${needle ? t('Global matches', '全局匹配') : t('Global', '全局')}</strong>
+          <span class="muted small">${globalHabitCounts(globals)}</span>
+        </summary>
+        ${renderGroups(globals)}
+      </details>`}
     ${!visible.length && html`<${Card}><${EmptyState} icon=${html`<${Icon} name="spark" />`}
       title=${entries.length ? t('No matching habits or practices', '没有符合条件的习惯或惯例') : t('No habits or practices yet', '还没有养成习惯或记下惯例')}
       action=${entries.length ? html`<button onClick=${() => { setQuery(''); setChosenScope(''); }}>${t('Clear filters', '清除筛选')}</button>` : null} /><//>`}

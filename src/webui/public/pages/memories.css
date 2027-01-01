@@ -251,6 +251,20 @@
 .habit-group .card-head { margin-bottom: var(--space-tight); }
 .habit-group h2 .ui-icon { color: var(--accent); }
 .habit-group h2 .small { font-weight: 400; }
+.habit-globals { padding-block: var(--space-control); }
+.habit-globals > summary {
+  margin: 0;
+  padding-block: var(--space-button);
+  color: var(--text);
+  font-size: var(--type-label);
+}
+.habit-globals > .habit-group {
+  padding-inline: 0;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  box-shadow: none;
+}
 .habit-entry + .habit-entry { border-top: 1px solid var(--line); }
 .habit-entry > summary {
   display: flex;

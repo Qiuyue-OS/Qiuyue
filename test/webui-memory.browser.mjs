@@ -99,6 +99,10 @@ async function run(width, height, lang, columns) {
     const prior = store.writeMemory({ kind: 'habit', title: txt('Short replies', '接话一句就够'),
       content: txt('Reply to every line.', '每句都回。'), importance: 5, sources: [chatEvents[0].id] }, false);
     const current = store.writeMemory({ ...prior, content: txt('Pick one line.', '只挑一句。'), supersedes: prior.id }, false);
+    // Enough global habits to push even the first practice below the fold on desktop.
+    const globals = [current, practice, ...Array.from({ length: 24 }, (_, i) => entry('habit', txt(`Habit ${i}`, `习惯 ${i}`)))];
+    const localHabit = store.writeMemory({ kind: 'habit', scope: room, title: txt('Check the leaves', '先看叶子'),
+      content: txt('Look at the leaves first.', '认花先看叶子。'), importance: 5, sources: [chatEvents[0].id] }, false);
     const local = store.writeMemory({ kind: 'practice', scope: room, title: txt('Seeds', '种子'),
       content: txt('Swap seeds.', '交换种子。'), importance: 5, sources: [chatEvents[0].id] }, false);
     const other = store.writeMemory({ kind: 'practice', scope: 'conversation:telegram:1:group:3', title: txt('Tea', '茶会'),
@@ -114,23 +118,43 @@ async function run(width, height, lang, columns) {
     const habits = page.locator('.habit-entry');
     const loaded = page.waitForResponse(res => res.url().startsWith(base + '/api/development'));
     await page.locator('a[href="#/memories/habits"]').click();
-    assert.deepEqual((await (await loaded).json()).map(e => e.id).sort(), [current, practice, local, other].map(e => e.id).sort());
+    const all = [...globals, localHabit, local, other];
+    assert.deepEqual((await (await loaded).json()).map(e => e.id).sort(), all.map(e => e.id).sort());
     await card(current.title).waitFor();
-    assert.equal(await habits.count(), 4);
+    assert.equal(await habits.count(), all.length);
     assert.equal(await card(impression.title).count(), 0);
     assert.equal(await page.locator('.habit-entry[open]').count(), 0);
     const picker = page.locator('.habit-filters select');
     assert.equal(new Set(await picker.locator('option').allTextContents()).size, 4);
     await picker.selectOption('global');
-    assert.equal(await habits.count(), 2);
-    await picker.selectOption(room);
+    assert.equal(await habits.count(), globals.length);
+    await page.locator('.habit-filters .choice-open').click();
+    await page.locator('.habit-filters .choice-list button').filter({ hasText: room }).click();
     await card(local.title).waitFor();
-    assert.equal(await habits.count(), 3);
+    const visibleTitles = () => page.locator('.habit-entry:visible > summary strong').allTextContents();
+    assert.deepEqual(await visibleTitles(), [localHabit.title, local.title]);
+    assert.ok(await card(local.title).evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
     assert.equal(await card(other.title).count(), 0);
+    const fold = page.locator('.habit-globals > summary');
+    assert.ok((await fold.innerText()).includes(txt('25 habits · 1 practice', '25 条习惯 · 1 条惯例')));
+    await fold.click();
+    assert.equal((await visibleTitles()).length, globals.length + 2);
+    await picker.selectOption(other.scope);
+    assert.deepEqual(await visibleTitles(), [other.title]);
+    assert.ok(await card(other.title).evaluate(el => el.getBoundingClientRect().bottom <= innerHeight));
     const search = page.locator('.habit-filters input[type=search]');
+    await search.fill(other.content);
+    assert.equal(await fold.count(), 0);
     await search.fill(current.content);
-    assert.equal(await habits.count(), 1);
+    assert.deepEqual(await visibleTitles(), [current.title]);
+    assert.ok((await fold.innerText()).includes(txt('1 habit', '1 条习惯')));
+    await fold.click();
+    await search.fill(practice.title);
+    assert.deepEqual(await visibleTitles(), [practice.title]);
+    assert.ok(await search.evaluate(el => document.activeElement === el));
     await search.fill('');
+    assert.deepEqual(await visibleTitles(), [other.title]);
+    await fold.click();
     await card(current.title).locator('summary').click();
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await button(card(current.title), txt('Provenance & diffs', '溯源与版本')).click();
