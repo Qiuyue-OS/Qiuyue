@@ -323,6 +323,9 @@ jobs:
 
           <strong>所有 App 里的同一个 TA，过着属于自己的日子。</strong>人设由你写，日子由 TA 过——聊天安静时自己刷内容、记日记、休息，进群像真朋友一样会接梗、懂沉默。内置 5 套双语预置人设与 11 个官方应用包。
 
+          > **0.5.0 cannot open a database from 0.4.0 or earlier**, and ships no conversion tool. Read [Upgrading](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/upgrading.md) before you install over an existing copy.
+          > **0.5.0 打不开 0.4.0 及更早版本的数据库**，也没有转换工具。覆盖安装前请先看[升级指南](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/upgrading.zh.md)。
+
           See [`CHANGELOG.md`](https://github.com/Qiuyue-OS/Qiuyue/blob/main/CHANGELOG.md) for the full list of changes.
 
           ### Download / 下载选择

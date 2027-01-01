@@ -6,28 +6,35 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-Some installations need manual steps to move from 0.4.0. Read [Upgrading](docs/upgrading.md) before you install. An installation that last ran 0.1.3 or earlier has to be started once with 0.4.0 first.
+## [0.5.0] - 2027-01-01
+
+**This release cannot open a database from 0.4.0 or any earlier release.** The daemon refuses to start on it, and the management page's database pages report an error; both name its `user_version` and leave it unchanged. No conversion tool ships. Stay on 0.4.0, or start 0.5.0 with a new database, which begins with no memories, diary or chat history. To start over, stop Qiuyue and move the database file (`data/life.sqlite` unless `database` in `config.json` names another), with any `-wal` and `-shm` files beside it, somewhere safe.
+
+The rest of a 0.4.0 installation needs some manual steps too. Read [Upgrading](docs/upgrading.md#upgrading-from-040-to-the-next-release) before you install.
 
 ### Removed
 
+- **Databases from 0.4.0 and earlier.** The database format is now `user_version` 3. Columns and record formats of earlier releases are no longer added or read, so a version 2 database is refused at startup.
 - **Permanent deletion of memories.** `memory forget` is gone, along with its artwork deletion step. Weaken, retire, restore or correct a memory instead. Its history and evidence stay ([how memories fade](docs/usage.md#how-memories-fade)).
-- **`apps migrate` and `identities migrate`.** An installation older than 0.1.0 has to run them with 0.4.0 ([how](docs/upgrading.md#installations-older-than-010)).
-- **Old snapshot formats.** `backup inspect` and `restore` no longer read version 1 snapshots or snapshots without a recorded source platform, which includes everything made by 0.1.3 or earlier. Snapshots made by 0.4.0 are not affected.
-- **The Life page at `/life`.** Now and Conversations in the WebUI take its place. Browser pairing is on the primary Local Chat card, shared works are in Gallery and the weekly recap is in Life chronicle. Linked browsers open `/chat`.
+- **`apps migrate` and `identities migrate`.** An installation older than 0.1.0 can still convert its configuration with 0.4.0 ([how](docs/upgrading.md#installations-older-than-010)), but this release refuses its database all the same.
+- **Old snapshot formats.** `backup inspect` and `restore` no longer read version 1 snapshots or snapshots without a recorded source platform, which includes everything made by 0.1.3 or earlier. `restore` also refuses a snapshot made by 0.4.0, whose database this release cannot open, before changing anything. Restore it with 0.4.0.
+- **The Life page at `/life`.** Now and Conversations in the WebUI take its place. Browser pairing is on the primary Local Chat card and shared works are in Gallery. The weekly recap, with the summary of what happened while you were away, is under **Past seven days** in Life chronicle. Linked browsers open `/chat`.
 - **Old App SDK members:** `AdapterMediaAsset`, `PluginActionResult`, `AppHistory.latestConversationMessage` (use `latestMessageId`), `AppHistory.subscribeForgotten`, `AppHistory.legacySetting` and the sticker fields of `AppSemanticsConfig`.
-- **Existing databases.** The columns a 0.4.0 database lacks are no longer added, and older record formats are no longer read. A 0.4.0 database does not work with this release, and no conversion tool ships with it ([Upgrading](docs/upgrading.md#upgrading-from-040-to-the-next-release)).
-- **Other older forms:** the `standard` and `dashscope` values of `embedding.searchRerank.api`, the `settings-over-default-token` credential precedence, Local Chat packages without a declared composer and the `/api/apps/:instanceId/local-chat` write routes.
+- **Other older forms:** the `standard` and `dashscope` values of `embedding.searchRerank.api` (now `flat` and `nested`), the `settings-over-default-token` credential precedence, Local Chat packages without a declared composer and the `/api/apps/:instanceId/local-chat` write routes.
 
 ### Changed
 
 - **Docker requires an encrypted profile.** An existing plaintext profile does not start until you run the `migrate` step. The unlock key lives in a separate `qiuyue-vault` volume that you must keep ([Docker key storage](docs/usage.md#docker-key-storage)).
 - **Desktop asks to move saved credentials into a vault.** The portable edition needs a vault password of at least 12 characters, and a lost password cannot be recovered ([credential vault](docs/usage.md#credential-vault)).
-- **Official App packages have new versions.** Installed copies stay as they are until you update them with **Update official apps** in the App marketplace or with `apps upgrade all`.
+- **The macOS app requires macOS 13.5 or later.** The bundled Node.js 24 runtime already needed it, although earlier releases declared 11.0.
+- **Official App packages have new versions.** Update them together with this release, with **Update official apps** in the App marketplace or with `apps upgrade all`. Until then the Bilibili and Xiaohongshu packages from 0.4.0 do not load, and Local Chat from 0.4.0 offers no chat in the WebUI.
 - **The default time zone is the host's** instead of `Asia/Shanghai` when `timeZone` is not set. Configurations created by `init` in earlier releases set it explicitly. Pick a zone under **Configuration → Identity & language**.
 - **A saved full system prompt still takes precedence.** The WebUI edits behavior preferences under **Persona & prompt → Behavior** instead of a full template. If `systemPromptFile` is set (earlier releases set it when you saved the prompt), choose **Disable full template** to use your preferences and follow built-in rule updates.
+- **Built-in behavior rules are shorter.** Daily planning and continuity stay. When to join in, reflect or write a diary is left to the Agent.
 - **Stalled calls time out.** By default a model call may go 2 minutes without data (`limits.modelIdleTimeoutMs`) and an App tool call may run for 5 minutes (`limits.toolTimeoutMs`). Raise the first for a slow local model.
 - **Backups refuse a symbolic link** as the drawings or App data directory instead of silently leaving out its files.
 - **A `socket` path over 107 bytes on Linux, or 103 on macOS, is refused** at startup.
+- Recording the outcome of an unconfirmed action no longer requires a reason or evidence, in the WebUI or with `actions resolve`.
 - The WebUI keeps **Now, Conversations, Life chronicle, Gallery, Memories and Apps** in the top bar. **Manage** opens the overview, settings and maintenance pages.
 - `@qiuyue-os/app-sdk` moves from 0.2.0 to 0.5.0.
 
@@ -42,6 +49,7 @@ Some installations need manual steps to move from 0.4.0. Read [Upgrading](docs/u
 - **Conversations** can create local groups and shows replies, share cards, mentions and emoji in history.
 - **Sign in with GitHub Copilot, Grok or Kimi Code** from setup, Models & keys or the CLI. Approve a device code in your browser instead of entering an API key.
 - **Model settings** in the WebUI cover sampling parameters for each model role, embedding dimensions and both memory rerankers.
+- **Behavioral evaluations** in the WebUI show each case as it runs, and you choose the models and settings to test apart from the case suite.
 - **Native context compaction** for `openai/gpt-6.3-astra` on a ChatGPT plan, unless you assign a separate compaction model or set `compaction.strategy` to `summary`.
 - **Apps → Quick launch** opens running Apps that have views.
 - **App SDK v3 contracts** for messages, resources, execution and account setup, plus WebUI contributions declared in `app.json` ([Apps guide](docs/apps.md#webui-contributions-contributes)).
@@ -49,10 +57,15 @@ Some installations need manual steps to move from 0.4.0. Read [Upgrading](docs/u
 ### Fixed
 
 - Setup waits up to 30 seconds for the service to become ready. It no longer reports an unfinished start while a systemd service is still booting.
+- Under Docker, the setup and DeepSeek features that need a local connection now say so instead of reporting an unknown result.
+- `restore` refuses a snapshot whose database this release cannot open, instead of replacing a working database with it.
 - One refused tool result or message no longer makes every later thought fail.
 - A thought that reaches its time limit keeps its completed turns and action receipts. Only messages still awaiting a decision return.
 - Cancelling a thought or a tool timeout keeps action receipts. A lost send receipt no longer blocks a reply to a later message.
 - A tool needed again for a different purpose is no longer blocked after several silent thoughts.
+- A note the Agent keeps after a silent turn is no longer discarded just because it starts with a closing phrase such as "no tools needed".
+- A dropped first packet no longer makes Qiuyue give up on a provider address after 250 ms. It now waits 1.5 seconds before trying the next one.
+- An App instance that sets permissions for a tool only the App itself registers is no longer refused.
 - Official QQ conversations show nicknames, pictures and avatars. Expired chat image links are renewed where the App supports it.
 - The WebUI reports a damaged replay draft or evaluation history file instead of overwriting it.
 - If Windows blocks deletion of an open SQLite WAL or SHM file during a **Life Snapshot** restore, Qiuyue now rolls back prompt and policy changes and clears `.restore.lock` after verifying that the database and its companion files are unchanged.
@@ -241,7 +254,8 @@ First source release candidate of Qiuyue OS.
 - Hardened offline Life Snapshot restores and hot backups to strictly exclude credentials and reject sensitive custom headers.
 - Refreshed bilingual READMEs with light/dark vector architecture diagrams and Qiuyue mascot artwork.
 
-[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Qiuyue-OS/Qiuyue/compare/v0.1.4...v0.2.0

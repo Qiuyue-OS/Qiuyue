@@ -6,17 +6,17 @@ This roadmap outlines the current status and near-term direction for **Qiuyue OS
 
 ---
 
-## Implemented through `v0.4.0`
+## Implemented through `v0.5.0`
 
-Work merged since then, including the memory and navigation changes, is listed under [Unreleased](CHANGELOG.md#unreleased) in the changelog.
+- **Model setup and costs** — Sign in with ChatGPT, DeepSeek, GitHub Copilot, Grok or Kimi Code, set sampling and memory rerankers, check DeepSeek balances, discover local Ollama and LM Studio models and compare API spending estimates with the API equivalent of plan usage.
 
-- **Model setup and costs** — Sign in with ChatGPT or DeepSeek, check DeepSeek balances, discover local Ollama and LM Studio models and compare API spending estimates with the API equivalent of plan usage.
+- **Memory and reliability** — Memories fade when unused and can be weakened, retired and restored. Credentials can be kept in an encrypted vault, Linux services can start unattended and a message that keeps failing is quarantined so the others continue.
 
-- **Daily life** — A private chat with shared works, a mini chat window, private alerts and limited browser access for your own devices. Catch up on autonomous activity and share a diary entry or a week as an image.
+- **Daily life** — A private chat with shared works, a mini chat window, private alerts and limited browser access for your own devices. See today's records and plans, let a resting Agent keep following a conversation and share a diary entry or a week as an image.
 
-- **Conversations and people** — The workbench brings Local Chat and read-only external conversations together. The digital life and the operator can both link a contact's accounts and correct mistakes.
+- **Conversations and people** — The WebUI brings Local Chat, local groups and read-only external conversations together. The digital life and the operator can both link a contact's accounts and correct mistakes.
 
-- **Digital Life Kernel (`src/`)** — Persistent SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory that is revised and retired without erasing history, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s (on by default), and `Unknown Action Outcome` accounting with operator CLI resolution.
+- **Digital Life Kernel (`src/`)** — Persistent SQLite state, single cross-platform attention stream, spontaneous and deliberate recall, evidence-backed long-term memory that fades with disuse and is revised and retired without erasing history, autonomous `Pursuit`s / `Rest` / `Free-time Wake`s (on by default), and `Unknown Action Outcome` accounting with operator CLI resolution.
 - **Process-Isolated Management Shell** — Independent WebUI (with five selectable themes, Persimmon default), TUI, and CLI communicating over a local control socket / Windows Named Pipe ([ADR-0020](docs/adr/0020-a-management-page-apart-from-the-daemon.md)).
 - **Desktop Distribution (`desktop/`)** — Tauri v2 installers and portable bundles for Windows, macOS (Apple Silicon & Intel), and Linux with bundled Node.js 24, system tray controls, OS proxy support, and a 3-step first-run wizard ([ADR-0036](docs/adr/0036-desktop-distribution-and-managed-runtime.md)).
 - **11 Official Zero-Dependency Apps & Published SDK (`packages/`, `sdk/app-sdk/`)** — `local-chat` (dual-room memory, simulated group chats, native images, Thought X-Ray), `discord`, `telegram`, `qq-bot`, `rss`, `youtube`, `bilibili`, `xiaohongshu`, `music`, `voice-tts`, and `mcp-bridge`, alongside published [`@qiuyue-os/app-sdk`](https://www.npmjs.com/package/@qiuyue-os/app-sdk) on npm and the standalone [`Qiuyue-OS/qiuyue-app-template`](https://github.com/Qiuyue-OS/qiuyue-app-template) starter repository.
