@@ -41,13 +41,12 @@
 
 ## 它是什么
 
-大多数聊天机器人或单应用 AI 伴侣只会在各自的窗口里孤立响应，一旦没人发消息就彻底静止。**秋月 OS**（Qiuyue OS）在一个实例里只住着一位连续存在的数字生命：TA 是谁由你写在 `persona.md` 里；记得的人和事、养成的习惯和没做完的日常都会留下来，重启之后接着过。
+**秋月 OS**（Qiuyue OS）在一个实例里只住着一位连续存在的数字生命：TA 是谁由你写在 `persona.md` 里；记得的人和事、养成的习惯和没做完的日常都会留下来，重启之后接着过。
 
 - **所有 App，同一个 TA**　Discord、Telegram、QQ、本地对话、B 站、YouTube、RSS、绘图和日记背后，都是同一个 TA 和同一条注意力流。下午看过的视频，晚上在群里能自然聊起，不用反复铺垫背景。
 - **你不找 TA，TA 也在过日子**　聊天安静下来，TA 不会定住不动。TA 会刷订阅和视频、推进跨好几天的小计划（追一部剧、啃一本书、攒个爱好）、记日记，自己决定什么时候休息。
 - **进群像真朋友，不是抢答客服**　会接梗、会吐槽，有自己的喜好和脾气，从不端客服腔。群里热闹着但跟自己无关的时候，TA 会看懂气氛，安静不插嘴。
 - **记得你，能看也能听**　跨房间、跨平台记得谁说过什么；图片直接看，配上支持的模型还能直接听语音、看视频，需要配图时也能自己画一张。
-- **人设由你写，世界靠 App 扩展**　内置 5 套中英预置人设、支持角色卡导入，也能自己从头写 `persona.md`。按需安装 11 个官方应用，或用 [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md) 打造自己的应用（[模板仓库](https://github.com/Qiuyue-OS/qiuyue-app-template)）。
 
 ## 为什么是秋月 OS？
 
@@ -59,7 +58,7 @@
 | **没人说话时** | 彻底静止，等下一句输入 | 定时提醒，或停留在桌面上 | **过自己的日子：** 关注感兴趣的内容、推进跨天的小计划、写日记，想休息就休息。 |
 | **群聊** | 有消息就抢答 | 以一对一或指令触发为主 | **看懂气氛：** 顺手接梗、自然插话，跟自己无关时安静旁观。 |
 | **记忆与成长** | 原始聊天记录或摘要 | 保存零散偏好清单 | 跨平台记住人与事，养出自己的习惯，摸清每个群的相处分寸。 |
-| **人设与生态** | 锁死在单个平台或提示词里 | 客户端专有插件 | 5 套预置人设 + 角色卡导入、11 个官方应用，以及 MIT 开源的 [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md)。 |
+| **人设与生态** | 锁死在单个平台或提示词里 | 客户端专有插件 | 5 套预置人设 + 角色卡导入、11 个官方应用，以及用来打造自己应用的 MIT 开源 [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md)（[模板仓库](https://github.com/Qiuyue-OS/qiuyue-app-template)）。 |
 
 ## 工作原理
 
@@ -95,7 +94,7 @@
 
 ## 快速开始
 
-自主生活默认开启，按需装上 B 站、RSS 等应用，TA 就有更多事可做；不想要时在 WebUI 的**状态总览**关掉。
+自主生活默认开启，按需装上 B 站、RSS 等应用，TA 就有更多事可做；不想要时在 WebUI 的**运行总览**里关掉**自主生活**开关。
 
 ### 1. 桌面一键包（新手推荐）
 
@@ -131,7 +130,7 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
 
    在 `config.json` 中设置 `model.provider` 和 `model.id`（可运行 `npm run dev -- models <provider>` 查看模型列表），在 `credentials.json` 的 `credentials` 下填写 `MODEL_API_KEY`。也可以在 WebUI 的**模型与凭据**中配置。
 
-2. **按需安装其他应用。** 例如，运行 `npm run app:install -- discord`，再通过**应用与账号 → + 添加实例**或 `config.json` 添加实例。
+2. **按需安装其他应用。** 例如，运行 `npm run app:install -- discord`，再在**应用 → 应用与账号**点**添加实例**，或直接编辑 `config.json` 添加实例。
 
    - **聊天** · [`local-chat`](packages/local-chat/README.zh.md) · [`discord`](packages/discord/README.zh.md) · [`telegram`](packages/telegram/README.zh.md) · [`qq-bot`](packages/qq-bot/README.zh.md)
    - **桥接** · [`mcp-bridge`](packages/mcp-bridge/README.zh.md)
@@ -149,14 +148,16 @@ curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- zh
 
 Linux 用户若希望无人登录时也能启动，请在配置和构建完成后按[无人值守启动指南](docs/usage.zh.md#linux-无人值守启动)安装用户服务。
 
-> 已经在使用秋月 OS？请参阅[升级既有安装](docs/apps.zh.md#升级既有安装)。
+> 已经在使用秋月 OS？请参阅[升级指南](docs/upgrading.zh.md)。
 
 ## 文档
 
 - [桌面客户端指南](docs/desktop.zh.md) — 安装包、便携版、托盘常驻、代理与升级。
 - [运维与使用指南](docs/usage.zh.md) — 模型、凭据、记忆、备份、TUI 与 WebUI。
+- [配置参考](docs/configuration.zh.md) — `config.json` 的各项配置。
+- [升级指南](docs/upgrading.zh.md) — 各种部署方式的升级与回退。
 - [应用与账号](docs/apps.zh.md) — 应用包、权限与 App SDK v3。
-- [外部线上生活](docs/online-life.zh.md) — RSS、YouTube、B 站、小红书、音乐、语音合成与网页工具。
+- [外部线上生活](docs/online-life.zh.md) — RSS、YouTube、B 站、小红书、音乐与语音合成。
 - [开源社交评测基准（Benchmark）](docs/benchmark.zh.md) — 评测模型如何参与群聊、处理记忆。
 - [路线图（Roadmap）](ROADMAP.md) · [更新日志（Changelog）](CHANGELOG.md) · [安全策略（Security）](SECURITY.md) — 项目规划、版本记录与安全边界。
 - [贡献指南](CONTRIBUTING.md) · [GitHub 社区讨论（Discussions）](https://github.com/Qiuyue-OS/Qiuyue/discussions) — Issue、PR、角色与编年史展示及问答，欢迎使用中文或英文。

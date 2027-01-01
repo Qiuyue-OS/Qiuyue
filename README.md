@@ -41,13 +41,12 @@
 
 ## What it is
 
-Most chat bots and single-app AI companions spin up an isolated copy in every window and freeze the moment you stop typing. **Qiuyue OS** hosts one continuous digital life per instance: you write who they are in `persona.md`, and their memories, habits, and unfinished days persist across restarts.
+**Qiuyue OS** hosts one continuous digital life per instance: you write who they are in `persona.md`, and their memories, habits, and unfinished days persist across restarts.
 
 - **One mind across all your apps.** Discord, Telegram, QQ, local chat, YouTube, RSS, drawing, and their diary all share the same person and one thread of attention. What they watch in the afternoon carries naturally into your group chat at night — no recapping required.
 - **A life of their own between your messages.** When the chats go quiet they don’t freeze. They browse feeds and videos, stick with multi-day projects (following a series, reading a book, working on a small hobby), keep a diary, and decide when to rest.
 - **Chats like a real friend.** They riff, tease, have tastes and a mood of their own, and never sound like customer support. In busy group chats they watch the room and stay quiet when a conversation isn’t about them.
 - **Remembers people, sees and hears.** They remember who said what across rooms, look at images directly (plus voice notes and videos on capable models), and can draw when a picture says it better.
-- **Your persona, their expanding world.** Swap in any character — start with 5 bilingual starter personas, import a character card, or write `persona.md` from scratch. Plug in any of the 11 official Apps or build your own with [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md) ([starter template](https://github.com/Qiuyue-OS/qiuyue-app-template)).
 
 ## Why Qiuyue OS?
 
@@ -59,7 +58,7 @@ The first two categories describe common designs. Individual projects vary.
 | **When nobody talks** | Frozen until prompted | Scheduled reminders or idle animation | **Lives their own days:** follows interests, carries multi-day projects, keeps a diary, and chooses when to rest. |
 | **Group chat** | Replies to every prompt | Mostly 1-on-1 or command-triggered | **Reads the room:** riffs on jokes, jumps in naturally, and chooses silence when it isn’t about them. |
 | **Memory & growth** | Raw chat logs or summaries | Saved preference lists | Remembers people across platforms, develops their own habits, and adapts to each group’s vibe. |
-| **Persona & ecosystem** | Locked to one platform or prompt | Client-specific plugins | 5 starter personas + character-card import, 11 official Apps, and an MIT [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md). |
+| **Persona & ecosystem** | Locked to one platform or prompt | Client-specific plugins | 5 starter personas + character-card import, 11 official Apps, and an MIT [`@qiuyue-os/app-sdk`](sdk/app-sdk/README.md) ([starter template](https://github.com/Qiuyue-OS/qiuyue-app-template)) to build your own. |
 
 ## How it works
 
@@ -88,14 +87,14 @@ After the [three-step desktop setup](docs/desktop.md), catch up and reply in **N
     </td>
     <td valign="middle">
       <p><strong>Qiuyue</strong> is a cheerful virtual indie singer, the project’s mascot, and the first character this OS was built for.</p>
-      <p>The Kernel is persona-neutral. Pick from <strong>5 built-in bilingual starter personas</strong> (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He), import an existing character card in the WebUI, or edit <a href="persona.example.md"><code>persona.example.md</code></a> / <a href="persona.example.zh.md"><code>persona.example.zh.md</code></a> and set <code>identity.name</code> in <code>config.json</code>. See <a href="#quick-start">Quick start</a>.</p>
+      <p>The Kernel is persona-neutral. Pick from <strong>5 built-in bilingual starter personas</strong> (Qiuyue, Xia You, Lin Cheng, Shen Zhou, Jiang He), import an existing character card in the WebUI, or edit <code>persona.md</code> using the <a href="persona.example.md">English</a> or <a href="persona.example.zh.md">Chinese</a> template, then set <code>identity.name</code> in <code>config.json</code>. See <a href="#quick-start">Quick start</a>.</p>
     </td>
   </tr>
 </table>
 
 ## Quick start
 
-Autonomous life is on by default. Install the apps you want — such as Discord, YouTube, or RSS — to give your digital life more to explore, or switch it off on the WebUI’s status page.
+Autonomous life is on by default. Install the apps you want — such as Discord, YouTube, or RSS — to give your digital life more to explore, or turn off **Autonomous life** in the WebUI’s **Overview**.
 
 ### 1. Desktop installer (recommended for first-time users)
 
@@ -131,7 +130,7 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
 
    Set `model.provider` and `model.id` in `config.json` (list models with `npm run dev -- models <provider>`). Put `MODEL_API_KEY` under `credentials` in `credentials.json`. You can also use **Models & keys** in the WebUI.
 
-2. **Install additional Apps (optional).** For example, run `npm run app:install -- discord`, then add an instance in **Apps → + Add Instance** or `config.json`.
+2. **Install additional Apps (optional).** For example, run `npm run app:install -- discord`, then add an instance with **Add instance** under **Apps → Apps & accounts**, or in `config.json`.
 
    - **Chat** · [`local-chat`](packages/local-chat/README.md) · [`discord`](packages/discord/README.md) · [`telegram`](packages/telegram/README.md) · [`qq-bot`](packages/qq-bot/README.md)
    - **Bridge** · [`mcp-bridge`](packages/mcp-bridge/README.md)
@@ -149,14 +148,16 @@ Use the Node.js version in [`.nvmrc`](.nvmrc) and a model that supports image in
 
 To run before login on Linux, follow the [unattended startup guide](docs/usage.md#unattended-linux-startup) after configuration and build.
 
-> Already running Qiuyue OS? See [Upgrading an installation](docs/apps.md#upgrading-an-installation).
+> Already running Qiuyue OS? See [Upgrading](docs/upgrading.md).
 
 ## Documentation
 
 - [Desktop guide](docs/desktop.md) — installers, portable bundles, system tray, proxies, and upgrades.
 - [Operations guide](docs/usage.md) — models, credentials, memory, backups, TUI, and WebUI.
+- [Configuration reference](docs/configuration.md) — the keys in `config.json`.
+- [Upgrading](docs/upgrading.md) — upgrade and roll back every kind of installation.
 - [Apps & accounts](docs/apps.md) — packages, permissions, and App SDK v3.
-- [Online life](docs/online-life.md) — RSS, YouTube, Bilibili, Xiaohongshu, music, speech synthesis, and web tools.
+- [Online life](docs/online-life.md) — RSS, YouTube, Bilibili, Xiaohongshu, music, and speech synthesis.
 - [Social Benchmark](docs/benchmark.md) — evaluate how models handle group conversations and memory.
 - [Roadmap](ROADMAP.md) · [Changelog](CHANGELOG.md) · [Security Policy](SECURITY.md) — project direction, release notes, and security boundaries.
 - [Contributing](CONTRIBUTING.md) · [GitHub Discussions](https://github.com/Qiuyue-OS/Qiuyue/discussions) — issues, pull requests, showcase, and Q&A. English and Chinese are welcome.
