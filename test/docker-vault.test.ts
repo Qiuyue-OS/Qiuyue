@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { Credentials } from '../src/credentials.js';
 import { prepareDockerVault } from '../src/docker-init.js';
@@ -26,8 +27,8 @@ function sandbox(t: TestContext) {
   });
   const config = join(data, 'config.json');
   return {
-    root, config, dir, file: join(data, 'credentials.json'), key: join(dir, 'qiuyue-vault.key'),
-    init: (migrate = false) => prepareDockerVault(config, dir, migrate),
+    root, config, data, dir, file: join(data, 'credentials.json'), key: join(dir, 'qiuyue-vault.key'),
+    init: (migrate = false, lang?: 'en' | 'zh') => prepareDockerVault(config, dir, migrate, lang),
   };
 }
 
@@ -110,4 +111,36 @@ test('Compose migration checks the offline lease and legacy data before provisio
   await assert.rejects(f.init(true), /Invalid credential file/);
   assert.equal(existsSync(f.key), false);
   assert.equal(readFileSync(f.file, 'utf8'), '{');
+});
+
+test('Compose never asks to encrypt, nor encrypts, beside a database this release cannot open', async t => {
+  const f = sandbox(t);
+  writeFileSync(f.config, '{}');
+  const clear = JSON.stringify({ version: 1, credentials: { EXAMPLE: 'synthetic' }, changes: [] });
+  writeFileSync(f.file, clear, { mode: 0o600 });
+  mkdirSync(join(f.data, 'data'));
+  const database = join(f.data, 'data', 'life.sqlite');
+  const old = new DatabaseSync(database);
+  old.exec('CREATE TABLE events(id TEXT); PRAGMA user_version=2');
+  old.close();
+  const files = () => [readdirSync(f.data), readdirSync(join(f.data, 'data')), readdirSync(f.dir), readFileSync(f.file, 'utf8')];
+  const before = files();
+  for (const migrate of [false, true]) {
+    await assert.rejects(f.init(migrate), (error: Error) => {
+      assert.match(error.message, /cannot open the database .*life\.sqlite \(user_version 2\), so nothing was changed/);
+      assert.match(error.message, /cannot be undone/);
+      assert.match(error.message, /docs\/upgrading\.md#upgrading-from-040-or-earlier-to-050/);
+      assert.doesNotMatch(error.message, /qiuyue-init|install\.sh/);
+      return true;
+    });
+    delete process.env.QIUYUE_VAULT_KEY_FILE;
+    assert.deepEqual(files(), before);
+  }
+  rmSync(database);
+  // With the database set aside, the refusal names a command that works without a downloaded script.
+  for (const lang of ['en', 'zh'] as const) {
+    await assert.rejects(f.init(false, lang), new RegExp(`curl -fsSL https://qiuyue-os\\.github\\.io/install\\.sh \\| sh -s -- ${lang} migrate`));
+  }
+  await f.init(true);
+  assert.equal(vaultState(f.config).provider, 'file');
 });

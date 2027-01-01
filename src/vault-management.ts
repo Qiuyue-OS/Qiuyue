@@ -2,11 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { ChildProcess } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { credentialPaths, parseCredentials } from './credentials.js';
 import { oauthFile, validateOAuthText, withCredentialLock, withFileLock } from './oauth-store.js';
 import { publishNewFile, syncDirectory, writePrivate } from './platform-io.js';
 import { createVaultKeyFile, managedKeyPath, vaultKeyFile } from './vault-key-file.js';
-import { checkDatabaseDaemonLease } from './store.js';
+import { checkDatabaseDaemonLease, offlineReadPath } from './store.js';
+import { unopenableVersion } from './store/schema.js';
 import {
   authenticate, checkKeyDirectory, checkKeyFileLocation, createSession, decodeSecret, decryptPart, encryptPart,
   headerWithState, openArchive, openSession, readHeader, rememberSession, sealArchive, unlocked,
@@ -31,6 +33,37 @@ function profile(configPath: string, repair = false) {
   const { file } = credentialPaths(configPath, raw.credentialsFile);
   const base = dirname(resolve(configPath));
   return { file, base, repairing, database: resolve(base, typeof raw.database === 'string' ? raw.database : 'data/life.sqlite') };
+}
+
+const upgrading = 'https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/upgrading';
+
+export class UnopenableDatabaseError extends Error {
+  readonly text: { en: string; zh: string };
+  constructor(database: string, version: number) {
+    const text = {
+      en: `This release cannot open the database ${database} (user_version ${version}), so nothing was changed and the credentials were not encrypted. `
+        + `Older releases cannot read encrypted credentials, and the encryption cannot be undone for them. `
+        + `Read ${upgrading}.md#upgrading-from-040-or-earlier-to-050 first: stay on your version, or back up and set the old database aside.`,
+      zh: `本版本打不开数据库 ${database}（user_version ${version}），因此未做任何改动，凭据没有加密。`
+        + `旧版本读不了加密后的凭据，对旧版本来说加密无法撤销。请先看 ${upgrading}.zh.md ：继续用原版本，或者备份后移开旧数据库。`,
+    };
+    super(`${text.en} / ${text.zh}`);
+    this.text = text;
+  }
+}
+
+/** Refuse to encrypt credentials beside a database this release cannot open: the operator may
+ * still need the older release, which could then no longer read them. Writes nothing. */
+export function checkVaultDatabase(configPath: string) {
+  const { file, database } = profile(configPath);
+  if (readHeader(file) || !existsSync(database)) return;
+  let version: number | undefined;
+  try {
+    const db = new DatabaseSync(offlineReadPath(database), { readOnly: true });
+    try { db.exec('PRAGMA busy_timeout=2000'); version = unopenableVersion(db); }
+    finally { db.close(); }
+  } catch { return; } // The daemon check reports a database that cannot be read at all.
+  if (version !== undefined) throw new UnopenableDatabaseError(database, version);
 }
 
 function readPart(file: string, oauth = false) {
@@ -223,6 +256,8 @@ export async function switchVault(configPath: string, provider: VaultProvider, p
 async function changeProtection(configPath: string, provider: VaultProvider, password?: string,
   change?: { sourceId?: string; fileKey?: KeyPlan; createAt?: string }) {
   if (!['system', 'file', 'password'].includes(provider)) throw new Error('Unknown credential vault provider.');
+  // Before the locks, which leave files behind.
+  checkVaultDatabase(configPath);
   await withProfile(configPath, ({ file, base, database }) => {
     const h = readHeader(file);
     const plan = change?.fileKey;

@@ -5,7 +5,7 @@ import { credentialPaths } from '../credentials.js';
 import { checkKeyFileLocation, readHeader, verifyVaultKeyFile } from '../vault.js';
 import { vaultKeyFile } from '../vault-key-file.js';
 import { oauthFile, readOAuth } from '../oauth-store.js';
-import { enableVault, unlockVault, vaultState } from '../vault-management.js';
+import { checkVaultDatabase, enableVault, UnopenableDatabaseError, unlockVault, vaultState } from '../vault-management.js';
 import type { OperatorFiles } from './files.js';
 import { HttpError, isPlainObject } from './routes/http.js';
 
@@ -16,7 +16,8 @@ export const vaultEndpoint = '/api/desktop/vault';
 export class DesktopVault {
   private opened = false;
   private working = false;
-  private failure?: 'system' | 'file' | 'password' | 'running';
+  private failure?: 'system' | 'file' | 'password' | 'running' | 'database';
+  private message?: UnopenableDatabaseError['text'];
   private starting?: Promise<void>;
 
   constructor(
@@ -64,6 +65,7 @@ export class DesktopVault {
       const preferred = provider ?? (vaultKeyFile() !== undefined ? 'file' : this.portable ? 'password' : 'system');
       return {
         provider: preferred, creating: !provider, pending, legacy, repairing, failure: this.failure,
+        message: this.failure === 'database' ? this.message : undefined,
         waitingToStart: (!repairing && existsSync(path) && this.autoStartDaemon()) || undefined,
         lang: raw.uiLanguage === 'zh' || raw.uiLanguage === 'en' ? raw.uiLanguage : undefined,
       };
@@ -112,6 +114,8 @@ export class DesktopVault {
   private async open(provider: 'system' | 'password' | 'file', enable: boolean, migrating: boolean, password?: string) {
     this.working = true;
     try {
+      // Checked first: the stop check reads the database too, and would report a running daemon.
+      if (enable) checkVaultDatabase(this.files.configPath);
       if (migrating) {
         try { await this.requireStopped(); }
         catch { this.failure = 'running'; return; }
@@ -119,7 +123,12 @@ export class DesktopVault {
       if (enable) await enableVault(this.files.configPath, provider, password);
       else unlockVault(this.files.configPath, password, true);
       this.opened = true;
-    } catch { this.failure = provider; }
+    } catch (error) {
+      if (error instanceof UnopenableDatabaseError) {
+        this.failure = 'database';
+        this.message = error.text;
+      } else this.failure = provider;
+    }
     finally { this.working = false; }
     if (this.opened) this.onOpen();
   }

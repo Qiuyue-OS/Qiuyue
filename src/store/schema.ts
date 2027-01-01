@@ -127,11 +127,17 @@ export type StoreNotice =
 /** The one database format this release reads and writes. An older database is refused, never upgraded in place. */
 export const SCHEMA_VERSION = 3;
 
+/** The `user_version` of a database this release cannot open, undefined for one it can, including an empty one. */
+export function unopenableVersion(db: DatabaseSync): number | undefined {
+  const version = Number(db.prepare('PRAGMA user_version').get()!.user_version);
+  if (version !== SCHEMA_VERSION && (version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='events'").get())) return version;
+}
+
 export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
   try {
     db.exec('PRAGMA busy_timeout=5000');
-    const version = db.prepare('PRAGMA user_version').get()!.user_version;
-    if (version !== SCHEMA_VERSION && (version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='events'").get())) {
+    const version = unopenableVersion(db);
+    if (version !== undefined) {
       throw new Error(`Unsupported database format (user_version ${version}). This release opens only user_version ${SCHEMA_VERSION}.`);
     }
     // Publish the schema, settings and format version together. A reader

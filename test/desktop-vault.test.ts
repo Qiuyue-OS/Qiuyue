@@ -4,9 +4,14 @@ import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { deferCleanup } from './cleanup.js';
+import { parseHTML } from 'linkedom';
+import { render } from 'preact';
+import { html } from '../src/webui/public/lib.js';
+import { VaultPanel } from '../src/webui/public/vault.js';
 
 const token = 'desktop-vault-synthetic-session';
 const password = 'test-only-password-0123456789';
@@ -150,6 +155,45 @@ test('existing plaintext stays untouched until explicit desktop migration, inclu
   await next.shutdown();
   const log = readFileSync(join(dir, 'data', 'runtime.log'), 'utf8');
   assert.equal(log.includes(secret) || log.includes(password), false);
+});
+
+test('desktop migration beside an earlier database says so instead of asking to stop the daemon', async t => {
+  const dir = profile(t);
+  writeFileSync(join(dir, 'config.json'), JSON.stringify({ database: 'life.sqlite' }));
+  const file = join(dir, 'credentials.json');
+  const previous = JSON.stringify({ version: 1, credentials: { SYNTHETIC_VAULT_KEY: secret }, changes: [] });
+  writeFileSync(file, previous, { mode: 0o600 });
+  const old = new DatabaseSync(join(dir, 'life.sqlite'));
+  old.exec('CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT); CREATE TABLE events(id TEXT); PRAGMA user_version=2');
+  old.close();
+  const app = await launch(t, dir);
+  const request = { ...await app.state(), password };
+  assert.equal((await app.call(endpoint, request)).status, 423);
+  const refused = await app.state();
+  assert.equal(refused.failure, 'database');
+  assert.match(refused.message.en, /cannot open the database .*life\.sqlite \(user_version 2\), so nothing was changed/);
+  assert.match(refused.message.zh, /打不开数据库.*未做任何改动/);
+  assert.equal(readFileSync(file, 'utf8'), previous);
+  assert.equal(existsSync(join(dir, 'credentials.vault.json')), false);
+  // The panel shows that message, from the state the server sent.
+  const { window, document } = parseHTML('<html><body><main></main></body></html>');
+  const globals = Object.getOwnPropertyDescriptors(globalThis);
+  Object.assign(globalThis, { window, document });
+  try {
+    const mount = document.querySelector('main')!;
+    render(html`<${VaultPanel} vault=${refused} refresh=${() => {}} />`, mount);
+    assert.equal(mount.querySelector('[role="alert"]')?.textContent, refused.message.en);
+    render(null, mount);
+  } finally {
+    for (const key of ['window', 'document']) {
+      if (globals[key]) Object.defineProperty(globalThis, key, globals[key]!);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+  // Setting the database aside is enough. The running app needs no restart.
+  rmSync(join(dir, 'life.sqlite'));
+  assert.equal((await app.call(endpoint, request)).status, 200);
+  await app.shutdown();
 });
 
 test('desktop with an external key auto-opens a fresh vault and stays locked if it loses the key', async t => {

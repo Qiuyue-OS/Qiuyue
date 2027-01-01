@@ -3,11 +3,11 @@ import { dirname, join } from 'node:path';
 import { isMainModule, runCli } from './cli.js';
 import { errorText } from './domain.js';
 import { vaultKeyName } from './vault-key-file.js';
-import { enableVault, unlockVault, vaultState } from './vault-management.js';
+import { checkVaultDatabase, enableVault, unlockVault, vaultState } from './vault-management.js';
 
 /** Only the unprivileged Compose init service has a writable key volume.
  * An existing profile is never evidence that it is safe to generate a key. */
-export async function prepareDockerVault(config: string, directory: string, migrate: boolean) {
+export async function prepareDockerVault(config: string, directory: string, migrate: boolean, lang: 'en' | 'zh' = 'en') {
   const hasConfig = !!lstatSync(config, { throwIfNoEntry: false });
   const state = vaultState(config, !migrate);
   // A failed initial attempt may only have published the two empty lock guards.
@@ -20,8 +20,13 @@ export async function prepareDockerVault(config: string, directory: string, migr
     // A broken configuration hides the credential path. Start without changing
     // anything so the management page can repair it.
     if (state.repairing) return;
+    // Do not send anyone to migrate when it would refuse.
+    checkVaultDatabase(config);
     // Encrypting existing credentials must always be requested explicitly.
-    throw new Error('This Docker profile is not encrypted. Stop the services and run docker compose run --rm --no-deps qiuyue-init migrate. With the one-command installer, run sh install.sh en migrate (or zh) instead.');
+    const installer = `curl -fsSL https://qiuyue-os.github.io/install.sh | sh -s -- ${lang} migrate`;
+    throw new Error(lang === 'zh'
+      ? `此 Docker 实例尚未加密。请停止服务后运行 docker compose run --rm --no-deps qiuyue-init migrate。一键安装的用户改为运行 ${installer} （指定过端口的，在 sh 前加上 QIUYUE_PORT=<端口>）。`
+      : `This Docker profile is not encrypted. Stop the services and run docker compose run --rm --no-deps qiuyue-init migrate. With the one-command installer, run ${installer} instead (put QIUYUE_PORT=<port> before sh if you chose a port).`);
   }
   if (state.provider && state.provider !== 'file') {
     throw new Error('Docker needs unattended access. Switch this vault to a file key before starting the services.');
@@ -53,7 +58,7 @@ async function start() {
   const config = '/data/config.json';
   // Publish encrypted credentials before starter files. A repeat after an
   // interrupted first boot reuses the same key and finishes initialization.
-  await prepareDockerVault(config, '/run/qiuyue-vault', action === 'migrate');
+  await prepareDockerVault(config, '/run/qiuyue-vault', action === 'migrate', lang);
   if (!lstatSync(config, { throwIfNoEntry: false })) await runCli(['init', '--lang', lang, '--config', config]);
 }
 

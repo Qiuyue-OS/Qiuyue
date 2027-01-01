@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { runCli } from '../src/cli.js';
 import { Credentials } from '../src/credentials.js';
@@ -128,4 +129,29 @@ test('explicit file key enables encryption on init and requires opt-in migration
   assert.equal(denied.status, 1);
   assert.match(denied.stderr, /vault enable --provider file/);
   assert.equal(readFileSync(join(existing, 'credentials.json'), 'utf8'), raw);
+});
+
+test('vault enable writes nothing beside a database this release cannot open', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-vault-old-db-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = join(dir, 'config.json');
+  const keyFile = join(mkdtempSync(join(dir, 'key-')), 'key');
+  writeFileSync(keyFile, 'a1'.repeat(32) + '\n', { mode: 0o600 });
+  writeFileSync(config, JSON.stringify({ database: 'history.sqlite' }));
+  const raw = JSON.stringify({ version: 1, credentials: { TEST_CLI_SECRET: credentials }, changes: [] });
+  writeFileSync(join(dir, 'credentials.json'), raw, { mode: 0o600 });
+  const old = new DatabaseSync(join(dir, 'history.sqlite'));
+  old.exec('PRAGMA journal_mode=WAL; CREATE TABLE events(id TEXT); PRAGMA user_version=2');
+  old.close();
+  const before = readdirSync(dir).sort();
+  for (const [args, input] of [
+    [['vault', 'enable', '--provider', 'file'], ''],
+    [['vault', 'enable', '--provider', 'password', '--password-stdin'], vaultPassword],
+  ] as const) {
+    const refused = cli(config, [...args], input, keyFile);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /cannot open the database .*history\.sqlite \(user_version 2\), so nothing was changed/);
+    assert.deepEqual(readdirSync(dir).sort(), before);
+    assert.equal(readFileSync(join(dir, 'credentials.json'), 'utf8'), raw);
+  }
 });

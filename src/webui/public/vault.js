@@ -1,6 +1,7 @@
 import { api, html, t, useOperation, useRef, useState } from './lib.js';
 
 function reason(vault) {
+  if (vault.failure === 'database') return t(vault.message.en, vault.message.zh);
   if (vault.failure === 'running') return t(
     'Stop the daemon for this profile before migrating credentials, then retry.',
     '请先停止使用此配置的常驻进程，再重试迁移。');
