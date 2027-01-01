@@ -413,7 +413,7 @@ npm start -- webui --config config.json
 - **28.0.0 之前的 Docker Engine：** 同一网段的机器[能访问发布到 `127.0.0.1` 的端口](https://docs.docker.com/engine/network/port-publishing/)，请升级。
 - **Docker Desktop：** Docker 文档没有说明容器看到的发布端口来源地址，这些功能可能仍被拒绝。其中的容器可以通过 `host.docker.internal` [访问宿主机上的服务](https://docs.docker.com/desktop/features/networking/networking-how-tos/)，能否访问到这个端口，我们不确定；如果能，这些容器会被当作本机。
 - **Rootless Docker：** [默认不传递客户端地址](https://docs.docker.com/engine/security/rootless/troubleshoot/)，区分本机和远程只靠 `127.0.0.1` 这条发布规则。未试过。
-- **Podman：** 未试过，这些功能可能仍被拒绝。默认的 rootless 模式下，容器[照搬宿主机的路由](https://docs.podman.io/en/latest/markdown/podman-run.1.html)，它的网关就是你的路由器。
+- **Podman：** 未试过，这些功能可能仍被拒绝。默认的 rootless 模式下，容器[照搬宿主机的路由](https://docs.podman.io/en/latest/markdown/podman-run.1.html)，它的网关就是你的路由器。Podman 6 之前的 bridge 网络默认[彼此不隔离](https://docs.podman.io/en/latest/markdown/podman-network-create.1.html)，另一个网络上的容器可能从网关地址连进来，被当作本机。
 
 这些功能被拒绝时，请手动填写 AppID 和 AppSecret 或机器人令牌，在**应用**页查看账号状态，再直接在聊天里发消息测试。DeepSeek 请用 API Key。
 

@@ -413,7 +413,7 @@ This was tried with Docker Engine 29 on Linux, where another container on the sa
 - **Docker Engine older than 28.0.0** lets machines on the same network segment [reach ports published to `127.0.0.1`](https://docs.docker.com/engine/network/port-publishing/). Update it.
 - **Docker Desktop:** Docker does not say which address a container sees for a published port, so these features may still be refused. Its containers can [reach services on the host](https://docs.docker.com/desktop/features/networking/networking-how-tos/) through `host.docker.internal`. We don't know whether that includes this port; if it does, they count as local.
 - **Rootless Docker** [does not pass on client addresses by default](https://docs.docker.com/engine/security/rootless/troubleshoot/), so only the `127.0.0.1` publish separates local from remote. Not tried.
-- **Podman:** not tried, and the features may still be refused. In its default rootless mode the container [copies the host's routes](https://docs.podman.io/en/latest/markdown/podman-run.1.html), so its gateway is your router.
+- **Podman:** not tried, and the features may still be refused. In its default rootless mode the container [copies the host's routes](https://docs.podman.io/en/latest/markdown/podman-run.1.html), so its gateway is your router. Before Podman 6, bridge networks are [not isolated from each other](https://docs.podman.io/en/latest/markdown/podman-network-create.1.html) by default, and a container on another network can arrive as the gateway and count as local.
 
 Where these are refused, enter the AppID and AppSecret or bot token by hand, check the account under **Apps**, and send a message from the chat itself. For DeepSeek, use an API key.
 
