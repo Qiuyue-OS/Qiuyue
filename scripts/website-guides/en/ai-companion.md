@@ -13,9 +13,9 @@ The desktop app bundles the runtime. You supply the model. Cloud providers gener
 1. Choose the installer for Windows, macOS or Linux. On a Mac, check **About This Mac** for Apple silicon or Intel. If you prefer a portable build, extract the whole archive first.
 2. Open **Identity**, choose a language, enter a name and select **Continue**. You can edit the persona later.
 3. In **Model**, choose a provider and model and enter a key if required. For Ollama, pass the image check with **Test connection** before you select **Save & continue**.
-4. Under **Start**, choose **Wake up & start chatting**. Try “I’m learning to take photos at night” with a picture you took. If the chat fails to open, check **Overview → Logs & trace**.
+4. Under **Start**, choose **Start & open Now**. In **Recent chat** on the Now page, send “I’m learning to take photos at night” with a picture you took. If startup fails, check **Overview → Logs & trace**.
 
-Local Chat needs no bot account. To give your companion something to read, install RSS in **Apps & accounts**, add a [public feed](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md#rss-subscriptions) and check [Life chronicle](/en/guides/autonomous-life/) later to see what caught their attention.
+Local Chat needs no bot account. To give your companion something to read, install RSS under **Apps → App marketplace**, add a [public feed](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md#rss-subscriptions) and check [Life chronicle](/en/guides/autonomous-life/) later to see what caught their attention.
 
 ## Where should it run overnight?
 

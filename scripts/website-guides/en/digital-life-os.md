@@ -12,7 +12,7 @@ One instance of Qiuyue OS hosts the same companion through both moments. Recogni
 
 ## Look at one memory
 
-Open **Memories & people → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, weaken it or retire it.
+Open **Memories → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, weaken it or retire it.
 
 ![A sample impression of Lin and its sources.](/assets/guides/impression-en.webp)
 

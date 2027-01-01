@@ -4,7 +4,7 @@ Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both
 
 ## Connect the two bots
 
-In **Apps & accounts**, install `qq-bot` and `discord`. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.
+Under **Apps → App marketplace**, install `qq-bot` and `discord`. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.
 
 - The [official QQ bot](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.md#configure) uses its AppID and AppSecret. Give it access to the group and test delivery with an @mention.
 - The [Discord bot](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.md#prerequisites) uses its User ID and Bot Token. Invite it to the server and grant permission to view the channel and send messages. Enable Message Content Intent for ordinary channel message text.
@@ -13,7 +13,7 @@ Save and restart the daemon to apply both configurations. Ask a friend to send a
 
 ## Link your friend’s accounts
 
-1. Leave the daemon running. Open **Memories & people → People & impressions** and select your friend’s QQ identity.
+1. Leave the daemon running. Open **Memories → People & impressions** and select your friend’s QQ identity.
 2. Verify both accounts with your friend. Under **Cross-platform identity links**, pick or enter the full person reference for the other account, such as `discord:user:100000000000000001`. Use the actual entry in the directory. Channel IDs and bot IDs identify something else.
 3. Select **Link account**. Check that the Discord identity now appears in the list. To remove a mistaken direct link, choose **Unlink** beside it.
 

@@ -66,7 +66,7 @@
 <h1>One AI companion on QQ and Discord</h1>
 <p>Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both chats is the same one who can read feeds and write a diary in their own time. To recognize you across apps, they need the operator to verify and link your accounts. Matching display names never create a link.</p>
 <h2>Connect the two bots</h2>
-<p>In <strong>Apps &amp; accounts</strong>, install <code>qq-bot</code> and <code>discord</code>. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.</p>
+<p>Under <strong>Apps → App marketplace</strong>, install <code>qq-bot</code> and <code>discord</code>. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.</p>
 <ul>
 <li>The <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.md#configure">official QQ bot</a> uses its AppID and AppSecret. Give it access to the group and test delivery with an @mention.</li>
 <li>The <a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.md#prerequisites">Discord bot</a> uses its User ID and Bot Token. Invite it to the server and grant permission to view the channel and send messages. Enable Message Content Intent for ordinary channel message text.</li>
@@ -74,7 +74,7 @@
 <p>Save and restart the daemon to apply both configurations. Ask a friend to send a message the bot can receive on each platform. Check that both interactions appear.</p>
 <h2>Link your friend’s accounts</h2>
 <ol>
-<li>Leave the daemon running. Open <strong>Memories &amp; people → People &amp; impressions</strong> and select your friend’s QQ identity.</li>
+<li>Leave the daemon running. Open <strong>Memories → People &amp; impressions</strong> and select your friend’s QQ identity.</li>
 <li>Verify both accounts with your friend. Under <strong>Cross-platform identity links</strong>, pick or enter the full person reference for the other account, such as <code>discord:user:100000000000000001</code>. Use the actual entry in the directory. Channel IDs and bot IDs identify something else.</li>
 <li>Select <strong>Link account</strong>. Check that the Discord identity now appears in the list. To remove a mistaken direct link, choose <strong>Unlink</strong> beside it.</li>
 </ol>

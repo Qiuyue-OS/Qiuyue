@@ -12,7 +12,7 @@
 
 ## 从记录里找线索
 
-在「生活记录」选一天，看看当天有哪些线上活动，哪件事有了新进展。再去「记忆与人物 → 日记时间轴」读 TA 自己的说法。允许虚构日常时，日记里也可能有想象的情节。要确认是否真的读过某一页，可以查对应的阅读动作和结果。
+在「生活记录」选一天，看看当天有哪些线上活动，哪件事有了新进展。再去「记忆 → 日记时间轴」读 TA 自己的说法。允许虚构日常时，日记里也可能有想象的情节。要确认是否真的读过某一页，可以查对应的阅读动作和结果。
 
 ## 群里又热闹起来了
 
@@ -24,6 +24,6 @@
 
 **休息时，群消息怎么办？** 休息期间，没点名的群聊先攒着，醒来再一起看。TA 可以给自己设定提前醒来的条件，例如关注的人发来了消息。
 
-**想让 TA 暂时安静下来呢？** 在管理页关闭自主生活，会停止生活唤醒，聊天仍能引起注意。要同时停止思考和新的对外行动，使用「暂停」。暂停期间系统仍接收并保存事件。
+**想让 TA 暂时安静下来呢？** 在管理页关闭自主生活，会停止生活唤醒，聊天仍能引起注意。要同时停止思考和新的对外行动，点「暂停思考」。暂停期间系统仍接收并保存事件。
 
-参阅[自主生活设置](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#记忆调度与策略)和[休息时的消息处理](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0016-hold-group-chat-while-resting.md)，或了解[注意力如何切换](/guides/how-it-works/)。
+参阅[自主生活设置](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#自主生活-life)和[休息时的消息处理](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0016-hold-group-chat-while-resting.md)，或了解[注意力如何切换](/guides/how-it-works/)。

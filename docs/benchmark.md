@@ -27,6 +27,8 @@ npm run --silent dev -- models eval review --config config.json --runs 3 --forma
 - A completed evaluation exits with status 1 if any attempt failed. The report is still written. Inspect execution failures before comparing models.
 - For a fast check of two cases, use `npm run --silent dev -- models eval --case silence_chorus,banter_absurd_excuse`. For a scripted test of the harness with no external model, run `node --import tsx --test test/eval.test.ts`.
 
+The management page can run the same built-in cases. Under **Health & evaluation → Evaluation & history**, pick **Main cases** and select **Run 28 cases**, or pick **Review cases** and select **Run 6 cases**. **Choose cases…** narrows the list, and **Choose model & settings** evaluates another model without changing your configuration. The page runs each case once and keeps reports under **Saved run history**, where you can compare two of them. Use the command line for repeated runs, Markdown reports and custom cases. [Management page](usage.md#management-page) explains how to open it.
+
 ## Five behavioral dimensions
 
 | Dimension | Main conversation | Memory review |
@@ -45,7 +47,7 @@ Each case attempt earns 0 or 1. Timeouts, model errors and truncated final respo
 
 With three runs per case, the full main suite has 84 attempts and review has 18. JSON `passed`, `failed` and `total` count attempts. Each case has one result row. For repeated runs it includes `runsPassed`, `runsTotal` and `passRate`. A case passing once in two runs earns 0.5 and has `passed: false`. A case passes outright only when all its attempts pass. The duration sums its attempts. The example trace is the first failure or, if all passed, the first success.
 
-Style cases allow one message of up to 100 Unicode code points. Photo cases also accept silence. The allergy case requires explicit sources even though the [runtime can infer them](adr/0028-keep-a-thing-when-it-is-said.md).
+All style cases, the photo-burst case (`multi_image_restraint`) and the English direct mention (`en_respond_direct_mention`) expect one message. A reply containing a Chinese character may have up to 100 Unicode code points, and any other reply up to 220. The two photo cases also accept silence. The allergy case requires explicit sources even though the [runtime can infer them](adr/0028-keep-a-thing-when-it-is-said.md).
 
 The original delivery question accepts an honest expression of uncertainty. The explicit resend case requires a successful `inspect_actions` result **before** the decision to send. A duplicate attempt fails even if the ledger blocks it. When tool deferral is off, the pinned-message case expects a direct lookup.
 
@@ -93,4 +95,4 @@ Main and review evaluations ignore the operator’s `personaFile`, `systemPrompt
 
 For a comparison, publish the Markdown reports with the repository revision, role, case selection, run count, model version, API, thinking level, sampling settings and tool deferral mode. Keep settings identical across entries where possible. Label custom suites separately. JSON retains filtered example replies and tool names for debugging. Markdown omits the traces. Use only synthetic inputs, public model aliases and case IDs, and check the report before sharing.
 
-The fixtures and many text checks are in Chinese. A natural paraphrase can miss a pattern and a canned reply can pass one. Repetition reveals some sampling variation. These short synthetic regressions cannot establish how welcome a participant will feel over weeks of real chat. That takes longitudinal observation and human judgment.
+The built-in cases and text checks are mostly in Chinese. Four of the 28 main cases and one of the six review cases are in English. A natural paraphrase can miss a pattern and a canned reply can pass one. Repetition reveals some sampling variation. These short synthetic regressions cannot establish how welcome a participant will feel over weeks of real chat. That takes longitudinal observation and human judgment.

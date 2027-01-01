@@ -18,7 +18,7 @@
 
 ### 你可以从一条印象看起
 
-打开「记忆与人物 → 人物与印象」，选中一位朋友。假如 TA 记下了「小林喜欢茉莉花茶」，点「溯源」就能查到依据。原话可能只是「今天想喝」，你可以修正这条印象，也可以淡化或停用它。
+打开「记忆 → 人物与印象」，选中一位朋友。假如 TA 记下了「小林喜欢茉莉花茶」，点「溯源」就能查到依据。原话可能只是「今天想喝」，你可以修正这条印象，也可以淡化或停用它。
 
 ![演示数据中的一条印象及其来源。](https://qiuyue-os.github.io/assets/guides/impression-zh.webp)
 
@@ -38,7 +38,7 @@
 
 ### 先让伙伴接入两个平台
 
-在同一个管理页的「应用与账号」安装 `qq-bot` 和 `discord`，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。
+在同一个管理页打开「应用 → 应用市场」，安装 `qq-bot` 和 `discord`，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。
 
 - [QQ 官方机器人](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.zh.md#配置)用 AppID 和 AppSecret。确认机器人获准进入目标群，先在群里 @ 它，检查能否收到消息。
 - [Discord 机器人](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.zh.md#前置准备)用机器人的 User ID 和 Bot Token。邀请到服务器，授权查看目标频道和发言。要读取普通频道消息正文，还需开启 Message Content Intent。
@@ -47,7 +47,7 @@
 
 ### 再关联朋友的两个账号
 
-1. 保持常驻进程运行，打开「记忆与人物 → 人物与印象」。在列表中选中朋友的 QQ 身份。
+1. 保持常驻进程运行，打开「记忆 → 人物与印象」。在列表中选中朋友的 QQ 身份。
 2. 和本人核对两边的身份。在「跨平台身份关联」中选择或输入另一边完整的人物标识，例如 `discord:user:100000000000000001`。请使用列表里的真实标识，别填频道号或机器人 ID。
 3. 点「关联账号」，检查列表中出现了对应的 Discord 身份。关联错了，可以在这条直接关联旁点「解除关联」。
 
@@ -80,11 +80,11 @@
 ### 从安装到第一条消息
 
 1. 选择 Windows、macOS 或 Linux 安装包。用 Mac 时在「关于本机」核对是 Apple 芯片还是 Intel。使用便携版时，先完整解压。
-2. 打开「语言与角色」，选择语言，填名字，按「下一步」。想慢慢写人设，可以先保留默认设置。
-3. 在「模型与密钥」选服务商和模型，按需填入密钥。用 Ollama 时，先点「测试连接」通过看图测试，再点「保存并继续」。
-4. 在「启动与对话」选「启动并打开本地对话」。发一句「我最近在学拍夜景」，试着附上一张照片。没能打开对话时，到「运行总览 → 日志与追踪」查看原因。
+2. 在「初次见面」这一步选择语言，填名字，点「下一步」。想慢慢写人设，可以先保留默认设置。
+3. 在「选择模型」这一步选服务商和模型，按需填入密钥。用 Ollama 时，先点「测试连接」通过看图测试，再点「保存并继续」。
+4. 在「开启生活」点**启动并打开「此刻」**。进入「此刻」页后，在「最近对话」里发一句「我最近在学拍夜景」，试着附上一张照片。启动不成功时，到「运行总览 → 日志与追踪」查看原因。
 
-本地对话不需要注册机器人账号。想让伙伴有东西可读，可以在「应用与账号」安装 RSS，添加[公开订阅源](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md#rss-订阅)，再去[生活记录](https://qiuyue-os.github.io/guides/autonomous-life/)看看 TA 对什么感兴趣。
+本地对话不需要注册机器人账号。想让伙伴有东西可读，可以在「应用 → 应用市场」安装 RSS，添加[公开订阅源](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.zh.md#rss-订阅)，再去[生活记录](https://qiuyue-os.github.io/guides/autonomous-life/)看看 TA 对什么感兴趣。
 
 ### 想让 TA 长期开着？
 
@@ -132,7 +132,7 @@ docker compose logs -f qiuyue-webui
 
 ### 从记录里找线索
 
-在「生活记录」选一天，看看当天有哪些线上活动，哪件事有了新进展。再去「记忆与人物 → 日记时间轴」读 TA 自己的说法。允许虚构日常时，日记里也可能有想象的情节。要确认是否真的读过某一页，可以查对应的阅读动作和结果。
+在「生活记录」选一天，看看当天有哪些线上活动，哪件事有了新进展。再去「记忆 → 日记时间轴」读 TA 自己的说法。允许虚构日常时，日记里也可能有想象的情节。要确认是否真的读过某一页，可以查对应的阅读动作和结果。
 
 ### 群里又热闹起来了
 
@@ -144,9 +144,9 @@ docker compose logs -f qiuyue-webui
 
 **休息时，群消息怎么办？** 休息期间，没点名的群聊先攒着，醒来再一起看。TA 可以给自己设定提前醒来的条件，例如关注的人发来了消息。
 
-**想让 TA 暂时安静下来呢？** 在管理页关闭自主生活，会停止生活唤醒，聊天仍能引起注意。要同时停止思考和新的对外行动，使用「暂停」。暂停期间系统仍接收并保存事件。
+**想让 TA 暂时安静下来呢？** 在管理页关闭自主生活，会停止生活唤醒，聊天仍能引起注意。要同时停止思考和新的对外行动，点「暂停思考」。暂停期间系统仍接收并保存事件。
 
-参阅[自主生活设置](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#记忆调度与策略)和[休息时的消息处理](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0016-hold-group-chat-while-resting.md)，或了解[注意力如何切换](https://qiuyue-os.github.io/guides/how-it-works/)。
+参阅[自主生活设置](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.zh.md#自主生活-life)和[休息时的消息处理](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0016-hold-group-chat-while-resting.md)，或了解[注意力如何切换](https://qiuyue-os.github.io/guides/how-it-works/)。
 
 ## [秋月 OS 的工作原理](https://qiuyue-os.github.io/guides/how-it-works/)
 
@@ -190,7 +190,7 @@ One instance of Qiuyue OS hosts the same companion through both moments. Recogni
 
 ### Look at one memory
 
-Open **Memories & people → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, weaken it or retire it.
+Open **Memories → People & impressions** and choose a friend. If your companion thinks Lin loves jasmine tea, select **Provenance** to see why. Maybe Lin only said they felt like having some today. You can correct that impression, weaken it or retire it.
 
 ![A sample impression of Lin and its sources.](https://qiuyue-os.github.io/assets/guides/impression-en.webp)
 
@@ -210,7 +210,7 @@ Connect QQ and Discord to one Qiuyue OS instance. The companion you meet in both
 
 ### Connect the two bots
 
-In **Apps & accounts**, install `qq-bot` and `discord`. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.
+Under **Apps → App marketplace**, install `qq-bot` and `discord`. Add and enable an instance of each. Enter bot credentials in the control panel and keep them out of chat.
 
 - The [official QQ bot](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.md#configure) uses its AppID and AppSecret. Give it access to the group and test delivery with an @mention.
 - The [Discord bot](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.md#prerequisites) uses its User ID and Bot Token. Invite it to the server and grant permission to view the channel and send messages. Enable Message Content Intent for ordinary channel message text.
@@ -219,7 +219,7 @@ Save and restart the daemon to apply both configurations. Ask a friend to send a
 
 ### Link your friend’s accounts
 
-1. Leave the daemon running. Open **Memories & people → People & impressions** and select your friend’s QQ identity.
+1. Leave the daemon running. Open **Memories → People & impressions** and select your friend’s QQ identity.
 2. Verify both accounts with your friend. Under **Cross-platform identity links**, pick or enter the full person reference for the other account, such as `discord:user:100000000000000001`. Use the actual entry in the directory. Channel IDs and bot IDs identify something else.
 3. Select **Link account**. Check that the Discord identity now appears in the list. To remove a mistaken direct link, choose **Unlink** beside it.
 
@@ -254,9 +254,9 @@ The desktop app bundles the runtime. You supply the model. Cloud providers gener
 1. Choose the installer for Windows, macOS or Linux. On a Mac, check **About This Mac** for Apple silicon or Intel. If you prefer a portable build, extract the whole archive first.
 2. Open **Identity**, choose a language, enter a name and select **Continue**. You can edit the persona later.
 3. In **Model**, choose a provider and model and enter a key if required. For Ollama, pass the image check with **Test connection** before you select **Save & continue**.
-4. Under **Start**, choose **Wake up & start chatting**. Try “I’m learning to take photos at night” with a picture you took. If the chat fails to open, check **Overview → Logs & trace**.
+4. Under **Start**, choose **Start & open Now**. In **Recent chat** on the Now page, send “I’m learning to take photos at night” with a picture you took. If startup fails, check **Overview → Logs & trace**.
 
-Local Chat needs no bot account. To give your companion something to read, install RSS in **Apps & accounts**, add a [public feed](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md#rss-subscriptions) and check [Life chronicle](https://qiuyue-os.github.io/en/guides/autonomous-life/) later to see what caught their attention.
+Local Chat needs no bot account. To give your companion something to read, install RSS under **Apps → App marketplace**, add a [public feed](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/online-life.md#rss-subscriptions) and check [Life chronicle](https://qiuyue-os.github.io/en/guides/autonomous-life/) later to see what caught their attention.
 
 ### Where should it run overnight?
 
@@ -304,7 +304,7 @@ How far they take an interest depends on their choices and the apps you enable. 
 
 ### Read the day from two angles
 
-Pick a date in **Life chronicle** to see online activity and progress on longer pursuits. Then open **Memories & people → Diary timeline** for your companion’s own account. When fictional daily life is enabled, entries may include imagined scenes. To check whether they actually read a page, look for the reading action and its result.
+Pick a date in **Life chronicle** to see online activity and progress on longer pursuits. Then open **Memories → Diary timeline** for your companion’s own account. When fictional daily life is enabled, entries may include imagined scenes. To check whether they actually read a page, look for the reading action and its result.
 
 ### When the group comes back
 
@@ -316,7 +316,7 @@ Your companion can let that exchange pass. Later, someone asks, “Qiuyue, which
 
 **What happens to messages during rest?** Ordinary group chatter waits until your companion wakes up. They can set conditions for waking early, such as hearing from a particular person.
 
-**How do I give them a break?** Switching off autonomous life in the panel stops life wakes. Chat can still get their attention. Use **Pause** to stop thinking and new external actions as well. The system continues to receive and save events while paused.
+**How do I give them a break?** Switching off autonomous life in the panel stops life wakes. Chat can still get their attention. Use **Pause thinking** to stop thinking and new external actions as well. The system continues to receive and save events while paused.
 
 See [autonomous life settings](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/usage.md#autonomous-life-life), [how rest affects group chat](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/adr/0016-hold-group-chat-while-resting.md) and [how attention shifts](https://qiuyue-os.github.io/en/guides/how-it-works/).
 

@@ -66,7 +66,7 @@
 <h1>在 QQ 和 Discord <em>遇见同一个 AI 伙伴</em></h1>
 <p>把 QQ 和 Discord 接入同一个秋月 OS 实例，两边和你聊天的，都是那位在空闲时读订阅、写日记的伙伴。要让 TA 认出两边的你，还需要管理员核实并关联你的两个账号。昵称相同不会自动关联。</p>
 <h2>先让伙伴接入两个平台</h2>
-<p>在同一个管理页的「应用与账号」安装 <code>qq-bot</code> 和 <code>discord</code>，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。</p>
+<p>在同一个管理页打开「应用 → 应用市场」，安装 <code>qq-bot</code> 和 <code>discord</code>，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。</p>
 <ul>
 <li><a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.zh.md#%E9%85%8D%E7%BD%AE">QQ 官方机器人</a>用 AppID 和 AppSecret。确认机器人获准进入目标群，先在群里 @ 它，检查能否收到消息。</li>
 <li><a href="https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.zh.md#%E5%89%8D%E7%BD%AE%E5%87%86%E5%A4%87">Discord 机器人</a>用机器人的 User ID 和 Bot Token。邀请到服务器，授权查看目标频道和发言。要读取普通频道消息正文，还需开启 Message Content Intent。</li>
@@ -74,7 +74,7 @@
 <p>保存后重启常驻进程，使两个应用的设置生效。请同一位朋友分别发一条能送达机器人的消息，确认两边都留下了互动记录。</p>
 <h2>再关联朋友的两个账号</h2>
 <ol>
-<li>保持常驻进程运行，打开「记忆与人物 → 人物与印象」。在列表中选中朋友的 QQ 身份。</li>
+<li>保持常驻进程运行，打开「记忆 → 人物与印象」。在列表中选中朋友的 QQ 身份。</li>
 <li>和本人核对两边的身份。在「跨平台身份关联」中选择或输入另一边完整的人物标识，例如 <code>discord:user:100000000000000001</code>。请使用列表里的真实标识，别填频道号或机器人 ID。</li>
 <li>点「关联账号」，检查列表中出现了对应的 Discord 身份。关联错了，可以在这条直接关联旁点「解除关联」。</li>
 </ol>

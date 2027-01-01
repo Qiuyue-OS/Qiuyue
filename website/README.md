@@ -18,14 +18,14 @@ The root prefers an explicit language parameter, then a saved choice, then brows
 
 ## Static pages and search files
 
-Edit the Chinese home, `i18n.js` or the [bilingual guide sources](../scripts/website-guides/). From the repository root, regenerate and verify the static English home, ten guide pages, both LLM references, sitemap and content inventory.
+Edit the Chinese home, `i18n.js` or the [guide and story sources](../scripts/website-guides/). The stories pages come from `stories.json` (Chinese text) and `stories.mjs` (English text and page template). From the repository root, regenerate and verify the static English home, ten guide pages, two stories pages, both LLM references, sitemap and content inventory.
 
 ```sh
 npm run website:build
 npm run website:check
 ```
 
-修改首页、翻译或双语专题源文件后，请在仓库根目录依次执行以上命令，并将生成结果与源文件一起提交。日常构建离线运行，保留已验证的桌面下载链接。
+修改首页、翻译、双语专题或小故事的源文件后，请在仓库根目录依次执行以上命令，并将生成结果与源文件一起提交。日常构建离线运行，保留已验证的桌面下载链接。
 
 ## Deployment and desktop releases
 

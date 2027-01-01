@@ -4,7 +4,7 @@
 
 ## 先让伙伴接入两个平台
 
-在同一个管理页的「应用与账号」安装 `qq-bot` 和 `discord`，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。
+在同一个管理页打开「应用 → 应用市场」，安装 `qq-bot` 和 `discord`，分别添加并启用实例。密钥只填在管理界面，别发到聊天里。
 
 - [QQ 官方机器人](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/qq-bot/README.zh.md#配置)用 AppID 和 AppSecret。确认机器人获准进入目标群，先在群里 @ 它，检查能否收到消息。
 - [Discord 机器人](https://github.com/Qiuyue-OS/Qiuyue/blob/main/packages/discord/README.zh.md#前置准备)用机器人的 User ID 和 Bot Token。邀请到服务器，授权查看目标频道和发言。要读取普通频道消息正文，还需开启 Message Content Intent。
@@ -13,7 +13,7 @@
 
 ## 再关联朋友的两个账号
 
-1. 保持常驻进程运行，打开「记忆与人物 → 人物与印象」。在列表中选中朋友的 QQ 身份。
+1. 保持常驻进程运行，打开「记忆 → 人物与印象」。在列表中选中朋友的 QQ 身份。
 2. 和本人核对两边的身份。在「跨平台身份关联」中选择或输入另一边完整的人物标识，例如 `discord:user:100000000000000001`。请使用列表里的真实标识，别填频道号或机器人 ID。
 3. 点「关联账号」，检查列表中出现了对应的 Discord 身份。关联错了，可以在这条直接关联旁点「解除关联」。
 
