@@ -45,3 +45,5 @@ Allow at most two such retries in one thought or review. They spend ordinary cal
 Revision of 2027-01-01. A new observation can require the same tool for a different purpose, even after several silent thoughts. Counting tool names across conversations blocked unrelated commitments and discarded useful tool declarations. Remove that cross-thought limit and its health counter. Within an observation, keep duplicate-call detection, checks for unchanged state and advancing read cursors. Compaction keeps deferred tools that the retained exchanges still use.
 
 Revision of 2027-01-01 (chat receipts). The recorded chat classification also distinguishes new replies from replayed writes under [ADR-0008](0008-preserve-unknown-action-outcomes.md). The recent window keeps unconfirmed actions alongside other receipts. Older unresolved records are available on demand.
+
+Revision of 2027-01-01 (compatibility removed). An action row without recorded delivery metadata is no longer classified from its receipt; it does not count as a chat delivery.

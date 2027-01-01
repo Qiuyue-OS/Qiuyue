@@ -17,3 +17,5 @@ Desktop login items run in the operator's session. A service that starts at boot
 ## Consequences
 
 A boot-time service needs access to the profile, runtime and key before login. Storage unlocked only by interactive login cannot satisfy this requirement. Local file protection keeps the key out of a copied profile and its Life Snapshots. An account that can read both files can unlock the profile. Moving to a new machine requires a separate protected credential export or the original key.
+
+Revision of 2027-01-01. The Docker initializer no longer lets a plaintext profile start: run `qiuyue-init migrate` before the services.
