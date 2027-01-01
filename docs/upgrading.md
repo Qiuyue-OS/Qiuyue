@@ -24,7 +24,7 @@ Each recipe takes a backup with the version you are running. Going back needs:
 
 The copies contain secrets. Keep them private.
 
-An upgrade keeps your data. The new version reads the same configuration and database. It does not update installed App packages, so each recipe does that as a separate step.
+An upgrade normally keeps your data: the new version reads the same configuration and database. The release after 0.4.0 is the exception for the database, [described below](#upgrading-from-040-to-the-next-release). An upgrade does not update installed App packages, so each recipe does that as a separate step.
 
 ## One-line Docker install
 
@@ -201,6 +201,8 @@ Quit from the tray and install the previous version from [GitHub Releases](https
 
 These notes are for the release that follows 0.4.0. The [changelog](../CHANGELOG.md) lists everything that changed.
 
+**A 0.4.0 database does not work with this release.** The release no longer adds the columns a 0.4.0 database lacks, and it no longer reads the older record formats in it. The daemon starts and then fails on the first message. No conversion tool ships with the release, so stay on 0.4.0 or start with a new database. The steps below still apply to your configuration, credentials and Apps.
+
 ### Before you upgrade
 
 Do these while 0.4.0 is still installed.
@@ -218,7 +220,7 @@ Do these while 0.4.0 is still installed.
 
 4. **Check for symbolic links.** If the drawings folder or `appsDataDirectory` is a symbolic link, a 0.4.0 snapshot leaves out its files without saying so, and the new release refuses to back it up. Copy those files yourself and point the setting at the real folder.
 5. **Shorten a very long `socket` path.** A path over 107 bytes on Linux, or 103 on macOS, is now refused at startup. By default the socket is `data/control.sock` beside the configuration.
-6. **Coming from 0.1.3 or earlier, start 0.4.0 once.** Databases from those releases lack a column that 0.4.0 adds on startup and the new release does not, so sending messages and `health` fail with a `chat_action` column error. The new release also cannot restore snapshots made by 0.1.3 or earlier; snapshots made by 0.4.0 are fine.
+6. **Coming from 0.1.3 or earlier, start 0.4.0 once.** Databases from those releases lack a column that 0.4.0 adds on startup and the new release does not, so sending messages and `health` fail with a `chat_action` column error. The new release also cannot restore snapshots made by 0.1.3 or earlier. Snapshots made by 0.4.0 restore, but their database has the limitation above.
 7. **Convert installations older than 0.1.0**, as [described below](#installations-older-than-010).
 
 ### After you upgrade
@@ -245,12 +247,12 @@ Then back up the key volume with the `vault.tar` command from your recipe.
 
 **All installations:**
 
-- Update the official Apps; each recipe above includes the step.
+- Update the official Apps; each recipe above includes the step. The Bilibili and Xiaohongshu packages from 0.4.0 do not load until you do.
 - If `config.json` has `systemPromptFile`, which saving the prompt in the 0.4.0 WebUI added, that full template still takes precedence and the page shows it read-only. To follow the built-in rules and edit only behavior preferences, open **Persona & prompt → Behavior** and select **Disable full template**.
 - A model call now times out after 2 minutes without data, and an App tool call after 5 minutes. For a slow local model, raise [`limits.modelIdleTimeoutMs`](configuration.md#limits).
 - The `/life` page is gone. Use **Now** and **Conversations** in the WebUI. Linked browsers open `/chat` and connect again.
 - `memory forget`, `apps migrate` and `identities migrate` no longer exist. Update scripts that call them. To manage memories, use `memory weaken`, `retire`, `restore` or `correct`.
-- Third-party Apps need to stop using `AdapterMediaAsset`, `PluginActionResult`, `history.latestConversationMessage` (use `latestMessageId`), `history.subscribeForgotten` and the sticker fields of `AppSemanticsConfig`. A native query with `recordResult: false` cites nothing unless the App supplies [`querySources`](app-messages.md#record-sources-when-presenting-history).
+- Third-party Apps need to stop using `AdapterMediaAsset`, `PluginActionResult`, `history.latestConversationMessage` (use `latestMessageId`), `history.subscribeForgotten`, `history.legacySetting`, the `settings-over-default-token` credential precedence and the sticker fields of `AppSemanticsConfig`. A chat App has to declare every operation that sends a message in `ctx.messages`. A native query with `recordResult: false` cites nothing unless the App supplies [`querySources`](app-messages.md#record-sources-when-presenting-history).
 
 ### Installations older than 0.1.0
 

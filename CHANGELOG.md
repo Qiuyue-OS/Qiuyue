@@ -14,7 +14,9 @@ Some installations need manual steps to move from 0.4.0. Read [Upgrading](docs/u
 - **`apps migrate` and `identities migrate`.** An installation older than 0.1.0 has to run them with 0.4.0 ([how](docs/upgrading.md#installations-older-than-010)).
 - **Old snapshot formats.** `backup inspect` and `restore` no longer read version 1 snapshots or snapshots without a recorded source platform, which includes everything made by 0.1.3 or earlier. Snapshots made by 0.4.0 are not affected.
 - **The Life page at `/life`.** Now and Conversations in the WebUI take its place. Browser pairing is on the primary Local Chat card, shared works are in Gallery and the weekly recap is in Life chronicle. Linked browsers open `/chat`.
-- **Old App SDK members:** `AdapterMediaAsset`, `PluginActionResult`, `AppHistory.latestConversationMessage` (use `latestMessageId`), `AppHistory.subscribeForgotten` and the sticker fields of `AppSemanticsConfig`.
+- **Old App SDK members:** `AdapterMediaAsset`, `PluginActionResult`, `AppHistory.latestConversationMessage` (use `latestMessageId`), `AppHistory.subscribeForgotten`, `AppHistory.legacySetting` and the sticker fields of `AppSemanticsConfig`.
+- **Existing databases.** The columns a 0.4.0 database lacks are no longer added, and older record formats are no longer read. A 0.4.0 database does not work with this release, and no conversion tool ships with it ([Upgrading](docs/upgrading.md#upgrading-from-040-to-the-next-release)).
+- **Other older forms:** the `standard` and `dashscope` values of `embedding.searchRerank.api`, the `settings-over-default-token` credential precedence, Local Chat packages without a declared composer and the `/api/apps/:instanceId/local-chat` write routes.
 
 ### Changed
 

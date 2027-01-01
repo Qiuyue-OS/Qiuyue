@@ -93,4 +93,4 @@ Use `ctx.activity` to offer an activity at a life wake, `contributes.activities`
 
 A reading can be considered for the Life feed and away summary only on a successful first page. The host records the actual triggers and checks independent sources, successful processing, autonomous life context and redaction. Chat requests, continuations, uncertain origins and missing or conflicting evidence are excluded. Declare cached origins with `derivedFrom` and referenced evidence with `sourceIds`. A summary does not grant a new audience or alter evidence ownership.
 
-Older stored first pages with a title, zero offset and positive character count remain readable. The management UI can render retained records without loading an App.
+The management UI can render retained records without loading an App.

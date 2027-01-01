@@ -24,7 +24,7 @@
 
 备份里有密钥，请妥善保管。
 
-升级不会丢数据，新版本沿用原来的配置和数据库。已安装的应用包不会跟着升级，所以每套步骤都单独有一步更新应用。
+升级通常不会丢数据，新版本沿用原来的配置和数据库。0.4.0 之后的那个版本对数据库是例外，[见下文](#从-040-升级到下一个版本)。已安装的应用包不会跟着升级，所以每套步骤都单独有一步更新应用。
 
 ## 一键 Docker 安装
 
@@ -201,6 +201,8 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 
 这部分针对 0.4.0 之后的那个版本。全部变更见[更新日志](../CHANGELOG.md)。
 
+**0.4.0 的数据库不能用于这个版本。** 新版本不再给 0.4.0 的数据库补上缺少的列，也不再读取其中旧格式的记录：常驻进程能启动，但收到第一条消息就会出错。新版本不附带转换工具，请继续使用 0.4.0，或用一个新数据库。下面的步骤对配置、凭据和应用仍然适用。
+
 ### 升级之前
 
 趁 0.4.0 还装着时做完。
@@ -218,7 +220,7 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 
 4. **检查符号链接。** 如果画作目录或 `appsDataDirectory` 是符号链接，0.4.0 的快照会漏掉里面的文件且不提示，新版本则拒绝备份。自己复制一份这些文件，再把配置改为真实目录。
 5. **`socket` 路径很长的要改短。** 超过 107 字节（Linux）或 103 字节（macOS）的路径，现在启动时会被拒绝。默认位置是配置文件旁的 `data/control.sock`。
-6. **从 0.1.3 或更早版本过来的，先用 0.4.0 启动一次。** 这些版本建的数据库缺少一列，0.4.0 启动时会补上，新版本不会补，于是发消息和 `health` 都会报 `chat_action` 列的错误。另外，0.1.3 及更早版本生成的快照，新版本无法恢复；0.4.0 生成的没有问题。
+6. **从 0.1.3 或更早版本过来的，先用 0.4.0 启动一次。** 这些版本建的数据库缺少一列，0.4.0 启动时会补上，新版本不会补，于是发消息和 `health` 都会报 `chat_action` 列的错误。另外，0.1.3 及更早版本生成的快照，新版本无法恢复；0.4.0 生成的可以恢复，但其中的数据库同样受上面的限制。
 7. **早于 0.1.0 的安装先做转换**，见[下文](#早于-010-的安装)。
 
 ### 升级之后
@@ -245,12 +247,12 @@ npm start -- restore data/backups/<snapshot-dir> --yes --config config.json
 
 **所有安装方式：**
 
-- 更新官方应用，上面每套步骤里都有这一步。
+- 更新官方应用，上面每套步骤里都有这一步。0.4.0 的哔哩哔哩和小红书应用包在更新之前无法加载。
 - 如果 `config.json` 里有 `systemPromptFile`（在 0.4.0 的 WebUI 里保存过提示词就会有），这份完整模板仍然优先，页面上只读。想跟随内置规则、只改行为偏好，打开**人格与提示词 → 行为偏好**，选择**停用完整模板**。
 - 模型调用连续 2 分钟收不到数据、应用工具调用超过 5 分钟，现在会超时。本地模型较慢的，调大 [`limits.modelIdleTimeoutMs`](configuration.zh.md#limits)。
 - `/life` 页面已移除，请用 WebUI 的**此刻**和**对话**。已配对的浏览器打开 `/chat` 重新连接。
 - `memory forget`、`apps migrate`、`identities migrate` 已移除，调用它们的脚本要改。管理记忆改用 `memory weaken`、`retire`、`restore` 或 `correct`。
-- 第三方应用不能再使用 `AdapterMediaAsset`、`PluginActionResult`、`history.latestConversationMessage`（改用 `latestMessageId`）、`history.subscribeForgotten` 和 `AppSemanticsConfig` 的贴纸字段。`recordResult: false` 的原生查询，应用不提供 [`querySources`](app-messages.md#record-sources-when-presenting-history) 就不会引用任何来源。
+- 第三方应用不能再使用 `AdapterMediaAsset`、`PluginActionResult`、`history.latestConversationMessage`（改用 `latestMessageId`）、`history.subscribeForgotten`、`history.legacySetting`、`settings-over-default-token` 凭据优先级和 `AppSemanticsConfig` 的贴纸字段。聊天应用要在 `ctx.messages` 里声明每一个发送消息的操作。`recordResult: false` 的原生查询，应用不提供 [`querySources`](app-messages.md#record-sources-when-presenting-history) 就不会引用任何来源。
 
 ### 早于 0.1.0 的安装
 
