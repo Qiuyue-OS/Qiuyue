@@ -35,9 +35,12 @@ export function officialPackageUpdates(bundledDir: string | null, appsDir: strin
   if (!installed && bundled.size) {
     try { locks = readAppsLockfile(appsDir).apps; } catch { /* Keep the repair UI available, offer no updates. */ }
   }
-  const info = (id: string, current?: string) => {
+  // `loaded` is the manifest's version. A release may no longer load an older manifest, and its lock
+  // still names what is installed, so such a package can be updated like any other.
+  const info = (id: string, loaded?: string) => {
     const pkg = verified.get(id);
     const lock = installed ? pkg?.lock : locks[id];
+    const current = loaded ?? lock?.version;
     const bundledVersion = bundled.get(id) ?? null;
     const newer = Boolean(current && bundledVersion && lock?.source.kind === 'builtin-package'
       && lock.source.ref === id && lock.id === id && lock.version === current
@@ -49,7 +52,7 @@ export function officialPackageUpdates(bundledDir: string | null, appsDir: strin
       try { integrityOk = computeAppIntegrity(join(appsDir, id)) === lock.integrity; }
       catch { integrityOk = false; }
     }
-    return { bundledVersion, integrityOk, updateAvailable: newer && integrityOk === true };
+    return { currentVersion: current, bundledVersion, integrityOk, updateAvailable: newer && integrityOk === true };
   };
   return { available, info };
 }
@@ -103,7 +106,7 @@ export function registerPackages(routes: Routes, ctx: PackagesContext) {
       const pkg = installed.find(item => item.id === target.id);
       const update = info(target.id, pkg?.manifest?.version);
       if (!update.updateAvailable || !pkg?.integrityOk
-        || target.currentVersion !== pkg.manifest?.version || target.bundledVersion !== update.bundledVersion) {
+        || target.currentVersion !== update.currentVersion || target.bundledVersion !== update.bundledVersion) {
         throw new HttpError(409, ui(
           'The package list or local files changed. No updates applied. Review the versions and confirm again.',
           '应用列表或本地文件已变化，本次未更新。请核对版本后重新确认。',

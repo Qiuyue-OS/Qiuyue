@@ -17,11 +17,17 @@ export function useCatalog({ templates, info, packages, refresh, reloadAllData, 
   const templateIds = new Set(templates.map(tpl => tpl.id));
   // The polled templates form one snapshot for the banner, buttons and confirmation.
   // Combining them with older package flags can re-offer an edited or removed app.
-  const updatablePackages = templates
-    .filter(tpl => tpl.origin === 'external' && tpl.updateAvailable && tpl.integrityOk === true)
-    .map(tpl => ({
-      id: tpl.id, name: tpl.manifest.name ?? tpl.id, currentVersion: tpl.manifest.version, bundledVersion: tpl.bundledVersion,
-    }));
+  const updatablePackages = [
+    ...templates
+      .filter(tpl => tpl.origin === 'external' && tpl.updateAvailable && tpl.integrityOk === true)
+      .map(tpl => ({
+        id: tpl.id, name: tpl.manifest.name ?? tpl.id, currentVersion: tpl.manifest.version, bundledVersion: tpl.bundledVersion,
+      })),
+    // Official packages this release cannot load are among the diagnostics, not the templates.
+    ...(data?.diagnostics ?? [])
+      .filter(item => item.updateAvailable)
+      .map(({ id, currentVersion, bundledVersion }) => ({ id, name: id, currentVersion, bundledVersion })),
+  ];
   const updates = new Map(updatablePackages.map(item => [item.id, item]));
   const integrityIssues = new Set([
     ...templates.filter(tpl => tpl.integrityOk === false).map(tpl => tpl.id),

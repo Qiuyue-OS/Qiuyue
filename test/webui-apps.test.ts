@@ -11,6 +11,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { Credentials } from '../src/credentials.js';
 import { validateAppManifest } from '../src/app-manifest.js';
+import { computeAppIntegrity, writeAppsLockfile } from '../src/app-pkg.js';
 import { appCredentialPolicy, credentialTarget } from '../src/webui/public/credential-target.js';
 import { appCredentials, loadConfig, resolveDefaultGalleryDirectory } from '../src/config.js';
 import { html, setLang, Toasts } from '../src/webui/public/lib.js';
@@ -2134,6 +2135,87 @@ test('AppsPage renders official package update banner, upgrades packages, and ha
     server.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('official packages this release can no longer load are still offered and updated from the page', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-webui-unloadable-'));
+  const appsDir = join(dir, 'apps');
+  const bundledDir = join(dir, 'bundled-apps');
+  const { packageApp } = await import('../packages/build.mjs');
+  // The current bundles, with manifests as 0.4.0 installed them and matching lock entries.
+  const old: Record<string, (manifest: any) => void> = {
+    bilibili: manifest => { manifest.traits.credential.precedence = 'settings-over-default-token'; },
+    'local-chat': manifest => { delete manifest.contributes; },
+    rss: manifest => { manifest.traits.reload = 'never'; },
+  };
+  const apps: Record<string, any> = {};
+  for (const [id, age] of Object.entries(old)) {
+    await packageApp(id, join(bundledDir, id));
+    await packageApp(id, join(appsDir, id));
+    const path = join(appsDir, id, 'app.json');
+    const manifest = JSON.parse(readFileSync(path, 'utf8'));
+    manifest.version = '0.9.0';
+    age(manifest);
+    writeFileSync(path, JSON.stringify(manifest));
+    apps[id] = {
+      id, name: manifest.name, version: manifest.version, source: { kind: 'builtin-package', ref: id },
+      installedAt: new Date().toISOString(), integrity: computeAppIntegrity(join(appsDir, id)),
+    };
+  }
+  writeAppsLockfile(appsDir, { version: 1, apps });
+  // Locally edited files are left alone, loadable or not.
+  writeFileSync(join(appsDir, 'rss', 'index.mjs'), '// kept local edit\n', { flag: 'a' });
+
+  const base = JSON.parse(readFileSync(new URL('../config.example.json', import.meta.url), 'utf8'));
+  base.apps.local_main = { app: 'local-chat', accountId: 'desk' };
+  writeFileSync(join(dir, base.personaFile), 'Qiuyue.\n');
+  const configPath = join(dir, 'config.json');
+  writeFileSync(configPath, JSON.stringify(base));
+  const app = new WebUi(configPath, token, WebUi.paths(configPath), { bundledAppsDir: bundledDir });
+  const server = await app.listen('127.0.0.1', 0);
+  t.after(() => {
+    app.close();
+    server.closeAllConnections();
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const baseFetch = globalThis.fetch;
+  const call = async (path: string, body?: unknown) => {
+    const response = await baseFetch(origin + path, {
+      method: body === undefined ? 'GET' : 'POST',
+      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { Authorization: `Bearer ${token}`, ...body !== undefined && { 'Content-Type': 'application/json' } },
+    });
+    return { status: response.status, body: await response.json() as any };
+  };
+
+  const before = (await call('/api/apps')).body;
+  assert.match(before.error, /failed discovery/);
+  const offered = (await call('/api/apps/packages')).body.installed.filter((pkg: any) => pkg.updateAvailable);
+  assert.deepEqual(offered.map((pkg: any) => [pkg.id, pkg.currentVersion]), [['bilibili', '0.9.0'], ['local-chat', '0.9.0']]);
+  assert.deepEqual(before.diagnostics.filter((item: any) => item.updateAvailable).map((item: any) => item.id), ['bilibili', 'local-chat']);
+  const edited = { id: 'rss', currentVersion: '0.9.0', bundledVersion: offered[0].bundledVersion };
+  assert.equal((await call('/api/apps/packages/upgrade', { confirm: true, targets: [edited] })).status, 409);
+
+  const { mount, root } = mountView(t);
+  setLang('en');
+  t.mock.method(globalThis, 'fetch', (url: string, init?: RequestInit) => url.startsWith('/')
+    ? baseFetch(origin + url, { ...init, headers: { Authorization: `Bearer ${token}`, ...init?.headers } })
+    : baseFetch(url, init));
+  render(html`<div><${AppsPage} /><${Toasts} /></div>`, mount);
+  await waitUntil(() => Boolean(root.querySelector('.app-pkg-update-banner')), 'update banner rendered', root);
+  const banner = root.querySelector('.app-pkg-update-banner')!;
+  assert.match(banner.textContent!, /bilibili \(0\.9\.0 → /);
+  assert.match(banner.textContent!, /local-chat \(0\.9\.0 → /);
+  await act(async () => { banner.querySelector<HTMLButtonElement>('button')!.click(); await setImmediate(); });
+  await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'confirm official updates', root);
+  await act(async () => { root.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot .primary')!.click(); await setImmediate(); });
+  await waitUntil(() => !root.querySelector('.app-pkg-update-banner'), 'update banner cleared after upgrade', root);
+  const after = (await call('/api/apps')).body;
+  assert.equal(after.error, null);
+  assert.deepEqual(after.diagnostics.map((item: any) => item.id), ['rss']);
+  render(null, mount);
 });
 
 test('SchemaFields renders visual object-array row editor for RSS/YouTube with auto-ID & JSON fallback, plus External service badges', t => withAppsPage(async ({ dir, port, configPath }) => {

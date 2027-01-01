@@ -39,9 +39,10 @@ export function registerApps(routes: Routes, ctx: AppsContext) {
     // Strictly static discovery (app.json + catalog.json): never executes external index.mjs (ADR-0020).
     const registry = createConfigAppRegistry(appsDirectory);
     const discoveredEntries = registry.list();
-    const diagnostics = registry.diagnostics();
 
     const { info: updateInfo } = officialPackageUpdates(ctx.bundledAppsDir, appsDirectory);
+    // A package that did not load has no template, so its update is listed with its diagnostic.
+    const diagnostics = registry.diagnostics().map(item => registry.get(item.id) ? item : { ...item, ...updateInfo(item.id) });
     const templates = discoveredEntries.map(entry => {
       const update = updateInfo(entry.id, entry.manifest.version);
       const providerTokenEnvs = entry.manifest.traits?.credential?.providerDefaultEnvs;
