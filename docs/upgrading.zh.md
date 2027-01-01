@@ -100,7 +100,7 @@
    docker compose run --rm -T --no-deps --entrypoint tar qiuyue-webui -C /run/qiuyue-vault -cf - . > ../qiuyue-backup/vault.tar
    ```
 
-   从源码目录构建的，再记下当前提交：`git rev-parse HEAD > ../qiuyue-backup/commit`。
+   从源码目录构建的，在 `mkdir` 那行后面加一行 `git rev-parse HEAD > ../qiuyue-backup/commit &&`，记下回退时要回到的提交。
 
 2. 从 0.4.0 及更早版本升级的，趁现在的 Compose 文件还在，现在[移开旧数据库](#换一个新数据库)。这一步之后不要再启动旧版本：它会建一个旧格式的数据库，它的本地对话会删掉这个数据库里没有记录的图片。如果放弃升级，先[把文件移回去](#换一个新数据库)。
 
@@ -122,7 +122,7 @@
      docker compose up -d
    ```
 
-   完成后用第 1 步生成 `vault.tar` 的命令备份新的密钥卷。从源码目录构建的，把 `docker compose pull` 换成 `git pull && docker compose build`。某条命令失败时就停在那里：如果本地还是旧镜像，`up -d` 会把旧版本启动起来。
+   完成后用第 1 步生成 `vault.tar` 的命令备份新的密钥卷。从源码目录构建的，把 `docker compose pull` 换成 `git pull && docker compose build`。某条命令失败时就停在那里，后面什么都不要执行，包括第 4 步和 `docker compose restart`、`start`、`up`：本地还是旧镜像时，它们会在清空的数据上启动旧版本。排除原因后重新做第 3 步，或者[把文件移回去](#换一个新数据库)。
 
 4. 更新已安装的应用并重启。
 
@@ -149,7 +149,7 @@
 
    `config.json` 里 `personaFile`、`systemPromptFile`、`systemPolicyFile` 指向的文件也复制过去。`init` 会把本地对话装进 `apps/`，所以只有这个目录不存在时才跳过最后一条。如果 `credentialsFile` 或 `appsDirectory` 指向别处，复制那些位置。
 
-3. 更新代码并构建。要装某个发布版本，把 `git pull` 换成 `git fetch --tags && git checkout v<版本号>`。回退过的目录停在旧提交上、不在任何分支，先执行 `git switch main`。所需的 Node.js 版本见 [`.nvmrc`](../.nvmrc)。这一步失败时，数据仍是原样。
+3. 更新代码并构建。要装某个发布版本，把 `git pull` 换成 `git fetch --tags && git checkout v<版本号>`。回退过的目录停在旧提交上、不在任何分支，先执行 `git switch main`。所需的 Node.js 版本见 [`.nvmrc`](../.nvmrc)。这一步失败时，数据仍是原样。构建产物可能只换了一半，这期间要继续用旧版本，先执行 `git checkout "$(cat ../qiuyue-backup/commit)" && npm ci && npm run build`。
 
    ```sh
    git pull && npm ci && npm run build
@@ -186,6 +186,17 @@
 
 0.5.0 之前的版本读不了凭据库。加密过凭据、手里又没有加密前的明文时，删掉 `config.json` 旁边的 `credentials.json`、`credentials.vault.json` 和 `credentials.oauth.json`（如果有），再重新填写密钥、重新登录。
 
+做备份时应用已经被新版本更新过的，旧版本加载不了其中一些。退回后用旧版本重新装一次应用：
+
+```sh
+# 一键安装
+docker exec qiuyue node dist/cli.js apps upgrade all --config /data/config.json && docker restart qiuyue
+# Docker Compose
+docker compose run --rm --no-deps qiuyue-webui apps upgrade all --config /data/config.json && docker compose restart qiuyue-daemon qiuyue-webui
+# 源码安装，装完再启动
+npm start -- apps upgrade all --config config.json
+```
+
 ### 一键 Docker 安装
 
 安装脚本总是装最新版，所以要自己用 `qiuyue:previous` 创建容器。第二条命令会替换数据卷里的内容，备份文件能正常读取时才执行。
@@ -204,7 +215,7 @@ docker start qiuyue
 没做第 1 步就删了容器的，没有 `qiuyue:previous`，用原来那个版本的镜像代替，例如 `ghcr.io/qiuyue-os/qiuyue:0.4.0`。如果连 `data.tar` 也没有，并且从未运行过 `migrate`，数据还在卷里：跳过第二条命令；移开过数据库的，先移回来：
 
 ```sh
-docker run --rm --network none -v qiuyue-data:/data --entrypoint sh ghcr.io/qiuyue-os/qiuyue:0.4.0 -c 'mv /data/data/before-0.5.0/life.sqlite* /data/data/'
+docker run --rm --network none -v qiuyue-data:/data --entrypoint sh ghcr.io/qiuyue-os/qiuyue:0.4.0 -c 'mv /data/data/before-0.5.0/life.sqlite* /data/data/ && rmdir /data/data/before-0.5.0'
 ```
 
 ### Docker Compose
@@ -221,7 +232,7 @@ docker compose up -d
 
 `.env` 里的这一行让以后的 `docker compose` 命令一直用这个版本，再次升级时删掉。
 
-从源码目录构建的，改为执行下面这组命令，回到第 1 步记下的提交并重新构建：
+从源码目录构建的，改为执行下面这组命令，回到第 1 步记下的提交并重新构建。下次升级前先执行 `git switch main`。
 
 ```sh
 docker compose down
@@ -325,7 +336,7 @@ Unsupported database format (user_version 2). This release opens only user_versi
 
 ### 换一个新数据库
 
-上面每套步骤都在备份之后、新版本第一次运行之前做这一步。命令把 `life.sqlite` 连同它的 `-wal`、`-shm` 和锁文件移进旁边的 `before-0.5.0` 目录，0.5.0 随后会建一个空数据库。这个目录要留好：你的历史在里面，旧版本仍能打开。`config.json` 的 `database` 指向别的文件时，改为移走那个文件和旁边同名开头的几个文件。新版本运行之前就放弃升级的，把文件从 `before-0.5.0` 移回原处，再启动旧版本。
+上面每套步骤都在备份之后、新版本第一次运行之前做这一步。命令把 `life.sqlite` 连同它的 `-wal`、`-shm` 和锁文件移进旁边的 `before-0.5.0` 目录，0.5.0 随后会建一个空数据库。这个目录要留好：你的历史在里面，旧版本仍能打开。`config.json` 的 `database` 指向别的文件时，改为移走那个文件和旁边同名开头的几个文件。新版本运行之前就放弃升级的，把文件从 `before-0.5.0` 移回原处并删掉这个空目录，再启动旧版本。
 
 如果先装了 0.5.0，数据仍是原样：0.5.0 拒绝打开旧数据库，旧数据库还在时 `migrate` 也会拒绝。继续之前先停掉秋月并备份。旧版本的 `backup` 命令已经不在了，而凭据加密后对旧版本来说无法撤销，所以直接复制文件：
 
@@ -336,8 +347,23 @@ Unsupported database format (user_version 2). This release opens only user_versi
     docker run --rm --network none -v qiuyue-data:/data --entrypoint tar ghcr.io/qiuyue-os/qiuyue:0.4.0 -C /data -cf - . > qiuyue-backup/data.tar
   ```
 
-- Docker Compose：做第 1 到第 4 步。这时第 1 步复制到的 `docker-compose.yml` 已经是新版，回退时要用你原来版本发布页附带的那份。从源码目录构建的，从 `git reflog` 里找原来的提交。
-- 源码：停掉常驻进程和管理页，把 `data/`、`config.json`、凭据文件和 `apps/` 复制到安全的地方，记下原来的提交（`git reflog`），然后做第 4 到第 6 步。
+  这条路径上没有 `qiuyue:previous`，第 4 步之后改用下面这条复制新密钥，代替第 2 步里的那条：
+
+  ```sh
+  docker run --rm --network none --volumes-from qiuyue --entrypoint tar ghcr.io/qiuyue-os/qiuyue:latest -C /run/qiuyue-vault -cf - . > qiuyue-backup/vault.tar
+  ```
+
+- Docker Compose：做第 1 到第 4 步。这时第 1 步复制到的 `docker-compose.yml` 已经是新版，回退时要用你原来版本发布页附带的那份。从源码目录构建的，从 `git reflog` 里找到原来的提交，写进 `../qiuyue-backup/commit`。
+- 源码：停掉常驻进程和管理页，复制文件：
+
+  ```sh
+  mkdir -m 700 ../qiuyue-backup &&
+    cp -a data apps ../qiuyue-backup/ &&
+    cp -p config.json credentials*.json ../qiuyue-backup/
+  git reflog
+  ```
+
+  人设和提示词文件也复制过去，把原来的提交写进 `../qiuyue-backup/commit`。然后做第 4 到第 6 步。这条路径上没有生命快照，回退时用手动放回的命令代替两条 `restore`。
 - 桌面端：从托盘退出，做第 2 步，然后做第 4 步和第 6 步。
 
 暂停状态和自主生活开关存在数据库里，所以新数据库起来时没有暂停，自主生活按 `config.json` 的 `life.enabled` 设置（默认开启）。到**管理 → 概览**确认一下。
