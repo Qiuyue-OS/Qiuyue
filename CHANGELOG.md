@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **Working context uses text summaries on every model.** The model decides what to carry forward. The default summary limit rises from 2,048 to 8,192 tokens; explicit limits are unchanged. Older provider checkpoints resume from local records ([summary settings](docs/usage.md#inheritance-and-compaction)).
 - The website offers the 0.5.0 desktop downloads.
 
 ## [0.5.0] - 2027-01-02

@@ -63,14 +63,12 @@ export function renderRevisitTaskPrompt(listed: string): string {
 }
 
 export function renderCompactionTaskPrompt(params: {
-  target: number;
   outputLimit: number;
   removedCount: number;
   hasPinned: boolean;
   recentIds: readonly string[];
 }): string {
   return renderPromptTemplate(loadPromptTemplate('tasks/compaction.md'), {
-    target: String(params.target),
     outputLimit: String(params.outputLimit),
     removedCount: String(params.removedCount),
     pinnedNote: params.hasPinned ? ' and the retained review prompt' : '',

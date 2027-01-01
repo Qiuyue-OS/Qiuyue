@@ -241,10 +241,15 @@ test('context budgets use tokens with validated reserves and bounded compaction 
     assert.equal(load({ ...base, limits: { ...base.limits, maxTurnsPerRun: 24 } }).limits.maxTurnsPerRun, 24);
     assert.throws(() => load({ ...base, limits: { ...base.limits, maxTurnsPerRun: 0 } }), /maxTurnsPerRun/);
     assert.equal(defaults.compaction.keepRecentTokens, 12000);
-    assert.equal(defaults.compaction.strategy, 'auto');
-    assert.equal(load({ ...base, compaction: { strategy: 'summary' } }).compaction.strategy, 'summary');
-    assert.throws(() => load({ ...base, compaction: { strategy: 'invalid' } }), /compaction.strategy/);
-    assert.equal(defaults.compaction.summaryMaxTokens, 2048);
+    assert.equal(defaults.compaction.summaryMaxTokens, 8192);
+    assert.equal(load({ ...base, compaction: {} }).compaction.summaryMaxTokens, 8192);
+    for (const strategy of ['auto', 'summary']) {
+      const saved = load({ ...base, compaction: { strategy, summaryMaxTokens: 2048 } });
+      assert.ok(!('strategy' in saved.compaction));
+      assert.equal(saved.compaction.summaryMaxTokens, 2048);
+    }
+    const small = load({ ...base, limits: { ...base.limits, outputReserveTokens: 4096 }, compaction: {} });
+    assert.equal(small.compaction.summaryMaxTokens, 4096);
     assert.throws(() => load({ ...base, limits: { ...base.limits, contextTokens: 5000 } }), /output reserve and safety margin/);
     for (const value of [0, -1, 1.5]) {
       assert.throws(() => load({ ...base, compaction: { ...base.compaction, keepRecentTokens: value } }), /keepRecentTokens/);

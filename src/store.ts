@@ -13,7 +13,7 @@ import { conversationPolicyMode, isHeartbeat, isIgnoredActor, type Action, type 
 import { DEFAULT_TIME_ZONE, recordTime } from './record-format.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { setPrivateMode } from './platform-io.js';
-import { contextRecordId, extractPendingImages, isNativeSummary, persistableMessage, rehydrateContext, type ContextCheckpoint, type StoredContext } from './context.js';
+import { contextRecordId, extractPendingImages, persistableMessage, restoreContext, type ContextCheckpoint, type StoredContext } from './context.js';
 import { DEFAULT_MAX_REQUEST_IMAGE_BYTES } from './image.js';
 import {
   actionFingerprint,
@@ -326,11 +326,11 @@ export class Store {
   loadContext(identity: string): ContextCheckpoint | undefined {
     const row = this.db.prepare('SELECT * FROM working_context WHERE id=1 AND identity=? AND generation=?').get(identity, this.settings().generation);
     if (!row) return;
-    const data = parse<StoredContext>(row.data);
-    const records = data.messageIds.map(recordId => this.contextRecord(recordId));
-    if (records.some(record => !record)) return;
-    const { pendingImages, native, messageIds, ...rest } = data;
-    return { ...rest, messages: rehydrateContext(records.map(record => record!.message), data) };
+    const record = this.db.prepare('SELECT message FROM context_records WHERE id=?');
+    return restoreContext(parse<StoredContext>(row.data), id => {
+      const saved = record.get(id);
+      return saved && parse<AgentMessage>(saved.message);
+    });
   }
   saveContext(checkpoint: ContextCheckpoint, batches: string[] = [], compactions: Record<string, unknown>[] = []) {
     this.transaction(() => {
@@ -338,9 +338,7 @@ export class Store {
       const messageIds = this.archiveContext(checkpoint.messages, checkpoint.sources);
       const pendingImages = extractPendingImages(checkpoint.messages, DEFAULT_MAX_REQUEST_IMAGE_BYTES);
       const { messages, ...data } = checkpoint;
-      const marker = messages.find(isNativeSummary);
-      const stored = { ...data, messageIds, ...(pendingImages.length ? { pendingImages } : {}),
-        ...(marker ? { native: { ...marker.native, index: messages.indexOf(marker) } } : {}) };
+      const stored = { ...data, messageIds, ...(pendingImages.length ? { pendingImages } : {}) };
       this.db.prepare('INSERT INTO working_context VALUES (1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET identity=excluded.identity,generation=excluded.generation,data=excluded.data,updated_at=excluded.updated_at').run(checkpoint.identity, checkpoint.generation, json(stored), Date.now());
       for (const batch of batches) this.markObserved(batch);
       for (const compacted of compactions) this.log('context_compacted', compacted);
@@ -557,8 +555,7 @@ export class Store {
     const before = now - days * 86_400_000;
     return this.transaction(() => {
       this.db.prepare('DELETE FROM working_context WHERE updated_at<?').run(before);
-      // Keep the fallback prefix until a portable summary has committed. Expiring or
-      // Replacing or expiring the working context also releases these references.
+      // The first retention pass may precede restoration of a 0.5.0 checkpoint.
       this.db.prepare(`DELETE FROM context_records WHERE at<? AND id NOT IN (
         SELECT j.value FROM working_context,json_each(data,'$.messageIds') j
         UNION ALL SELECT j.value FROM working_context,json_each(data,'$.native.recordIds') j

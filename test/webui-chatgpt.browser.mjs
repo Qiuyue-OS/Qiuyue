@@ -258,6 +258,10 @@ async function run(lang, width, theme, partial = false) {
       await independent.check();
       await page.locator('#' + tab + '-model-models-id').selectOption('custom-model');
       if (tab === 'compaction') {
+        const limit = page.locator('[id="field-compaction.summaryMaxTokens"]');
+        assert.equal(await limit.inputValue(), '8192');
+        assert.equal(await page.getByText(pick('Primary context compaction', '主会话压缩方式'), { exact: true }).count(), 0);
+        await capture('text-summary');
         // The summary input window must cover both contexts, including the 256k primary model.
         await page.locator('.advanced-model:visible summary').click();
         await page.locator('[id="field-compaction.model.contextWindow"]').fill('262144');

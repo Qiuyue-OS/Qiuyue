@@ -181,7 +181,7 @@ export function makeAppTestConfig(overrides: {
     },
     compaction: {
       keepRecentTokens: 12_000,
-      summaryMaxTokens: 2048,
+      summaryMaxTokens: 8192,
       retries: 1,
       idleRatio: 0.85,
       idleAfterMs: 30_000,

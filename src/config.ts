@@ -139,7 +139,7 @@ export interface Config {
     freeTime: { enabled: boolean; quietMinMs: number; quietMaxMs: number; gapMs: number; perDay: number };
   };
   limits: { batchSize: number; debounceMs: number; maxDelayMs: number; groupDebounceMs?: number; groupMaxDelayMs?: number; ambientDelayMs: number; maxPreemptions: number; tickMs: number; modelCallsPerDay: number | null; actionsPerHour: number | null; runTimeoutMs: number | null; modelIdleTimeoutMs: number | null; toolTimeoutMs: number | null; maxTurnsPerRun: number | null; maxImages: number; maxMedia: number; maxMediaBytes: number; maxMediaSeconds: number; maxVideoStills: number; contextTokens: number; outputReserveTokens: number; contextSafetyTokens: number };
-  compaction: { strategy?: 'auto' | 'summary'; model?: ModelConfig; contextTokens?: number; keepRecentTokens: number; summaryMaxTokens: number; retries: number; idleRatio: number; idleAfterMs: number };
+  compaction: { model?: ModelConfig; contextTokens?: number; keepRecentTokens: number; summaryMaxTokens: number; retries: number; idleRatio: number; idleAfterMs: number };
   memory: { retentionDays: number; recallLimit: number; recentEvents: number; reflectionEveryEvents: number; reflectionMaxHours: number; experienceChars: number; revisitBatch: number; fading: FadingConfig };
   development: { entryChars: number; scopeChars: number; personChars: number; people: number; recordLines: number };
   /** Recall by meaning, through an OpenAI-compatible /embeddings endpoint, optionally refined by a fast Stage-2 reranker. */
@@ -529,6 +529,13 @@ export function loadConfig(path: string): Config {
       ? effectiveEmbeddingApiKeyEnv
       : (rawEmbeddingEnabled || rawRerankEnabled ? 'MODEL_API_KEY' : '');
 
+  // An omitted summary budget must still fit both roles on smaller windows.
+  const {
+    keepRecentTokens = 12000,
+    summaryMaxTokens = Math.min(8192, raw.limits?.outputReserveTokens ?? 8192, review?.limits?.outputReserveTokens ?? 8192),
+    retries = 1, idleRatio = 0.85, idleAfterMs = 30_000,
+    contextTokens, model: summaryModel,
+  } = raw.compaction ?? {};
   const config: Config = {
     ...(identity === undefined ? {} : { identity }),
     credentialsFile,
@@ -593,14 +600,9 @@ export function loadConfig(path: string): Config {
       ...raw.limits,
     },
     compaction: {
-      strategy: 'auto',
-      keepRecentTokens: 12000,
-      summaryMaxTokens: 2048,
-      retries: 1,
-      idleRatio: 0.85,
-      idleAfterMs: 30_000,
-      ...raw.compaction,
-      ...(raw.compaction?.model === undefined ? {} : { model: readModel(raw.compaction.model, 'compaction.model') }),
+      keepRecentTokens, summaryMaxTokens, retries, idleRatio, idleAfterMs,
+      ...(contextTokens === undefined ? {} : { contextTokens }),
+      ...(summaryModel === undefined ? {} : { model: readModel(summaryModel, 'compaction.model') }),
     },
     memory: {
       retentionDays: 90,
@@ -693,9 +695,6 @@ export function loadConfig(path: string): Config {
   }
   for (const key of ['keepRecentTokens', 'summaryMaxTokens', 'idleAfterMs'] as const) {
     if (!Number.isSafeInteger(config.compaction[key]) || config.compaction[key] <= 0) throw new Error(`compaction.${key} must be a positive integer.`);
-  }
-  if (config.compaction.strategy !== 'auto' && config.compaction.strategy !== 'summary') {
-    throw new Error('compaction.strategy must be auto or summary.');
   }
   if (!Number.isSafeInteger(config.compaction.retries) || config.compaction.retries < 0 || config.compaction.retries > 3) {
     throw new Error('compaction.retries must be between 0 and 3.');

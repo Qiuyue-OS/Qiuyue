@@ -8,25 +8,11 @@ import { recallPreview } from './recall-presentation.js';
 export const SUMMARY_PREFIX = RUNTIME_FRAMES.summaryPrefix;
 export const IMAGE_TOKENS = 2000;
 
-/** The encrypted item lives only on working_context. The ordered IDs are the portable
- * source for rebuilding the entire prefix, including earlier native compactions. */
-export interface NativeCheckpoint {
-  binding: string;
-  item: { type: 'compaction'; encrypted_content: string; id?: string };
-  recordIds: string[];
-  oldestAt: number;
-  historyTokens: number;
-  tokens: number;
-}
 export type ContinuitySummary = UserMessage & {
   summarySources?: string[];
   /** Local exclusions for automatic event previews, never evidence of a model read. */
   omittedPreviewIds?: string[];
 };
-export type NativeSummary = ContinuitySummary & { native: NativeCheckpoint };
-export function isNativeSummary(message: AgentMessage): message is NativeSummary {
-  return message.role === 'user' && 'native' in message && !!message.native;
-}
 
 /** Framing and references are part of the saved summary's limit, not extra generation space. */
 export function summaryEnvelope(ids: string[]) {
@@ -75,8 +61,7 @@ export function mergeConsecutiveUserMessages(messages: Message[]): Message[] {
   return merged;
 }
 export function toModelMessages(messages: AgentMessage[], options?: { mergeUsers?: boolean }): Message[] {
-  // Native items travel separately through the bound subscription transport.
-  const converted = messages.filter(message => !isNativeSummary(message)).map(message =>
+  const converted = messages.map(message =>
     message.role === 'observation' || (message.role === 'user' && ('seedEventIds' in message || 'summarySources' in message || 'omittedPreviewIds' in message))
       ? { role: 'user', content: message.content, timestamp: message.timestamp } : message) as Message[];
   return options?.mergeUsers ? mergeConsecutiveUserMessages(converted) : converted;
@@ -87,7 +72,6 @@ function contentTokens(content: unknown): number {
   return content.reduce((sum, block) => sum + (block.type === 'image' ? IMAGE_TOKENS : isMedia(block) ? mediaTokens(block) : block.type === 'text' ? textTokens(block.text) : block.type === 'thinking' ? textTokens(block.thinking) : estimateTokens(block)) + 4, 0);
 }
 export function messageTokens(message: AgentMessage): number {
-  if (isNativeSummary(message)) return message.native.tokens;
   if (message.role === 'system') return estimateTokens(message);
   return 12 + contentTokens(message.content);
 }
@@ -119,7 +103,6 @@ function surfaceContent(content: unknown): unknown {
   });
 }
 function bodySurface(message: AgentMessage): unknown {
-  if (isNativeSummary(message)) return hash(message.native.item);
   const value = toModelMessages([message])[0]!;
   if (value.role === 'system') return value;
   return { role: value.role, content: surfaceContent(value.content), ...(value.role === 'toolResult' ? { toolCallId: value.toolCallId, toolName: value.toolName, isError: value.isError } : {}) };
@@ -335,10 +318,6 @@ function withoutBinaryBytes<T>(content: T[]): T[] {
  * transiently on the single `working_context` row via `PendingImageRef`.
  */
 export function persistableMessage(message: AgentMessage): AgentMessage {
-  if (isNativeSummary(message)) {
-    const { native, ...marker } = message;
-    return marker;
-  }
   message = withoutLinkReasons(message);
   if (message.role === 'assistant') return { ...message, content: message.content.filter(block => block.type !== 'thinking') };
   if (message.role === 'toolResult') return { ...message, details: undefined, content: withoutBinaryBytes(message.content) };
@@ -675,18 +654,44 @@ export interface ContextCheckpoint {
 export type StoredContext = Omit<ContextCheckpoint, 'messages'> & {
   messageIds: string[];
   pendingImages?: PendingImageRef[];
-  native?: NativeCheckpoint & { index: number };
 };
 
-export function rehydrateContext(messages: AgentMessage[], saved: StoredContext) {
-  const restored = rehydratePendingImages(messages, saved.pendingImages);
-  if (saved.native) {
-    const { index, ...native } = saved.native;
-    const marker = restored[index];
-    if (marker?.role !== 'user') throw new Error('Invalid native working context marker.');
-    restored[index] = { ...marker, native } as NativeSummary;
+/** Restore 0.5.0 checkpoints from their local records, never the provider payload.
+ * Rehydrate images before expanding the prefix: their indexes refer to the saved window.
+ * The next successful save writes only ordinary messages. */
+export function restoreContext(saved: StoredContext, read: (id: string) => AgentMessage | undefined): ContextCheckpoint | undefined {
+  const { messageIds, pendingImages, native, ...checkpoint } = saved as StoredContext & {
+    native?: { index: number; recordIds: string[] };
+  };
+  const records: AgentMessage[] = [];
+  for (const id of messageIds) {
+    const message = read(id);
+    if (!message) return;
+    records.push(message);
   }
-  return restored;
+  const messages = rehydratePendingImages(records, pendingImages);
+  if (!native) return { ...checkpoint, messages };
+
+  const { index, recordIds } = native;
+  const marker = messages[index];
+  if (!Number.isInteger(index) || marker?.role !== 'user' || !Array.isArray(recordIds) || !recordIds.length) {
+    throw new Error('Invalid archived working context.');
+  }
+  const history = recordIds.map(id => {
+    const message = read(id);
+    if (!message) throw new Error('Missing record from the archived working context.');
+    return message;
+  });
+  // Flatten each exchange on its own: tool call IDs can repeat across turns.
+  const restored = exchangeBlocks(history).flatMap(block => portableMessages(block, { flattenToolCalls: true }));
+  if ('summarySources' in marker || 'omittedPreviewIds' in marker || checkpoint.pendingInputs?.includes(index)) {
+    restored.push({ ...marker, content: `Earlier records: ${recordIds.slice(-8).join(', ')}` });
+  }
+  const pendingInputs = checkpoint.pendingInputs?.map(i => i < index ? i : i + restored.length - 1);
+  return {
+    ...checkpoint, pendingInputs, anchor: undefined, sessionId: undefined,
+    messages: [...messages.slice(0, index), ...restored, ...messages.slice(index + 1)],
+  };
 }
 
 /** An assistant call and all its results form one indivisible block. */

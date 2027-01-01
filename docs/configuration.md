@@ -170,11 +170,10 @@ See [inheritance and compaction](usage.md#inheritance-and-compaction).
 
 | Key | Default | Values | Meaning |
 | --- | --- | --- | --- |
-| `compaction.strategy` | `"auto"` | `auto`, `summary` | `summary` always writes a text summary instead of using a provider's native compaction. |
 | `compaction.model` | the model being compacted | [model block](#model) | A separate summary model. |
 | `compaction.contextTokens` | the owner's context window | positive integer | Context window of the summary call. |
 | `compaction.keepRecentTokens` | `12000` | positive integer | Recent context kept as it is. |
-| `compaction.summaryMaxTokens` | `2048` | positive integer | Longest summary. Without a separate review or compaction budget it cannot exceed `limits.outputReserveTokens`. |
+| `compaction.summaryMaxTokens` | `8192` | positive integer | Maximum length of the saved text summary, including references. When omitted, capped at the smaller output reserve of the primary and review models. Without a separate review or compaction budget it cannot exceed `limits.outputReserveTokens`. |
 | `compaction.retries` | `1` | 0–3 | Extra attempts after a failed summary. |
 | `compaction.idleRatio` | `0.85` | above 0, up to 1 | Share of the input budget above which idle time is used to compact. |
 | `compaction.idleAfterMs` | `30000` | positive integer | Quiet time before background work starts. |

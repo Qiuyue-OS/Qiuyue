@@ -224,10 +224,10 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
       piOptions.fetch = send;
       return signedIn.streamSimple(capped, context, piOptions);
     }
-    const { subscriptionSession, deepSeekGeneration, onDeepSeekDispatch, onSubscriptionRefused, nativeCompaction, ...piOptions } = request;
+    const { subscriptionSession, deepSeekGeneration, onDeepSeekDispatch, onSubscriptionRefused, ...piOptions } = request;
     const start = (safe: ModelsSimpleStreamOptions) => models.streamSimple(capped, context, safe);
     if (deepSeek) return streamDeepSeek(credential, model, resolveOptions?.deepSeekGeneration ?? deepSeekGeneration, piOptions, start, onDeepSeekDispatch);
-    return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions, start, onSubscriptionRefused, nativeCompaction);
+    return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions, start, onSubscriptionRefused);
   };
   return { model, stream: withIdleTimeout(stream, resolveOptions?.modelIdleTimeoutMs) };
 }

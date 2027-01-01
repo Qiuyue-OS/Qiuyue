@@ -19,7 +19,7 @@ import { isDevelopment, isMemoryKind, OPENING_LIFE_WAKES, type DevelopmentKind, 
 import { effectiveStability, fadesWithTime, retrievability, recallDetail } from '../memory-strength.js';
 import { chooseImpressions, impressionPriority } from '../memory-visibility.js';
 import { residentDisplayName, type Config } from '../config.js';
-import { rehydrateContext, type ContextCheckpoint, type StoredContext } from '../context.js';
+import { restoreContext, type ContextCheckpoint, type StoredContext } from '../context.js';
 import { itemizeWorkingContext, maskInlineData } from '../prompt-itemization.js';
 import { DEFAULT_TIME_ZONE, dayStartMs, isValidTimeZone, recordClock, recordDay } from '../record-format.js';
 import { drawingIdPattern, DrawingLibrary, type DrawingQuery } from '../apps/gallery/store.js';
@@ -663,16 +663,13 @@ export class LifeReader {
           if (!meta?.current) return;
           const row = db.prepare('SELECT data FROM working_context WHERE id=1').get()!;
           const data = parse<StoredContext>(row.data);
-          const { messageIds, route, anchor } = data;
-          if (!messageIds.length) return;
+          if (!data.messageIds.length) return;
           const record = db.prepare('SELECT message FROM context_records WHERE id=?');
-          const messages: ContextCheckpoint['messages'] = [];
-          for (const id of messageIds) {
+          const restored = restoreContext(data, id => {
             const saved = record.get(id);
-            if (!saved) return;
-            messages.push(parse(saved.message));
-          }
-          return { ...meta, route, anchor, messages: rehydrateContext(messages, data) };
+            return saved && parse<ContextCheckpoint['messages'][number]>(saved.message);
+          });
+          if (restored) return { ...restored, ...meta };
         } finally { db.exec('COMMIT'); }
       }, undefined);
       return checkpoint ? itemizeWorkingContext(checkpoint, options) : { available: false as const, reason: 'no-current-context' };

@@ -170,11 +170,10 @@
 
 | 配置项 | 默认值 | 取值 | 作用 |
 | --- | --- | --- | --- |
-| `compaction.strategy` | `"auto"` | `auto`、`summary` | `summary` 始终生成文本摘要，不用服务商的原生压缩。 |
 | `compaction.model` | 被压缩的那个模型 | [模型配置](#model) | 单独的摘要模型。 |
 | `compaction.contextTokens` | 所属模型的上下文窗口 | 正整数 | 摘要调用使用的上下文窗口。 |
 | `compaction.keepRecentTokens` | `12000` | 正整数 | 原样保留的最近上下文。 |
-| `compaction.summaryMaxTokens` | `2048` | 正整数 | 摘要长度上限。没有单独的复盘或压缩预算时，不能超过 `limits.outputReserveTokens`。 |
+| `compaction.summaryMaxTokens` | `8192` | 正整数 | 保存的文本摘要长度上限，含归档引用。省略时不超过主思考与复盘两者中较小的输出预留。没有单独的复盘或压缩预算时，不能超过 `limits.outputReserveTokens`。 |
 | `compaction.retries` | `1` | 0–3 | 摘要失败后再试几次。 |
 | `compaction.idleRatio` | `0.85` | 大于 0，最大 1 | 上下文超过输入预算的这个比例后，趁空闲压缩。 |
 | `compaction.idleAfterMs` | `30000` | 正整数 | 安静多久后开始后台工作。 |

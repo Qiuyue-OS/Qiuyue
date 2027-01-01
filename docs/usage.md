@@ -190,7 +190,9 @@ Review can set its own `review.limits.contextTokens` and `review.limits.outputRe
 
 Primary context compaction runs in the background once the context passes `compaction.idleRatio` of its input budget (85%), thinking has been idle for `compaction.idleAfterMs` (30 seconds), and no event is waiting. New messages are answered from the existing context meanwhile; only a context over the full budget waits for the summary.
 
-By default (`compaction.strategy: "auto"`), a ChatGPT subscription to `openai/gpt-6.3-astra` with no separate compaction model uses the Responses API's native compaction; everything else uses text summaries. Choose **Models & keys → Compaction → Primary context compaction → Text summary** to turn native compaction off. After you switch model, API, or account, the summary model rebuilds the history from the local archive, which counts toward call limits, and the new provider receives it. If the summary model refuses the old history, thinking continues with a short note and archive references. Original records and long-term memories stay. The `context_compacted` trace entry records the strategy used and the reason for any fallback.
+All models use text summaries. The model chooses what to carry forward and how to express it. The default limit of 8,192 tokens includes archive references and is not a target. Existing explicit limits stay in effect; adjust yours under **Models & keys → Compaction → Summary budget**.
+
+Switching models, providers or accounts no longer requires a separate call to convert the summary. When resuming a 0.5.0 provider checkpoint, Qiuyue restores the earlier exchanges from the local archive. The selected model may receive those records; ordinary context limits and compaction apply.
 
 After a change of `model` or `api`, restart: the working context carries over to the new model and is compacted if the new window is smaller. A fresh working context starts only when the effective instructions (persona, behavior preferences or full template, the fiction switch, app guidance), the connected accounts, or the tool set change. Long-term memory and continuing state are kept either way.
 

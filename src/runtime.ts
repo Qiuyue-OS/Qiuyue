@@ -204,7 +204,6 @@ export class LifeRuntime {
       if (now >= this.nextRetention) {
         this.store.retain(this.config.memory.retentionDays);
         this.nextRetention = now + 3_600_000;
-        if (this.brain.maintenanceDue?.()) this.consolidated = false;
       }
       this.store.enqueueDue(now);
       // Persist-only suppression for operator conversation policies and ignored bots (ADR-0011 / ADR-0030).
