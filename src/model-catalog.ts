@@ -1,27 +1,35 @@
 import { API, DEEPSEEK } from './deepseek-store.js';
-import { CHATGPT, RESOURCE, REAUTH, PLAN_DISABLED, oauthStatus, credentialReady, subscription } from './oauth-store.js';
+import { CHATGPT, RESOURCE, REAUTH, PLAN_DISABLED, oauthStatus, credentialReady, subscription, type Account } from './oauth-store.js';
 import { piAccount } from './pi-accounts.js';
 import type { CredentialReader } from './credentials.js';
-import type { Api, AnthropicMessagesCompat, Model, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import {
+  clampThinkingLevel, getSupportedThinkingLevels, mergeHeaders,
+  type Api, type AnthropicMessagesCompat, type GoogleCompat, type Model, type ModelThinkingLevel, type OpenAIResponsesCompat, type ThinkingLevelMap,
+} from '@earendil-works/pi-ai';
+import { usesThinkingLevelById } from '@earendil-works/pi-ai/api/google-model-id';
+import { MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai/api/simple-options';
 import { summaryEnvelope } from './context.js';
 import {
   addsToolsInPlace,
   atModelPath,
-  effectiveThinkingLevel,
+  builtinCatalog,
   independentModelUses,
   LOCAL_NO_AUTH,
   localModelBaseUrl,
   modelBudget,
   modelUse,
-  supportedThinkingLevels,
   validateMediaInput,
   validateModelConfig,
   type ModelConfig,
   type ModelOwner,
+  type ModelPath,
   type ModelSystemConfig,
   type ModelUseSummary,
 } from './model-config.js';
+
+export { builtinCatalog };
+
+let templates: readonly Model<Api>[] | undefined;
 
 const canonicalProviderRank = new Map([
   'anthropic', 'openai', 'google', 'deepseek', 'xai', 'mistral', 'moonshotai', 'zai', 'minimax', 'openrouter',
@@ -34,6 +42,7 @@ const canonicalProviderRank = new Map([
  */
 const INTRINSIC_COMPAT_KEYS: Record<string, readonly string[]> = {
   'anthropic-messages': ['forceAdaptiveThinking', 'supportsTemperature'],
+  'google-generative-ai': ['thinkingConfig', 'requiresToolCallId'],
   'openai-completions': [
     'supportsStore',
     'supportsDeveloperRole',
@@ -61,73 +70,56 @@ const FALSE_ONLY_INHERITED_COMPAT = new Set(['supportsStore', 'supportsDeveloper
  * or longest catalog-ID prefix followed by a version separator (`-`, `.`, `:`, `@`, `_`).
  */
 export function findCatalogTemplate(config: Pick<ModelConfig, 'provider' | 'id' | 'api' | 'baseModel'>): Model<Api> | undefined {
-  const catalog = builtinModels();
-  const all = catalog.getModels();
-  const rank = (candidate: Model<Api>) =>
-    (config.api && candidate.api === config.api ? 0 : 100) +
-    (candidate.provider === config.provider ? 0 : 20) +
-    (canonicalProviderRank.get(candidate.provider) ?? 50);
-
-  if (config.baseModel) {
-    const query = config.baseModel.trim();
-    const slash = query.indexOf('/');
-    if (slash > 0) {
-      const direct = catalog.getModel(query.slice(0, slash), query.slice(slash + 1));
-      if (direct) return direct;
-    }
-    const lower = query.toLowerCase();
-    const stripped = lower.includes('/') ? lower.slice(lower.lastIndexOf('/') + 1) : lower;
-    const matches = all.filter(item => item.id.toLowerCase() === lower || item.id.toLowerCase() === stripped);
-    if (matches.length) return matches.sort((a, b) => rank(a) - rank(b))[0];
-    throw new Error(`model.baseModel "${config.baseModel}" was not found in the Pi model catalog.`);
+  const query = (config.baseModel ?? config.id).trim();
+  const slash = query.indexOf('/');
+  if (config.baseModel && slash > 0) {
+    const direct = builtinCatalog().getModel(query.slice(0, slash), query.slice(slash + 1));
+    if (direct) return direct;
   }
-
-  const lower = config.id.trim().toLowerCase();
-  const stripped = lower.includes('/') ? lower.slice(lower.lastIndexOf('/') + 1) : lower;
-  const exact = all.filter(item => item.id.toLowerCase() === lower || item.id.toLowerCase() === stripped);
-  if (exact.length) return exact.sort((a, b) => rank(a) - rank(b))[0];
-
-  const prefix = all.filter(item => {
-    const candidateId = item.id.toLowerCase();
-    if (candidateId.length < 4) return false;
-    for (const target of [lower, stripped]) {
-      if (target.startsWith(candidateId) && target.length > candidateId.length && /[-.:@_]/.test(target[candidateId.length]!)) {
-        return true;
-      }
+  const lower = query.toLowerCase();
+  const stripped = lower.slice(lower.lastIndexOf('/') + 1);
+  const prefix = (target: string, id: string) => target.startsWith(id) && /[-.:@_]/.test(target.charAt(id.length));
+  let best: Model<Api> | undefined;
+  let bestLength = 0, bestRank = Infinity;
+  for (const candidate of templates ??= builtinCatalog().getModels()) {
+    const id = candidate.id.toLowerCase();
+    const exact = id === lower || id === stripped;
+    if (!exact && (config.baseModel || id.length < 4 || (!prefix(lower, id) && (slash < 0 || !prefix(stripped, id))))) continue;
+    // Both full and provider-stripped exact matches outrank any version prefix.
+    const length = exact ? Infinity : id.length;
+    const rank = (candidate.api === config.api ? 0 : 100) + (candidate.provider === config.provider ? 0 : 20)
+      + (canonicalProviderRank.get(candidate.provider) ?? 50);
+    if (length > bestLength || (length === bestLength && rank < bestRank)) {
+      best = candidate;
+      bestLength = length;
+      bestRank = rank;
     }
-    return false;
-  });
-  if (prefix.length) return prefix.sort((a, b) => (b.id.length - a.id.length) || (rank(a) - rank(b)))[0];
-  return undefined;
+  }
+  if (!best && config.baseModel) throw new Error(`model.baseModel "${config.baseModel}" was not found in the Pi model catalog.`);
+  return best;
 }
 
-function intrinsicCompatFrom(template: Model<Api> | undefined, api: string): Record<string, unknown> | undefined {
-  if (!template || template.api !== api || !template.compat) return undefined;
-  const allowed = INTRINSIC_COMPAT_KEYS[api];
-  if (!allowed?.length) return undefined;
+function intrinsicCompatFrom(template: Model<Api> | undefined): Model<Api>['compat'] {
+  if (!template?.compat) return;
   const source = template.compat as Record<string, unknown>;
-  const picked: Record<string, unknown> = {};
-  for (const key of allowed) {
+  let picked: Record<string, unknown> | undefined;
+  for (const key of INTRINSIC_COMPAT_KEYS[template.api] ?? []) {
     if (!Object.hasOwn(source, key) || source[key] === undefined) continue;
     if (FALSE_ONLY_INHERITED_COMPAT.has(key) && source[key] !== false) continue;
-    picked[key] = source[key];
+    (picked ??= {})[key] = source[key];
   }
-  return Object.keys(picked).length ? picked : undefined;
+  return picked as Model<Api>['compat'];
 }
 
 /**
  * Custom Google Generative AI reasoning models not yet in Pi's catalog lack `thinkingLevelMap`, so Pi's `off` fallback
  * would otherwise send `thinkingBudget: 0` even for Gemini 3+/4+ models that reject budgets.
  */
-function googleThinkingLevelMap(id: string): ThinkingLevelMap | undefined {
-  const builtin = builtinModels().getModel('google', id);
-  if (builtin?.thinkingLevelMap) return builtin.thinkingLevelMap;
-  const lower = id.toLowerCase();
-  if (/gemma-?4/.test(lower)) return { off: null, minimal: 'minimal', low: null, medium: null, high: 'high' };
-  if (/gemini-3(?:\.\d+)?-(?:pro|flash)/.test(lower) || /gemini-(?:[4-9]|[1-9]\d)/.test(lower) || lower === 'gemini-flash-latest' || lower === 'gemini-flash-lite-latest' || lower === 'gemini-pro-latest') {
-    return { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high' };
-  }
-  return undefined;
+function googleThinkingLevelMap(id: string, compat?: GoogleCompat): ThinkingLevelMap | undefined {
+  if (compat?.thinkingConfig ? compat.thinkingConfig !== 'level' : !usesThinkingLevelById(id)) return;
+  return /gemma-?4/i.test(id)
+    ? { off: null, minimal: 'minimal', low: null, medium: null, high: 'high' }
+    : { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high' };
 }
 
 export interface ResolvedModelInfo {
@@ -137,86 +129,85 @@ export interface ResolvedModelInfo {
   effectiveThinkingLevel: ModelThinkingLevel;
 }
 
-export function resolveModelWithInfo(config: ModelConfig, options: { requireVision?: boolean } = {}): ResolvedModelInfo {
-  const requireVision = options.requireVision ?? true;
+function resolveConfiguredModel(config: ModelConfig, requireVision: boolean) {
   validateModelConfig(config);
-  let model: Model<Api> | undefined;
+  let model: Model<Api>;
   let inheritedFrom: string | undefined;
 
   if (config.api) {
     const template = findCatalogTemplate(config);
     if (template) inheritedFrom = `${template.provider}/${template.id}`;
     const sameApiTemplate = template?.api === config.api ? template : undefined;
-    const inheritedCompat = intrinsicCompatFrom(template, config.api);
-    const mergedCompat = inheritedCompat || config.compat
-      ? { ...(inheritedCompat ?? {}), ...(config.compat as Record<string, unknown> | undefined) }
-      : undefined;
-    const inheritedThinkingMap = config.reasoning
-      ? (sameApiTemplate?.thinkingLevelMap ?? (config.api === 'google-generative-ai' ? googleThinkingLevelMap(config.id) : undefined))
-      : undefined;
-    const thinkingLevelMap = inheritedThinkingMap || config.thinkingLevelMap
-      ? { ...(inheritedThinkingMap ?? {}), ...(config.thinkingLevelMap ?? {}) }
-      : undefined;
-    const samplingParams = sameApiTemplate?.samplingParams || config.samplingParams
-      ? { ...(sameApiTemplate?.samplingParams ?? {}), ...(config.samplingParams ?? {}) }
+    const inheritedCompat = intrinsicCompatFrom(sameApiTemplate);
+    const compat = config.compat ? { ...inheritedCompat, ...config.compat } : inheritedCompat;
+    const thinkingLevelMap = config.reasoning
+      ? sameApiTemplate?.thinkingLevelMap ?? (config.api === 'google-generative-ai' ? googleThinkingLevelMap(config.id, compat as GoogleCompat | undefined) : undefined)
       : undefined;
     // A compatibility template (including baseModel or a prefix match) is not a price quote.
-    const priced = config.apiKeyEnv === CHATGPT ? builtinModels().getModel('openai', config.id) : undefined;
+    const priced = config.apiKeyEnv === CHATGPT ? builtinCatalog().getModel('openai', config.id) : undefined;
     model = {
       provider: config.provider, id: config.id, name: config.id,
       api: config.api, baseUrl: config.apiKeyEnv === LOCAL_NO_AUTH ? localModelBaseUrl(config.baseUrl!) : config.baseUrl!,
       input: config.input as Model<Api>['input'],
       contextWindow: config.contextWindow!, maxTokens: config.maxTokens!, reasoning: config.reasoning ?? false,
       cost: priced?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      ...(mergedCompat ? { compat: mergedCompat as Model<Api>['compat'] } : {}),
-      ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+      ...(compat && { compat }),
+      ...(thinkingLevelMap && { thinkingLevelMap }),
       ...(template?.inputLimits ? { inputLimits: template.inputLimits } : {}),
       ...(sameApiTemplate?.promptCache ? { promptCache: sameApiTemplate.promptCache } : {}),
-      ...(samplingParams ? { samplingParams } : {}),
-      ...(sameApiTemplate?.samplingParamsByThinkingLevel ? { samplingParamsByThinkingLevel: sameApiTemplate.samplingParamsByThinkingLevel } : {}),
-      ...(config.headers ? { headers: { ...config.headers } } : {}),
+      ...(sameApiTemplate?.samplingParams && { samplingParams: sameApiTemplate.samplingParams }),
+      ...(sameApiTemplate?.samplingParamsByThinkingLevel && { samplingParamsByThinkingLevel: sameApiTemplate.samplingParamsByThinkingLevel }),
     };
   } else {
-    const builtin = builtinModels().getModel(config.provider, config.id);
-    if (builtin) {
-      const hasOverride = Boolean(config.baseUrl || config.compat || config.headers || config.thinkingLevelMap || config.samplingParams || config.input);
-      if (!hasOverride) {
-        model = builtin;
-      } else {
-        model = {
-          ...builtin,
-          ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-          // Pi's catalog lists text and image alone, so what else a model takes is the operator's to say (ADR-0029).
-          ...(config.input ? { input: config.input as Model<Api>['input'] } : {}),
-          ...(config.compat ? { compat: { ...(builtin.compat as Record<string, unknown> | undefined), ...(config.compat as Record<string, unknown>) } as Model<Api>['compat'] } : {}),
-          ...(config.headers ? { headers: { ...(builtin.headers ?? {}), ...config.headers } } : {}),
-          ...(config.thinkingLevelMap ? { thinkingLevelMap: { ...(builtin.thinkingLevelMap ?? {}), ...config.thinkingLevelMap } } : {}),
-          ...(config.samplingParams ? { samplingParams: { ...(builtin.samplingParams ?? {}), ...config.samplingParams } } : {}),
-        };
-      }
+    const builtin = builtinCatalog().getModel(config.provider, config.id);
+    if (!builtin) throw new Error('The specified model is not in the Pi model catalog; use the models command to check, or configure model.api, baseUrl, input, contextWindow, and maxTokens for a custom model.');
+    model = builtin;
+    if (config.baseUrl || config.compat || config.headers || config.thinkingLevelMap || config.samplingParams || config.input) {
+      model = {
+        ...builtin,
+        ...(config.baseUrl && { baseUrl: config.baseUrl }),
+        // Pi's catalog lists text and image alone; the operator declares other modalities (ADR-0029).
+        ...(config.input && { input: config.input as Model<Api>['input'] }),
+        ...(config.compat && { compat: { ...builtin.compat, ...config.compat } }),
+      };
     }
   }
-
-  if (!model) throw new Error('The specified model is not in the Pi model catalog; use the models command to check, or configure model.api, baseUrl, input, contextWindow, and maxTokens for a custom model.');
-  if (config.apiKeyEnv === CHATGPT) model = { ...model, provider: 'openai', api: 'openai-responses', baseUrl: RESOURCE };
+  // Only custom models and copies of catalog entries receive overrides.
+  if (config.headers) model.headers = mergeHeaders(model.headers, config.headers) as Model<Api>['headers'];
+  if (config.thinkingLevelMap) model.thinkingLevelMap = { ...model.thinkingLevelMap, ...config.thinkingLevelMap };
+  if (config.samplingParams) model.samplingParams = { ...model.samplingParams, ...config.samplingParams };
+  if (config.apiKeyEnv === CHATGPT) {
+    // Direct subscriptions accept additional_tools but reject Pi's synthetic tool_search items.
+    const compat = model.compat as OpenAIResponsesCompat | undefined;
+    model = { ...model, provider: 'openai', api: 'openai-responses', baseUrl: RESOURCE,
+      ...(compat?.supportsToolSearch && { compat: { ...compat, supportsToolSearch: false } }) };
+  }
   if (config.apiKeyEnv === DEEPSEEK) {
     // Use the catalog's vision, context and pricing, but not its OpenAI wire options.
     model = { ...model, api: 'anthropic-messages', baseUrl: API + '/anthropic', compat: { forceAdaptiveThinking: true } };
   }
-  if (requireVision && !model.input.includes('image')) throw new Error('Image understanding is required; select a model that supports image input.');
+  if (requireVision) requireImageInput(model);
   validateMediaInput(model);
   if ((config.thinkingLevel ?? 'off') !== 'off' && !model.reasoning) throw new Error('model.thinkingLevel requires a reasoning model; for a custom model, set model.reasoning to true.');
 
+  return { model, inheritedFrom };
+}
+
+function requireImageInput(model: Model<Api>) {
+  if (!model.input.includes('image')) throw new Error('Image understanding is required; select a model that supports image input.');
+}
+
+export function resolveModelWithInfo(config: ModelConfig, options?: { requireVision?: boolean }): ResolvedModelInfo {
+  const { model, inheritedFrom } = resolveConfiguredModel(config, options?.requireVision ?? true);
   return {
-    model,
-    inheritedFrom,
-    supportedThinkingLevels: supportedThinkingLevels(model),
-    effectiveThinkingLevel: effectiveThinkingLevel(model, config.thinkingLevel ?? 'off'),
+    model, inheritedFrom,
+    supportedThinkingLevels: getSupportedThinkingLevels(model),
+    effectiveThinkingLevel: clampThinkingLevel(model, config.thinkingLevel ?? 'off'),
   };
 }
 
 export function resolveModel(config: ModelConfig, options?: { requireVision?: boolean }): Model<Api> {
-  return resolveModelWithInfo(config, options).model;
+  return resolveConfiguredModel(config, options?.requireVision ?? true).model;
 }
 
 /**
@@ -235,11 +226,17 @@ export function loadsToolsOnDemand(config: ModelSystemConfig, owner: ModelOwner)
   } catch { return false; }
 }
 
+const summaryFraming = summaryEnvelope(Array(8).fill(`ctx:${'0'.repeat(64)}`)).reserve;
+
 /** Offline model/capability/budget checks; an optional reader adds credential readiness without disclosing values. */
 export function modelReadiness(config: ModelSystemConfig, credential?: CredentialReader) {
-  const problems: string[] = [];
+  const problems = new Set<string>();
   const warnings: string[] = [];
   const uses: ModelUseSummary[] = [];
+  const independent = independentModelUses(config);
+  const resolved: Partial<Record<ModelPath, ResolvedModelInfo>> = {};
+  const available: Partial<Record<ModelPath, boolean>> = {};
+  let chatGPTStatus: Account['status'] | undefined;
   for (const owner of ['main', 'review'] as const) {
     const use = modelUse(config, owner);
     let ownerBudget: number | undefined;
@@ -247,26 +244,31 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
       const selected = use[purpose];
       const source = purpose === 'thinking' ? use.thinkingSource : use.compactionSource;
       try {
-        const resolved = atModelPath(source, () => resolveModelWithInfo(selected, { requireVision: purpose !== 'compaction' }));
-        const { model, inheritedFrom } = resolved;
+        // Roles share metadata, but vision, output reserves and requested thinking are per use.
+        const info = atModelPath(source, () => {
+          const info = resolved[source] ??= resolveModelWithInfo(selected, { requireVision: false });
+          if (purpose === 'thinking') requireImageInput(info.model);
+          return info;
+        });
+        const { model, inheritedFrom, supportedThinkingLevels: supported } = info;
         const contextTokens = purpose === 'thinking' ? use.limits.contextTokens : use.compactionContextTokens;
         const reserve = purpose === 'thinking' ? use.limits.outputReserveTokens : config.compaction.summaryMaxTokens;
-        const outputCap = Math.min(model.maxTokens, purpose === 'thinking' ? reserve : reserve - summaryEnvelope(Array(8).fill(`ctx:${'0'.repeat(64)}`)).reserve);
-        const requestedLevel = purpose === 'thinking' ? selected.thinkingLevel ?? 'off' : use.compactionThinkingLevel;
-        const effectiveLevel = effectiveThinkingLevel(model, requestedLevel);
-        const supported = supportedThinkingLevels(model);
+        const outputCap = Math.min(model.maxTokens, purpose === 'thinking' ? reserve : reserve - summaryFraming);
+        const configuredLevel = selected.thinkingLevel ?? 'off';
+        const requestedLevel = purpose === 'thinking' ? configuredLevel : use.compactionThinkingLevel;
+        const effectiveLevel = requestedLevel === configuredLevel ? info.effectiveThinkingLevel : clampThinkingLevel(model, requestedLevel);
         const { window, budget } = modelBudget(model, contextTokens, reserve, config.limits.contextSafetyTokens);
         if (budget <= 0) throw new Error(`window ${window} is too small for output reserve ${reserve} and safety margin ${config.limits.contextSafetyTokens}.`);
         if (purpose === 'thinking') ownerBudget = budget;
-        else if (independentModelUses(config)) {
+        else if (independent) {
           if (outputCap < 64) throw new Error('summaryMaxTokens must leave at least 64 tokens of content after framing and source references.');
           if (ownerBudget !== undefined && budget < ownerBudget) throw new Error(`summary input budget ${budget} cannot cover the ${owner} input budget ${ownerBudget}; increase compaction.contextTokens or reduce the owner's context window.`);
         }
         let temperatureOmitted: ModelUseSummary['temperatureOmitted'];
         if (model.api === 'anthropic-messages') {
           const compat = model.compat as AnthropicMessagesCompat | undefined;
-          if (effectiveLevel !== 'off' && compat?.forceAdaptiveThinking !== true && outputCap <= 1024) {
-            throw new Error('Anthropic budget-based reasoning needs more than 1024 output tokens after any summary framing; increase the reserve or turn reasoning off.');
+          if (effectiveLevel !== 'off' && compat?.forceAdaptiveThinking !== true && outputCap <= MIN_ANSWER_TOKENS) {
+            throw new Error(`Anthropic budget-based reasoning needs more than ${MIN_ANSWER_TOKENS} output tokens after any summary framing; increase the reserve or turn reasoning off.`);
           }
           // Pi omits the named temperature in these cases even on a successful request.
           if (compat?.supportsTemperature === false || compat?.supportsMidConvoEffort) temperatureOmitted = 'model';
@@ -292,17 +294,19 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
           ...(inheritedFrom ? { inheritedFrom } : {}),
           addsToolsInPlace: addsToolsInPlace(model),
         });
-      } catch (error) { problems.push(`${owner} ${purpose}: ${error instanceof Error ? error.message : String(error)}`); }
-      if (credential && selected.apiKeyEnv !== LOCAL_NO_AUTH && !credentialReady(selected.apiKeyEnv, credential, selected.id)) {
-        if (selected.apiKeyEnv === CHATGPT) {
-          const disabled = credential.oauthFile && oauthStatus(credential.oauthFile).status === 'plan_disabled';
-          problems.push(disabled ? PLAN_DISABLED : REAUTH);
-        } else {
-          const account = piAccount(selected.apiKeyEnv);
-          problems.push(account ? `Sign in with ${account.label} and choose an available model.` : `${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
+      } catch (error) { problems.add(`${owner} ${purpose}: ${error instanceof Error ? error.message : String(error)}`); }
+      if (!credential || selected.apiKeyEnv === LOCAL_NO_AUTH) continue;
+      if (selected.apiKeyEnv === CHATGPT) {
+        if (chatGPTStatus === undefined) {
+          const file = credential.oauthFile;
+          chatGPTStatus = file ? oauthStatus(file).status : 'signed_out';
         }
+        if (chatGPTStatus !== 'ok') problems.add(chatGPTStatus === 'plan_disabled' ? PLAN_DISABLED : REAUTH);
+      } else if (!(available[source] ??= credentialReady(selected.apiKeyEnv, credential, selected.id))) {
+        const account = piAccount(selected.apiKeyEnv);
+        problems.add(account ? `Sign in with ${account.label} and choose an available model.` : `${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
       }
     }
   }
-  return { uses, problems: [...new Set(problems)], warnings: [...new Set(warnings)] };
+  return { uses, problems: [...problems], warnings };
 }

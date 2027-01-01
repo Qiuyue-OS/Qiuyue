@@ -1,15 +1,15 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
-import { fauxAssistantMessage as answer } from '@earendil-works/pi-ai';
-import { createModelBackend, resolveModel, type ModelConfig } from '../src/model.js';
+import { createInitialSystemMessage, fauxAssistantMessage as answer, normalizeContext } from '@earendil-works/pi-ai';
+import { addsToolsInPlace, createModelBackend, loadsToolsOnDemand, modelReadiness, resolveModel, type ModelConfig } from '../src/model.js';
+import { midConvoFlagsForApi } from '../src/model-config.js';
+import { ACCOUNT, CHATGPT, DIRECT_SCOPE, PLAN_DISABLED, REAUTH, RESOURCE, updateOAuth } from '../src/oauth-store.js';
 import { PiBrain } from '../src/brain.js';
 import { Store } from '../src/store.js';
-import { createTools } from './helpers.js';
-
-import { config, event, fixture } from './helpers.js';
+import { config, createTools, event, fixture } from './helpers.js';
 import { Credentials, credentialPaths } from '../src/credentials.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -62,6 +62,100 @@ test('sampling overrides reach the selected transport and respect thinking restr
   assert.equal((await payload('google-interactions', { temperature: 0.7 })).generation_config.temperature, 0.7);
   assert.equal((await payload('anthropic-messages', { temperature: 0.3 })).temperature, 0.3);
   assert.equal((await payload('anthropic-messages', { temperature: 0.3 }, true)).temperature, undefined);
+});
+
+test('request headers, sampling and thinking budgets override only the requested fields', async () => {
+  const context = { messages: [{ role: 'user' as const, content: 'Hello', timestamp: 1 }] };
+  const chat = createModelBackend({ ...custom, headers: { 'x-tenant': 'a', 'x-trace': 'configured' },
+    samplingParams: { top_p: 0.8, temperature: 0.5 } }, () => 'configured');
+  const sent: unknown[] = [];
+  const capture: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    sent.push({ headers: Object.fromEntries(request.headers), body: await request.json() });
+    return Response.json({ error: { message: 'captured' } }, { status: 401 });
+  };
+  await chat.stream(chat.model, context, { fetch: capture, headers: { 'x-trace': 'request' }, apiKey: 'caller', samplingParams: { temperature: 0 } }).result();
+  await chat.stream(chat.model, context, { fetch: capture }).result();
+  assert.partialDeepStrictEqual(sent, [
+    { headers: { authorization: 'Bearer caller', 'x-tenant': 'a', 'x-trace': 'request' }, body: { temperature: 0, top_p: 0.8 } },
+    { headers: { authorization: 'Bearer configured', 'x-tenant': 'a', 'x-trace': 'configured' }, body: { temperature: 0.5, top_p: 0.8 } },
+  ]);
+
+  const { model, stream } = createModelBackend({ ...custom, api: 'anthropic-messages', compat: undefined, reasoning: true,
+    thinkingBudgets: { low: 1536, high: 4000 } }, () => 'test');
+  assert.throws(() => stream(model, context, { maxTokens: 1024, reasoning: 'low' }), /more than 1024/);
+  for (const [reasoning, expected] of [['low', 1536], ['high', 2048]] as const) {
+    let payload: unknown;
+    await stream(model, context, { maxTokens: 4096, reasoning, thinkingBudgets: { high: 2048 },
+      onPayload: data => { payload = data; throw new Error('captured'); } }).result();
+    assert.partialDeepStrictEqual(payload, { max_tokens: 4096, thinking: { budget_tokens: expected } });
+  }
+});
+
+async function accountReader(t: TestContext, status: 'ok' | 'plan_disabled') {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-model-account-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const reader = new Credentials({ file: join(dir, 'credentials.json') }, { [custom.apiKeyEnv]: 'sk-test' }).get;
+  await updateOAuth(reader.oauthFile!, doc => {
+    doc.generation = 'current';
+    doc.extAgentHostId = 'urn:uuid:12345678-1234-1234-1234-123456789012';
+    doc.accounts[ACCOUNT] = { accountId: 'one', billingMode: 'subscription', provider: 'openai', clientId: 'oaiapp_test',
+      extAgentHostId: doc.extAgentHostId, callbackPath: '/auth/openai/callback', issuer: 'https://auth.openai.com',
+      subject: 'one', nonce: 'nonce', status, updatedAt: Date.now(), scopes: status === 'ok' ? [DIRECT_SCOPE] : [],
+      ...(status === 'ok' && { accessToken: 'synthetic', refreshToken: 'test', expiresAt: Date.now() + 3_600_000 }) };
+    doc.pi = { 'github-copilot': { generation: 'copilot', credential: {
+      type: 'oauth', access: 'synthetic', refresh: 'test', expires: Date.now() + 3_600_000, availableModelIds: ['gemini-4-carbon'],
+    } } };
+  });
+  return reader;
+}
+
+test('readiness snapshots the ChatGPT plan per call and checks Copilot access per model', async t => {
+  const reader = await accountReader(t, 'plan_disabled');
+  const cfg = config();
+  cfg.model = { provider: 'openai', id: 'gpt-4.1', apiKeyEnv: CHATGPT };
+  cfg.review = { model: { ...cfg.model, id: 'gpt-4.1-mini' } };
+  let reads = 0;
+  const credential = Object.defineProperty(() => assert.fail('subscription must not read an API key'), 'oauthFile', {
+    get() { return ++reads === 1 ? reader.oauthFile : undefined; },
+  });
+  assert.deepEqual(modelReadiness(cfg, credential).problems, [PLAN_DISABLED]);
+  assert.deepEqual(modelReadiness(cfg, credential).problems, [REAUTH]);
+
+  cfg.model = { provider: 'github-copilot', id: 'gemini-4-carbon', apiKeyEnv: 'GITHUB_COPILOT_OAUTH' };
+  cfg.review = { model: { ...cfg.model, id: 'gemini-4-neon' } };
+  assert.deepEqual(modelReadiness(cfg, reader).problems, ['Sign in with GitHub Copilot and choose an available model.']);
+  cfg.review = undefined;
+  assert.deepEqual(modelReadiness(cfg, reader).problems, []);
+});
+
+test('Responses tool search can add tools in place on paid routes, never on a ChatGPT subscription', async t => {
+  const cfg = config();
+  const paid: ModelConfig = { ...custom, provider: 'openai', id: 'gpt-4.1', api: 'openai-responses', baseUrl: RESOURCE,
+    deferredTools: 'in-place-only', compat: { supportsMidConvoSystemMessages: true, supportsToolSearch: true } };
+  cfg.model = paid;
+  assert.equal(loadsToolsOnDemand(cfg, 'main'), true);
+  assert.equal(addsToolsInPlace(resolveModel({ ...paid, compat: { supportsToolSearch: true } })), false);
+  cfg.model = { ...paid, apiKeyEnv: CHATGPT };
+  assert.equal(loadsToolsOnDemand(cfg, 'main'), false);
+  assert.equal(addsToolsInPlace(resolveModel({ ...cfg.model, compat: midConvoFlagsForApi('openai-responses') })), true);
+
+  const credential = await accountReader(t, 'ok');
+  const tool = { name: 'rare', description: 'Rare', parameters: { type: 'object', properties: {} } };
+  const context = normalizeContext({ messages: [
+    createInitialSystemMessage('Persona', [])!, { role: 'user', content: 'find a tool', timestamp: 1 },
+    { role: 'system', content: '', toolsAdded: [tool], timestamp: 2 }, { role: 'user', content: 'use it', timestamp: 3 },
+  ] });
+  for (const selected of [paid, cfg.model]) {
+    const { model, stream } = createModelBackend(selected, credential);
+    let payload: unknown;
+    await stream(model, context, { onPayload: data => { payload = data; throw new Error('captured'); } }).result();
+    if (selected === paid) assert.partialDeepStrictEqual(payload, { input: [{ type: 'tool_search_output', tools: [{ name: 'rare' }] }] });
+    else {
+      assert.partialDeepStrictEqual(payload, { tools: [{ name: 'rare' }] });
+      assert.doesNotMatch(JSON.stringify(payload), /tool_search_/);
+    }
+  }
 });
 
 test('the configured thinking level reaches every model turn and needs a reasoning model', async () => {
@@ -162,8 +256,11 @@ test('catalog and custom models both use the configured file credential without 
     empty.set('FILE_MODEL_KEY', 'file-model-test-secret', empty.revision);
     const credentials = new Credentials(paths, {});
     const catalog = builtinModels().getModels('openai').find(model => model.input.includes('image') && model.api === 'openai-responses')!;
-    for (const configured of [{ ...custom, apiKeyEnv: 'FILE_MODEL_KEY' }, { provider: catalog.provider, id: catalog.id, apiKeyEnv: 'FILE_MODEL_KEY' }]) {
-      const { model, stream } = createModelBackend(configured, credentials.get);
+    // A custom route may reuse a built-in provider and model ID without replacing either.
+    const gateway = createModelBackend({ ...custom, provider: catalog.provider, id: catalog.id, apiKeyEnv: 'FILE_MODEL_KEY' }, credentials.get);
+    const builtin = createModelBackend({ provider: catalog.provider, id: catalog.id, apiKeyEnv: 'FILE_MODEL_KEY' }, credentials.get);
+    assert.deepEqual(builtin.model, catalog);
+    for (const { model, stream } of [gateway, builtin]) {
       let authorization: string | null = null;
       await stream(model, { messages: [{ role: 'user', content: 'test', timestamp: 1 }] }, {
         maxTokens: 16,

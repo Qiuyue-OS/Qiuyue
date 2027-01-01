@@ -3,25 +3,25 @@ import { CHATGPT, RESOURCE } from './oauth-store.js';
 import { piAccount } from './pi-accounts.js';
 import {
   clampThinkingLevel,
-  getSupportedThinkingLevels,
   type Api,
   type CacheRetention,
   type Model,
+  type Models,
   type ModelThinkingLevel,
   type OpenAICompletionsCompat,
   type OpenAIResponsesCompat,
   type AnthropicMessagesCompat,
+  type GoogleCompat,
   type SamplingParams,
   type ThinkingBudgets,
   type ThinkingLevelMap,
 } from '@earendil-works/pi-ai';
+import { isGemini3OrLaterById, usesThinkingLevelById } from '@earendil-works/pi-ai/api/google-model-id';
+import { getResponsesToolSupport } from '@earendil-works/pi-ai/api/openai-responses-shared';
+import { DEFAULT_THINKING_BUDGETS } from '@earendil-works/pi-ai/api/simple-options';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
-import {
-  AnthropicMessagesCompatSchema,
-  CompatSchemasByApi,
-  OpenAICompletionsCompatSchema,
-  OpenAIResponsesCompatSchema,
-} from '@earendil-works/pi-ai/providers/compat-schema';
+import { CompatSchemasByApi } from '@earendil-works/pi-ai/providers/compat-schema';
+import { CACHE_RETENTIONS, MODEL_THINKING_LEVELS } from '@earendil-works/pi-ai/providers/model-schema';
 import { Type, type TSchema } from 'typebox';
 import { Check } from 'typebox/value';
 import { GEMINI_INTERACTIONS } from './gemini-interactions.js';
@@ -34,15 +34,16 @@ export interface ModelSystemConfig {
   compaction: { model?: ModelConfig; contextTokens?: number; summaryMaxTokens: number };
 }
 
-const emptyCompatSchema = Type.Object({});
-export const customApiCompatSchemas = {
-  'openai-completions': OpenAICompletionsCompatSchema,
-  'openai-responses': OpenAIResponsesCompatSchema,
-  'anthropic-messages': AnthropicMessagesCompatSchema,
-  'google-generative-ai': emptyCompatSchema,
-  [GEMINI_INTERACTIONS]: emptyCompatSchema,
-} as const;
-export type CustomApi = keyof typeof customApiCompatSchemas;
+type BuiltinCatalog = Pick<Models, 'getModel' | 'getModels' | 'getProvider' | 'getProviders'>;
+let catalog: BuiltinCatalog | undefined;
+
+/** Offline metadata only. Never install custom providers or credentials on this collection. */
+export function builtinCatalog(): BuiltinCatalog {
+  return catalog ??= builtinModels();
+}
+
+const customApis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', GEMINI_INTERACTIONS] as const;
+export type CustomApi = typeof customApis[number];
 export type DeferredToolsMode = 'auto' | 'always' | 'in-place-only' | 'never';
 /** Explicit keyless mode for custom OpenAI-compatible servers. Never read this as a credential. */
 export const LOCAL_NO_AUTH = 'QIUYUE_LOCAL_NO_AUTH';
@@ -52,10 +53,7 @@ export function localModelBaseUrl(value: string) {
   return /^https?:\/\/[^/]+$/i.test(base) ? base + '/v1' : base;
 }
 
-const thinkingLevels: ModelThinkingLevel[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
-const cacheRetentions: CacheRetention[] = ['none', 'short', 'long'];
 const deferredToolsModes: DeferredToolsMode[] = ['auto', 'always', 'in-place-only', 'never'];
-const thinkingBudgetKeys = ['minimal', 'low', 'medium', 'high'] as const;
 
 export interface ModelConfig {
   provider: string;
@@ -71,7 +69,7 @@ export interface ModelConfig {
   contextWindow?: number;
   maxTokens?: number;
   reasoning?: boolean;
-  compat?: OpenAICompletionsCompat | OpenAIResponsesCompat | AnthropicMessagesCompat;
+  compat?: OpenAICompletionsCompat | OpenAIResponsesCompat | AnthropicMessagesCompat | GoogleCompat;
   /** How much the model thinks before each turn; off unless set, and only a reasoning model can think. */
   thinkingLevel?: ModelThinkingLevel;
   /** Optional per-level overrides for provider thinking-level mapping (`null` marks a level unsupported). */
@@ -116,12 +114,12 @@ export interface ModelUseSummary {
   addsToolsInPlace: boolean;
 }
 
+const emptyCompatSchema = Type.Object({});
 type CompatObjectSchema = TSchema & { properties: Record<string, unknown> };
 
 function compatSchemaForApi(api: string): CompatObjectSchema {
-  if (Object.hasOwn(customApiCompatSchemas, api)) return customApiCompatSchemas[api as CustomApi] as unknown as CompatObjectSchema;
-  if (Object.hasOwn(CompatSchemasByApi, api)) return CompatSchemasByApi[api as keyof typeof CompatSchemasByApi] as unknown as CompatObjectSchema;
-  return emptyCompatSchema as unknown as CompatObjectSchema;
+  const schema = Object.hasOwn(CompatSchemasByApi, api) ? CompatSchemasByApi[api as keyof typeof CompatSchemasByApi] : emptyCompatSchema;
+  return schema as unknown as CompatObjectSchema;
 }
 
 /** Valid compat property names for a given API protocol. */
@@ -132,9 +130,12 @@ export function compatKeysForApi(api: string): string[] {
 /** Return only compat entries accepted by the given API protocol (or undefined if empty). */
 export function filterCompatForApi(api: string, compat: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!compat || typeof compat !== 'object' || Array.isArray(compat)) return undefined;
-  const allowed = new Set(compatKeysForApi(api));
-  const filtered = Object.fromEntries(Object.entries(compat).filter(([key]) => allowed.has(key)));
-  return Object.keys(filtered).length ? filtered : undefined;
+  const { properties } = compatSchemaForApi(api);
+  let filtered: Record<string, unknown> | undefined;
+  for (const [key, value] of Object.entries(compat)) {
+    if (Object.hasOwn(properties, key)) (filtered ??= {})[key] = value;
+  }
+  return filtered;
 }
 
 export function validateCompat(api: string, compat: unknown) {
@@ -144,9 +145,7 @@ export function validateCompat(api: string, compat: unknown) {
   }
 }
 
-export function supportedThinkingLevels(model: Model<Api>): ModelThinkingLevel[] {
-  return getSupportedThinkingLevels(model);
-}
+export { getSupportedThinkingLevels as supportedThinkingLevels } from '@earendil-works/pi-ai';
 
 export function effectiveThinkingLevel(model: Model<Api>, requested: ModelThinkingLevel = 'off'): ModelThinkingLevel {
   return clampThinkingLevel(model, requested);
@@ -155,17 +154,14 @@ export function effectiveThinkingLevel(model: Model<Api>, requested: ModelThinki
 /** Initial Agent thinking level for a model, handling providers where `off` must clamp to a minimum level. */
 export function initialThinkingLevel(model: Model<Api>, requested: ModelThinkingLevel = 'off'): ModelThinkingLevel {
   if (!model.reasoning) return requested;
-  if (requested !== 'off') return effectiveThinkingLevel(model, requested);
-  return model.api === 'anthropic-messages' && model.thinkingLevelMap?.off === null
-    ? effectiveThinkingLevel(model, 'off')
-    : 'off';
+  if (requested === 'off' && !(model.api === 'anthropic-messages' && model.thinkingLevelMap?.off === null)) return 'off';
+  return clampThinkingLevel(model, requested);
 }
 
 /** Whether consecutive user turns should be merged on the wire for this model. */
 export function shouldMergeConsecutiveUsers(config: ModelConfig, model: Model<Api>): boolean {
   if (config.mergeConsecutiveUsers !== undefined) return config.mergeConsecutiveUsers;
-  const compat = (model.compat ?? {}) as Record<string, unknown>;
-  return compat.requiresAssistantAfterToolResult === true || model.api === 'mistral-conversations';
+  return (model.compat as OpenAICompletionsCompat | undefined)?.requiresAssistantAfterToolResult === true || model.api === 'mistral-conversations';
 }
 
 /**
@@ -175,11 +171,7 @@ export function shouldMergeConsecutiveUsers(config: ModelConfig, model: Model<Ap
 export function requiresThoughtSignatures(model: Pick<Model<Api>, 'api' | 'id' | 'reasoning'>): boolean {
   if (!model.reasoning) return false;
   if (model.api !== 'google-generative-ai' && model.api !== 'google-vertex') return false;
-  const id = model.id.toLowerCase();
-  return /gemini(?:-live)?-(?:[3-9]|[1-9]\d)/.test(id)
-    || id === 'gemini-flash-latest'
-    || id === 'gemini-flash-lite-latest'
-    || /gemma-?4/.test(id);
+  return isGemini3OrLaterById(model.id) || usesThinkingLevelById(model.id);
 }
 
 /** Whole-model inheritance and context policies, shared by the brains and management interfaces. */
@@ -201,18 +193,33 @@ export function modelBudget(model: Model<Api>, contextTokens: number, reserve: n
   return { window, budget: window - reserve - safety };
 }
 
+function midConvoToolFlag(api: string) {
+  if (api === 'anthropic-messages') return 'supportsMidConvoToolChanges';
+  if (api === 'openai-responses') return 'supportsAdditionalTools';
+  if (api === 'openai-completions') return 'supportsMidConvoToolAdditions';
+}
+
+/** The pair of flags tested by a gateway probe, not a claim that the gateway supports them. */
+export function midConvoFlagsForApi(api: string): Record<string, boolean> | undefined {
+  const flag = midConvoToolFlag(api);
+  return flag && { supportsMidConvoSystemMessages: true, [flag]: true };
+}
+
 /**
  * Whether a tool can be declared to this model partway through a conversation without rewriting what came before it.
  * Pi's transports advertise this through compat flags, which its catalog sets for capable models and an operator sets
  * for a custom gateway that preserves mid-conversation tool additions.
  */
 export function addsToolsInPlace(model: Model<Api>): boolean {
-  const compat = (model.compat ?? {}) as Record<string, unknown>;
   if (model.api === GEMINI_INTERACTIONS) return true;
-  if (compat.supportsMidConvoSystemMessages !== true) return false;
-  return model.api === 'anthropic-messages' ? compat.supportsMidConvoToolChanges === true
-    : model.api === 'openai-responses' ? compat.supportsAdditionalTools === true
-    : model.api === 'openai-completions' && compat.supportsMidConvoToolAdditions === true;
+  const compat = model.compat as Record<string, unknown> | undefined;
+  // Pi folds later system messages before rendering tool changes unless they can stay in place.
+  if (compat?.supportsMidConvoSystemMessages !== true) return false;
+  if (model.api === 'openai-responses' || model.api === 'azure-openai-responses' || model.api === 'openai-codex-responses') {
+    return getResponsesToolSupport(compat as OpenAIResponsesCompat) !== 'none';
+  }
+  const flag = midConvoToolFlag(model.api);
+  return flag !== undefined && compat[flag] === true;
 }
 
 const ALL_MEDIA_INLINE: Record<MediaModality, MediaCarriage> = { audio: 'inline', video: 'inline', pdf: 'inline' };
@@ -297,7 +304,7 @@ export function validateModelConfig(config: ModelConfig) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.apiKeyEnv)) throw new Error('model.apiKeyEnv must be a credential name.');
   const account = piAccount(config.apiKeyEnv);
   if (account && (config.provider !== account.provider || config.api !== undefined || config.baseUrl !== undefined
-    || config.headers !== undefined || config.input !== undefined || !builtinModels().getModel(account.provider, config.id))) {
+    || config.headers !== undefined || config.input !== undefined || !builtinCatalog().getModel(account.provider, config.id))) {
     throw new Error(`${account.label} sign-in requires a built-in ${account.provider} model without endpoint, header or input overrides.`);
   }
   if (config.apiKeyEnv === LOCAL_NO_AUTH && config.api !== 'openai-completions') {
@@ -305,7 +312,7 @@ export function validateModelConfig(config: ModelConfig) {
   }
   if (config.apiKeyEnv === GRANT || (config.apiKeyEnv === DEEPSEEK && (config.provider !== 'deepseek'
     || config.api !== undefined || (config.baseUrl !== undefined && config.baseUrl !== API)
-    || !builtinModels().getModel('deepseek', config.id)))) {
+    || !builtinCatalog().getModel('deepseek', config.id)))) {
     throw new Error('DeepSeek account login requires a built-in DeepSeek model at https://api.deepseek.com.');
   }
   if (config.apiKeyEnv === CHATGPT && (config.provider !== 'openai' || (config.api && config.api !== 'openai-responses')
@@ -319,22 +326,22 @@ export function validateModelConfig(config: ModelConfig) {
     if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error('model.baseUrl must be an HTTP/HTTPS URL without credentials, query parameters, or a fragment.');
   }
   if (config.baseModel !== undefined && (typeof config.baseModel !== 'string' || !config.baseModel.trim())) throw new Error('model.baseModel must be a non-empty catalog model ID.');
-  if (config.thinkingLevel !== undefined && !thinkingLevels.includes(config.thinkingLevel)) throw new Error(`model.thinkingLevel must be one of ${thinkingLevels.join(', ')}.`);
+  if (config.thinkingLevel !== undefined && !MODEL_THINKING_LEVELS.includes(config.thinkingLevel)) throw new Error(`model.thinkingLevel must be one of ${MODEL_THINKING_LEVELS.join(', ')}.`);
   if (config.thinkingLevelMap !== undefined) {
     if (!config.thinkingLevelMap || typeof config.thinkingLevelMap !== 'object' || Array.isArray(config.thinkingLevelMap)) throw new Error('model.thinkingLevelMap must be an object.');
     for (const [key, value] of Object.entries(config.thinkingLevelMap)) {
-      if (!thinkingLevels.includes(key as ModelThinkingLevel)) throw new Error(`model.thinkingLevelMap contains unknown level "${key}".`);
+      if (!MODEL_THINKING_LEVELS.includes(key as ModelThinkingLevel)) throw new Error(`model.thinkingLevelMap contains unknown level "${key}".`);
       if (value !== null && typeof value !== 'string') throw new Error(`model.thinkingLevelMap.${key} must be a string or null.`);
     }
   }
   if (config.thinkingBudgets !== undefined) {
     if (!config.thinkingBudgets || typeof config.thinkingBudgets !== 'object' || Array.isArray(config.thinkingBudgets)) throw new Error('model.thinkingBudgets must be an object.');
     for (const [key, value] of Object.entries(config.thinkingBudgets)) {
-      if (!(thinkingBudgetKeys as readonly string[]).includes(key)) throw new Error(`model.thinkingBudgets contains unknown level "${key}".`);
+      if (!Object.hasOwn(DEFAULT_THINKING_BUDGETS, key)) throw new Error(`model.thinkingBudgets contains unknown level "${key}".`);
       if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`model.thinkingBudgets.${key} must be a positive integer.`);
     }
   }
-  if (config.cacheRetention !== undefined && !cacheRetentions.includes(config.cacheRetention)) throw new Error(`model.cacheRetention must be one of ${cacheRetentions.join(', ')}.`);
+  if (config.cacheRetention !== undefined && !CACHE_RETENTIONS.includes(config.cacheRetention)) throw new Error(`model.cacheRetention must be one of ${CACHE_RETENTIONS.join(', ')}.`);
   if (config.headers !== undefined) {
     rejectCredentialHeaders(config.headers);
     if (!config.headers || typeof config.headers !== 'object' || Array.isArray(config.headers) || Object.entries(config.headers).some(([key, value]) => !key.trim() || typeof value !== 'string')) {
@@ -366,13 +373,13 @@ export function validateModelConfig(config: ModelConfig) {
     }
     if (config.input !== undefined) validateInput(config.input);
     if (config.compat !== undefined) {
-      const builtin = builtinModels().getModel(config.provider, config.id);
+      const builtin = builtinCatalog().getModel(config.provider, config.id);
       if (!builtin) throw new Error('Custom model capabilities require model.api.');
       validateCompat(builtin.api, config.compat);
     }
     return;
   }
-  if (typeof config.api !== 'string' || !Object.hasOwn(customApiCompatSchemas, config.api)) throw new Error(`model.api must be one of ${Object.keys(customApiCompatSchemas).join(', ')}.`);
+  if (!customApis.includes(config.api)) throw new Error(`model.api must be one of ${customApis.join(', ')}.`);
   if (!config.baseUrl) throw new Error('A custom model requires model.baseUrl.');
   validateInput(config.input);
   for (const key of ['contextWindow', 'maxTokens'] as const) if (!Number.isSafeInteger(config[key]) || config[key]! <= 0) throw new Error(`The custom model field model.${key} must be a positive integer.`);

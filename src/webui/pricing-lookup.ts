@@ -1,4 +1,4 @@
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { builtinCatalog } from '../model-catalog.js';
 import type { CredentialReader } from '../credentials.js';
 import { remoteModelEntries, type ProviderProfile, type RemoteModelEntry } from './providers.js';
 import { checkRate, type PricingModelRate } from './workbench.js';
@@ -88,7 +88,7 @@ export async function lookupPricing(
     // A built-in model can override just the endpoint and inherit its API from Pi.
     const profile = exact
       ? {
-        id: provider, name: provider, api: exact.api ?? builtinModels().getModel(provider, model)?.api,
+        id: provider, name: provider, api: exact.api ?? builtinCatalog().getModel(provider, model)?.api,
         baseUrl: exact.baseUrl, apiKeyEnv: exact.apiKeyEnv ?? 'MODEL_API_KEY',
       }
       : named.length === 1 ? named[0] : undefined;

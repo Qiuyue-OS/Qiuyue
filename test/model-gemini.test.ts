@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { fauxAssistantMessage as answer } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
-import { createModelBackend, resolveModel, type ModelConfig } from '../src/model.js';
+import { createModelBackend, effectiveThinkingLevel, filterCompatForApi, resolveModel, type ModelConfig } from '../src/model.js';
 import { PiBrain } from '../src/brain.js';
 import { Store } from '../src/store.js';
 import { remoteModels, type ProviderProfile } from '../src/webui/providers.js';
@@ -18,11 +19,36 @@ const gemini: ModelConfig = {
 test('Gemini native models accept custom endpoints and reject compatibility options from other APIs', () => {
   assert.equal(resolveModel(gemini).api, 'google-generative-ai');
   assert.doesNotThrow(() => resolveModel({ ...gemini, compat: {} }));
-  for (const compat of [{ supportsStore: false }, { thinkingFormat: 'google' }, null, []]) {
+  for (const compat of [{ supportsStore: false }, { thinkingFormat: 'google' }, { thinkingConfig: 'invalid' }, { requiresToolCallId: 'yes' }, null, []]) {
     assert.throws(() => resolveModel({ ...gemini, compat: compat as never }), /model.compat/);
   }
+  assert.throws(() => resolveModel({ ...gemini, api: 'google-vertex' as never }), /model.api/);
+  assert.throws(() => resolveModel({ ...gemini, api: 'google-interactions', compat: { thinkingConfig: 'level' } }), /model.compat/);
+  assert.deepEqual(filterCompatForApi(gemini.api!, { thinkingConfig: 'level', supportsStrictMode: true, supportsStore: false }),
+    { thinkingConfig: 'level', supportsStrictMode: true });
   const builtin = builtinModels().getModels('google').find(model => model.input.includes('image'))!;
   assert.equal(resolveModel({ provider: 'google', id: builtin.id, apiKeyEnv: gemini.apiKeyEnv }).api, 'google-generative-ai');
+});
+
+test('a gateway alias inherits Google thinking and paired call IDs but not strict mode', async () => {
+  const alias = { ...gemini, id: 'helium-alias', baseModel: 'google/gemini-helium' };
+  const { model, stream } = createModelBackend(alias, () => 'test');
+  assert.deepEqual(model.compat, { thinkingConfig: 'level', requiresToolCallId: true });
+  assert.equal(effectiveThinkingLevel(model), 'minimal');
+  assert.equal(resolveModel({ ...alias, api: 'openai-responses' }).compat, undefined);
+  const compat = { thinkingConfig: 'budget' as const, requiresToolCallId: false, supportsStrictMode: true };
+  assert.deepEqual(resolveModel({ ...alias, compat }).compat, compat);
+
+  let payload: unknown;
+  await stream(model, { messages: [
+    { role: 'user', content: 'Read the event', timestamp: 1 },
+    { ...answer([{ type: 'toolCall', id: 'call_1', name: 'read_event', arguments: {} }]), api: model.api, provider: model.provider, model: model.id },
+    { role: 'toolResult', toolCallId: 'call_1', toolName: 'read_event', content: [{ type: 'text', text: 'done' }], isError: false, timestamp: 2 },
+  ] }, { reasoning: 'medium', onPayload: data => { payload = data; throw new Error('captured'); } }).result();
+  assert.partialDeepStrictEqual(payload, {
+    config: { thinkingConfig: { includeThoughts: true, thinkingLevel: 'MEDIUM' } },
+    contents: [{ parts: [{ functionCall: { id: 'call_1' } }] }, { parts: [{ functionResponse: { id: 'call_1' } }] }],
+  });
 });
 
 test('Gemini native runs a Pi tool cycle and replays thought signatures after a brain restart', async () => {
@@ -178,6 +204,7 @@ test('custom Gemini thinking-level models fall back to a supported thinkingLevel
     const cases = [
       { id: 'gemini-4-pro', expected: { thinkingLevel: 'LOW' } },
       { id: 'gemini-3-flash-preview', expected: { thinkingLevel: 'MINIMAL' } },
+      { id: 'gemini-helium', expected: { thinkingLevel: 'MINIMAL' } },
       { id: 'gemini-2.5-flash', expected: { thinkingBudget: 0 } },
     ];
     for (const item of cases) {

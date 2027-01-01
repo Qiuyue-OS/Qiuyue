@@ -8,24 +8,25 @@ import type { SubscriptionOptions } from './subscription.js';
 import { streamSubscription } from './subscription-responses.js';
 import { environmentCredential, type CredentialReader } from './credentials.js';
 import {
-  clampThinkingLevel,
   createAssistantMessageEventStream,
   createModels,
   createProvider,
+  envApiKeyAuth,
   type AnthropicMessagesCompat,
   type AssistantMessage,
   type Model,
+  type Models,
   type ModelsSimpleStreamOptions,
+  type ProviderStreams,
 } from '@earendil-works/pi-ai';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { MIN_ANSWER_TOKENS } from '@earendil-works/pi-ai/api/simple-options';
 import { openAICompletionsApi } from '@earendil-works/pi-ai/api/openai-completions.lazy';
 import { openAIResponsesApi } from '@earendil-works/pi-ai/api/openai-responses.lazy';
 import { anthropicMessagesApi } from '@earendil-works/pi-ai/api/anthropic-messages.lazy';
 import { googleGenerativeAIApi } from '@earendil-works/pi-ai/api/google-generative-ai.lazy';
 import { GEMINI_INTERACTIONS, geminiInteractionsApi } from './gemini-interactions.js';
-import type { CustomApi, ModelConfig } from './model-config.js';
-import { resolveModel } from './model-catalog.js';
-import { LOCAL_NO_AUTH, mediaCarriage } from './model-config.js';
+import { builtinCatalog, resolveModel } from './model-catalog.js';
+import { initialThinkingLevel, LOCAL_NO_AUTH, mediaCarriage, type CustomApi, type ModelConfig } from './model-config.js';
 import { outboundMessages } from './media.js';
 
 export {
@@ -62,7 +63,7 @@ export {
   type ResolvedModelInfo,
 } from './model-catalog.js';
 
-const apiFactories: Record<CustomApi, () => ReturnType<typeof openAICompletionsApi>> = {
+const apiFactories: Record<CustomApi, () => ProviderStreams> = {
   'openai-completions': openAICompletionsApi,
   'openai-responses': openAIResponsesApi,
   'anthropic-messages': anthropicMessagesApi,
@@ -101,7 +102,7 @@ function keylessFetch(request: typeof fetch = fetch): typeof fetch {
 }
 
 export const DEFAULT_MODEL_IDLE_TIMEOUT_MS = 120_000;
-type ModelStream = ReturnType<typeof createModels>['streamSimple'];
+type ModelStream = Models['streamSimple'];
 
 /** One idle clock spans the whole provider request, including Pi's retry backoff and subscription authentication.
  * Watch bytes before SSE parsing so even a partial event or a keepalive counts as progress. */
@@ -165,74 +166,68 @@ function withIdleTimeout(send: ModelStream, ms: number | null = DEFAULT_MODEL_ID
   };
 }
 
+function requestOverrides<T extends object>(configured?: T, supplied?: T): T | undefined {
+  if (!configured || configured === supplied) return supplied;
+  return supplied ? { ...configured, ...supplied } : configured;
+}
+
 export function createModelBackend(config: ModelConfig, credential: CredentialReader = environmentCredential, resolveOptions?: { requireVision?: boolean; modelIdleTimeoutMs?: number | null } & SubscriptionOptions) {
   const model = resolveModel(config, resolveOptions);
-  const deepSeek = config.apiKeyEnv === DEEPSEEK;
-  const account = piAccount(config.apiKeyEnv);
+  const { apiKeyEnv } = config;
+  const deepSeek = apiKeyEnv === DEEPSEEK;
+  const oauth = apiKeyEnv === CHATGPT;
+  const keyless = apiKeyEnv === LOCAL_NO_AUTH;
+  const account = piAccount(apiKeyEnv);
   const api = deepSeek ? 'anthropic-messages' : config.api;
-  const models = api || account ? createModels() : builtinModels();
-  if (api) models.setProvider(createProvider({
+  // Pi OAuth constructs a generation-bound registry per request. Other backends own only their selected provider.
+  const models = account ? undefined : createModels();
+  if (models) models.setProvider(api ? createProvider({
     id: config.provider, baseUrl: model.baseUrl, models: [model],
-    auth: { apiKey: { name: config.apiKeyEnv, async resolve({ credential: supplied }) { const apiKey = supplied?.key ?? credential(config.apiKeyEnv); return apiKey ? { auth: { apiKey } } : undefined; } } },
+    // The request supplies the key. Never let a custom provider fall back to ambient credentials.
+    auth: { apiKey: envApiKeyAuth(apiKeyEnv, []) },
     api: apiFactories[api](),
-  }));
-  const defaultRetries = config.maxRetries ?? 2;
-  const defaultRetryDelayMs = config.maxRetryDelayMs ?? 60_000;
-  const defaultCacheRetention = config.cacheRetention ?? 'short';
-  const stream: typeof models.streamSimple = (target, context, options?: ModelsSimpleStreamOptions & SubscriptionOptions) => {
-    // Pi selects ChatGPT request shaping from a non-sk key. Only the pinned fetch sends a real bearer.
-    const oauth = config.apiKeyEnv === CHATGPT;
-    const keyless = config.apiKeyEnv === LOCAL_NO_AUTH;
-    const apiKey = account ? undefined : deepSeek ? 'deepseek-oauth' : oauth ? 'chatgpt-oauth' : keyless ? 'unused' : options?.apiKey ?? credential(config.apiKeyEnv);
-    if (!account && !apiKey) throw new Error(`Missing credential ${config.apiKeyEnv}.`);
+  }) : builtinCatalog().getProvider(model.provider)!);
+  // Pi selects ChatGPT request shaping from a non-sk key. Only the pinned fetch sends a real bearer.
+  const transportKey = deepSeek ? 'deepseek-oauth' : oauth ? 'chatgpt-oauth' : keyless ? 'unused' : undefined;
+  const stream: ModelStream = (target, context, options?: ModelsSimpleStreamOptions & SubscriptionOptions) => {
+    const apiKey = account ? undefined : transportKey ?? options?.apiKey ?? credential(apiKeyEnv);
+    if (!account && !apiKey) throw new Error(`Missing credential ${apiKeyEnv}.`);
     // Some adapters add a reasoning budget to maxTokens. Keep reasoning inside the caller's total reserve.
-    const capped = options?.maxTokens === undefined ? target : { ...target, maxTokens: Math.min(options.maxTokens, target.maxTokens) };
-    let reasoning = options?.reasoning;
-    if (reasoning !== undefined) {
-      const clamped = clampThinkingLevel(capped, reasoning);
-      reasoning = clamped === 'off' ? undefined : clamped;
-    } else if (capped.api === 'anthropic-messages' && capped.reasoning && capped.thinkingLevelMap?.off === null) {
-      const clamped = clampThinkingLevel(capped, 'off');
-      if (clamped !== 'off') reasoning = clamped;
+    const capped = options?.maxTokens !== undefined && options.maxTokens < target.maxTokens ? { ...target, maxTokens: options.maxTokens } : target;
+    const level = target.reasoning ? initialThinkingLevel(target, options?.reasoning) : 'off';
+    if (target.api === 'anthropic-messages' && level !== 'off' && (target.compat as AnthropicMessagesCompat | undefined)?.forceAdaptiveThinking !== true && capped.maxTokens <= MIN_ANSWER_TOKENS) {
+      throw new Error(`Anthropic budget-based reasoning needs more than ${MIN_ANSWER_TOKENS} output tokens; increase the output reserve or summary limit, or turn reasoning off.`);
     }
-    if (capped.api === 'anthropic-messages' && reasoning && (capped.compat as AnthropicMessagesCompat | undefined)?.forceAdaptiveThinking !== true && capped.maxTokens <= 1024) {
-      throw new Error('Anthropic budget-based reasoning needs more than 1024 output tokens; increase the output reserve or summary limit, or turn reasoning off.');
-    }
-    const headers = config.headers || options?.headers ? { ...(config.headers ?? {}), ...(options?.headers ?? {}) } : undefined;
-    const samplingParams = config.samplingParams || options?.samplingParams ? { ...(config.samplingParams ?? {}), ...(options?.samplingParams ?? {}) } : undefined;
-    // Only Pi's OpenAI-compatible adapters merge samplingParams into the body.
-    // Use the named option so other adapters can apply their own reasoning restrictions.
-    const temperature = samplingParams?.temperature;
-    const thinkingBudgets = config.thinkingBudgets || options?.thinkingBudgets ? { ...(config.thinkingBudgets ?? {}), ...(options?.thinkingBudgets ?? {}) } : undefined;
-    const request = {
-      ...options,
-      ...(keyless ? { fetch: keylessFetch(options?.fetch) } : {}),
-      apiKey,
-      reasoning,
-      cacheRetention: options?.cacheRetention ?? defaultCacheRetention,
-      maxRetries: options?.maxRetries ?? defaultRetries,
-      maxRetryDelayMs: options?.maxRetryDelayMs ?? defaultRetryDelayMs,
-      ...(headers ? { headers } : {}),
-      ...(!oauth && !deepSeek && typeof temperature === 'number' && options?.temperature === undefined ? { temperature } : {}),
-      ...(samplingParams ? { samplingParams } : {}),
-      ...(thinkingBudgets ? { thinkingBudgets } : {}),
+    // Models merges model and request headers. Explicit sampling overrides must also win over per-level defaults.
+    const request: ModelsSimpleStreamOptions & SubscriptionOptions = {
+      ...options, apiKey,
+      reasoning: level === 'off' ? undefined : level,
+      cacheRetention: options?.cacheRetention ?? config.cacheRetention ?? 'short',
+      maxRetries: options?.maxRetries ?? config.maxRetries ?? 2,
+      maxRetryDelayMs: options?.maxRetryDelayMs ?? config.maxRetryDelayMs ?? 60_000,
+      samplingParams: requestOverrides(config.samplingParams, options?.samplingParams),
+      thinkingBudgets: requestOverrides(config.thinkingBudgets, options?.thinkingBudgets),
     };
-    if (!oauth && !deepSeek && !account) return models.streamSimple(capped, context, request);
+    if (keyless) request.fetch = keylessFetch(options?.fetch);
+    // Only OpenAI-compatible adapters merge samplingParams into the body. Let others enforce their thinking restrictions.
+    const temperature = request.samplingParams?.temperature;
+    if (!oauth && !deepSeek && typeof temperature === 'number') request.temperature ??= temperature;
+    if (!oauth && !deepSeek && models) return models.streamSimple(capped, context, request);
     if (target.provider !== model.provider || target.api !== model.api || target.baseUrl !== model.baseUrl || target.id !== model.id) {
       if (account) throw new Error(`${account.label} requires the configured subscription model.`);
       if (deepSeek) throw new Error('DeepSeek requires the configured Messages model.');
       throw new Error('ChatGPT requires the configured OpenAI Responses model.');
     }
-    if (account) {
+    if (!models) {
       const { piSession, ...piOptions } = request;
-      const { models: signedIn, send } = piRequest(credential, account, model.id, resolveOptions?.piSession ?? piSession, options?.fetch);
-      return signedIn.streamSimple(capped, context, { ...piOptions, fetch: send });
+      const { models: signedIn, send } = piRequest(credential, account!, model.id, resolveOptions?.piSession ?? piSession, options?.fetch);
+      piOptions.fetch = send;
+      return signedIn.streamSimple(capped, context, piOptions);
     }
     const { subscriptionSession, deepSeekGeneration, onDeepSeekDispatch, onSubscriptionRefused, nativeCompaction, ...piOptions } = request;
-    if (deepSeek) return streamDeepSeek(credential, model, resolveOptions?.deepSeekGeneration ?? deepSeekGeneration, piOptions,
-      safe => models.streamSimple(capped, context, safe), onDeepSeekDispatch);
-    return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions,
-      safe => models.streamSimple(capped, context, safe), onSubscriptionRefused, nativeCompaction);
+    const start = (safe: ModelsSimpleStreamOptions) => models.streamSimple(capped, context, safe);
+    if (deepSeek) return streamDeepSeek(credential, model, resolveOptions?.deepSeekGeneration ?? deepSeekGeneration, piOptions, start, onDeepSeekDispatch);
+    return streamSubscription(credential, model.id, resolveOptions?.subscriptionSession ?? subscriptionSession, piOptions, start, onSubscriptionRefused, nativeCompaction);
   };
   return { model, stream: withIdleTimeout(stream, resolveOptions?.modelIdleTimeoutMs) };
 }
