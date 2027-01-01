@@ -16,25 +16,36 @@ Maintainers use the [five canonical triage labels](docs/agents/triage-labels.md)
 
 1. Create a branch from `main` and keep each PR focused on one problem. Link the relevant issue when implementing an existing request; use `Fixes #123` when the PR resolves that issue.
 2. Explain the behavior before and after the change, why it is needed, and what you actually verified. Include screenshots for UI changes and upgrade and rollback instructions for changes to persistent data or configuration formats.
-3. Read [GLOSSARY.md](GLOSSARY.md) and the relevant [ADRs](docs/adr/). Follow the existing vocabulary and architecture. If a change revises an existing decision, cite the ADR and explain why it should change.
+3. Read [GLOSSARY.md](GLOSSARY.md) and the relevant ADRs (see the [index](docs/adr/README.md)). Follow the existing vocabulary and architecture. If a change revises an existing decision, cite the ADR and explain why it should change.
 4. Add meaningful tests for behavior changes. Documentation-only changes and changes that do not affect behavior do not require tests for their own sake. Update affected documentation, configuration examples, and public interface guidance.
 5. AI-assisted contributions follow the same requirements. Contributors are responsible for understanding their changes, checking dependencies and licenses, and accurately reporting validation results and known limitations.
 
 ## Local checks
 
-Use the Node.js version specified in `.nvmrc`, then run the same checks as CI from the project directory:
+Use the Node.js version specified in `.nvmrc`, then run the checks CI runs, from the project directory:
 
 ```bash
 nvm use
 npm ci
+npm run check:release
 npm run check
 npm test
 npm run build
 npm run test:built-prompts
 npm run build:apps
+npm run check:app-upgrades
 ```
 
 The compiled prompt check runs with plain Node against a fresh `dist/`. It verifies the packaged Markdown files against their sources and renders prompts through the compiled modules. Run it again after rebuilding if you change prompt templates or the asset copier.
+
+`check:app-upgrades` builds the latest reachable release tag and compares its App bundles with yours, so your clone needs the full Git history and tags. If a first-party App bundle changed, including through shared code, raise the `version` in `packages/<id>/app.json`.
+
+CI runs on Linux and Windows. It also runs these checks, which you need locally only if you change the matching files:
+
+| Changed | Command |
+| --- | --- |
+| `website/`, `scripts/website-guides/` or the website scripts | `npm run website:check` and `node --test test/website-publish.test.mjs` |
+| `desktop/src-tauri/` | `cargo test --manifest-path desktop/src-tauri/Cargo.toml` (see the [desktop prerequisites](desktop/README.md#local-development)) |
 
 All first-party chat and online-life apps live under `packages/` (MIT-licensed, zero isolated runtime dependencies), are type-checked by `npm run check`, bundled by `npm run build:apps`, and installed locally into `apps/` with `npm run app:install -- <id...>`. See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and [`docs/apps.md`](docs/apps.md) for external third-party apps built on `@qiuyue-os/app-sdk`.
 

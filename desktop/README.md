@@ -5,7 +5,7 @@ Lightweight **Tauri v2** desktop wrapper for Qiuyue OS, isolated from root `pack
 ## Architecture
 
 - Keeps the **Management Shell (`webui`)** and **Kernel Daemon (`run`)** as strictly separate Node.js 24 processes ([ADR-0020](../docs/adr/0020-a-management-page-apart-from-the-daemon.md), [ADR-0036](../docs/adr/0036-desktop-distribution-and-managed-runtime.md)).
-- Spawns bundled Node.js 24 running `dist/cli.js webui --desktop --managed --host 127.0.0.1 --port 0` with an ephemeral per-launch 256-bit `WEBUI_TOKEN`.
+- Spawns bundled Node.js 24 running `dist/cli.js webui --desktop --managed --host 127.0.0.1 --port 0` with an ephemeral per-launch 256-bit session token in `QIUYUE_DESKTOP_SESSION_TOKEN`.
 - Authenticates inside the WebView via an origin-checked Tauri IPC command (`consume_session_token`) submitting the standard same-origin `POST /login` form.
 - Reads the OS proxy (Windows Registry / macOS `scutil` / Linux env). The WebUI switches routes with Node's `setGlobalProxyFromEnv` and passes `--use-env-proxy` to the managed daemon when needed. Both bypass loopback.
 

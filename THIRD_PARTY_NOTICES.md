@@ -28,6 +28,27 @@ Third-party community or source-available apps (such as a standalone `qiuyue-app
 
 [`src/vault-system.ts`](src/vault-system.ts) uses [`@primno/dpapi`](https://github.com/primno/dpapi) (MIT) for Windows DPAPI and [`@napi-rs/keyring`](https://github.com/Brooooooklyn/keyring-node) (MIT) for macOS Keychain and Linux Secret Service. The platform-specific keyring packages include `LICENSE.third-party.md` with the native dependencies' notices, including those for libdbus on Linux.
 
+## QR code encoder
+
+[`src/webui/public/vendor/uqr.js`](src/webui/public/vendor/uqr.js) is a vendored copy of the encoder from `uqr` 0.1.2 under MIT, copyright Project Nayuki and Anthony Fu. The file header carries the full license.
+
+## Windows installer template
+
+[`desktop/src-tauri/nsis/installer.nsi`](desktop/src-tauri/nsis/installer.nsi) is adapted from the NSIS installer template of [Tauri](https://github.com/tauri-apps/tauri) v2, which is licensed under MIT or Apache-2.0.
+
+## Website fonts
+
+The website serves subsets of JetBrains Mono, Newsreader, Plus Jakarta Sans, Noto Sans CJK SC and Noto Serif CJK SC under SIL OFL 1.1. [`website/assets/fonts/LICENSE.md`](website/assets/fonts/LICENSE.md) lists the copyright holders, and the license text is in [`OFL.txt`](website/assets/fonts/OFL.txt).
+
+## Components redistributed in desktop packages and container images
+
+Each component below keeps its own license.
+
+- Desktop installers and portable bundles include Node.js and npm, and the container image is built on the official `node:24-bookworm-slim` image.
+- Both include the production dependencies from `package-lock.json`. `sharp` is Apache-2.0 and comes with prebuilt libvips binaries under LGPL-3.0-or-later, installed as platform packages under `node_modules/@img/`.
+- The container image installs Debian's `ffmpeg` package by default, under the licenses Debian records for it. Build with `--build-arg INSTALL_FFMPEG=0` to leave it out.
+- The desktop client is compiled with the Rust crates recorded in `desktop/src-tauri/Cargo.lock`. The Windows installer also embeds Microsoft's WebView2 bootstrapper under Microsoft's terms.
+
 ## Other dependencies
 
-`package-lock.json` records the installed dependency versions. Their own license and notice files remain authoritative. Apart from the attributed generated Telegram catalog, the project does not vendor dependency source or build a bundled JavaScript release.
+`package-lock.json` records the installed dependency versions. Their own license and notice files remain authoritative. Third-party source, generated API data and font files kept in this repository are described above. The build uses esbuild to bundle the official App packages and the WebUI's account setup modules from this repository's own code.
