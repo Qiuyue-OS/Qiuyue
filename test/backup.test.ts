@@ -268,6 +268,26 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
   }
 });
 
+test('a snapshot in an earlier database format is refused before it can replace anything', t => {
+  const { dir, configPath, cfg } = setupWorkspace();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  new Store(cfg.database, true).close();
+  const { backupDir } = createBackup(configPath, cfg, join(dir, 'backups'));
+  const old = new DatabaseSync(join(backupDir, 'life.sqlite'));
+  old.exec('PRAGMA user_version=2');
+  old.close();
+  const manifestPath = join(backupDir, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+  manifest.database.bytes = statSync(join(backupDir, 'life.sqlite')).size;
+  writeFileSync(manifestPath, JSON.stringify(manifest));
+  const before = readFileSync(cfg.database);
+
+  assert.equal(inspectBackup(backupDir).integrityOk, true);
+  assert.throws(() => restoreBackup(backupDir, configPath, { dryRun: true }), /user_version 2/);
+  assert.throws(() => restoreBackup(backupDir, configPath), /user_version 2/);
+  assert.deepEqual(readFileSync(cfg.database), before);
+});
+
 test('createBackup refuses a linked data directory instead of publishing a snapshot without its files', t => {
   for (const relative of ['data/drawings', 'data/apps']) {
     const { dir, configPath, cfg } = setupWorkspace();

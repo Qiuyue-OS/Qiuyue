@@ -33,6 +33,7 @@ import { rebindRestoredDrawings } from './store/drawing-files.js';
 import { assertIdleEndpoint } from './control-connection.js';
 import { isNamedPipe, replaceFileAtomic, sameConfigPath, setPrivateMode, stripWindowsVerbatimPrefix } from './platform-io.js';
 import { acquireDatabaseLeaseLock, assertLeaseLockFree, checkDatabaseDaemonLease, DATABASE_LEASE_SUFFIX, offlineReadPath, type Store } from './store.js';
+import { SCHEMA_VERSION } from './store/schema.js';
 
 export interface InstalledAppInventoryEntry {
   id: string;
@@ -576,6 +577,17 @@ function verifySqliteIntegrity(dbPath: string, label: string, requireNonEmpty = 
   } finally {
     db?.close();
   }
+}
+
+/** Restoring another format would replace a working database with one the daemon refuses to open. */
+function requireCurrentFormat(dbPath: string, name: string): void {
+  const db = new DatabaseSync(offlineReadPath(dbPath), { readOnly: true });
+  try {
+    const version = db.prepare('PRAGMA user_version').get()!.user_version;
+    if (version !== SCHEMA_VERSION) {
+      throw new Error(`Snapshot database "${name}" has user_version ${version}. This release opens only user_version ${SCHEMA_VERSION}; restore it with the release that wrote it.`);
+    }
+  } finally { db.close(); }
 }
 
 function copyDrawingsRecursive(
@@ -2143,6 +2155,8 @@ export function restoreBackup(
     assertLeaseLockFree(db);
   }
   const inspection = inspectContents(inputs);
+  // Only restoring is refused: a safety backup of an older database is still a sound snapshot.
+  requireCurrentFormat(inputs.databasePath, inputs.manifest.database.file);
   const targetDrawingsDir = resolveTargetInsideBase(
     configBase,
     resolveRawDrawingsPath(effectiveConfigForPaths),
