@@ -38,6 +38,7 @@ Some installations need manual steps to move from 0.4.0. Read [Upgrading](docs/u
 - **Following a conversation during rest.** After a mention, reply, poke or `watch` match, a resting Agent can keep following that conversation without further mentions and decide when to go back to sleep.
 - **Memories → Habits & practices** lists personal habits and shared practices, with links to when they formed.
 - **Conversations** can create local groups and shows replies, share cards, mentions and emoji in history.
+- **Sign in with GitHub Copilot, Grok or Kimi Code** from setup, Models & keys or the CLI. Approve a device code in your browser instead of entering an API key.
 - **Model settings** in the WebUI cover sampling parameters for each model role, embedding dimensions and both memory rerankers.
 - **Native context compaction** for `openai/gpt-6.3-astra` on a ChatGPT plan, unless you assign a separate compaction model or set `compaction.strategy` to `summary`.
 - **Apps → Quick launch** opens running Apps that have views.

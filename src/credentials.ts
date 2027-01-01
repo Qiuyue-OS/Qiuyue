@@ -2,6 +2,7 @@ import { decodeSecret, encodeSecret } from './vault.js';
 import { rejectOAuthPath } from './credential-guard.js';
 import { GRANT, changed, deepSeekReserved, deepSeekStore, registerDeepSeek, validGrant, type DeepSeekProfile, type DeepSeekGrant } from './deepseek-store.js';
 import { CHATGPT, oauthFile, oauthSecrets, readOAuth, withCredentialLock } from './oauth-store.js';
+import { piAccount } from './pi-accounts.js';
 import { createHash } from 'node:crypto';
 import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -22,7 +23,8 @@ export function redactKnownValues(text: string, secrets: readonly string[]) {
   for (const secret of secrets) if (secret) text = text.replaceAll(secret, '<REDACTED>');
   return text;
 }
-export const environmentCredential: CredentialReader = name => deepSeekReserved(name) ? undefined : process.env[name];
+const reservedAccount = (name: string) => deepSeekReserved(name) || !!piAccount(name);
+export const environmentCredential: CredentialReader = name => reservedAccount(name) ? undefined : process.env[name];
 export type CredentialPaths = { file: string; configPath?: string };
 type Change = { name: string; at: number; action: 'set' | 'disable' | 'remove' | 'migrate'; removed?: true };
 type SavedCredentials = { version: 1; credentials: Record<string, string | null>; changes: Change[] };
@@ -57,18 +59,18 @@ export function credentialPaths(configPath: string, file: unknown = 'credentials
 export function oauthProfile(path: string, requireConfig = false): { file: string; setupId?: string } {
   rejectOAuthPath(path);
   if (!lstatSync(path, { throwIfNoEntry: false })) {
-    if (requireConfig) throw new Error('Restore the configuration before managing ChatGPT sign-in.');
+    if (requireConfig) throw new Error('Restore the configuration before managing account sign-in.');
     const file = oauthFile(credentialPaths(path).file);
     const setupId = createHash('sha256').update(resolve(path)).digest('hex');
     if (lstatSync(file, { throwIfNoEntry: false }) && readOAuth(file).setupId !== setupId) {
-      throw new Error('Restore the configuration before selecting a ChatGPT account.');
+      throw new Error('Restore the configuration before selecting an account.');
     }
     return { file, setupId };
   }
   // A dangling symlink or a failed read after lstat is never first setup.
   let raw;
   try { raw = JSON.parse(readFileSync(path, 'utf8')); } catch { /* no JSON excerpts */ }
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Repair the configuration before managing ChatGPT sign-in.');
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Repair the configuration before managing account sign-in.');
   return { file: oauthFile(credentialPaths(path, raw.credentialsFile).file) };
 }
 
@@ -182,7 +184,7 @@ export class Credentials {
   }
 
   readonly get: CredentialReader = name => {
-    if (deepSeekReserved(name)) return;
+    if (reservedAccount(name)) return;
     switch (this.source(name)) {
       case 'environment':
         return this.#environment[name] || undefined;
@@ -208,7 +210,7 @@ export class Credentials {
 
   list(names: string[] = []) {
     const all = new Set([...names, ...Object.keys(this.#saved.credentials)]);
-    return [...all].filter(name => !deepSeekReserved(name)).sort().map(name => {
+    return [...all].filter(name => !reservedAccount(name)).sort().map(name => {
       const value = this.get(name);
       const source = this.source(name);
       return {
@@ -240,6 +242,7 @@ export class Credentials {
   set(name: string, value: string | null, revision: string) {
     if (name === CHATGPT && value !== null) throw new Error('Use ChatGPT sign-in instead of saving this reserved credential.');
     checkCredentialName(name);
+    if (piAccount(name)) throw new Error('Use account sign-in instead of a reserved credential.');
     if (deepSeekReserved(name)) throw new Error('Use DeepSeek account settings.');
     if (this.source(name) === 'environment') {
       throw new Error(`${name} is managed by the external environment; change it there and restart.`);
@@ -255,6 +258,7 @@ export class Credentials {
   /** Remove a stored entry (such as a disabled or unused key) from the credential file. */
   remove(name: string, revision: string) {
     checkCredentialName(name);
+    if (piAccount(name)) throw new Error('Use account sign-in instead of a reserved credential.');
     if (deepSeekReserved(name)) throw new Error('Use DeepSeek account settings.');
     if (this.source(name) === 'environment') {
       throw new Error(`${name} is managed by the external environment; change it there and restart.`);

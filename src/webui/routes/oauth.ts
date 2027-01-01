@@ -2,9 +2,11 @@ import { deepSeekBalance } from '../../deepseek-http.js';
 import { type DeepSeekLogins, loopbackOrigin } from '../../oauth-deepseek.js';
 import { logout, oauthStatus } from '../../oauth-store.js';
 import { type OpenAILogins, resumeVerification } from '../../oauth-openai.js';
+import { piProvider } from '../../pi-accounts.js';
+import type { PiLogins } from '../../pi-login.js';
 import type { oauthProfile, Credentials } from '../../credentials.js';
 import { ConflictError } from '../files.js';
-import type { ResponseHandler, Routes } from './registry.js';
+import type { Handler, ResponseHandler, Routes } from './registry.js';
 import { HttpError, htmlType, send, isPlainObject } from './http.js';
 import type { Services } from './context.js';
 import { bindingConflict, requireRevision } from './model-bindings.js';
@@ -12,6 +14,7 @@ import { bindingConflict, requireRevision } from './model-bindings.js';
 type OAuthContext = Pick<Services, 'files' | 'providers' | 'allKnownSecrets'> & {
   deepSeek: DeepSeekLogins;
   logins: OpenAILogins;
+  piLogins: PiLogins;
   deepSeekTarget(): { credential: Credentials['get']; locale: 'zh_CN' | 'en_US' };
   oauthTarget(requireConfig?: boolean): ReturnType<typeof oauthProfile>;
   guardCallback(handler: ResponseHandler, refuseLife?: boolean): ResponseHandler;
@@ -66,6 +69,36 @@ export function registerOAuth(routes: Routes, ctx: OAuthContext) {
     const { locale } = ctx.deepSeekTarget();
     return deepSeekBalance(credentials.get, source, locale, key, credentials.revision);
   });
+  // Device authorization is completed by Pi, not by an unauthenticated browser callback.
+  const pi = (action: 'status' | 'start' | 'cancel' | 'logout'): Handler => async ({ params, body, url }) => {
+    const account = piProvider(params[0]);
+    if (!account) throw new HttpError(400, 'Unknown sign-in provider. / 未知的登录服务。');
+    const query = url.searchParams;
+    const session = action === 'status' ? query.get('sessionId') ?? undefined : body?.sessionId;
+    if (!isPlainObject(body) || Object.keys(body).some(key => action !== 'cancel' || key !== 'sessionId')
+      || query.size !== (action === 'status' && session !== undefined ? 1 : 0)
+      || ((session !== undefined || action === 'cancel') && (typeof session !== 'string' || !/^[\w-]{1,128}$/.test(session)))) {
+      throw new HttpError(400, 'Invalid sign-in request. / 登录请求无效。');
+    }
+    const { provider, label } = account;
+    try {
+      const { file, setupId } = ctx.oauthTarget();
+      switch (action) {
+        case 'status': return ctx.piLogins.status(file, provider, session);
+        case 'start': return await ctx.piLogins.start(file, provider, setupId);
+        case 'cancel': return ctx.piLogins.cancel(file, provider, session);
+        case 'logout': return await ctx.piLogins.logout(file, provider);
+      }
+    } catch {
+      // Provider failures can include URLs, device codes or token responses.
+      throw new HttpError(400, `Could not complete the ${label} sign-in request. / 无法完成 ${label} 登录请求。`);
+    }
+  };
+  routes.on('GET', '/api/oauth/pi/:provider/status', pi('status'));
+  routes.on('POST', '/api/oauth/pi/:provider/start', pi('start'));
+  routes.on('POST', '/api/oauth/pi/:provider/cancel', pi('cancel'));
+  routes.on('POST', '/api/oauth/pi/:provider/logout', pi('logout'));
+
   routes.on('GET', '/api/oauth/openai/status', () => oauthStatus(ctx.oauthTarget().file));
   routes.on('POST', '/api/oauth/openai/start', ({ port, body }) => {
     const { file, setupId } = ctx.oauthTarget();

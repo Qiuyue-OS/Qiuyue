@@ -1,5 +1,6 @@
 import { API, DEEPSEEK } from './deepseek-store.js';
 import { CHATGPT, RESOURCE, REAUTH, PLAN_DISABLED, oauthStatus, credentialReady, subscription } from './oauth-store.js';
+import { piAccount } from './pi-accounts.js';
 import type { CredentialReader } from './credentials.js';
 import type { Api, AnthropicMessagesCompat, Model, ModelThinkingLevel, ThinkingLevelMap } from '@earendil-works/pi-ai';
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
@@ -292,11 +293,14 @@ export function modelReadiness(config: ModelSystemConfig, credential?: Credentia
           addsToolsInPlace: addsToolsInPlace(model),
         });
       } catch (error) { problems.push(`${owner} ${purpose}: ${error instanceof Error ? error.message : String(error)}`); }
-      if (credential && selected.apiKeyEnv !== LOCAL_NO_AUTH && !credentialReady(selected.apiKeyEnv, credential)) {
+      if (credential && selected.apiKeyEnv !== LOCAL_NO_AUTH && !credentialReady(selected.apiKeyEnv, credential, selected.id)) {
         if (selected.apiKeyEnv === CHATGPT) {
           const disabled = credential.oauthFile && oauthStatus(credential.oauthFile).status === 'plan_disabled';
           problems.push(disabled ? PLAN_DISABLED : REAUTH);
-        } else problems.push(`${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
+        } else {
+          const account = piAccount(selected.apiKeyEnv);
+          problems.push(account ? `Sign in with ${account.label} and choose an available model.` : `${owner} ${purpose}: missing credential ${selected.apiKeyEnv}.`);
+        }
       }
     }
   }

@@ -2,17 +2,22 @@ import { Choice } from './choice.js';
 import { html, money, t, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { openExternalUrl } from './desktop-bridge.js';
 import { planError } from './chatgpt-session.js';
+import { piProvider } from './pi-providers.js';
 
 export function UsageLink({ primary = false }) {
   return html`<button type="button" class=${primary ? 'primary' : 'link small'}
     onClick=${() => openExternalUrl('https://chatgpt.com/settings/usage')}>${t('Manage ChatGPT usage', '管理 ChatGPT 用量')} ↗</button>`;
 }
-export const planLabel = () => t('ChatGPT plan · API-equivalent estimate', '订阅额度 · API 等价估算');
+export const planLabel = provider => {
+  const pi = piProvider(provider);
+  return pi ? t(`${pi.label} plan · API-equivalent estimate`, `${pi.label} 订阅额度 · API 等价估算`)
+    : t('ChatGPT plan · API-equivalent estimate', '订阅额度 · API 等价估算');
+};
 export function Estimate({ result }) {
   if (result?.billingMode !== 'subscription') return null;
   const price = result.priceSource === 'configured' ? t('Configured rate', '配置单价')
     : result.priceSource === 'catalog' ? t('Catalog rate', '目录单价') : '';
-  return html`<span class="plan-estimate">${planLabel()} · ${money(result.estimatedCost, result.currency)} ${result.currency}${price && ` · ${price}`}</span>`;
+  return html`<span class="plan-estimate">${planLabel(result.provider)} · ${money(result.estimatedCost, result.currency)} ${result.currency}${price && ` · ${price}`}</span>`;
 }
 export const independentKeyMessage = () => t('Embeddings, reranking and images need separate API keys. Set a key or turn the feature off.',
   '向量检索、重排、生图与修图需要独立 API 密钥，请另配密钥或停用。');

@@ -4,6 +4,8 @@ import { ModelCheck, ModelIssue } from './model-feedback.js';
 import { bindingConflict, credentialBinding, canUseEnvironment, localBase, localServers, LocalServers, LOCAL_NO_AUTH, ModelChoices, ModelGuide, sameCredentialTarget, savedModelTargets, walletTarget, useDiscovery, useLocalModels } from './model-setup.js';
 import { ChatGPTPanel, PlanModels, independentKeyMessage } from './chatgpt.js';
 import { useChatGPT } from './chatgpt-session.js';
+import { PiPanel, usePiAccounts } from './pi-login.js';
+import { piCredential, piForModel, piModel, piProvider, piProviders } from './pi-providers.js';
 import { DeepSeekPanel } from './deepseek-oauth.js';
 import { DEEPSEEK_KEY, DEEPSEEK_OAUTH, deepSeekModel, isDeepSeekOAuth, useDeepSeek } from './deepseek-session.js';
 import { api, RevisionNotice, useRevisionReview, Badge, confirmAction, getLang, html, setLang, t, toast, useEffect, useMemo, useOperation, useRef, useState } from './lib.js';
@@ -16,6 +18,9 @@ import {
   CHATGPT, isPlan, needsIndependentKey, planModel, BOOTSTRAP_BUILTIN_PROVIDERS, CREDENTIAL_ENV_RE, OPEN_PLATFORM_PRESETS, SPECIAL_CUSTOM_PRESETS, CUSTOM_ENDPOINT_TEMPLATES,
   FEATURED_ORDER_ZH, FEATURED_ORDER_EN, deriveCustomApiKeyEnv, isLocalEndpoint, normalizeBaseUrl, toBuiltinPreset, validEndpoint,
 } from './setup-models.js';
+
+// Keep account presets out of the API-key directory, even when IDs overlap.
+const piPresets = piProviders.map(pi => ({ ...pi, id: 'pi:' + pi.provider, defaultModel: '', pi }));
 
 function defaultPresetForLang(lang) {
   return lang === 'zh' ? 'deepseek' : 'openai';
@@ -149,7 +154,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   }, [busy, step, testResult, error]);
 
   const allPresets = useMemo(
-    () => [...builtinCatalogProviders, ...OPEN_PLATFORM_PRESETS, ...SPECIAL_CUSTOM_PRESETS],
+    () => [...builtinCatalogProviders, ...OPEN_PLATFORM_PRESETS, ...SPECIAL_CUSTOM_PRESETS, ...piPresets],
     [builtinCatalogProviders],
   );
 
@@ -223,6 +228,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     onSecrets: secrets => { clearChecks(); setSecretsSnap(secrets); },
   });
   const oauthReady = account.ready() && catalogModels.some(item => item.id === modelId);
+  const pi = preset.pi;
+  const piAccount = usePiAccounts(step === 2 && modelSnapshotsLoaded && !conflict && !review.blocked && pi).get(pi);
+  const piReady = piAccount?.available(modelId);
+  const piKey = pi && builtinCatalogProviders.find(item => item.provider === pi.provider);
   const subscription = openAI && signIn;
   const session = useChatGPT({ enabled: step === 2 && subscription && modelSnapshotsLoaded && !conflict && !review.blocked, review,
     configHash: configSnap?.hash, secretRevision: secretsSnap?.revision, overview });
@@ -230,7 +239,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   const planId = planPick ? (planPick.version === planVersion ? planPick.id : '') : isPlan(savedModel) ? savedModel.id : '';
   const planReady = session?.ready() && capabilities && session.view.entries?.some(entry => entry.slug === planId)
     && !capabilities.some(item => item.id === planId && !item.input?.includes('image'));
-  const currentResult = !review.blocked && testResult?.seq === draftSeqRef.current && (!oauth || testResult.accountVersion === account.view.version) && (!subscription || testResult.version === planVersion) ? testResult : null;
+  const currentResult = !review.blocked && testResult?.seq === draftSeqRef.current
+    && (!oauth || testResult.accountVersion === account.view.version)
+    && (!pi || step === 3 || testResult.piVersion === piAccount?.view.version)
+    && (!subscription || testResult.version === planVersion) ? testResult : null;
   const localMode = preset.id === 'local';
   const keyless = localMode && !localKeyed;
   const discovery = useDiscovery(step !== 2 ? null : localMode ? 'local' : 'catalog');
@@ -253,19 +265,19 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     baseUrl: localMode ? localBase(customBaseUrl) : preset.custom ? customBaseUrl : builtinBaseUrl || undefined };
   const binding = profiles && credentialBinding(targets, keyTarget);
   const targetMatchesSavedCredential = binding === 'matched';
-  const keyConflict = !subscription && !oauth && !keyless && !apiKey.trim() && binding === 'conflict';
+  const keyConflict = !pi && !subscription && !oauth && !keyless && !apiKey.trim() && binding === 'conflict';
   const hasSavedEnvKey = Boolean(savedKeyMap.get(effectiveApiKeyEnv));
-  const useEnvironment = catalogLoaded && profiles && !preset.custom && !subscription && !oauth && !apiKey.trim()
+  const useEnvironment = catalogLoaded && profiles && !preset.custom && !pi && !subscription && !oauth && !apiKey.trim()
     && canUseEnvironment(discovery, builtinCatalogProviders, keyTarget, binding);
   const currentKeySaved = hasSavedEnvKey && targetMatchesSavedCredential;
   const local = !oauth && isLocalEndpoint(preset.custom ? customBaseUrl : (builtinBaseUrl || preset.baseUrl));
-  const source = oauth ? 'deepseek' : subscription ? 'plan'
+  const source = pi ? pi.provider : oauth ? 'deepseek' : subscription ? 'plan'
     : localMode || preset.id === 'custom' ? preset.id : 'catalog';
   const providersOpen = source === 'catalog';
   const step2WaitingForSnapshots = !modelSnapshotsLoaded && (overview?.onboarding?.configExists || createdFiles.current);
   const step2Locked = Boolean(busy || step2WaitingForSnapshots);
   const modelLocked = keyConflict || review.blocked || step2Locked || fetchingRemoteModels || (subscription && !planReady) || (oauth && !oauthReady)
-    || account.view.busy || account.view.pending || account.view.fault === 'secrets';
+    || (pi && !piReady) || account.view.busy || account.view.pending || account.view.fault === 'secrets';
   const locked = Boolean(busy || fetchingRemoteModels);
   const hasExistingInstallation = Boolean(configSnap || overview?.onboarding?.configExists || createdFiles.current);
   const personaDraftUnsaved = step === 1 && personaEdited && (portrait !== undefined || customPersona !== personaSnap?.text);
@@ -316,9 +328,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     const openPlatformFeatured = Boolean(
       openPlatform && (raw.uiLanguage === 'zh' ? FEATURED_ORDER_ZH : FEATURED_ORDER_EN).includes(openPlatform.id),
     );
-    setSignIn(starter || isPlan(m) || isDeepSeekOAuth(m));
+    const savedPi = piForModel(m);
+    setSignIn(starter || isPlan(m) || isDeepSeekOAuth(m) || !!savedPi);
     pickPlan(null);
-    if (isPlan(m)) {
+    if (savedPi) {
+      setPresetId('pi:' + savedPi.provider);
+      setActiveApiKeyEnv(savedPi.apiKeyEnv);
+      setBuiltinBaseUrl('');
+      setModelId(m.id);
+    } else if (isPlan(m)) {
       const matched = builtinList.find(item => item.provider === 'openai') ?? toBuiltinPreset(initialBootstrap);
       setPresetId('openai');
       setActiveApiKeyEnv('OPENAI_API_KEY');
@@ -478,7 +496,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   }, [preset.apiKeyEnv, preset.defaultModel, step]);
 
   useEffect(() => {
-    if (step !== 2 || !modelSnapshotsLoaded || preset.custom) {
+    if (step !== 2 || !modelSnapshotsLoaded || preset.custom || pi) {
       setCapabilities(null);
       return;
     }
@@ -605,7 +623,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
     pickPlan(null);
     setPresetId(next.id);
     setLocalKeyed(next.id === 'local' && sameCredentialTarget(savedModel, next) && savedKeyMap.get(next.apiKeyEnv));
-    setModelId(next.defaultModel);
+    setModelId(next.pi && next.pi === piForModel(savedModel) ? savedModel.id : next.defaultModel);
     // Explicitly clear any preserved gateway URL and reset to the chosen preset's standard credential name.
     setBuiltinBaseUrl('');
     setCustomKeyEnvOverride('');
@@ -625,6 +643,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const selectSource = next => {
+    if (piProvider(next)) return handleSelectPreset('pi:' + next, true);
     if (next === 'deepseek') return handleSelectPreset('deepseek', true);
     if (next === 'plan') return handleSelectPreset('openai', true);
     if (next === 'catalog') return handleSelectPreset(featuredPresets.find(item => item.id !== 'deepseek')?.id ?? 'openai');
@@ -704,8 +723,12 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       throw new Error(t('Apply or undo the proxy change first.', '请先应用或撤销代理修改。'));
     }
     setErrorField('');
-    if (subscription) {
+    if (pi || subscription) {
       if (needsIndependentKey(configSnap?.raw, configSnap?.appModels)) throw new Error(independentKeyMessage());
+      if (pi) {
+        if (!piReady) throw new Error(t('Sign in and choose a vision model.', '请登录并选择视觉模型。'));
+        return;
+      }
       if (!planReady) throw new Error(t('Choose an available ChatGPT model.', '请选择可用的 ChatGPT 模型。'));
       return;
     }
@@ -713,6 +736,8 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (!oauthReady) throw new Error(t('Sign in and choose a vision model.', '请登录并选择视觉模型。'));
       return;
     }
+    const reserved = piCredential(effectiveApiKeyEnv);
+    if (reserved) throw new Error(t(`Use ${reserved.label} sign-in instead.`, `请使用 ${reserved.label} 登录。`));
     if (effectiveApiKeyEnv === DEEPSEEK_OAUTH) throw new Error(t('Use DeepSeek sign-in instead.', '请使用 DeepSeek 登录。'));
     if (effectiveApiKeyEnv === CHATGPT) throw new Error(t('Choose Sign in with ChatGPT to use a subscription.', '请选择「ChatGPT 登录」使用订阅。'));
     if (preset.custom && (!validEndpoint(customBaseUrl.trim()) || (localMode && !localBase(customBaseUrl)))) {
@@ -779,9 +804,10 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
   };
 
   const buildSelectedModelConfig = (existingModel = {}) => {
+    if (pi) return piModel(pi, modelId);
     if (oauth) return deepSeekModel(modelId);
     if (subscription) return planModel(planId, capabilities, existingModel);
-    if (isPlan(existingModel)) existingModel = {};
+    if (isPlan(existingModel) || piForModel(existingModel)) existingModel = {};
     const trimmedId = modelId.trim();
     if (!trimmedId) throw new Error(t('Please enter or select a vision-capable model ID.', '请选择或填写一个支持看图的模型 ID。'));
     const preserved = existingModel && typeof existingModel === 'object' ? { ...existingModel } : {};
@@ -949,11 +975,11 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const snapCfg = snaps.cfg;
       const snapSecrets = snaps.secrets;
       const model = buildSelectedModelConfig(snapCfg?.raw?.model);
-      const trimmedKey = subscription || oauth ? '' : apiKey.trim();
+      const trimmedKey = pi || subscription || oauth ? '' : apiKey.trim();
       const result = subscription
         ? await session.run('/api/test/model', { model, requireVision: true, configHash: snapCfg.hash, secretRevision: snapSecrets.revision }, planVersion)
         : await api('/api/test/model', {
-        method: 'POST', timeout: 65_000, sensitive: deepSeek,
+        method: 'POST', timeout: 65_000, sensitive: deepSeek || !!pi,
         body: {
           model,
           requireVision: true,
@@ -963,15 +989,15 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
         },
       });
       if (draftSeqRef.current !== reqSeq) return;
-      if (!result || result.error || result.ok === false || (subscription && result.billingMode !== 'subscription')) {
-        throw new Error((!subscription && !deepSeek && result?.error) || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
+      if (!result || result.error || result.ok === false || ((subscription || pi) && result.billingMode !== 'subscription')) {
+        throw new Error((!subscription && !pi && !deepSeek && result?.error) || t('The connection could not be confirmed.', '暂时无法确认连接结果。'));
       }
       if (localMode && result.vision !== 'accepted' && !result.visionProbed) {
         throw new Error(t('The image probe was not confirmed.', '未能确认图片视觉探测结果。'));
       }
       setTestResult({
         ok: true, vision: result.vision === 'accepted' || result.visionProbed, version: planVersion, accountVersion: account.view.version,
-        seq: reqSeq, secretRevision: trimmedKey ? null : snapSecrets?.revision, result,
+        seq: reqSeq, piVersion: piAccount?.view.version, secretRevision: trimmedKey ? null : snapSecrets?.revision, result,
       });
     } catch (err) {
       if (draftSeqRef.current !== reqSeq) return;
@@ -982,7 +1008,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const looksLikeNoVision = /image|vision|multimodal|不支持.*图|图片输入|image_url/i.test(detail);
       const error = err.category ? err : preset.custom && looksLikeNoVision
         ? t('This model appears to be text-only. Choose a vision-capable model.', '请选择支持看图的模型。') : detail;
-      setTestResult({ ok: false, seq: reqSeq, version: planVersion, accountVersion: account.view.version, secretRevision: null, error });
+      setTestResult({ ok: false, seq: reqSeq, version: planVersion, accountVersion: account.view.version, piVersion: piAccount?.view.version, secretRevision: null, error });
     }
   });
 
@@ -1004,7 +1030,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       if (!snapCfg?.raw) throw new Error(t('Configuration is not ready yet.', '配置文件尚未初始化完成。'));
 
       const model = buildSelectedModelConfig(snapCfg.raw.model);
-      const trimmedKey = subscription || oauth ? '' : apiKey.trim();
+      const trimmedKey = pi || subscription || oauth ? '' : apiKey.trim();
       if (localMode && !currentTest) {
         throw new Error(t(
           'Use Test connection to verify image input before saving this local model.',
@@ -1015,7 +1041,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       const saved = subscription
         ? await session.run('/api/onboarding/model', { model, hash: snapCfg.hash, secretRevision: snapSecrets.revision }, planVersion, 30_000)
         : await api('/api/onboarding/model', {
-        method: 'POST', timeout: 30_000, sensitive: deepSeek,
+        method: 'POST', timeout: 30_000, sensitive: deepSeek || !!pi,
         body: {
           model,
           hash: snapCfg.hash,
@@ -1136,6 +1162,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       queueMicrotask(() => document.getElementById('wizard-api-key')?.focus());
       return;
     }
+    if (action === 'auth' && pi) { document.querySelector('.pi-account button')?.focus(); return; }
     if (action === 'auth' && oauth) { document.querySelector('.deepseek-account button')?.focus(); return; }
     if (action === 'auth' && subscription) {
       document.querySelector('.chatgpt-panel .plan-status')?.focus();
@@ -1401,7 +1428,13 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
       <${DeepSeekPanel} session=${account} oauth=${oauth} disabled=${step2Locked || conflict}
         binding=${deepSeek && !oauth && !apiKey && profiles && walletTarget(keyTarget, targets, secretsSnap?.entries)}
         onUseKey=${() => handleSelectPreset('deepseek')} />
-      ${subscription ? html`
+      ${pi ? html`
+        <${PiPanel} account=${piAccount} id="wizard-model-id" value=${modelId} onChange=${handleModelIdChange} disabled=${step2Locked || dirtyProxy} />
+        ${piKey ? html`<div><button type="button" class="link small" disabled=${step2Locked} onClick=${() => handleSelectPreset(piKey.id)}>
+          ${t(`Use ${piKey.labelEn} API key`, `改用 ${piKey.labelZh} API Key`)}</button></div>` : null}
+        <p class="small muted">${t(`Tests and conversations use your ${pi.label} plan. The provider may receive messages, memories and images.`,
+          `测试和对话将使用 ${pi.label} 订阅额度。服务商可能收到消息、记忆和图片。`)}</p>
+      ` : subscription ? html`
         <${ChatGPTPanel} session=${session} disabled=${step2Locked} onRepair=${event => { event.preventDefault(); void handleSkip(false, true); }} />
         <div><button class="link small" type="button" disabled=${step2Locked} onClick=${() => handleSelectPreset('openai')}>
           ${t('Use OpenAI API key', '改用 OpenAI API Key')}</button></div>
@@ -1465,6 +1498,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
 
   const stepThree = () => {
     const model = configSnap?.raw?.model;
+    const planLabel = piForModel(model)?.label ?? (isPlan(model) ? 'ChatGPT' : null);
     const verified = currentTest?.ok && currentTest.vision && currentTest.secretRevision === secretsSnap?.revision;
     const running = overview.daemon?.running && overview.status?.ready;
     const externalService = overview.service === null && !overview.daemon?.running;
@@ -1496,7 +1530,7 @@ export function OnboardingWizard({ overview, refresh, onComplete, onSkip }) {
             void handleSkip(false, event.currentTarget.getAttribute('href'));
           }}>${t('Models & credentials → Embeddings', '模型与凭据 → 向量检索')}</a>${t('.', '」接入向量模型并开启。')}
         </p>` : null}
-        ${isPlan(model) ? html`<p class="meeting-privacy">${t('This model will use your ChatGPT plan after startup.', '启动后此模型将使用 ChatGPT 订阅额度。')}</p>` : !externalService && !local ? html`<p class="meeting-privacy">
+        ${planLabel ? html`<p class="meeting-privacy">${t(`This model will use your ${planLabel} plan after startup.`, `启动后此模型将使用 ${planLabel} 订阅额度。`)}</p>` : !externalService && !local ? html`<p class="meeting-privacy">
           <${Icon} name="shield" />${t('While running, this model may send context to the provider and incur charges, even between chats.',
             '运行时，模型可能在两次聊天之间调用在线服务，发送上下文并产生费用。')}
         </p>` : null}

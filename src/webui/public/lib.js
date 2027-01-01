@@ -67,7 +67,7 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       if (path === '/api/overview' && response.status === 423) error.desktopVault = data?.desktopVault;
       // Only the management status controls login and revision conflicts.
       // Never carry arbitrary OAuth response fields into the UI.
-      for (const key of ['category', 'errorCategory', 'upstreamStatus', 'requestTimedOut', 'target', 'billingMode', 'retryAt',
+      for (const key of ['category', 'errorCategory', 'upstreamStatus', 'requestTimedOut', 'target', 'billingMode', 'provider', 'retryAt',
         'quotaExceeded', 'hint', 'safeDetail', 'rawDetail', 'latencyMs', 'authOk', 'vision', 'toolCalling']) {
         if (data?.[key] !== undefined) error[key] = data[key];
       }

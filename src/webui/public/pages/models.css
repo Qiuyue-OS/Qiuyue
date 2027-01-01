@@ -157,7 +157,7 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
   .model-choice .choice { width: 100%; }
   .endpoint-choices button { flex-wrap: wrap; gap: var(--space-tight); }
   .endpoint-choices svg { display: none; }
-  .model-choices { gap: var(--space-compact); }
+  .model-choices { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-compact); }
   .model-choices button { padding: var(--space-control) var(--space-compact); font-size: var(--type-label); }
   .server-options { grid-template-columns: repeat(2, minmax(0,1fr)); }
   .server-options button:last-child { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--space-tight) var(--space-item); }
@@ -167,23 +167,24 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 }
 .model-editor .note { margin-bottom: var(--space-row); }
 
-/* DeepSeek account and balance, shared by the wizard and model roles. */
-.deepseek-panel, .deepseek-account, .deepseek-balance {
+/* Account sign-in shared by the wizard, model roles and evaluator. */
+.device-code { font-size: var(--type-lead); font-weight: 600; user-select: all; }
+.pi-panel, .pi-account, .deepseek-panel, .deepseek-account, .deepseek-balance {
   display: grid;
   min-width: 0;
   gap: var(--space-control);
   overflow-wrap: anywhere;
 }
-.model-editor .deepseek-panel { margin-block: var(--space-field); }
-.deepseek-account {
+.model-editor :is(.pi-panel, .deepseek-panel) { margin-block: var(--space-field); }
+.pi-account, .deepseek-account {
   padding: var(--space-item) var(--space-row);
   border: 1px solid var(--line);
   border-radius: var(--radius-card);
   background: var(--panel-2);
   font-size: var(--type-body);
 }
-.deepseek-account .note { margin: 0; }
-.deepseek-account button { min-height: 36px; max-width: 100%; white-space: normal; }
+:is(.pi-account, .deepseek-account) .note { margin: 0; }
+:is(.pi-account, .deepseek-account) button { min-height: 36px; max-width: 100%; white-space: normal; }
 .deepseek-currency {
   display: flex;
   align-items: baseline;
@@ -197,6 +198,6 @@ button.chatgpt-continue:hover:not(:disabled) { opacity: .86; }
 .deepseek-currency b { color: var(--text); font-weight: 600; }
 @media (max-width: 680px) {
   .deepseek-currency strong { width: 100%; }
-  .deepseek-account button { min-height: 40px; }
-  .meeting:has(.deepseek-panel) .wizard-foot, .content:has(.deepseek-panel) .savebar { position: relative; bottom: auto; }
+  :is(.pi-account, .deepseek-account) button { min-height: 40px; }
+  .meeting:has(.pi-panel, .deepseek-panel) .wizard-foot, .content:has(.pi-panel, .deepseek-panel) .savebar { position: relative; bottom: auto; }
 }

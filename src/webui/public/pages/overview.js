@@ -5,6 +5,7 @@ import { sourceKindLabel } from '../memory-modals.js';
 import { useCurrentLive } from './chronicle.js';
 import { ModelIssue } from '../model-feedback.js';
 import { CHATGPT } from '../setup-models.js';
+import { piCredential } from '../pi-providers.js';
 import { BACKUPS_ROUTE } from '../setup-flow.js';
 import { runtimeState } from '../runtime-state.js';
 import { useSection } from '../navigation.js';
@@ -145,15 +146,16 @@ function nextSetupTask({ onboarding: setup, config, daemon }, ready) {
     detail: config.error,
   };
   if (!setup.modelReady) {
-    if (setup.modelKeyEnv === CHATGPT && !setup.modelKeySet) return {
-      action: 'plan', icon: 'key', label: t('Check your ChatGPT sign-in', '检查 ChatGPT 登录状态'),
+    const account = piCredential(setup.modelKeyEnv)?.label ?? (setup.modelKeyEnv === CHATGPT ? 'ChatGPT' : null);
+    if (account && !setup.modelKeySet) return {
+      action: 'plan', icon: 'key', label: t(`Check your ${account} sign-in`, `检查 ${account} 登录状态`),
     };
     if (setup.modelConfigured && !setup.modelKeySet) return {
       action: 'key', icon: 'key', label: t('Add the model API key', '填写模型密钥'), hint: setup.modelKeyEnv,
     };
     if (!setup.modelConfigured) return {
       action: 'model', icon: 'models', label: t('Choose a vision model', '选择可看图的模型'),
-      hint: t('Enter the API key for your model.', '填写所选模型的 API 密钥。'),
+      hint: t('Sign in or enter the API key for your model.', '登录账号或填写所选模型的 API 密钥。'),
     };
     return {
       action: 'model', icon: 'models', label: t('Check your models', '检查模型设置'),
@@ -340,7 +342,7 @@ function TodayCosts({ budget }) {
     ${monthly != null ? html`<small>${t('Monthly est.', '月预估')} ${money(monthly, budget.currency)}</small>` : null}`;
   return html`<div class="today-costs small">
     <span>${t('API estimate today', '今日 API 预估')} ${amount(budget.apiCostToday, budget.projectedMonthlyCost)}</span>
-    <span>${t('ChatGPT plan · API equivalent today', '今日订阅 · API 等价估算')} ${amount(budget.subscriptionEquivalentToday, budget.projectedMonthlySubscriptionEquivalent)}</span>
+    <span>${t('Subscriptions · API equivalent today', '今日订阅 · API 等价估算')} ${amount(budget.subscriptionEquivalentToday, budget.projectedMonthlySubscriptionEquivalent)}</span>
     ${budget.unpricedCallsToday > 0 ? html`<a href="#/analytics/pricing/today">${t(`${budget.unpricedCallsToday} unpriced`, `${budget.unpricedCallsToday} 次未计价`)}</a>` : null}
   </div>`;
 }

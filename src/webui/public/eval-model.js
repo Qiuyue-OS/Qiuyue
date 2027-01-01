@@ -1,6 +1,8 @@
 import { Choice } from './choice.js';
 import { PlanModels, PlanStatus } from './chatgpt.js';
 import { useChatGPT } from './chatgpt-session.js';
+import { PiPanel, usePiAccounts } from './pi-login.js';
+import { piCredential, piForModel, piModel, piProviders } from './pi-providers.js';
 import { deepSeekModel, isDeepSeekOAuth, useDeepSeek } from './deepseek-session.js';
 import { credentialBinding, LOCAL_NO_AUTH, savedModelTargets } from './model-setup.js';
 import { CHATGPT, isPlan, planModel } from './setup-models.js';
@@ -11,7 +13,7 @@ const levelLabel = level => level ? t(level, levels[level] ?? level) : t('Model 
 export const evalThinking = level => t(`Thinking · ${levelLabel(level)}`, `思考强度 · ${levelLabel(level)}`);
 
 export function evalCredentialIssue(model, config, profiles, secrets) {
-  if (isPlan(model) || isDeepSeekOAuth(model) || model.apiKeyEnv === LOCAL_NO_AUTH) return;
+  if (isPlan(model) || isDeepSeekOAuth(model) || piForModel(model) || model.apiKeyEnv === LOCAL_NO_AUTH) return;
   if (credentialBinding(savedModelTargets(config, profiles), model) !== 'matched') {
     return t('Choose a saved provider with a matching credential.', '请选择已绑定匹配凭据的供应商。');
   }
@@ -84,7 +86,8 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
     config.compaction?.model && ['compaction', t('Compaction', '上下文压缩'), config.compaction.model],
     ['chatgpt', t('ChatGPT plan', 'ChatGPT 订阅'), { provider: 'openai', apiKeyEnv: CHATGPT, id: '' }],
     ['deepseek', t('DeepSeek sign-in', 'DeepSeek 登录'), deepSeekModel('')],
-    ...profiles.filter(item => !isPlan(item) && !isDeepSeekOAuth(item)).map(item =>
+    ...piProviders.map(pi => [pi.provider, t(`${pi.label} plan`, `${pi.label} 订阅`), piModel(pi, '')]),
+    ...profiles.filter(item => !isPlan(item) && !isDeepSeekOAuth(item) && !piCredential(item.apiKeyEnv)).map(item =>
       ['provider-' + item.id, t('Provider', '供应商') + ' · ' + item.name, fromProfile(item)]),
   ].filter(Boolean);
   const initial = override ? 'current' : role === 'review' && config.review?.model ? 'review' : 'main';
@@ -92,10 +95,12 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
   const [model, setModel] = useState(() => choices.find(([key]) => key === initial)[2]);
   const plan = isPlan(model);
   const deepSeek = isDeepSeekOAuth(model);
+  const pi = piForModel(model);
+  const piAccount = usePiAccounts(!review.blocked && pi).get(pi);
   const secretRevision = secrets.revision;
   const session = useChatGPT({ enabled: plan && !review.blocked, configHash, secretRevision, review, overview });
   const account = useDeepSeek({ enabled: deepSeek, configHash, secretRevision, review });
-  const provider = !plan && model.api ? null : model.provider;
+  const provider = pi || !plan && model.api ? null : model.provider;
   const catalog = useAsync(async signal => provider
     ? { provider, ...await api('/api/catalog?provider=' + encodeURIComponent(provider), { signal }) } : null, [provider]);
   const entries = catalog.data?.provider === provider ? catalog.data.models : undefined;
@@ -103,7 +108,8 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
   const allowed = !model.api && selected?.supportedThinkingLevels;
   const sampling = !plan && !deepSeek && ['openai-completions', 'openai-responses'].includes(model.api ?? selected?.api);
   const issue = evalCredentialIssue(model, config, profiles, secrets);
-  const available = plan ? entries && session?.ready() && session.view.entries?.some(entry => entry.slug === model.id)
+  const available = pi ? piAccount?.available(model.id)
+    : plan ? entries && session?.ready() && session.view.entries?.some(entry => entry.slug === model.id)
     : model.api || selected && (!deepSeek || account.ready());
   const checkAccount = plan ? session?.view.status && !session.ready()
     : deepSeek && (account.view.status || account.view.fault) && !account.ready();
@@ -114,6 +120,7 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
     setModel(choices.find(([id]) => id === key)[2]);
   };
   const changeId = id => {
+    if (pi) return setModel(piModel(pi, id));
     if (plan) return setModel(planModel(id, entries, model));
     const next = { ...model, id };
     if (!model.api && !entries.find(item => item.id === id)?.supportedThinkingLevels?.includes(next.thinkingLevel)) delete next.thinkingLevel;
@@ -124,7 +131,7 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
     footer=${html`
       <button type="button" class="ghost" onClick=${onClose}>${t('Cancel', '取消')}</button>
       <button type="button" class="primary" disabled=${!canApply}
-        onClick=${() => onApply({ ...model, id: model.id.trim() })}>${t('Use for evaluation', '用于评测')}</button>`}>
+        onClick=${() => onApply(pi ? piModel(pi, model.id) : { ...model, id: model.id.trim() })}>${t('Use for evaluation', '用于评测')}</button>`}>
     <p class="muted small">${t('These settings stay on this page and apply to both suites.', '仅在当前评测页生效，切换用例时保留选择。')}</p>
     <${RevisionNotice} review=${review} />
     <div class="field">
@@ -135,9 +142,10 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
       <${Choice} id="eval-model-source" mode="search" value=${source} onChange=${chooseSource}>
         ${choices.map(([key, label, item]) => html`<option key=${key} value=${key}>${label}${item.id ? ' · ' + item.provider + '/' + item.id : ''}</option>`)}
       <//>
-      ${!plan && !deepSeek ? html`<div class="field-help">${model.baseUrl || model.provider} · ${model.apiKeyEnv === LOCAL_NO_AUTH ? t('No key needed', '无需密钥') : model.apiKeyEnv}</div>` : null}
+      ${!pi && !plan && !deepSeek ? html`<div class="field-help">${model.baseUrl || model.provider} · ${model.apiKeyEnv === LOCAL_NO_AUTH ? t('No key needed', '无需密钥') : model.apiKeyEnv}</div>` : null}
     </div>
-    ${plan ? html`<${PlanStatus} session=${session} />
+    ${pi ? html`<${PiPanel} account=${piAccount} id="eval-model-id" value=${model.id} onChange=${changeId} />`
+      : plan ? html`<${PlanStatus} session=${session} />
       <${PlanModels} id="eval-model-id" session=${session} catalog=${entries} value=${model.id} onChange=${changeId} disabled=${!entries} />`
       : model.api ? html`<${EndpointModel} key=${source + ':' + review.version} model=${model} configHash=${configHash} secretRevision=${secretRevision}
           review=${review} disabled=${issue || review.blocked} onChange=${changeId} />`
@@ -146,10 +154,10 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
           <option value="" disabled>${t('Choose a model', '选择模型')}</option>
           ${entries?.map(item => html`<option key=${item.id} value=${item.id} disabled=${!item.input.includes('image')}>${item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}</option>`)}
         <//></div>`}
-    ${catalog.error ? html`<${Loading} state=${catalog} />` : null}
+    ${!pi && catalog.error ? html`<${Loading} state=${catalog} />` : null}
     ${checkAccount
       ? html`<a class="small" href="#/models">${t('Check sign-in and account access', '检查登录状态和账号权限')}</a>` : null}
-    <${EvalOptions} model=${model} setModel=${setModel} allowed=${allowed} sampling=${sampling} />
+    ${!pi ? html`<${EvalOptions} model=${model} setModel=${setModel} allowed=${allowed} sampling=${sampling} />` : null}
     ${error ? html`<div role="alert" class="note warn small">${error} ${issue ? html`<a href="#/models/credentials">${t('Credentials', '凭据')}</a>` : null}</div>` : null}
   <//>`;
 }

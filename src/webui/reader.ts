@@ -5,7 +5,8 @@ import { receiptReader } from '../store/receipts.js';
 import { readResourcePreview, resourceCollection } from '../store/resource-works.js';
 import type { AppResourceQuery } from '../app-sdk.js';
 import type { AppCollectionLink } from './app-contributions.js';
-import { CHATGPT, subscription } from '../oauth-store.js';
+import { subscription } from '../oauth-store.js';
+import { piAccount } from '../pi-accounts.js';
 import { createHash } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -1254,7 +1255,9 @@ export class LifeReader {
           if (view === 'overview' && recovered.has(stage ?? target)) continue;
           const latencyMs = stage && typeof data.latencyMs === 'number' && Number.isSafeInteger(data.latencyMs) && data.latencyMs >= 0
             ? data.latencyMs : undefined;
-          error = { at, source, target, stage, latencyMs, message: data.message, billingMode: model ? model.apiKeyEnv === CHATGPT ? 'subscription' : 'api' : undefined };
+          error = { at, source, target, stage, latencyMs, message: data.message,
+            billingMode: model ? subscription(model.apiKeyEnv).billingMode ?? 'api' : undefined,
+            provider: piAccount(model?.apiKeyEnv)?.provider };
         }
         if (view === 'overview') {
           const key = [source, error.stage, classifyError(error.message)].join('/');

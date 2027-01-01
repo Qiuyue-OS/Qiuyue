@@ -1,4 +1,5 @@
-import { CHATGPT, oauthFile, oauthStatus } from '../../oauth-store.js';
+import { CHATGPT, oauthFile, oauthStatus, readOAuth } from '../../oauth-store.js';
+import { piAccount } from '../../pi-accounts.js';
 import { Credentials } from '../../credentials.js';
 import { resolve } from 'node:path';
 import { galleryPath } from '../../apps/gallery/directory.js';
@@ -71,7 +72,12 @@ export function createInspection(currentReader: () => LifeReader) {
     const saved = reader.workingContext();
     const credentials = new Credentials({ file: config.credentialsFile });
     const serialized = JSON.stringify(config);
-    const authStatus = serialized.includes(CHATGPT) ? oauthStatus(oauthFile(config.credentialsFile)).status : '';
+    let authStatus = serialized.includes(CHATGPT) ? oauthStatus(oauthFile(config.credentialsFile)).status : '';
+    // Device logins can change independently of the ordinary credential revision.
+    if ([config.model, config.review?.model, config.compaction.model].some(model => piAccount(model?.apiKeyEnv))) {
+      const { pi } = readOAuth(oauthFile(config.credentialsFile));
+      if (pi) authStatus += JSON.stringify(pi, [...Object.keys(pi), 'generation', 'credential', 'availableModelIds']);
+    }
     const key = hash(serialized + credentials.revision + authStatus);
     if (inspected?.key !== key) inspected = { key, result: inspectConfig(config, credentials.get) };
     const result = inspected.result;

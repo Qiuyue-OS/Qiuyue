@@ -1,6 +1,7 @@
 import { decodeSecret, encodeSecret } from './vault.js';
 import { DEEPSEEK, deepSeekStore } from './deepseek-store.js';
 import { ISSUER, revokeSession } from './oauth-identity.js';
+import { piAccount, validatePiGrants, type PiGrants } from './pi-accounts.js';
 import { randomUUID } from 'node:crypto';
 import { closeSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -58,6 +59,7 @@ interface Document {
   version: 2;
   accounts: { [ACCOUNT]?: Account };
   saved: Account[];
+  pi?: PiGrants;
   setupId?: string;
   extAgentHostId?: string;
   generation?: string;
@@ -146,6 +148,7 @@ const validPath = (s: unknown) => s === '/auth/openai/callback' || s === '/auth/
 const nonempty = (s: unknown): s is string => typeof s === 'string' && !!s && !/[\s\0]/.test(s);
 
 function parseDocument(doc: any): Document {
+  if (doc?.pi !== undefined) validatePiGrants(doc.pi);
   if (!doc?.accounts || typeof doc.accounts !== 'object' || Array.isArray(doc.accounts)
     || Object.keys(doc.accounts).some(k => k !== ACCOUNT)
     || (doc.extAgentHostId !== undefined && !hostId(doc.extAgentHostId))) throw new Error();
@@ -309,7 +312,16 @@ export async function logout(file: string, accountId?: string) {
   };
 }
 
-export function credentialReady(name: string, credential: CredentialReader) {
+export function credentialReady(name: string, credential: CredentialReader, modelId?: string) {
+  const account = piAccount(name);
+  if (account) {
+    if (!credential.oauthFile) return false;
+    try {
+      const grant = readOAuth(credential.oauthFile).pi?.[account.provider]?.credential;
+      return !!grant && (!modelId || account.provider !== 'github-copilot'
+        || (Array.isArray(grant.availableModelIds) && grant.availableModelIds.includes(modelId)));
+    } catch { return false; }
+  }
   if (name === DEEPSEEK) {
     try { return deepSeekStore(credential).grant?.status === 'ok'; } catch { return false; }
   }
@@ -317,12 +329,17 @@ export function credentialReady(name: string, credential: CredentialReader) {
 }
 
 export function subscription(name?: string) {
-  return name === CHATGPT ? { billingMode: 'subscription' as const } : {};
+  return name === CHATGPT || piAccount(name) ? { billingMode: 'subscription' as const } : {};
 }
 
 export function oauthSecrets(file?: string) {
   if (file) try {
-    return registrations(readOAuth(file)).flatMap(a => [a.accessToken, a.refreshToken, a.pendingRefresh?.idToken, a.pendingRefresh?.accessToken].filter(nonempty));
+    const doc = readOAuth(file);
+    const values = registrations(doc).flatMap(a => [a.accessToken, a.refreshToken, a.pendingRefresh?.idToken, a.pendingRefresh?.accessToken].filter(nonempty));
+    for (const { credential } of Object.values(doc.pi ?? {})) {
+      if (credential) values.push(credential.access, credential.refresh);
+    }
+    return values;
   } catch { /* A file being repaired must not disable existing filters. */ }
   return [];
 }

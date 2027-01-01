@@ -3,6 +3,8 @@ import { DEEPSEEK, DeepSeekError } from '../deepseek-store.js';
 import { DeepSeekLogins, loopbackOrigin } from '../oauth-deepseek.js';
 import { CHATGPT } from '../oauth-store.js';
 import { OpenAILogins } from '../oauth-openai.js';
+import { piAccount } from '../pi-accounts.js';
+import { PiLogins } from '../pi-login.js';
 import { AccountScans } from './account-scans.js';
 import { CredentialConflictError, oauthProfile } from '../credentials.js';
 import { requireVaultForWrites } from '../vault.js';
@@ -195,6 +197,7 @@ export class WebUi {
   private readonly routes = new Routes();
   private readonly inspection = createInspection(() => this.reader);
   private readonly logins = new OpenAILogins();
+  private readonly piLogins = new PiLogins();
   private readonly deepSeek = new DeepSeekLogins();
   private deepSeekTarget() {
     // Never select the repair UI's default credential file on an invalid profile.
@@ -301,6 +304,7 @@ export class WebUi {
     this.deepSeek.clear();
     this.profile.chronicle.close();
     this.logins.clear();
+    this.piLogins.close();
     this.lifeAccess.clear();
     this.inspection.invalidate();
     this.clearSnapshotListing();
@@ -532,7 +536,7 @@ export class WebUi {
     registerReplay(routes, { replayDrafts: () => this.replayDrafts });
     registerConfig(routes, {
       files, current, paths, reader, providers, continuity, switchProfile, allKnownSecrets,
-      clearDeepSeek: () => this.deepSeek.clear(),
+      clearPendingLogins: () => { this.deepSeek.clear(); this.piLogins.close(); },
     });
     const persona = registerPersona(routes, {
       files, current, reader, paths, callDaemon, allKnownSecrets, continuity,
@@ -572,7 +576,7 @@ export class WebUi {
     });
     registerOAuth(routes, {
       files, providers, allKnownSecrets,
-      deepSeek: this.deepSeek, logins: this.logins, deepSeekTarget: () => this.deepSeekTarget(),
+      deepSeek: this.deepSeek, logins: this.logins, piLogins: this.piLogins, deepSeekTarget: () => this.deepSeekTarget(),
       oauthTarget: this.oauthTarget.bind(this), guardCallback: this.guardCallback.bind(this),
     });
     return clearSnapshotListing;
@@ -825,8 +829,14 @@ export class WebUi {
       let origin: string | undefined;
       const evalConfig = !body?.model && url.pathname === '/api/eval/run'
         ? this.current().config : undefined;
-      const accountModel = guards && (body?.model?.apiKeyEnv === DEEPSEEK || body?.provider?.apiKeyEnv === DEEPSEEK
-        || (evalConfig && modelUse(evalConfig, body?.role === 'review' ? 'review' : 'main').thinking.apiKeyEnv === DEEPSEEK));
+      const modelKey = evalConfig ? modelUse(evalConfig, body?.role === 'review' ? 'review' : 'main').thinking.apiKeyEnv : body?.model?.apiKeyEnv;
+      if (piAccount(modelKey) && ['/api/test/model', '/api/probe/model', '/api/eval/run'].includes(url.pathname)) {
+        if (body.apiKey !== undefined || body.useEnvironment === true) throw new HttpError(400, 'Omit the API key for account sign-in. / 账号登录时请勿提供 API 密钥。');
+        if (typeof body.configHash !== 'string') throw new HttpError(400, 'Reload the configuration. / 请重新加载配置。');
+        try { this.oauthTarget(true); }
+        catch { throw new HttpError(400, 'Restore the configuration before using this account. / 使用该账号前请先恢复配置。'); }
+      }
+      const accountModel = guards && (modelKey === DEEPSEEK || body?.provider?.apiKeyEnv === DEEPSEEK);
       if (accountModel || url.pathname.startsWith('/api/oauth/deepseek/') || url.pathname === '/api/deepseek/balance') {
         origin = loopbackOrigin(request.headers.host, request.socket.remoteAddress);
         if (request.headers.origin && request.headers.origin !== origin) throw new HttpError(403, 'Cross-site requests are refused.');
@@ -867,6 +877,7 @@ export class WebUi {
   async closeAsync() {
     this.profile.scans.clear();
     this.deepSeek.clear();
+    this.piLogins.close();
     this.profile.chronicle.close();
     this.snapshots.close();
     this.mirror.close();

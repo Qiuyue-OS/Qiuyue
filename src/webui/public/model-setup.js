@@ -1,6 +1,7 @@
 import { api, html, t, useAsync, useEffect, useMemo, useState } from './lib.js';
 import { Icon } from './icons.js';
 import { DEEPSEEK_OAUTH } from './deepseek-session.js';
+import { piCredential, piProvider, piProviders } from './pi-providers.js';
 import { CHATGPT, SPECIAL_CUSTOM_PRESETS, validEndpoint } from './setup-models.js';
 import { ModelIssue } from './model-feedback.js';
 
@@ -72,7 +73,7 @@ export function savedModelTargets(raw, profiles) {
 export function walletTarget(model, targets, entries) {
   const { apiKeyEnv, provider } = model;
   if (provider !== 'deepseek' || [LOCAL_NO_AUTH, CHATGPT, DEEPSEEK_OAUTH, 'QIUYUE_DSH_GRANT'].includes(apiKeyEnv)) return null;
-  if (!entries?.some(item => item.name === apiKeyEnv && item.set)) return null;
+  if (piCredential(apiKeyEnv) || !entries?.some(item => item.name === apiKeyEnv && item.set)) return null;
   if (credentialBinding(targets, model) !== 'matched') return null;
   const { api, baseUrl } = normalizedTarget(model);
   if (api !== 'openai-completions' || (baseUrl !== deepSeekApi && baseUrl !== deepSeekApi + '/v1')) return null;
@@ -157,7 +158,7 @@ function moveChoice(event) {
 // The editor can restore a previous endpoint draft when the parent is picked.
 // Selecting the manual form in the second row is always explicit.
 export function ModelChoices({ id, source, onSelect, disabled, available, children }) {
-  const connection = source === 'deepseek' || source === 'plan' ? source : 'endpoints';
+  const connection = source === 'deepseek' || source === 'plan' || piProvider(source) ? source : 'endpoints';
   const open = connection === 'endpoints';
   const routesId = id + '-routes';
   const select = value => () => {
@@ -169,6 +170,9 @@ export function ModelChoices({ id, source, onSelect, disabled, available, childr
         ${t('Sign in with DeepSeek', 'DeepSeek 登录')}</button>
       <button type="button" value="plan" disabled=${disabled} aria-pressed=${source === 'plan'} onClick=${select('plan')}>
         ${t('Sign in with ChatGPT', 'ChatGPT 登录')}</button>
+      ${piProviders.map(({ provider, label }) => html`
+        <button key=${provider} type="button" value=${provider} disabled=${disabled} aria-pressed=${source === provider} onClick=${select(provider)}>
+          ${t(`Sign in with ${label}`, `${label} 登录`)}</button>`)}
       <button type="button" value="endpoints" disabled=${disabled} aria-pressed=${open} aria-expanded=${open} aria-controls=${routesId}
         onClick=${select('endpoints')}>${t('Custom endpoint', '自定义接口')}</button>
     </div>

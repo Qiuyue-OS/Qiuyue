@@ -54,6 +54,8 @@ function accountFailure(error: unknown): FailureCategory | undefined {
   if (typeof detail?.message !== 'string') return;
   if (/content[_ -]?filter|content[_ -]?policy|safety[_ -]?(?:filter|block)/i.test([e?.code, e?.type, e?.message ?? error, detail.code, detail.type].join(' '))) return;
   const message = detail.message.trim();
+  // Pi reports refresh failures before inference. They cannot be caused by a waiting message.
+  if (/^OAuth refresh failed for [^.]+\. Sign in again\.$/.test(message)) return 'auth';
   if (/^(?:API key (?:is )?not valid(?:\. Please pass a valid API key)?|invalid API key|API key is invalid|invalid x-api-key)\.?$/i.test(message)) return 'auth';
   if (/^Your credit balance is too low to access the (?:[\w-]+ )?API\.?(?: Please go to Plans & Billing to upgrade or purchase credits\.)?$/i.test(message)) return 'quota_or_rate_limit';
 }

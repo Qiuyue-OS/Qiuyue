@@ -136,6 +136,10 @@ POST /api/oauth/deepseek/start operator 401 403 403
 POST /api/oauth/deepseek/cancel operator 401 403 403
 POST /api/oauth/deepseek/logout operator 401 403 403
 GET /api/deepseek/balance operator 401 403 403
+GET /api/oauth/pi/:provider/status operator 401 403 400
+POST /api/oauth/pi/:provider/start operator 401 403 403
+POST /api/oauth/pi/:provider/cancel operator 401 403 403
+POST /api/oauth/pi/:provider/logout operator 401 403 403
 GET /api/oauth/openai/status operator 401 403 200
 POST /api/oauth/openai/start operator 401 403 403
 POST /api/oauth/openai/complete operator 401 403 403

@@ -1,5 +1,6 @@
 import { DEEPSEEK, DeepSeekTurnInterrupted } from './deepseek-store.js';
 import { CHATGPT, credentialReady, subscription } from './oauth-store.js';
+import { piAccount } from './pi-accounts.js';
 import { SubscriptionPolicy } from './subscription.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
@@ -248,6 +249,7 @@ export class PiBrain implements Brain {
       },
     });
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
+    const account = use.thinking.apiKeyEnv === CHATGPT || use.thinking.apiKeyEnv === DEEPSEEK || piAccount(use.thinking.apiKeyEnv);
     const mergeUsers = shouldMergeConsecutiveUsers(use.thinking, model);
     const endsThought = (name: string, details?: unknown) => name === 'resume_rest' || tools.plugins.endsThought(name, details);
     this.agent = new Agent({
@@ -274,7 +276,7 @@ export class PiBrain implements Brain {
         });
       },
       // Resolve the subscription bearer only in the bound HTTP transport, never in Agent options.
-      getApiKey: () => [CHATGPT, DEEPSEEK].includes(use.thinking.apiKeyEnv) ? undefined : credential(use.thinking.apiKeyEnv), toolExecution: 'parallel', steeringMode: 'all',
+      getApiKey: () => account ? undefined : credential(use.thinking.apiKeyEnv), toolExecution: 'parallel', steeringMode: 'all',
       convertToLlm: messages => toModelMessages(messages, { mergeUsers }),
       // What a thought has loaded is declared from its next turn on; Pi writes the change into the transcript.
       prepareNextTurnWithContext: ({ context }) => ({ context: { ...context, tools: this.declaredTools() } }),
@@ -568,6 +570,7 @@ export class PiBrain implements Brain {
     const policy = purpose === 'thinking' ? this.policy : this.compactor.policy;
     const selected = modelUse(this.config, this.owner)[purpose];
     if (selected.apiKeyEnv === DEEPSEEK && !credentialReady(DEEPSEEK, this.credential)) return 'deepseek_login_required';
+    if (piAccount(selected.apiKeyEnv) && !credentialReady(selected.apiKeyEnv, this.credential, selected.id)) return 'pi_login_required';
     return policy.blocked(this.credential, selected);
   }
 
@@ -744,7 +747,10 @@ export class PiBrain implements Brain {
 
   private declaredTools(): AgentTool[] {
     const tools = this.tools.declared();
-    if (this.owner !== 'main' && ![CHATGPT, DEEPSEEK].includes(modelUse(this.config, this.owner).thinking.apiKeyEnv)) return tools;
+    if (this.owner !== 'main') {
+      const name = modelUse(this.config, this.owner).thinking.apiKeyEnv;
+      if (name !== DEEPSEEK && name !== CHATGPT && !piAccount(name)) return tools;
+    }
     return tools.map(tool => ({
       ...tool,
       execute: async (callId, ...args) => {
@@ -1062,7 +1068,7 @@ export class PiBrain implements Brain {
       const committed = outcome === 'interrupted' ? undefined : this.keepCompleted(generation);
       if (!committed) this.revert(rollback, generation);
       const session = run.requests.session;
-      if (session && !session.session) {
+      if (session?.deepSeekGeneration) {
         const pending = [...session.sentBatches].filter(id => !committed?.has(id));
         if (pending.length) {
           try { session.check(); } catch { throw new DeepSeekTurnInterrupted(run.runId, pending); }

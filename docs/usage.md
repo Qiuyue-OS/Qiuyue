@@ -5,7 +5,7 @@
 After the first-start steps in the [README](../README.md), use this manual to configure and administer **Qiuyue OS** ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)). Every `config.json` key is listed in the [configuration reference](configuration.md). To upgrade or roll back, see [Upgrading](upgrading.md).
 
 - [Models](#models)
-  - [Sign in with ChatGPT](#sign-in-with-chatgpt) · [Sign in with DeepSeek](#sign-in-with-deepseek) · [Custom endpoints](#custom-endpoints)
+  - [Sign in with ChatGPT](#sign-in-with-chatgpt) · [Sign in with DeepSeek](#sign-in-with-deepseek) · [GitHub Copilot, Grok and Kimi Code](#github-copilot-grok-and-kimi-code) · [Custom endpoints](#custom-endpoints)
   - [Audio, video, and documents](#audio-video-and-documents) · [Tools loaded on demand](#tools-loaded-on-demand)
   - [Inheritance and compaction](#inheritance-and-compaction) · [Image generation](#image-generation-appsdrawing)
 - [Memory](#memory)
@@ -31,7 +31,7 @@ After the first-start steps in the [README](../README.md), use this manual to co
 
 ## Models
 
-Under **Models & keys → Primary**, choose **Sign in with DeepSeek**, **Sign in with ChatGPT**, or **Custom endpoint**. A custom endpoint offers **Online services** (built-in providers), **Local models** (local servers), and **Custom** (your own URL and API format, or a saved provider). **Review** and **Compaction** show the same choices once you select **Configure independently**. Model changes normally take effect after a restart.
+Under **Models & keys → Primary**, sign in with DeepSeek, ChatGPT, GitHub Copilot, Grok or Kimi Code, or choose **Custom endpoint**. A custom endpoint offers **Online services** (built-in providers), **Local models** (local servers), and **Custom** (your own URL and API format, or a saved provider). **Review** and **Compaction** show the same choices once you select **Configure independently**. Model changes normally take effect after a restart.
 
 `model` runs everyday thinking and actions. Optional `review.model` and `compaction.model` accept the same complete model configuration. `model` and `review.model` must understand images. `compaction.model` may be text-only, in which case images are sent as text placeholders. All three share one persona, long-term memory, and continuing state.
 
@@ -77,6 +77,29 @@ Choose **Sign in with DeepSeek** under **Models & keys → Primary** (or under *
 - Sign-in happens on the management page or in the desktop app; there is no CLI command. The page must be open at a loopback address with a port, such as `http://127.0.0.1:8848`; from another machine, use an SSH tunnel. It does not work in [Docker deployments](#features-that-need-a-local-connection), so use a DeepSeek API key there.
 - Only built-in DeepSeek models at `https://api.deepseek.com` can use it, and the primary and review models need image input. The configuration holds `"apiKeyEnv": "DEEPSEEK_PLATFORM_OAUTH"`, and the token is saved with your other credentials.
 - **Switch account** signs in to another account. **Sign out** clears the local token and asks DeepSeek to revoke it. If the page says revocation is unconfirmed, you are still signed out on this machine. Sign in again when the page asks.
+
+### GitHub Copilot, Grok and Kimi Code
+
+Choose the provider’s sign-in option under **Models & keys**. **For GitHub Copilot, Pi may enable additional models in your GitHub account during sign-in.** Open the verification link on a trusted device, check the account and requested permissions, and enter or confirm the displayed code. Never share the code or approve one sent by someone else. Keep the page open until sign-in finishes, then choose an available model and save. If the code expires, start again.
+
+The CLI can wait for approval without a browser or a callback port on the host. Replace `github-copilot` with `xai` for Grok or `kimi-coding` for Kimi Code:
+
+```sh
+npm run dev -- auth github-copilot login --config config.json
+npm run dev -- auth github-copilot status --config config.json
+```
+
+Press Ctrl+C to cancel a pending login. `status` lists the account’s available built-in models when signed in. Signing in alone does not change your model. Use one of these configurations for `model`, `review.model` or `compaction.model`, replacing the example ID with one from `status`:
+
+| Account | Example model configuration |
+| --- | --- |
+| GitHub Copilot | `{ "provider": "github-copilot", "id": "claude-sonnet-4.6", "apiKeyEnv": "GITHUB_COPILOT_OAUTH" }` |
+| Grok | `{ "provider": "xai", "id": "grok-4.3", "apiKeyEnv": "XAI_OAUTH" }` |
+| Kimi Code | `{ "provider": "kimi-coding", "id": "k3", "apiKeyEnv": "KIMI_CODE_OAUTH" }` |
+
+These reserved names select an account, not an environment variable to populate. Use only the matching provider’s built-in models. Do not supply an API key, custom URL, protocol, headers or input capabilities. For **API billing** instead, choose the separate xAI or Kimi API key option under **Custom endpoint → Online services**. Sign-in uses the account’s plan and limits; subscription cost estimates are not invoices. Check the provider for actual usage and charges.
+
+Only a signed-in operator can manage these accounts in the WebUI. Protect `credentials.oauth.json` with the profile’s vault. Profiles sharing the credentials directory share sign-ins. App credential permissions do not grant access to these tokens; use separate credentials for Apps, embeddings and reranking. **Sign out** or `auth github-copilot logout` clears the local sign-in. To revoke access at the provider, remove the authorization in that account’s settings.
 
 ### Custom endpoints
 
@@ -311,6 +334,7 @@ Commands are written as `npm start -- <command> --config config.json`, which nee
 | `apps install <source...>` / `apps upgrade [ID\|all]` / `apps remove <ID>` | Install from first-party IDs, directories, `.tgz` archives, or Git URLs; upgrade; or remove code while keeping `data/apps/` and history |
 | `apps packages` | List installed packages (with integrity checks) and available first-party ones |
 | `auth openai login\|status\|logout` | [ChatGPT sign-in](#sign-in-with-chatgpt) |
+| `auth <github-copilot\|xai\|kimi-coding> login\|status\|logout` | [Device sign-in](#github-copilot-grok-and-kimi-code) |
 | `models [provider]` · `models probe` / `models eval` | List built-in models · [check a model](#custom-endpoints) |
 | `memory search <query>` / `memory show <ID>` | Search memories and notes, or inspect one with its sources |
 | `memory weaken\|retire\|restore <ID...>` · `memory correct <ID> <content>` | [Manage memories](#how-memories-fade) |

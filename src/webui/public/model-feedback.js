@@ -1,6 +1,7 @@
 import { getLang, html, money, t, time } from './lib.js';
 import { TechnicalDetails } from './technical-details.js';
 import { Estimate, UsageLink } from './chatgpt.js';
+import { piProvider } from './pi-providers.js';
 
 export function ModelCheck({ result }) {
   const vision = result.vision ?? (result.visionProbed ? 'accepted' : 'untested');
@@ -16,7 +17,7 @@ export function ModelCheck({ result }) {
   return html`<div role="status" class="note ok wizard-progress model-check">
     ${features.filter(Boolean).join(' · ')}
     <div>${result.billingMode === 'subscription'
-      ? result.estimatedCost != null ? html`<${Estimate} result=${result} />` : t('ChatGPT plan', 'ChatGPT 订阅额度')
+      ? result.estimatedCost != null ? html`<${Estimate} result=${result} />` : piProvider(result.provider)?.label ?? t('ChatGPT plan', 'ChatGPT 订阅额度')
       : result.estimatedCost != null ? t('API estimate', 'API 预估') + ' ' + money(result.estimatedCost, result.currency)
         : t('API · No cost estimate', 'API · 暂无费用估算')}</div>
   </div>`;
@@ -24,6 +25,8 @@ export function ModelCheck({ result }) {
 
 export function ModelIssue({ issue, desktop, onFix, onNavigate, recordGroup }) {
   const plan = issue.billingMode === 'subscription';
+  const pi = plan && piProvider(issue.provider);
+  const account = pi?.label ?? 'ChatGPT';
   const category = issue.quotaExceeded || issue.source === 'chatgpt_unavailable' && issue.retryAt
     ? 'quota_or_rate_limit' : issue.category ?? issue.errorCategory;
   const model = { review: 'review', compaction: 'compaction', recall: 'embedding' }[issue.target] ?? 'main';
@@ -45,7 +48,7 @@ export function ModelIssue({ issue, desktop, onFix, onNavigate, recordGroup }) {
   } else if (category === 'auth') {
     fix = 'auth';
     if (plan) {
-      if (!recordGroup) hint = t('Check your ChatGPT sign-in and model access.', '请检查 ChatGPT 登录状态和模型权限。');
+      if (!recordGroup) hint = t(`Check your ${account} sign-in and model access.`, `请检查 ${account} 登录状态和模型权限。`);
       label = t('Check sign-in', '检查登录');
     } else {
       link = '#/models/credentials';
@@ -53,8 +56,8 @@ export function ModelIssue({ issue, desktop, onFix, onNavigate, recordGroup }) {
     }
   } else if (category === 'quota_or_rate_limit') {
     if (plan && !recordGroup) hint = issue.quotaExceeded
-      ? t('ChatGPT plan limit reached.', '已达到 ChatGPT 订阅限额。')
-      : t('ChatGPT requests are temporarily limited.', 'ChatGPT 请求暂时受限。');
+      ? t(`${account} plan limit reached.`, `已达到 ${account} 订阅限额。`)
+      : t(`${account} requests are temporarily limited.`, `${account} 请求暂时受限。`);
     link = '#/analytics';
     label = t('View usage', '查看用量');
     fix = null;
@@ -71,7 +74,7 @@ export function ModelIssue({ issue, desktop, onFix, onNavigate, recordGroup }) {
     <div class="row wrap">${recordGroup && issue.safeDetail
       ? html`<${TechnicalDetails} group=${recordGroup} summary=${summary} fields=${[]}><div class="mono">${issue.safeDetail}</div><//>`
       : summary}
-      ${plan && category === 'quota_or_rate_limit' ? html`<${UsageLink} />`
+      ${plan && !pi && category === 'quota_or_rate_limit' ? html`<${UsageLink} />`
         : fix && onFix ? html`<button type="button" class="link small" onClick=${() => onFix(fix)}>${label}</button>`
           : html`<a href=${link} onClick=${onNavigate && (event => { event.preventDefault(); onNavigate(link); })}>${label}</a>`}
     </div>

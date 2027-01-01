@@ -3,6 +3,8 @@ import { useSection } from '../navigation.js';
 import { isPlan } from '../setup-models.js';
 import { PlanStatus, UsageLink } from '../chatgpt.js';
 import { useChatGPT } from '../chatgpt-session.js';
+import { PiPanel, usePiAccounts } from '../pi-login.js';
+import { piForModel, piModel, piProvider } from '../pi-providers.js';
 import { EvalModelDialog, evalCredentialIssue, evalThinking } from '../eval-model.js';
 import {
   ago, api, RevisionNotice, useRevisionReview, Badge, Card, confirmAction, duration, EmptyState, failed, formatBytes, fullDate, html, Loading, Modal, number, PageHeader, percent, StatTile, Tabs, t, time, toast, useAsync, useEffect, useLayoutEffect, useOperation, useRef, useState,
@@ -22,10 +24,12 @@ const categoryTone = cat => ({
   tools: 'warn',
 })[cat] ?? '';
 
-const evalSettings = entry => (entry.billingMode === 'subscription' ? ' · ' + t('ChatGPT plan', 'ChatGPT 订阅') : '')
+const evalSettings = entry => (entry.billingMode === 'subscription' ? ' · ' + (piProvider(entry.provider)?.label ?? t('ChatGPT plan', 'ChatGPT 订阅')) : '')
   + (entry.thinkingLevel ? ' · ' + evalThinking(entry.thinkingLevel) : '');
 
 function evalNotice(model, override) {
+  const pi = piForModel(model);
+  if (pi) return t(`Evaluation uses your ${pi.label} plan.`, `评测将使用 ${pi.label} 订阅额度。`);
   if (isPlan(model)) return t('Evaluation uses your ChatGPT plan.', '评测将使用 ChatGPT 订阅额度。');
   const target = override ? t('the selected model', '所选模型') : t('your configured model', '已配置的模型');
   return t(`Tests call ${target} and may incur charges. Chat messages are simulated. Reports stay local.`,
@@ -89,8 +93,10 @@ function EvalWorkbench({ overview, initialRole }) {
   const model = saved && (override ?? (role === 'review' ? saved.review?.model ?? saved.model : saved.model));
   const issue = override && model && evalCredentialIssue(override, saved, profiles.data.providers, secrets.data);
   const session = useChatGPT({ enabled: !review.blocked && isPlan(model) && !!secretRevision, secretRevision, review, configHash: config.data?.hash, scope: role, directory: false, overview });
+  const pi = piForModel(model);
+  const piAccount = usePiAccounts(!editing && !review.blocked && pi).get(pi);
   const current = useRef();
-  const version = JSON.stringify([role, override, config.data?.hash, secretRevision, review.version, session?.view.version]);
+  const version = JSON.stringify([role, override, config.data?.hash, secretRevision, review.version, session?.view.version, piAccount?.view.version]);
   current.current = version;
   useLayoutEffect(() => () => { current.current = null; }, []);
   const [activeId, setActiveId] = useState(null);
@@ -98,7 +104,7 @@ function EvalWorkbench({ overview, initialRole }) {
 
   const casesLoadedForRole = casesState.data?.role === role;
   const canRun = !running && !editing && !issue && !review.blocked && secretRevision && !config.loading && model
-    && (!isPlan(model) || session?.ready()) && casesLoadedForRole && selectedCases.length > 0;
+    && (!isPlan(model) || session?.ready()) && (!pi || piAccount?.available(model.id)) && casesLoadedForRole && selectedCases.length > 0;
   const allCases = casesLoadedForRole ? (casesState.data?.cases ?? []) : [];
   const entries = historyState.data?.entries ?? [];
 
@@ -134,7 +140,8 @@ function EvalWorkbench({ overview, initialRole }) {
       const id = crypto.getRandomValues(new Uint32Array(4)).join('-');
       setProgressId(id);
       const body = { role, caseIds: picked, configHash: config.data.hash, secretRevision, progressId: id };
-      if (override || session) body.model = model;
+      if (pi) body.model = piModel(pi, model.id);
+      else if (override || session) body.model = model;
       const { entry } = session ? await session.run('/api/eval/run', body, session.view.version, 0)
         : await api('/api/eval/run', { method: 'POST', sensitive: true, body });
       if (current.current !== version) return;
@@ -203,6 +210,8 @@ function EvalWorkbench({ overview, initialRole }) {
       ${editing && saved ? html`<${EvalModelDialog} config=${saved} configHash=${config.data.hash} profiles=${profiles.data.providers}
         secrets=${secrets.data} review=${review} overview=${overview} role=${role} override=${override}
         onApply=${next => { setOverride(next); setEditing(false); }} onClose=${() => setEditing(false)} />` : null}
+      ${!editing && pi ? html`<${PiPanel} account=${piAccount} disabled=${!!running} />
+        ${piAccount?.ready() && !piAccount.available(model.id) ? html`<div class="note warn small">${t('Choose an available vision model for this account.', '请选择当前账号可用的视觉模型。')}</div>` : null}` : null}
       ${session ? html`<${PlanStatus} session=${session} />
         <div class="row wrap"><a href="#/models">${t('Check ChatGPT account', '查看 ChatGPT 账号')}</a>
           ${!session.view.status?.quotaExceeded && !session.view.status?.retryAt ? html`<${UsageLink} />` : null}</div>` : null}

@@ -1,5 +1,6 @@
 import { API, DEEPSEEK, GRANT } from './deepseek-store.js';
 import { CHATGPT, RESOURCE } from './oauth-store.js';
+import { piAccount } from './pi-accounts.js';
 import {
   clampThinkingLevel,
   getSupportedThinkingLevels,
@@ -294,6 +295,11 @@ export function rejectCredentialHeaders(headers: unknown) {
 export function validateModelConfig(config: ModelConfig) {
   for (const field of ['id', 'provider', 'apiKeyEnv'] as const) if (typeof config[field] !== 'string' || !config[field].trim()) throw new Error(`model.${field} must not be empty.`);
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(config.apiKeyEnv)) throw new Error('model.apiKeyEnv must be a credential name.');
+  const account = piAccount(config.apiKeyEnv);
+  if (account && (config.provider !== account.provider || config.api !== undefined || config.baseUrl !== undefined
+    || config.headers !== undefined || config.input !== undefined || !builtinModels().getModel(account.provider, config.id))) {
+    throw new Error(`${account.label} sign-in requires a built-in ${account.provider} model without endpoint, header or input overrides.`);
+  }
   if (config.apiKeyEnv === LOCAL_NO_AUTH && config.api !== 'openai-completions') {
     throw new Error('Keyless models require a custom OpenAI-compatible chat completions endpoint.');
   }

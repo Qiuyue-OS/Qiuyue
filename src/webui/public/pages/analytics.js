@@ -5,8 +5,11 @@ import {
 } from '../lib.js';
 import { Icon } from '../icons.js';
 import { UsageLink, planLabel } from '../chatgpt.js';
+import { CHATGPT } from '../setup-models.js';
+import { piProvider } from '../pi-providers.js';
 
 const subscription = row => row.billingMode === 'subscription';
+const chatGPT = row => subscription(row) && (row.provider === 'openai' || row.apiKeyEnv === CHATGPT);
 const callsLabel = count => t(`${number(count)} ${count === 1 ? 'call' : 'calls'}`, `${number(count)} 次`);
 // Match the server's purpose buckets. The groups identify the billing paths
 // behind each bucket, but never replace its authoritative counts or amount.
@@ -19,18 +22,22 @@ function planCoverage(rows, summary = false) {
   if (!plans.length) return null;
   const priced = plans.some(row => Number.isFinite(row.estimatedCost));
   const unpriced = plans.some(row => row.estimatedCost === null);
+  const provider = plans[0].provider;
+  const single = plans.every(row => row.provider === provider);
+  const account = single && (piProvider(provider)?.label ?? (provider === 'openai' ? 'ChatGPT' : null));
+  const usage = account ? t(`${account} plan usage`, `${account} 订阅额度`) : t('Subscription usage', '订阅额度');
   if (!priced) return unpriced
-    ? t('ChatGPT plan usage excluded from the estimate. API-equivalent rates unavailable.', 'ChatGPT 订阅额度缺少 API 等价估算，未计入金额。')
-    : t('ChatGPT plan usage · Estimate breakdown unavailable', 'ChatGPT 订阅额度 · 暂无分项估算');
+    ? t(`${usage} excluded from the estimate. API-equivalent rates unavailable.`, `${usage}缺少 API 等价估算，未计入金额。`)
+    : t(`${usage} · Estimate breakdown unavailable`, `${usage} · 暂无分项估算`);
   const mixed = plans.length !== rows.length;
-  const label = !mixed ? planLabel() : summary
-    ? t('Combined estimates include ChatGPT plan usage at equivalent API rates.', '混合汇总含 ChatGPT 订阅额度的 API 等价估算。')
-    : t('Includes ChatGPT plan usage at API-equivalent rates', '含订阅额度的 API 等价估算');
+  const label = !mixed ? account ? planLabel(provider) : t('Subscriptions · API-equivalent estimate', '订阅额度 · API 等价估算') : summary
+    ? t(`Combined estimates include ${account ? usage : 'subscription usage'} at equivalent API rates.`, `混合汇总含${usage}的 API 等价估算。`)
+    : t(`Includes ${account ? usage : 'subscription usage'} at API-equivalent rates`, '含订阅额度的 API 等价估算');
   return unpriced ? label + t(' · Unpriced usage excluded', ' · 未计入缺价用量') : label;
 }
 
 function Billing({ row }) {
-  return subscription(row) ? html`<span class="plan-estimate">${planLabel()}</span>` : null;
+  return subscription(row) ? html`<span class="plan-estimate">${planLabel(row.provider)}</span>` : null;
 }
 
 const purposeName = purpose => ({
@@ -436,6 +443,8 @@ export function AnalyticsPage({ subtab, detail, overview } = {}) {
   const billingRows = modelGroups.length ? modelGroups : data?.topRequests ?? [];
   const coverage = planCoverage(billingRows, true);
   const withPlan = Boolean(coverage);
+  const activeChatGPT = overview?.context?.models?.uses?.some(chatGPT) || overview?.status?.billingMode === 'subscription'
+    && (overview.onboarding?.modelKeyEnv === CHATGPT || overview.status.provider === 'openai' || overview.status.model?.startsWith('openai/'));
   const mixed = withPlan && billingRows.some(row => !subscription(row));
   const observedModels = [...new Set(modelGroups.map(g => `${g.provider}/${g.model}`))];
   const modelColumns = [
@@ -454,7 +463,7 @@ export function AnalyticsPage({ subtab, detail, overview } = {}) {
         ${[['today', t('Today', '今天')], ['24h', t('24 hours', '24 小时')], ['7d', t('7 days', '7 天')], ['30d', t('30 days', '30 天')]].map(([id, label]) => html`
           <button type="button" class=${win === id ? 'active' : ''} aria-pressed=${win === id} onClick=${() => setWin(id)}>${label}</button>`)}
       </div>
-      ${!withPlan && (overview?.status?.billingMode === 'subscription' || overview?.context?.models?.uses?.some(subscription)) ? html`<${UsageLink} />` : null}
+      ${!withPlan && activeChatGPT ? html`<${UsageLink} />` : null}
       <button class="ghost" disabled=${usage.loading} onClick=${usage.reload}>${t('Refresh', '刷新')}</button>
     <//>
 
@@ -486,7 +495,7 @@ export function AnalyticsPage({ subtab, detail, overview } = {}) {
 
       ${withPlan ? html`<div class="row between wrap plan-summary">
         <strong>${coverage}</strong>
-        <${UsageLink} />
+        ${billingRows.some(chatGPT) ? html`<${UsageLink} />` : null}
       </div>` : null}
       <div class="stats">
         <${StatTile} label=${t('Total tokens', '总 Token 用量')} value=${compactNumber(data.totals.totalTokens)}

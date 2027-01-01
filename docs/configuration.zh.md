@@ -135,7 +135,7 @@
 | --- | --- | --- | --- |
 | `model.provider` | `"openai"` | 非空字符串 | 模型目录里的服务商名；自定义端点可以自己起名。 |
 | `model.id` | 必填 | 模型 ID | 要调用的模型。 |
-| `model.apiKeyEnv` | `"MODEL_API_KEY"` | 凭据名 | API 密钥。`OPENAI_CHATGPT_OAUTH` 和 `DEEPSEEK_PLATFORM_OAUTH` 表示使用[登录的账号](usage.zh.md#使用-chatgpt-登录)。`QIUYUE_LOCAL_NO_AUTH` 表示不用密钥，只能用于自定义 `openai-completions` 端点。 |
+| `model.apiKeyEnv` | `"MODEL_API_KEY"` | 凭据名 | API 密钥名，或账号登录保留名：`OPENAI_CHATGPT_OAUTH` 用于 [ChatGPT](usage.zh.md#使用-chatgpt-登录)，`DEEPSEEK_PLATFORM_OAUTH` 用于 [DeepSeek](usage.zh.md#使用-deepseek-登录)，`GITHUB_COPILOT_OAUTH`、`XAI_OAUTH`、`KIMI_CODE_OAUTH` 用于[设备码登录](usage.zh.md#github-copilotgrok-和-kimi-code)，仅限对应服务商的内置模型。`QIUYUE_LOCAL_NO_AUTH` 表示不用密钥，只能用于自定义 `openai-completions` 端点。 |
 | `model.api` | 不设置（用内置目录） | `openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai`、`google-interactions` | 自定义模型的接口协议。设置后必须同时填 `baseUrl`、`input`、`contextWindow`、`maxTokens`。 |
 | `model.baseUrl` | 取自目录 | HTTP/HTTPS 地址，不带账号密码、查询参数和片段 | 接口地址。 |
 | `model.baseModel` | 不设置 | 目录中的 `id` 或 `provider/id` | 和 `api` 一起用，指定从哪个目录模型继承元数据。 |
@@ -272,7 +272,7 @@
 
 ## `embedding`
 
-按语义回忆。配置步骤和阈值标定见[语义记忆](usage.zh.md#语义记忆-embedding)。这里不能使用 ChatGPT 或 DeepSeek 登录。
+按语义回忆。配置步骤和阈值标定见[语义记忆](usage.zh.md#语义记忆-embedding)。这里不能使用模型账号登录。
 
 | 配置项 | 默认值 | 取值 | 作用 |
 | --- | --- | --- | --- |

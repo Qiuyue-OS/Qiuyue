@@ -158,7 +158,7 @@ test('overview refresh keeps the selected wizard language through first initiali
     await until(() => !!root.querySelector('.preset-tile'));
     assert.equal(readFileSync(personaPath, 'utf8'), '我的人设\n');
     assert.deepEqual([...root.querySelectorAll('.model-choices button')].map(el => el.textContent!.trim()),
-      ['DeepSeek 登录', 'ChatGPT 登录', '自定义接口']);
+      ['DeepSeek 登录', 'ChatGPT 登录', 'GitHub Copilot 登录', 'Grok 登录', 'Kimi Code 登录', '自定义接口']);
     const routes = root.querySelector('#wizard-routes')!;
     assert.ok(routes.hasAttribute('hidden'));
     await click('自定义接口');

@@ -1,5 +1,6 @@
 import { DEEPSEEK, signIn } from '../../deepseek-store.js';
 import { CHATGPT, credentialReady } from '../../oauth-store.js';
+import { piAccount } from '../../pi-accounts.js';
 import { CredentialConflictError } from '../../credentials.js';
 import { existsSync } from 'node:fs';
 import { LOCAL_NO_AUTH, localModelBaseUrl } from '../../model-config.js';
@@ -12,7 +13,7 @@ import type { Routes } from './registry.js';
 import { HttpError, isPlainObject } from './http.js';
 import type { Services } from './context.js';
 import type { registerCredentials } from './credentials.js';
-import { requireModelSource } from './model-bindings.js';
+import { requireModelSource, requirePiModel } from './model-bindings.js';
 
 type OnboardingContext = Pick<Services, 'files' | 'providers' | 'invalidate' | 'callDaemon' | 'probeDaemon'> & {
   secrets: ReturnType<typeof registerCredentials>['secrets'];
@@ -61,6 +62,9 @@ export function registerOnboarding(routes: Routes, ctx: OnboardingContext) {
     } else if (keyName === DEEPSEEK) {
       if (body.apiKey !== undefined) throw new HttpError(400, 'Leave the API key out for DeepSeek login.');
       if (!credentialReady(keyName, creds.get)) throw signIn();
+    } else if (piAccount(keyName)) {
+      if (body.apiKey !== undefined) throw new HttpError(400, 'Omit the API key for account sign-in. / 账号登录时请勿提供 API 密钥。');
+      requirePiModel(creds, validated.model);
     } else if (keyName === CHATGPT) {
       if (apiKey || !credentialReady(keyName, creds.get)) throw new HttpError(400, 'Sign in with ChatGPT and leave the API key empty.');
     } else if (apiKey) {

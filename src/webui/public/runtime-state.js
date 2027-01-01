@@ -1,5 +1,6 @@
 import { appActivityLabel, t } from './lib.js';
 import { CHATGPT } from './setup-models.js';
+import { piCredential } from './pi-providers.js';
 import { DEEPSEEK_OAUTH } from './deepseek-session.js';
 
 // Health belongs to the daemon. A trace, a counter, or a clock ticking past
@@ -61,7 +62,7 @@ export function runtimeState(overview, live, stale = false) {
   const current = ready && liveConnected ? live.status ?? {} : {};
   const health = currentHealth(overview, live);
   const account = (current.billingMode ?? status?.billingMode) === 'subscription'
-    || [CHATGPT, DEEPSEEK_OAUTH].includes(overview.onboarding?.modelKeyEnv);
+    || [CHATGPT, DEEPSEEK_OAUTH].includes(overview.onboarding?.modelKeyEnv) || !!piCredential(overview.onboarding?.modelKeyEnv);
   const issue = attentionIssue(health, account);
   const paused = current.paused ?? status?.paused;
   const lifeEnabled = current.lifeEnabled ?? status?.lifeEnabled;

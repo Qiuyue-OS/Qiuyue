@@ -102,7 +102,7 @@ async function run(lang, width, theme, local) {
     const custom = page.locator('.model-choices').getByRole('button', { name: pick('Custom endpoint', '自定义接口'), exact: true });
     const routes = page.locator('#wizard-routes');
     await page.locator('.model-choices button:enabled').first().waitFor();
-    assert.equal(await page.locator('.model-choices button').count(), 3);
+    assert.equal(await page.locator('.model-choices button').count(), 6);
     await deepseek.click();
     assert.ok(await routes.isHidden());
     await button('Continue in browser ↗', '在浏览器中登录 ↗').waitFor();
@@ -220,7 +220,14 @@ async function run(lang, width, theme, local) {
     await inspect('editor-custom');
     await button('Enter a new credential name', '填写新凭据名称').click();
     assert.equal(await page.evaluate(() => document.activeElement.id), 'field-model.apiKeyEnv');
-    await custom.press('ArrowLeft');
+    await custom.focus();
+    for (const provider of ['kimi-coding', 'xai', 'github-copilot']) {
+      await page.keyboard.press('ArrowLeft');
+      await page.locator(`.model-choices button[value="${provider}"][aria-pressed=true]:focus`).waitFor();
+      await button('Get device code', '获取设备码').waitFor();
+      assert.equal(count(`/api/oauth/pi/${provider}/start`), 0);
+    }
+    await page.keyboard.press('ArrowLeft');
     await page.locator('.chatgpt-panel').waitFor();
     assert.equal(await plan.getAttribute('aria-pressed'), 'true');
     assert.ok(await endpoints.isHidden());

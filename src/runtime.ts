@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs';
 import { DeepSeekTurnInterrupted } from './deepseek-store.js';
-import { CHATGPT, oauthFile, oauthStatus } from './oauth-store.js';
+import { CHATGPT, oauthFile, oauthStatus, readOAuth } from './oauth-store.js';
+import { piAccount } from './pi-accounts.js';
 import { SubscriptionChanged, USAGE_URL } from './oauth-openai.js';
 import { loadConfig, type Config } from './config.js';
 import { Credentials } from './credentials.js';
@@ -345,7 +346,9 @@ export class LifeRuntime {
   private modelIdentity(model = this.config.model, credentials = this.recovery?.credentials) {
     try {
       const reader = credentials ?? new Credentials({ file: this.config.credentialsFile });
-      return digest([stableJson(model), reader.get(model.apiKeyEnv)]);
+      const account = piAccount(model.apiKeyEnv);
+      const identity = account ? readOAuth(reader.get.oauthFile!).pi?.[account.provider]?.generation : reader.get(model.apiKeyEnv);
+      return digest([stableJson(model), identity]);
     } catch { return digest([model, null]); }
   }
   /** While waiting for an operator, avoid parsing the full profile and persona on every tick. */

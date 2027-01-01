@@ -135,7 +135,7 @@ The main and review models must accept images. On a built-in catalog model (no `
 | --- | --- | --- | --- |
 | `model.provider` | `"openai"` | non-empty string | Provider name in the model catalog, or your own name for a custom endpoint. |
 | `model.id` | required | model ID | The model to call. |
-| `model.apiKeyEnv` | `"MODEL_API_KEY"` | credential name | API key. `OPENAI_CHATGPT_OAUTH` and `DEEPSEEK_PLATFORM_OAUTH` select a [signed-in account](usage.md#sign-in-with-chatgpt). `QIUYUE_LOCAL_NO_AUTH` means no key, for custom `openai-completions` endpoints only. |
+| `model.apiKeyEnv` | `"MODEL_API_KEY"` | credential name | API key, or a reserved sign-in name: `OPENAI_CHATGPT_OAUTH` for [ChatGPT](usage.md#sign-in-with-chatgpt), `DEEPSEEK_PLATFORM_OAUTH` for [DeepSeek](usage.md#sign-in-with-deepseek), or `GITHUB_COPILOT_OAUTH`, `XAI_OAUTH`, `KIMI_CODE_OAUTH` for [device sign-in](usage.md#github-copilot-grok-and-kimi-code) with the matching built-in provider only. `QIUYUE_LOCAL_NO_AUTH` means no key, for custom `openai-completions` endpoints only. |
 | `model.api` | unset (use the built-in catalog) | `openai-completions`, `openai-responses`, `anthropic-messages`, `google-generative-ai`, `google-interactions` | Wire protocol of a custom model. Setting it requires `baseUrl`, `input`, `contextWindow` and `maxTokens`. |
 | `model.baseUrl` | from the catalog | HTTP/HTTPS URL without credentials, query or fragment | API address. |
 | `model.baseModel` | unset | catalog `id` or `provider/id` | With `api`, the catalog model whose metadata is inherited. |
@@ -272,7 +272,7 @@ Budgets for habits, practices, impressions and chat record reads.
 
 ## `embedding`
 
-Recall by meaning. See [semantic memory](usage.md#semantic-memory-embedding) for setup and calibration. ChatGPT and DeepSeek sign-ins cannot be used here.
+Recall by meaning. See [semantic memory](usage.md#semantic-memory-embedding) for setup and calibration. Model account sign-ins cannot be used here.
 
 | Key | Default | Values | Meaning |
 | --- | --- | --- | --- |

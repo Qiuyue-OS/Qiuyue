@@ -3,6 +3,7 @@ import { ui } from './ui-language.js';
 import { DEEPSEEK } from './deepseek-store.js';
 import { streamDeepSeek } from './deepseek-stream.js';
 import { CHATGPT } from './oauth-store.js';
+import { piAccount, piRequest } from './pi-login.js';
 import type { SubscriptionOptions } from './subscription.js';
 import { streamSubscription } from './subscription-responses.js';
 import { environmentCredential, type CredentialReader } from './credentials.js';
@@ -167,8 +168,9 @@ function withIdleTimeout(send: ModelStream, ms: number | null = DEFAULT_MODEL_ID
 export function createModelBackend(config: ModelConfig, credential: CredentialReader = environmentCredential, resolveOptions?: { requireVision?: boolean; modelIdleTimeoutMs?: number | null } & SubscriptionOptions) {
   const model = resolveModel(config, resolveOptions);
   const deepSeek = config.apiKeyEnv === DEEPSEEK;
+  const account = piAccount(config.apiKeyEnv);
   const api = deepSeek ? 'anthropic-messages' : config.api;
-  const models = api ? createModels() : builtinModels();
+  const models = api || account ? createModels() : builtinModels();
   if (api) models.setProvider(createProvider({
     id: config.provider, baseUrl: model.baseUrl, models: [model],
     auth: { apiKey: { name: config.apiKeyEnv, async resolve({ credential: supplied }) { const apiKey = supplied?.key ?? credential(config.apiKeyEnv); return apiKey ? { auth: { apiKey } } : undefined; } } },
@@ -181,8 +183,8 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
     // Pi selects ChatGPT request shaping from a non-sk key. Only the pinned fetch sends a real bearer.
     const oauth = config.apiKeyEnv === CHATGPT;
     const keyless = config.apiKeyEnv === LOCAL_NO_AUTH;
-    const apiKey = deepSeek ? 'deepseek-oauth' : oauth ? 'chatgpt-oauth' : keyless ? 'unused' : options?.apiKey ?? credential(config.apiKeyEnv);
-    if (!apiKey) throw new Error(`Missing credential ${config.apiKeyEnv}.`);
+    const apiKey = account ? undefined : deepSeek ? 'deepseek-oauth' : oauth ? 'chatgpt-oauth' : keyless ? 'unused' : options?.apiKey ?? credential(config.apiKeyEnv);
+    if (!account && !apiKey) throw new Error(`Missing credential ${config.apiKeyEnv}.`);
     // Some adapters add a reasoning budget to maxTokens. Keep reasoning inside the caller's total reserve.
     const capped = options?.maxTokens === undefined ? target : { ...target, maxTokens: Math.min(options.maxTokens, target.maxTokens) };
     let reasoning = options?.reasoning;
@@ -215,10 +217,16 @@ export function createModelBackend(config: ModelConfig, credential: CredentialRe
       ...(samplingParams ? { samplingParams } : {}),
       ...(thinkingBudgets ? { thinkingBudgets } : {}),
     };
-    if (!oauth && !deepSeek) return models.streamSimple(capped, context, request);
+    if (!oauth && !deepSeek && !account) return models.streamSimple(capped, context, request);
     if (target.provider !== model.provider || target.api !== model.api || target.baseUrl !== model.baseUrl || target.id !== model.id) {
+      if (account) throw new Error(`${account.label} requires the configured subscription model.`);
       if (deepSeek) throw new Error('DeepSeek requires the configured Messages model.');
       throw new Error('ChatGPT requires the configured OpenAI Responses model.');
+    }
+    if (account) {
+      const { piSession, ...piOptions } = request;
+      const { models: signedIn, send } = piRequest(credential, account, model.id, resolveOptions?.piSession ?? piSession, options?.fetch);
+      return signedIn.streamSimple(capped, context, { ...piOptions, fetch: send });
     }
     const { subscriptionSession, deepSeekGeneration, onDeepSeekDispatch, onSubscriptionRefused, nativeCompaction, ...piOptions } = request;
     if (deepSeek) return streamDeepSeek(credential, model, resolveOptions?.deepSeekGeneration ?? deepSeekGeneration, piOptions,

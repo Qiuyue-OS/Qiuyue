@@ -1,6 +1,7 @@
 import { API, DEEPSEEK, GRANT, unavailable } from '../deepseek-store.js';
 import { deepSeekCatalog } from '../deepseek-http.js';
-import { CHATGPT, RESOURCE, subscription } from '../oauth-store.js';
+import { CHATGPT, RESOURCE, oauthSecrets, subscription } from '../oauth-store.js';
+import { piAccount } from '../pi-accounts.js';
 import { subscriptionHttpError } from '../oauth-response.js';
 import { bindSubscription } from '../subscription.js';
 import { checkCredentialName, environmentCredential, type CredentialReader } from '../credentials.js';
@@ -18,7 +19,7 @@ import { EmbeddingClient } from '../embedding.js';
 import { ChatRerankClient } from '../recall-rerank.js';
 import { createSearchReranker } from '../search-rerank.js';
 import { hash } from './files.js';
-import { subscriptionEstimate, type PricingConfig } from './workbench.js';
+import { subscriptionEstimate, type PricingConfig, type SubscriptionEstimate } from './workbench.js';
 import { appModelEndpoint, firstCredentialName, trimCredentialName } from './public/credential-target.js';
 import { RED_PNG_BASE64 } from '../probe.js';
 import { scrubDiagnosticText } from './diagnostics.js';
@@ -57,6 +58,7 @@ function checkProfile(profile: ProviderProfile) {
   try { url = new URL(profile.baseUrl); } catch { /* reported below */ }
   if (!url || !['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) throw new Error(`${profile.name}: the base URL must be HTTP/HTTPS without credentials, query parameters, or a fragment.`);
   checkCredentialName(profile.apiKeyEnv);
+  if (piAccount(profile.apiKeyEnv)) throw new Error('Account sign-in requires a built-in model. / 账号登录只能使用内置模型。');
   if (profile.apiKeyEnv === GRANT || (profile.apiKeyEnv === DEEPSEEK
     && !((profile.api === 'anthropic-messages' && profile.baseUrl === API + '/anthropic')
       || (profile.api === 'openai-completions' && profile.baseUrl === API)))) throw new Error('Select the official DeepSeek endpoint.');
@@ -77,7 +79,7 @@ export class ProviderProfiles {
     for (const item of appContributions(raw, this.configDir).appModels) {
       if (item.model.protocol !== 'openai-compatible') continue;
       const { explicitBinding, baseUrl, apiKeyEnv } = appModelEndpoint(raw, item);
-      if (explicitBinding && ![LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(apiKeyEnv)) {
+      if (explicitBinding && !piAccount(apiKeyEnv) && ![LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(apiKeyEnv)) {
         yield { provider: item.role, api: 'openai-completions', baseUrl, apiKeyEnv };
       }
     }
@@ -117,7 +119,7 @@ export class ProviderProfiles {
 
   /** Caller hints can narrow a saved destination. They never establish one. */
   walletBinding(raw: Record<string, any>, key: string, query: URLSearchParams) {
-    if ([LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(key)) return false;
+    if (piAccount(key) || [LOCAL_NO_AUTH, CHATGPT, DEEPSEEK, GRANT].includes(key)) return false;
     try {
       const saved = this.uniqueBinding(raw, key);
       return !!saved && saved.api === 'openai-completions' && (saved.baseUrl === API || saved.baseUrl === API + '/v1')
@@ -143,7 +145,7 @@ export class ProviderProfiles {
     const add = (name: string, api: ProviderProfile['api'], baseUrl: unknown, apiKeyEnv: unknown, compat?: Record<string, unknown>) => {
       const urlText = typeof baseUrl === 'string' ? baseUrl.trim() : '';
       const envName = trimCredentialName(apiKeyEnv);
-      if (!urlText || !envName) return;
+      if (!urlText || !envName || piAccount(envName)) return;
       const key = `${new URL(urlText).href.replace(/\/+$/, '')}|${api}|${envName}`;
       // Stable until saved, so an edit made from one listing still finds its entry.
       if (!seen.has(key)) seen.set(key, { id: `seed-${hash(key).slice(0, 12)}`, name, api, baseUrl: urlText, apiKeyEnv: envName, ...(compat ? { compat } : {}) });
@@ -349,14 +351,17 @@ export async function testModel(
     }
   }
   const text = probeTools ? 'OK' : reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
-  const estimate: Partial<ReturnType<typeof subscriptionEstimate>> = config.apiKeyEnv === CHATGPT
-    ? subscriptionEstimate(options.pricing, model.provider, model.id, reply.usage, reply.usage.cost.total) : {};
+  const account = piAccount(config.apiKeyEnv);
+  const billingMode = subscription(config.apiKeyEnv).billingMode ?? 'api';
+  const estimate: SubscriptionEstimate | undefined = billingMode === 'subscription'
+    ? subscriptionEstimate(options.pricing, model.provider, model.id, reply.usage, reply.usage.cost.total) : undefined;
   const toolCall = probeTools || reply.content.some(block => block.type === 'toolCall' && block.name === 'probe_ok');
   const ms = Date.now() - started;
   return {
-    billingMode: config.apiKeyEnv === CHATGPT ? 'subscription' : 'api', ...estimate,
+    billingMode, ...(account && { provider: account.provider }), ...estimate,
     ok: true, ms, latencyMs: ms, authOk: true, upstreamStatus: httpStatus ?? null,
-    text: scrubDiagnosticText(text, config.apiKeyEnv === LOCAL_NO_AUTH ? [] : [credential(config.apiKeyEnv) ?? '']).slice(0, 500),
+    text: scrubDiagnosticText(text, account ? oauthSecrets(credential.oauthFile)
+      : config.apiKeyEnv === LOCAL_NO_AUTH ? [] : [credential(config.apiKeyEnv) ?? '']).slice(0, 500),
     stopReason: reply.stopReason, usage: reply.usage, visionProbed: shouldProbeImage, ...(probeTools && { toolsProbed: true }),
     vision: shouldProbeImage ? 'accepted' : 'untested',
     toolCalling: !shouldProbeImage ? 'untested' : toolCall ? 'verified' : 'unconfirmed',

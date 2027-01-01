@@ -146,7 +146,7 @@ export async function probeModel(config: ModelConfig, options: ProbeOptions = {}
     const signal = callOpts.signal ?? AbortSignal.timeout(timeoutMs);
     lastSignal = signal;
     if (session) await session.wait(signal);
-    const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision, subscriptionSession: session?.session, deepSeekGeneration: session?.deepSeekGeneration });
+    const { model, stream } = createModelBackend(effectiveConfig, credential, { requireVision, subscriptionSession: session?.session, deepSeekGeneration: session?.deepSeekGeneration, piSession: session?.piSession });
     const started = Date.now();
     const reply = await stream(model, context, {
       maxRetries: 0,

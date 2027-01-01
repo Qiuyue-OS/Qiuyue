@@ -147,7 +147,7 @@ test('overview separates today and projected costs, including zero, unpriced cal
   assert.match(root.querySelector('.overview-metrics strong')!.textContent!, /7.*3 left/);
   const cols = [...root.querySelectorAll('.today-costs > span')];
   assert.match(cols[0]!.textContent!, /API estimate today.*\$0.00.*\$12.00/);
-  assert.match(cols[1]!.textContent!, /ChatGPT plan.*\$2.00/);
+  assert.match(cols[1]!.textContent!, /Subscriptions · API equivalent today.*\$2.00/);
   assert.ok(!cols[1]!.querySelector('small'));
   assert.match(root.querySelector('.today-costs')!.textContent!, /1 unpriced/);
   assert.deepEqual([...root.querySelectorAll('.overview-metrics a, .today-costs a')].map(a => a.getAttribute('href')), [

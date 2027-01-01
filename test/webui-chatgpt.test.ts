@@ -422,6 +422,132 @@ test('wizard isolates unsaved API keys, uses display labels in order and saves t
   assert.equal(calls.filter(c => c.path === modelTest).length, 1);
 });
 
+const piDirectory = { status: 'signed_in', models: [
+  { id: 'account-image', name: 'Plan Vision', input: ['text', 'image'] },
+  { id: 'account-text', name: 'Plan Text', input: ['text'] },
+] };
+
+test('Copilot onboarding cancels a device code, ignores its late poll and sends only the new account model', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const base = '/api/oauth/pi/github-copilot/';
+  const late = deferred<any>();
+  let attempts = 0;
+  const { show, mount, click, select, window, calls, update, writes, opens } = dom(t, (path, body) => {
+    if (path === base + 'status') return { status: 'signed_out', models: [] };
+    if (path === base + 'start') return { sessionId: `attempt-${++attempts}`, userCode: 'ABCD-1234',
+      verificationUri: 'https://github.com/login/device', expiresAt: Date.now() + 60_000 };
+    if (path === base + 'status?sessionId=attempt-1') return late.promise;
+    if (path === base + 'status?sessionId=attempt-2') return piDirectory;
+    if (path === base + 'cancel') return { status: 'cancelled', models: [] };
+    if (path === modelTest) return { ...estimate, provider: 'github-copilot', vision: 'accepted' };
+    if (path === '/api/onboarding/model') return { config: { raw: { model: body.model }, hash: 'next' }, secrets: { entries: [], revision: 's' } };
+  });
+  await show(html`<${OnboardingWizard} overview=${{ lang: 'en', onboarding: { configExists: true, modelReady: false } }} />`);
+  const key = mount.querySelector<HTMLInputElement>('#wizard-api-key')!;
+  await update(() => { key.value = 'fixture-key'; key.dispatchEvent(new window.Event('input')); });
+  await click('Sign in with GitHub Copilot');
+  assert.match(mount.textContent!, /Pi may enable models in your GitHub Copilot settings/);
+  assert.equal(mount.querySelector('#wizard-api-key'), null);
+  assert.ok(!calls.some(c => c.path === base + 'start'));
+  await click('Get device code');
+  assert.equal(mount.querySelector('.device-code')!.textContent, 'ABCD-1234');
+  const link = mount.querySelector<HTMLAnchorElement>('.pi-panel a')!;
+  assert.equal(link.getAttribute('href'), 'https://github.com/login/device');
+  await update(() => link.click());
+  assert.equal(opens(), 1);
+  await update(() => t.mock.timers.tick(2000));
+  await click('Cancel sign-in');
+  assert.deepEqual(calls.find(c => c.path === base + 'cancel')!.body, { sessionId: 'attempt-1' });
+  assert.doesNotMatch(mount.innerHTML, /ABCD-1234|attempt-1/);
+  await click('Get device code');
+  await update(() => late.resolve(piDirectory));
+  assert.equal(mount.querySelector('#wizard-model-id'), null);
+  await update(() => t.mock.timers.tick(2000));
+  assert.ok(mount.querySelector('#wizard-model-id option[value="account-text"][disabled]'));
+  await select('#wizard-model-id', 'account-image');
+  await click('Test connection');
+  assert.match(mount.querySelector('.model-check')!.textContent!, /GitHub Copilot plan/);
+  await click('Save & continue');
+  const model = { provider: 'github-copilot', id: 'account-image', apiKeyEnv: 'GITHUB_COPILOT_OAUTH' };
+  assert.deepEqual(calls.find(c => c.path === modelTest)!.body, { model, requireVision: true, configHash: 'h', secretRevision: 's' });
+  assert.deepEqual(calls.find(c => c.path === '/api/onboarding/model')!.body, { model, hash: 'h', secretRevision: 's' });
+  assert.ok(!calls.some(c => c.path === directory || c.path === '/api/catalog?provider=github-copilot'));
+  assert.doesNotMatch(JSON.stringify(calls) + writes.join(), /fixture-key|ABCD-1234/);
+});
+
+test('the Grok login and xAI API-key draft stay separate across tests, quota errors and sign-out', async t => {
+  const base = '/api/oauth/pi/xai/';
+  const model = { provider: 'xai', id: 'api-image', apiKeyEnv: 'XAI_API_KEY' };
+  const { show, mount, click, source, select, calls } = dom(t, path => {
+    if (path === '/api/config') return { raw: { model }, hash: 'h' };
+    if (path === '/api/catalog?provider=xai') return { models: [{ id: model.id, input: ['image'] }] };
+    if (path === base + 'status') return piDirectory;
+    if (path === base + 'logout') return { status: 'signed_out', models: [] };
+    if (path === modelTest) return Response.json({ billingMode: 'subscription', provider: 'xai', category: 'quota_or_rate_limit' }, { status: 400 });
+  });
+  await show(html`<${ModelsPage} />`);
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, model.apiKeyEnv);
+  assert.ok(!calls.some(c => c.path === base + 'status'));
+  await source('xai');
+  assert.equal(mount.querySelector('#model-models-key'), null);
+  await select('#model-models-id', 'account-image');
+  await click('Send a test request');
+  assert.deepEqual(calls.find(c => c.path === modelTest)!.body,
+    { model: { provider: 'xai', id: 'account-image', apiKeyEnv: 'XAI_OAUTH' }, requireVision: true, configHash: 'h', secretRevision: 's' });
+  assert.match(mount.querySelector('.model-issue')!.textContent!, /Grok requests/);
+  assert.doesNotMatch(mount.querySelector('.model-issue')!.textContent!, /ChatGPT/);
+  await click('Sign out');
+  assert.equal(mount.querySelector('#model-models-id'), null);
+  assert.ok(mount.querySelector<HTMLButtonElement>('.model-editor .card-head .primary')!.disabled);
+  await source('endpoints');
+  assert.equal(mount.querySelector<HTMLInputElement>('#model-models-key')!.value, model.apiKeyEnv);
+  assert.equal(mount.querySelector<HTMLSelectElement>('#model-models-id')!.value, model.id);
+});
+
+test('a saved Kimi Code subscription offers text-only models for compaction but not review', async t => {
+  const model = { provider: 'kimi-coding', id: 'account-image', apiKeyEnv: 'KIMI_CODE_OAUTH' };
+  const raw = { model, review: { model }, compaction: { model } };
+  const { show, mount, select, click, calls } = dom(t, path => {
+    if (path === '/api/config') return { raw, hash: 'h' };
+    if (path === '/api/oauth/pi/kimi-coding/status') return piDirectory;
+    if (path === '/api/probe/model') return { ok: true, billingMode: 'subscription', provider: model.provider, checks: {} };
+  });
+  await show(html`<${ModelsPage} subtab="review" />`);
+  // The saved model starts a second request after the configuration arrives.
+  await act(async () => { await setImmediate(); });
+  assert.ok(mount.querySelector('#review-model-models-id option[value="account-text"][disabled]'));
+  await show(html`<${ModelsPage} subtab="compaction" />`);
+  assert.ok(mount.querySelector('#compaction-model-models-id option[value="account-text"]:not([disabled])'));
+  await select('#compaction-model-models-id', 'account-text');
+  await click('Probe capabilities');
+  assert.deepEqual(calls.find(c => c.path === '/api/probe/model')!.body,
+    { model: { ...model, id: 'account-text' }, requireVision: false, configHash: 'h', secretRevision: 's' });
+  assert.ok(!calls.some(c => c.path === '/api/catalog?provider=kimi-coding'));
+});
+
+test('Kimi Code evaluation lists only account models and never submits a gateway or key', async t => {
+  const { show, mount, calls, click, select, document } = dom(t, path => {
+    if (path === '/api/oauth/pi/kimi-coding/status') return piDirectory;
+    if (path === '/api/eval/history') return { entries: [] };
+    if (path === '/api/eval/cases?role=main') return { role: 'main', cases: [{ id: 'main-case' }] };
+    if (path === '/api/eval/run') return { entry: { runId: 'one', passed: 1, total: 1, score: 1 } };
+  });
+  await show(html`<${WorkbenchPage} overview=${{}} live=${{}} subtab="eval" />`);
+  await click('Choose model');
+  await select('#eval-model-source', 'kimi-coding');
+  assert.ok(document.querySelector('#eval-model-id option[value="account-text"][disabled]'));
+  await select('#eval-model-id', 'account-image');
+  await click('Use for evaluation');
+  assert.match(mount.textContent!, /uses your Kimi Code plan/);
+  await click('Run 1');
+  const run = calls.find(c => c.path === '/api/eval/run')!.body;
+  assert.deepEqual(run.model, { provider: 'kimi-coding', id: 'account-image', apiKeyEnv: 'KIMI_CODE_OAUTH' });
+  assert.equal(run.configHash, 'h');
+  assert.equal(run.secretRevision, 's');
+  assert.ok(!('apiKey' in run));
+  assert.ok(!calls.some(c => c.path === directory || c.path === '/api/catalog?provider=kimi-coding'));
+});
+
 test('the primary editor restores both menu levels and the gateway after a plan selection', async t => {
   const model = { provider: 'gateway', api: 'openai-responses', baseUrl: 'https://gateway.example/v1',
     id: 'vision', apiKeyEnv: 'GATEWAY_KEY', input: ['text', 'image'], contextWindow: 131072, maxTokens: 32768 };
@@ -431,7 +557,7 @@ test('the primary editor restores both menu levels and the gateway after a plan 
   await show(html`<${ModelsPage} />`);
   const editor = mount.querySelector('.model-editor')!;
   const choices = (selector: string) => [...editor.querySelectorAll(selector)].map(button => button.getAttribute('value'));
-  assert.deepEqual(choices('.model-choices button'), ['deepseek', 'plan', 'endpoints']);
+  assert.deepEqual(choices('.model-choices button'), ['deepseek', 'plan', 'github-copilot', 'xai', 'kimi-coding', 'endpoints']);
   assert.deepEqual(choices('.endpoint-choices button'), ['catalog', 'local', 'custom']);
   const selected = () => choices('.model-choice button[aria-pressed=true]');
   assert.deepEqual(selected(), ['endpoints', 'custom']);
@@ -609,6 +735,22 @@ test('mixed billing keeps both rows, one authoritative purpose total and both da
   data = { ...data, modelGroups: data.modelGroups!.map(({ billingMode, ...row }) => row) };
   await click('Refresh');
   assert.doesNotMatch(mount.textContent!, /API-equivalent/);
+});
+
+test('Grok subscription usage is not attributed or linked to ChatGPT, even alongside API calls', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'grok-usage-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const database = join(dir, 'usage.db');
+  const now = Date.UTC(2026, 11, 28, 9);
+  seedMixedUsage(database, now);
+  const data = new LifeReader(database).modelUsage(now, { pricing: mixedPricing, window: '7d' });
+  for (const row of [...data.modelGroups, ...data.topRequests]) if (row.billingMode) row.provider = 'xai';
+  const { show, mount } = dom(t, path => path.startsWith('/api/model-usage') ? data : mixedPricing);
+  const overview = { status: { billingMode: 'subscription', model: 'xai/account-image' }, onboarding: { modelKeyEnv: 'XAI_OAUTH' } };
+  await show(html`<${AnalyticsPage} overview=${overview} />`);
+  assert.match(mount.querySelector('.plan-summary')!.textContent!, /include Grok plan usage/);
+  assert.match(mount.querySelector('td .plan-estimate')!.textContent!, /Grok plan/);
+  assert.doesNotMatch(mount.textContent!, /ChatGPT/);
 });
 
 test('model usage preserves missing, zero and tiny subscription estimates, including non-USD totals', async t => {

@@ -1,4 +1,5 @@
 import { appModelEndpoint, CREDENTIAL_ENV_RE } from './credential-target.js';
+import { piCredential } from './pi-providers.js';
 
 export const CHATGPT = 'OPENAI_CHATGPT_OAUTH';
 export const planProvider = {
@@ -24,10 +25,11 @@ export function planModel(id, catalog, previous, requireVision = true) {
 
 export function needsIndependentKey(raw, appModels = []) {
   const embedding = raw?.embedding;
-  return [embedding, embedding?.rerank, embedding?.searchRerank].some(item => item?.enabled && isPlan(item))
+  const subscription = item => isPlan(item) || piCredential(item?.apiKeyEnv);
+  return [embedding, embedding?.rerank, embedding?.searchRerank].some(item => item?.enabled && subscription(item))
     || appModels.some(item => {
       const target = appModelEndpoint(raw, item);
-      return target.enabled && isPlan(target);
+      return target.enabled && subscription(target);
     });
 }
 

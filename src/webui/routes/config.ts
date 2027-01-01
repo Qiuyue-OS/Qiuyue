@@ -20,7 +20,7 @@ import { LifeReader } from '../reader.js';
 import type { Routes } from './registry.js';
 import { HttpError } from './http.js';
 import { type Services, identityName } from './context.js';
-import { accountSource, bindingConflict, requireRevision } from './model-bindings.js';
+import { accountSource, bindingConflict, requirePiModel, requireRevision } from './model-bindings.js';
 
 function checkPaidRoles(previous: Config | undefined, candidate: Config, credentials: Credentials, revision: unknown) {
   const roles = (c: Config) => (['main', 'review'] as const).flatMap(owner => {
@@ -28,19 +28,23 @@ function checkPaidRoles(previous: Config | undefined, candidate: Config, credent
     return [{ model: use.thinking, source: use.thinkingSource }, { model: use.compaction, source: use.compactionSource }];
   });
   const old = previous && roles(previous);
+  // Several roles can inherit one model. Validate each newly selected account only once per snapshot.
+  const checked = new Set<Config['model']>();
   for (const [i, role] of roles(candidate).entries()) {
     const name = role.model.apiKeyEnv;
-    if (name === LOCAL_NO_AUTH || (!accountSource(name) && !credentials.get(name))) continue;
+    if (checked.has(role.model) || name === LOCAL_NO_AUTH || (!accountSource(name) && !credentials.get(name))) continue;
     if (previous?.credentialsFile === candidate.credentialsFile && isDeepStrictEqual(role, old?.[i])) continue;
     requireRevision(credentials, revision);
     if (name === DEEPSEEK && !credentialReady(name, credentials.get)) throw signIn();
+    requirePiModel(credentials, role.model);
+    checked.add(role.model);
   }
 }
 
 type ConfigContext = Pick<Services,
   'files' | 'current' | 'paths' | 'reader' | 'providers' | 'continuity' | 'switchProfile' | 'allKnownSecrets'
 > & {
-  clearDeepSeek(): void;
+  clearPendingLogins(): void;
 };
 
 export function registerConfig(routes: Routes, ctx: ConfigContext) {
@@ -111,7 +115,7 @@ export function registerConfig(routes: Routes, ctx: ConfigContext) {
       const reader = sameConfigPath(candidate.database, ctx.paths().database) ? ctx.reader() : new LifeReader(candidate.database);
       const context = ctx.continuity(candidate, reader);
       const config = ctx.files.saveConfig(body.raw, baseHash);
-      if (previous?.credentialsFile !== config.credentialsFile) ctx.clearDeepSeek();
+      if (previous?.credentialsFile !== config.credentialsFile) ctx.clearPendingLogins();
       return { config, context };
     });
     // Return the same safe settings as GET, with the hash of this write.

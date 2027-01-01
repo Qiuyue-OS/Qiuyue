@@ -5,7 +5,7 @@
 完成 [README](../README.zh.md) 中的首次启动后，用本手册配置和管理**秋月 OS**（[ADR-0034](adr/0034-digital-life-operating-system-architecture.md)）。`config.json` 的全部配置项见[配置参考](configuration.zh.md)，升级和回退见[升级指南](upgrading.zh.md)。
 
 - [模型](#模型)
-  - [使用 ChatGPT 登录](#使用-chatgpt-登录) · [使用 DeepSeek 登录](#使用-deepseek-登录) · [自定义端点](#自定义端点)
+  - [使用 ChatGPT 登录](#使用-chatgpt-登录) · [使用 DeepSeek 登录](#使用-deepseek-登录) · [GitHub Copilot、Grok 和 Kimi Code](#github-copilotgrok-和-kimi-code) · [自定义端点](#自定义端点)
   - [音频、视频与文档](#音频视频与文档) · [按需加载工具](#按需加载工具)
   - [继承与压缩](#继承与压缩) · [图像生成](#图像生成-appsdrawing)
 - [记忆](#记忆)
@@ -31,7 +31,7 @@
 
 ## 模型
 
-在**模型与凭据 → 主模型**中选择 **DeepSeek 登录**、**ChatGPT 登录**或**自定义接口**。选「自定义接口」后，可以用**其他在线服务**（内置供应商）、**本地模型**（本地服务），或第二行的**自定义接口**（自己填地址和接口格式，也可以从已保存的供应商填入）。**记忆复盘**和**上下文压缩**勾选**独立配置**后，提供同样的选项。模型修改一般在重启后生效。
+在**模型与凭据 → 主模型**中用 DeepSeek、ChatGPT、GitHub Copilot、Grok 或 Kimi Code 登录，或选择**自定义接口**。选「自定义接口」后，可以用**其他在线服务**（内置供应商）、**本地模型**（本地服务），或第二行的**自定义接口**（自己填地址和接口格式，也可以从已保存的供应商填入）。**记忆复盘**和**上下文压缩**勾选**独立配置**后，提供同样的选项。模型修改一般在重启后生效。
 
 `model` 负责日常思考与行动。可选的 `review.model` 和 `compaction.model` 接受同样的完整模型配置。`model` 和 `review.model` 须支持图片输入；`compaction.model` 可以是纯文本模型，这时图片会换成文字占位发给它。三者共享同一人格、长期记忆和持续状态。
 
@@ -77,6 +77,29 @@ CLI 会先监听 `127.0.0.1:1455` 再打开浏览器。端口被占用时，加 
 - 只能在管理页或桌面端登录，没有对应的 CLI 命令。页面须用带端口的回环地址打开，例如 `http://127.0.0.1:8848`；从其他机器访问请用 SSH 隧道。[Docker 部署](#需要本机连接的功能)无法登录，请改用 DeepSeek API Key。
 - 仅限 `https://api.deepseek.com` 上的内置 DeepSeek 模型，主模型和复盘模型须支持图片。配置中写入 `"apiKeyEnv": "DEEPSEEK_PLATFORM_OAUTH"`，令牌与其他凭据保存在一起。
 - **切换账号**可登录另一个账号。**退出登录**会清除本地令牌，并请 DeepSeek 撤销授权；如果页面提示撤销尚未确认，本机仍已退出。页面要求重新登录时，照做即可。
+
+### GitHub Copilot、Grok 和 Kimi Code
+
+在**模型与凭据**中选择相应的登录方式。**登录 GitHub Copilot 时，Pi 可能会在你的 GitHub 账号中启用更多模型。** 用可信设备打开验证链接，核对账号和申请的权限，输入或确认页面显示的设备码。不要分享设备码，也不要确认别人发来的码。保持管理页打开，登录完成后选择可用模型并保存。设备码过期后请重新发起登录。
+
+也可用命令行等待授权，运行命令的机器不需要浏览器，也不用转发回调端口。登录 Grok 时把 `github-copilot` 换成 `xai`，登录 Kimi Code 时换成 `kimi-coding`：
+
+```sh
+npm run dev -- auth github-copilot login --config config.json
+npm run dev -- auth github-copilot status --config config.json
+```
+
+等待期间按 Ctrl+C 取消。登录后，`status` 会列出账号可用的内置模型。登录本身不会切换模型。配置 `model`、`review.model` 或 `compaction.model` 时，任选下列一项，把示例 ID 换成 `status` 列出的模型 ID：
+
+| 账号 | 模型配置示例 |
+| --- | --- |
+| GitHub Copilot | `{ "provider": "github-copilot", "id": "claude-sonnet-4.6", "apiKeyEnv": "GITHUB_COPILOT_OAUTH" }` |
+| Grok | `{ "provider": "xai", "id": "grok-4.3", "apiKeyEnv": "XAI_OAUTH" }` |
+| Kimi Code | `{ "provider": "kimi-coding", "id": "k3", "apiKeyEnv": "KIMI_CODE_OAUTH" }` |
+
+这些保留名表示使用登录的账号，不用设置同名环境变量。只能使用对应服务商的内置模型，不要填写 API 密钥、自定义地址、接口协议、请求头或输入能力。若要按 **API 用量计费**，请在**自定义接口 → 其他在线服务**中单独选择 xAI 或 Kimi 的 API Key 方式。账号登录使用对应套餐和额度；订阅费用估算不是账单，实际用量和费用以服务商为准。
+
+只有已登录的操作者能在管理页管理这些账号。请用凭据保险库保护 `credentials.oauth.json`。共用凭据目录的配置也共用登录状态。应用的凭据权限不包含这些令牌，应用、向量化和重排须另配凭据。**退出登录**或执行 `auth github-copilot logout` 可清除本地登录状态。如需撤销服务商端的授权，请到对应账号设置中移除授权。
 
 ### 自定义端点
 
@@ -311,6 +334,7 @@ TA 在 `schedule_activity` 中设置 `rest: true`，就会暂缓空闲唤醒和�
 | `apps install <来源...>` / `apps upgrade [ID\|all]` / `apps remove <ID>` | 从官方包 ID、目录、`.tgz` 压缩包或 Git 地址安装；升级；卸载代码并保留 `data/apps/` 和历史记录 |
 | `apps packages` | 查看已安装应用包（含完整性校验）和可安装的官方包 |
 | `auth openai login\|status\|logout` | [ChatGPT 登录](#使用-chatgpt-登录) |
+| `auth <github-copilot\|xai\|kimi-coding> login\|status\|logout` | [设备码登录](#github-copilotgrok-和-kimi-code) |
 | `models [provider]` · `models probe` / `models eval` | 列出内置模型 · [检查模型](#自定义端点) |
 | `memory search <查询>` / `memory show <ID>` | 搜索记忆和笔记，或查看某条及其来源 |
 | `memory weaken\|retire\|restore <ID...>` · `memory correct <ID> <内容>` | [管理记忆](#记忆如何淡忘) |

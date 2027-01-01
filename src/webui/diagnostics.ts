@@ -1,4 +1,5 @@
 import { classifyError, upstreamStatus } from '../failure-policy.js';
+import { piProvider } from '../pi-accounts.js';
 import { release } from 'node:os';
 import type { Config } from '../config.js';
 import { errorText } from '../domain.js';
@@ -102,6 +103,7 @@ interface ErrorContext {
   stage?: RecallStage;
   latencyMs?: number;
   billingMode?: 'api' | 'subscription';
+  provider?: string;
   retryAt?: number;
   quotaExceeded?: boolean;
 }
@@ -119,6 +121,11 @@ const failures = {
 
 function issueHint(context: ErrorContext, category: ErrorCategory, timedOut: boolean, status: number | null) {
   const { target, stage, quotaExceeded, billingMode } = context;
+  const pi = piProvider(context.provider);
+  if (pi && category === 'auth') return {
+    en: `Check your ${pi.label} sign-in and model permissions.`,
+    zh: `请检查 ${pi.label} 登录状态和模型访问权限。`,
+  };
   if ((target === 'model' || target === 'models') && !timedOut) return hints[category];
   if (target === 'main' && quotaExceeded !== undefined) return quotaExceeded
     ? { en: 'ChatGPT plan limit reached.', zh: '已达到 ChatGPT 订阅限额。' }
@@ -146,6 +153,7 @@ export function diagnoseError(error: unknown, secrets: readonly string[], contex
   return {
     errorCategory, category: errorCategory, upstreamStatus: status, requestTimedOut,
     target: context.target, stage: context.stage, latencyMs: context.latencyMs, billingMode: context.billingMode ?? null,
+    ...(context.provider && { provider: context.provider }),
     retryAt: Number.isSafeInteger(retryAt) ? retryAt : null, quotaExceeded: context.quotaExceeded ?? null,
     hint, rawDetail, safeDetail: rawDetail,
   };

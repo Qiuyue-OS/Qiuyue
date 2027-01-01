@@ -2,6 +2,7 @@
 // Apps declare `traits.credential` in their manifest.
 
 import { firstCredentialName, isCredentialRequired, resolveAppCredential, trimCredentialName } from '@qiuyue-os/app-sdk/credential';
+import { piProviders } from './pi-providers.js';
 
 export { firstCredentialName, trimCredentialName };
 export const CREDENTIAL_ENV_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -44,7 +45,8 @@ export function searchRerankFormat(api) {
   return api === 'standard' ? 'flat' : api === 'dashscope' ? 'nested' : api;
 }
 
-const reservedModelKeys = new Set(['OPENAI_CHATGPT_OAUTH', 'DEEPSEEK_PLATFORM_OAUTH', 'QIUYUE_DSH_GRANT', 'QIUYUE_LOCAL_NO_AUTH']);
+const reservedModelKeys = new Set(['OPENAI_CHATGPT_OAUTH', 'DEEPSEEK_PLATFORM_OAUTH', 'QIUYUE_DSH_GRANT', 'QIUYUE_LOCAL_NO_AUTH',
+  ...piProviders.map(item => item.apiKeyEnv)]);
 
 // Bindings are validated against top-level schema fields during manifest discovery.
 // The same resolution drives the editor, saved provider targets and credential-use checks.

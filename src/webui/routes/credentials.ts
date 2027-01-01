@@ -1,5 +1,6 @@
 import { setupEnvironmentKeys } from '../providers.js';
 import { CHATGPT } from '../../oauth-store.js';
+import { piAccount } from '../../pi-accounts.js';
 import { readHeader } from '../../vault.js';
 import { CredentialConflictError, appCredentialReferences, declaredFallbackCredentialNames, coreCredentialFields, explicitAppCredentialNames } from '../../credentials.js';
 import { createConfigAppRegistry } from '../../config.js';
@@ -102,7 +103,8 @@ export function registerCredentials(routes: Routes, ctx: CredentialsContext) {
       file: credentials.paths.file,
       vaultProvider: readHeader(credentials.paths.file)?.provider,
       revision: credentials.revision,
-      entries: credentials.list([...displayNames]).filter(item => (item.name !== CHATGPT && item.name !== LOCAL_NO_AUTH || item.source === 'file') && !hidden.has(item.name)).map(item => ({
+      entries: credentials.list([...displayNames]).filter(item => (item.source === 'file'
+        || item.name !== CHATGPT && item.name !== LOCAL_NO_AUTH && !piAccount(item.name)) && !hidden.has(item.name)).map(item => ({
         ...item,
         usedBy: [...new Set(usedBy.get(item.name) ?? [])],
         appRefs: refsByName.get(item.name) ?? [],

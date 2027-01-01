@@ -3,9 +3,12 @@ import type { ModelConfig } from './model-config.js';
 import type { NativeCheckpoint } from './context.js';
 import { bindDeepSeek, DEEPSEEK, deepSeekReserved } from './deepseek-store.js';
 import { CHATGPT } from './oauth-store.js';
+import { bindPi, piAccount, type PiSession } from './pi-login.js';
 import { assertSubscription, awaitSubscription, captureSubscription, SubscriptionChanged, subscriptionFetch, type SubscriptionSession } from './oauth-openai.js';
 
 export function requireIndependentKey(name: unknown, purpose: string) {
+  const account = piAccount(name);
+  if (account) throw new Error(`${account.label} sign-in does not support ${purpose}. Configure an independent API key.`);
   if (deepSeekReserved(name)) throw new Error(`DeepSeek account login does not support ${purpose}. Configure an independent API key.`);
   if (name === CHATGPT) throw new Error(`ChatGPT subscription does not support ${purpose}. Configure an independent API key or disable this feature.`);
 }
@@ -22,6 +25,7 @@ export interface CompactionExchange {
 export interface SubscriptionOptions {
   nativeCompaction?: CompactionExchange;
   subscriptionSession?: SubscriptionSession;
+  piSession?: PiSession;
   deepSeekGeneration?: string;
   onDeepSeekDispatch?: () => void;
   onSubscriptionRefused?: (code: string) => void;
@@ -31,14 +35,16 @@ export type BoundModelSession = NonNullable<ReturnType<typeof bindModelSession>>
 
 /** A thought, evaluation or compaction owns the same account until its last tool and result. */
 export function bindModelSession(credential: CredentialReader, name: string, parent?: BoundModelSessionRef) {
-  if (name === CHATGPT) return { ...bindSubscription(credential, parent?.session), deepSeekGeneration: undefined };
+  const account = piAccount(name);
+  if (account) return bindPi(credential, account, parent?.piSession);
+  if (name === CHATGPT) return { ...bindSubscription(credential, parent?.session), deepSeekGeneration: undefined, piSession: undefined };
   if (name === DEEPSEEK) {
     const binding = bindDeepSeek(credential, parent?.deepSeekGeneration);
-    return { session: undefined, deepSeekGeneration: binding.generation, sentBatches: new Set<string>(),
+    return { session: undefined, piSession: undefined, deepSeekGeneration: binding.generation, sentBatches: new Set<string>(),
       check: binding.check, ready: binding.ready, wait: binding.wait };
   }
 }
-type BoundModelSessionRef = { session?: SubscriptionSession; deepSeekGeneration?: string };
+type BoundModelSessionRef = { session?: SubscriptionSession; deepSeekGeneration?: string; piSession?: PiSession };
 
 export function bindSubscription(credential: CredentialReader, bound?: SubscriptionSession) {
   // An existing binding carries identity, never permission. In-flight calls
@@ -59,6 +65,7 @@ export class SubscriptionPolicy {
   private refusal?: { session: SubscriptionSession; model: string; code: string };
 
   options(bound: BoundModelSession, model: ModelConfig, batches?: readonly string[]): SubscriptionOptions {
+    if (bound.piSession) return { piSession: bound.piSession };
     const session = bound.session;
     if (!session) return {
       deepSeekGeneration: bound.deepSeekGeneration,

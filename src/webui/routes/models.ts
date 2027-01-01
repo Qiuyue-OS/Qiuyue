@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { DEEPSEEK, confirmedDeepSeekReader } from '../../deepseek-store.js';
-import { CHATGPT, oauthStatus } from '../../oauth-store.js';
+import { CHATGPT, oauthSecrets, oauthStatus } from '../../oauth-store.js';
+import { piAccount } from '../../pi-accounts.js';
 import { CredentialConflictError, createRedactionSecretSource } from '../../credentials.js';
 import { modelReadiness, modelUse } from '../../model.js';
 import { LOCAL_NO_AUTH } from '../../model-config.js';
@@ -15,7 +16,7 @@ import type { EvalHistoryStore } from '../workbench.js';
 import type { Handler, Routes } from './registry.js';
 import { decoded, HttpError, isPlainObject } from './http.js';
 import type { Services } from './context.js';
-import { accountSource, bindingConflict, modelConflictCode, requireRevision, requireModelSource } from './model-bindings.js';
+import { accountSource, bindingConflict, modelConflictCode, requireRevision, requireModelSource, requirePiModel } from './model-bindings.js';
 
 type ModelsContext = Pick<Services, 'current' | 'files' | 'providers' | 'pricing' | 'reader' | 'allKnownSecrets'> & {
   knownValues(): string[];
@@ -32,22 +33,25 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
     const target = operation === 'list' ? profile : body?.model;
     const ephemeralKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : '';
     const anonymous = target?.apiKeyEnv === LOCAL_NO_AUTH;
-    const subscription = target?.apiKeyEnv === CHATGPT;
+    const pi = piAccount(target?.apiKeyEnv);
+    const subscription = target?.apiKeyEnv === CHATGPT || !!pi;
     const account = subscription || target?.apiKeyEnv === DEEPSEEK;
     let key: string | undefined;
     let oauthPath: string | undefined;
-    const diagnostic = (error: unknown) => {
+    const redactions = () => pi && oauthPath ? ctx.rememberSecrets(oauthSecrets(oauthPath))
+      : [key ?? '', ephemeralKey, ...ctx.knownValues()];
+    const diagnostic = (error: unknown, secrets = redactions()) => {
       let plan;
-      try { if (oauthPath) plan = oauthStatus(oauthPath); } catch { /* Keep the original failure. */ }
-      return diagnoseError(error instanceof HttpError ? error.message : error,
-        [key ?? '', ephemeralKey, ...ctx.knownValues()], {
-          target: operation === 'list' ? 'models' : 'model', billingMode: subscription ? 'subscription' : 'api',
-          retryAt: plan?.retryAt, quotaExceeded: plan?.quotaExceeded,
-        });
+      try { if (!pi && oauthPath) plan = oauthStatus(oauthPath); } catch { /* Keep the original failure. */ }
+      return diagnoseError(error instanceof HttpError ? error.message : error, secrets, {
+        target: operation === 'list' ? 'models' : 'model', billingMode: subscription ? 'subscription' : 'api',
+        provider: pi?.provider, retryAt: plan?.retryAt, quotaExceeded: plan?.quotaExceeded,
+      });
     };
     try {
       if (!isPlainObject(target)) throw new HttpError(400, 'A model or provider configuration is required.');
       if (anonymous && ephemeralKey) throw new HttpError(400, 'Leave the API key empty for a keyless endpoint.');
+      if (pi && operation === 'list') throw new HttpError(400, 'Use the account model list. / 请使用登录账号的模型列表。');
       const environment = operation !== 'list' && body.useEnvironment === true;
       if (environment && (ephemeralKey || !await allowsSetupEnvironment(body.model))) {
         throw new ConflictError('Choose the matching built-in provider to use this environment key.');
@@ -66,6 +70,10 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
         };
         requireModelSource(ctx, creds, candidate, secretRevision, operation === 'list' ? profile.id : undefined, environment);
       }
+      if (pi) {
+        requirePiModel(creds, body.model);
+        ctx.rememberSecrets(oauthSecrets(oauthPath));
+      }
       const name = typeof target.apiKeyEnv === 'string' ? target.apiKeyEnv : '';
       key = anonymous || account ? undefined : ephemeralKey || creds.get(name);
       const credential = target.apiKeyEnv === DEEPSEEK ? confirmedDeepSeekReader(creds.get, creds.revision)
@@ -77,8 +85,8 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
         });
         const { basic, vision, tools, compactionOff } = result.checks;
         const firstFailed = [basic, vision, tools, compactionOff].find(check => check.status === 'fail' && check.error);
-        const failure = !result.ok && firstFailed ? diagnostic(firstFailed.error) : undefined;
-        const secrets = [key ?? '', ...ctx.knownValues()];
+        const secrets = redactions();
+        const failure = !result.ok && firstFailed ? diagnostic(firstFailed.error, secrets) : undefined;
         for (const check of Object.values(result.checks)) {
           if (check.error) check.error = safeDetail(check.error, secrets);
           if (check.detail) check.detail = safeDetail(check.detail, secrets);
@@ -171,6 +179,7 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
     const inline = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
     if (inline && (accountSource(target.apiKeyEnv) || target.apiKeyEnv === LOCAL_NO_AUTH)) throw new HttpError(400, 'Leave the API key empty.');
     if (!inline) requireModelSource(ctx, credentials, target, body.secretRevision);
+    requirePiModel(credentials, target);
     const caseIds = Array.isArray(body.caseIds) ? body.caseIds.map(String) : undefined;
     return evalModel({
       config,
@@ -202,6 +211,7 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
   routes.on('POST', '/api/test/embedding', ({ body }) => {
     const rawEmb = isPlainObject(body.embedding) ? body.embedding : {};
     const apiKeyEnv = typeof rawEmb.apiKeyEnv === 'string' && rawEmb.apiKeyEnv.trim() ? rawEmb.apiKeyEnv.trim() : 'MODEL_API_KEY';
+    if (piAccount(apiKeyEnv)) throw new HttpError(400, 'Embeddings require a separate API key. / 向量模型需要独立的 API 密钥。');
     return testEmbedding({ enabled: true, threshold: 0.65, searchThreshold: 0.55, limit: 3, timeoutMs: 15_000, selfNames: [], ...rawEmb, apiKeyEnv }, ctx.files.credentials().get);
   });
   routes.on('POST', '/api/test/rerank', ({ body }) => {

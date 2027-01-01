@@ -1,6 +1,7 @@
 import { Choice } from '../../choice.js';
 import { forms } from '#app-management';
 import { CHATGPT } from '../../setup-models.js';
+import { piCredential } from '../../pi-providers.js';
 import { CREDENTIAL_ENV_RE, trimCredentialName } from '../../credential-target.js';
 import { Icon } from '../../icons.js';
 import { api, Badge, confirmAction, html, t, toast, useEffect, useOperation, useRef, useState } from '../../lib.js';
@@ -139,7 +140,7 @@ export function InlineSecretControl({
   const onSecretSaved = secretCtx?.onSecretSaved;
   const onReloadSecrets = secretCtx?.onReloadSecrets;
   const trimmedName = trimCredentialName(envName);
-  const validName = Boolean(trimmedName && trimmedName !== CHATGPT && CREDENTIAL_ENV_RE.test(trimmedName));
+  const validName = Boolean(trimmedName && trimmedName !== CHATGPT && !piCredential(trimmedName) && CREDENTIAL_ENV_RE.test(trimmedName));
   const credInfo = validName ? secretMap?.get(trimmedName) : null;
   const isSet = Boolean(credInfo?.set);
   const users = [...new Set(credInfo?.usedBy ?? [])].join(', ');

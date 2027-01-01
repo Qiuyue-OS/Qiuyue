@@ -80,10 +80,16 @@ export function estimateUsageCost(
   return billingMode === 'subscription' ? roundUsageCost(total) : Math.round(total * 1_000_000) / 1_000_000;
 }
 
+export interface SubscriptionEstimate {
+  currency: string;
+  estimatedCost: number | null;
+  priceSource: 'configured' | 'catalog' | null;
+}
+
 export function subscriptionEstimate(
   pricing: PricingConfig | undefined, provider: string, model: string,
   usage: { input: number; cacheRead: number; cacheWrite: number; output: number }, catalogCost?: number,
-) {
+): SubscriptionEstimate {
   const currency = pricing?.currency ?? 'USD';
   const configured = pricing && estimateUsageCost(pricing, provider, model, usage, 'subscription');
   if (configured != null) return { currency, estimatedCost: configured, priceSource: 'configured' as const };

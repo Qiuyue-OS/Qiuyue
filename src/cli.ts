@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import './network-defaults.js';
 import { resumeVerification } from './oauth-openai.js';
+import { piProvider, piStatus, loginPi, logoutPi } from './pi-login.js';
 import { credentialReady, logout, oauthStatus } from './oauth-store.js';
 import { Credentials, createRedactionSecretSource, credentialPaths, oauthProfile } from './credentials.js';
 import { ui, loadUiLanguage } from './ui-language.js';
@@ -152,7 +153,9 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     print(ui(
       `Qiuyue OS (qiuyue-digital-life)\n\n  npm run dev -- <command> --config config.json\n\nCore\n  init [--lang en|zh] [--name <name>] [--provider <p>] [--model <m>] [--no-local-chat] [--force] [--json]\n                          Create starter config, persona, credentials, and install local-chat\n  run                     Start the daemon\n  webui                   Start the management web UI\n  tui                     Open the live terminal\n  status [--online]       Inspect runtime state (--online checks live socket)\n  logs [--follow]         Show recent logs or stream live NDJSON events\n  health                  Inspect runtime and memory health\n  pause | resume          Pause or resume thinking\n  life on | life off      Toggle autonomous life\n\nMemory & People\n  memory search <query>   Search memories and diary notes\n  memory show <ID>        Inspect a memory and its sources\n  memory correct <ID> <content>  Correct a memory while keeping history\n  memory weaken <ID> [ID...]      Reduce spontaneous recall while keeping the entry active\n  memory retire <ID> [ID...]      Take entries out of everyday use, keeping history\n  memory restore <ID> [ID...]     Restore retired entries\n  person link|unlink <A> <B>     Link or unlink cross-platform person IDs\n  person list [ref]       List cross-platform person links\n  replay <cases.json>     Replay past recall snapshots offline\n\nApps & Models\n  apps list|status|jobs   Inspect app instances, catalog status, and background jobs\n  apps reload [ID|all]    Hot-reload app instances\n  apps install <source...> [--dir <dir>] [--allow-missing-catalog]  Install App packages\n  apps upgrade [ID...|all] [--dir <dir>]  Upgrade installed App packages\n  apps remove <ID> [--dir <dir>] [--force]  Remove an App package\n  apps packages [--dir <dir>]  List installed and available App packages\n  auth openai login [--no-browser] [--port <port>] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]\n  models [provider]       List built-in models and vision support\n  models probe [role]     Probe model/gateway capabilities (main|review|compaction)\n  models eval [main|review] [--cases <file>] [--case <id,...>] [--runs <1..5>] [--format json|markdown] [--out <path>]\n                          Run isolated behavioral benchmark\n\nMaintenance\n  validate                Check config, apps, model, and credentials offline\n  tasks [list]            Inspect active kernel tasks and queues\n  tasks cancel <thought|review|compaction>  Cancel an active kernel task\n  events quarantined      List quarantined events\n  events retry <ID>       Return a quarantined event to the queue\n  events dismiss <ID>     Skip a quarantined event\n  actions unknown [--limit N] [--offset N]  List unconfirmed actions\n  actions show <ID>       Inspect an action receipt and audit trail\n  actions resolve <ID>    Record a verified outcome (see: actions resolve --help)\n  backup [--out <dir>] [--keep <N>]  Create an online hot backup\n  backup inspect <dir>    Verify a backup snapshot offline\n  restore <dir> [--dry-run] [--yes]  Preview or restore a backup offline`,
       `秋月 OS (qiuyue-digital-life)\n\n  npm run dev -- <命令> --config config.json\n\n常用\n  init [--lang en|zh] [--name <名称>] [--provider <厂商>] [--model <模型>] [--no-local-chat] [--force] [--json]\n                          初始化配置、人设、凭据并安装 local-chat\n  run                     启动常驻服务\n  webui                   启动管理网页\n  tui                     连接实时终端\n  status [--online]       查看运行状态（--online 探测实时控制通道）\n  logs [--follow]         查看日志或订阅实时事件流\n  health                  查看运行与记忆健康诊断\n  pause | resume          暂停或恢复思考\n  life on | life off      开关自主生活\n\n记忆与人物\n  memory search <查询>    检索记忆与日记\n  memory show <ID>        查看记忆及依据来源\n  memory correct <ID> <内容>  修正记忆并保留历史版本\n  memory weaken <ID> [ID...]     淡化记忆，减少自然想起的机会\n  memory retire <ID> [ID...]     停用记忆，保留历史\n  memory restore <ID> [ID...]    恢复已停用的记忆\n  person link|unlink <A> <B>  关联或解除跨平台人物标识\n  person list [ref]       查看跨平台人物关联\n  replay <cases.json>     离线回放记忆召回\n\n应用与模型\n  apps list|status|jobs   查看应用实例、状态与后台作业\n  apps reload [ID|all]    热重载应用实例\n  apps install <来源...> [--dir <目录>] [--allow-missing-catalog]  安装应用包\n  apps upgrade [ID...|all] [--dir <目录>]  升级已安装应用包\n  apps remove <ID> [--dir <目录>] [--force]  卸载应用包\n  apps packages [--dir <目录>]  查看已安装与可用应用包\n  auth openai login [--no-browser] [--port <port>] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]\n  models [provider]       列出内置模型及看图能力\n  models probe [角色]     探测模型与网关能力（main|review|compaction）\n  models eval [main|review] [--cases <文件>] [--case <ID,...>] [--runs <1..5>] [--format json|markdown] [--out <路径>]\n                          运行隔离行为评测\n\n维护与备份\n  validate                离线校验配置、应用、模型与凭据\n  tasks [list]            查看内核任务与队列\n  tasks cancel <thought|review|compaction>  取消正在运行的内核任务\n  events quarantined      查看已搁置的消息\n  events retry <ID>       重新处理这条消息\n  events dismiss <ID>     跳过这条消息\n  actions unknown [--limit N] [--offset N]  查看未确认外部行动\n  actions show <ID>       查看行动收据与审计记录\n  actions resolve <ID>    核实并结案行动（详见：actions resolve --help）\n  backup [--out <目录>] [--keep <N>]  创建在线热备份\n  backup inspect <目录>   离线校验备份快照\n  restore <目录> [--dry-run] [--yes]  离线预览或恢复备份`,
-    ) + '\n\n' + vaultUsage() + '\n\n' + serviceUsage());
+    ) + '\n\n' + ui('Device sign-in', '设备码登录')
+      + '\n  auth <github-copilot|xai|kimi-coding> login | status | logout'
+      + '\n\n' + vaultUsage() + '\n\n' + serviceUsage());
     return;
   }
   if (values.dir !== undefined && !isOfflineAppPkg) {
@@ -230,11 +233,39 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
   const unlock = async () => { await prepareCliVault(configPath, command, values['password-stdin']); };
   if (command === 'auth') {
     const action = positionals[2];
-    if (subcommand !== 'openai' || positionals.length !== 3 || !['login', 'status', 'logout'].includes(action!)) {
-      throw new Error('Usage: auth openai login [--port <port>] [--no-browser] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]');
+    const pi = piProvider(subcommand);
+    if ((!pi && subcommand !== 'openai') || positionals.length !== 3 || !['login', 'status', 'logout'].includes(action!)) {
+      throw new Error('Usage: auth openai login [--port <port>] [--no-browser] [--account <id> | --add-account] [--reconsent] | status | logout [--account <id>]\n       auth <github-copilot|xai|kimi-coding> login | status | logout');
     }
     await unlock();
     const { file, setupId } = oauthProfile(configPath, openaiLogout && !values.account);
+    if (pi) {
+      const { provider, label } = pi;
+      if (action !== 'login') {
+        print(JSON.stringify(action === 'logout' ? await logoutPi(file, provider) : piStatus(file, provider), null, 2));
+        return;
+      }
+      if (provider === 'github-copilot') {
+        print(ui('Pi may enable additional Copilot models in your GitHub account.', 'Pi 可能会在你的 GitHub 账号中启用更多 Copilot 模型。'));
+      }
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      process.once('SIGINT', cancel);
+      process.once('SIGTERM', cancel);
+      try {
+        const status = await loginPi(file, provider, ({ verificationUri, userCode }) => {
+          print(ui(
+            `${label}: open ${verificationUri}\nDevice code: ${userCode}\nWaiting for approval. Press Ctrl+C to cancel.`,
+            `${label}：请打开 ${verificationUri}\n设备码：${userCode}\n正在等待授权，按 Ctrl+C 取消。`,
+          ));
+        }, controller.signal, setupId);
+        print(JSON.stringify(status, null, 2));
+      } finally {
+        process.off('SIGINT', cancel);
+        process.off('SIGTERM', cancel);
+      }
+      return;
+    }
     if (openaiLogin) {
       const status = oauthStatus(file);
       const selected = status.accounts.find(a => values.account === undefined ? a.active : a.accountId === values.account);
