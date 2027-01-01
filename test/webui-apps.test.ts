@@ -2206,8 +2206,8 @@ test('official packages this release can no longer load are still offered and up
   render(html`<div><${AppsPage} /><${Toasts} /></div>`, mount);
   await waitUntil(() => Boolean(root.querySelector('.app-pkg-update-banner')), 'update banner rendered', root);
   const banner = root.querySelector('.app-pkg-update-banner')!;
-  assert.match(banner.textContent!, /bilibili \(0\.9\.0 → /);
-  assert.match(banner.textContent!, /local-chat \(0\.9\.0 → /);
+  assert.match(banner.textContent!, /Bilibili[^,]*\(0\.9\.0 → /);
+  assert.match(banner.textContent!, /Local Chat \(0\.9\.0 → /);
   await act(async () => { banner.querySelector<HTMLButtonElement>('button')!.click(); await setImmediate(); });
   await waitUntil(() => Boolean(root.querySelector('.confirm-choice')), 'confirm official updates', root);
   await act(async () => { root.querySelector<HTMLButtonElement>('.confirm-choice .modal-foot .primary')!.click(); await setImmediate(); });

@@ -52,7 +52,7 @@ export function officialPackageUpdates(bundledDir: string | null, appsDir: strin
       try { integrityOk = computeAppIntegrity(join(appsDir, id)) === lock.integrity; }
       catch { integrityOk = false; }
     }
-    return { currentVersion: current, bundledVersion, integrityOk, updateAvailable: newer && integrityOk === true };
+    return { name: lock?.name, currentVersion: current, bundledVersion, integrityOk, updateAvailable: newer && integrityOk === true };
   };
   return { available, info };
 }

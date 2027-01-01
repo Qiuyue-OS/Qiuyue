@@ -26,7 +26,7 @@ export function useCatalog({ templates, info, packages, refresh, reloadAllData, 
     // Official packages this release cannot load are among the diagnostics, not the templates.
     ...(data?.diagnostics ?? [])
       .filter(item => item.updateAvailable)
-      .map(({ id, currentVersion, bundledVersion }) => ({ id, name: id, currentVersion, bundledVersion })),
+      .map(({ id, name, currentVersion, bundledVersion }) => ({ id, name: name ?? id, currentVersion, bundledVersion })),
   ];
   const updates = new Map(updatablePackages.map(item => [item.id, item]));
   const integrityIssues = new Set([
