@@ -12,6 +12,10 @@ Use the five canonical triage labels. Read `docs/agents/triage-labels.md` before
 
 Single-context layout: root `GLOSSARY.md` and `docs/adr/`. Read `docs/agents/domain.md` before exploring the codebase.
 
+## Reuse before custom code
+
+Prefer the public APIs of existing SDKs and libraries. Check what the installed version already handles before adding a local implementation. Keep a separate code path only for a concrete requirement or a demonstrated benefit that justifies its maintenance cost. Isolate the difference in the smallest practical adapter. When upstream covers it, remove the redundant code after verifying the affected behavior and safety guarantees.
+
 ## Documentation language
 
 Write all documentation under `docs/research/` in English.
