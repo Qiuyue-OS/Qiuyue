@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Changed
+
+- The website offers the 0.5.0 desktop downloads.
+
 ## [0.5.0] - 2027-01-02
 
 **This release cannot open a database from 0.4.0 or any earlier release.** The daemon refuses to start on it, and the management page shows only that error; both name its `user_version` and leave it unchanged. No conversion tool ships. Stay on 0.4.0, or start 0.5.0 with a new database, which begins with no memories, diary or chat history, and without the bookmarks and histories Apps had saved. To start over, stop Qiuyue, back up, and move the database file (`data/life.sqlite` unless `database` in `config.json` names another), with any `-wal` and `-shm` files beside it, somewhere safe before you install or start 0.5.0.
