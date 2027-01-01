@@ -201,7 +201,7 @@ Quit from the tray and install the previous version from [GitHub Releases](https
 
 These notes are for the release that follows 0.4.0. The [changelog](../CHANGELOG.md) lists everything that changed.
 
-**A 0.4.0 database does not work with this release.** The release no longer adds the columns a 0.4.0 database lacks, and it no longer reads the older record formats in it. The daemon starts and then fails on the first message. No conversion tool ships with the release, so stay on 0.4.0 or start with a new database. The steps below still apply to your configuration, credentials and Apps.
+**A 0.4.0 database does not work with this release.** The release no longer adds the columns a 0.4.0 database lacks, and it no longer reads the older record formats in it. The daemon and the management page refuse to open it, naming its `user_version`. No conversion tool ships with the release, so stay on 0.4.0 or start with a new database. The steps below still apply to your configuration, credentials and Apps.
 
 ### Before you upgrade
 

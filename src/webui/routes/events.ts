@@ -19,6 +19,7 @@ import type { LifeReader } from '../reader.js';
 import type { Routes } from './registry.js';
 import { decoded, HttpError, isPlainObject } from './http.js';
 import { type Services, isDaemonOfflineError } from './context.js';
+import { SCHEMA_VERSION } from '../../store/schema.js';
 
 const KERNEL_TASK_TARGETS = new Set<KernelTaskTarget>(['thought', 'review', 'compaction']);
 
@@ -97,7 +98,7 @@ export function registerEvents(routes: Routes, ctx: EventsContext) {
     let db: DatabaseSync | undefined;
     try {
       db = new DatabaseSync(ctx.paths().database, { readOnly: true });
-      if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== 2) return fallback;
+      if (Number(db.prepare('PRAGMA user_version').get()?.user_version) !== SCHEMA_VERSION) return fallback;
       db.exec('PRAGMA busy_timeout=2000');
       const paused = Boolean(readSetting<boolean>(db, 'paused') ?? false);
       const lifeEnabled = Boolean(readSetting<boolean>(db, 'lifeEnabled') ?? config?.life.enabled ?? false);

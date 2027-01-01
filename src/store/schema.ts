@@ -124,18 +124,21 @@ export type StoreNotice =
   | { kind: 'trace'; at: number; id: number; name: string; data: unknown }
   | { kind: 'state' };
 
+/** The one database format this release reads and writes. An older database is refused, never upgraded in place. */
+export const SCHEMA_VERSION = 3;
+
 export function initStoreSchema(db: DatabaseSync, lifeEnabled: boolean) {
   try {
     db.exec('PRAGMA busy_timeout=5000');
     const version = db.prepare('PRAGMA user_version').get()!.user_version;
-    if (version !== 2 && (version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='events'").get())) {
-      throw new Error(`Unsupported database format (user_version ${version}). This release opens only user_version 2.`);
+    if (version !== SCHEMA_VERSION && (version !== 0 || db.prepare("SELECT 1 FROM sqlite_schema WHERE name='events'").get())) {
+      throw new Error(`Unsupported database format (user_version ${version}). This release opens only user_version ${SCHEMA_VERSION}.`);
     }
     // Publish the schema, settings and format version together. A reader
     // must never see a newly created events table with another version.
     db.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     createSchema(db, lifeEnabled);
-    db.exec('PRAGMA user_version=2; COMMIT');
+    db.exec(`PRAGMA user_version=${SCHEMA_VERSION}; COMMIT`);
   } catch (error) {
     // Closing the failed Store connection also rolls back any unfinished DDL.
     db.close();

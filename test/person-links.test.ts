@@ -406,28 +406,3 @@ test('a corrected impression withdraws dependent judgments across linked account
     assert.deepEqual(after.listed, []);
   } finally { store.close(); }
 });
-
-test('existing SQLite v2 databases without person_links upgrade seamlessly in place', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-v2-compat-'));
-  const dbPath = join(dir, 'life.sqlite');
-  try {
-    // Create a v2 database and drop person_links to simulate a pre-change v2 DB.
-    const initial = new Store(dbPath);
-    initial.db.exec('DROP TABLE person_links;');
-    assert.equal(Number(initial.db.prepare('PRAGMA user_version').get()!.user_version), 2);
-    initial.close();
-
-    // Reopening initializes person_links cleanly while preserving user_version=2.
-    const reopened = new Store(dbPath);
-    try {
-      assert.equal(Number(reopened.db.prepare('PRAGMA user_version').get()!.user_version), 2);
-      assert.equal(reopened.linkPersons('qq:user:7', 'telegram:user:42').created, true);
-      assert.deepEqual(reopened.linkedPersons('qq:user:7'), ['qq:user:7', 'telegram:user:42']);
-    } finally { reopened.close(); }
-
-    const ro = new DatabaseSync(dbPath, { readOnly: true });
-    try {
-      assert.equal(Number(ro.prepare('SELECT count(*) AS n FROM person_links').get()!.n), 1);
-    } finally { ro.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});

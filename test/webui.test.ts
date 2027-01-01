@@ -136,9 +136,9 @@ test('an empty file is read as an absent life database, but old and corrupt data
   writeFileSync(path, '');
   for (const route of ['/api/overview', '/api/life']) assert.equal((await call(route)).status, 200);
   assert.equal(readFileSync(path).length, 0);
-  for (const version of [1, 0]) {
+  for (const version of [2, 1, 0]) {
     const old = new DatabaseSync(path);
-    old.exec(version === 1 ? 'CREATE TABLE settings(key TEXT PRIMARY KEY, value TEXT)' : 'CREATE TABLE events(id TEXT PRIMARY KEY)');
+    old.exec(version ? 'CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT)' : 'CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY)');
     old.exec('PRAGMA user_version=' + version);
     old.close();
     const unsupported = new RegExp(`Unsupported database format \\(user_version ${version}\\)`);

@@ -42,7 +42,7 @@ import {
   readWorkingContextMeta,
   type UsageGroup,
 } from '../store/queries.js';
-import { modelRequestTraceSql, nonEphemeralEventSql, parse, programEvents, transportEventSql } from '../store/schema.js';
+import { modelRequestTraceSql, nonEphemeralEventSql, parse, programEvents, SCHEMA_VERSION, transportEventSql } from '../store/schema.js';
 import { actionPageBounds, readActionDetail, readUnknownActions, redactActionText, type UnknownActionQuery } from '../store/conversations.js';
 import { estimateUsageCost, roundUsageCost, subscriptionEstimate, type PricingConfig } from './workbench.js';
 import { classifyError, isRecallStage, type RuntimeError } from './diagnostics.js';
@@ -491,7 +491,7 @@ export class LifeReader {
       // version zero with tables from the newly initialized database.
       const row = db.prepare('SELECT user_version, EXISTS(SELECT 1 FROM sqlite_schema) AS populated FROM pragma_user_version').get()!;
       if (row.user_version === 0 && !row.populated) return fallback;
-      if (row.user_version !== 2) throw new Error(`Unsupported database format (user_version ${row.user_version}). This release opens only user_version 2.`);
+      if (row.user_version !== SCHEMA_VERSION) throw new Error(`Unsupported database format (user_version ${row.user_version}). This release opens only user_version ${SCHEMA_VERSION}.`);
       db.exec('PRAGMA busy_timeout=2000');
       return work(db);
     } finally { db.close(); }
