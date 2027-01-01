@@ -1115,6 +1115,17 @@ test('a new database never deletes uploaded pictures, which the old one still sh
   assert.equal((await run(config.database) as unknown[]).length, 1);
 });
 
+test('a Local Chat without a composer, as 0.4.0 shipped it, is not loaded and so cannot delete pictures', t => {
+  const appsDirectory = join(makeTempDir(t), 'apps');
+  installStaticPackageApp(appsDirectory, 'local-chat');
+  const path = join(appsDirectory, 'local-chat', 'app.json');
+  const { contributes: _, ...earlier } = JSON.parse(readFileSync(path, 'utf8'));
+  writeFileSync(path, JSON.stringify({ ...earlier, version: '1.0.1' }));
+  const registry = new AppRegistry({ appsDirectory });
+  assert.equal(registry.get('local-chat'), undefined);
+  assert.match(registry.error('local-chat')!, /would delete uploaded pictures\. Update the official apps/);
+});
+
 test('purge deletes only pictures recorded for messages that are gone and retries a failed delete', async t => {
   const { store, host, dataDirectory } = await localSandbox(t);
   const uploads = join(dataDirectory, 'uploads');

@@ -1366,14 +1366,11 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
   const writeBundledPkg = (id: string, version: string, multiInstance = true) => {
     const pkgDir = join(bundledDir, id);
     mkdirSync(pkgDir, { recursive: true });
-    writeFileSync(join(pkgDir, 'app.json'), JSON.stringify({
-      id,
-      apiVersion: 3,
-      name: `Pkg ${id}`,
-      version,
-      category: 'utility',
-      traits: { multiInstance, reload: 'hot', essential: false },
-    }, null, 2));
+    // A Local Chat without a composer comes from 0.4.0 and no longer loads, so its stand-in keeps the real manifest.
+    const manifest = id === 'local-chat'
+      ? { ...JSON.parse(readFileSync(new URL('../packages/local-chat/app.json', import.meta.url), 'utf8')), version, catalogFile: undefined }
+      : { id, apiVersion: 3, name: `Pkg ${id}`, version, category: 'utility', traits: { multiInstance, reload: 'hot', essential: false } };
+    writeFileSync(join(pkgDir, 'app.json'), JSON.stringify(manifest, null, 2));
     writeFileSync(join(pkgDir, 'index.mjs'), `export default { version: ${JSON.stringify(version)}, setup() {} };\n`);
   };
   writeBundledPkg('demo-tool', '1.0.0');

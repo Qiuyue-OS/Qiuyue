@@ -536,6 +536,10 @@ export function manifestCredentialFields(manifest: Pick<AppManifest, 'configSche
 /** Distribution policy for external packages, shared by static discovery and executable snapshots. */
 export function validateInstalledAppManifest(raw: unknown, expectedId?: string): AppManifest {
   const manifest = validateAppManifest(raw, expectedId);
+  // Local Chat from 0.4.0 and earlier declares no composer. Run on a new database, it deletes every uploaded picture.
+  if (manifest.id === 'local-chat' && !manifest.contributes?.composer) {
+    throw new Error('App "local-chat" comes from an earlier release, which would delete uploaded pictures. Update the official apps.');
+  }
   for (const rule of manifest.contributes?.media ?? []) {
     if (rule.kind === 'artwork' || rule.prefix === 'drawing') {
       throw new Error(`App "${manifest.id}".contributes.media: artwork and the drawing prefix are reserved for the built-in Gallery.`);
