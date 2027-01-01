@@ -201,7 +201,6 @@ test('shared WebUI alignment invariants prevent badge stacking, asymmetric zero 
   // 4. Desktop settings tools keep symmetric button padding (no zero-start padding collision on hover)
   //    and Config secondary sidebar removes redundant .toc-links while aligning group labels and buttons.
   assert.doesNotMatch(css, /\.desktop-settings\s+\.desktop-tools\s+button:first-child\s*\{[^}]*padding-inline-start:\s*0/);
-  assert.equal(bySelector('.toc-links').length, 0, '.toc-links rules must be removed with redundant sidebar links');
   const tocGroupRule = bySelector('.toc-group-label')[0];
   const tocBtnRule = bySelector('.toc button')[0];
   assert.ok(tocGroupRule && tocBtnRule);

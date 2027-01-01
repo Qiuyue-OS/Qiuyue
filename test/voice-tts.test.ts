@@ -24,7 +24,6 @@ import {
   setup as setupVoiceTts,
 } from '../packages/voice-tts/index.js';
 import {
-  asToolsHost,
   installPackagedApp,
   makeAppTestConfig,
   makeMockSnowlumaClientFactory,
@@ -143,7 +142,7 @@ test('packaged voice-tts app manifest & catalog are opt-in (defaultEnabled: fals
   t.after(async () => { await mgr.stop(); });
 
   const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const review = forReview(tools);
   assert.ok(tools.current().some(tool => tool.name === 'voice_main__speak'));
   assert.ok(tools.current().some(tool => tool.name === 'voice_main__library'));
@@ -250,7 +249,7 @@ test('voice-tts speak synthesizes asynchronously, supports ctx.media playback, e
   });
   await ssrfMgr.start();
   const ssrfThought: ThoughtContext = { generation: ssrfStore.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-  const ssrfTools = createTools(ssrfCfg as any, ssrfStore, () => ssrfThought, undefined, asToolsHost(ssrfHost));
+  const ssrfTools = createTools(ssrfCfg as any, ssrfStore, () => ssrfThought, undefined, ssrfHost);
   await ssrfTools.current().find(tool => tool.name === 'voice_main__speak')!.execute('s0', { text: 'Blocked localhost' });
   await ssrfHost.get('voice_main')!.idle();
   assert.equal(requests.length, 0, 'localhost request was blocked before sending Authorization');
@@ -292,7 +291,7 @@ test('voice-tts speak synthesizes asynchronously, supports ctx.media playback, e
   await mgr.start();
   t.after(async () => { await mgr.stop(); });
   const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const run = (name: string, args: Record<string, unknown>) => tools.current().find(tool => tool.name === name)!.execute('call', args);
   const voiceInst = host.get('voice_main')!;
 
@@ -408,7 +407,7 @@ test('restart recovery reports interrupted jobs and recovers clips whose audio f
   await mgr.start();
   t.after(async () => { await mgr.stop(); });
   const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
 
   // Recovery runs deterministically during onStart() without waiting for a polling timer.
   assert.deepEqual(store.setting('app:voice_main:underWay'), {});
@@ -574,7 +573,7 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   t.after(async () => { await mgr.stop(); });
 
   const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const sendTool = tools.current().find(tool => tool.name === 'voice_main__send')!;
   assert.ok(sendTool);
 
@@ -677,7 +676,7 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   });
   await deniedMgr.start();
   t.after(async () => { await deniedMgr.stop(); });
-  const deniedTools = createTools(deniedCfg as any, store, () => thought, undefined, asToolsHost(deniedHost));
+  const deniedTools = createTools(deniedCfg as any, store, () => thought, undefined, deniedHost);
   const deniedSend = deniedTools.current().find(tool => tool.name === 'voice_main__send')!;
   await assert.rejects(deniedSend.execute('s5', { voiceId, conversation: `qq:${QQ_ACCOUNT_ID}:group:101` }), /not enabled/);
 

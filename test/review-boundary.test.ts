@@ -165,7 +165,7 @@ function longRevisitSetup(contentLen: number) {
   return { f, source, item, runtime: new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer) };
 }
 
-test('F-06: revisit advances when read_context reads the full archived recall after an overflow preview', async () => {
+test('revisit advances when read_context reads the full archived recall after an overflow preview', async () => {
   const { f, item, runtime } = longRevisitSetup(1200);
   try {
     let ctxId = '';
@@ -192,7 +192,7 @@ test('F-06: revisit advances when read_context reads the full archived recall af
   } finally { await runtime.stop(); f.store.close(); }
 });
 
-test('F-06: partial read_context fragment does not complete revisit, while reading all chunks does without double counting', async () => {
+test('partial read_context fragment does not complete revisit, while reading all chunks does without double counting', async () => {
   // 9200-char note makes JSON.stringify(record.message) > 8000 chars (requires 2 read_context chunks).
   const first = longRevisitSetup(9000);
   try {
@@ -244,7 +244,7 @@ test('F-06: partial read_context fragment does not complete revisit, while readi
   } finally { await second.runtime.stop(); second.f.store.close(); }
 });
 
-test('F-06: read_context on an archived preview or a different memory cannot mark the revisit target complete', async () => {
+test('read_context on an archived preview or a different memory cannot mark the revisit target complete', async () => {
   const { f, source, item, runtime } = longRevisitSetup(1200);
   const other = f.store.writeMemory({
     kind: 'note',
@@ -285,7 +285,7 @@ test('F-06: read_context on an archived preview or a different memory cannot mar
 });
 
 for (const failureMode of ['error', 'length', 'limit'] as const) {
-  test(`F-06: failed or unpresented read_context (${failureMode}) does not mark revisit complete`, async () => {
+  test(`failed or unpresented read_context (${failureMode}) does not mark revisit complete`, async () => {
     const { f, item, runtime } = longRevisitSetup(1200);
     try {
       if (failureMode === 'limit') f.cfg.limits.maxTurnsPerRun = 3;

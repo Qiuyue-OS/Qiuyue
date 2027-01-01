@@ -18,8 +18,6 @@ import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { createTools } from '../src/tools.js';
 import { APPS, packageApp } from '../packages/build.mjs';
 import {
-  asToolsHost,
-  installAllPackagedApps,
   installPackagedApp,
   makeAppTestConfig,
   makeMockSnowlumaClientFactory,
@@ -286,8 +284,8 @@ test('E2E multi-instance: dual Discord bots run with distinct 64-bit Snowflakes,
 
   // Tool execution sends per-instance tokens and tags per-account conversations.
   const thought = makeThought(store);
-  const runtime = new ToolRuntime(config as any, store, () => thought, asToolsHost(host));
-  const tools = createTools(config as any, store, () => thought, undefined, asToolsHost(host));
+  const runtime = new ToolRuntime(config as any, store, () => thought, host);
+  const tools = createTools(config as any, store, () => thought, undefined, host);
   const byName = new Map(tools.current().map(tool => [tool.name, tool]));
   assert.ok(byName.has('discord_main__createMessage'));
   assert.ok(!byName.has('discord_main__deleteMessage'));
@@ -400,6 +398,9 @@ test('E2E multi-instance: dual Discord bots run with distinct 64-bit Snowflakes,
 });
 
 test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, storage, dataDirectory, and share via call.apps.perform', async t => {
+  // Exercise account isolation without sleeping between requests to the local stub.
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now += 2000);
   const MAIN_MID = 2334455;
   const ALT_MID = 9988776;
   const MAIN_COOKIE = `SESSDATA=main_sess_001; bili_jct=maincsrf01; DedeUserID=${MAIN_MID}; buvid3=mainbuvid3`;
@@ -641,8 +642,8 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   assert.notEqual(host.get('bili_main')!.dataDirectory, host.get('bili_alt')!.dataDirectory);
 
   const thought = makeThought(store);
-  const runtime = new ToolRuntime(config as any, store, () => thought, asToolsHost(host));
-  const tools = createTools(config as any, store, () => thought, undefined, asToolsHost(host));
+  const runtime = new ToolRuntime(config as any, store, () => thought, host);
+  const tools = createTools(config as any, store, () => thought, undefined, host);
   const byName = new Map(tools.current().map(tool => [tool.name, tool]));
 
   assert.ok(byName.has('bili_main__read'));
@@ -769,9 +770,7 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
   );
 });
 
-test('E2E ADR-0020 static discovery: all 11 self-contained external app packages validate app.json + catalog.json without executing index.mjs', async t => {
-  assert.deepEqual([...APPS].sort(), ['bilibili', 'discord', 'local-chat', 'mcp-bridge', 'music', 'qq-bot', 'rss', 'telegram', 'voice-tts', 'xiaohongshu', 'youtube']);
-
+test('E2E ADR-0020 static discovery: all self-contained external app packages validate app.json + catalog.json without executing index.mjs', async t => {
   // Build all self-contained packages into a fresh directory via packages/build.mjs (exact output/apps/<id>/ layout).
   const dir = tempDir(t, 'qiuyue-e2e-static-');
   const appsDir = join(dir, 'apps');
@@ -882,6 +881,7 @@ test('E2E ADR-0020 static discovery: all 11 self-contained external app packages
     },
   };
 
+  assert.deepEqual([...APPS].sort(), Object.keys(expectedSpecs).sort());
   for (const [id, spec] of Object.entries(expectedSpecs)) {
     const entry = registry.get(id);
     assert.ok(entry, `AppRegistry should discover external app "${id}"`);
@@ -991,7 +991,7 @@ test('E2E multi-instance hot-reload: dual Music instances isolate endpoints/toke
 
   const dir = tempDir(t, 'qiuyue-e2e-music-');
   const appsDir = join(dir, 'apps');
-  await installAllPackagedApps(appsDir);
+  await installPackagedApp(appsDir, 'music');
 
   const store = new Store(join(dir, 'life.sqlite'));
   deferCleanup(t, () => store.close());
@@ -1036,7 +1036,7 @@ test('E2E multi-instance hot-reload: dual Music instances isolate endpoints/toke
   await manager.start();
 
   const thought = makeThought(store);
-  const tools = createTools(config as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(config as any, store, () => thought, undefined, host);
 
   const callSearch = async (toolName: string, query: string) => {
     const tool = tools.current().find(item => item.name === toolName);

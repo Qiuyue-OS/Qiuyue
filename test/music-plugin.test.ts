@@ -16,7 +16,6 @@ import { Store } from '../src/store.js';
 import { createTools, forReview } from '../src/tools.js';
 import type { ThoughtContext } from '../src/tool-runtime.js';
 import {
-  asToolsHost,
   installPackagedApp,
   makeAppTestConfig,
   makeMockSnowlumaClientFactory,
@@ -146,7 +145,7 @@ async function setupMusicHarness(
   await manager.start();
 
   const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const reviewTools = forReview(tools);
 
   t.after(async () => {

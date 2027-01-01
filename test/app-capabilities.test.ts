@@ -35,7 +35,6 @@ import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { createDiscordRegistration, DISCORD_MANIFEST } from '../packages/discord/index.js';
 import { createTelegramRegistration, TELEGRAM_MANIFEST } from '../packages/telegram/index.js';
 import {
-  asToolsHost,
   installPackagedApp,
   installStaticPackageApp,
   makeAppTestConfig,
@@ -412,7 +411,7 @@ test('bilibili, xiaohongshu, music, and voice-tts discover and share to a brand-
   );
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const current = tools.current();
   const byName = new Map(current.map(tool => [tool.name, tool]));
 

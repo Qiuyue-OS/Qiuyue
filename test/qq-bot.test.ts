@@ -746,7 +746,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.equal(dmRef, `qqbot:${APP_ID}:private:dms%3AG_DM_1`);
   assert.deepEqual(parseConversationRef(dmRef), { platform: 'qqbot', accountId: APP_ID, type: 'private', id: 'dms:G_DM_1' });
 
-  // --- M9: multimedia.nt.qq.com.cn allowlist ---
+  // --- multimedia.nt.qq.com.cn allowlist ---
   assert.equal(safeQqBotAttachmentUrl('multimedia.nt.qq.com.cn/download?a=1'), 'https://multimedia.nt.qq.com.cn/download?a=1');
   assert.equal(safeQqBotAttachmentUrl('https://multimedia.nt.qq.com.cn/file.png'), 'https://multimedia.nt.qq.com.cn/file.png');
   assert.equal(safeQqBotAttachmentUrl('https://evil.example.com/file.png'), undefined);
@@ -800,7 +800,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   );
   assert.equal(fixed401Calls, 1, 'fixed credentials must not retry HTTP 401');
 
-  // --- H6: missing message id / upload receipt on 2xx becomes ADR-0008 unknown ---
+  // --- missing message id / upload receipt on 2xx becomes ADR-0008 unknown ---
   const oauthMgr = new QqBotTokenManager({ appId: APP_ID, secret: APP_SECRET, authMode: 'static' });
   for (const [label, responseFactory] of [
     ['200 HTML', () => new Response('<html>proxy ok</html>', { status: 200, headers: { 'content-type': 'text/html' } })],
@@ -829,7 +829,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     'uploadGroupMedia without file_info must preserve unknown outcome',
   );
 
-  // --- M1: silkEncoder error must not leak argv or raw stderr ---
+  // --- silkEncoder error must not leak argv or raw stderr ---
   const leakEncoderClient = new QqBotRestClient({
     apiBaseUrl: 'https://api.sgroup.qq.com',
     tokenManager: oauthMgr,
@@ -845,7 +845,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     },
   );
 
-  // --- H2 & M2: Webhook Op 13 rejects JSON forgery payloads, supports requireSignedValidation, and fails with 500 on dispatch throw ---
+  // --- Webhook Op 13 rejects JSON forgery payloads, supports requireSignedValidation, and fails with 500 on dispatch throw ---
   const nowSec = 1_760_000_000;
   let shouldThrowDispatch = true;
   const strictWebhook = new QqBotWebhookServer({
@@ -926,7 +926,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.equal(okAckRes.status, 200);
   assert.deepEqual(await okAckRes.json(), { op: 12, d: 0 });
 
-  // --- Full AppHost / AppManager tests for H1, H3, H4, H5, M3, M4, M5, M7, M8, M9 ---
+  // --- AppHost and AppManager integration ---
   const mock = await createMockQqBotServer(t);
   let clock = 1_760_000_000_000;
   let customGetChannelMessage: unknown = {
@@ -1004,7 +1004,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     return JSON.parse((res.content[0] as { text: string }).text);
   };
 
-  // M3: Guild DM from disallowed src_guild_id is ignored; allowed src_guild_id is accepted
+  // Guild DM from disallowed src_guild_id is ignored; allowed src_guild_id is accepted
   mock.dispatch('DIRECT_MESSAGE_CREATE', {
     id: 'dm_blocked_1',
     guild_id: 'DM_SESS_BAD',
@@ -1022,7 +1022,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     author: { id: 'U_OK', username: 'Bob' },
   }, 3);
 
-  // M4 & R2-10: Subscribed GUILD_MEMBER_ADD / GUILD_MEMBER_REMOVE (not dated at 2024 joined_at!) & INTERACTION_CREATE (kind=notice:interaction obeys observe-only + appears in record)
+  // Subscribed GUILD_MEMBER_ADD / GUILD_MEMBER_REMOVE (not dated at 2024 joined_at!) & INTERACTION_CREATE (kind=notice:interaction obeys observe-only + appears in record)
   mock.dispatch('GUILD_MEMBER_ADD', {
     guild_id: 'G_ALLOWED',
     user: { id: 'NEW_MEM_1', username: 'Charlie' },
@@ -1098,7 +1098,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.equal(grpDisp.message?.parts[0]?.text, 'hello group', 'leading bot mention stripped in display');
   assert.equal((grpNewerEv.payload as any).d.content, '<@!bot_guild_uid> hello group', 'raw evidence preserved');
 
-  // M9: SILK (unnumbered) + MP4 (video 0) aligns 1-to-1 with host.media(event)
+  // SILK (unnumbered) + MP4 (video 0) aligns 1-to-1 with host.media(event)
   const mediaList = host.media(grpNewerEv);
   assert.equal(mediaList.length, 1);
   assert.equal(mediaList[0]!.kind, 'video');
@@ -1107,7 +1107,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.ok(recPage.text.includes('[video 0: clip.mp4]'), 'downloadable video index 0 must match host.media[0]');
   assert.ok(!recPage.text.includes('<@!bot_guild_uid>'), 'leading bot mention stripped in record');
 
-  // M9: SILK audio WITH voice_wav_url exposes audio index 0 in both record and host.media(event)
+  // SILK audio WITH voice_wav_url exposes audio index 0 in both record and host.media(event)
   mock.dispatch('C2C_MESSAGE_CREATE', {
     id: 'c2c_wav_1',
     content: 'voice note',
@@ -1123,7 +1123,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   const wavRec = new ChatRecord(store, wavEv.source!.conversation!, {}, { limit: 1000 }, undefined, host.recordFormatters()).page(0, 10);
   assert.ok(wavRec.text.includes('[audio 0: voice.silk]'), 'SILK with voice_wav_url must be numbered 0');
 
-  // M7: explicit msg_seq=1 advances counter; next auto send gets msg_seq=2 (using grp_newer, NOT grp_older!); duplicate msg_seq=1 rejected
+  // explicit msg_seq=1 advances counter; next auto send gets msg_seq=2 (using grp_newer, NOT grp_older!); duplicate msg_seq=1 rejected
   const seq1Res = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', content: 'explicit 1', msg_seq: 1 });
   assert.equal(seq1Res.outcome.status, 'success');
   const seqAutoRes = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', content: 'auto 2' });
@@ -1162,7 +1162,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   const followupFirstBody = JSON.parse(mock.requests.filter(r => r.path === '/v2/groups/GRP_1/messages').at(-1)!.bodyText);
   assert.equal(followupFirstBody.msg_seq, 2, 'active msg_seq counter for bulk_msg_0 must not be evicted');
 
-  // H1 & M8: arbitrary local file paths rejected with zero HTTP calls; JPEG (/9j/) succeeds cleanly; direct file_data strips data URI prefix
+  // arbitrary local file paths rejected with zero HTTP calls; JPEG (/9j/) succeeds cleanly; direct file_data strips data URI prefix
   const reqCountBeforePath = mock.requests.length;
   const badPath1 = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', media_ref: '/etc/passwd' });
   const badPath2 = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', media_ref: 'file:///etc/passwd' });
@@ -1187,7 +1187,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   const directUploadBody = JSON.parse(mock.requests.filter(r => r.path === '/v2/groups/GRP_1/files').at(-1)!.bodyText);
   assert.ok(!directUploadBody.file_data.startsWith('data:'));
 
-  // H5: srv_send_msg=true blocked when allowProactive=false; denied uploadC2CMedia blocks both sendC2CMessage(media_ref) and messaging.sendVoice without HTTP upload
+  // srv_send_msg=true blocked when allowProactive=false; denied uploadC2CMedia blocks both sendC2CMessage(media_ref) and messaging.sendVoice without HTTP upload
   const reqCountBeforeH5 = mock.requests.length;
   const directProactiveUpload = await run('qqbot_sec__uploadGroupMedia', {
     group_openid: 'GRP_1',
@@ -1212,7 +1212,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.equal(deniedVoice.outcome.status, 'failed');
   assert.equal(mock.requests.length, reqCountBeforeH5, 'blocked uploads/voice must not issue HTTP requests');
 
-  // H3 & R2-03: conflicting destination fields rejected; observe-only blocks C2C AND createGuildAnnounce targeting observe-only source channel
+  // conflicting destination fields rejected; observe-only blocks C2C AND createGuildAnnounce targeting observe-only source channel
   const reqCountBeforeH3 = mock.requests.length;
   await assert.rejects(
     () => run('qqbot_sec__sendC2CMessage', { group_openid: 'GRP_1', openid: 'OBS_USER', content: 'spoof', is_wakeup: true }),
@@ -1248,7 +1248,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   const recB = new ChatRecord(store, convB, {}, { limit: 1000 }, undefined, [fmtA, fmtB]).page(0, 10);
   assert.ok(recB.text.includes('hi B') && !recB.text.includes('<@!bot_B>'), 'formatter for account B must strip bot_B even when registered after A');
 
-  // H4: a Guild message read records its source
+  // a Guild message read records its source
   mock.dispatch('AT_MESSAGE_CREATE', {
     id: 'gmsg_secret',
     guild_id: 'G_ALLOWED',
@@ -1280,7 +1280,7 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
     ws.on('close', () => sockets.delete(ws));
     const idx = ++connectionIndex;
     if (idx === 5) {
-      // Connection 5: stall without HELLO to verify reconnect handshake deadline (M6)
+      // Connection 5: stall without HELLO to verify reconnect handshake deadline
       return;
     }
     ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 5000 } }));

@@ -1,20 +1,12 @@
+import { checkHistoryShare, openReadingApp } from './reading-app.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import dns from 'node:dns/promises';
-import { mkdtempSync, rmSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { AppHost } from '../src/app-host.js';
-import { AppManager } from '../src/app-manager.js';
-import { AppRegistry } from '../src/app-registry.js';
 import { validateSettings } from '../src/app-manifest.js';
-import { Store } from '../src/store.js';
-import { ToolRuntime, watchEventMedia, type ThoughtContext } from '../src/tool-runtime.js';
+import { watchEventMedia } from '../src/tool-runtime.js';
 import type { publicFetch } from '../src/web.js';
-import { dropEvents } from './helpers.js';
-import { installPackagedApp, makeAppTestConfig } from './packaged-apps.js';
 
 const channelId = 'UCabcdefghijklmnopqrstuv';
 const id = 'AbCde_12-34';
@@ -55,50 +47,9 @@ async function harness(
   t: TestContext, fetchUrl: typeof publicFetch,
   options: { tokenEnv?: string; settings?: Record<string, unknown>; chat?: boolean; credential?: (name: string) => string | undefined } = {},
 ) {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-youtube-'));
-  const appsDirectory = join(dir, 'apps');
-  const cfg = makeAppTestConfig({
-    appsDirectory, appsDataDirectory: join(dir, 'data'),
-    apps: {
-      yt_main: { app: 'youtube', enabled: true, ...(options.tokenEnv ? { tokenEnv: options.tokenEnv } : {}), settings: { channels: [{ id: channelId }], ...options.settings } },
-      ...(options.chat ? { local_main: { app: 'local-chat', accountId: 'default' } } : {}),
-    },
+  const h = await openReadingApp(t, fetchUrl, {
+    ...options, app: 'youtube', instanceId: 'yt_main', settings: { channels: [{ id: channelId }], ...options.settings },
   });
-  cfg.policies.conversations['local:default:private:silent'] = { mode: 'observe-only' };
-  await installPackagedApp(appsDirectory, 'youtube');
-  if (options.chat) await installPackagedApp(appsDirectory, 'local-chat');
-  function open() {
-    const store = new Store(join(dir, 'life.sqlite'));
-    const host = new AppHost();
-    const registry = new AppRegistry({ appsDirectory });
-    const manager = new AppManager({ config: cfg, registry, host, store, fetchUrl, credential: options.credential ?? (() => undefined) });
-    const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-    const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
-    const tools = host.bind(runtime);
-    async function run(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
-      const tool = tools([]).find(tool => tool.name === (name.includes('__') ? name : `yt_main__${name}`));
-      assert.ok(tool, JSON.stringify(manager.status().apps));
-      const result = await tool.execute('test', args, signal);
-      return JSON.parse((result.content[0] as { text: string }).text);
-    }
-    return { run, registry, manager, store, host, runtime, thought, cfg };
-  }
-  const h = {
-    ...open(),
-    async restartWithout(...sources: string[]) {
-      await h.manager.stop();
-      dropEvents(h.store, ...sources);
-      h.store.close();
-      Object.assign(h, open());
-      await h.manager.start();
-    },
-  };
-  t.after(async () => {
-    await h.manager.stop();
-    if (h.store.db.isOpen) h.store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  await h.manager.start();
   let now = Date.now();
   t.mock.method(Date, 'now', () => now += 2000);
   return h;
@@ -550,24 +501,7 @@ test('a YouTube note keeps its original discovery across another browse and an i
 test('sharing a YouTube read from history cites that read and keeps a local chat copy', async t => {
   const h = await harness(t, async url => response(url, player([])), { chat: true });
   const read = await h.run('read', { url: watch });
-  const now = Date.now();
-  for (let i = 1; i <= 35; i++) {
-    h.store.receive({ key: 'other-' + i, kind: 'other', at: now + i, text: 'Unrelated', payload: {} }, true);
-  }
-  h.thought.sources = new Set(h.store.recent(30).map(event => event.id));
-  assert.ok(!h.thought.sources.has(read.sourceId));
-  const [entry] = (await h.run('history')).items;
-  assert.equal(entry.sourceId, read.sourceId);
-  const sent = await h.run('share', { id: entry.id, conversation: 'local:default:private:main' });
-  const action = h.store.actionById(sent.actionId)!;
-  const list = async () => (await h.run('local_main__list_messages', { room_id: 'main' })).result;
-  const view = () => h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any;
-  assert.equal(action.status, 'success');
-  assert.ok(h.thought.sources.has(read.sourceId));
-  assert.equal(h.store.event(sent.sourceId)?.kind, 'app:yt_main:share');
-  assert.equal((await list()).messages[0].text, watch);
-  assert.equal(view().items[0].title, watch);
-  assert.ok(action.sources.includes(read.sourceId));
+  await checkHistoryShare(h, read.sourceId, 'app:yt_main:share', watch);
 });
 
 test('local chat drops a YouTube link if its send receipt is removed before the first chat read', async t => {

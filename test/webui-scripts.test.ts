@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { readdirSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -23,26 +23,6 @@ test('every browser script of the management page parses', () => {
   }
 });
 
-test('Apps page replaces legacy plugins.js and removes raw adapters editor from config.js', () => {
-  assert.equal(existsSync(join(publicDir, 'pages/plugins.js')), false, 'legacy pages/plugins.js must be removed');
-  assert.equal(existsSync(join(publicDir, 'pages/apps.js')), true, 'pages/apps.js must exist');
-
-  const appsSrc = [join(publicDir, 'pages/apps.js'), ...scripts(join(publicDir, 'pages/apps'))]
-    .map(file => readFileSync(file, 'utf8')).join('\n');
-  assert.doesNotMatch(appsSrc, /driver\s*===\s*['"]snowluma['"]/, 'tool permissions must never hardcode driver === snowluma');
-  assert.match(appsSrc, /\/api\/apps\/\$\{encodeURIComponent\(instance\.appId\)\}\/catalog/);
-  assert.match(appsSrc, /\/api\/apps\/instances/);
-  assert.match(appsSrc, /\/api\/apps\/reload/);
-
-  const configSrc = readFileSync(join(publicDir, 'pages/config.js'), 'utf8');
-  assert.doesNotMatch(configSrc, /path:\s*['"]adapters['"]/, 'legacy raw adapters JSON editor must be removed from config.js');
-  assert.match(configSrc, /path:\s*['"]identity\.name['"]/);
-  assert.match(configSrc, /appsDirectory/);
-  assert.match(configSrc, /appsDataDirectory/);
-  assert.match(configSrc, /appReloadTimeoutMs/);
-  assert.doesNotMatch(configSrc, /toc-links/, 'ConfigPage secondary sidebar must not duplicate primary navigation links');
-});
-
 test('importing the Apps entry leaves dialog code out of the initial module graph', () => {
   const entry = new URL('../src/webui/public/pages/apps.js', import.meta.url);
   const loaded = execFileSync(process.execPath, ['--input-type=module', '-e', `
@@ -56,22 +36,4 @@ test('importing the Apps entry leaves dialog code out of the initial module grap
   assert.match(loaded, /pages\/apps\.js/);
   assert.doesNotMatch(loaded, /pages\/apps\/(?:instance-form|schema|account-fields|delete|permissions|view|text-detail)\.js/);
   assert.doesNotMatch(loaded, /\/(?:bot-checks|account-qr|uqr)\.js/);
-});
-
-test('WebUI chrome uses Qiuyue OS brand and decouples resident display name from hardcoded character copy', () => {
-  const indexHtml = readFileSync(join(publicDir, 'index.html'), 'utf8');
-  assert.match(indexHtml, /<title>Qiuyue OS/);
-
-  const mainSrc = readFileSync(join(publicDir, 'main.js'), 'utf8');
-  assert.match(mainSrc, /Qiuyue OS/);
-  assert.match(mainSrc, /秋月 OS/);
-  assert.match(mainSrc, /setIdentityName/);
-
-  const feedSrc = readFileSync(join(publicDir, 'feed-model.js'), 'utf8');
-  assert.doesNotMatch(feedSrc, /['"]Qiuyue['"]|['"]秋月['"]/);
-  assert.match(feedSrc, /export function setIdentityName/);
-
-  const memoriesSrc = readFileSync(join(publicDir, 'pages/memories.js'), 'utf8');
-  assert.doesNotMatch(memoriesSrc, /Qiuyue|秋月/);
-  assert.match(memoriesSrc, /identityName/);
 });

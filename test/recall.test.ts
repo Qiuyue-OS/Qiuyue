@@ -953,7 +953,7 @@ test('HISTORY_BATCHES backlog reports incomplete historical index across multi-b
 
 for (const order of ['forward', 'reverse'] as const) {
   for (const cut of ['before-save', 'mid-backfill'] as const) {
-    test(`handoff F-02 deterministic gate (${order}, ${cut}): real PiBrain parallel historical queries hit both targets on turn 1, embed each once, and isolate single-waiter abort`, async () => {
+    test(`parallel historical recall finds both targets on the first turn and embeds each once (${order}, ${cut})`, async () => {
       const store = new Store(':memory:');
       const cfg = embeddingConfig({ searchThreshold: 0.5 });
       cfg.embedding.model = 'embed-v1';
@@ -1092,7 +1092,7 @@ for (const order of ['forward', 'reverse'] as const) {
   }
 }
 
-test('handoff F-02: aborting one concurrent recall tool waiter mid-backfill does not disrupt peer recall tool waiter', async () => {
+test('aborting one concurrent recall tool waiter mid-backfill does not disrupt peer recall tool waiter', async () => {
   const store = new Store(':memory:');
   const cfg = embeddingConfig({ searchThreshold: 0.5 });
   cfg.embedding.model = 'embed-v1';

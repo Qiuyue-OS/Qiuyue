@@ -522,7 +522,7 @@ test('guardedFetch passes a cloned URL to caller checkUrl and singleton history 
   await host.start();
   t.after(() => host.stop());
 
-  // H4: caller checkUrl mutating the URL passed to it must not alter the URL fetched by hostFetch
+  // caller checkUrl mutating the URL passed to it must not alter the URL fetched by hostFetch
   await capturedCtx.http.fetch('https://allowed.example/path', {
     maxBytes: 1024,
     timeoutMs: 1000,
@@ -530,7 +530,7 @@ test('guardedFetch passes a cloned URL to caller checkUrl and singleton history 
   });
   assert.deepEqual(seenUrls, ['https://allowed.example/path']);
 
-  // H5: singleton cannot query another instance's explicit action kind via lastSuccessfulAction/actions
+  // singleton cannot query another instance's explicit action kind via lastSuccessfulAction/actions
   const ownAttempt = store.beginAction('k-own', 'solo_op', { a: 1 }, [], []);
   store.finishAction(ownAttempt.action.id, 'success', { ok: true });
   const otherAttempt = store.beginAction('k-other', 'other_inst__send', { secret: 'x' }, [], []);

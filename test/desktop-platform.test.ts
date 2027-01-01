@@ -236,7 +236,7 @@ test('control server supports graceful shutdown and exposes daemon readiness wit
     const readyStatus = await callControl(sockPath, { args: ['status'] }) as { pid?: number; ready?: boolean };
     assert.equal(readyStatus.ready, true);
 
-    // Shutdown targeting a different configPath must be refused (R03).
+    // Shutdown targeting a different configPath must be refused.
     await assert.rejects(
       () => callControl(sockPath, { args: ['shutdown', join(dir, 'config-b.json')] }),
       /different configuration/i,
@@ -556,7 +556,7 @@ test('ManagedDaemon enforces readiness, never kills unowned lease PIDs, handles 
   }
 });
 
-test('ManagedDaemon rejects shared-socket conflicts and unready pre-existing daemons without stopping another instance (R03)', async () => {
+test('ManagedDaemon rejects shared-socket conflicts and unready pre-existing daemons without stopping another instance', async () => {
   const dir = tempDir('qiuyue-socket-conflict-');
   const sockPath = join(dir, 'shared.sock');
   const configA = join(dir, 'life-a', 'config.json');
@@ -617,7 +617,7 @@ test('ManagedDaemon rejects shared-socket conflicts and unready pre-existing dae
   }
 });
 
-test('POST /api/onboarding/model prevents partial writes on config 409, schema 400, and credential 409 (R05)', async () => {
+test('POST /api/onboarding/model prevents partial writes on config 409, schema 400, and credential 409', async () => {
   const dir = tempDir('qiuyue-onboarding-atomic-');
   const configPath = join(dir, 'config.json');
   const personaPath = join(dir, 'persona.md');
@@ -787,7 +787,7 @@ test('POST /api/onboarding/model prevents partial writes on config 409, schema 4
   }
 });
 
-test('POST /api/test/model and /api/onboarding/model block stale tabs and mismatched apiKeyEnv from sending keys to the wrong custom endpoint (R02)', async () => {
+test('POST /api/test/model and /api/onboarding/model block stale tabs and mismatched apiKeyEnv from sending keys to the wrong custom endpoint', async () => {
   const dir = tempDir('qiuyue-r02-isolation-');
   const configPath = join(dir, 'config.json');
   writeFileSync(join(dir, 'persona.md'), 'Test persona\n');
@@ -1038,7 +1038,7 @@ test('POST /api/test/model and /api/onboarding/model block stale tabs and mismat
   }
 });
 
-test('installAppPackage strips custom management token env vars from external tool invocations (R08)', async () => {
+test('installAppPackage strips custom management token env vars from external tool invocations', async () => {
   const dir = tempDir('qiuyue-strip-token-env-');
   const prevAlt = process.env.ALT_MGMT_TOKEN;
   process.env.ALT_MGMT_TOKEN = 'super-secret-custom-webui-token';

@@ -1,3 +1,4 @@
+import { APPS } from '../packages/build.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -790,7 +791,7 @@ test('scripts/install-app.mjs and src/app-pkg.ts share 100% consistent lockfile 
 
   const available = listAvailableBuiltinPackages();
   const ids = available.map(item => item.id);
-  for (const expected of ['discord', 'telegram', 'qq-bot', 'local-chat', 'bilibili', 'xiaohongshu', 'music', 'voice-tts', 'mcp-bridge']) {
+  for (const expected of APPS) {
     assert.ok(ids.includes(expected), `expected first-party package "${expected}"`);
   }
   assert.equal(ids.includes('snowluma'), false, 'snowluma must no longer ship as a first-party package in the main repo');

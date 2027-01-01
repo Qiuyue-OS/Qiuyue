@@ -856,8 +856,6 @@ test('the static site preserves SEO infrastructure, local story assets and local
   ]) {
     published(infra);
   }
-  assert.equal(existsSync(new URL('assets/coast', site)), false, 'obsolete coast assets must be removed');
-  assert.equal(existsSync(new URL('train.css', site)), false, 'obsolete train.css must be removed');
 
   const { document, get, click } = openSite('zh');
   for (const id of ['top', 'main', 'playground', 'product', 'life', 'group', 'memory', 'persona', 'apps', 'start', 'docs']) {

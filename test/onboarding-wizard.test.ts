@@ -434,7 +434,7 @@ test('the wizard reveals inline key errors and connection results above the stic
     }
   }));
 
-test('wizard loads dynamic pi-ai vision providers, supports extra catalog providers, custom quick-fill, and /models fetch with R02 isolation', async () => {
+test('wizard loads dynamic pi-ai vision providers, supports extra catalog providers, custom quick-fill, and /models fetch with credential isolation', async () => {
   await withWizard(true, async ({ root, click }) => {
     await click('Custom endpoint');
     await click('Online services');
@@ -857,7 +857,7 @@ test('vision probe PNGs in providers.ts and probe.ts are valid >=32x32 PNG files
   }
 });
 
-test('Chinese open-platform tiles expose editable Base URL, display active endpoints, and preserve R02 key isolation', async () => {
+test('Chinese open-platform tiles expose editable Base URL, display active endpoints, and preserve key isolation', async () => {
   await withWizard(true, async ({ root, click, configPath }) => {
     await click('自定义接口');
     await click('其他在线服务');
@@ -876,7 +876,7 @@ test('Chinese open-platform tiles expose editable Base URL, display active endpo
       await fill('#wizard-api-key', 'ephemeral-open-key');
     }
 
-    // Editing Base URL on an open-platform tile clears unsaved key (R02) and updates host hint.
+    // Editing Base URL on an open-platform tile clears unsaved key and updates host hint.
     await fill('#wizard-base-url', 'https://proxy.example.org/v1');
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
     assert.equal(root.querySelector('#wizard-endpoint-hint code')?.textContent, 'proxy.example.org');
@@ -1028,7 +1028,7 @@ test('standalone/Docker wizard hides desktop proxy controls and handles external
   }
 });
 
-test('custom endpoint wizard derives credential names from provider label, hostname, quick-fill templates, or manual override with R02 key clearing', () =>
+test('custom endpoint wizard derives credential names from provider label, hostname, quick-fill templates, or manual override with key clearing', () =>
   withWizard(true, async ({ root, click, configPath }) => {
     await click('Custom endpoint');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'CUSTOM_API_KEY');
@@ -1053,7 +1053,7 @@ test('custom endpoint wizard derives credential names from provider label, hostn
       assert.ok(btn, `Expected quick-fill button ${label}`);
       btn.click();
       await delay(0);
-      assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '', 'quick-fill must clear unsaved key (R02)');
+      assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '', 'quick-fill must clear unsaved key');
       assert.equal(root.querySelector<HTMLInputElement>('#wizard-provider-name')!.value, expectedProvider);
       assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, expectedEnv);
     }
@@ -1063,7 +1063,7 @@ test('custom endpoint wizard derives credential names from provider label, hostn
     await fill('#wizard-provider-name', 'computrix');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'COMPUTRIX_API_KEY');
 
-    // Manual credential name override takes precedence, clears unsaved key (R02), validates syntax, and reverts when cleared.
+    // Manual credential name override takes precedence, clears unsaved key, validates syntax, and reverts when cleared.
     await fill('#wizard-api-key', 'key-before-override');
     await fill('#wizard-api-key-env', '123-BAD');
     assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '');
@@ -1073,7 +1073,7 @@ test('custom endpoint wizard derives credential names from provider label, hostn
     assert.match(root.textContent!, /environment variable syntax/i);
 
     await fill('#wizard-api-key-env', 'MY_CUSTOM_GATEWAY_KEY');
-    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '', 'changing credential name must clear unsaved key (R02)');
+    assert.equal(root.querySelector<HTMLInputElement>('#wizard-api-key')!.value, '', 'changing credential name must clear unsaved key');
     assert.equal(root.querySelector('#wizard-key-hint code')?.textContent, 'MY_CUSTOM_GATEWAY_KEY');
 
     // Clearing the override resumes automatic derivation from provider label ("computrix" -> COMPUTRIX_API_KEY).

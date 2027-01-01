@@ -48,13 +48,7 @@ export function installStaticPackageApp(appsDirectory: string, id: string): stri
   return targetDir;
 }
 
-/** Install all self-contained external optional Apps (those without isolated dependencies) into `<appsDirectory>/`. */
-export async function installAllPackagedApps(appsDirectory: string): Promise<string[]> {
-  return Promise.all(PACKAGED_APP_IDS.map(id => installPackagedApp(appsDirectory, id)));
-}
-
 export interface AppTestRuntimeConfig extends AppsRuntimeConfig {
-  adapters: unknown[];
   credentialsFile: string;
   uiLanguage: 'en' | 'zh';
   timeZone: string;
@@ -142,7 +136,6 @@ export function makeAppTestConfig(overrides: {
     appsDataDirectory: overrides.appsDataDirectory ?? join(scratch, 'data'),
     appReloadTimeoutMs: overrides.appReloadTimeoutMs ?? 30_000,
     apps: overrides.apps ?? {},
-    adapters: [],
     credentialsFile: join(scratch, 'credentials.json'),
     uiLanguage: 'en',
     timeZone: 'Asia/Shanghai',
@@ -216,26 +209,7 @@ export function makeAppTestConfig(overrides: {
   };
 }
 
-/**
- * Transparently adapt `AppHost` for `createTools` / `PiBrain` across both pre- and post-cutover host interfaces.
- */
-export function asToolsHost(host: AppHost): any {
-  return new Proxy(host as any, {
-    get(target, prop, receiver) {
-      if (prop in target) {
-        const value = Reflect.get(target, prop, target);
-        return typeof value === 'function' ? value.bind(target) : value;
-      }
-      if (prop === 'emojiNames') return async () => ({});
-      if (prop === 'supplementalImages') return () => [];
-      if (prop === 'actionCaption') return () => undefined;
-      if (prop === 'imageViewer') return () => undefined;
-      return Reflect.get(target, prop, receiver);
-    },
-  });
-}
-
-/** Build a lightweight mock SnowLuma WebSocket client factory for built-in `snowluma` App tests. */
+/** Build a lightweight mock SnowLuma WebSocket client factory for cross-App sharing tests. */
 export function makeMockSnowlumaClientFactory(
   handler: (instanceId: string, action: string, params: Record<string, unknown>) => Promise<unknown>,
 ) {

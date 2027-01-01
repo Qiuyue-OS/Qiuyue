@@ -1075,7 +1075,7 @@ test('providers start from enabled configured endpoints (skipping disabled templ
   assert.deepEqual((await call('/api/providers')).body.providers, [native]);
 }));
 
-test('ProviderProfiles trims whitespace and falls back cleanly on hand-written empty tokenEnv or apiKeyEnv (R-4)', () => page(async (call, dir) => {
+test('ProviderProfiles trims whitespace and falls back cleanly on hand-written empty tokenEnv or apiKeyEnv', () => page(async (call, dir) => {
   const cfgPath = join(dir, 'config.json');
   const writeRaw = (mutator: (raw: Record<string, any>) => void) => {
     const raw = JSON.parse(readFileSync(cfgPath, 'utf8'));

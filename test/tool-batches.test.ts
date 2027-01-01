@@ -295,7 +295,7 @@ test('inFlightKeys protects dedup release even if a third-party plugin tool muta
   } finally { f.store.close(); }
 });
 
-test('F-07: RSS same-args read continues across turns until final page, while blocking end-of-article repeats, pinned offset/restart repeats, and same-batch duplicates', async () => {
+test('RSS same-args read continues across turns until final page, while blocking end-of-article repeats, pinned offset/restart repeats, and same-batch duplicates', async () => {
   const { default: rss } = await import('../packages/rss/index.js');
   const url = 'https://example.invalid/long-article';
   let fetches = 0;
@@ -398,7 +398,7 @@ test('F-07: RSS same-args read continues across turns until final page, while bl
   } finally { f.store.close(); }
 });
 
-test('F-07: online-reading cursor continuation allows genuine progress and blocks end-of-content, stalled cursors, writes, and parallel tools', async () => {
+test('online-reading cursor continuation allows genuine progress and blocks end-of-content, stalled cursors, writes, and parallel tools', async () => {
   let bookCalls = 0, stuckCalls = 0, writeCalls = 0, parallelCalls = 0;
 
   const readerApp = defineApp({

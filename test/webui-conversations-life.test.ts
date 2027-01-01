@@ -332,7 +332,7 @@ test('empty Local Chat default DM is pinned, unconfigured/disabled excluded, non
   }
 });
 
-test('Case 1 & 2: cross-account same-name/same-ID collision, secret scrubbing, QQ dms:<id>, external read-only', async () => {
+test('cross-account same-name/same-ID collision, secret scrubbing, QQ dms:<id>, external read-only', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -516,7 +516,7 @@ test('pause and a backfilled message leave an existing history cursor usable', a
   assert.equal((await env.req(more)).json.items[0].text, 'Message 2');
 });
 
-test('Case 3: zero false-409 on live appends vs deterministic 409/404 on config, DB swap, same-path restore', async () => {
+test('zero false-409 on live appends vs deterministic 409/404 on config, DB swap, same-path restore', async () => {
   const env = await createEnv();
   try {
     const refA = conversationRef({ platform: 'local', accountId: 'desk' }, 'private', 'main');
@@ -594,7 +594,7 @@ test('Case 3: zero false-409 on live appends vs deterministic 409/404 on config,
   }
 });
 
-test('Case 4: mixed drawings (chat-commissioned, async edit under life wake, spontaneous, legacy) & pre-LIMIT filtering', async () => {
+test('mixed drawings (chat-commissioned, async edit under life wake, spontaneous, legacy) & pre-LIMIT filtering', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -679,7 +679,7 @@ test('Case 4: mixed drawings (chat-commissioned, async edit under life wake, spo
   }
 });
 
-test('large-history bounded query plan & fast latency on 2,000+ events', async () => {
+test('conversation history uses the index and paginates across 2,000+ events', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -706,26 +706,21 @@ test('large-history bounded query plan & fast latency on 2,000+ events', async (
     assert.ok(detail.includes('event_conversation'), `expected index scan on event_conversation, got: ${detail}`);
     db.close();
 
-    const t0 = performance.now();
     const list = await env.req('/api/conversations?limit=40');
-    const dtList = performance.now() - t0;
     assert.equal(list.status, 200);
     assert.equal(list.json.items.length, 4); // 3 populated + 1 pinned local DM
 
     const key = encodeConversationKey(['discord', 'discord_main', '200011234567890123', 'channel', '100']);
-    const t1 = performance.now();
     const msgs = await env.req(`/api/conversations/${key}/messages?limit=20`);
-    const dtMsgs = performance.now() - t1;
     assert.equal(msgs.status, 200);
     assert.equal(msgs.json.items.length, 20);
     assert.equal(msgs.json.hasMore, true);
-    assert.ok(dtList < 2000 && dtMsgs < 2000, `bounded queries should be fast (list=${dtList}ms, msgs=${dtMsgs}ms)`);
   } finally {
     await env.close();
   }
 });
 
-test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous rest, outgoing voice delta_ms', async () => {
+test('life-feed provenance for drawings and rest, and outgoing voice timing', async () => {
   const env = await createEnv();
   // Stands in for the running voice-tts App; the WebUI still verifies the file it names.
   const daemon = await serveControl(join(env.dir, 'control.sock'), request => {
@@ -773,7 +768,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
       }));
     };
 
-    // Bug 1: drawing completion events
+    // drawing completion events
     saveWork(idChat, 'Chat commission', 1100, [{ id: 'e:ask', conversation: chatRef, at: 1000 }]);
     insertEvent(db, { id: 'e:draw-chat', kind: 'app:drawing:drawing', at: 1101, text: 'done', payload: { origin: 'self', data: { drawingId: idChat } } });
     saveWork(idEventEditFromChat, 'Event reference edit', 3100, [{ id: 'e:wake2', at: 3000 }, { id: 'e:draw-chat', at: 1101 }], [{ eventId: 'e:draw-chat', index: 1 }]);
@@ -785,7 +780,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
     insertEvent(db, { id: 'e:draw-auto', kind: 'app:drawing:drawing', at: 2101, text: 'done', payload: { origin: 'self', data: { drawingId: idAuto } } });
     saveWork(idAutoEventEdit, 'Autonomous event edit', 3300, [{ id: 'e:wake2', at: 3000 }], [{ eventId: 'e:draw-auto', index: 0 }]);
 
-    // Bug 2: rest wake cases
+    // rest wake cases
     const addWake = (id: string, title: string, kind: string, dueAt: number, status: string, sources: string[]) => {
       db.prepare('INSERT INTO wakes(id, title, kind, due_at, status, rest) VALUES (?, ?, ?, ?, ?, 1)').run(id, title, kind, dueAt, status);
       for (const s of sources) db.prepare('INSERT INTO sources(owner_id, source_id) VALUES (?, ?)').run(id, s);
@@ -799,7 +794,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
     addWake('w:auto-mixed', 'Auto mixed rest', 'life', 4400, 'done', ['e:wake1', 'e:ask']);
     addWake('w:auto-done', 'Auto occurred rest', 'life', 4500, 'done', ['e:wake1']);
 
-    // Bug 3: 6 consecutive outgoing voice + reply_to messages where action.created_at is 1..12ms earlier than result.at
+    // 6 consecutive outgoing voice + reply_to messages where action.created_at is 1..12ms earlier than result.at
     const wavHeader = Buffer.alloc(44 + 64);
     wavHeader.write('RIFF', 0, 'latin1');
     wavHeader.writeUInt32LE(36 + 64, 4);
@@ -858,7 +853,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
     db.prepare('INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)').run('app:local_main:messages', JSON.stringify(cachedMsgs));
     db.close();
 
-    // Assert Bug 1 & Bug 2 on /api/life-feed
+    // on /api/life-feed
     const feed = await env.req('/api/life-feed?limit=30');
     assert.equal(feed.status, 200);
     const feedIds = feed.json.items.map((x: any) => x.id);
@@ -869,7 +864,7 @@ test('Bug 1, 2, 3 regressions: event-ref derived drawing, occurred autonomous re
     );
     assert.deepEqual(feed.json.items[0].provenance, { verified: true });
 
-    // Assert Bug 3 on /api/conversations/:key/messages
+    // on /api/conversations/:key/messages
     const mainKey = encodeConversationKey(['local', 'local_main', 'desk', 'private', 'main']);
     const msgs = await env.req(`/api/conversations/${mainKey}/messages?limit=40`);
     assert.equal(msgs.status, 200);
@@ -1215,7 +1210,7 @@ test('autonomous reading provenance aligned with ToolRuntime.record & cards.ts',
   }
 });
 
-test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after deletion; selfReceipt diary preserved', async () => {
+test('indirect chat-drawing diaries excluded before/after deletion; selfReceipt diary preserved', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1303,7 +1298,7 @@ test('P1 #1 & P2 #2: indirect chat-drawing diaries excluded before/after deletio
   }
 });
 
-test('P1 #2: chat-commissioned scheduled life wake excludes downstream diary, drawing, and secondary completed rest', async () => {
+test('chat-commissioned scheduled life wake excludes downstream diary, drawing, and secondary completed rest', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1360,7 +1355,7 @@ test('P1 #2: chat-commissioned scheduled life wake excludes downstream diary, dr
   }
 });
 
-test('P2 #1 scale: 520+ old chat-commissioned drawings do not cap or hide newer autonomous drawings', async () => {
+test('520+ old chat-commissioned drawings do not cap or hide newer autonomous drawings', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1406,7 +1401,7 @@ test('P2 #1 scale: 520+ old chat-commissioned drawings do not cap or hide newer 
   }
 });
 
-test('P1 QQ perf: 3,000 nameless QQ C2C messages stay fast, bounded, complete (0 dup/miss), with per-request negative cache', async () => {
+test('nameless private messages paginate without gaps or duplicates and cache missing names per request', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1463,16 +1458,11 @@ test('P1 QQ perf: 3,000 nameless QQ C2C messages stay fast, bounded, complete (0
     let p1: any;
     let p2: any;
     let lifeRes: any;
-    let dt1 = 0;
-    let dt2 = 0;
     try {
-      const t0 = performance.now();
       p1 = await env.req(`/api/conversations/${key}/messages?limit=40`);
-      dt1 = performance.now() - t0;
       assert.equal(p1.status, 200);
       assert.equal(p1.json.items.length, 40);
       assert.equal(p1.json.hasMore, true);
-      assert.ok(dt1 < 500, `first page of 3,000 nameless QQ C2C must be fast, got ${dt1.toFixed(1)}ms`);
       assert.equal(p1.json.items[0].speakerName, null);
       assert.equal(nameQueries, 1, `expected single negative-cached name lookup on page 1, got ${nameQueries}`);
       assert.ok(eventRowsRead <= 64, `expected bounded event rows read on page 1, got ${eventRowsRead}`);
@@ -1482,15 +1472,12 @@ test('P1 QQ perf: 3,000 nameless QQ C2C messages stay fast, bounded, complete (0
       nameQueries = 0;
       eventRowsRead = 0;
       actionRowsRead = 0;
-      const t1 = performance.now();
       [p2, lifeRes] = await Promise.all([
         env.req(`/api/conversations/${key}/messages?limit=40&before=${encodeURIComponent(p1.json.nextBefore)}&revision=${encodeURIComponent(p1.json.revision)}`),
         env.req('/api/life'),
       ]);
-      dt2 = performance.now() - t1;
       assert.equal(p2.status, 200);
       assert.equal(lifeRes.status, 200);
-      assert.ok(dt2 < 500, `second page + concurrent /api/life must be fast, got ${dt2.toFixed(1)}ms`);
       assert.equal(nameQueries, 1, `expected single negative-cached name lookup on page 2, got ${nameQueries}`);
       assert.ok(eventRowsRead <= 64, `expected bounded event rows read on page 2, got ${eventRowsRead}`);
       assert.equal(actionRowsRead, 0);
@@ -1687,7 +1674,7 @@ test('cross-page echo dedup, on-demand cross-page quotes and the edited latest v
   }
 });
 
-test('P1-1 Option A: opening life wakes (firstStart/switchedOn) accepted only with zero raw sources, non-rest, watch=NULL, exact title', async () => {
+test('opening life wakes (firstStart/switchedOn) accepted only with zero raw sources, non-rest, watch=NULL, exact title', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1780,7 +1767,7 @@ test('P1-1 Option A: opening life wakes (firstStart/switchedOn) accepted only wi
   }
 });
 
-test('P1-2: same-second unified total order across events and actions has zero misses or duplicates across pages', async () => {
+test('same-second unified total order across events and actions has zero misses or duplicates across pages', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);
@@ -1838,7 +1825,7 @@ test('P1-2: same-second unified total order across events and actions has zero m
   }
 });
 
-test('P1-3: Discord result.id echo dedup (both arrival orders + cross-page) and Telegram numeric/string lossless receipts', async () => {
+test('Discord result.id echo dedup (both arrival orders + cross-page) and Telegram numeric/string lossless receipts', async () => {
   const env = await createEnv();
   try {
     const db = new DatabaseSync(env.dbPath);

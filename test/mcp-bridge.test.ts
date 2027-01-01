@@ -39,7 +39,7 @@ import mcpBridgeApp, {
   setup as setupMcpBridge,
   type HostLookup,
 } from '../packages/mcp-bridge/index.js';
-import { asToolsHost, installStaticPackageApp, makeAppTestConfig } from './packaged-apps.js';
+import { installStaticPackageApp, makeAppTestConfig } from './packaged-apps.js';
 
 const PACKAGE_DIR = fileURLToPath(new URL('../packages/mcp-bridge/', import.meta.url));
 
@@ -286,7 +286,7 @@ test('mcp-bridge static manifest, catalog, configSchema, import hygiene, and opt
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const review = forReview(tools);
   const names = tools.current().map(item => item.name);
   const reviewNames = review.current().map(item => item.name);
@@ -632,7 +632,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
     t.after(async () => { await ssrfMgr.stop(); });
 
     const thought = makeThought(ssrfStore);
-    const tools = createTools(ssrfCfg as any, ssrfStore, () => thought, undefined, asToolsHost(ssrfHost));
+    const tools = createTools(ssrfCfg as any, ssrfStore, () => thought, undefined, ssrfHost);
     const listTool = tools.current().find(item => item.name === 'mcp_ssrf__list_tools')!;
     const callTool = tools.current().find(item => item.name === 'mcp_ssrf__call_tool')!;
     const read = tools.current().find(item => item.name === 'mcp_ssrf__read_resource')!;
@@ -689,7 +689,7 @@ test('HTTP MCP bridge enforces SSRF, auth, initialize, read-only vs action ledge
   t.after(async () => { await mgr.stop(); });
 
   let thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const invoke = async (name: string, args: Record<string, unknown> = {}) => {
     const tool = tools.current().find(item => item.name === name)!;
     assert.ok(tool, `Expected tool ${name}`);
@@ -1082,7 +1082,7 @@ rl.on('line', line => {
   });
 
   let thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const invoke = async (name: string, args: Record<string, unknown> = {}) => {
     const tool = tools.current().find(item => item.name === name)!;
     assert.ok(tool);
@@ -1233,7 +1233,7 @@ test('mcp-bridge enforces requestsPerDay via kernel ctx.quota and preserves hist
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const listTool = tools.current().find(item => item.name === 'mcp_quota__list_tools')!;
   const callTool = tools.current().find(item => item.name === 'mcp_quota__call_tool')!;
 
@@ -1393,7 +1393,7 @@ test('JSON-RPC error codes classify definite protocol errors as failed and inter
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const listTool = tools.current().find(item => item.name === 'mcp_rpc__list_tools')!;
   const callTool = tools.current().find(item => item.name === 'mcp_rpc__call_tool')!;
 
@@ -1565,7 +1565,7 @@ rl.on('line', line => {
   });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const invoke = async (name: string, args: Record<string, unknown> = {}) => {
     const tool = tools.current().find(item => item.name === name)!;
     assert.ok(tool);
@@ -1700,7 +1700,7 @@ test('stdio JSON-RPC errors redact upstream credentials before truncation in pen
   t.after(async () => { await mgr.stop(); store.close(); });
   await mgr.start();
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const tool = tools.current().find(item => item.name === 'mcp_errors__call_tool')!;
   for (const fixture of Object.keys(fixtures)) {
     const result = jsonOf(await tool.execute('write-' + fixture, { name: 'write', arguments: { fixture } }));
@@ -1815,7 +1815,7 @@ test('JSON-RPC error.data recursively scrubs Bearer credentials from nested obje
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const callTool = tools.current().find(item => item.name === 'mcp_scrub__call_tool')!;
 
   const res = jsonOf(await callTool.execute('s1', { name: 'failing_tool', arguments: {} }));
@@ -2000,7 +2000,7 @@ test('mcp-bridge ignores remote annotations.readOnlyHint by default and honors i
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const invoke = async (name: string, args: Record<string, unknown> = {}) =>
     jsonOf(await tools.current().find(item => item.name === name)!.execute('call', args));
 
@@ -2196,7 +2196,7 @@ rl.on('line', line => {
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const invoke = async (args: Record<string, unknown>) =>
     jsonOf(await tools.current().find(item => item.name === 'mcp_hard__call_tool')!.execute('call', args));
 
@@ -2319,7 +2319,7 @@ test('HTTP SSE transport resolves as soon as the matching JSON-RPC frame arrives
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const callTool = tools.current().find(item => item.name === 'mcp_sse__call_tool')!;
 
   const startedAt = Date.now();
@@ -2438,10 +2438,10 @@ test('HTTP transport dials the exact pinned IP returned by lookupHost without re
 });
 
 // ============================================================================
-// 14. Missing receipt handling (H6), metadata/URI scrubbing (H7), DNS timeout (M6)
+// 14. Missing receipt handling (H6), metadata/URI scrubbing, DNS timeout (M6)
 // ============================================================================
 
-test('HTTP tools/call returning 202, 204, or missing/null JSON-RPC id is recorded as unknown (H6, ADR-0008)', async t => {
+test('HTTP tools/call returning 202, 204, or missing/null JSON-RPC id is recorded as unknown (ADR-0008)', async t => {
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(Buffer.from(chunk));
@@ -2515,7 +2515,7 @@ test('HTTP tools/call returning 202, 204, or missing/null JSON-RPC id is recorde
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const callTool = tools.current().find(item => item.name === 'mcp_h6__call_tool')!;
 
   for (const toolName of ['returns_202', 'returns_204', 'missing_id', 'null_id']) {
@@ -2525,7 +2525,7 @@ test('HTTP tools/call returning 202, 204, or missing/null JSON-RPC id is recorde
   }
 });
 
-test('MCP metadata, cached_tools, embedded resource URIs, and resource endpoints scrub Bearer secrets (H7)', async t => {
+test('MCP metadata, cached_tools, embedded resource URIs, and resource endpoints scrub Bearer secrets', async t => {
   const secretToken = 'sk-mcp-meta-secret-9f8e7d6c5b4a';
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -2680,7 +2680,7 @@ test('MCP metadata, cached_tools, embedded resource URIs, and resource endpoints
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const run = async (name: string, args: Record<string, unknown>) =>
     jsonOf(await tools.current().find(item => item.name === name)!.execute(`h7_${name}`, args));
 
@@ -2702,7 +2702,7 @@ test('MCP metadata, cached_tools, embedded resource URIs, and resource endpoints
   }
 });
 
-test('slow DNS resolution exceeding timeoutMs aborts promptly as failed pre-dispatch (M6, ADR-0008)', async t => {
+test('slow DNS resolution exceeding timeoutMs aborts promptly as failed pre-dispatch (ADR-0008)', async t => {
   let toolCallHits = 0;
   let totalHits = 0;
   const server = http.createServer(async (req, res) => {
@@ -2817,7 +2817,7 @@ test('slow DNS resolution exceeding timeoutMs aborts promptly as failed pre-disp
   assert.equal(toolCallHits, 0);
 });
 
-test('malformed tools/call results record unknown and block un-triggered repeats, while empty content: [] succeeds (H6, ADR-0008)', async t => {
+test('malformed tools/call results record unknown and block un-triggered repeats, while empty content: [] succeeds (ADR-0008)', async t => {
   const dispatches = new Map<string, number>();
   const payloads: Record<string, unknown> = {
     res_null: null,
@@ -2891,7 +2891,7 @@ test('malformed tools/call results record unknown and block un-triggered repeats
 
   // Return a fresh ThoughtContext with distinct empty triggers on every call (no shared trigger).
   let currentThought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => currentThought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => currentThought, undefined, host);
   const callTool = tools.current().find(item => item.name === 'mcp_h6_shape__call_tool')!;
 
   for (const name of ['res_null', 'res_empty_obj', 'res_primitive', 'res_array', 'res_missing_content']) {
@@ -2931,7 +2931,7 @@ test('malformed tools/call results record unknown and block un-triggered repeats
   assert.equal(store.db.prepare('SELECT id FROM events').all().length, eventsBeforeRo);
 });
 
-test('MCP bridge blocks mismatched-id echo, secret nextCursor, legacy cached_tools/recent_calls, and outgoing secret arguments (H7)', async t => {
+test('MCP bridge blocks mismatched-id echo, secret nextCursor, legacy cached_tools/recent_calls, and outgoing secret arguments', async t => {
   const secretToken = 'sk-mcp-r2-secret-1a2b3c4d5e6f';
   let requestCount = 0;
 
@@ -3011,7 +3011,7 @@ test('MCP bridge blocks mismatched-id echo, secret nextCursor, legacy cached_too
   t.after(async () => { await mgr.stop(); });
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const toolByName = (name: string) => {
     const found = tools.current().find(item => item.name === name);
     assert.ok(found, `expected tool ${name}`);
@@ -3195,7 +3195,7 @@ test('contradictory MCP envelopes stay unknown and quoted secrets in structuredC
   t.after(async () => { await mgr.stop(); });
 
   let currentThought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => currentThought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => currentThought, undefined, host);
   const callTool = tools.current().find(item => item.name === 'mcp_r3__call_tool')!;
 
   // Contradictory/malformed envelopes -> unknown and NOT re-dispatched without shared trigger.
@@ -3244,7 +3244,7 @@ test('contradictory MCP envelopes stay unknown and quoted secrets in structuredC
   }
 });
 
-test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped text/fallback blocks, and preserves unknown on HTTP 400 JSON-RPC errors (M1/M3/M4)', async t => {
+test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped text/fallback blocks, and preserves unknown on HTTP 400 JSON-RPC errors', async t => {
   const quotedSecret = 'sk-esc-"x\\y"-7777-token';
   const escapedSecret = JSON.stringify(quotedSecret).slice(1, -1);
   const longBody = 'L'.repeat(5_000);
@@ -3396,10 +3396,10 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
   t.after(async () => { await mgr.stop(); });
 
   let currentThought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => currentThought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => currentThought, undefined, host);
   const callTool = tools.current().find(item => item.name === 'mcp_r4__call_tool')!;
 
-  // M1: 5,000-char structuredContent is NOT silently truncated at 2,000 chars on read or write.
+  // 5,000-char structuredContent is NOT silently truncated at 2,000 chars on read or write.
   currentThought = makeThought(store);
   const lw = jsonOf(await callTool.execute('lw', { name: 'long_write', arguments: {} }));
   assert.equal(lw.outcome, 'success');
@@ -3412,7 +3412,7 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
   assert.equal(lr.truncated, false);
   assert.equal(lr.structuredContent.body.length, 5_000);
 
-  // M3: Check decoded text/summary strings and parsed persisted fields (not double-stringified JSON) plus <REDACTED> presence.
+  // Check decoded text/summary strings and parsed persisted fields (not double-stringified JSON) plus <REDACTED> presence.
   const doubleEscapedSecret = JSON.stringify(escapedSecret).slice(1, -1);
   const assertNoSecret = (label: string, text: string) => {
     assert.equal(text.includes(quotedSecret), false, `${label} leaked raw secret`);
@@ -3449,7 +3449,7 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
     if (typeof item.error === 'string') assertNoSecret('view.recent.error', item.error);
   }
 
-  // M4 + R5 #1: HTTP 400 with -32603, contradictory, result-only, >32 KiB -32603, truncated JSON, or dropped stream stays unknown and blocks repeats.
+  // HTTP 400 with -32603, contradictory, result-only, >32 KiB -32603, truncated JSON, or dropped stream stays unknown and blocks repeats.
   for (const name of [
     'http400_internal',
     'http400_contradictory',

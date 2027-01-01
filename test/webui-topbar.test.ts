@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { setImmediate } from 'node:timers/promises';
 import test, { type TestContext } from 'node:test';
 import { parseHTML } from 'linkedom';
@@ -400,12 +399,8 @@ test('diagnostics keeps receipts separate from messages that need attention', as
   ]);
 });
 
-test('topbar removes the redundant sync-button while keeping nav-trigger and restart-badge styles', () => {
-  const mainSrc = readFileSync(new URL('../src/webui/public/main.js', import.meta.url), 'utf8');
+test('navigation and restart controls have hover and keyboard focus styles', () => {
   const css = workbenchCss().toString();
-
-  assert.doesNotMatch(mainSrc, /sync-button/);
-  assert.doesNotMatch(css, /\.sync-button\b/);
   assert.match(css, /button\.nav-trigger\b/);
   assert.match(css, /\.topbar-right\s+\.restart-badge\b/);
   assert.match(css, /\.topbar-right\s+\.restart-badge:hover:not\(:disabled\)/);

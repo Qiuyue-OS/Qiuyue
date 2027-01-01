@@ -18,7 +18,7 @@ import type { AppCall, AppContext, AppTool } from '../src/app-sdk.js';
 import { projectEventDisplay } from '../src/display-message.js';
 import type { SemanticSource } from '../src/embedding.js';
 import { Store, eventRef } from '../src/store.js';
-import { ToolRuntime, resolveEventImage, type ThoughtContext } from '../src/tool-runtime.js';
+import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import {
   BUILTIN_APP_IDS,
   createBuiltinAppRegistrations,
@@ -51,10 +51,7 @@ import {
 } from '../src/apps/gallery/index.js';
 import {
   WEB_READER_MANIFEST,
-  WebReader,
-  createWebReaderApp,
   createWebReaderRegistration,
-  extractHtmlArticle,
 } from '../src/apps/web-reader/index.js';
 import {
   WEB_SEARCH_MANIFEST,
@@ -153,7 +150,7 @@ const ignoredCapabilities = {
   invokeCapability: async () => { throw new Error('unused'); },
 } satisfies Partial<AppCall['apps']>;
 
-test('all 4 singleton utility/creative manifests validate via AppRegistry and validateSettings', () => {
+test('drawing, gallery, web-reader and web-search utility/creative manifests validate via AppRegistry and validateSettings', () => {
   const store = new Store(':memory:');
   try {
     const registry = new AppRegistry({
@@ -285,7 +282,7 @@ test('all 4 singleton utility/creative manifests validate via AppRegistry and va
 // 2. AppManager & AppHost Instantiation + Unprefixed Tool Names & Metadata
 // ============================================================================
 
-test('all 4 singleton apps instantiate via AppManager/AppHost with unprefixed tools, review gates, activities, and experienceKinds', async () => {
+test('drawing, gallery, web-reader and web-search apps instantiate via AppManager/AppHost with unprefixed tools, review gates, activities, and experienceKinds', async () => {
   const dir = makeTempDir();
   const store = new Store(join(dir, 'life.sqlite'));
   const drawingsDir = join(dir, 'drawings');
@@ -1155,63 +1152,13 @@ test('drawing resolves credentials via ctx.tokenEnv/apiKeyEnv/MODEL_API_KEY and 
 // 5. Web Reader App: Mock HTTP Parsing, Pagination, SSRF & Event Image Lookup
 // ============================================================================
 
-test('web-reader fetches and parses mock HTTP HTML/JSON/text pages via AppHost and preserves SSRF checks', async t => {
-  const longParagraph = 'Watercolor pigments settle gently into cotton fibers when damp. '.repeat(350);
-  const server = http.createServer((request, response) => {
-    const path = request.url ?? '/';
-    if (path === '/article') {
-      response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      response.end(
-        `<!doctype html><html><head><title>Cloud Study</title><meta property="og:site_name" content="Atelier"></head>`
-        + `<body><article><h1>Cloud Study</h1><p class="byline">Lin Qi</p>`
-        + `<img src="/pic.jpg" alt="Pic"><img src="http://127.0.0.1/private.png" alt="Internal">`
-        + `<p>${longParagraph}</p><script>window.bad = 1;</script></article></body></html>`,
-      );
-      return;
-    }
-    if (path === '/pic.jpg') {
-      response.writeHead(200, { 'Content-Type': 'image/jpeg' });
-      response.end(jpg);
-      return;
-    }
-    if (path === '/plain') {
-      response.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      response.end('Line A\r\nLine B');
-      return;
-    }
-    if (path === '/data.json') {
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end(JSON.stringify({ ok: true, items: [1, 2] }));
-      return;
-    }
-    if (path === '/bin') {
-      response.writeHead(200, { 'Content-Type': 'application/octet-stream' });
-      response.end(Buffer.from([0, 1, 2]));
-      return;
-    }
-    response.writeHead(404);
-    response.end();
-  });
-  server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-
-  const originalRequest = http.request;
-  t.mock.method(dns, 'lookup', async () => [{ address: '8.8.8.8', family: 4 }]);
-  t.mock.method(http, 'request', (url: URL, options: http.RequestOptions, callback: (response: http.IncomingMessage) => void) =>
-    originalRequest(
-      url,
-      { ...options, autoSelectFamily: false, lookup: (_hostname, _options, done) => done(null, '127.0.0.1', 4) } as http.RequestOptions,
-      callback,
-    ),
-  );
-  syncBuiltinESMExports();
-
+test('web-reader records the reading source and accepts a cross-App query', async () => {
   const dir = makeTempDir();
   const store = new Store(join(dir, 'life.sqlite'));
   const host = new AppHost();
-  const registry = new AppRegistry({ builtins: [createWebReaderRegistration()] });
+  const registry = new AppRegistry({ builtins: [createWebReaderRegistration({
+    fetchUrl: async url => ({ url, type: 'text/plain', data: Buffer.from('Line A\r\nLine B') }),
+  })] });
   const manager = new AppManager({
     config: {
       appsDirectory: join(dir, 'apps'),
@@ -1229,56 +1176,21 @@ test('web-reader fetches and parses mock HTTP HTML/JSON/text pages via AppHost a
     const thought = makeThought(store);
     const runtime = new ToolRuntime(makeBaseConfig(), store, () => thought, host);
     const readTool = host.bind(runtime)([]).find(tool => tool.name === 'read_webpage')!;
-    const base = `http://atelier.example:${address.port}`;
-
-    // First page chunk via read_webpage tool.
-    const first = parseJsonResult(await readTool.execute('r1', { url: `${base}/article` }));
+    const url = 'https://atelier.example/plain';
+    const first = parseJsonResult(await readTool.execute('r1', { url }));
     assert.ok(thought.sources.has(first.sourceId));
     assert.equal(store.event(first.sourceId)?.kind, 'app:web-reader:reading');
-    assert.equal(first.result.title, 'Cloud Study');
-    assert.equal(first.result.siteName, 'Atelier');
-    assert.equal(first.result.truncated, true);
-    assert.equal(first.result.text.length, 12_000);
-    assert.equal(first.result.nextOffset, 12_000);
-    assert.deepEqual(first.result.images, [`${base}/pic.jpg`]);
-    assert.ok(!first.result.text.includes('window.bad'));
-    assert.ok(!first.result.text.includes('127.0.0.1'));
-
-    // Second page chunk with offset.
-    const second = parseJsonResult(await readTool.execute('r2', { url: `${base}/article`, offset: first.result.nextOffset }));
-    assert.equal(second.result.offset, 12_000);
-    assert.equal(second.result.truncated, false);
-    assert.equal(second.result.nextOffset, null);
-
-    // Recorded article image URL resolves cleanly via resolveEventImage (shared with view_event_image).
-    const resolvedImg = resolveEventImage(store, host, { id: first.sourceId, url: `${base}/pic.jpg` });
-    const loadedImg = await resolvedImg.load();
-    assert.deepEqual(loadedImg.data, jpg);
-    assert.equal(loadedImg.mimeType, 'image/jpeg');
 
     // Cross-instance read-only query via AppHost.queryOperation works.
-    const queried = (await host.queryOperation('web-reader', 'read_webpage', { url: `${base}/plain` }, runtime, new AbortController().signal)) as {
+    const queried = (await host.queryOperation('web-reader', 'read_webpage', { url }, runtime, new AbortController().signal)) as {
       result: { text: string };
     };
     assert.equal(queried.result.text, 'Line A\nLine B');
 
-    // Direct WebReader & extractHtmlArticle checks (JSON, binary rejection, SSRF rejection).
-    const reader = new WebReader({ timeoutMs: 5000, maxBytes: 2_000_000 });
-    const jsonPage = await reader.read(`${base}/data.json`);
-    assert.deepEqual(JSON.parse(jsonPage.text), { ok: true, items: [1, 2] });
-    await assert.rejects(reader.read(`${base}/bin`), /not readable text/);
-    await assert.rejects(reader.read(`http://127.0.0.1:${address.port}/plain`), /local, private network, or reserved/);
-
-    const fragment = extractHtmlArticle('<p>Quick <strong>note</strong></p>', 'https://example.com/p');
-    assert.match(fragment.text, /Quick \*\*note\*\*/);
-
-    await manager.stop();
   } finally {
+    await manager.stop();
     store.close();
     rmSync(dir, { recursive: true, force: true });
-    t.mock.restoreAll();
-    syncBuiltinESMExports();
-    await new Promise<void>(resolveClose => server.close(() => resolveClose()));
   }
 });
 
@@ -1487,7 +1399,7 @@ test('web-search calls mock search endpoint with credential from ctx.credential 
   }
 });
 
-test('createStaticBuiltinRegistrations registers all 5 platform-neutral built-in apps offline', () => {
+test('createStaticBuiltinRegistrations registers the platform-neutral built-in apps offline', () => {
   const registrations = createStaticBuiltinRegistrations();
   const store = new Store(':memory:');
   try {

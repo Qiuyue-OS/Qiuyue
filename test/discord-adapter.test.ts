@@ -279,7 +279,7 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3000) {
   }
 }
 
-test('built-in Discord app verifies bot identity via GET /users/@me and Gateway READY before allowing dispatch', async t => {
+test('Discord app verifies bot identity via GET /users/@me and Gateway READY before allowing dispatch', async t => {
   const mock = await createMockDiscordServer(t);
   const store = new Store(':memory:');
   t.after(() => store.close());
@@ -310,7 +310,7 @@ test('built-in Discord app verifies bot identity via GET /users/@me and Gateway 
   await authFail.manager.stop();
 });
 
-test('built-in Discord gateway lifecycle: HELLO, IDENTIFY, HEARTBEAT, RECONNECT/RESUME, INVALID_SESSION, and clean shutdown', async t => {
+test('Discord gateway lifecycle: HELLO, IDENTIFY, HEARTBEAT, RECONNECT/RESUME, INVALID_SESSION, and clean shutdown', async t => {
   const mock = await createMockDiscordServer(t);
   mock.state.heartbeatInterval = 60;
   const store = new Store(':memory:');
@@ -356,7 +356,7 @@ test('built-in Discord gateway lifecycle: HELLO, IDENTIFY, HEARTBEAT, RECONNECT/
   }
 });
 
-test('built-in Discord events map canonical conversations, addressing, ambient/ephemeral flags, guild allowlist, display, and media', async t => {
+test('Discord events map canonical conversations, addressing, ambient/ephemeral flags, guild allowlist, display, and media', async t => {
   const mock = await createMockDiscordServer(t);
   const store = new Store(':memory:');
   // A thread remembered from an earlier run may be absent from the initial gateway snapshot.
@@ -597,7 +597,7 @@ test('Discord does not name the held event for a message without words whose emb
   } finally { await harness.manager.stop(); store.close(); }
 });
 
-test('built-in Discord REST v10 catalog, multipart drawing:<uuid> uploads, and ADR-0008 failed vs unknown classification', async t => {
+test('Discord REST v10 catalog, multipart drawing:<uuid> uploads, and ADR-0008 failed vs unknown classification', async t => {
   const mock = await createMockDiscordServer(t);
   const store = new Store(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-discord-upload-'));
@@ -605,7 +605,7 @@ test('built-in Discord REST v10 catalog, multipart drawing:<uuid> uploads, and A
   const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01]);
   writeFileSync(drawingPath, pngBytes);
 
-  // Lightweight media resolver App exercising encodeMedia on the built-in Discord App.
+  // Lightweight media resolver App exercising encodeMedia on the Discord App.
   const fakeDrawingId = 'drawing:11111111-2222-3333-4444-555555555555';
   const resolverReg: BuiltinAppRegistration = {
     manifest: { id: 'test-drawing-resolver', apiVersion: 3, traits: { multiInstance: false, reload: 'hot', essential: false } },
@@ -711,7 +711,7 @@ test('built-in Discord REST v10 catalog, multipart drawing:<uuid> uploads, and A
   }
 });
 
-test('built-in Discord app exposes static SDK v3 manifest/catalog/credentials, enforces tools.deny, and gates hot reload', async t => {
+test('Discord app exposes static SDK v3 manifest/catalog/credentials, enforces tools.deny, and gates hot reload', async t => {
   const mock = await createMockDiscordServer(t);
   const store = new Store(':memory:');
   const harness = makeDiscordHarness(store, mock, {
@@ -721,7 +721,7 @@ test('built-in Discord app exposes static SDK v3 manifest/catalog/credentials, e
     },
   });
 
-  // Static ADR-0020 registry inspection (built-in Discord follows the exact same contract as external Apps).
+  // Static ADR-0020 registry inspection (Discord follows the exact same contract as external Apps).
   const entry = harness.registry.get('discord');
   assert.ok(entry);
   assert.equal(entry.origin, 'builtin');
@@ -750,7 +750,7 @@ test('built-in Discord app exposes static SDK v3 manifest/catalog/credentials, e
     assert.ok(!h.tools.some(tool => tool.name === 'discord_main__executeWebhook'));
 
     mock.dispatch('MESSAGE_CREATE', {
-      id: 'pkg_m1', channel_id: '6001', content: 'ping from built-in test',
+      id: 'pkg_m1', channel_id: '6001', content: 'ping from test',
       author: { id: '5001', username: 'tester' },
     });
     await waitFor(() => allEvents(store).some(ev => ev.source?.messageId === 'pkg_m1'));

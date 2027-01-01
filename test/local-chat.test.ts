@@ -52,7 +52,6 @@ import {
   type LocalChatViewResult,
 } from '../packages/local-chat/index.js';
 import {
-  asToolsHost,
   installPackagedApp,
   installStaticPackageApp,
   makeAppTestConfig,
@@ -1553,7 +1552,7 @@ test('local-chat messaging capabilities support conversation refs, room_id, defa
   }
 
   const thought = makeThought(store);
-  const tools = createTools(cfg as any, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(cfg as any, store, () => thought, undefined, host);
   const byName = new Map(tools.current().map(tool => [tool.name, tool]));
 
   // All 4 peer apps dynamically activate share/send tools solely via local_main's capabilities!
@@ -1725,7 +1724,7 @@ test('local-chat honors ADR-0030 observe-only policies: perceives incoming messa
     ignoredActors: [],
   };
   const thought = makeThought(store);
-  const tools = createTools(runtimeCfg, store, () => thought, undefined, asToolsHost(host));
+  const tools = createTools(runtimeCfg, store, () => thought, undefined, host);
   const byName = new Map(tools.current().map(tool => [tool.name, tool]));
   const runTool = async (name: string, args: Record<string, unknown> = {}) => {
     const tool = byName.get(name);
@@ -2244,7 +2243,7 @@ test('local-chat list_messages registers verified event_id into thought.sources 
   }
 });
 
-test('local-chat list_messages(limit=1) reading only an outgoing reply merges its verified send-action sources into thought.sources (H1, ADR-0003)', async t => {
+test('local-chat list_messages(limit=1) reading only an outgoing reply merges its verified send-action sources into thought.sources (ADR-0003)', async t => {
   const dir = makeTempDir(t, 'qiuyue-local-out-sources-');
   const store = new Store(':memory:');
   deferCleanup(t, () => store.close());

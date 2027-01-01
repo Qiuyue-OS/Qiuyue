@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { Type } from 'typebox';
-import { Check } from 'typebox/value';
 import { config, makeTestAppInstance, qqEvent } from './helpers.js';
 import { loadConfig } from '../src/config.js';
 import { Store } from '../src/store.js';
@@ -77,14 +76,7 @@ async function makeTelegramInstance(
   return { instance, dir, cleanupDir: () => { if (!options.dataDir) rmSync(dir, { recursive: true, force: true }); } };
 }
 
-test('Telegram catalog covers every declared API member, with native nested parameters', () => {
-  const declarations = readFileSync(new URL('../node_modules/@grammyjs/types/methods.d.ts', import.meta.url), 'utf8');
-  const names = [...declarations.matchAll(/^    ([a-zA-Z0-9_]+)(?:\(|: ApiMethods<F>)/gm)].map(match => match[1]);
-  assert.equal(names.length, 187);
-  assert.deepEqual(telegramCatalog.actions.map(action => action.name).sort(), names.sort());
-  const schema = telegramCatalog.actions.find(action => action.name === 'sendMediaGroup')!.inputSchema;
-  assert.equal(Check(schema as any, { chat_id: '-100123', media: [{ type: 'photo', media: { file: '/tmp/photo.png' }, caption: 'nested' }] }), true);
-  assert.equal(Check(schema as any, { chat_id: '-100123', media: [{ type: 'made_up_type', media: 'id' }] }), false);
+test('catalog compaction preserves literal fields and removes only schema prose', () => {
   const input = Type.Object({ title: Type.String({ description: 'title prose' }), description: Type.String(), choice: { const: { title: 'literal', description: 'data' } } as any });
   const compact = compactCatalogSchema(input);
   assert.ok(compact.properties.title); assert.ok(compact.properties.description);

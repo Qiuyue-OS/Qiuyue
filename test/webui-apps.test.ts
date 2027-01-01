@@ -271,9 +271,8 @@ test('GET /api/apps lists built-in + external templates and instances without ex
   return next;
 }));
 
-test('GET /api/apps/:appId/catalog uniformly serves snowluma, telegram, discord, and external apps (bilibili)', () => withAppsPage(async ({ call, dir }) => {
+test('the catalog endpoint reads static operations from installed Apps and returns 404 for missing catalogs', () => withAppsPage(async ({ call, dir }) => {
   installExternalPackage(dir, 'bilibili', true);
-  installExternalPackage(dir, 'xiaohongshu', true);
 
   // External chat app: snowluma
   const qq = await call('/api/apps/snowluma/catalog');
@@ -293,19 +292,12 @@ test('GET /api/apps/:appId/catalog uniformly serves snowluma, telegram, discord,
   assert.equal(dc.body.source?.name, 'Discord REST API');
   assert.ok(Array.isArray(dc.body.actions) && dc.body.actions.some((a: any) => a.name === 'createMessage'));
 
-  // External: bilibili (with poison index.mjs!)
+  // The response must reflect the installed static catalog even when its entrypoint throws.
+  const expected = JSON.parse(readFileSync(join(dir, 'apps/bilibili/catalog.json'), 'utf8'));
   const bili = await call('/api/apps/bilibili/catalog');
   assert.equal(bili.status, 200);
-  assert.equal(bili.body.source?.name, 'Bilibili App');
-  assert.deepEqual(
-    bili.body.actions.map((a: any) => a.name),
-    ['browse', 'following', 'read', 'history', 'keep', 'like', 'share'],
-  );
-
-  // External: xiaohongshu (with poison index.mjs!)
-  const xhs = await call('/api/apps/xiaohongshu/catalog');
-  assert.equal(xhs.status, 200);
-  assert.ok(xhs.body.actions.some((a: any) => a.name === 'share'));
+  assert.deepEqual(bili.body.source, expected.source);
+  assert.deepEqual(bili.body.actions.map((a: any) => a.name), expected.actions.map((a: any) => a.name));
 
   // Clean 404 for unknown app or built-in without catalog
   assert.equal((await call('/api/apps/nonexistent/catalog')).status, 404);
@@ -1483,8 +1475,7 @@ test('App packages API reports bundled updates, upgrades from bundled-apps, and 
     assert.equal(demoPkg.updateAvailable, false);
 
     // Upgrade legacy installations from this release's real self-contained bundles.
-    const { packageApp } = await import('../packages/build.mjs');
-    const changed = ['discord', 'telegram', 'qq-bot', 'local-chat', 'voice-tts', 'music', 'bilibili', 'xiaohongshu', 'mcp-bridge', 'youtube', 'rss'];
+    const { APPS: changed, packageApp } = await import('../packages/build.mjs');
     for (const id of changed) {
       writeBundledPkg(id, '1.0.0');
       await install(id);

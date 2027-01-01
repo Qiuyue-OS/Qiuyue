@@ -1,22 +1,13 @@
+import { checkHistoryShare, openReadingApp } from './reading-app.js';
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import { once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
-import { AppHost } from '../src/app-host.js';
-import { AppManager } from '../src/app-manager.js';
-import { AppRegistry } from '../src/app-registry.js';
 import { validateSettings } from '../src/app-manifest.js';
-import { Store } from '../src/store.js';
-import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import { publicFetch } from '../src/web.js';
 import { LifeReader } from '../src/webui/reader.js';
-import { dropEvents } from './helpers.js';
-import { installPackagedApp, makeAppTestConfig } from './packaged-apps.js';
 
 const origin = 'https://feed.example';
 const blog = { id: 'blog', title: 'Engineering', url: origin + '/feeds/rss', tag: 'science' };
@@ -28,51 +19,9 @@ const article = (body: string, title = 'One') =>
   rss(`<item><title>${title}</title><link>../one</link><content:encoded><![CDATA[${body}]]></content:encoded></item>`);
 
 async function harness(t: TestContext, fetchUrl: typeof publicFetch, settings: Record<string, unknown> = {}, chat = false) {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-rss-'));
-  const appsDirectory = join(dir, 'apps');
-  const cfg = makeAppTestConfig({
-    appsDirectory, appsDataDirectory: join(dir, 'data'),
-    apps: {
-      rss_main: { app: 'rss', enabled: true, settings: { feeds: [blog], requestGapMs: 200, ...settings } },
-      ...(chat ? { local_main: { app: 'local-chat', enabled: true, accountId: 'default' } } : {}),
-    },
+  return openReadingApp(t, fetchUrl, {
+    app: 'rss', instanceId: 'rss_main', settings: { feeds: [blog], requestGapMs: 200, ...settings }, chat,
   });
-  cfg.policies.conversations['local:default:private:silent'] = { mode: 'observe-only' };
-  await installPackagedApp(appsDirectory, 'rss');
-  if (chat) await installPackagedApp(appsDirectory, 'local-chat');
-  function open() {
-    const store = new Store(join(dir, 'life.sqlite'));
-    const host = new AppHost();
-    const registry = new AppRegistry({ appsDirectory });
-    const manager = new AppManager({ config: cfg, registry, host, store, fetchUrl });
-    const thought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false };
-    const runtime = new ToolRuntime(cfg as any, store, () => thought, host);
-    const tools = host.bind(runtime);
-    async function run(name: string, args: Record<string, unknown> = {}, signal?: AbortSignal) {
-      const tool = tools([]).find(tool => tool.name === (name.includes('__') ? name : `rss_main__${name}`));
-      assert.ok(tool, JSON.stringify(manager.status().apps));
-      const result = await tool.execute('test', args, signal);
-      return JSON.parse((result.content[0] as { text: string }).text);
-    }
-    return { run, registry, manager, store, host, runtime, thought };
-  }
-  const h = {
-    ...open(),
-    async restartWithout(...sources: string[]) {
-      await h.manager.stop();
-      dropEvents(h.store, ...sources);
-      h.store.close();
-      Object.assign(h, open());
-      await h.manager.start();
-    },
-  };
-  t.after(async () => {
-    await h.manager.stop();
-    if (h.store.db.isOpen) h.store.close();
-    rmSync(dir, { recursive: true, force: true });
-  });
-  await h.manager.start();
-  return h;
 }
 
 function fastClock(t: TestContext) {
@@ -821,24 +770,7 @@ test('sharing an RSS read from history cites that read and keeps a local chat co
   const url = origin + '/cross-turn';
   const h = await harness(t, async input => response(input, '<title>Shared page</title><main>Text</main>', 'text/html'), {}, true);
   const read = await h.run('read', { url });
-  const now = Date.now();
-  for (let i = 1; i <= 35; i++) {
-    h.store.receive({ key: 'other-' + i, kind: 'other', at: now + i, text: 'Unrelated', payload: {} }, true);
-  }
-  h.thought.sources = new Set(h.store.recent(30).map(event => event.id));
-  assert.ok(!h.thought.sources.has(read.sourceId));
-  const [entry] = (await h.run('history')).items;
-  assert.equal(entry.sourceId, read.sourceId);
-  const sent = await h.run('share', { id: entry.id, conversation: 'local:default:private:main' });
-  const action = h.store.actionById(sent.actionId)!;
-  const list = async () => (await h.run('local_main__list_messages', { room_id: 'main' })).result;
-  const view = () => h.host.manage('local_main', 'view', { roomId: 'main' }, true) as any;
-  assert.equal(action.status, 'success');
-  assert.ok(h.thought.sources.has(read.sourceId));
-  assert.equal(h.store.event(sent.sourceId)?.kind, 'app:rss_main:share');
-  assert.equal((await list()).messages[0].text, 'Shared page\n' + url);
-  assert.equal(view().items[0].title, 'Shared page\n' + url);
-  assert.ok(action.sources.includes(read.sourceId));
+  await checkHistoryShare(h, read.sourceId, 'app:rss_main:share', 'Shared page\n' + url);
 });
 
 test('a later RSS share cites the discovery and all pages', async t => {

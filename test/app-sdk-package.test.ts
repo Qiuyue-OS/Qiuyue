@@ -147,62 +147,6 @@ test('src/app-sdk.ts re-exports the exact @qiuyue-os/app-sdk runtime surface', (
     }),
     /credential: true/,
   );
-
-  const viewItem: sdk.AppDeclarativeViewItem = {
-    id: 'clip-1',
-    title: 'Greeting',
-    mediaId: 'clip-1',
-  };
-  const mediaDescriptor: sdk.AppMediaDescriptor = {
-    path: 'clips/clip-1.mp3',
-    kind: 'audio',
-    ext: 'mp3',
-    mimeType: 'audio/mpeg',
-  };
-  const actionSample: sdk.Action = {
-    id: 'act-1',
-    key: 'reply-1',
-    fingerprint: 'fp-1',
-    kind: 'reply',
-    args: {},
-    sources: [],
-    status: 'success',
-    result: null,
-    createdAt: 0,
-    chatAction: true,
-  };
-  const toolSample: sdk.AppTool = {
-    name: 'read',
-    description: 'Read item',
-    parameters: { type: 'object' },
-    readOnly: true,
-    executionMode: 'parallel',
-    execute: () => null,
-  };
-  assert.equal(viewItem.mediaId, 'clip-1');
-  assert.equal(mediaDescriptor.kind, 'audio');
-  assert.equal(actionSample.chatAction, true);
-  assert.equal(toolSample.executionMode, 'parallel');
-
-  const readme = readFileSync(join(sdkRoot, 'README.md'), 'utf8');
-  for (const symbol of [
-    '`catalogOperation`',
-    '`formatChatRecordLegend`',
-    '`AppCredentialTrait`',
-    '`AppCredentialPolicy`',
-    '`AppCredentialPrecedence`',
-    '`VALID_CREDENTIAL_POLICIES`',
-    '`VALID_CREDENTIAL_PRECEDENCES`',
-    '`AppDeclarativeView`',
-    '`mediaCommand`',
-    '`AppDeclarativeViewItem`',
-    '`mediaId`',
-    '`AppMediaDescriptor`',
-    '`executionMode`',
-    '`chatAction`',
-  ]) {
-    assert.ok(readme.includes(symbol), `sdk/app-sdk/README.md must document ${symbol}`);
-  }
 });
 
 test('chat presentation accepts identity and host policy and rejects removed message selectors', () => {

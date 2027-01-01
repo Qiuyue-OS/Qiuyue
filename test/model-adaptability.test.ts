@@ -205,7 +205,7 @@ test('sanitizeToolSchema resolves recursive $ref cycles, strips additionalProper
   assert.equal(unionObj.properties.markup.type, 'object');
   Compile(unionObj);
 
-  // Every built-in Discord and Telegram catalog schema compiles cleanly with zero $ref / additionalProperties: true / array type / untyped props.
+  // Every Discord and Telegram catalog schema compiles cleanly with zero $ref / additionalProperties: true / array type / untyped props.
   const audit = (schema: any, name: string) => {
     const text = JSON.stringify(schema);
     assert.doesNotMatch(text, /"\$ref":/, name);

@@ -66,7 +66,7 @@ function topicEmbedder(): Embedder {
   return { model: 'test-embed', embed: async texts => texts.map(vec) };
 }
 
-test('P0: recalled omits raw source UUIDs and duplicate matchedLine while keeping traceability and multi-line cues', async () => {
+test('recalled omits raw source UUIDs and duplicate matchedLine while keeping traceability and multi-line cues', async () => {
   const f = fixture();
   f.cfg.embedding = { ...f.cfg.embedding, enabled: true, baseUrl: 'https://embed.example/v1', model: 'test-embed', threshold: 0.7, searchThreshold: 0.5, limit: 4 };
   const recall = new SemanticRecall(f.cfg, f.store, topicEmbedder());
@@ -144,7 +144,7 @@ test('P0: recalled omits raw source UUIDs and duplicate matchedLine while keepin
   }
 });
 
-test('P0: development entries omit redundant global scope/title and boundRuntimeDelta enforces serialized cycle budget while keeping primary facts and removals', async () => {
+test('development entries omit redundant global scope/title and boundRuntimeDelta enforces serialized cycle budget while keeping primary facts and removals', async () => {
   const f = fixture();
   try {
     f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
@@ -233,7 +233,7 @@ test('P0: development entries omit redundant global scope/title and boundRuntime
   }
 });
 
-test('P0: background and foreground compaction strip pre-snapshot deltas and prevent duplicate upserts while keeping concurrent replies', async () => {
+test('background and foreground compaction strip pre-snapshot deltas and prevent duplicate upserts while keeping concurrent replies', async () => {
   const f = fixture();
   try {
     f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
@@ -345,7 +345,7 @@ test('P0: background and foreground compaction strip pre-snapshot deltas and pre
   }
 });
 
-test('P1: recentEvents compacts source metadata, preserves distinguishable speakers/chats, and deduplicates events already shown in observations', async () => {
+test('recentEvents compacts source metadata, preserves distinguishable speakers/chats, and deduplicates events already shown in observations', async () => {
   const f = fixture();
   try {
     f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
@@ -410,7 +410,7 @@ test('P1: recentEvents compacts source metadata, preserves distinguishable speak
   }
 });
 
-test('P1: foldEarlierImages folds answered turn images and overflows during multi-image preemptions while keeping current visual input and single-preemption view', async () => {
+test('foldEarlierImages folds answered turn images and overflows during multi-image preemptions while keeping current visual input and single-preemption view', async () => {
   const mkImgObs = (idx: number, count: number, bytesEach = 100): AgentMessage => ({
     role: 'observation',
     batchId: `b:${idx}`,
@@ -496,8 +496,8 @@ test('P1: foldEarlierImages folds answered turn images and overflows during mult
   }
 });
 
-test('P2: context_records never persists image base64 while keeping viewer pointers, live preemption/restart delivery, and legacy record compatibility', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-p2-images-'));
+test('context_records never persists image base64 while keeping viewer pointers, live preemption/restart delivery, and legacy record compatibility', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-images-'));
   const dbPath = join(dir, 'life.sqlite');
   const IMG_EVENT = 'E'.repeat(180);
   const IMG_DRAWING = 'D'.repeat(180);
@@ -620,7 +620,7 @@ test('P2: context_records never persists image base64 while keeping viewer point
     f.store.releaseBatch(preempting.batchId);
     await work;
 
-    // Crucial P2 invariant: context_records MUST contain ZERO image base64 even right after mid-thought preemption!
+    // Check storage immediately after preemption, before recovery can rewrite it.
     const crWithBlob = Number(f.store.db.prepare('SELECT count(*) AS n FROM context_records WHERE instr(message, ?) > 0').get(LIVE_BLOB)!.n);
     assert.equal(crWithBlob, 0, 'context_records must never persist image base64');
     // Restart reloads working_context and still delivers the live image to the model!
@@ -665,8 +665,8 @@ test('P2: context_records never persists image base64 while keeping viewer point
   }
 });
 
-test('P2: SemanticRecall loads only active memory vectors, evicts on retire/supersede/cascade, reloads on restore, and keeps historical search working', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-p2-vectors-'));
+test('SemanticRecall loads only active memory vectors, evicts on retire/supersede/cascade, reloads on restore, and keeps historical search working', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-vectors-'));
   const dbPath = join(dir, 'life.sqlite');
   const store = new Store(dbPath);
   store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });

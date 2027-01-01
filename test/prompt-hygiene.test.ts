@@ -173,7 +173,6 @@ test('prompt template registry is complete, stays pure English without legacy/pe
   const diskTemplates = walkFiles(join(REPO_ROOT, 'src', 'prompts'), rel => rel.endsWith('.md'));
   const registeredTemplates = PROMPT_TEMPLATE_SPECS.map(spec => spec.id).sort();
   assert.deepEqual(diskTemplates, registeredTemplates, 'Every Markdown file under src/prompts/ must be registered in PROMPT_TEMPLATE_SPECS.');
-  assert.equal(existsSync(join(REPO_ROOT, 'src', 'prompts', 'system.md')), false, 'Legacy monolithic src/prompts/system.md must remain deleted.');
 
   for (const [id, text] of Object.entries(templates)) {
     assertNoCjk(`src/prompts/${id}`, text);
@@ -244,7 +243,7 @@ test('switching the management language keeps the system prompt and an English c
   } finally { f.store.close(); }
 });
 
-test('all built-in apps and all 11 official packages expose pure English, legacy-free runtime tools/activities matching catalog.json', async t => {
+test('all built-in apps and all official packages expose pure English, legacy-free runtime tools/activities matching catalog.json', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'prompt-hygiene-'));
   const store = new Store(':memory:', true, 'UTC');
   t.after(() => {

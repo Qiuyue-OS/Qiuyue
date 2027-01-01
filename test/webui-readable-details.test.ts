@@ -1,3 +1,4 @@
+import { APPS } from '../packages/build.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test, { type TestContext } from 'node:test';
@@ -41,8 +42,7 @@ function mount(t: TestContext) {
 
 test('all frequent official tools match the right instance, with identical neutral text in status and feed', t => {
   mount(t);
-  const apps = ['local-chat', 'telegram', 'discord', 'qq-bot', 'bilibili', 'rss', 'music', 'youtube', 'xiaohongshu', 'voice-tts', 'mcp-bridge'];
-  const instanceMeta = apps.map((appId, i) => ({ appId, instanceId: 'alias_' + i,
+  const instanceMeta = APPS.map(appId => ({ appId, instanceId: 'alias_' + appId.replaceAll('-', '_'),
     management: JSON.parse(readFileSync(new URL(`../packages/${appId}/app.json`, import.meta.url), 'utf8')).management }));
   const feed = presentItem as (item: unknown, options: unknown) => any;
   const status = computeOverallReplyStatus as (input: unknown) => { detail: string };
@@ -59,10 +59,10 @@ test('all frequent official tools match the right instance, with identical neutr
         assert.ok(status({ overview: { instanceMeta }, live: { connected: true, status: { busy: { stage: 'tool', tool: name } } } }).detail.includes(label));
       }
     }
-    assert.equal(actionLabel('alias_0__send_message', instanceMeta), lang === 'en' ? 'Send message' : '发送消息');
-    assert.notEqual(actionLabel('alias_4__read', instanceMeta), actionLabel('alias_5__read', instanceMeta));
-    for (const name of ['send', 'alias_0__read', 'alias_1__send_message', 'alias_0__x__send_message', 'obsolete__sendMessage',
-      'alias_2__constructor', 'alias_3__createMessage', 'mcp_main__call_tool', 'custom__' + 'long'.repeat(60)]) {
+    assert.equal(actionLabel('alias_local_chat__send_message', instanceMeta), lang === 'en' ? 'Send message' : '发送消息');
+    assert.notEqual(actionLabel('alias_bilibili__read', instanceMeta), actionLabel('alias_rss__read', instanceMeta));
+    for (const name of ['send', 'alias_local_chat__read', 'alias_telegram__send_message', 'alias_local_chat__x__send_message', 'obsolete__sendMessage',
+      'alias_discord__constructor', 'alias_qq_bot__createMessage', 'mcp_main__call_tool', 'custom__' + 'long'.repeat(60)]) {
       const fallback = lang === 'en' ? 'App action' : '应用操作';
       assert.equal(actionLabel(name, instanceMeta), fallback);
       assert.ok(status({ overview: { instanceMeta }, live: { connected: true, status: { busy: { stage: 'tool', tool: name } } } }).detail.includes(fallback));

@@ -326,13 +326,12 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   assert.equal(tgCatalog.source?.license, 'MIT');
   const declarations = readFileSync(new URL('../node_modules/@grammyjs/types/methods.d.ts', import.meta.url), 'utf8');
   const methodNames = [...declarations.matchAll(/^    ([a-zA-Z0-9_]+)(?:\(|: ApiMethods<F>)/gm)].map(m => m[1]);
-  assert.equal(methodNames.length, 187);
+  assert.ok(methodNames.length > 0);
   assert.deepEqual(tgCatalog.actions.map(a => a.name).sort(), methodNames.sort());
   assert.deepEqual(tgCatalog.frequent, ['getChat', 'sendMessage', 'sendPhoto', 'sendSticker', 'sendVoice', 'sendDocument', 'sendVideo', 'setMessageReaction']);
   const sendMediaGroup = tgCatalog.actions.find(a => a.name === 'sendMediaGroup')!;
   assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'photo', media: { file: '/tmp/photo.png' }, caption: 'ok' }] }), true);
   assert.equal(Check(sendMediaGroup.inputSchema as any, { chat_id: '-100123', media: [{ type: 'not_real', media: 'id' }] }), false);
-  assert.equal(loadAppCatalogFromFile(fileURLToPath(new URL('../packages/telegram/catalog.json', import.meta.url))).actions.length, 187);
 
   // Verify static Discord catalog.json matches DISCORD_OPERATIONS & DISCORD_FREQUENT_OPERATIONS
   const dcCatalog = registry.catalog('discord')!;
@@ -342,8 +341,8 @@ test('TELEGRAM_MANIFEST and DISCORD_MANIFEST plus static catalogs validate offli
   assert.deepEqual(dcCatalog.actions.map(a => a.name), DISCORD_OPERATIONS.map(op => op.name));
   assert.deepEqual(dcCatalog.frequent, DISCORD_FREQUENT_OPERATIONS);
   assert.ok(dcCatalog.actions.every(a => typeof a.category === 'string' && a.category.length > 0));
-  assert.equal(loadDiscordStaticCatalog().actions.length, 44);
-  assert.equal(loadTelegramStaticCatalog().actions.length, 187);
+  assert.deepEqual(loadDiscordStaticCatalog(), dcCatalog);
+  assert.deepEqual(loadTelegramStaticCatalog(), tgCatalog);
 
   // Settings schema validation
   assert.equal(validateSettings(TELEGRAM_MANIFEST.configSchema!, TELEGRAM_MANIFEST.defaults).valid, true);

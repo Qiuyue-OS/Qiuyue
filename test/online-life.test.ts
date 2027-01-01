@@ -23,7 +23,6 @@ import { Store } from '../src/store.js';
 import { createTools, forReview } from '../src/tools.js';
 import { ToolRuntime, type ThoughtContext } from '../src/tool-runtime.js';
 import {
-  asToolsHost,
   installPackagedApp,
   makeAppTestConfig,
   makeMockSnowlumaClientFactory,
@@ -274,11 +273,10 @@ async function createBrainFixture(
   let tools!: ReturnType<typeof createTools>;
   let reviewTools!: ReturnType<typeof createTools>;
   const restart = () => {
-    const toolsHost = asToolsHost(host);
-    tools = createTools(cfg as any, store, () => brain.thought, undefined, toolsHost);
+    tools = createTools(cfg as any, store, () => brain.thought, undefined, host);
     brain = new PiBrain(cfg as any, store, tools, { model: faux.getModel(), stream: fauxStream });
     const reviewThought: ThoughtContext = { generation: store.settings().generation, sources: new Set(), triggers: new Set(), lifeOnly: false, reviewing: true };
-    reviewTools = forReview(createTools(cfg as any, store, () => reviewThought, undefined, toolsHost));
+    reviewTools = forReview(createTools(cfg as any, store, () => reviewThought, undefined, host));
     return brain;
   };
   restart();
