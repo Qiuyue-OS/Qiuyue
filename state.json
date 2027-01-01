@@ -25,5 +25,40 @@
       "/",
       "/en/"
     ]
+  },
+  "pending": {
+    "run": "53199828560/1",
+    "revision": "b20854f5ecb47a4858a8769ae1f2f88ce6da0f9ab56d041361859ced9c4d3efb",
+    "hashes": {
+      "/": "522efd5b9e49b9b12577b8a9971e62e458e0f0c3029a6b77082d0ae719941a2c",
+      "/en/": "e160af3909eb45342497712d98baadb236c276d0de57134ef6bb9aafe6b16424",
+      "/en/guides/ai-companion/": "a40b6b91806f54e46b9aacdd8c45ee144bc7c067fef4c7fafb0eadd347c60c35",
+      "/en/guides/autonomous-life/": "f3838b63e80d84cbacc10184f9a1ac181923ad54643c95474c947940600013b6",
+      "/en/guides/digital-life-os/": "91cf36c6b9f3696fd996bbb1a61e8416f949ff209d7526f0e67d36fad7bcdd7a",
+      "/en/guides/how-it-works/": "3195d4ad1208c6987a8e4db1dd9509ab58978c4b89b09db3ae9bafa249d2219f",
+      "/en/guides/one-mind/": "4602207d885408bfd3d79c633fa350aec2106d6fa80b7c2d1c217a6d018c3e99",
+      "/en/stories/": "a11543aad1f0ec99def79d3ec5beeb8fe777b0746f0e249e70de7e2565112420",
+      "/guides/ai-companion/": "984f5bbe473d9b934ed626123e5691d43be0ad931dcd0fb603fea611b120fa58",
+      "/guides/autonomous-life/": "6fbe0c543dd2b991e21d3e014595170e6270005ad902d0c497f9cb49c4907f71",
+      "/guides/digital-life-os/": "25b706eea028b510061f95d3a12cc0999f6b698332e5a9405729616030038cae",
+      "/guides/how-it-works/": "45dc0b39d83923e0180371927fb11f9d8743e03a91ab4bfb0d1d2576d8ad9dc1",
+      "/guides/one-mind/": "96d8538d045b1c1dfd8d4521b6a07cb37ada805ee5a2406738f03527e3038f87",
+      "/stories/": "812f1ef4447a3b91bb94796e6452c069d2424aeee17d76a831ed7ea278f2aa0a",
+      "/llms.txt": "3a7caf348a80f431238019d8ea9a3ecf70cdbd04400dd83103fc3e2390e86c66",
+      "/llms-full.txt": "ff2c2d071c190cde6087d732400cd6275d509126551ac3322dace830d29568d6"
+    },
+    "paths": [
+      "/",
+      "/en/",
+      "/en/guides/ai-companion/",
+      "/en/guides/autonomous-life/",
+      "/en/guides/digital-life-os/",
+      "/en/guides/one-mind/",
+      "/guides/ai-companion/",
+      "/guides/autonomous-life/",
+      "/guides/digital-life-os/",
+      "/guides/one-mind/",
+      "/llms-full.txt"
+    ]
   }
 }
