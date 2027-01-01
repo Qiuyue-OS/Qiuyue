@@ -155,8 +155,8 @@ export function EvalModelDialog({ config, configHash, profiles, secrets, review,
           ${entries?.map(item => html`<option key=${item.id} value=${item.id} disabled=${!item.input.includes('image')}>${item.id}${item.input.includes('image') ? '' : t(' (text only)', '（纯文本）')}</option>`)}
         <//></div>`}
     ${!pi && catalog.error ? html`<${Loading} state=${catalog} />` : null}
-    ${checkAccount
-      ? html`<a class="small" href="#/models">${t('Check sign-in and account access', '检查登录状态和账号权限')}</a>` : null}
+    ${deepSeek && account.view.fault === 'local' ? html`<p class="small warn-text" role="alert">${account.view.reason}</p>`
+      : checkAccount ? html`<a class="small" href="#/models">${t('Check sign-in and account access', '检查登录状态和账号权限')}</a>` : null}
     ${!pi ? html`<${EvalOptions} model=${model} setModel=${setModel} allowed=${allowed} sampling=${sampling} />` : null}
     ${error ? html`<div role="alert" class="note warn small">${error} ${issue ? html`<a href="#/models/credentials">${t('Credentials', '凭据')}</a>` : null}</div>` : null}
   <//>`;

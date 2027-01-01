@@ -36,6 +36,9 @@ export function jsonError(error) {
   return `JSON 格式有误${where ? `（${where}）` : ''}。${hint}`;
 }
 
+/** The server refused a connection that is not loopback, before doing anything. `message` already says so. */
+export const LOCAL_ACCESS = 'local_access_required';
+
 // Short reads should recover from a stalled connection. Long jobs (eval, backup,
 // package installs, reloads) have their own budgets and must not be replayed.
 export async function api(path, { method = 'GET', body, signal, timeout = method === 'GET' ? 20_000 : 0, reloadOnSignOut = true, sensitive = false, asBlob = false } = {}) {
@@ -73,6 +76,14 @@ export async function api(path, { method = 'GET', body, signal, timeout = method
       }
       if (response.status === 409 && ['secret_revision_mismatch', 'credential_binding_mismatch', 'config_changed', 'session_changed'].includes(data?.code)) {
         error.code = data.code;
+      }
+      // Safe even for sensitive requests: this refusal is a fixed sentence about the connection.
+      if (data?.code === LOCAL_ACCESS) {
+        error.code = data.code;
+        error.message = t(
+          `Needs a local connection: open this page at 127.0.0.1 or through an SSH tunnel. Docker deployments are not supported yet. (${data.error})`,
+          `需要本机连接：请用 127.0.0.1 打开本页，或通过 SSH 隧道访问。Docker 部署暂不支持。（${data.error}）`,
+        );
       }
       throw Object.assign(error, { status: response.status });
     }

@@ -1,4 +1,4 @@
-import { api, html, t, useAsync } from './lib.js';
+import { api, html, LOCAL_ACCESS, t, useAsync } from './lib.js';
 
 // Preserve the platform's decimal strings, including precision beyond Number.
 // A scaled zero such as 0E-16 can be displayed without the exponent.
@@ -39,7 +39,7 @@ function Balance({ source, disabled, previous, binding, session }) {
         ${loading ? t('Loading…', '查询中…') : error ? t('Retry', '重试') : t('Refresh', '刷新')}
       </button>
     </div>
-    ${loading ? null : error ? html`<div class="error">${t('Could not load the balance.', '余额查询失败。')}</div>` : html`
+    ${loading ? null : error ? html`<div class="error">${error.code === LOCAL_ACCESS ? error.message : t('Could not load the balance.', '余额查询失败。')}</div>` : html`
       ${data.unavailable ? html`<div class="note warn">${t('API key unavailable.', 'API Key 暂不可用。')}</div>` : null}
       ${data.balances.length ? data.balances.map(row => html`<div class="deepseek-currency">
         <strong>${row.currency}</strong>
@@ -81,7 +81,8 @@ export function DeepSeekPanel({ session, oauth, onUseKey, disabled, binding }) {
   return html`<div class="deepseek-panel">
     ${oauth || pending || source || fault && (binding || fault === 'secrets') ? html`<div class="deepseek-account">
       ${fault ? html`<div class="row between wrap" role="alert">
-        ${fault === 'secrets' ? t('Could not refresh credentials.', '未能更新凭据状态。') : t('Could not check DeepSeek status.', '未能查询 DeepSeek 状态。')}
+        <span>${fault === 'local' ? (oauth ? t('DeepSeek sign-in: ', 'DeepSeek 登录：') : t('DeepSeek balance: ', 'DeepSeek 余额：')) + view.reason
+          : fault === 'secrets' ? t('Could not refresh credentials.', '未能更新凭据状态。') : t('Could not check DeepSeek status.', '未能查询 DeepSeek 状态。')}</span>
         <button type="button" class="ghost tiny" disabled=${locked} onClick=${check}>${t('Retry', '重试')}</button>
       </div>` : null}
       ${observing ? html`<div role="status">${t('Another sign-in is in progress.', '正在等待另一页面完成登录。')}</div>`

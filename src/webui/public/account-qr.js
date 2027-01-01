@@ -1,5 +1,5 @@
 import { forms } from '#app-management';
-import { api, html, Modal, t, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
+import { api, html, LOCAL_ACCESS, Modal, t, useEffect, useLayoutEffect, useRef, useState } from './lib.js';
 import { runtimeState } from './runtime-state.js';
 import { useServiceAction } from './service-actions.js';
 import { setupHint } from './pages/apps/shared.js';
@@ -36,8 +36,8 @@ export function startScan(appId, body, notify, request = api) {
     done = true;
     if (!disposed) notify(snapshot);
   };
-  const fail = error => finish(error?.status === 409
-    ? { state: 'failed', code: 'conflict' } : { state: 'unconfirmed' });
+  const fail = error => finish(error?.code === LOCAL_ACCESS ? { state: 'failed', code: LOCAL_ACCESS, message: error.message }
+    : error?.status === 409 ? { state: 'failed', code: 'conflict' } : { state: 'unconfirmed' });
 
   function accept(snapshot) {
     if (snapshot.state !== 'waiting') return finish(snapshot);
@@ -58,7 +58,7 @@ export function startScan(appId, body, notify, request = api) {
       if (snapshot.id === id) accept(snapshot);
     } catch (error) {
       if (reads.signal.aborted) return;
-      if (error.status === 409 || Date.now() >= expiresAt) fail(error);
+      if (error.status === 409 || error.code === LOCAL_ACCESS || Date.now() >= expiresAt) fail(error);
       else notify({ state: 'waiting', image, expiresAt, reconnecting: true });
     } finally {
       reading = false;
@@ -112,9 +112,10 @@ export function startScan(appId, body, notify, request = api) {
   return { cancel, dispose() { disposed = true; cancel(); } };
 }
 
-export function scanFailure(appId, { code, state }) {
+export function scanFailure(appId, { code, state, message = '' }) {
   const copy = forms[appId].scan;
   switch (code) {
+    case LOCAL_ACCESS: return message;
     case 'timeout': return t('QR code expired.', '二维码已过期。');
     case 'bind_failed': return t(...copy.bindFailed);
     case 'conflict': return t('Settings or credentials changed. Refresh to try again.', '配置或凭据已变更，请刷新后重试。');

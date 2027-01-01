@@ -52,7 +52,7 @@ import { primaryChat } from './life/preview.js';
 import { connectPage, LifeAccess, lifeCookie, lifeMediaPath, lifetime, type LifeSession } from './life/access.js';
 import { BinaryMedia } from './app-media.js';
 import { type Handler, type ResponseHandler, type RouteDescription, Routes } from './routes/registry.js';
-import { decoded, HttpError, htmlType, send, sendBinaryMedia, REOPEN_MESSAGE } from './routes/http.js';
+import { decoded, HttpError, htmlType, localAccess, send, sendBinaryMedia, REOPEN_MESSAGE } from './routes/http.js';
 import {
   type Paths,
   type Current,
@@ -114,7 +114,7 @@ function requireLocalSetup(request: IncomingMessage) {
     || !host || !/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(host)
     || (origin !== undefined && origin !== 'http://' + host)
     || ['cross-site', 'same-site'].includes(request.headers['sec-fetch-site'] ?? '')) {
-    throw new HttpError(403, 'Local operator access required.');
+    throw new HttpError(403, 'Local operator access required.', localAccess);
   }
 }
 
@@ -838,7 +838,8 @@ export class WebUi {
       }
       const accountModel = guards && (modelKey === DEEPSEEK || body?.provider?.apiKeyEnv === DEEPSEEK);
       if (accountModel || url.pathname.startsWith('/api/oauth/deepseek/') || url.pathname === '/api/deepseek/balance') {
-        origin = loopbackOrigin(request.headers.host, request.socket.remoteAddress);
+        try { origin = loopbackOrigin(request.headers.host, request.socket.remoteAddress); }
+        catch (error) { throw new HttpError(400, errorText(error), localAccess); }
         if (request.headers.origin && request.headers.origin !== origin) throw new HttpError(403, 'Cross-site requests are refused.');
         if (accountModel && body.apiKey !== undefined) throw new HttpError(400, 'Leave the API key out for DeepSeek login.');
         if (accountModel) this.deepSeekTarget();

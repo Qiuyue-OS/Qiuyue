@@ -7,6 +7,8 @@ export class HttpError extends Error {
   constructor(readonly status: number, message: string, readonly details?: Record<string, unknown>) { super(message); }
 }
 
+/** Marks a refusal of a connection that is not loopback. Nothing ran, and the page says so (`LOCAL_ACCESS` in public/lib.js). */
+export const localAccess = { code: 'local_access_required' };
 export const htmlType = 'text/html; charset=utf-8';
 export const REOPEN_MESSAGE = 'Profile paths changed. Close and reopen WebUI before continuing. / 数据路径已变化，请关闭并重新启动管理页进程。';
 

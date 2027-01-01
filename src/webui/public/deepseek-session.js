@@ -1,4 +1,4 @@
-import { api, useLayoutEffect, useMemo, useRef, useState } from './lib.js';
+import { api, LOCAL_ACCESS, useLayoutEffect, useMemo, useRef, useState } from './lib.js';
 import { openExternalUrl } from './desktop-bridge.js';
 
 export const DEEPSEEK_OAUTH = 'DEEPSEEK_PLATFORM_OAUTH';
@@ -23,6 +23,12 @@ export function createDeepSeekSession({ notify, onSecrets, current = () => ({}),
     notify();
   };
   const ready = () => view.status === 'ok' && !view.busy && !view.pending && !view.observing && !view.fault && !disposed;
+  // Nothing ran on the server, so there is no result to confirm or account to read again.
+  const refused = error => {
+    if (error?.code !== LOCAL_ACCESS) return false;
+    publish({ busy: false, fault: 'local', reason: error.message });
+    return true;
+  };
   const schedule = () => {
     clearTimeout(timer);
     if ((activeSessionId || view.observing) && !disposed) timer = setTimeout(check, 2000);
@@ -92,7 +98,7 @@ export function createDeepSeekSession({ notify, onSecrets, current = () => ({}),
       if (!disposed && seq === id) await accept(data, fresh);
     } catch (error) {
       if (disposed || seq !== id || current().review?.reject(error)) return;
-      publish({ fault: 'status' });
+      if (!refused(error)) publish({ fault: 'status' });
       schedule();
     }
   }
@@ -132,6 +138,7 @@ export function createDeepSeekSession({ notify, onSecrets, current = () => ({}),
     } catch (error) {
       if (disposed || id !== seq) return;
       if (current().review?.reject(error)) return;
+      if (refused(error)) return schedule();
       publish({ busy: false, outcome: error?.status === 409 ? 'changed' : 'unknown' });
       if (activeSessionId) schedule();
       else {

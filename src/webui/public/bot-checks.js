@@ -1,5 +1,5 @@
 import { forms } from '#app-management';
-import { api, Badge, html, t, useAsync, useLayoutEffect, useRef, useState } from './lib.js';
+import { api, Badge, html, LOCAL_ACCESS, t, useAsync, useLayoutEffect, useRef, useState } from './lib.js';
 
 // Keep the origin of an ID so replacing a token never carries over an inferred
 // identity or clears an ID entered by the operator.
@@ -22,10 +22,11 @@ function PermissionSummary({ form, result }) {
   });
 }
 
-export function deliveryNotice({ outcome, code }, channel) {
+export function deliveryNotice({ outcome, code, message = '' }, channel) {
   if (outcome === 'success') return t('Test message sent.', '测试消息已发送。');
   if (outcome === 'failed') {
     switch (code) {
+      case LOCAL_ACCESS: return t('Not sent. ', '未发送。') + message;
       case 'invalid_target': return t('Check the target ID.', '请检查目标 ID。');
       case 'paused': return t('Test messages are disabled while paused.', '暂停期间无法试发。');
       case 'auth_invalid': return t('Invalid token.', '令牌无效。');
@@ -103,10 +104,11 @@ export function BotChecks({ draft, token, paused, disabled }) {
         const checks = Object.fromEntries(Object.keys(form.checks).map(key => [key, data?.[key]]));
         setResult({ auth: data?.auth, accountId: id, ...checks });
       }
-    } catch {
+    } catch (error) {
       if (active.current !== request) return;
-      if (sending) setReceipt({ outcome: 'unknown' });
-      else setResult({ auth: 'unknown' });
+      const refusal = error.code === LOCAL_ACCESS ? error.message : undefined;
+      if (!sending) setResult({ auth: 'unknown', refusal });
+      else setReceipt(refusal ? { outcome: 'failed', code: LOCAL_ACCESS, message: refusal } : { outcome: 'unknown' });
     } finally {
       if (active.current === request) {
         active.current = null;
@@ -124,7 +126,7 @@ export function BotChecks({ draft, token, paused, disabled }) {
       ${!result ? html`<span class="muted">${t('Checks without saving.', '自检不会保存令牌。')}</span>`
         : result.auth === 'valid' ? html`<${Badge} kind="ok">${t('Token valid', '令牌有效')}<//> ${result.accountId}`
         : html`<span class="warn-text" role="status">${result.auth === 'invalid'
-          ? t('Invalid token.', '令牌无效。') : t('Could not verify token.', '未能验证令牌。')}</span>`}
+          ? t('Invalid token.', '令牌无效。') : result.refusal || t('Could not verify token.', '未能验证令牌。')}</span>`}
     </div>
     ${result?.auth === 'valid' && html`
       <div role="status"><${PermissionSummary} form=${form} result=${result} /></div>
