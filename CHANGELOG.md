@@ -45,6 +45,7 @@ Some installations need manual steps to move from 0.4.0. Read [Upgrading](docs/u
 
 ### Fixed
 
+- Setup waits up to 30 seconds for the service to become ready. It no longer reports an unfinished start while a systemd service is still booting.
 - One refused tool result or message no longer makes every later thought fail.
 - A thought that reaches its time limit keeps its completed turns and action receipts. Only messages still awaiting a decision return.
 - Cancelling a thought or a tool timeout keeps action receipts. A lost send receipt no longer blocks a reply to a later message.

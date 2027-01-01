@@ -76,9 +76,13 @@ export function initialStepFor(overview) {
   return 3;
 }
 
+const READY_POLL_MS = 500;
+
 /** Verify readiness before every retry. A successful start command is not
  * evidence that this profile's Local Chat view is actually available. */
-export async function openStarterChat({ refresh, progress, expectedHash, secretRevision, onInstalled }) {
+export async function openStarterChat({
+  refresh, progress, expectedHash, secretRevision, onInstalled, readyTimeout = 30_000,
+}) {
   const read = async () => {
     const overview = await refresh();
     if (!overview?.onboarding || !overview.daemon || !overview.config?.hash) {
@@ -129,8 +133,18 @@ export async function openStarterChat({ refresh, progress, expectedHash, secretR
     await api('/api/service', { method: 'POST', body: { action: 'start' }, timeout: 35_000 });
     current = await read();
   }
+  // systemd reports the start before the daemon has finished initializing.
+  const ready = () => current.daemon.running && current.status?.ready === true;
+  const deadline = Date.now() + readyTimeout;
+  while (!ready() && current.config.hash === expectedHash
+    && current.service?.ActiveState !== 'failed' && Date.now() < deadline) {
+    progress('start');
+    await new Promise(resolve => setTimeout(resolve, READY_POLL_MS));
+    // One missed reading while the daemon boots is not a verdict.
+    current = await read().catch(() => current);
+  }
   if (current.config.hash !== expectedHash) throw changed();
-  if (!current.daemon.running || current.status?.ready !== true) {
+  if (!ready()) {
     throw new Error(current.service?.lastError || t('The service is not ready. Retry to check its status.', '服务尚未就绪。重试会先检查当前状态。'));
   }
 

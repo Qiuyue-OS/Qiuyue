@@ -617,12 +617,14 @@ test('an acknowledged start needs a fresh ready status and the configured local 
     await click('Save & continue');
     await until(() => !!root.querySelector('.wizard-summary'));
     await click('Wake up & start chatting');
-    await until(() => completions > 0 || !!root.querySelector('.error'));
+    await until(() => starts === 1);
+    await delay(100);
     assert.equal(completions, 0);
-    assert.equal(starts, 1);
+    assert.equal(reads, 0);
+    assert.equal(root.querySelector('.error'), null, 'a daemon that is still booting is not a failure');
     ready = true;
-    await click('Retry');
-    await until(() => reads === 1);
+    await until(() => !!root.querySelector('.error'));
+    assert.equal(reads, 1);
     assert.equal(completions, 0);
     await click('Retry');
     await until(() => completions === 1);
@@ -630,6 +632,24 @@ test('an acknowledged start needs a fresh ready status and the configured local 
     assert.equal(starts, 1, 'reconcile the daemon before retrying');
   }, { refresh: live, onComplete: () => { completions++; } });
 });
+test('startup stops waiting when the service fails or the time limit passes', async t => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ revision: 'rev' }));
+  let reads = 0;
+  const current = {
+    daemon: { running: false, changed: [] }, config: { hash: 'shown' }, status: null,
+    service: { ActiveState: 'failed', lastError: 'Daemon exited with code 1.' },
+    onboarding: { configValid: true, personaExists: true, modelReady: true, hasEnabledLocalChat: true },
+  };
+  const options = {
+    expectedHash: 'shown', secretRevision: 'rev', progress() {}, async onInstalled() {},
+    refresh: async () => { reads++; return current; },
+  };
+  await assert.rejects(openStarterChat(options), /Daemon exited with code 1/);
+  assert.equal(reads, 2, 'a failed service is not polled');
+  current.service = { ActiveState: 'active', lastError: '' };
+  await assert.rejects(openStarterChat({ ...options, readyTimeout: 0 }), /not ready/);
+});
+
 test('setup wizard opens for incomplete desktop and standalone/Docker profiles while respecting direct links and ready profiles', () => {
   const desktopProfile = { desktop: { desktop: true }, onboarding: { configExists: true, configValid: true, personaExists: true, modelReady: false } };
   assert.equal(shouldOpenSetup(desktopProfile, ''), true);
