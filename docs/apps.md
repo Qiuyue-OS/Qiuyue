@@ -722,6 +722,15 @@ export default {
       execute: (operation, args, signal) => client.call(operation, args, signal),
     });
 
+    // Only a declared send is kept as a sent message and recognized when someone replies to it.
+    ctx.messages({
+      action: (operation, args) => operation !== 'sendMessage' ? undefined : {
+        effect: 'send',
+        content: { body: typeof args.text === 'string' ? [args.text] : [] },
+        receipt: result => ({ ids: result?.id ? [String(result.id)] : [] }),
+      },
+    });
+
     ctx.encodeMedia(asset =>
       asset.path ? { file: asset.path, filename: asset.filename, contentType: asset.mimeType } : undefined,
     );

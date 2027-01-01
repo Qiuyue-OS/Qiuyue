@@ -722,6 +722,15 @@ export default {
       execute: (operation, args, signal) => client.call(operation, args, signal),
     });
 
+    // 只有声明为 send 的操作才计为已发送消息，别人回复时也才认得出来。
+    ctx.messages({
+      action: (operation, args) => operation !== 'sendMessage' ? undefined : {
+        effect: 'send',
+        content: { body: typeof args.text === 'string' ? [args.text] : [] },
+        receipt: result => ({ ids: result?.id ? [String(result.id)] : [] }),
+      },
+    });
+
     ctx.encodeMedia(asset =>
       asset.path ? { file: asset.path, filename: asset.filename, contentType: asset.mimeType } : undefined,
     );
