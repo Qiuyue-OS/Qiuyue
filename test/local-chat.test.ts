@@ -1097,26 +1097,77 @@ test('memory controls keep Local Chat uploads and allow snapshots even after the
   }
 });
 
-test('orphan upload deletion tries every file, reports the first error and tolerates concurrent removal', async t => {
-  const { host, dataDirectory } = await localSandbox(t);
+test('a new database never deletes uploaded pictures, which the old one still shows', async t => {
+  const { config, store, manager, event, uploaded } = await packagedChatWithPhoto(t);
+  await manager.stop();
+  store.close();
+  const run = async (database: string) => {
+    const opened = new Store(database);
+    const registry = new AppRegistry({ appsDirectory: config.appsDirectory });
+    const restarted = new AppManager({ config: { ...config, database }, registry, host: new AppHost(), store: opened });
+    try {
+      await restarted.start();
+      assert.ok(existsSync(uploaded), database);
+      return opened.event(event.id)?.payload.images;
+    } finally { await restarted.stop(); opened.close(); }
+  };
+  assert.equal(await run(config.database + '.new'), undefined);
+  assert.equal((await run(config.database) as unknown[]).length, 1);
+});
+
+test('purge deletes only pictures recorded for messages that are gone and retries a failed delete', async t => {
+  const { store, host, dataDirectory } = await localSandbox(t);
   const uploads = join(dataDirectory, 'uploads');
   mkdirSync(uploads);
-  for (let i = 0; i < 3; i++) writeFileSync(join(uploads, crypto.randomUUID() + '.png'), 'orphan');
+  const tokens = Array.from({ length: 3 }, () => crypto.randomUUID() + '.png');
+  const unrecorded = crypto.randomUUID() + '.png';
+  const outside = join(dataDirectory, 'keep.png');
+  for (const name of [...tokens, unrecorded]) writeFileSync(join(uploads, name), 'picture');
+  writeFileSync(outside, 'picture');
+  const gone = { conversation: 'local:desk:private:main', messageId: 'gone' };
+  // A record that is not an upload name is dropped without touching any path.
+  store.setSetting('app:local_main:uploadOwners', Object.fromEntries([...tokens, '../keep.png'].map(token => [token, gone])));
+  const recorded = () => Object.keys(store.setting('app:local_main:uploadOwners', {}));
   const purge = () => host.manage('local_main', 'purge_orphan_uploads', {});
   const unlink = fs.unlinkSync;
   let attempts = 0;
   t.mock.method(fs, 'unlinkSync', (file: fs.PathLike) => {
     if (++attempts === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
     if (attempts === 2) throw Object.assign(new Error('denied'), { code: 'EPERM' });
-    if (attempts > 3) unlink(file); // Another cleanup won the race after lstat.
     unlink(file);
+    // Another cleanup won the race after lstat.
+    if (attempts > 3) unlink(file);
   });
   syncBuiltinESMExports();
   try {
     assert.throws(purge, { code: 'EBUSY' });
-    assert.equal(readdirSync(uploads).length, 2);
+    assert.deepEqual(recorded(), tokens.slice(0, 2));
+    assert.deepEqual(readdirSync(uploads).sort(), [...tokens.slice(0, 2), unrecorded].sort());
     assert.deepEqual(purge(), { removed: 0 });
-    assert.deepEqual(readdirSync(uploads), []);
+    assert.deepEqual(recorded(), []);
+    assert.deepEqual(readdirSync(uploads), [unrecorded]);
+    assert.ok(existsSync(outside));
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+});
+
+test('an upload is recorded before its file moves, so an interrupted send leaves no unrecorded picture', async t => {
+  const { store, send, dataDirectory } = await localSandbox(t);
+  mkdirSync(join(dataDirectory, '.staging'), { recursive: true });
+  const token = crypto.randomUUID() + '.png';
+  writeFileSync(join(dataDirectory, '.staging', token), await picture().png().toBuffer());
+  const rename = fs.renameSync;
+  let recordedAtMove: unknown;
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    recordedAtMove = store.setting<Record<string, unknown>>('app:local_main:uploadOwners', {})[token];
+    rename(from, to);
+  });
+  syncBuiltinESMExports();
+  try {
+    const sent = send({ uploadTokens: [token] });
+    assert.deepEqual(recordedAtMove, { conversation: sent.conversation, messageId: sent.messageId });
   } finally {
     t.mock.restoreAll();
     syncBuiltinESMExports();
@@ -1158,10 +1209,10 @@ test('local uploads enforce credentials, type, size and claim boundaries and swe
   assert.equal((await request(path, { uploadTokens: [token] })).status, 200);
   assert.equal((await request(path, { uploadTokens: [token] })).status, 400);
   assert.equal((await request(path + '/media/..%2F' + token)).status, 404);
-  const orphan = join(dataDirectory, 'uploads', crypto.randomUUID() + '.png');
-  writeFileSync(orphan, bytes);
-  assert.deepEqual(host.manage('local_main', 'purge_orphan_uploads', {}), { removed: 1 });
-  assert.equal(existsSync(orphan), false);
+  const unrecorded = join(dataDirectory, 'uploads', crypto.randomUUID() + '.png');
+  writeFileSync(unrecorded, bytes);
+  assert.deepEqual(host.manage('local_main', 'purge_orphan_uploads', {}), { removed: 0 });
+  assert.equal(existsSync(unrecorded), true);
   assert.equal(existsSync(join(dataDirectory, 'uploads', token)), true);
 });
 
@@ -1188,8 +1239,12 @@ test('local-chat refuses symlinked staging, image files and preview paths', { sk
   symlinkSync(outside, target);
   assert.equal((await request(path + '/media/' + token)).status, 404);
   assert.equal(await host.images(allEvents(store)[0]!)[0]!.load(), undefined);
-  const orphan = join(dataDirectory, 'uploads', crypto.randomUUID() + '.png');
-  symlinkSync(outside, orphan);
+  const expired = crypto.randomUUID() + '.png';
+  symlinkSync(outside, join(dataDirectory, 'uploads', expired));
+  store.setSetting('app:local_main:uploadOwners', {
+    ...store.setting('app:local_main:uploadOwners', {}),
+    [expired]: { conversation: 'local:desk:private:main', messageId: 'gone' },
+  });
   assert.deepEqual(host.manage('local_main', 'purge_orphan_uploads', {}), { removed: 1 });
   assert.deepEqual(readFileSync(outside), bytes);
 });

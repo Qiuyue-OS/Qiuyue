@@ -329,35 +329,35 @@ function localUploads(ctx: AppContext) {
   // This index outlives the bounded chat list. An evicted message can still be
   // read with view_event_image while its original Environment Event exists.
   const readOwners = () => ctx.storage.get<Record<string, UploadOwner>>('uploadOwners', {}) ?? {};
+  // Delete only a file this App recorded, once its message is gone, and drop the record after the file.
+  // A file without a record stays: a new database has no records, but the old one still shows the picture.
   const purge = () => {
     const owners = readOwners();
+    const present = lstatSync(join(ctx.dataDirectory, 'uploads'), { throwIfNoEntry: false });
+    const directory = present && uploadDirectory(ctx.dataDirectory, 'uploads');
+    let removed = 0;
     let changed = false;
-    // Revoke previews even if the uploads directory is missing or inaccessible.
+    let firstError: unknown;
     for (const [token, owner] of Object.entries(owners)) {
       const images = ctx.history.messageById(owner.conversation, owner.messageId)?.payload.images;
       if (Array.isArray(images) && images.some(image => image?.ref === prefix + token)) continue;
+      try {
+        const file = directory && UPLOAD_TOKEN.test(token) ? join(directory, token) : undefined;
+        const stat = file ? lstatSync(file, { throwIfNoEntry: false }) : undefined;
+        if (stat?.isFile() || stat?.isSymbolicLink()) {
+          unlinkSync(file!);
+          removed++;
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          firstError ??= error;
+          continue; // The record stays, so the next purge tries again.
+        }
+      }
       delete owners[token];
       changed = true;
     }
     if (changed) ctx.storage.set('uploadOwners', owners);
-
-    // Scan on every retry so failed deletions remain discoverable without an owner.
-    if (!lstatSync(join(ctx.dataDirectory, 'uploads'), { throwIfNoEntry: false })) return { removed: 0 };
-    const directory = uploadDirectory(ctx.dataDirectory, 'uploads');
-    let removed = 0;
-    let firstError: unknown;
-    for (const token of readdirSync(directory)) {
-      if (!UPLOAD_TOKEN.test(token) || Object.hasOwn(owners, token)) continue;
-      const file = join(directory, token);
-      try {
-        const stat = lstatSync(file, { throwIfNoEntry: false });
-        if (!stat?.isFile() && !stat?.isSymbolicLink()) continue;
-        unlinkSync(file);
-        removed++;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') firstError ??= error;
-      }
-    }
     if (firstError !== undefined) throw firstError;
     return { removed };
   };
@@ -373,21 +373,19 @@ function localUploads(ctx: AppContext) {
     });
     const moved: string[] = [];
     try {
+      // Persist ownership before moving. A crash before publication then leaves a record the purge acts on.
+      for (const token of tokens) owners[token] = owner;
+      ctx.storage.set('uploadOwners', owners);
       for (const token of tokens) {
         renameSync(join(staging, token), join(uploads, token));
         moved.push(token);
-        owners[token] = owner;
       }
-      // Persist ownership first. A crash before publication leaves a reclaimable orphan.
-      ctx.storage.set('uploadOwners', owners);
       send(images);
       return images;
     } catch (error) {
       if (!ctx.history.messageById(owner.conversation, owner.messageId)) {
-        for (const token of moved) {
-          renameSync(join(uploads, token), join(staging, token));
-          delete owners[token];
-        }
+        for (const token of moved) renameSync(join(uploads, token), join(staging, token));
+        for (const token of tokens) delete owners[token];
         ctx.storage.set('uploadOwners', owners);
       }
       throw error;
