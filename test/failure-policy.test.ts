@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test, { after, type TestContext } from 'node:test';
 import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-works/pi-ai';
 import type { Brain } from '../src/brain.js';
 import { HEALTHY, ThoughtTimeoutError } from '../src/attention-health.js';
@@ -19,9 +19,13 @@ import { diagnoseError } from '../src/webui/diagnostics.js';
 import { config, deferred, event, fixture, textMsg } from './helpers.js';
 
 const start = Date.parse('2026-03-08T06:30:00Z');
-function scratch(t: TestContext) {
+// Removed after the last test. Tests close their databases in hooks and `finally` blocks that may
+// run after any hook registered here, and Windows cannot delete an open file.
+const scratchDirs: string[] = [];
+after(() => { for (const dir of scratchDirs) rmSync(dir, { recursive: true, force: true }); });
+function scratch() {
   const dir = mkdtempSync(join(tmpdir(), 'attention-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  scratchDirs.push(dir);
   return dir;
 }
 function stub(run: Brain['run']): Brain {
@@ -58,7 +62,7 @@ for (const recovery of ['credential', 'resume', 'model']) {
     t.mock.timers.enable({ apis: ['Date'], now: start });
     const cfg = config();
     cfg.model.apiKeyEnv = 'SYNTHETIC_ATTENTION_KEY';
-    cfg.credentialsFile = join(scratch(t), 'credentials.json');
+    cfg.credentialsFile = join(scratch(), 'credentials.json');
     const key = (value: string, other = '') => writeFileSync(cfg.credentialsFile, JSON.stringify({
       version: 1, changes: [], credentials: { SYNTHETIC_ATTENTION_KEY: value, OTHER: other },
     }));
@@ -142,7 +146,7 @@ test('503 backoff grows with jitter to 15 minutes, resets after success, and res
 
 for (const group of [100, 200]) for (const restart of [false, true]) {
   test('a refused message cannot block a normal reply in group ' + group + (restart ? ' across restart' : ''), async t => {
-    const db = join(scratch(t), 'life.sqlite');
+    const db = join(scratch(), 'life.sqlite');
     let f = fixture(undefined, new Store(db));
     let runtime = new LifeRuntime(f.cfg, f.store, f.brain);
     const bad = event(f.store, 'refused-marker');
@@ -233,7 +237,7 @@ test('the daily budget publishes one transition and reopens on the next local da
 
 for (const repair of ['key', 'model', '400 key']) {
   test('a running daemon binds the corrected ' + repair + ' on the next real model request', async t => {
-    const dir = scratch(t);
+    const dir = scratch();
     const configPath = join(dir, 'config.json');
     const requests: { model: string; key?: string }[] = [];
     await using server = createServer(async (req, res) => {
@@ -306,7 +310,7 @@ for (const repair of ['key', 'model', '400 key']) {
 }
 
 test('quarantine survives retention, retry resets attempts and dismissed events age out without perception', async t => {
-  const file = join(scratch(t), 'life.sqlite');
+  const file = join(scratch(), 'life.sqlite');
   let store = new Store(file);
   const bad = event(store, 'rejected message api_key=example-key ' + 'x'.repeat(250));
   const refuse = () => {
@@ -366,7 +370,7 @@ for (const error of [new ThoughtTimeoutError(100), new Error('unclassified')]) {
 }
 
 test('quarantined rest backlogs stay out of both chronicle day counts and the timeline', t => {
-  const file = join(scratch(t), 'rest.sqlite');
+  const file = join(scratch(), 'rest.sqlite');
   const store = new Store(file);
   try {
     const at = Date.now();
@@ -421,7 +425,7 @@ test('provider account diagnostics in a 400 are distinct from quoted input and c
 for (const restart of [false, true]) {
   test('four normal messages wait through a 400 invalid key and all succeed after repair, restart=' + restart, async t => {
     t.mock.timers.enable({ apis: ['Date'], now: start });
-    const dir = scratch(t), cfg = config();
+    const dir = scratch(), cfg = config();
     cfg.credentialsFile = join(dir, 'credentials.json');
     cfg.model.apiKeyEnv = 'SYNTHETIC_BAD_KEY';
     const save = (value: string) => writeFileSync(cfg.credentialsFile, JSON.stringify({
@@ -463,7 +467,7 @@ for (const restart of [false, true]) {
 
 function failedService(t: TestContext, error: Error = new Error('400: unsupported parameter')) {
   t.mock.timers.enable({ apis: ['Date'], now: start });
-  const cfg = config(), dir = scratch(t);
+  const cfg = config(), dir = scratch();
   const db = join(dir, 'life.sqlite');
   cfg.credentialsFile = join(dir, 'credentials.json');
   cfg.model.apiKeyEnv = 'SYNTHETIC_SERVICE_KEY';

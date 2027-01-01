@@ -147,7 +147,6 @@ test('a marker in the message takes just the original and isolated calls', async
 
 test('restart after a failed recovery restores the note and the next message succeeds', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'refusal-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, 'life.sqlite');
   const first = setup(t, file);
   first.provider(i => i === 1 ? answer(page('article')) : rejected());
@@ -158,6 +157,8 @@ test('restart after a failed recovery restores the note and the next message suc
   assert.equal(first.store.dailyCalls(), 3);
   await first.close();
   const next = setup(t, file);
+  // Registered after the setup hooks, which run first: Windows cannot delete an open database.
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   next.provider(() => answer(send('After restart')));
   event(next.store);
   await next.start();

@@ -496,9 +496,9 @@ test('full /api/conversations pagination, pinned page-1-only, filter-scoped curs
 
 test('pause and a backfilled message leave an existing history cursor usable', async t => {
   const env = await createEnv();
-  t.after(env.close);
   const store = new Store(env.dbPath);
-  t.after(() => store.close());
+  // In this order: Windows cannot delete the folder while the database is open.
+  t.after(async () => { store.close(); await env.close(); });
   const ref = 'local:desk:private:main';
   const add = (n: number) => insertEvent(store.db, {
     id: 'e:page-' + n, at: n * 1000, text: 'Message ' + n, conversation: ref, actor: 'local:user:owner',
