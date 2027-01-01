@@ -10,17 +10,56 @@ npm install @qiuyue-os/app-sdk
 
 Keep `@qiuyue-os/app-sdk` in `dependencies` when distributing a source-installable Qiuyue OS App (for example via `qiuyue apps install git+https://...`). It has **zero** transitive npm dependencies and uses only Node.js built-in modules (`node:crypto`, `node:net`, `node:path`). Building the SDK from source requires TypeScript and `@types/node` (declared in `devDependencies`).
 
+## Versions
+
+The package on npm can be older than this repository. Run `npm view @qiuyue-os/app-sdk version` to see what npm serves. The guides below rely on these minimum versions.
+
+| SDK version | Features |
+| --- | --- |
+| 0.3.0 | `ctx.messages`, `ctx.resources` and `call.resources`, `resolveAppCredential`, `call.continuation`, `management` labels and account setup |
+| 0.4.0 | `contributes` model editors, settings, views, navigation, widgets and actions, `enumLabels`, `missingAppFieldTranslations`, retained chat content |
+| 0.5.0 | `contributes.operations`, `activities`, `composer`, `media` and `collections`, action summaries, text details |
+
+The Qiuyue OS that loads your App must support these features too. The v0.4.0 release does not, so run a build of `main` to use them.
+
+To use an SDK version that npm does not serve yet, build it from a checkout and install the folder into your App directory.
+
+```bash
+git clone https://github.com/Qiuyue-OS/Qiuyue.git
+cd Qiuyue
+npm ci    # also builds sdk/app-sdk/dist
+
+cd /path/to/your-app
+npm init -y    # skip if the directory already has package.json
+npm install /path/to/Qiuyue/sdk/app-sdk
+```
+
+This records a `file:` dependency that resolves only on your machine. Depend on a published version before you distribute the App.
+
 ## Quick Example
 
-```ts
+An App is a directory with a static `app.json` and an `index.mjs` entry point. Create `apps/hello-world/` next to your `config.json` with these two files.
+
+`app.json`
+
+```json
+{
+  "id": "hello-world",
+  "apiVersion": 3,
+  "name": "Hello World",
+  "version": "0.1.0",
+  "category": "utility"
+}
+```
+
+`index.mjs`
+
+```js
 import { defineApp } from '@qiuyue-os/app-sdk';
 
 export default defineApp({
   id: 'hello-world',
   apiVersion: 3,
-  name: 'Hello World',
-  version: '0.1.0',
-  category: 'utility',
   setup(ctx) {
     ctx.tool({
       name: 'say_hello',
@@ -41,6 +80,12 @@ export default defineApp({
   },
 });
 ```
+
+Then install, enable and load it.
+
+1. In `apps/hello-world/`, run `npm init -y` and then `npm install @qiuyue-os/app-sdk`. Without a `package.json` there, npm may install into a parent project.
+2. Add `"hello-world": true` under `apps` in `config.json`.
+3. From the Qiuyue OS checkout, run `npm start -- validate --config config.json`. With the daemon running, load the App with `npm start -- apps reload hello-world --config config.json`. A stopped daemon loads it at the next start.
 
 ## WebUI contributions
 
@@ -151,6 +196,7 @@ Keep credentials and private material out of display fields. For a chat send use
 
 ## App guides
 
+- [Authoring Apps](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/apps.md#authoring-apps-with-app-sdk-v3) covers the manifest, `AppContext`, tools, permissions and reload. Start here.
 - [Message IDs, quotes, edits and receipts](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/app-messages.md) covers `ctx.messages`, the social composer, scoped history and record sources.
 - [App resources](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/app-resources.md) covers `ctx.resources`, `call.resources`, media references and persistent collections.
 - [Credentials, sequential reads and activity summaries](https://github.com/Qiuyue-OS/Qiuyue/blob/main/docs/app-execution.md) covers `resolveAppCredential`, `call.continuation`, `call.record` and live activity indicators.
@@ -158,8 +204,12 @@ Keep credentials and private material out of display fields. For a chat send use
 
 ## Exports
 
+This is a selection. `dist/index.d.ts` in the installed package lists every export ([source](https://github.com/Qiuyue-OS/Qiuyue/blob/main/sdk/app-sdk/src/index.ts)).
+
 - WebUI contribution types include `AppContributions`, `AppModelContribution`, `AppSettingsContribution`, `AppViewLinkContribution`, `AppActionContribution`, `AppOperationContribution`, `AppActivityContribution`, `AppMediaReferenceContribution`, `AppComposerContribution`, `AppCollectionContribution` and `AppLabel`.
 - Related types include `ActionActivity`, `AppActivityKind`, `AppComposerRoom`, `AppResourceWork` and `AppResourceQuery`. Use `isAppActivityKind` to validate the kind of a presence signal.
+- **Credentials and translation checks:** `resolveAppCredential`, `isCredentialRequired`, `missingAppFieldTranslations`
+- **Message, resource and chat content types:** `AppMessages`, `MessageContext`, `MessageAction`, `AppResources`, `AppResourceCall`, `ChatContent`
 - **App authoring & traits:** `defineApp`, `AppDefinition`, `AppManifest`, `AppTraits`, `AppAccountTrait`, `AppCredentialTrait`, `AppCredentialPolicy`, `AppCredentialPrecedence`, `AppContext`, `AppTool` (with optional `executionMode`), `AppCall`, `Action` (with optional `chatAction`), `AppNativeCatalog`, `AppCapabilityHandler`, `AppQuota`, `AppDeclarativeView` (with optional `mediaCommand`), `AppDeclarativeViewData`, `AppDeclarativeViewItem` (with optional `mediaId`), `AppMediaDescriptor`
 - **Action outcome errors (ADR-0008):** `ActionNotDispatchedError`, `NativeApiError`, `isActionNotDispatched`, `isNativeApiError`, `definitelyFailed`, `nativeErrorResult`
 - **Canonical identity (ADR-0001):** `conversationRef`, `parseConversationRef`, `requireConversationRef`, `personRef`, `parsePersonRef`, `validateSource`

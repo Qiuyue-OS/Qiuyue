@@ -2,6 +2,8 @@
 
 The optional [message interfaces](../sdk/app-sdk/src/messages.ts) let a chat App interpret its own native events and receipts. The host stores the resulting relationships when it saves the event or action. Reading the history after an upgrade or during downtime requires no installed App code.
 
+Message interfaces need `@qiuyue-os/app-sdk` 0.3.0 or later. Retained rich content needs 0.4.0 and the composer needs 0.5.0. See [SDK versions](../sdk/app-sdk/README.md#versions) for what npm serves and how to build the SDK from this repository.
+
 ## Declare a projector
 
 Register one projector during setup on an account-bound instance. Return `undefined` for unrelated operations. The following example describes a service where an incoming post carries a copy of a previous post in `parent`. Publishing an album returns an array of new IDs in `accepted`.

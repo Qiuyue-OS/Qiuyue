@@ -5,6 +5,11 @@ Apps can provide the text shown in the management shell through the optional
 discovery and can use it while the daemon is stopped. It does not import the
 installed package's entry point.
 
+These features need `@qiuyue-os/app-sdk` 0.3.0 or later. Enum labels and the
+translation check need 0.4.0. Action titles in `contributes`, action summaries
+and text details need 0.5.0. See [SDK versions](../sdk/app-sdk/README.md#versions)
+for what npm serves and how to build the SDK from this repository.
+
 ## Static labels
 
 A chat App could include this fragment in its manifest.
@@ -25,7 +30,8 @@ A chat App could include this fragment in its manifest.
     },
     "fieldsZh": {
       "channels.id": { "title": "频道标识", "description": "从频道设置中复制。" }
-    }
+    },
+    "serviceHint": { "en": "Needs a running Example server.", "zh": "需要先运行示例服务器。" }
   }
 }
 ```
@@ -36,9 +42,12 @@ A chat App could include this fragment in its manifest.
 - `nameZh` and `descriptionZh` supplement the manifest name and description.
   `fieldsZh` supplements JSON Schema text. Use dotted paths for nested fields
   and skip array indices. An empty description hides the default description.
-- An account guide requires `placeholder`, `help` and `invalidError`. An optional
-  `secretPlaceholder` can describe the value format. `serviceHint` can explain
-  a separate service prerequisite. Both use the same English and Chinese pair.
+- An account guide, `management.account`, requires `placeholder`, `help` and
+  `invalidError`. An optional `secretPlaceholder` can describe the value format.
+  Each is an English and Chinese pair, and no other key is accepted there.
+- `management.serviceHint` is a separate English and Chinese pair for a service
+  the App depends on. It sits directly under `management`. WebUI marks the App
+  **External service** and shows the text when the operator adds an instance.
 - This text cannot grant permissions, mark an operation as a confirmed send,
   declare a token destination or add a WebUI endpoint. Runtime Apps use
   `ctx.display` to project messages and `ctx.manage` for instance commands.
@@ -193,6 +202,12 @@ are operator interfaces. Neither is a model tool, and neither receives the
 credential store. A setup request is confined to the reviewed HTTPS origin.
 The host sets deadlines, disallows redirects and checks pause and account
 identity before a test send. An unconfirmed result stays unknown.
+
+WebUI serves these setup routes only over a local connection, where the
+browser connects from a loopback address using `localhost`, `127.0.0.1` or
+`[::1]`. Docker deployments do not meet this, even through an SSH tunnel,
+because the container sees the Docker gateway as the client. Operators there
+use manual credential setup.
 
 The platform implementations live beside the corresponding App in
 `packages/<id>/account-setup.ts` and `account-form.json`. Only the explicit

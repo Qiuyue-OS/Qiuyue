@@ -25,17 +25,11 @@ npm run app:install -- discord
 
 This builds `output/apps/discord/` and updates `apps/discord/` safely in place (removing stale bundle files while preserving `.qiuyue-cache/`). Pass `--dir <path>` if your `config.json` uses a custom `appsDirectory`.
 
-For manual installation:
-
-```bash
-npm run build:apps -- discord
-mkdir -p apps/discord
-cp -R output/apps/discord/. apps/discord/
-```
+To copy a build by hand instead, see [Building without installing](../../docs/apps.md#building-without-installing-npm-run-buildapps). A hand-copied package has no install record, so **Update official apps** does not offer its updates.
 
 ## Configure
 
-Once installed, either start the WebUI (`npm start -- webui --config config.json`) and add the account under **Apps → + Add Instance** (with `DISCORD_BOT_TOKEN` stored under **Secrets**), or add an entry under `apps` in `config.json`:
+Once installed, either start the WebUI (`npm start -- webui --config config.json`) and add the account under **Apps → Apps & accounts → Add instance** (with `DISCORD_BOT_TOKEN` stored under **Models & keys → Credentials**), or add an entry under `apps` in `config.json`:
 
 ```json
 "discord_main": {
@@ -56,6 +50,8 @@ Once installed, either start the WebUI (`npm start -- webui --config config.json
 
 Set `DISCORD_BOT_TOKEN` in `credentials.json` (under `credentials`) or as an environment variable. Adjust `tools.allow` / `tools.deny` as needed before starting.
 
+When you enter a new token in the WebUI instance form, **Diagnose** checks the token and Message Content access without saving it, and **Send test message** sends one message to a channel ID. Both need a local connection (a `localhost` or `127.0.0.1` address, on the same machine or through an SSH tunnel to a direct install). Docker deployments do not meet this, so there Diagnose reports **Could not verify token**. Saving the token and adding the instance still work.
+
 ### Settings
 
 | Field | Default | Description |
@@ -70,7 +66,7 @@ Set `DISCORD_BOT_TOKEN` in `credentials.json` (under `credentials`) or as an env
 
 - Exposes 44 native Discord REST API v10 operations (`catalog.json`, MIT). Sixteen frequent operations are declared up front; the rest load on demand via `find_tools` ([ADR-0023](../../docs/adr/0023-load-seldom-used-tools-on-demand.md)).
 - Verifies bot identity via both `GET /users/@me` and Gateway `READY` against `accountId` on startup.
-- Supports multipart attachment uploads including permanent `drawing:<uuid>` and `voice:<uuid>` references, as well as Discord CDN image, audio, video, and PDF perception.
+- Supports multipart attachment uploads through `files`, including permanent `drawing:<uuid>` and `voice:<uuid>` references, as well as Discord CDN image, audio, video, and PDF perception.
 - Supports multiple independent instances (for example `discord_main`, `discord_alt`) with distinct `accountId` values and `tokenEnv` names.
 - Reload mode is `restart`: configuration or package updates take effect after restarting the daemon.
 

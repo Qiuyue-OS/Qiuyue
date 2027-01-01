@@ -2,6 +2,8 @@
 
 These interfaces are available to external and built-in Apps. They use the App SDK v3 manifest and tool call. No access to a Kernel object or database is required.
 
+They need `@qiuyue-os/app-sdk` 0.3.0 or later, and live activity declarations need 0.5.0. See [SDK versions](../sdk/app-sdk/README.md#versions) for what npm serves and how to build the SDK from this repository.
+
 ## Declare a credential
 
 An App without a platform account can use the same credential settings as an account-bound App. This fragment selects a key by provider and validates its endpoint only for the remote provider.

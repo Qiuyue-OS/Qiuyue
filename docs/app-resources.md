@@ -2,6 +2,8 @@
 
 An App can prepare an image from a retained event, create a persistent media resource in the background, and send it through another App. It uses the App SDK v3 interfaces `ctx.resources` and `call.resources`. The definitions live in [resources.ts](../sdk/app-sdk/src/resources.ts).
 
+Resources need `@qiuyue-os/app-sdk` 0.3.0 or later. Collections and media references need 0.5.0. See [SDK versions](../sdk/app-sdk/README.md#versions) for what npm serves and how to build the SDK from this repository.
+
 ## Creating a resource
 
 For example, a creative App can take a reference image from an event and create a PNG preview. In this example `renderPreview` is an App-supplied local renderer.

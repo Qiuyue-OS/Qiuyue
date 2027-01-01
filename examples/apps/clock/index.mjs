@@ -1,4 +1,4 @@
-/** @type {import('qiuyue-digital-life/app-sdk').AppDefinition} */
+/** @type {import('@qiuyue-os/app-sdk').AppDefinition} */
 export default {
   id: 'clock',
   apiVersion: 3,

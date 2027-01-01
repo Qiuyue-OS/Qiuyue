@@ -25,17 +25,11 @@ npm run app:install -- discord
 
 该命令会构建 `output/apps/discord/` 并安全覆写到 `apps/discord/`（自动清理旧产物并保留 `.qiuyue-cache/`）。如果 `config.json` 自定义了 `appsDirectory`，可附加 `--dir <路径>`。
 
-如需手动构建并复制：
-
-```bash
-npm run build:apps -- discord
-mkdir -p apps/discord
-cp -R output/apps/discord/. apps/discord/
-```
+如需手动复制构建产物，见[仅构建产物不安装](../../docs/apps.zh.md#仅构建产物不安装npm-run-buildapps)。手动复制的包没有安装记录，「更新官方应用」不会为它提供更新。
 
 ## 配置
 
-安装完成后，可直接启动管理网页（`npm start -- webui --config config.json`），在 **应用与账号 → + 添加实例** 中添加账号（并在 **凭据** 页面保存 `DISCORD_BOT_TOKEN`）；也可以手动在 `config.json` 的 `apps` 下添加实例：
+安装完成后，可直接启动管理网页（`npm start -- webui --config config.json`），在 **应用 → 应用与账号 → 添加实例** 中添加账号（并在 **模型与凭据 → 凭据** 里保存 `DISCORD_BOT_TOKEN`）；也可以手动在 `config.json` 的 `apps` 下添加实例：
 
 ```json
 "discord_main": {
@@ -56,6 +50,8 @@ cp -R output/apps/discord/. apps/discord/
 
 在 `credentials.json` 的 `credentials` 对象中（或环境变量中）设置 `DISCORD_BOT_TOKEN`。启动前请按需调整 `tools.allow` / `tools.deny`。
 
+在管理网页的实例表单里填入新令牌时，**自检**会检查令牌和消息内容权限，不保存令牌；**发测试消息**会向指定的频道 ID 发一条消息。两者都要求本地连接（用 `localhost` 或 `127.0.0.1` 访问，本机直接访问，或经 SSH 隧道访问直接装在主机上的实例）。Docker 部署不满足这个条件，自检会显示**未能验证令牌**。保存令牌和添加实例不受影响。
+
 ### 设置项说明
 
 | 字段 | 默认值 | 说明 |
@@ -70,7 +66,7 @@ cp -R output/apps/discord/. apps/discord/
 
 - 内含 44 个原生 Discord REST API v10 操作（`catalog.json`，MIT）。16 个高频操作预先声明，其余操作通过 `find_tools` 按需加载（[ADR-0023](../../docs/adr/0023-load-seldom-used-tools-on-demand.md)）。
 - 启动时会同时通过 `GET /users/@me` 与 Gateway `READY` 核验机器人身份是否与 `accountId` 一致。
-- 支持 multipart 文件上传（含永久 `drawing:<uuid>` 与 `voice:<uuid>` 引用），以及 Discord CDN 图片、音频、视频与 PDF 感知。
+- 支持通过 `files` 做 multipart 文件上传（含永久 `drawing:<uuid>` 与 `voice:<uuid>` 引用），以及 Discord CDN 图片、音频、视频与 PDF 感知。
 - 支持多实例并行（如 `discord_main`、`discord_alt`），各实例独立配置 `accountId` 与 `tokenEnv`。
 - 重载模式为 `restart`：修改实例配置或更新应用包后需重启常驻进程生效。
 

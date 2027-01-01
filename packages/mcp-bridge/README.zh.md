@@ -49,7 +49,7 @@ npm run app:install -- mcp-bridge
 }
 ```
 
-在管理网页的 **凭据** 页面（或 `credentials.json` / 环境变量）保存 `MCP_DOCS_API_KEY`；也可省略 `apiKeyEnv` 并改用实例顶层 `tokenEnv`。无需鉴权的服务请同时省略两者（不要填写空字符串）。
+在管理网页的 **模型与凭据 → 凭据** 里（或 `credentials.json` / 环境变量）保存 `MCP_DOCS_API_KEY`；也可省略 `apiKeyEnv` 并改用实例顶层 `tokenEnv`。无需鉴权的服务请同时省略两者（不要填写空字符串）。
 
 ### Stdio 子进程配置示例
 
@@ -106,7 +106,7 @@ npm run app:install -- mcp-bridge
 
 有潜在副作用的工具返回 `isError: true` 时，操作可能已部分生效。账本会保留脱敏收据，将结果记为 `unknown`，并阻止后续思考重复派发相同请求。`-32601`、`-32602` 等明确的 JSON-RPC 拒绝仍记为 `failed`。
 
-在管理网页的「评测与诊断」或 CLI 查看收据，先到远端系统核实结果，再填写不含凭据的日志或工单编号。结案不会重发请求、解除暂停或生成远端成功响应。常驻进程离线时请使用 CLI。
+查看收据时，在管理网页打开**诊断与评测**，在**健康诊断**页签展开**未确认行动**，也可以用 CLI。先到远端系统核实结果再结案。用 CLI 结案时可以记下日志或工单编号，不要写凭据。结案不会重发请求、解除暂停或生成远端成功响应。常驻进程离线时请使用 CLI。
 
 ```bash
 npm start -- actions unknown --limit 20 --offset 0

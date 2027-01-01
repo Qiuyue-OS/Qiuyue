@@ -2,85 +2,103 @@
 
 [Back to README](../README.md) · [简体中文](online-life.zh.md)
 
-Bilibili (`bilibili`), Xiaohongshu (`xiaohongshu`), RSS (`rss`), YouTube (`youtube`), Music & Lyrics (`music`), and Custom Voice TTS (`voice-tts`) are first-party **Life & Media Apps** on Qiuyue OS, running alongside the 5 pre-installed system apps (`web-reader`, `web-search`, `drawing`, `gallery`, `workspace`) in the OS App Layer ([ADR-0034](adr/0034-digital-life-operating-system-architecture.md)). All six target **App SDK v3** (`apiVersion: 3`), supplying discovery, reading, local history, multimodal perception, declarative read-only WebUI views, and optional chat sharing via standard `messaging.*` capabilities (`messaging.sendLink` / `messaging.sendVoice`, working seamlessly across `local-chat`, `discord`, `telegram`, and `qq-bot`); whether to browse during free time, what to remember, and whether to share something with others remain decisions of the single primary thinking process. There are no separate platform AI sessions or forced browsing timers.
+Six optional apps give the digital life things to find, read, watch, listen to and share: Bilibili (`bilibili`), Xiaohongshu (`xiaohongshu`), RSS (`rss`), YouTube (`youtube`), Music & Lyrics (`music`) and Custom Voice TTS (`voice-tts`). When to browse, what to remember and what to share are its own decisions. There is no separate AI session per platform, and no timer forces it to browse. Web search and web page reading are [built-in apps](apps.md#built-in-pre-installed-apps).
+
+Start with [enabling the apps](#enabling-life--media-apps), then the section for each platform. What the apps have in common is described once: [records](#tools-and-continuity), [likes and favorites](#likes-and-favorites), [sharing](#sharing) and [request limits](#requests-rate-limits-and-failure-boundaries).
 
 ## Enabling Life & Media Apps
 
-Source packages live under `packages/` (`bilibili`, `xiaohongshu`, `rss`, `youtube`, `music`, `voice-tts`). All declare `multiInstance: true`, `reload: "hot"`, and `defaultEnabled: false`. (Chat platform apps `local-chat`, `discord`, `telegram`, and `qq-bot` also live under `packages/`, while multi-provider `web-search` is a pre-installed system app in `src/apps/web-search/`; see [Apps](apps.md).) Installed app packages stay absent from tools and life activities unless installed and enabled.
+None of the six runs until you install its package and add an instance. [Apps](apps.md#installable-app-packages-packages) covers packages, instances, permissions and reloading for all apps.
 
-Install whichever Life & Media Apps you want into `appsDirectory` (default `apps/` beside `config.json`) with one command:
+1. Install the packages. The desktop app and the Docker image offer them under **Apps → App marketplace**. From a source checkout, run:
 
-```sh
-npm run app:install -- bilibili xiaohongshu rss youtube music voice-tts
-# Or install selected packages only (pass --dir <path> for a custom appsDirectory):
-npm run app:install -- rss youtube
+   ```sh
+   npm run app:install -- rss youtube
+   # Any of: bilibili xiaohongshu rss youtube music voice-tts. Add --dir <path> for a custom appsDirectory.
+   ```
+
+2. Add an instance with **Apps → Apps & accounts → Add instance**, or under `apps` in `config.json` as the sections below show. The examples use the instance IDs `bili_main`, `xhs_main`, `rss_main`, `yt_main`, `music_main` and `voice_main`.
+3. Click **Hot-reload**, or run `npm start -- apps reload all --config config.json`.
+
+Each app can have several instances, each with its own credential name (`tokenEnv`), history, data folder (`data/apps/<instanceId>/`) and permissions. Tools are named `<instanceId>__<op>`, such as `bili_main__read`, even when there is only one instance. `tools.allow` and `tools.deny` take the bare operation name (`"deny": ["like"]`), and **Permissions** in the WebUI edits the same lists.
+
+Browsing on its own in quiet stretches also needs autonomous life (`life.enabled`, on by default). Enabling an app does not turn it back on if you switched it off. Reading a link from a chat does not depend on it.
+
+Disabling an instance removes its tools and activities and keeps its history. To uninstall a package:
+
+1. Delete every instance that uses it and reload. A disabled instance counts too: the daemon does not start while `config.json` names a missing app.
+2. Click **Uninstall** in the marketplace, or run `npm start -- apps remove <id> --config config.json`.
+
+Experience records, stored state and `data/apps/<instanceId>/` remain, and a reinstall under the same instance ID uses them again.
+
+## Bilibili (`bilibili`)
+
+Operations: `browse`, `following`, `read`, `history`, `keep`, `like` and `share`.
+
+Public videos can be browsed and read without logging in. The followed-creator feed, many subtitle tracks, likes and favorites need a login cookie. Save it as the credential `BILIBILI_COOKIE` (**Models & keys → Credentials**, or `credentials.json`), then hot-reload. The value is an ordinary cookie string:
+
+```text
+SESSDATA=<value>; bili_jct=<value>
 ```
 
-If you prefer a manual build and copy without using the installer:
+`following` needs `SESSDATA`. Likes and favorites need both. Only Bilibili's login and device cookies are sent, and only to its API.
 
-```sh
-npm run build:apps -- bilibili xiaohongshu rss youtube music voice-tts
-mkdir -p apps/bilibili apps/xiaohongshu apps/rss apps/youtube apps/music apps/voice-tts
-cp -R output/apps/bilibili/. apps/bilibili/
-cp -R output/apps/xiaohongshu/. apps/xiaohongshu/
-cp -R output/apps/rss/. apps/rss/
-cp -R output/apps/youtube/. apps/youtube/
-cp -R output/apps/music/. apps/music/
-cp -R output/apps/voice-tts/. apps/voice-tts/
-```
+The instance's `tokenEnv` holds the credential name, never the cookie. When `tokenEnv` is empty or `BILIBILI_COOKIE`, `settings.cookieEnv` can supply the name instead.
 
-Each bundle in `output/apps/<id>/` contains `index.mjs`, `app.json`, and `catalog.json` with no runtime dependency on `src/` or sibling packages. Subsequent updates to Life & Media Apps only require re-running `npm run app:install -- <id>` (or replacing `apps/<id>/`) and triggering a hot reload—no daemon recompile or restart is needed.
-
-Under **Apps → Apps & accounts**, click **+ Add instance**, choose **Bilibili**, **Xiaohongshu**, **RSS**, **YouTube**, **Music & Lyrics**, or **Voice TTS**, enter an instance ID (such as `bili_main`, `bili_alt`, `xhs_main`, `rss_main`, `yt_main`, `music_main`, or `voice_main`), credential name if needed, and settings, save, and click **Hot-reload**. You can also configure instances directly under `apps` in `config.json` (multiple accounts or endpoints can run side by side):
+`accountId` is optional. It is the UID of the account the cookie belongs to, the number in `space.bilibili.com/<UID>`. If you set it and it differs from the cookie's account, likes and favorites are refused. Two enabled instances cannot have the same UID. A second account gets its own instance and credential name:
 
 ```json
 {
-  "appsDirectory": "apps",
-  "appsDataDirectory": "data/apps",
   "apps": {
-    "bili_main": {
-      "app": "bilibili",
-      "accountId": "2334455",
-      "tokenEnv": "BILIBILI_COOKIE",
-      "tools": { "allow": "*", "deny": [] },
-      "settings": { "requestsPerDay": 120 }
-    },
+    "bili_main": { "app": "bilibili" },
     "bili_alt": {
       "app": "bilibili",
-      "enabled": false,
-      "accountId": "9988776",
       "tokenEnv": "BILIBILI_ALT_COOKIE",
-      "tools": { "allow": "*", "deny": ["like"] },
-      "settings": { "requestsPerDay": 60 }
-    },
+      "tools": { "deny": ["like"] }
+    }
+  }
+}
+```
+
+Reading:
+
+- `read` accepts a BV or av ID, a video URL (`?p=2` picks a part) or a `b23.tv` short link to a video.
+- `browse` without a query lists popular videos, which are not personal recommendations. With a query it searches videos and leaves out courses and other non-video cards.
+- `following` lists recent videos from followed creators. Pass the returned `nextOffset` as `offset` for older ones.
+- Each `read` returns one part: its description, up to 80 subtitle lines (about 10,000 characters) and up to 8 top comments. It saves the position in the subtitles, not a playback time. Once a part's subtitles are finished, the next read moves to the next part. Finishing one part does not mean the whole video has been read. `restart: true` starts over.
+- Missing subtitles, subtitles that need a login and failed requests are stated in the result. A part without readable subtitles is never marked finished; pick another with `?p=`.
+
+Favorites go to your folder named "默认收藏夹" (the default favorites folder), or to the folder whose ID you set in `settings.favoriteFolderId`. If there is no single matching folder, `keep` fails and changes nothing. Removing a favorite takes the video out of that folder only.
+
+## Xiaohongshu (`xiaohongshu`)
+
+Operations: `browse`, `read`, `history`, `keep`, `like` and `share`.
+
+Deploy [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) separately and sign in to it. The app calls its HTTP API; the model is not given the service's MCP tools. The browser login stays in that service, and the digital life never receives its cookies.
+
+Set `settings.baseUrl` to the service (default `http://127.0.0.1:18060`). If the service requires `AUTH_TOKEN`, save the same value as the credential `XIAOHONGSHU_TOKEN`, or name another credential in `tokenEnv`. When `tokenEnv` is empty or the default, `settings.tokenEnv` can supply the name instead.
+
+```json
+{
+  "apps": {
     "xhs_main": {
       "app": "xiaohongshu",
-      "enabled": false,
-      "tokenEnv": "XIAOHONGSHU_TOKEN",
       "settings": { "baseUrl": "http://127.0.0.1:18060" }
     }
   }
 }
 ```
 
-```sh
-npm run dev -- apps reload bili_main --config config.json
-npm run dev -- apps reload xhs_main --config config.json
-# Or hot-reload every hot-reloadable instance at once:
-npm run dev -- apps reload all --config config.json
-```
+Reading:
 
-All `multiInstance: true` apps strictly namespace their tools as **`<instanceId>__<op>`** (even when only one instance is configured), so adding a second account later never renames existing tools or triggers an unexpected working-context reset. Each instance isolates its own `tokenEnv`, SQLite storage (`app:<instanceId>:*`), data directory (`data/apps/<instanceId>/`), and `tools.allow` / `tools.deny` permissions.
+- `browse` returns one batch of recommendations or search results, up to 10 notes. There is no next page; search again for others.
+- Opening a note needs its access token (`xsec_token`). `browse` saves it privately, so the model passes only the note ID to `read`. `read` and `share` also accept a full note URL with `xsec_token`, or an `xhslink.com` short link. Short links are followed for at most 4 hops, only to Xiaohongshu hosts, without the service token or cookies. If a token has expired, find the note again; the app does not retry.
+- `read` returns the text, a few comments and the note's pictures in one result, so a model sees text and pictures together. It attaches at most `limits.maxImages` pictures (default 4, never more than 20), 5 MB each and 12 MB in total. `imageDelivery` lists what was `attached`, `failed` and `omitted`. The last two have not been seen; `view_event_image` can fetch them by `sourceId`.
+- A video note also returns its length and the platform's subtitles where it has them (Chinese preferred, about 10,000 characters at most). The video itself is [watched on request](#watching-video). Live Photo motion and sound are not perceived.
 
-External apps default to off, are controlled independently of built-in `web-reader` and `web-search`, and retain local reading history when disabled. Spontaneous browsing during quiet stretches also needs autonomous life mode (`life.enabled`, on by default); enabling an external app does not turn it back on if you switched it off. Links encountered in chat can still be read whenever context warrants.
+## RSS and YouTube
 
-Both the management page and offline `validate` read only static `app.json` and `catalog.json` files without executing external code ([ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md)). Request timeouts, minimum request gaps, daily request caps, and rate-limit cooldowns live in each instance's `settings`; candidate validation runs before swap so invalid settings leave the running version untouched. Settings and credentials apply via `apps reload`; working context renews only when tool declarations, activity instructions, or `contextVersion` change.
-
-To uninstall an external app cleanly, set its instances to `enabled: false` (or remove them from `config.apps`) and reload, then remove `apps/<id>/` and run `apps reload all`. Existing experience records, SQLite `app:<instanceId>:*` state, and `data/apps/<instanceId>/` remain intact if you reinstall under the same instance ID later.
-
-### RSS and YouTube
-
-Install `rss` and `youtube` with the command above or select the bundled packages in the desktop app. Merge the instances you want into `config.json` under `apps`, then reload them. This example follows [arXiv](https://info.arxiv.org/help/rss.html) and [Google for Developers](https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw). It works without a key or cookie.
+Neither needs an account, key or cookie. This example follows [arXiv](https://info.arxiv.org/help/rss.html) and [Google for Developers](https://www.youtube.com/channel/UC_x5XG1OV2P6uZZ5FSM9Ttw):
 
 ```json
 {
@@ -108,135 +126,164 @@ Install `rss` and `youtube` with the command above or select the bundled package
 }
 ```
 
-#### RSS subscriptions
+### RSS subscriptions
 
-- `feeds` defaults to `[]`. Configure up to 50 public HTTP(S) URLs with unique IDs of 1–48 letters (A–Z or a–z), digits, hyphens or underscores. `title` and `tag` are optional. RSS appears in free-time activities once you add a feed. `rss_main__feeds` reports the last fetch time and error for each subscription.
-- `rss_main__browse` checks all feeds or filters by `feed_id`, `tag` and optional `query`. It parses up to 50 items per RSS 2.0, Atom 1.0 or [JSON Feed 1.0/1.1](https://www.jsonfeed.org/version/1.1/) source. The result contains previews only.
-- Pass a discovered `id` or a public article `url` to `rss_main__read`. It prefers embedded full text. For a short summary (under 400 characters) it tries the article page. If only the summary is available, `summaryOnly` and `warnings` say so. Each page contains up to 9,000 characters. Repeat to continue, pass `offset` to seek or use `restart: true` to start over. To inspect a picture, use `view_event_image` with the returned `sourceId` and one of the up to 12 image URLs.
+Operations: `feeds`, `browse`, `read`, `history`, `keep` and `share`.
 
-#### YouTube channels and captions
+- `feeds` defaults to `[]`. Add up to 50 public HTTP(S) URLs, each with a unique ID of 1–48 letters (A–Z or a–z), digits, hyphens or underscores; `title` and `tag` are optional. RSS joins free-time activities once there is a feed. `rss_main__feeds` shows the last fetch time and error of each subscription.
+- `browse` checks all feeds, or filters by `feed_id`, `tag` and `query`. It parses up to 50 items per feed (RSS 2.0, Atom 1.0 or [JSON Feed 1.0/1.1](https://www.jsonfeed.org/version/1.1/)) and returns previews of the 50 newest matches.
+- `read` takes a discovered `id` or a public article `url`. It prefers the full text in the feed. If the feed has only a summary shorter than 400 characters, it tries the article page. When only a summary is available, `summaryOnly` and `warnings` say so. A page holds up to 9,000 characters: call again to continue, pass `offset` to jump or `restart: true` to start over. Up to 12 image URLs are listed; open one with `view_event_image` and the `sourceId`.
+- `maxFeedBytes` and `maxArticleBytes` default to 2,000,000 bytes each.
 
-- `channels` defaults to `[]`. Add up to 50 channel IDs (`UC` followed by 22 letters, digits, hyphens or underscores) with optional titles. `yt_main__browse` reads each channel's public Atom feed at `https://www.youtube.com/feeds/videos.xml?channel_id=<id>`. A `query` uses [Data API search](https://developers.google.com/youtube/v3/docs/search/list) and needs a key.
-- `yt_main__read` accepts an 11-character video `id` or a `url` from YouTube watch pages (including mobile), Shorts or `youtu.be`. It reads public metadata, description, chapters when present and timestamped subtitles. Manual tracks take priority. `preferredCaptionLangs` accepts up to eight language codes and defaults to the list above. Repeat to continue by up to 80 lines or 10,000 characters, or set `restart: true`. If captions are unavailable the app reports a warning and leaves the transcript incomplete. When a watch page requires sign-in, the app tries public oEmbed metadata. If it reuses a cached description preview, `descriptionSource` is `cached-preview`.
-- To enable search and up to eight [public comments](https://developers.google.com/youtube/v3/docs/commentThreads/list) per read, store a YouTube Data API v3 key in **Models & Keys** or the daemon environment and reload the instance. `apiKeyEnv` holds the credential name only. Use `comments: false` to skip comments. A comment error leaves the rest of the reading available.
-- YouTube uses instance `tokenEnv` for search and comments, then `settings.apiKeyEnv` (default `YOUTUBE_API_KEY`) when omitted. Missing values do not trigger another key lookup. Public channel browsing remains anonymous.
-- Reading text does not show frames or play audio. Use `view_event_image` for the cover. Playback is optional and disabled by default. For video segments install `yt-dlp` and `ffmpeg` on the daemon's `PATH`, set `enableYtDlp: true` and reload. These external programs are installed separately. See [Watching video](#watching-video).
+### YouTube channels and captions
 
-#### Local history, sharing and requests
+Operations: `browse`, `read`, `history`, `keep` and `share`.
 
-Both readers offer `keep` with `id`, `saved: true` or `false` and an optional `note`. Changes stay local. Each instance retains up to 200 ordinary entries plus 100 bookmarks. Search `history` or the read-only `view` command with `query` and `savedOnly: true`. In the WebUI cards search box, type `is:saved` alone or alongside keywords.
+- `channels` defaults to `[]`. Add up to 50 channel IDs (`UC` followed by 22 letters, digits, hyphens or underscores), each with an optional title. `browse` reads each channel's public Atom feed. With a `query` it uses [Data API search](https://developers.google.com/youtube/v3/docs/search/list), which needs a key.
+- `read` takes an 11-character video `id`, or an HTTPS `url` of a watch page (including mobile), a Short or `youtu.be`. It returns public metadata, the description, chapters when present and timestamped captions, up to 80 lines or 10,000 characters per call. Call again to continue, or pass `restart: true`.
+- `preferredCaptionLangs` takes up to eight language codes and defaults to the list in the example. Among the listed languages, a manual track beats an auto-generated one.
+- If captions are unavailable, the result says so and the transcript stays incomplete. If the watch page requires sign-in, the app tries public oEmbed metadata. A description reused from an earlier browse result is marked `descriptionSource: "cached-preview"`.
+- For search and up to eight [public comments](https://developers.google.com/youtube/v3/docs/commentThreads/list) per read, save a YouTube Data API v3 key as `YOUTUBE_API_KEY` (**Models & keys → Credentials**, or the daemon's environment) and reload. To use another credential name, set the instance's `tokenEnv`, or else `settings.apiKeyEnv`; the app looks up that one name only. `comments: false` skips comments, and a comment error leaves the rest of the result intact.
+- Reading shows no frames and plays no sound; `view_event_image` shows the cover. Watching is off by default: install `yt-dlp` and `ffmpeg` on the daemon's `PATH`, set `enableYtDlp: true` and reload. See [Watching video](#watching-video).
 
-`share` appears when a chat instance permits `messaging.sendLink`. Supply `id` and a canonical `conversation` such as `local:default:private:main`. Use `instance` to choose an account. RSS sends the title and article URL together. YouTube sends the canonical watch link. The host blocks `observe-only` targets and records dispatched actions in the shared ledger. If the outcome is unknown, check `inspect_actions` before considering another send.
+## Music & Lyrics (`music`)
 
-The host checks public addresses at every HTTP hop and allows up to four redirects. RSS limits `maxFeedBytes` and `maxArticleBytes` to 2,000,000 bytes each by default. Default `timeoutMs` / `requestGapMs` values are 15,000 / 1,000 for RSS and 20,000 / 1,500 for YouTube. Each instance defaults to 120 requests (`requestsPerDay`) per rolling 24 hours and a 900,000 ms `cooldownMs` after HTTP 429. The host persists these limits across reloads. External playback tools run separately from these HTTP requests.
+Operations: `search`, `read`, `history`, `keep` and `share`. No account or key is needed.
 
-### Bilibili (`bilibili`)
+```json
+{
+  "apps": {
+    "music_main": {
+      "app": "music",
+      "settings": { "country": "US" }
+    }
+  }
+}
+```
 
-With example instance ID `bili_main` (add `bili_alt`, etc. for extra accounts), exposed tools are `bili_main__browse`, `bili_main__following`, `bili_main__read`, `bili_main__history`, `bili_main__keep`, `bili_main__like`, and `bili_main__share`.
+`country` is the iTunes catalog to search (default `CN`). `maxResults` defaults to 8 and goes up to 20.
 
-Public videos can be read anonymously (`accountId` may be omitted). Features requiring login (such as many subtitle tracks, following feeds, native likes, and favorites) use the instance's `tokenEnv` (default `BILIBILI_COOKIE`, with optional fallback `settings.cookieEnv`). Save the cookie string (`SESSDATA` and `bili_jct` required for likes/favorites) in **Models & Keys** or `credentials.json`, then run `apps reload bili_main`. When configuring multiple Bilibili accounts, give each instance a distinct `accountId` and `tokenEnv` (for example `BILIBILI_COOKIE` and `BILIBILI_ALT_COOKIE`); the host enforces global `bilibili:<accountId>` uniqueness. `tokenEnv` always holds a credential name, never the cookie value itself.
+- `search` finds songs or artists through the iTunes Search API. `read` takes an `id`, or a `title` with an optional `artist`, and adds plain and synced lyrics from LRCLIB.
+- `settings.customApiBaseUrl` points at a service you host, such as NeteaseCloudMusicApi (loopback allowed, redirects not followed), and enables `source: "netease"` search and lyrics. If it needs a Bearer token, save it as `MUSIC_API_TOKEN`, or name another credential in `tokenEnv` or `settings.apiKeyEnv`.
+- A reading keeps the 30-second preview as `audio 0`. A model that takes audio can hear it with `view_event_media(id: sourceId, index: 0)`; other models are told they cannot, and nothing is downloaded. From NetEase the audio may be a whole song or a trial clip, and the result says which. Reading lyrics or hearing a preview is not hearing the song. `view_event_image` shows the cover.
 
-`bili_main__read` accepts BV/av IDs, full video URLs (including `?p=2`), and direct `b23.tv` video short links. `bili_main__browse` fetches popular videos when called without a query (without claiming personalized recommendations) or searches videos while filtering non-video course cards. `bili_main__following` (requires login cookie with `SESSDATA`) lists recent video posts from followed creators (`/x/polymer/web-dynamic/v1/feed/all?type=video`) with `offset` cursor pagination.
+## Custom Voice TTS (`voice-tts`)
 
-Each `read` call returns one part's description, up to 80 lines / ~10,000 characters of subtitles, and up to 8 top comments, saving the **subtitle reading offset** rather than simulating playback duration. Finishing a part's subtitles advances the next read to the next part. Reading text does not play video: when the digital life wants to watch frames and hear audio, it calls `view_event_media` with the returned `sourceId` (see [Watching video](#watching-video)). Pass `restart: true` to reread from the start, or `?p=` in a URL to pick a part. Missing subtitles, missing login, or fetch errors are reported explicitly rather than treated as finished.
+Operations: `speak`, `library` and `send`. The app calls `<baseUrl>/audio/speech` on an OpenAI-compatible service, such as OpenAI TTS or a Fish Speech, GPT-SoVITS or CosyVoice gateway.
 
-Favorites default to the unique self-created folder named `"默认收藏夹"` ("Default Favorites"), or a specific folder ID in `settings.favoriteFolderId`. Ambiguous or missing target folders fail cleanly so other folders are never modified; unfavoriting removes the video only from that configured folder.
+Once the instance exists, set up the model under **Models & keys → Models** and the daily limit under **Configuration → App settings** ([WebUI management](apps.md#webui-management)). Or edit `config.json`:
 
-### Xiaohongshu (`xiaohongshu`)
+```json
+{
+  "apps": {
+    "voice_main": {
+      "app": "voice-tts",
+      "settings": {
+        "baseUrl": "https://api.openai.com/v1",
+        "model": "gpt-4o-mini-tts",
+        "voice": "alloy"
+      }
+    }
+  }
+}
+```
 
-With example instance ID `xhs_main`, exposed tools are `xhs_main__browse`, `xhs_main__read`, `xhs_main__history`, `xhs_main__keep`, `xhs_main__like`, and `xhs_main__share`.
+These three values are the defaults. `format` is `mp3` (default), `ogg` or `wav`, and `speed` ranges from 0.25 to 4 (default 1). Save the key as the credential `VOICE_TTS_API_KEY`, or name another in `tokenEnv` or `settings.apiKeyEnv`. A gateway without authentication needs none.
 
-Deploy and sign in to [xpzouying/xiaohongshu-mcp](https://github.com/xpzouying/xiaohongshu-mcp) separately. This app talks to its HTTP API directly without exposing raw MCP tools to the model. Point `settings.baseUrl` at the service; if the service enables `AUTH_TOKEN`, set `tokenEnv` (default `XIAOHONGSHU_TOKEN`, optional fallback `settings.tokenEnv`) and store the matching secret in credentials. Browser session cookies stay inside the `xiaohongshu-mcp` service and never enter the digital life process.
+Only public addresses are allowed by default. For a gateway on this machine or your LAN, set `"allowLocalBaseUrl": true`. Link-local and cloud metadata addresses are always refused, and redirects are not followed.
 
-After `xhs_main__browse` fetches feed or search results, the app privately caches each note's `xsecToken` so the model only passes the note ID to `xhs_main__read`. Full note URLs carrying `xsec_token` and `xhslink.com` short links are also accepted: short-link resolution restricts redirects to public Xiaohongshu hosts (at most 4 hops) without forwarding service auth tokens or cookies, extracts the note ID, `xsec_token`, and `xsec_source`, and caches them privately just like `browse`. Expired tokens are not retried in loops; search again to obtain fresh tokens.
+- `speak` takes up to 2,000 characters, returns `voice:<uuid>` at once and synthesizes in the background. The clip is saved in the instance's data folder, and an observation says that it is ready or why it failed. A synthesis cut off by a restart is reported on the next start.
+- A model that takes audio can listen with `view_event_media` before deciding whether to send the clip.
+- `library` searches up to 500 saved clips by keyword or voice and shows where each was sent. For `send`, see [Sharing](#sharing).
 
-A single `xhs_main__read` returns body text, sampled comments, and actual image attachments together via SDK v3's `call.attachImages`, so vision models see text and images in the next turn without extra view calls. The host enforces public-URL SSRF checks and bounds attachments to `min(limits.maxImages, 20)` images, 5 MB per image, and 12 MB total without writing base64 into experience payloads.
+## Watching video
 
-`imageDelivery.attached`, `failed`, and `omitted` report which images were delivered, failed, or skipped due to limits; undelivered images must not be treated as seen, and `view_event_image` remains available by `sourceId`. Video notes also return duration and platform-generated subtitles (preferring Chinese, up to ~10,000 characters, with `warnings` when unavailable), while the video itself is watched on demand via `view_event_media`. Live Photo motion/audio is not perceived, and single-page feed responses do not fabricate pagination.
+A Bilibili, Xiaohongshu or YouTube reading carries its video as media index `0`. Reading does not play it: the digital life calls `view_event_media` with the reading's `sourceId` to see and hear it. Stream addresses expire, so the app fetches one at that moment.
 
-### Watching video
+- **Bilibili** requests the HTML5 stream, a single 360p MP4 with picture and sound, from Bilibili's video CDN without your cookie.
+- **Xiaohongshu** reads the note again with the saved token and takes the smallest MP4 that has an audio track. If the token is gone, find the note again with `browse`.
+- **YouTube** needs `enableYtDlp: true`. It runs `yt-dlp` without a shell on the video's watch URL and accepts only an HTTPS stream on a `googlevideo.com` subdomain.
 
-Bilibili, Xiaohongshu and YouTube register a read item's video as media index `0` via `ctx.media`. Because platform stream URLs expire, the app resolves a fresh playback URL only when the digital life calls `view_event_media` with the reading's `sourceId`:
-
-- **YouTube** requires `enableYtDlp: true`. It runs `yt-dlp` without a shell on a canonical watch URL and accepts only HTTPS stream URLs on subdomains of `googlevideo.com`.
-- **Bilibili** requests the HTML5 `playurl` stream (`qn=16`, `fnval=1`, `platform=html5`), yielding a single 360p H.264/AAC MP4 with both video and audio (~1.5–3 MB/min) from verified Bilibili CDN hosts without sending account cookies to the CDN.
-- **Xiaohongshu** reloads note details using its privately cached token and picks the smallest MP4 stream carrying an audio track (typically HEVC at ~0.9 Mbit/s, versus 2–3× larger H.264; silent `fmp4` streams are skipped). If the token is no longer cached, find the note again with `xhs_main__browse` first.
-
-The host governs delivery: videos within `limits.maxMediaSeconds` and `limits.maxMediaBytes` download whole; longer or larger videos are range-cut without re-encoding by `ffmpeg` on the daemon's `PATH` into segments within both limits. Each segment's label states its time span and the `from` offset to continue (for example `Video 0 from event …, 10:00 to 15:00 of 33:31; from=900 continues`), leaving the digital life free to stop or keep watching. Without `ffmpeg`, only videos that fit whole can be played. Video input costs roughly 100 tokens per second (~30,000 tokens per 5-minute segment). When a thinking process uses a model without video support (such as a vision-only review model), the host extracts up to `limits.maxVideoStills` still frames per segment (default 16, at least 3 seconds apart, max 768 px on the long side, never more than a quarter of `limits.contextTokens`) and labels them as stills without motion or sound. This limit is separate from `limits.maxImages`, which only bounds the images an observation carries.
-
-### Music & Lyrics (`music`)
-
-Optional external app `packages/music/` (`1.0.0`, `defaultEnabled: false`, `multiInstance: true`, example instance `music_main`) supports music discovery, lyrics reading, and 30-second audio previews with zero required credentials. Tools: `music_main__search`, `music_main__read`, `music_main__history`, `music_main__keep`, and `music_main__share`:
-
-- **Public search & lyrics:** Searches tracks and artists via the public iTunes Search API (`itunes.apple.com`) and fetches plain and synced lyrics from LRCLIB (`lrclib.net`). Setting `customApiBaseUrl` (for example a self-hosted NetEaseCloudMusicApi, no redirects followed) also enables `source: "netease"` search and lyrics, with optional Bearer auth via `tokenEnv` / `settings.apiKeyEnv` (default `MUSIC_API_TOKEN`).
-- **30-second audio preview ([ADR-0029](adr/0029-let-a-model-hear-and-watch-what-it-can-and-fold-it-like-an-image.md)):** `music_main__read` records metadata, lyrics, cover URL, and preview availability with a `sourceId`, exposing the 30-second preview clip as `audio 0` via `ctx.media`. Audio-capable models can listen via `view_event_media(id: sourceId, index: 0)` (fetched through `publicFetch` from allowlisted hosts), while prompts and outputs distinguish reading lyrics or hearing a 30-second preview from hearing a full track. Cover art is viewable via `view_event_image`.
-- **Local history & cross-platform sharing:** `music_main__history` (review-allowed) and `music_main__keep` maintain per-instance local history (up to 200 recent entries + 100 saved tracks, without mutating external music accounts). When a chat instance permits `messaging.sendLink`, `music_main__share` sends the song title, artist, and canonical link as one standalone message to the chat named by `conversation` under [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md) unknown-outcome semantics.
-
-### Built-in multi-provider Web Search (`web-search`) and webpage extraction
-
-- **Built-in Web Search (`src/apps/web-search/`, singleton `web-search`, tool `search_web`):** Pre-installed and hot-reloadable with five switchable `settings.provider` backends:
-  - `deepseek` (default): calls `settings.searchUrl` (default `https://api.deepseek.com/v1/tools/search`) through SSRF-protected `publicFetch` with `count`, site names, and publish dates (default credential `DEEPSEEK_API_KEY`).
-  - `searxng`: queries an operator-hosted SearXNG JSON API (`<baseUrl>/search?format=json`, supporting loopback/LAN URLs without following redirects, optional Bearer auth via `SEARXNG_API_KEY`, categories, time ranges, language, and pagination).
-  - `tavily`, `bocha`, `brave`: call each provider's fixed official HTTPS endpoint with recency filtering (plus `news` topic for Tavily and language mapping for Brave), defaulting to `TAVILY_API_KEY`, `BOCHA_API_KEY`, or `BRAVE_API_KEY` (overridable via `tokenEnv` or `settings.searchKeyEnv`).
-  - Enforces rate limiting (`requestGapMs`), UTC daily request budgets (`requestsPerDay`, default `200`), 403/412/429 cooldowns (`cooldownMs`, default 15 minutes), and `call.record('search', ...)` provenance.
-- **Built-in webpage reader (`web-reader` / `read_webpage`):** Fetches public pages via SSRF-protected `publicFetch` and extracts clean Markdown with `@mozilla/readability` + `linkedom` + `turndown`, returning `{ url, title, byline?, siteName?, excerpt?, text, images, totalChars, offset, truncated, nextOffset }` with `offset` pagination, `text/plain` and `application/json` passthrough, and deduplicated public image URLs viewable via `view_event_image(id, url)`. Each page contains at most 12,000 UTF-16 code units of the extracted text. Start at 0, pass the returned `nextOffset` as `offset`, and stop at null. A page may end one unit early to avoid splitting a Unicode character. Each call fetches the page again, so positions refer to the current content.
-
-### Custom Voice TTS (`voice-tts`)
-
-Optional external app `packages/voice-tts/` (`1.0.0`, `defaultEnabled: false`, `multiInstance: true`, example instance `voice_main`, tools `voice_main__speak`, `voice_main__library`, `voice_main__send`) provides asynchronous speech synthesis and a persistent local voice library over OpenAI-compatible `/audio/speech` endpoints (such as OpenAI TTS, Fish Speech, GPT-SoVITS, or CosyVoice gateways):
-
-- **Endpoint & SSRF safety:** Configure `baseUrl`, `model`, `voice`, `format` (`mp3` / `ogg` / `wav`), `speed`, and `tokenEnv` (or `settings.apiKeyEnv`, default `VOICE_TTS_API_KEY`; leave the credential unset for unauthenticated local gateways). `allowLocalBaseUrl` defaults to `false` (public IPs only); enable it explicitly for loopback or LAN TTS servers. Enforces a UTC daily synthesis cap (`requestsPerDay`, default `60`) and audio magic-byte checks.
-- **Asynchronous synthesis & listen-before-send:** `voice_main__speak` returns `voice:<uuid>` immediately, synthesizes audio in the background into `data/apps/<instanceId>/`, and publishes a `ready` observation event when done. Audio-capable models can audition the clip via `view_event_media` before deciding whether to send or keep it locally.
-- **Voice library & cross-platform sending:** `voice_main__library` (read-only, review-allowed) searches up to 500 local clips and their send history by keyword or voice; `voice_main__send` finds the chat instance that permits `messaging.sendVoice` and sends `voice:<uuid>`, with an optional `caption`, to the chat named by `conversation` under the shared action ledger and [ADR-0008](adr/0008-preserve-unknown-action-outcomes.md).
+A video over `limits.maxMediaSeconds` or `limits.maxMediaBytes` is watched in segments cut by `ffmpeg`. Each segment's label gives the `from` value that continues, and the digital life may stop after any segment; the apps save no watch position. Without `ffmpeg` on the daemon's `PATH`, only videos within both limits can be watched, and a model without video input gets no still frames. Video costs roughly 100 tokens a second, about 30,000 for a five-minute segment. [Audio, video, and documents](usage.md#audio-video-and-documents) covers the limits and the still frames shown to a model without video input.
 
 ## Tools and continuity
 
-All six external apps ship static `catalog.json` files with bare operation names, which the host qualifies as `<instanceId>__<op>` (for example `bili_main__browse`, `bili_alt__like`, `xhs_main__read`, `music_main__search`, `voice_main__speak`). Per-instance `tools.allow` / `tools.deny` rules use bare operation names (such as `"deny": ["like"]` on `bili_alt`) and appear in the unified WebUI **Tool Permissions** panel.
+- Browsing, searching and reading are saved as experience records, each with a `sourceId`. A preview does not count as having read the item.
+- Each instance stores its history, reading positions and last confirmed like and favorite states, so they survive reloads and restarts.
+- `history` lists local records, up to 200 recent items and 100 saved ones per instance. It is a way back to things, not new evidence about the outside world. Dropping an old entry changes nothing on the platform. RSS and YouTube also drop an entry, bookmark included, once the experience record behind it is deleted.
+- To keep something in mind, the digital life calls `remember` and cites the `sourceId`. For an interest that spans days it uses `update_pursuit`. The apps do not invent preferences or turn every browse into a pursuit. Cited records follow the usual memory retention.
+- In free time the digital life sees the platform activities and when each was last done. A memory review can read local history, the RSS subscription list and the voice library, but cannot browse.
 
-Core Bilibili and Xiaohongshu operations (`share` is available whenever a chat instance permits `messaging.sendLink`, and takes the target `conversation`):
+In the WebUI, open an app under **Apps → Quick launch** to search its history or library. For RSS and YouTube, type `is:saved`, alone or with keywords, to list only bookmarks.
 
-| Bare operation | Example tool | Behavior |
+## Likes and favorites
+
+| App | `keep` | `like` |
 | --- | --- | --- |
-| `browse` | `bili_main__browse` / `xhs_main__browse` | Discover items with an optional query. Previews do not count as having read the body |
-| `following` | `bili_main__following` | List recent video posts from followed Bilibili creators (requires login cookie, supports `offset` pagination) |
-| `read` | `bili_main__read` / `xhs_main__read` | Read content, record an actual experience with `sourceId`, and advance local reading progress |
-| `history` | `bili_main__history` / `xhs_main__history` | Inspect local reading cache or `savedOnly: true` favorite cache with original `sourceId` and progress (not a full remote account listing) |
-| `keep` | `bili_main__keep` / `xhs_main__keep` | Favorite (`saved: true`) or unfavorite (`saved: false`) an item on the logged-in platform account; personal notes stay local |
-| `like` | `bili_main__like` / `xhs_main__like` | Like (`liked: true`) or unlike (`liked: false`) a discovered/read item on the platform account after checking remote state |
-| `share` | `bili_main__share` | Send a Bilibili video as a standalone canonical link to a conversation through its chat App (when targeting a QQ instance that permits `get_mini_app_ark`, signs and sends a mini-app `json` card instead) |
-| `share` | `xhs_main__share` | Send a Xiaohongshu web-share URL (carrying its cached access token) as a standalone message to a conversation through its chat App, as one recorded action |
+| Bilibili | adds the video to your favorites folder or removes it | likes or unlikes on your account |
+| Xiaohongshu | favorites or unfavorites on your account | likes or unlikes on your account |
+| RSS, YouTube, Music | bookmarks locally; nothing is sent to the platform | none |
 
-In addition, `music` exposes `search`, `read`, `history`, `keep`, `share`; `voice-tts` exposes `speak`, `library`, `send`.
+`keep` takes `id`, `saved` (`true` or `false`) and an optional `note`, which stays local. `like` takes `id` and `liked`. The item must have been found or read first. On Bilibili and Xiaohongshu these are real actions on your account, and what they do to your recommendations is up to the platform. A like does not favorite an item or mark it as read, and the `savedOnly` filter looks at favorites only.
 
-Discovery and reading persist standard experience records. Reading offsets and last-confirmed like/favorite state live in SQLite under `app:<instanceId>:*` via `ctx.storage`, surviving reloads and restarts. Local history caches keep up to 200 regular entries and 100 favorited entries; evicting old cache entries never unlikes or unfavorites on the remote platform. `platformFavorite` and `platformLike` reflect the last verified remote state and do not poll changes made on other devices. `*_history` is navigation state rather than external social evidence, while cited `sourceId` records follow normal memory retention.
+On Bilibili and Xiaohongshu:
 
-Meaningful finds are saved by the digital life with `remember` citing the reading's `sourceId`, and multi-day interests use `update_pursuit`. Apps never fabricate preferences or turn every browse into a pursuit. Life wakes display available platform activities and when each was last done; memory reviews can inspect local reading history (`*_history`) without browsing live feeds.
+- Every write is recorded in the action ledger and counts toward the hourly action budget.
+- Bilibili likes and favorites and Xiaohongshu likes check the current state first, skip the write if it already matches, and check again afterwards. Xiaohongshu favorites rely on the service's confirmation.
+- Local state changes only after a newly confirmed success. Otherwise the result says `confirmed: false` and `localUpdated: false`; an earlier success receipt does not count, because the state may have changed since.
+- A timeout or unclear reply is recorded as `unknown` and not retried. A later identical call checks the current state first where the app can. If it still does not match, the host does not submit the request again while the outcome is unknown.
+- `platformFavorite` and `platformLike` hold the last confirmed state and its time. Changes made on your phone or elsewhere are not synced.
+- Access tokens, cookies and CSRF tokens never appear in action arguments or receipts.
 
-Cross-platform sharing respects social context and never sends messages automatically on read. The standard `messaging.sendLink` capability supports permitted local chat, Discord, Telegram and QQ Bot instances. Use `instance` to choose a sending account. On Discord, Telegram, or QQ instances without `get_mini_app_ark`, `bili_main__share` sends the standalone canonical `https://www.bilibili.com/video/<bvid>` link. When targeting a QQ instance that enables `get_mini_app_ark`, `bili_main__share` signs and sends a release mini-app card (`verType=3` and `webURL`, returning signed `config.token` and `meta.detail_1.qqdocurl`); if the server returns an unsigned or incomplete card, `share` throws `ActionNotDispatchedError` before sending so no broken card goes out. `xhs_main__share` sends the canonical web share link (`discovery/item/<ID>?source=webshare&xhsshare=pc_web&xsec_token=…&xsec_source=pc_share`)—bare URLs without `xsec_token` and `xsec_source` return 404 on Xiaohongshu. Both share tools send only the link or card itself; any comment goes in a separate message if the digital life chooses. Commenting, replying, and publishing on external feeds are not exposed.
+## Sharing
+
+Reading something never sends it. `share` (`send` for voice clips) is offered only when a chat instance permits `messaging.sendLink` (`messaging.sendVoice` for voice); Local Chat, Discord, Telegram and QQ Bot provide both. Pass the item and `conversation`, a [canonical reference](apps.md#canonical-conversation-and-person-identity) such as `local:default:private:main`. Add `instance` when more than one chat instance matches.
+
+| App | What is sent |
+| --- | --- |
+| Bilibili | `https://www.bilibili.com/video/<bvid>`, with `?p=` when you pass a part |
+| Xiaohongshu | the web share link with its access token |
+| RSS | the article title and URL |
+| YouTube | the watch link |
+| Music | title, artist and link in one message |
+| Voice TTS | the saved clip as a voice message, with an optional `caption` |
+
+Anything the digital life wants to say about it goes in a separate message. A conversation set to `observe-only` is refused. Sends are recorded in the shared action ledger; if the outcome is unknown, check `inspect_actions` before sending again ([ADR-0008](adr/0008-preserve-unknown-action-outcomes.md)). The apps cannot comment, reply or publish on the platforms themselves.
+
+A Xiaohongshu share link has the form `discovery/item/<ID>?source=webshare&xhsshare=pc_web&xsec_token=…&xsec_source=…`, so sharing needs the note's token: find or read the note first, or pass its full link. Without the token and `xsec_source`, others get Xiaohongshu's 404 page. The `url` in a reading result has neither and only identifies the note.
+
+Bilibili can send a signed QQ mini-app card instead of the link, but only through a chat instance of platform `qq` that allows `get_mini_app_ark` and `send_group_msg` or `send_private_msg`. No app in this repository does; the official QQ Bot gets the plain link. If the card comes back unsigned or incomplete, the share fails before anything is sent.
+
+## Requests, rate limits, and failure boundaries
+
+Each instance has its own budget. These are the defaults of `settings`:
+
+| App | `requestsPerDay` | Counted | `requestGapMs` | `timeoutMs` | Cooldown after HTTP |
+| --- | --- | --- | --- | --- | --- |
+| Bilibili | 120 | per UTC day | 1500 | 20000 | 403, 412, 429 (also Bilibili risk-control codes) |
+| Xiaohongshu | 120 | per UTC day | 3000 | 60000 | 403, 412, 429 |
+| RSS | 120 | rolling 24 hours | 1000 | 15000 | 403, 412, 429 |
+| YouTube | 120 | rolling 24 hours | 1500 | 20000 | 429 |
+| Music | 200 | per UTC day | 1000 | 20000 | 403, 412, 429 |
+| Voice TTS | 60 syntheses | per UTC day | none | 60000 | none |
+
+A cooldown lasts `cooldownMs` (default 900000, 15 minutes), and nothing is retried automatically. Budgets and cooldowns survive reloads. One read may take several requests. Traffic from `yt-dlp` and `ffmpeg` is not counted. A reload with invalid settings keeps the running version ([hot reload](apps.md#hot-reload-lifecycle)).
+
+- A `read` that fails creates no record and moves no reading position. A picture that fails to load leaves the text in place. When subtitles or comments fail, what was read is saved and the result says what is missing.
+- RSS and YouTube requests go only to public addresses, checked at every hop, with at most four redirects.
+- Bilibili cookies go only to Bilibili's API, never to short-link, subtitle or video hosts. The Xiaohongshu service token goes only to `baseUrl`, the music token only to `customApiBaseUrl` and the voice key only to its `baseUrl`, without following redirects.
 
 ## Persona and system prompt
 
-Built-in system instructions state only general perception and action invariants: do not re-fetch images already attached with text, an image URL alone is not a viewed image, subtitles are not watched video, and external account mutations require confirmed receipts. Tool names, parameters, and limits come from each app's tool declarations and activity guidance.
+The built-in system instructions state only general rules: do not re-fetch pictures that arrived with the text, an image URL is not a viewed image, subtitles are not watched video, and account changes need a confirmed receipt. Tool names, parameters and limits come from each app.
 
-`persona.md` stays local and gitignored. Optional online-life preferences in a persona might look like:
+`persona.md` stays local and is not committed to Git. Online-life preferences in a persona might look like this:
 
 - **Browsing Bilibili and Xiaohongshu:** Search for songs, drawing tutorials, or show discussions that catch your interest, or browse casually and skip anything dull—choose for yourself rather than browsing just to have something to report.
 - **Saving and continuing:** Favorite items worth revisiting on your account and pick them back up from reading history; unfavorite when interest fades, without trying to curate an algorithmic feed.
 - **Likes:** Like what genuinely appeals to you and unlike if your mind changes, without treating likes as a quota.
 - **Sharing finds:** Share something only when it genuinely fits a friend or a recent group topic—send the link or card on its own line, add a short remark separately if you want, and never forward feeds mechanically.
 
-## Requests, rate limits, and failure boundaries
+## References
 
-RSS and YouTube use the [rolling limits above](#local-history-sharing-and-requests). Bilibili and Xiaohongshu default to 120 requests per UTC day with minimum gaps of 1.5 s and 3 s respectively. The corresponding UTC budgets are 200 for `music` and built-in `web-search`, and 60 for `voice-tts`. Budgets and cooldowns persist in SQLite across hot reloads. On Bilibili and Xiaohongshu, HTTP 403/412/429 responses or known Bilibili risk-control codes trigger a 15-minute cooldown without automatic retries.
-
-Failed content fetches neither create experience records nor advance offsets; failed image attachments leave retrieved body text intact, and missing subtitles or comments are listed explicitly alongside partial content. Bilibili cookies go only to fixed Bilibili API hosts (never short-link or subtitle CDNs), and Xiaohongshu service tokens go only to the configured `baseUrl` without following redirects.
-
-Favorites and likes run through `call.action` under the host's shared action budget and deduplication. Xiaohongshu uses idempotent service endpoints; Bilibili checks current folder/archive relation state first, skips redundant writes, and re-queries after mutation (`archive/relation` + `archive/like`, `xhs` `interactInfo.liked` + `/api/v1/feeds/like`). Local cache state updates only after confirmed success; timeouts or ambiguous responses record as `unknown` without blind retries, and secrets/cookies/CSRF tokens never enter action arguments or receipts.
-
-## Validation and references
-
-`test/rss-app.test.ts` and `test/youtube-app.test.ts` exercise packaged readers with fixture feeds, pages, caption tracks, API responses and a simulated video resolver. They check local progress, network limits, image references and chat policy without contacting live accounts.
-
-`test/online-life.test.ts`, `test/music-plugin.test.ts`, `test/voice-tts.test.ts`, `test/web-search-providers.test.ts`, and `test/app-e2e-multi-instance.test.ts` cover cross-restart reading offsets, multi-part videos, non-video card filtering, provenance, missing subtitles, login failures, daily budgets, cooldowns, cancellation, URL/SSRF guards, life-wake integration, combined text-and-image delivery, verified likes/favorites, dual Bilibili account isolation with independent `tools.deny`, `call.apps.perform` cross-instance sharing, multi-provider built-in `web-search` hot reload, dual Music hot reload, and [ADR-0020](adr/0020-a-management-page-apart-from-the-daemon.md) static `app.json` + `catalog.json` discovery against bundled `packages/build.mjs` output.
-
-External API references: [Aurabot Bilibili client](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js) and [xiaohongshu-mcp HTTP API](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md). Architectural foundations: [single attention](adr/0002-single-attention-with-continuous-perception.md), [experience provenance](adr/0005-configurable-life-with-experience-provenance.md), [pursuits across days](adr/0014-pursuits-and-a-life-wake-that-sees-its-own-days.md), [between-thought reload](adr/0021-reload-scoped-plugins-between-thoughts.md), [unified apps](adr/0031-unify-adapters-and-plugins-as-apps.md), and [Qiuyue OS architecture](adr/0034-digital-life-operating-system-architecture.md).
+External APIs: the [Aurabot Bilibili client](https://github.com/aureth-labs/dsh-aurabot-qq/blob/main/src/bili/api.js) and the [xiaohongshu-mcp HTTP API](https://github.com/xpzouying/xiaohongshu-mcp/blob/main/docs/API.md). Design decisions are listed in the [ADR index](adr/README.md).

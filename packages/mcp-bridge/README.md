@@ -49,7 +49,7 @@ Pass `--dir <path>` if your `config.json` uses a custom `appsDirectory`.
 }
 ```
 
-Save `MCP_DOCS_API_KEY` on the WebUI **Credentials** page (or in `credentials.json` / environment variables), or omit `apiKeyEnv` and set instance-level `tokenEnv`. Omit both for unauthenticated servers (do not pass an empty string).
+Save `MCP_DOCS_API_KEY` in the WebUI under **Models & keys → Credentials** (or in `credentials.json` / environment variables), or omit `apiKeyEnv` and set instance-level `tokenEnv`. Omit both for unauthenticated servers (do not pass an empty string).
 
 ### Stdio subprocess example
 
@@ -106,7 +106,7 @@ For desktop, clipboard and file servers, explicitly narrow `allowTools`, `readOn
 
 When a potentially mutating tool returns `isError: true`, it may have completed part of the operation. The ledger keeps the redacted response as `unknown` and blocks an identical request across thoughts. Definite JSON-RPC rejections such as `-32601` and `-32602` remain `failed`.
 
-Use the WebUI Workbench or the CLI to inspect the receipt. Verify the effect in the remote system before resolving it. Record a log or ticket reference without credentials. Resolution never sends a request, resumes the agent or supplies a remote success payload. Use the CLI when the daemon is offline.
+To inspect the receipt, open **Health & evaluation** in the WebUI and expand **Unconfirmed actions** on the **Health diagnostics** tab, or use the CLI. Verify the effect in the remote system before resolving it. With the CLI, record a log or ticket reference without credentials. Resolution never sends a request, resumes the agent or supplies a remote success payload. Use the CLI when the daemon is offline.
 
 ```bash
 npm start -- actions unknown --limit 20 --offset 0
