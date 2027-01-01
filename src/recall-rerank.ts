@@ -1,3 +1,5 @@
+import { sanitizeSurrogates } from '@earendil-works/pi-ai/utils/sanitize-unicode';
+import { environmentCredential, jsonPost, requestSignal } from './auxiliary-http.js';
 import { requireIndependentKey } from './subscription.js';
 import type { RecallRerankConfig, RerankThinkingFormat } from './config.js';
 import type { CredentialReader } from './credentials.js';
@@ -6,8 +8,6 @@ import { tokenizeSearchTerms } from './store/memory.js';
 import { loadPromptTemplate } from './prompts/registry.js';
 import { DEFAULT_TIME_ZONE } from './record-format.js';
 
-const environmentCredential: CredentialReader = name => process.env[name];
-
 const KIND_CHAR: Record<string, string> = {
   experience: 'E',
   note: 'N',
@@ -15,15 +15,11 @@ const KIND_CHAR: Record<string, string> = {
   impression: 'I',
 };
 
-/** Strip any unpaired UTF-16 surrogates so strict JSON APIs never reject truncated emoji or stylized Unicode text. */
-export function sanitizeUnicode(text: string): string {
-  return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
-}
-
 /** Code-point truncation that never splits a UTF-16 surrogate pair (e.g. emoji or stylized Unicode nicknames). */
 export function safeSlice(text: string, maxCodePoints: number): string {
+  if (text.length <= maxCodePoints) return sanitizeSurrogates(text);
   const chars = [...text];
-  return sanitizeUnicode(chars.length <= maxCodePoints ? text : chars.slice(0, maxCodePoints).join(''));
+  return sanitizeSurrogates(chars.length <= maxCodePoints ? text : chars.slice(0, maxCodePoints).join(''));
 }
 
 /** Extract a clean excerpt around the first matching 2+ character query token, or from the start of content. */
@@ -38,12 +34,12 @@ export function snippetAround(content: string, query: string, maxChars = 160): s
       const startCodePoints = Math.max(0, prefix.length - 35);
       const chars = [...clean];
       const endCodePoints = Math.min(chars.length, startCodePoints + maxChars);
-      const body = sanitizeUnicode(chars.slice(startCodePoints, endCodePoints).join(''));
+      const body = sanitizeSurrogates(chars.slice(startCodePoints, endCodePoints).join(''));
       return `${startCodePoints > 0 ? '…' : ''}${body}${endCodePoints < chars.length ? '…' : ''}`;
     }
   }
   const chars = [...clean];
-  return chars.length > maxChars ? `${sanitizeUnicode(chars.slice(0, maxChars).join(''))}…` : sanitizeUnicode(clean);
+  return chars.length > maxChars ? `${sanitizeSurrogates(chars.slice(0, maxChars).join(''))}…` : sanitizeSurrogates(clean);
 }
 
 export interface RerankCandidate {
@@ -210,8 +206,8 @@ export class ChatRerankClient implements RecallReranker {
     const body: Record<string, unknown> = {
       model: this.config.model,
       messages: [
-        { role: 'system', content: sanitizeUnicode(system) },
-        { role: 'user', content: sanitizeUnicode(user) },
+        { role: 'system', content: sanitizeSurrogates(system) },
+        { role: 'user', content: sanitizeSurrogates(user) },
       ],
       max_tokens: maxTokens,
       temperature: this.config.temperature ?? 0,
@@ -222,12 +218,7 @@ export class ChatRerankClient implements RecallReranker {
       if (this.thinkingFormat === 'thinking') body.thinking = { type: 'disabled' };
       else body.enable_thinking = false;
     }
-    const response = await this.request(`${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-      body: JSON.stringify(body),
-      signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
-    });
+    const response = await this.request(`${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`, jsonPost(body, key, requestSignal(timeoutMs, signal)));
     if (!response.ok) {
       throw Object.assign(new Error(`The rerank request failed: HTTP ${response.status}.`), { status: response.status });
     }

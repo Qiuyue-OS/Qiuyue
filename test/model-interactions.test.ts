@@ -184,6 +184,8 @@ test('requests carry images, tool errors and histories written by another model 
     { type: 'user_input', content: [{ type: 'text', text: 'Never mind' }] },
   ]);
   assert.equal('thinking_level' in interactionRequest({ ...model, reasoning: false }, context).generation_config, false);
+  const textOnly = interactionRequest({ ...model, input: ['text'] }, context);
+  assert.equal(textOnly.input.find(step => step.call_id === 'toolu_01_abc')!.result, 'Image 0\n(tool image omitted: model does not support images)');
 });
 
 test('a tool added to the transcript is declared in the loader\'s result, or in the request\'s list when there is none or one was removed', () => {
@@ -218,6 +220,30 @@ test('a tool added to the transcript is declared in the loader\'s result, or in 
   assert.equal(interactionRequest(model, transcript(added([rare], 'Speak plainly.')), { toolLoader: 'find_tools' }).system_instruction, 'Persona\n\nSpeak plainly.');
 });
 
+test('Interactions decodes split UTF-8, split CRLF and bare CR events, including an unterminated final event', async () => {
+  const context = normalizeContext({ messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] });
+  for (const newline of ['\r\n', '\r']) {
+    const bytes = Buffer.from([
+      ': keepalive', '', 'event: step.start', 'data: {"event_type":"step.start","index":0,',
+      'data: "step":{"type":"model_output"}}', '',
+      'data: {"event_type":"step.delta","index":0,"delta":{"type":"text","text":"你好𝔯"}}', '',
+      'data: {"event_type":"step.stop","index":0}', '',
+      'data: {"event_type":"interaction.completed","interaction":{"status":"completed"}}',
+    ].join(newline));
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i++) controller.enqueue(bytes.subarray(i, i + 1));
+        controller.close();
+      },
+    });
+    const result = await stream(model, context, {
+      apiKey: 'key', fetch: async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+    }).result();
+    assert.equal(result.stopReason, 'stop', result.errorMessage);
+    assert.deepEqual(result.content, [{ type: 'text', text: '你好𝔯' }]);
+  }
+});
+
 test('an output cut off, an error in the stream, a refusal and an answer that was not streamed each end the request as they should', async () => {
   const context = normalizeContext({ systemPrompt: 'Persona', messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] });
   const answer = (respond: () => Response) => stream(model, context, { apiKey: 'key', fetch: async () => respond() }).result();
@@ -237,7 +263,7 @@ test('an output cut off, an error in the stream, a refusal and an answer that wa
   assert.equal(refused.stopReason, 'error');
   assert.match(refused.errorMessage!, /HTTP 429.*budget exceeded/);
 
-  const ended = await answer(() => events(`data: ${JSON.stringify({ event_type: 'step.start', index: 0, step: { type: 'model_output' } })}\n\n`));
+  const ended = await answer(() => events(`data: ${JSON.stringify({ event_type: 'step.start', index: 0, step: { type: 'model_output' } })}\n\ndata:   [DONE]`));
   assert.equal(ended.stopReason, 'error');
   assert.match(ended.errorMessage!, /ended before it completed/);
 

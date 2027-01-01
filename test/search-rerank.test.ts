@@ -87,6 +87,20 @@ test('flat search reranking reorders only fused deliberate results, preserving l
   } finally { await recall.stop(); store.close(); }
 });
 
+test('search reranking strips lone surrogates and truncates query and document text by code point', async () => {
+  const store = new Store(':memory:');
+  try {
+    const memory = { ...seed(store, '甲', 1), title: 'a\udc00b', description: 'c\ud800d', content: '𝔯'.repeat(601) };
+    const rerank = createSearchReranker(config(), () => 'secret', async (_, init) => {
+      const body = JSON.parse(String(init?.body));
+      assert.equal(body.query.split('\n')[1], '𝔯'.repeat(500));
+      assert.ok(body.documents[0].endsWith(` | ab | cd | ${'𝔯'.repeat(600)}`));
+      return answerFlat([0]);
+    })!;
+    await rerank('𝔯'.repeat(501), [{ memory, people: [] }], new AbortController().signal);
+  } finally { store.close(); }
+});
+
 test('nested search reranking keeps the request text in English regardless of uiLanguage', async () => {
   const store = new Store(':memory:');
   const a = store.writeMemory({

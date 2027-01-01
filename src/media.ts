@@ -87,20 +87,26 @@ export function mediaPlaceholder(block: MediaContent): TextContent {
  * becomes a line of text, so a context that holds media can be sent to any model.
  */
 export function outboundMessages<T extends { role: string; content?: unknown }>(messages: T[], carriage: (modality: MediaModality) => MediaCarriage | undefined): T[] {
-  let changed = false;
-  const outbound = messages.map(message => {
-    if ((message.role !== 'user' && message.role !== 'toolResult') || !Array.isArray(message.content) || !message.content.some(isMedia)) return message;
-    const content = (message.content as unknown[]).map(block => {
-      if (!isMedia(block)) return block;
+  let outbound: T[] | undefined;
+  for (let i = 0; i < messages.length; i++) {
+    const message = messages[i]!;
+    if ((message.role !== 'user' && message.role !== 'toolResult') || !Array.isArray(message.content)) continue;
+    let content: unknown[] | undefined;
+    for (let j = 0; j < message.content.length; j++) {
+      const block = message.content[j];
+      if (!isMedia(block)) continue;
       const modality = mediaModality(block.mimeType);
       const how = modality && carriage(modality);
-      if (how === 'native') return block;
-      changed = true;
-      return how === 'inline' ? { type: 'image' as const, data: block.data, mimeType: block.mimeType } : mediaPlaceholder(block);
-    });
-    return { ...message, content };
-  });
-  return changed ? outbound : messages;
+      if (how === 'native') continue;
+      content ??= message.content.slice();
+      content[j] = how === 'inline' ? { type: 'image', data: block.data, mimeType: block.mimeType } : mediaPlaceholder(block);
+    }
+    if (content) {
+      outbound ??= messages.slice();
+      outbound[i] = { ...message, content };
+    }
+  }
+  return outbound ?? messages;
 }
 
 /** Whether a line of text is the label of media attached from an event, which `view_event_media` can bring back. */

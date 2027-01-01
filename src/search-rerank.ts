@@ -1,8 +1,10 @@
+import { sanitizeSurrogates } from '@earendil-works/pi-ai/utils/sanitize-unicode';
+import { jsonPost, requestSignal } from './auxiliary-http.js';
 import { requireIndependentKey } from './subscription.js';
 import type { Config, SearchRerankApi } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import type { Memory } from './domain.js';
-import { safeSlice, sanitizeUnicode, snippetAround } from './recall-rerank.js';
+import { safeSlice, snippetAround } from './recall-rerank.js';
 import { recordDay } from './record-format.js';
 
 const kinds: Record<Memory['kind'], string> = {
@@ -41,7 +43,7 @@ export function createSearchReranker(config: Config, credential: CredentialReade
     if (!key) throw new SearchRerankError('Missing search rerank credential.');
     const documents = candidates.map(({ memory, people }) => {
       const text = memory.content.length <= 600 ? memory.content : memory.matchedLine ?? snippetAround(memory.content, query, 600);
-      return sanitizeUnicode([
+      return sanitizeSurrogates([
         recordDay(memory.createdAt, config.timeZone), memory.fictional ? 'fiction' : kinds[memory.kind], safeSlice(people.join(', '), 100),
         memory.title, memory.description, safeSlice(text, 600),
       ].filter(Boolean).join(' | '));
@@ -51,13 +53,9 @@ export function createSearchReranker(config: Config, credential: CredentialReade
     const body = settings.api === 'nested'
       ? { model: settings.model, input: { query: datedQuery, documents }, parameters: { top_n: documents.length, return_documents: false } }
       : { model: settings.model, query: datedQuery, documents, top_n: documents.length, return_documents: false };
-    const response = await request(settings.url, {
-      method: 'POST',
-      redirect: 'error',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(body),
-      signal: AbortSignal.any([signal, AbortSignal.timeout(settings.timeoutMs)]),
-    });
+    const init = jsonPost(body, key, requestSignal(settings.timeoutMs, signal));
+    init.redirect = 'error';
+    const response = await request(settings.url, init);
     if (!response.ok) throw new SearchRerankError(`Search rerank failed with HTTP ${response.status}.`);
     return orderOf(await response.json(), documents.length, settings.api);
   };

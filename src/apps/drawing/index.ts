@@ -14,8 +14,7 @@ import {
 } from '../../app-sdk.js';
 import type { BuiltinAppRegistration } from '../../app-registry.js';
 import type { CredentialReader } from '../../credentials.js';
-
-const environmentCredential: CredentialReader = name => process.env[name];
+import { environmentCredential, jsonPost, requestSignal } from '../../auxiliary-http.js';
 import { errorText } from '../../domain.js';
 import { asGalleryResources, type GalleryResources, type GallerySource } from '../../store/gallery-resources.js';
 import {
@@ -210,7 +209,7 @@ export class ImageClient implements Painter {
     requireIndependentKey(this.config.apiKeyEnv, 'image generation or editing');
     const key = this.credential(this.config.apiKeyEnv);
     const base = this.config.baseUrl.replace(/\/+$/, '');
-    const timeout = AbortSignal.any([AbortSignal.timeout(this.config.timeoutMs), ...(signal ? [signal] : [])]);
+    const timeout = requestSignal(this.config.timeoutMs, signal);
     const images = options?.images ?? [];
     let response: Response;
     if (images.length) {
@@ -233,18 +232,13 @@ export class ImageClient implements Painter {
         signal: timeout,
       });
     } else {
-      response = await this.request(`${base}/images/generations`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) },
-        body: JSON.stringify({
-          model: this.config.model,
-          prompt,
-          n: 1,
-          ...(options?.size ? { size: options.size } : {}),
-          ...(options?.transparentBackground ? { background: 'transparent' } : {}),
-        }),
-        signal: timeout,
-      });
+      response = await this.request(`${base}/images/generations`, jsonPost({
+        model: this.config.model,
+        prompt,
+        n: 1,
+        ...(options?.size ? { size: options.size } : {}),
+        ...(options?.transparentBackground ? { background: 'transparent' } : {}),
+      }, key, timeout));
     }
     if (!response.ok) {
       // A refusal by the endpoint's safety system says why in error.message, which she needs to understand it.

@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
+import { sanitizeSurrogates } from '@earendil-works/pi-ai/utils/sanitize-unicode';
 import { Store } from '../src/store.js';
 import { SemanticRecall, memoriesInViewAsync } from '../src/recall.js';
 import {
@@ -12,7 +13,6 @@ import {
   parseDescriptionMap,
   parseSelectedIds,
   safeSlice,
-  sanitizeUnicode,
   snippetAround,
   type DescribeItem,
   type RecallReranker,
@@ -48,11 +48,13 @@ test('unicode helpers preserve astral pairs, strip lone surrogates, and extract 
   const stylized = 'ℑ𝔯𝔦𝔰🎵🌸你好世界';
   assert.equal(safeSlice(stylized, 4), 'ℑ𝔯𝔦𝔰');
   assert.equal(safeSlice(stylized, 6), 'ℑ𝔯𝔦𝔰🎵🌸');
-  // Splitting a surrogate pair via UTF-16 slice leaves lone high/low surrogates; sanitizeUnicode removes both cleanly.
+  // Splitting a surrogate pair via UTF-16 slice leaves lone high/low surrogates.
   const astral = '🎵';
   const broken = `${astral.slice(0, 1)}ok${astral.slice(1, 2)}`;
-  assert.equal(sanitizeUnicode(broken), 'ok');
+  assert.equal(sanitizeSurrogates(broken), 'ok');
   assert.equal(safeSlice(broken, 10), 'ok');
+  assert.equal(safeSlice(broken, 2), 'o');
+  assert.equal(snippetAround(broken, 'ok'), 'ok');
 
   const long = `${'前面有很多铺垫内容，用来测试摘要窗口是否正确定位到关键词位置。'.repeat(4)}昨天群里聊到老胡和白胡椒的梗，大家都笑翻了。${'后面还有一大段收尾内容。'.repeat(4)}`;
   const snippet = snippetAround(long, '白胡椒', 40);
@@ -141,7 +143,7 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
     sources: [],
   };
   const selected = await client.select({
-    chatContext: '[Before] 小明: 昨晚去KTV了\n[Current] 小红: 夜曲练得怎么样',
+    chatContext: '[Before] 小明: 昨晚去KTV了\n[Current] 小红: 夜曲\ud800练得怎么样',
     suppliedPeople: ['小红'],
     candidates: [
       { memory, people: ['小明'], snippet: '练夜曲的副歌又破音了', similarity: 0.72, source: 'both' },
@@ -160,6 +162,7 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
   assert.equal(seen[0]!.body.temperature, 0);
   const promptText = (seen[0]!.body.messages as { content: string }[])[1]!.content;
   assert.match(promptText, /Current time: 12-06 12:30/);
+  assert.match(promptText, /小红: 夜曲练得怎么样/);
   assert.match(promptText, /a1b2c3d4\|E\|/);
   assert.match(promptText, /11223344\|F\|/);
   assert.match(promptText, /Cue: 聊到练歌或夜曲副歌破音时想起/);
@@ -189,6 +192,7 @@ test('ChatRerankClient posts enable_thinking=false, parses select/describe respo
     (async (_url: string | URL | Request, init?: RequestInit) => {
       const payload = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       assert.equal('enable_thinking' in payload, false, 'disableThinking=false must omit enable_thinking');
+      assert.equal(new Headers(init?.headers).has('authorization'), false);
       return new Response('bad request', { status: 400 });
     }) as typeof fetch,
     () => undefined,

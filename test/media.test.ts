@@ -58,6 +58,14 @@ test('media leaves as the transport carries it, and as a line of text for a mode
   assert.deepEqual(mediaPlaceholder({ ...voice, mimeType: 'application/zip' }), { type: 'text', text: '(file (application/zip) omitted: model does not support this file type)' });
   // The context itself keeps its media: what leaves is a copy.
   assert.equal(messages[0]!.content[1], voice);
+  const mixed = outboundMessages(messages, modality => modality === 'video' ? undefined : 'native');
+  assert.notEqual(mixed[0], messages[0]);
+  assert.notEqual(mixed[0]!.content, messages[0]!.content);
+  assert.equal(mixed[0]!.content[0], messages[0]!.content[0]);
+  assert.equal(mixed[0]!.content[1], voice);
+  assert.deepEqual(mixed[0]!.content[2], mediaPlaceholder(clip));
+  assert.equal(messages[0]!.content[2], clip);
+  assert.equal(mixed[2], messages[2]);
   // Nothing to carry and nothing to change leave the very same messages, so a context without media costs nothing.
   assert.equal(outboundMessages(messages, () => 'native'), messages);
   const plain = [messages[1]!];

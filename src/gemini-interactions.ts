@@ -1,12 +1,14 @@
-import { calculateCost, clampThinkingLevel, createAssistantMessageEventStream, getCurrentSystemPrompt, getInitialSystemMessage, resolveTranscriptTools, withoutInitialSystemMessage, type Api, type AssistantMessage, type AssistantMessageEventStream, type ImageContent, type Message, type Model, type ProviderStreams, type SimpleStreamOptions, type StreamOptions, type TextContent, type ThinkingContent, type Tool, type ToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
+import { calculateCost, clampThinkingLevel, contentText, createAssistantMessageEventStream, getCurrentSystemPrompt, getInitialSystemMessage, resolveTranscriptTools, withoutInitialSystemMessage, type Api, type AssistantMessage, type AssistantMessageEventStream, type ImageContent, type Message, type Model, type ProviderStreams, type SimpleStreamOptions, type StreamOptions, type TextContent, type ThinkingContent, type Tool, type ToolCall, type TranscriptContext } from '@earendil-works/pi-ai';
 import { transformMessages } from '@earendil-works/pi-ai/api/transform-messages';
 import { retryProviderRequest } from '@earendil-works/pi-ai/utils/provider-retry';
 import { sanitizeSurrogates as wellFormed } from '@earendil-works/pi-ai/utils/sanitize-unicode';
+import { SseDecoder, type ServerSentEvent } from '@earendil-works/pi-ai/utils/sse';
 import { isMedia, mediaModality, type ContentBlock, type MediaContent } from './media.js';
 
 /**
- * Gemini's Interactions API, for which Pi has no transport. Unlike `generateContent`, it can take a tool partway
- * through a conversation without replacing the request's tool list, and so the cached prefix (ADR-0023).
+ * Pi's Google AI Ultra transport uses OAuth and `/interactions:createPerUserQuota`. This API-key `/interactions`
+ * transport sends native audio, video and PDF (ADR-0029) and adds tools in place without replacing the cached
+ * prefix (ADR-0023).
  *
  * Requests are stateless (`store: false`): the working context is the program's own, and it compacts, rolls back
  * and restores it. So each request replays the steps the API returned: within the current turn the steps must come
@@ -53,7 +55,7 @@ function carried(block: ThinkingContent): Step | undefined {
  * client-side tool search takes declarations in the result of a call to the search tool, so they join the loader's
  * result that precedes the message. Tools with no such result before them are returned to join the request's list.
  */
-function inputSteps(messages: Message[], model: Model<Api>, loader: string | undefined, folded: number): { steps: Step[]; unplaced: Tool[] } {
+function inputSteps(messages: Message[], loader: string | undefined, folded: number): { steps: Step[]; unplaced: Tool[] } {
   const steps: Step[] = []; const unplaced: Tool[] = [];
   let systemMessages = 0;
   for (const message of messages) {
@@ -76,8 +78,8 @@ function inputSteps(messages: Message[], model: Model<Api>, loader: string | und
         else steps.push({ type: 'function_call', id: block.id, name: block.name, arguments: block.arguments ?? {}, ...(block.thoughtSignature ? { signature: block.thoughtSignature } : {}) });
       }
     } else if (message.role === 'toolResult') {
-      const text = wellFormed(message.content.filter((block): block is TextContent => block.type === 'text').map(block => block.text).join('\n'));
-      const images = (message.content as ContentBlock[]).filter((block): block is ImageContent | MediaContent => isMedia(block) || block.type === 'image' && model.input.includes('image'));
+      const text = wellFormed(contentText(message.content));
+      const images = (message.content as ContentBlock[]).filter(block => block.type === 'image' || block.type === 'media');
       steps.push({ type: 'function_result', name: message.toolName, call_id: message.toolCallId, result: images.length ? [...(text ? [{ type: 'text', text }] : []), ...images.map(seen)] : text, ...(message.isError ? { is_error: true } : {}) });
     }
   }
@@ -89,9 +91,9 @@ export function interactionRequest(model: Model<Api>, context: TranscriptContext
   // The request's own list holds the tools up to the last change that was not an addition, as a removal cannot be made in place.
   const listed = resolveTranscriptTools(context.messages, 'additions');
   const loader = listed.requestTools.some(tool => tool.name === options.toolLoader) ? options.toolLoader : undefined;
-  // Pi's transformation holds a system message that falls between a call and its result until after the result.
+  // Pi replaces unsupported images with text and holds a system message between a call and its result until after the result.
   const conversation = transformMessages(withoutInitialSystemMessage(context.messages), model, callId);
-  const { steps, unplaced } = inputSteps(conversation, model, loader, listed.foldedSystemMessages - leading);
+  const { steps, unplaced } = inputSteps(conversation, loader, listed.foldedSystemMessages - leading);
   const tools = [...listed.requestTools.filter(tool => !unplaced.some(later => later.name === tool.name)), ...unplaced];
   // The system instruction belongs to the request, so a later change to the prompt is folded into it.
   const instruction = wellFormed(getCurrentSystemPrompt(context.messages));
@@ -112,6 +114,13 @@ export function interactionRequest(model: Model<Api>, context: TranscriptContext
   };
 }
 
+function* jsonEvents(events: ServerSentEvent[]) {
+  for (const { data } of events) {
+    const json = data.trim();
+    if (json && json !== '[DONE]') yield JSON.parse(json);
+  }
+}
+
 async function* serverEvents(response: Response): AsyncGenerator<Record<string, any>> {
   // A gateway that does not stream answers with the finished interaction.
   if (!response.headers.get('content-type')?.includes('text/event-stream')) {
@@ -121,19 +130,12 @@ async function* serverEvents(response: Response): AsyncGenerator<Record<string, 
     yield { event_type: 'interaction.completed', interaction };
     return;
   }
-  const decoder = new TextDecoder(); let buffer = '';
-  const parse = function* (block: string) {
-    const data = block.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-    if (data && data !== '[DONE]') yield JSON.parse(data);
-  };
-  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
-    buffer += decoder.decode(chunk, { stream: true });
-    for (let end = buffer.search(/\r?\n\r?\n/); end >= 0; end = buffer.search(/\r?\n\r?\n/)) {
-      const block = buffer.slice(0, end); buffer = buffer.slice(end).replace(/^\r?\n\r?\n/, '');
-      yield* parse(block);
-    }
+  const decoder = new SseDecoder();
+  for await (const chunk of response.body!) {
+    const events = decoder.push(chunk);
+    if (events.length) yield* jsonEvents(events);
   }
-  yield* parse(buffer + decoder.decode());
+  yield* jsonEvents(decoder.end());
 }
 
 function usageOf(model: Model<Api>, reported: InteractionUsage): AssistantMessage['usage'] {
@@ -229,7 +231,7 @@ export const stream = (model: Model<Api>, context: TranscriptContext, options: I
           output.usage = usageOf(model, event.interaction?.usage ?? {});
         }
       }
-      for (const index of [...open.keys()]) close(index);
+      for (const index of open.keys()) close(index);
       if (options.signal?.aborted) throw new Error('Request was aborted');
       if (status === undefined) throw new Error('The interaction stream ended before it completed.');
       output.rawStopReason = status;
