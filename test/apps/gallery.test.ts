@@ -1,5 +1,4 @@
-import { beginAction } from '../helpers/runtime.js';
-import { qqEvent } from '../helpers/runtime.js';
+import { beginAction, chatEvent, deferred, event, fixture, makeTestAppInstance } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { drawingHooks, stageDrawingOriginal } from '../helpers/drawing-recovery.js';
@@ -12,7 +11,6 @@ import { DrawingLibrary, isReferenceAnchor } from '../../src/apps/gallery/store.
 import { createGalleryApp, GalleryRecall } from '../../src/apps/gallery/index.js';
 import { Drawings, createDrawingApp } from '../../src/apps/drawing/index.js';
 import { LifeReader } from '../../src/webui/reader.js';
-import { deferred, event, fixture, makeTestAppInstance } from '../helpers/runtime.js';
 import type { SemanticSource } from '../../src/embedding.js';
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=', 'base64');
@@ -45,16 +43,16 @@ test('a generated image is searchable and reusable after restart and original ev
     const result = json(await run('imagen', { prompt: '雨夜街景，蓝色灯光，水彩' }));
     await f.plugins.installed().find(plugin => plugin.instanceId === 'drawing')!.idle();
     const item = h.library.get(result.drawingId)!;
-    assert.equal(item.model, 'actual-model'); assert.equal(item.sources[0]?.conversation, "qq:900:group:100");
-    assert.equal(item.sources[0]?.person, 'qq:user:7');
+    assert.equal(item.model, 'actual-model'); assert.equal(item.sources[0]?.conversation, "chat:900:group:100");
+    assert.equal(item.sources[0]?.person, 'chat:user:7');
     await assert.rejects(run('update_drawing', { id: item.id, description: 'Two cats' }), /View the drawing/);
     assert.ok((await run('view_drawing', { id: item.id })).content.some((block: any) => block.type === 'image'));
     await run('update_drawing', { id: item.id, title: '蓝色雨夜', description: '雨中街道，蓝色灯光，没有人物', tags: ['夜景', '水彩'], favorite: true });
     h.store.db.exec("UPDATE events SET status='processed'"); h.store.retain(1, Date.now() + 10 * 86_400_000);
     assert.equal(h.store.event(source.id), undefined);
-    assert.equal(json(await run('search_drawings', { query: '把那张雨夜街道找出来', person: 'qq:user:7' })).items[0].id, item.id);
+    assert.equal(json(await run('search_drawings', { query: '把那张雨夜街道找出来', person: 'chat:user:7' })).items[0].id, item.id);
     const viewed = await run('view_drawing', { id: item.id }); assert.ok(viewed.content.some((block: any) => block.type === 'image'));
-    await run("qq_main__send_group_msg", { group_id: 100, message: [{ type: 'image', data: { file: item.id } }] });
+    await run("chat_main__send_message", { group_id: 100, message: [{ type: 'image', data: { file: item.id } }] });
     assert.equal(h.library.usage(item.id)[0]?.status, 'success');
     await f.plugins.stop();
     const reopened = new Store(join(h.dir, 'life.sqlite'));
@@ -100,7 +98,7 @@ test('a tracked generation interrupted after file commit recovers its catalog an
   const h = setup();
   const drawings = new Drawings(h.store, { model: 'new-model', paint: async () => png }, h.library.dir, drawingHooks(h.store));
   try {
-    const key = id(), sources = [{ id: 'e:source', person: 'qq:user:7', conversation: 'qq:900:group:100', text: 'A fox' }];
+    const key = id(), sources = [{ id: 'e:source', person: 'chat:user:7', conversation: 'chat:900:group:100', text: 'A fox' }];
     h.store.setSetting('app:drawing:drawingsUnderWay', { [key]: { prompt: 'A fox', model: 'original-model', startedAt: 1234, sources: ['e:source'], context: sources } });
     mkdirSync(h.library.dir, { recursive: true });
     stageDrawingOriginal(h.store, h.library.dir, key, png);
@@ -126,11 +124,11 @@ test('a tracked generation interrupted after file commit recovers its catalog an
 test('filters, archives, missing files and edits keep search results accurate', async () => {
   const h = setup();
   try {
-    const a = await h.save('窗边的猫', { createdAt: 1000, sources: [{ id: 'old', person: 'qq:user:7', conversation: "qq:900:private:7" }] });
+    const a = await h.save('窗边的猫', { createdAt: 1000, sources: [{ id: 'old', person: 'chat:user:7', conversation: "chat:900:private:7" }] });
     const b = await h.save('窗边的花', { createdAt: 2000 });
     h.library.update(a, { title: '小猫', tags: ['水彩'], favorite: true }, 1);
     assert.equal(h.library.search({ query: '窗边', limit: 1 }).nextOffset, 1);
-    assert.equal(h.library.search({ person: 'qq:user:7', conversation: "qq:900:private:7", tags: ['水彩'], favorite: true }).items[0]?.id, a);
+    assert.equal(h.library.search({ person: 'chat:user:7', conversation: "chat:900:private:7", tags: ['水彩'], favorite: true }).items[0]?.id, a);
     assert.equal(h.library.search({ from: new Date(1500).toISOString() }).items[0]?.id, b);
     h.library.update(a, { archived: true }, 2); assert.equal(h.library.search({ query: '猫' }).total, 0);
     assert.equal(h.library.search({ query: '猫', includeArchived: true }).total, 1);
@@ -148,10 +146,10 @@ test('usage preserves failed and unknown outcomes and does not mistake mentionin
   try {
     const key = await h.save('a fox');
     for (const status of ['success', 'failed', 'unknown'] as const) {
-      const action = beginAction(h.store, crypto.randomUUID(), "qq_main__send_group_msg", { group_id: 100, message: [{ type: 'image', data: { file: key } }] }, [], [status]);
+      const action = beginAction(h.store, crypto.randomUUID(), "chat_main__send_message", { group_id: 100, message: [{ type: 'image', data: { file: key } }] }, [], [status]);
       h.store.finishAction(action.action.id, status, {});
     }
-    const mention = beginAction(h.store, 'mention', "qq_main__send_private_msg", { user_id: 7, message: [{ type: 'text', data: { text: key } }] }, [], []);
+    const mention = beginAction(h.store, 'mention', "chat_main__send_private", { user_id: 7, message: [{ type: 'text', data: { text: key } }] }, [], []);
     h.store.finishAction(mention.action.id, 'success', {});
     assert.deepEqual(h.library.usage(key).map(item => item.status).sort(), ['failed', 'success', 'unknown']);
     assert.equal(h.library.search({}).items[0]?.useCount, 1);
@@ -212,7 +210,7 @@ test('gallery remains available with generation disabled, while disabling galler
     const key = await h.save('a fox');
     const tool = f.tools.current().find(tool => tool.name === 'view_drawing')!;
     assert.ok((await tool.execute('view', { id: key })).content.some(block => block.type === 'image'));
-    assert.ok(f.plugins.resolveMedia(key, 'qq_main__send_group_msg')?.toString().startsWith('base64://'));
+    assert.ok(f.plugins.resolveMedia(key, 'chat_main__send_message')?.toString().startsWith('base64://'));
     const previousHost = f.plugins;
     f.cfg.apps.gallery!.enabled = false;
     await previousHost.stop();

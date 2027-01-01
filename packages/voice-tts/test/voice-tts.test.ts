@@ -26,7 +26,6 @@ import {
 import {
   installPackagedApp,
   makeAppTestConfig,
-  makeMockSnowlumaClientFactory,
 } from '../../../test/helpers/packaged-apps.js';
 
 const QQ_ACCOUNT_ID = '1000000001';
@@ -505,13 +504,12 @@ test('voice-tts send resolves voice:<uuid> via ctx.resolveMedia to QQ & Telegram
   const qqSent: { action: string; args: Record<string, unknown> }[] = [];
   let failQqNext = false;
   const snowlumaReg = createMockQqRegistration({
-    store,
-    createClient: makeMockSnowlumaClientFactory(async (_inst, action, params) => {
+    dispatch: async (_inst, action, params) => {
       qqSent.push({ action, args: params });
       if (action === 'get_group_msg_history') return { messages: [] };
       if (failQqNext) throw new Error('websocket disconnected mid-send');
       return { message_id: -55 };
-    }),
+    },
   });
 
   const tgUploads: { url: string; fields: Record<string, unknown>; file?: { name: string; type: string; bytes: Buffer } }[] = [];

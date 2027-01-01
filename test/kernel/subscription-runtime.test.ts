@@ -129,7 +129,7 @@ test('embedding, reranking and image routes reject subscription before credentia
 
 function response(end = 'completed', code = '', tool: boolean | 'activity' = false, text = 'OK') {
   const item = tool
-    ? { type: 'function_call', id: 'fc_1', name: tool === 'activity' ? 'set_activity' : 'qq_main__send_group_msg', call_id: 'call_1',
+    ? { type: 'function_call', id: 'fc_1', name: tool === 'activity' ? 'set_activity' : 'chat_main__send_message', call_id: 'call_1',
       arguments: JSON.stringify(tool === 'activity' ? { activity: 'reading quietly' } : { group_id: 100, message: [{ type: 'text', data: { text: 'synthetic' } }] }) }
     : { type: 'message', id: 'msg_1', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] };
   const events: Record<string, unknown>[] = [
@@ -242,7 +242,6 @@ test('a resident thought can receive its tool declarations in a large headerless
   cfg.credentialsFile = f.credentialsFile;
   cfg.database = join(f.dir, 'life.sqlite');
   cfg.model = { ...selected, api: 'openai-responses', baseUrl: RESOURCE, input: ['text', 'image'], contextWindow: 262144, maxTokens: 8192 };
-  cfg.apps.discord_main!.enabled = cfg.apps.telegram_main!.enabled = true;
   const store = new Store(cfg.database);
   f.cleanup.defer(() => store.close());
   let main!: PiBrain, calls = 0, actions = 0, large = false;
@@ -262,7 +261,9 @@ test('a resident thought can receive its tool declarations in a large headerless
     assert.equal(declarations.length, tools.declared().length);
     // A Response can contain all tool schemas. Neither the event type nor the
     // response status is guaranteed to precede them in the serialized JSON.
-    const first = { response: { tools: declarations, status: 'in_progress', id: 'resp_1', output: [] }, type: 'response.created' };
+    // Cross the stream boundary independently of the current number of installed tools.
+    const instructions = 'x'.repeat(64 * 1024);
+    const first = { response: { instructions, tools: declarations, status: 'in_progress', id: 'resp_1', output: [] }, type: 'response.created' };
     const frame = Buffer.from('data: ' + JSON.stringify(first) + '\r\n\r\n');
     large = frame.length > 64 * 1024;
     const rest = (await response().text()).split('\n\n').slice(1).join('\n\n');
@@ -321,7 +322,7 @@ async function brains(t: TestContext, paidReview = false, onSend?: () => Promise
   cfg.database = join(auth.dir, 'life.sqlite');
   cfg.model = selected;
   cfg.review = { model: paidReview ? { ...selected, apiKeyEnv: 'PAID' } : selected };
-  cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
+  cfg.apps.chat_main!.tools = { allow: ['send_message'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const store = new Store(cfg.database);
   auth.cleanup.defer(() => { if (store.db.isOpen) store.close(); });

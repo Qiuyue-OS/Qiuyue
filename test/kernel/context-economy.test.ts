@@ -1,9 +1,7 @@
-import { beginAction } from '../helpers/runtime.js';
-import { qqEvent } from '../helpers/runtime.js';
+import { beginAction, chatEvent, deferred, event, fixture, textMsg } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxText, fauxThinking, fauxToolCall as call, getCurrentSystemPrompt, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
-import { deferred, fixture, event, normalizeQqInbound, textMsg } from '../helpers/runtime.js';
 import { LifeRuntime } from '../../src/runtime.js';
 import { textTokens, toModelMessages } from '../../src/context.js';
 import { digest } from '../../src/store.js';
@@ -19,7 +17,7 @@ test('action summaries stay small with hundreds of provenance IDs, while full re
   try {
     const sources = Array.from({ length: 200 }, () => event(f.store).id);
     const actions = Array.from({ length: 10 }, (_, index) => {
-      const { action } = beginAction(f.store, `a${index}`, "qq_main__send_group_msg", { group_id: 100, message: `Reply ${index}` }, sources);
+      const { action } = beginAction(f.store, `a${index}`, "chat_main__send_message", { group_id: 100, message: `Reply ${index}` }, sources);
       f.store.finishAction(action.id, index === 0 ? 'unknown' : 'success', { message_id: index });
       return action.id;
     });
@@ -51,7 +49,7 @@ test('new observations and restart append only changed runtime fields and action
   const f = fixture(); let prefix: Message[] = [];
   try {
     const source = event(f.store, 'First message');
-    const first = beginAction(f.store, 'first', "qq_main__send_group_msg", { group_id: 100, message: 'Received' }, [source.id]).action;
+    const first = beginAction(f.store, 'first', "chat_main__send_message", { group_id: 100, message: 'Received' }, [source.id]).action;
     f.store.finishAction(first.id, 'success', { message_id: 1 });
     f.store.setActivity('Continue researching lunar maria', [source.id]);
     f.faux.setResponses([context => { assert.equal(updates(context.messages).at(-1).format, 'snapshot'); return answer('Remember this topic'); }]);
@@ -59,7 +57,7 @@ test('new observations and restart append only changed runtime fields and action
     prefix = structuredClone(toModelMessages(f.brain.agent.state.messages));
     f.restart();
     event(f.store, 'Second message');
-    const second = beginAction(f.store, 'second', "qq_main__send_group_msg", { group_id: 100, message: 'Second reply' }, [source.id]).action;
+    const second = beginAction(f.store, 'second', "chat_main__send_message", { group_id: 100, message: 'Second reply' }, [source.id]).action;
     f.store.finishAction(second.id, 'unknown', { reason: 'Unconfirmed' });
     f.faux.setResponses([context => {
       assert.deepEqual(context.messages.slice(0, prefix.length), prefix);
@@ -115,14 +113,14 @@ test('obsolete identity checkpoints reset conversation while retaining full acti
   try {
     const source = event(f.store, 'Conversation before restart');
     const provenance = Array.from({ length: 200 }, () => `e:${crypto.randomUUID()}`);
-    const action = beginAction(f.store, 'legacy', "qq_main__send_group_msg", { group_id: 100, message: 'Original reply' }, provenance).action;
+    const action = beginAction(f.store, 'legacy', "chat_main__send_message", { group_id: 100, message: 'Original reply' }, provenance).action;
     f.store.finishAction(action.id, 'unknown', { reason: 'Unknown' });
-    f.faux.setResponses([answer(call("find_tools", { names: ['qq_main__get_group_member_info'] })), answer('Remember the lunar maria topic after restart')]);
+    f.faux.setResponses([answer(call("find_tools", { names: ['chat_main__get_member'] })), answer('Remember the lunar maria topic after restart')]);
     await f.brain.run(f.store.claim(20)!);
     const messages = structuredClone(f.brain.agent.state.messages);
     const legacyInstructions = getCurrentSystemPrompt(toModelMessages(messages)).split('\nruntime_data format=')[0]!;
     const initialTools = f.tools.current().map(toToolDeclaration);
-    const identity = digest({ instructions: legacyInstructions, model: f.cfg.model, selfId: f.cfg.apps.qq_main!.accountId, tools: initialTools });
+    const identity = digest({ instructions: legacyInstructions, model: f.cfg.model, selfId: f.cfg.apps.chat_main!.accountId, tools: initialTools });
     const snapshot = updates(toModelMessages(messages))[0]; delete snapshot.format;
     snapshot.actualActions = f.store.actions(10);
     for (const message of messages) {
@@ -135,7 +133,7 @@ test('obsolete identity checkpoints reset conversation while retaining full acti
     f.restart(); event(f.store, 'Continue the previous topic');
     f.faux.setResponses([context => {
       assert.doesNotMatch(JSON.stringify(context.messages), /Remember the lunar maria topic after restart/);
-      assert.ok(getCurrentTools(context.messages).some(tool => tool.name === "qq_main__get_group_member_info"));
+      assert.ok(getCurrentTools(context.messages).some(tool => tool.name === "chat_main__get_member"));
       assert.doesNotMatch(JSON.stringify(updates(context.messages)), new RegExp(provenance[0]!));
       assert.equal(updates(context.messages).filter(update => update.format === 'snapshot').length, 1);
       assert.ok(!f.store.logs().some(log => log.kind === 'context_summary_completed'));
@@ -152,8 +150,11 @@ test('heartbeats are persisted but never wake, steer, recall or trigger memory m
   try {
     runtime.start();
     for (let index = 0; index < 5; index++) {
-      const input = normalizeQqInbound({ self_id: 900, post_type: 'meta_event', meta_event_type: 'heartbeat', time: 100 + index, status: { online: true } }, f.cfg.apps.qq_main!.accountId)!;
-      const saved = f.store.receive(qqEvent(input, f.store))!;
+      const saved = f.store.receive({
+        key: 'heartbeat-' + index, kind: 'meta_event:heartbeat', at: (100 + index) * 1000,
+        text: 'heartbeat', payload: { status: { online: true } },
+        source: { instance: 'chat_main', platform: 'chat', accountId: '900', attention: 'transport', own: false, addressed: false },
+      })!;
       assert.equal(saved.status, 'processed'); assert.equal(f.store.event(saved.id)?.payload.status != null, true);
       await runtime.tick(); await runtime.idle();
     }
@@ -280,7 +281,7 @@ test('asking find_tools about a tool that is already callable leaves with its th
     // (model-interactions: a deferred tool is asked for ... and still loaded after a restart).
     event(f.store, 'Unrelated chatter');
     f.faux.setResponses([
-      answer(call('find_tools', { names: ['qq_main__get_group_member_info'] })),
+      answer(call('find_tools', { names: ['chat_main__get_member'] })),
       context => { assert.match(JSON.stringify(context.messages.at(-1)), /"status\\":\\"available/); return answer('Staying quiet.'); },
     ]);
     await f.brain.run(f.store.claim(10)!);
@@ -292,16 +293,16 @@ test('asking find_tools about a tool that is already callable leaves with its th
 test('a delta repeats neither a memory already shown nor an action result already in context, and removes a memory only when it no longer holds', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
-    const from = (actorId: number, text: string) => f.store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, groupId: 100, actorId, payload: { message_type: 'group', message: [{ type: 'text', data: { text } }] } }, f.store))!;
-    const seven = f.store.writeMemory({ kind: 'impression', title: 'P7', content: 'Teases a lot', importance: 5, scope: "person:qq:user:7", sources: [from(7, 'Source').id] }, false);
-    const eight = f.store.writeMemory({ kind: 'impression', title: 'P8', content: 'Quiet', importance: 5, scope: "person:qq:user:8", sources: [from(8, 'Source').id] }, false);
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
+    const from = (actorId: number, text: string) => f.store.receive(chatEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, groupId: 100, actorId, payload: { message_type: 'group', message: [{ type: 'text', data: { text } }] } }, f.store))!;
+    const seven = f.store.writeMemory({ kind: 'impression', title: 'P7', content: 'Teases a lot', importance: 5, scope: "person:chat:user:7", sources: [from(7, 'Source').id] }, false);
+    const eight = f.store.writeMemory({ kind: 'impression', title: 'P8', content: 'Quiet', importance: 5, scope: "person:chat:user:8", sources: [from(8, 'Source').id] }, false);
     f.store.acknowledge(f.store.claim(20)!.batchId);
     const ids = (items: { id: string }[]) => items.map(item => item.id);
     from(7, 'Hi');
     f.faux.setResponses([context => {
       assert.deepEqual(ids(updates(context.messages).at(-1).impressions), [seven.id]);
-      return answer(call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Hi') }));
+      return answer(call("chat_main__send_message", { group_id: 100, message: textMsg('Hi') }));
     }]);
     await f.brain.run(f.store.claim(20)!);
     from(8, 'Hello');
@@ -315,7 +316,7 @@ test('a delta repeats neither a memory already shown nor an action result alread
     from(7, 'Back again');
     f.faux.setResponses([context => { assert.equal(updates(context.messages).length, 2); return answer('Quiet'); }]);
     await f.brain.run(f.store.claim(20)!);
-    const revised = f.store.writeMemory({ kind: 'impression', title: 'P7', content: 'Teases, kindly', importance: 5, scope: "person:qq:user:7", sources: [from(7, 'Kidding').id], supersedes: seven.id }, false);
+    const revised = f.store.writeMemory({ kind: 'impression', title: 'P7', content: 'Teases, kindly', importance: 5, scope: "person:chat:user:7", sources: [from(7, 'Kidding').id], supersedes: seven.id }, false);
     f.faux.setResponses([context => {
       const delta = updates(context.messages).at(-1);
       assert.deepEqual(ids(delta.impressions.upsert), [revised.id]); assert.deepEqual(delta.impressions.removedIds, [seven.id]);
@@ -484,12 +485,12 @@ test('runtime_data.actualActions caps repetitive non-send completed tools while 
   const f = fixture();
   try {
     const src = event(f.store, 'Source');
-    const unk = beginAction(f.store, 'unk-1', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Maybe sent') }, [src.id]).action;
+    const unk = beginAction(f.store, 'unk-1', 'chat_main__send_message', { group_id: 100, message: textMsg('Maybe sent') }, [src.id]).action;
     f.store.finishAction(unk.id, 'unknown', { message: 'timeout' });
-    const sent1 = beginAction(f.store, 'send-1', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Hello') }, [src.id]).action;
+    const sent1 = beginAction(f.store, 'send-1', 'chat_main__send_message', { group_id: 100, message: textMsg('Hello') }, [src.id]).action;
     f.store.finishAction(sent1.id, 'success', { message_id: 11 });
     for (let i = 0; i < 10; i++) {
-      const book = beginAction(f.store, `book-${i}`, 'qq_main__set_group_ban', { group_id: 100, user_id: 7, duration: i }, [src.id]).action;
+      const book = beginAction(f.store, `book-${i}`, 'chat_main__set_group_ban', { group_id: 100, user_id: 7, duration: i }, [src.id]).action;
       f.store.finishAction(book.id, 'success', { ok: true });
     }
     f.store.acknowledge(f.store.claim(10)!.batchId);
@@ -500,7 +501,7 @@ test('runtime_data.actualActions caps repetitive non-send completed tools while 
       return answer('Noted');
     }]);
     await f.brain.run(f.store.claim(10)!);
-    assert.equal(snapshotActions.filter(a => a.kind === 'qq_main__set_group_ban').length, 2, 'non-send tool capped at 2 completed entries');
+    assert.equal(snapshotActions.filter(a => a.kind === 'chat_main__set_group_ban').length, 2, 'non-send tool capped at 2 completed entries');
     assert.ok(snapshotActions.some(a => a.id === sent1.id), 'earlier chat send must remain visible');
     assert.ok(snapshotActions.some(a => a.id === unk.id && a.status === 'unknown'), 'recent unknown send remains visible');
   } finally { f.store.close(); }
@@ -541,7 +542,7 @@ test('the action ledger remembers custom chat delivery independently of spelling
     setup(ctx) {
       ctx.tool({
         name: 'announce', description: 'Speak in the room.', parameters: { type: 'object', properties: { n: { type: 'integer' } } },
-        chatTarget: () => ({ instance: 'qq_main', type: 'group', id: '100' }), endsThought: true,
+        chatTarget: () => ({ instance: 'chat_main', type: 'group', id: '100' }), endsThought: true,
         execute: (args, call) => call.action('dispatch', args, async () => ({ accepted: true })),
       });
       ctx.catalog({

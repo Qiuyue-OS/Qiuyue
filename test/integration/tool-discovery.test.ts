@@ -1,13 +1,38 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { fauxAssistantMessage as answer, fauxToolCall as call, getCurrentTools, toToolDeclaration, type Message } from '@earendil-works/pi-ai';
-import { createTelegramApp } from '../../packages/telegram/index.js';
+import { createDiscordRegistration, DISCORD_MANIFEST } from '../../packages/discord/index.js';
+import { createTelegramApp, createTelegramRegistration, TELEGRAM_MANIFEST } from '../../packages/telegram/index.js';
 import { estimateTokens, textTokens } from '../../src/context.js';
 import { event, fixture, makeTestAppInstance } from '../helpers/runtime.js';
 
 const common = ['getChat', 'sendMessage', 'sendPhoto', 'sendSticker', 'sendVoice', 'sendDocument', 'sendVideo', 'setMessageReaction'];
 const heavy = 'telegram_main__answerInlineQuery';
 const payload = { inline_query_id: 'query-1', results: [] };
+
+const chatPackages = [createDiscordRegistration(), createTelegramRegistration()];
+
+function withChatPackages() {
+  const f = fixture();
+  const { apps } = f.cfg;
+  apps.discord_main = {
+    app: 'discord',
+    enabled: false,
+    accountId: '1234567890123456789',
+    tokenEnv: 'DISCORD_BOT_TOKEN',
+    tools: { allow: '*', deny: ['bulkDeleteMessages', 'deleteMessage', 'createWebhook', 'executeWebhook'] },
+    settings: structuredClone(DISCORD_MANIFEST.defaults ?? {}),
+  };
+  apps.telegram_main = {
+    app: 'telegram',
+    enabled: false,
+    accountId: '123456789',
+    tokenEnv: 'TELEGRAM_BOT_TOKEN',
+    tools: { allow: '*', deny: ['deleteMessage', 'deleteMessages', 'banChatMember', 'logOut', 'close', 'setWebhook', 'deleteWebhook'] },
+    settings: structuredClone(TELEGRAM_MANIFEST.defaults ?? {}),
+  };
+  return f;
+}
 
 function lookup(messages: Message[]) {
   const result = messages.findLast(m => m.role === 'toolResult' && m.toolName === 'find_tools');
@@ -128,7 +153,7 @@ test('a small window can still load a smaller operation and read a page of the d
 });
 
 test('documentation pages preserve native details without loading a tool or crossing accounts', async t => {
-  const f = fixture();
+  const f = withChatPackages();
   t.after(() => f.store.close());
   f.cfg.model = {
     provider: 'test', id: 'accounts', api: 'openai-completions', baseUrl: 'https://model.example/v1',
@@ -138,7 +163,7 @@ test('documentation pages preserve native details without loading a tool or cros
   first.enabled = true;
   first.tools = { allow: ['answerInlineQuery', 'getChat', 'sendVoice'], deny: ['sendVoice'] };
   f.cfg.apps.telegram_other = { ...first, accountId: '202', tools: { allow: ['answerInlineQuery'], deny: [] } };
-  f.restart();
+  f.restart(chatPackages);
   f.brain.thought.lifeOnly = false;
   const finder = f.tools.current().find(tool => tool.name === 'find_tools')!;
   async function find(names: string[], documentationOffset?: number) {
@@ -170,7 +195,7 @@ test('documentation pages preserve native details without loading a tool or cros
 });
 
 test('a later large result in the same batch can still defer a pending declaration before the next request', async t => {
-  const f = fixture();
+  const f = withChatPackages();
   t.after(() => f.store.close());
   f.cfg.model = {
     provider: 'test', id: 'other-results', api: 'openai-completions', baseUrl: 'https://model.example/v1',
@@ -179,7 +204,7 @@ test('a later large result in the same batch can still defer a pending declarati
   f.cfg.apps.telegram_main!.enabled = true;
   f.cfg.apps.discord_main!.enabled = true;
   f.cfg.memory.recentEvents = 0;
-  f.restart();
+  f.restart(chatPackages);
   const large = event(f.store, '字'.repeat(8000));
   f.store.acknowledge(f.store.claim(20)!.batchId);
   event(f.store, 'Look up an old event');
@@ -203,7 +228,7 @@ test('a later large result in the same batch can still defer a pending declarati
 for (const order of ['first', 'last']) {
   for (const [recallSize, activitySize, expected] of [[2600, 200, 'loaded'], [2800, 200, 'loaded'], [3050, 200, 'deferred'], [0, 1400, 'deferred']] as const) {
     test(`find_tools ${order}: the next runtime delta fits beside a ${recallSize}-character recall and ${activitySize}-character activity`, async t => {
-      const f = fixture(), s = f.store;
+      const f = withChatPackages(), s = f.store;
       t.after(() => s.close());
       f.cfg.apps.telegram_main!.enabled = true;
       f.cfg.apps.discord_main!.enabled = true;
@@ -212,7 +237,7 @@ for (const order of ['first', 'last']) {
         apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
       };
       f.cfg.memory.recentEvents = 1;
-      f.restart();
+      f.restart(chatPackages);
       // Keep the same space for the observation, results and next delta as the
       // system prompt changes. The smaller batches fit in 4,400 tokens.
       const requested = f.tools.current().find(tool => tool.name === heavy)!;
@@ -259,7 +284,7 @@ for (const order of ['first', 'last']) {
 }
 
 test('late activity growth defers only the unaffordable new schema, including after restart', async t => {
-  const f = fixture();
+  const f = withChatPackages();
   t.after(() => f.store.close());
   f.cfg.apps.telegram_main!.enabled = true;
   f.cfg.apps.discord_main!.enabled = true;
@@ -267,11 +292,15 @@ test('late activity growth defers only the unaffordable new schema, including af
     provider: 'test', id: 'mixed-chat', api: 'openai-completions', baseUrl: 'https://model.example/v1',
     apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
   };
-  f.restart();
+  f.restart(chatPackages);
   const prior = 'telegram_main__getFile';
   event(f.store, 'load a small tool');
   f.faux.setResponses([answer(call('find_tools', { names: [prior] })), answer('ready')]);
   await f.brain.run(f.store.claim(1)!);
+  // Keep the available space independent of the default chat catalog.
+  const requested = f.tools.current().find(tool => tool.name === heavy)!;
+  const header = textTokens(f.brain.agent.state.systemPrompt) + estimateTokens([...f.tools.declared(), requested].map(toToolDeclaration));
+  f.cfg.limits.contextTokens = header + 4400 + f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens;
   event(f.store, 'add two more');
   const check = (messages: Message[]) => {
     const response = lookup(messages);
@@ -287,7 +316,7 @@ test('late activity growth defers only the unaffordable new schema, including af
   await f.brain.run(f.store.claim(1)!);
   const live = f.tools.declared().map(t => t.name);
   assert.ok(live.includes(prior) && live.includes(small) && !live.includes(heavy));
-  f.restart();
+  f.restart(chatPackages);
   event(f.store, 'verify saved declarations');
   f.faux.setResponses([ctx => check(ctx.messages)]);
   await f.brain.run(f.store.claim(1)!);
@@ -319,7 +348,7 @@ for (const mode of ['no-restart', 'restart', 'pause-resume', 'idle-compact', 're
     assert.ok(getCurrentTools(f.brain.agent.state.messages.filter(m => m.role !== 'observation') as Message[]).some(tool => tool.name === fileTool));
 
     if (mode === 'restart' || mode === 'restart-with-send15') {
-      f.restart();
+      f.restart(chatPackages);
     } else if (mode === 'pause-resume') {
       f.store.setSetting('paused', true);
       f.store.bumpGeneration(true);
@@ -368,7 +397,7 @@ test('final-turn find_tools respects permission tightening and insufficient cont
   const fileTool = 'telegram_main__getFile';
   // 1. Permission tightening after final-turn load: restarting with getFile denied removes it cleanly.
   {
-    const f = fixture();
+    const f = withChatPackages();
     t.after(() => f.store.close());
     f.cfg.model = {
       provider: 'test', id: 'perm-tighten', api: 'openai-completions', baseUrl: 'https://model.example/v1',
@@ -378,7 +407,7 @@ test('final-turn find_tools respects permission tightening and insufficient cont
     f.cfg.limits.maxTurnsPerRun = 1;
     f.cfg.apps.telegram_main!.enabled = true;
     f.cfg.apps.telegram_main!.tools = { allow: '*', deny: ['deleteMessage'] };
-    f.restart();
+    f.restart(chatPackages);
     event(f.store, 'Load getFile on turn 1');
     f.faux.setResponses([answer(call('find_tools', { names: [fileTool] }))]);
     await f.brain.run(f.store.claim(20)!);
@@ -386,7 +415,7 @@ test('final-turn find_tools respects permission tightening and insufficient cont
     // Tighten permissions to deny getFile and restart.
     f.cfg.apps.telegram_main!.tools = { allow: '*', deny: ['deleteMessage', 'getFile'] };
     f.cfg.limits.maxTurnsPerRun = 4;
-    f.restart();
+    f.restart(chatPackages);
     event(f.store, 'Try denied tool after restart');
     let declaredAfterDeny = true;
     let deniedCallErrored = false;
@@ -412,7 +441,7 @@ test('final-turn find_tools respects permission tightening and insufficient cont
     f.cfg.limits.maxTurnsPerRun = 1;
     f.faux.setResponses([answer(call('find_tools', { names: [heavy, small] }))]);
     await f.brain.run(f.store.claim(20)!);
-    f.restart();
+    f.restart(chatPackages);
     event(f.store, 'Check final-turn budget deferral after restart');
     let namesAfterRestart: string[] = [];
     let receiptStatuses: [string, string][] = [];
@@ -432,7 +461,7 @@ test('final-turn find_tools respects permission tightening and insufficient cont
 });
 
 test('Telegram fits beside other chat Apps, shrinks upfront schemas, and loads a permitted rare tool on the next request', async t => {
-  const f = fixture();
+  const f = withChatPackages();
   t.after(() => f.store.close());
   f.cfg.apps.telegram_main!.enabled = true;
   f.cfg.apps.discord_main!.enabled = true;
@@ -440,7 +469,7 @@ test('Telegram fits beside other chat Apps, shrinks upfront schemas, and loads a
     provider: 'test', id: 'mixed-chat', api: 'openai-completions', baseUrl: 'https://model.example/v1',
     apiKeyEnv: 'TEST_KEY', input: ['text', 'image'], contextWindow: 128_000, maxTokens: 32_768,
   };
-  f.restart();
+  f.restart(chatPackages);
   const telegram = (messages: Message[]) => getCurrentTools(messages)
     .map(tool => tool.name).filter(name => name.startsWith('telegram_main__')).sort();
   const rare = 'telegram_main__getChatMember', denied = 'telegram_main__deleteMessage';
@@ -463,7 +492,7 @@ test('Telegram fits beside other chat Apps, shrinks upfront schemas, and loads a
   assert.equal(f.store.actions().length, 0);
 
   f.cfg.model.deferredTools = 'never';
-  f.restart();
+  f.restart(chatPackages);
   const allTelegram = f.tools.declared().filter(tool => tool.name.startsWith('telegram_main__'));
   const upfront = allTelegram.map(tool => tool.name);
   assert.ok(upfront.includes(rare));

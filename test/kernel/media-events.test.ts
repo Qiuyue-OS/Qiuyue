@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createModels, fauxAssistantMessage as answer, type Model } from '@earendil-works/pi-ai';
-import { config, createTools, fixture, makeTestAppInstance, qqEvent } from '../helpers/runtime.js';
+import { config, createTools, fixture, makeTestAppInstance, chatEvent } from '../helpers/runtime.js';
 import { PiBrain } from '../../src/brain.js';
 import { loadConfig } from '../../src/config.js';
 import { contextRecordId, persistableMessage, TokenMeter } from '../../src/context.js';
@@ -108,7 +108,7 @@ function listening(model: Partial<Model<any>>, social: SocialAdapter) {
   const tools = createTools(f.cfg, f.store, social, () => brain.thought, undefined, f.plugins);
   const restart = () => brain = new PiBrain(f.cfg, f.store, tools, { model: { ...f.faux.getModel(), ...model } as Model<any>, stream: (_target: any, context: any, options: any) => models.streamSimple(f.faux.getModel(), context, { ...options, cacheRetention: 'none' }) });
   restart();
-  const said = (file: string) => f.store.receive(qqEvent({ key: `qq:voice:${file}`, kind: 'message', at: Date.now(), text: '[voice 0]', groupId: 100, actorId: 7, payload: { message: [{ type: 'record', data: { file, url: 'https://example.com/voice' } }] } }, f.store))!;
+  const said = (file: string) => f.store.receive(chatEvent({ key: `chat:voice:${file}`, kind: 'message', at: Date.now(), text: '[voice 0]', groupId: 100, actorId: 7, payload: { message: [{ type: 'record', data: { file, url: 'https://example.com/voice' } }] } }, f.store))!;
   return { cfg: f.cfg, store: f.store, faux: f.faux, tools, said, get brain() { return brain; } };
 }
 const hearing = { api: 'google-generative-ai', input: ['text', 'image', 'audio'] } as unknown as Partial<Model<any>>;

@@ -1,5 +1,4 @@
-import { beginAction } from '../helpers/runtime.js';
-import { qqEvent } from '../helpers/runtime.js';
+import { beginAction, chatEvent, deferred, event, fixture, textMsg } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, getCurrentTools, type Message } from '@earendil-works/pi-ai';
@@ -7,15 +6,14 @@ import { Store, eventRef } from '../../src/store.js';
 import { ChatRecord } from '../../src/record.js';
 import { handleControl } from '../../src/control.js';
 import { LifeRuntime } from '../../src/runtime.js';
-import { deferred, event, fixture, textMsg } from '../helpers/runtime.js';
 
 const limits = { entryChars: 60, scopeChars: 60 };
 function say(store: Store, actorId: number, text: string, options: { groupId?: number; messageId?: number; name?: string; at?: number; segments?: unknown[] } = {}) {
   const groupId = 'groupId' in options ? options.groupId : 100;
-  return store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: options.at ?? Date.now(), text, groupId, actorId, payload: { message_id: options.messageId, message_type: groupId ? 'group' : 'private', sender: { user_id: actorId, card: options.name ?? `P${actorId}` }, message: options.segments ?? [{ type: 'text', data: { text } }] } }, store))!;
+  return store.receive(chatEvent({ key: crypto.randomUUID(), kind: 'message', at: options.at ?? Date.now(), text, groupId, actorId, payload: { message_id: options.messageId, message_type: groupId ? 'group' : 'private', sender: { user_id: actorId, card: options.name ?? `P${actorId}` }, message: options.segments ?? [{ type: 'text', data: { text } }] } }, store))!;
 }
 function notice(store: Store, kind: string, actorId: number, payload: Record<string, unknown>, at = Date.now()) {
-  return store.receive(qqEvent({ key: crypto.randomUUID(), kind, at, text: kind, groupId: 100, actorId, payload: { group_id: 100, user_id: actorId, ...payload } }, store))!;
+  return store.receive(chatEvent({ key: crypto.randomUUID(), kind, at, text: kind, groupId: 100, actorId, payload: { group_id: 100, user_id: actorId, ...payload } }, store))!;
 }
 function sent(store: Store, kind: string, args: Record<string, unknown>, messageId?: number) {
   const action = beginAction(store, crypto.randomUUID(), kind, args, []).action;
@@ -26,19 +24,19 @@ const updates = (messages: Message[]) => messages.flatMap(message => message.rol
   ? [JSON.parse(message.content.slice('<runtime_data>'.length, message.content.lastIndexOf('</runtime_data>')))] : []);
 
 test('development holds everywhere unless it belongs to one group, an impression is of one person, and all of it needs support beyond its own messages', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
     const other = say(store, 7, '你这也太长了吧');
     const mine = say(store, 900, '（叉腰）我就是要说很长很长的一段话！');
-    const echo = store.receive(qqEvent({ key: 'tool:1', kind: 'adapter:qq_main:send_group_msg', at: Date.now(), text: '{}', payload: { result: {}, origin: 'self' } }, store), true)!;
+    const echo = store.receive(chatEvent({ key: 'tool:1', kind: 'adapter:chat_main:send_message', at: Date.now(), text: '{}', payload: { result: {}, origin: 'self' } }, store), true)!;
     const base = { title: 'Short replies', content: 'Keep group replies short', importance: 5 };
     // What one person wants belongs to the impression of them, not to a habit.
-    assert.throws(() => store.writeMemory({ ...base, kind: 'habit', scope: "person:qq:user:7", sources: [other.id] }, false), /habit or practice scope is global/);
-    assert.throws(() => store.writeMemory({ ...base, kind: 'practice', scope: "person:qq:user:7", sources: [other.id] }, false), /habit or practice scope is global/);
+    assert.throws(() => store.writeMemory({ ...base, kind: 'habit', scope: "person:chat:user:7", sources: [other.id] }, false), /habit or practice scope is global/);
+    assert.throws(() => store.writeMemory({ ...base, kind: 'practice', scope: "person:chat:user:7", sources: [other.id] }, false), /habit or practice scope is global/);
     assert.throws(() => store.writeMemory({ ...base, kind: 'impression', sources: [other.id] }, false), /impression scope is person/);
     assert.throws(() => store.writeMemory({ ...base, kind: 'habit', sources: [mine.id, echo.id] }, false), /cannot rest only on your own messages/);
     // Its own notes and the program's bookkeeping are no more evidence than its messages; a memory carries the evidence it cites.
-    const wake = store.receive(qqEvent({ key: 'wake:1', kind: 'wake', at: Date.now(), text: 'Plan the day', payload: {} }, store))!;
+    const wake = store.receive(chatEvent({ key: 'wake:1', kind: 'wake', at: Date.now(), text: 'Plan the day', payload: {} }, store))!;
     const ownNote = store.writeMemory({ ...base, kind: 'note', sources: [mine.id] }, false);
     assert.throws(() => store.writeMemory({ ...base, kind: 'habit', sources: [ownNote.id, wake.id] }, false), /cannot rest only on your own messages/);
     // A plan cites what was in view when it was set; its wake event does not pass that on as evidence.
@@ -50,51 +48,51 @@ test('development holds everywhere unless it belongs to one group, an impression
     assert.equal(habit.scope, 'global');
     assert.equal(store.writeMemory({ ...base, kind: 'practice', sources: [other.id] }, false).scope, 'global');
     // A practice describes others; citing what it saw itself do is allowed.
-    assert.ok(store.writeMemory({ ...base, kind: 'practice', scope: "conversation:qq:900:group:100", sources: [mine.id] }, false));
-    const impression = store.writeMemory({ ...base, kind: 'impression', title: 'P7', content: 'Teases me about long messages', scope: "person:qq:user:7", sources: [eventRef(other.id)] }, false);
-    assert.deepEqual(impression.sources, [other.id]); assert.deepEqual(impression.subjects, ['qq:user:7']);
+    assert.ok(store.writeMemory({ ...base, kind: 'practice', scope: "conversation:chat:900:group:100", sources: [mine.id] }, false));
+    const impression = store.writeMemory({ ...base, kind: 'impression', title: 'P7', content: 'Teases me about long messages', scope: "person:chat:user:7", sources: [eventRef(other.id)] }, false);
+    assert.deepEqual(impression.sources, [other.id]); assert.deepEqual(impression.subjects, ['chat:user:7']);
     // What is known of a person is several entries, each revised alone (ADR-0026).
-    const second = store.writeMemory({ ...base, kind: 'impression', title: 'Where', content: 'Lives in Chengdu', scope: "person:qq:user:7", sources: [other.id] }, false);
-    const revised = store.writeMemory({ ...base, kind: 'impression', content: 'Teases me, kindly', scope: "person:qq:user:7", sources: [other.id], supersedes: impression.id }, false);
-    assert.deepEqual(store.development(["person:qq:user:7"]).map(memory => memory.id), [second.id, revised.id]);
-    assert.deepEqual(second.subjects, ['qq:user:7']);
+    const second = store.writeMemory({ ...base, kind: 'impression', title: 'Where', content: 'Lives in Chengdu', scope: "person:chat:user:7", sources: [other.id] }, false);
+    const revised = store.writeMemory({ ...base, kind: 'impression', content: 'Teases me, kindly', scope: "person:chat:user:7", sources: [other.id], supersedes: impression.id }, false);
+    assert.deepEqual(store.development(["person:chat:user:7"]).map(memory => memory.id), [second.id, revised.id]);
+    assert.deepEqual(second.subjects, ['chat:user:7']);
     assert.throws(() => store.writeMemory({ ...base, kind: 'note', sources: ['#00000000'] }, false), /does not exist/);
   } finally { store.close(); }
 });
 
 test('development is bounded per kind and scope for the digital life but not for operator corrections, and retired entries leave use', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
     const source = say(store, 7, '+1');
-    const write = (content: string, supersedes?: string) => store.writeMemory({ kind: 'practice', title: 'Chains', content, importance: 5, scope: "conversation:qq:900:group:100", sources: [source.id], supersedes }, false, limits);
+    const write = (content: string, supersedes?: string) => store.writeMemory({ kind: 'practice', title: 'Chains', content, importance: 5, scope: "conversation:chat:900:group:100", sources: [source.id], supersedes }, false, limits);
     const first = write('x'.repeat(40));
-    const habit = store.writeMemory({ kind: 'habit', title: 'Join chains', content: 'h'.repeat(50), importance: 5, scope: "conversation:qq:900:group:100", sources: [source.id] }, false, limits);
-    assert.throws(() => write('y'.repeat(30)), /practices in conversation:qq:900:group:100 would reach 70 characters, above the limit of 60.*retire_memory/);
+    const habit = store.writeMemory({ kind: 'habit', title: 'Join chains', content: 'h'.repeat(50), importance: 5, scope: "conversation:chat:900:group:100", sources: [source.id] }, false, limits);
+    assert.throws(() => write('y'.repeat(30)), /practices in conversation:chat:900:group:100 would reach 70 characters, above the limit of 60.*retire_memory/);
     const merged = write('z'.repeat(55), first.id);
-    assert.equal(store.development(["conversation:qq:900:group:100"]).length, 2);
+    assert.equal(store.development(["conversation:chat:900:group:100"]).length, 2);
     const corrected = handleControl(store, { args: ['memory', 'correct', merged.id, 'w'.repeat(80)] }) as { id: string; scope: string };
-    assert.equal(corrected.scope, "conversation:qq:900:group:100");
+    assert.equal(corrected.scope, "conversation:chat:900:group:100");
     assert.throws(() => store.retireMemory(say(store, 7, 'x').id), /Only a current memory/);
     const generationBefore = store.settings().generation;
     const retired = handleControl(store, { args: ['memory', 'retire', corrected.id] }) as { id: string; active: boolean };
     assert.deepEqual(retired, { ...store.memory(corrected.id)!, active: false });
     assert.equal(store.settings().generation, generationBefore + 1);
-    assert.deepEqual(store.development(["conversation:qq:900:group:100"]).map(memory => memory.id), [habit.id]);
+    assert.deepEqual(store.development(["conversation:chat:900:group:100"]).map(memory => memory.id), [habit.id]);
     assert.equal(store.memory(corrected.id)?.active, false);
     assert.ok(store.logs().some(log => log.kind === 'memory_retired'));
     // Batch retire validates every ID before writing and retires all atomically without touching sources.
-    const extra = store.writeMemory({ kind: 'impression', title: 'P7', content: 'Likes tea', importance: 5, scope: 'person:qq:user:7', sources: [source.id] }, false, limits);
+    const extra = store.writeMemory({ kind: 'impression', title: 'P7', content: 'Likes tea', importance: 5, scope: 'person:chat:user:7', sources: [source.id] }, false, limits);
     assert.throws(() => handleControl(store, { args: ['memory', 'retire', habit.id, corrected.id] }), /Only a current memory can be retired/);
     assert.equal(store.memory(habit.id)?.active, true);
     const batch = handleControl(store, { args: ['memory', 'retire', habit.id, extra.id] }) as { id: string; active: boolean }[];
     assert.deepEqual(batch.map(item => [item.id, item.active]), [[habit.id, false], [extra.id, false]]);
     assert.equal(store.event(source.id)?.id, source.id);
-    assert.equal(store.development(["conversation:qq:900:group:100", 'person:qq:user:7']).length, 0);
+    assert.equal(store.development(["conversation:chat:900:group:100", 'person:chat:user:7']).length, 0);
   } finally { store.close(); }
 });
 
 test('a habit or practice entry says one thing: one too long is refused, and revising one entry leaves the others as they were', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
     const bounds = { entryChars: 20, scopeChars: 200 };
     const seen = say(store, 7, '+1'); const later = say(store, 8, '+1');
@@ -105,10 +103,10 @@ test('a habit or practice entry says one thing: one too long is refused, and rev
     assert.doesNotMatch((() => { try { write('habit', 'h'.repeat(21)); return ''; } catch (error) { return String(error); } })(), /break up a longer entry/);
     assert.equal(store.development(['global']).length, 0);
     // An impression entry is bound the same way, and what is kept about one person shares the scope's bound.
-    assert.throws(() => write('impression', 'i'.repeat(21), { scope: 'person:qq:user:7' }), /An impression entry says one thing in at most 20 characters/);
-    for (let entry = 0; entry < 10; entry++) write('impression', `${entry}`.repeat(20), { scope: 'person:qq:user:7' });
-    assert.throws(() => write('impression', 'one more', { scope: 'person:qq:user:7' }), /impressions in person:qq:user:7 would reach 208 characters, above the limit of 200/);
-    assert.ok(write('impression', 'another person', { scope: 'person:qq:user:8' }));
+    assert.throws(() => write('impression', 'i'.repeat(21), { scope: 'person:chat:user:7' }), /An impression entry says one thing in at most 20 characters/);
+    for (let entry = 0; entry < 10; entry++) write('impression', `${entry}`.repeat(20), { scope: 'person:chat:user:7' });
+    assert.throws(() => write('impression', 'one more', { scope: 'person:chat:user:7' }), /impressions in person:chat:user:7 would reach 208 characters, above the limit of 200/);
+    assert.ok(write('impression', 'another person', { scope: 'person:chat:user:8' }));
     const chains = write('habit', 'Join a chain once'); const short = write('habit', 'Keep replies short'); const stickers = write('habit', 'One sticker ends it');
     // Revising one entry replaces that entry alone: the others keep their IDs, wording, and time.
     const before = store.development(['global']).filter(memory => memory.id !== chains.id);
@@ -141,59 +139,59 @@ test('whoever still holds the ID of a list kept as several entries hears all of 
 test('only a review moves the review point, by reading on or jumping ahead, while a conversation looking back leaves it', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     const t = Date.now() - 60_000;
     for (let index = 0; index < 5; index++) say(f.store, 7 + (index % 2), `line ${index}`, { at: t + index * 1000 });
-    const before = f.store.reviewMark("qq:900:group:100");
+    const before = f.store.reviewMark("chat:900:group:100");
     assert.ok(before < t);
     f.faux.setResponses([
-      answer(call('read_chat_record', { conversation: "qq:900:group:100", limit: 2 })),
+      answer(call('read_chat_record', { conversation: "chat:900:group:100", limit: 2 })),
       context => {
         const result = JSON.stringify(context.messages.at(-1));
         assert.match(result, /line 0.*line 1/); assert.doesNotMatch(result, /line 2/);
         assert.match(result, /More follows: read_chat_record with from=/);
-        return answer(call('read_chat_record', { conversation: "qq:900:group:100", from: new Date(t + 4000).toISOString() }));
+        return answer(call('read_chat_record', { conversation: "chat:900:group:100", from: new Date(t + 4000).toISOString() }));
       },
-      context => { assert.match(JSON.stringify(context.messages.at(-1)), /line 4/); return answer(call('read_chat_record', { conversation: "qq:900:group:100", query: 'LINE 3' })); },
+      context => { assert.match(JSON.stringify(context.messages.at(-1)), /line 4/); return answer(call('read_chat_record', { conversation: "chat:900:group:100", query: 'LINE 3' })); },
       context => { assert.match(JSON.stringify(context.messages.at(-1)), /latest items containing \\"LINE 3\\".*line 3/); return answer('Read enough'); },
     ]);
     event(f.store, 'A new message', 100);
     await f.brain.run(f.store.claim(20)!);
-    assert.ok(f.store.reviewMark("qq:900:group:100") < t);
-    assert.deepEqual(f.store.reviewBacklog().find(item => item.conversation === "qq:900:group:100")?.messages, 6);
+    assert.ok(f.store.reviewMark("chat:900:group:100") < t);
+    assert.deepEqual(f.store.reviewBacklog().find(item => item.conversation === "chat:900:group:100")?.messages, 6);
     // A review reads on from the point, and its jump ahead is a deliberate skip.
-    const review = f.store.receive(qqEvent({ key: 'review', kind: 'memory_maintenance', at: Date.now(), text: 'Review', payload: {} }, f.store), true)!;
+    const review = f.store.receive(chatEvent({ key: 'review', kind: 'memory_maintenance', at: Date.now(), text: 'Review', payload: {} }, f.store), true)!;
     f.reviewFaux.setResponses([
-      answer(call('read_chat_record', { conversation: "qq:900:group:100", limit: 2 })),
+      answer(call('read_chat_record', { conversation: "chat:900:group:100", limit: 2 })),
       context => {
         assert.match(JSON.stringify(context.messages.at(-1)), /line 0.*line 1/);
-        assert.ok(f.store.reviewMark("qq:900:group:100") < t, 'the model has not yet accepted this page');
-        return answer(call('read_chat_record', { conversation: "qq:900:group:100", from: new Date(t + 3000).toISOString(), limit: 1 }));
+        assert.ok(f.store.reviewMark("chat:900:group:100") < t, 'the model has not yet accepted this page');
+        return answer(call('read_chat_record', { conversation: "chat:900:group:100", from: new Date(t + 3000).toISOString(), limit: 1 }));
       },
       context => {
         assert.match(JSON.stringify(context.messages.at(-1)), /line 3/);
-        assert.equal(f.store.reviewMark("qq:900:group:100"), t + 1001);
-        assert.deepEqual(f.store.reviewBacklog().find(item => item.conversation === "qq:900:group:100")?.messages, 4);
+        assert.equal(f.store.reviewMark("chat:900:group:100"), t + 1001);
+        assert.deepEqual(f.store.reviewBacklog().find(item => item.conversation === "chat:900:group:100")?.messages, 4);
         return answer('Skipped ahead');
       },
     ]);
     await f.reviewer.review({ batchId: 'review', events: [review] });
-    assert.equal(f.store.reviewMark("qq:900:group:100"), t + 3001);
+    assert.equal(f.store.reviewMark("chat:900:group:100"), t + 3001);
   } finally { f.store.close(); }
 });
 
 test('a conversation that reads a chat record to its end hears that new messages come by themselves', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     const t = Date.now() - 60_000;
     for (let index = 0; index < 3; index++) say(f.store, 7, `line ${index}`, { at: t + index * 1000 });
     f.faux.setResponses([
-      answer(call('read_chat_record', { conversation: "qq:900:group:100", from: new Date(t).toISOString(), limit: 1 })),
+      answer(call('read_chat_record', { conversation: "chat:900:group:100", from: new Date(t).toISOString(), limit: 1 })),
       context => {
         const result = JSON.stringify(context.messages.at(-1));
         assert.match(result, /More follows/); assert.doesNotMatch(result, /by themselves/);
-        return answer(call('read_chat_record', { conversation: "qq:900:group:100", from: new Date(t + 1000).toISOString() }));
+        return answer(call('read_chat_record', { conversation: "chat:900:group:100", from: new Date(t + 1000).toISOString() }));
       },
       context => { assert.match(JSON.stringify(context.messages.at(-1)), /line 2.*This is the end of the record so far\.\\nNewer messages come to you by themselves.*lurk in a group.*end your thought without a tool call/); return answer(''); },
     ]);
@@ -206,10 +204,10 @@ test('a conversation that reads a chat record to its end hears that new messages
 test('of what is known of a person the most important comes with a thought, and the rest is listed by title and read when asked for', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     f.cfg.development.personChars = 30;
     const source = say(f.store, 7, 'source'); f.store.acknowledge(f.store.claim(5)!.batchId);
-    const know = (title: string, content: string, importance: number, supersedes?: string) => f.store.writeMemory({ kind: 'impression', title, content, importance, scope: 'person:qq:user:7', sources: [source.id], supersedes }, false, f.cfg.development);
+    const know = (title: string, content: string, importance: number, supersedes?: string) => f.store.writeMemory({ kind: 'impression', title, content, importance, scope: 'person:chat:user:7', sources: [source.id], supersedes }, false, f.cfg.development);
     const friend = know('Friend', 'A close friend who teases', 9);
     const city = know('Where he lives', 'Lives in Chengdu', 5);
     const joke = know('The wife joke', 'My wife means P8', 7);
@@ -220,10 +218,10 @@ test('of what is known of a person the most important comes with a thought, and 
         const snapshot = updates(context.messages as Message[]).at(-1);
         // The first always comes; the next by importance does not fit beside it, and neither does the last.
         assert.deepEqual(snapshot.impressions.map((item: { id: string }) => item.id), [friend.id]);
-        assert.deepEqual(snapshot.impressionIndex, [{ id: city.id, scope: 'person:qq:user:7', title: 'Where he lives' }, { id: joke.id, scope: 'person:qq:user:7', title: 'The wife joke' }]);
+        assert.deepEqual(snapshot.impressionIndex, [{ id: city.id, scope: 'person:chat:user:7', title: 'Where he lives' }, { id: joke.id, scope: 'person:chat:user:7', title: 'The wife joke' }]);
         return answer(call('recall', { id: joke.id }));
       },
-      context => { assert.match(texts(context.messages as Message[]), /My wife means P8/); assert.doesNotMatch(texts(context.messages as Message[]), /Chengdu/); return answer(call('recall', { scope: 'person:qq:user:7' })); },
+      context => { assert.match(texts(context.messages as Message[]), /My wife means P8/); assert.doesNotMatch(texts(context.messages as Message[]), /Chengdu/); return answer(call('recall', { scope: 'person:chat:user:7' })); },
       context => { assert.match(texts(context.messages as Message[]), /close friend.*Chengdu.*My wife means P8/); return answer(call('recall', {})); },
       context => { assert.match(texts(context.messages as Message[]), /Give a query to search for, an id to read, or a scope to read/); return answer(call('recall', { id: 'm:none' })); },
       context => { assert.match(texts(context.messages as Message[]), /That memory does not exist/); return answer('Read'); },
@@ -237,7 +235,7 @@ test('of what is known of a person the most important comes with a thought, and 
     f.faux.setResponses([context => {
       const delta = updates(context.messages as Message[]).at(-1);
       assert.equal(delta.format, 'delta');
-      assert.deepEqual(delta.impressions, { upsert: [{ id: moved.id, scope: 'person:qq:user:7', title: 'Where he lives', content: 'Moved to Beijing', createdAt: new Date(moved.createdAt).toISOString().slice(0, 10) }], removedIds: [] });
+      assert.deepEqual(delta.impressions, { upsert: [{ id: moved.id, scope: 'person:chat:user:7', title: 'Where he lives', content: 'Moved to Beijing', createdAt: new Date(moved.createdAt).toISOString().slice(0, 10) }], removedIds: [] });
       assert.deepEqual(delta.impressionIndex, { upsert: [], removedIds: [city.id] });
       return answer('Seen');
     }]);
@@ -252,14 +250,14 @@ test('of what is known of a person the most important comes with a thought, and 
 test('development reaches each thought by scope and people present, and chat records are folded when the thought ends', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     const source = say(f.store, 7, 'source');
     const write = (kind: 'habit' | 'practice' | 'impression', scope: string, content: string) => f.store.writeMemory({ kind, title: content, content, importance: 5, scope, sources: [source.id] }, false);
     const habit = write('habit', 'global', 'Short replies in groups');
-    const practice = write('practice', "conversation:qq:900:group:100", 'People here answer jokes with 草');
-    write('practice', "conversation:qq:900:group:200", 'Another group formal');
-    const impression = write('impression', "person:qq:user:7", 'Likes teasing');
-    write('impression', "person:qq:user:8", 'Not present');
+    const practice = write('practice', "conversation:chat:900:group:100", 'People here answer jokes with 草');
+    write('practice', "conversation:chat:900:group:200", 'Another group formal');
+    const impression = write('impression', "person:chat:user:7", 'Likes teasing');
+    write('impression', "person:chat:user:8", 'Not present');
     f.faux.setResponses([
       context => {
         const snapshot = updates(context.messages as Message[]).at(-1);
@@ -268,10 +266,10 @@ test('development reaches each thought by scope and people present, and chat rec
         assert.deepEqual(snapshot.practices.map((item: { id: string }) => item.id), [practice.id]);
         assert.deepEqual(snapshot.impressions.map((item: { id: string }) => item.id), [impression.id]);
         assert.deepEqual(snapshot.recalled, []);
-        return answer(call('read_chat_record', { conversation: "qq:900:group:100" }));
+        return answer(call('read_chat_record', { conversation: "chat:900:group:100" }));
       },
       // She goes on to do something, so the record she read stays, folded (a thought of lookups alone leaves none, ADR-0024).
-      context => { assert.match(JSON.stringify(context.messages.at(-1)), /P7: Hello/); return answer(call('set_activity', { activity: 'Reading the record' })); },
+      context => { assert.match(JSON.stringify(context.messages.at(-1)), /chat:user:7: Hello/); return answer(call('set_activity', { activity: 'Reading the record' })); },
       answer('Noted'),
     ]);
     event(f.store, 'Hello', 100);
@@ -279,10 +277,10 @@ test('development reaches each thought by scope and people present, and chat rec
     const results = f.brain.agent.state.messages.filter(message => message.role === 'toolResult' && message.toolName === 'read_chat_record');
     assert.equal(results.length, 1);
     const folded = JSON.stringify(results[0]);
-    assert.match(folded, /Folded when the thought ended; read it again with read_chat_record, or read_context ctx:\w+.*Chat record of group 100/);
-    assert.doesNotMatch(folded, /P7: Hello/);
+    assert.match(folded, /Folded when the thought ended; read it again with read_chat_record, or read_context ctx:\w+.*Chat record of chat:900:group:100/);
+    assert.doesNotMatch(folded, /chat:user:7: Hello/);
     const original = f.store.contextRecord(folded.match(/ctx:\w+/)![0]);
-    assert.match(JSON.stringify(original?.message), /P7: Hello/);
+    assert.match(JSON.stringify(original?.message), /chat:user:7: Hello/);
     assert.ok(f.store.logs().some(log => log.kind === 'context_folded'));
   } finally { f.store.close(); }
 });
@@ -290,16 +288,16 @@ test('development reaches each thought by scope and people present, and chat rec
 test('a review sees the development of the chats it lists and of the people who spoke there', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     const source = say(f.store, 7, 'source', { groupId: 200 });
     say(f.store, 8, 'hi', { groupId: undefined });
     f.store.acknowledge(f.store.claim(20)!.batchId);
     const write = (kind: 'practice' | 'impression', scope: string, content: string) => f.store.writeMemory({ kind, title: content, content, importance: 5, scope, sources: [source.id] }, false);
-    const rule = write('practice', "conversation:qq:900:group:200", 'No stickers in this group');
-    const speaker = write('impression', "person:qq:user:7", 'Likes teasing');
-    const friend = write('impression', "person:qq:user:8", 'Chats privately');
-    write('impression', "person:qq:user:9", 'Did not speak');
-    const review = f.store.receive(qqEvent({ key: 'review', kind: 'memory_maintenance', at: Date.now(), text: 'Review', payload: { backlog: f.store.reviewBacklog() } }, f.store), true)!;
+    const rule = write('practice', "conversation:chat:900:group:200", 'No stickers in this group');
+    const speaker = write('impression', "person:chat:user:7", 'Likes teasing');
+    const friend = write('impression', "person:chat:user:8", 'Chats privately');
+    write('impression', "person:chat:user:9", 'Did not speak');
+    const review = f.store.receive(chatEvent({ key: 'review', kind: 'memory_maintenance', at: Date.now(), text: 'Review', payload: { backlog: f.store.reviewBacklog() } }, f.store), true)!;
     f.reviewFaux.setResponses([context => {
       const snapshot = updates(context.messages as Message[]).at(-1);
       assert.deepEqual(snapshot.practices.map((item: { id: string }) => item.id), [rule.id]);
@@ -313,27 +311,27 @@ test('a review sees the development of the chats it lists and of the people who 
 test('a thing is kept as it is said: content alone is enough beside a reply, and the reply still ends the thought', async () => {
   const f = fixture();
   try {
-    const store = f.store; store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    const store = f.store; store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     const noted = () => store.logs(80).filter(log => log.kind === 'remembered').reverse().map(log => log.data as { id: string; kind: string; where: string; defaulted?: string[] });
     // Two people speak; what she keeps about one of them rests on that one's message.
     const other = say(store, 8, '今天好冷'); const told = say(store, 7, '我在北京读研，不是上海');
-    f.faux.setResponses([answer([call('qq_main__send_group_msg', { group_id: 100, message: textMsg('记住啦') }), call('remember', { kind: 'impression', scope: 'person:qq:user:7', content: '在北京读研，不是上海' })]), answer('Must not be called')]);
+    f.faux.setResponses([answer([call('chat_main__send_message', { group_id: 100, message: textMsg('记住啦') }), call('remember', { kind: 'impression', scope: 'person:chat:user:7', content: '在北京读研，不是上海' })]), answer('Must not be called')]);
     await f.brain.run(store.claim(10)!);
     assert.equal(f.faux.state.callCount, 1);
-    const [kept] = store.development(['person:qq:user:7']);
+    const [kept] = store.development(['person:chat:user:7']);
     assert.deepEqual([kept!.title, kept!.content, kept!.importance, kept!.sources], ['在北京读研', '在北京读研，不是上海', 5, [told.id]]);
     assert.deepEqual(noted(), [{ id: kept!.id, kind: 'impression', where: 'conversation', defaulted: ['sources', 'title', 'importance'] }]);
     // How she wants to act is kept the same way, resting on everything in front of her; what she gives herself is kept as given.
     const teased = say(store, 7, '你这也太长了吧');
-    f.faux.setResponses([answer([call('qq_main__send_group_msg', { group_id: 100, message: textMsg('好嘛') }), call('remember', { kind: 'habit', title: '说短点', content: '群里一句就够', importance: 8, sources: [teased.id] }), call('remember', { kind: 'practice', scope: 'conversation:qq:900:group:100', content: '这里的人嫌长消息' })])]);
+    f.faux.setResponses([answer([call('chat_main__send_message', { group_id: 100, message: textMsg('好嘛') }), call('remember', { kind: 'habit', title: '说短点', content: '群里一句就够', importance: 8, sources: [teased.id] }), call('remember', { kind: 'practice', scope: 'conversation:chat:900:group:100', content: '这里的人嫌长消息' })])]);
     await f.brain.run(store.claim(10)!);
     assert.equal(f.faux.state.callCount, 2);
     assert.deepEqual(store.development(['global']).map(memory => [memory.title, memory.importance, memory.sources]), [['说短点', 8, [teased.id]]]);
-    assert.deepEqual(store.development(['conversation:qq:900:group:100']).map(memory => memory.sources), [[teased.id]]);
+    assert.deepEqual(store.development(['conversation:chat:900:group:100']).map(memory => memory.sources), [[teased.id]]);
     assert.deepEqual(noted().slice(1).map(item => item.defaulted), [undefined, ['sources', 'title', 'importance']]);
     // Remembering alone does not end a thought, so she can still answer; and the rule on evidence holds for what rests on defaults.
     say(store, 7, '在吗');
-    f.faux.setResponses([answer(call('remember', { kind: 'experience', content: 'P7 问我在不在' })), answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('在') })), answer('Must not be called')]);
+    f.faux.setResponses([answer(call('remember', { kind: 'experience', content: 'P7 问我在不在' })), answer(call('chat_main__send_message', { group_id: 100, message: textMsg('在') })), answer('Must not be called')]);
     await f.brain.run(store.claim(10)!);
     assert.equal(f.faux.state.callCount, 4);
     store.setSetting('lifeEnabled', true); store.receive({ key: 'wake:noting', kind: 'wake', at: Date.now(), text: 'Free time', payload: { wakeKind: 'life' } });
@@ -349,10 +347,10 @@ test('a thing is kept as it is said: content alone is enough beside a reply, and
 test('a review gives its sources itself, and checks against the record what was kept in conversation since the last one', async () => {
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   try {
-    const store = f.store; store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    const store = f.store; store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     f.cfg.memory.reflectionEveryEvents = 1; f.cfg.memory.revisitBatch = 0; f.cfg.compaction.idleAfterMs = 0;
     say(store, 7, '我在北京读研');
-    f.faux.setResponses([answer([call('qq_main__send_group_msg', { group_id: 100, message: textMsg('好') }), call('remember', { kind: 'impression', scope: 'person:qq:user:7', title: '读研的地方', content: '在北京读研' }), call('remember', { kind: 'note', content: '今天的日记' })])]);
+    f.faux.setResponses([answer([call('chat_main__send_message', { group_id: 100, message: textMsg('好') }), call('remember', { kind: 'impression', scope: 'person:chat:user:7', title: '读研的地方', content: '在北京读研' }), call('remember', { kind: 'note', content: '今天的日记' })])]);
     let prompt = ''; let refusal = '';
     f.reviewFaux.setResponses([
       context => { prompt = JSON.stringify(context.messages); return answer(call('remember', { kind: 'experience', content: 'P7 说他在北京读研' })); },
@@ -361,7 +359,7 @@ test('a review gives its sources itself, and checks against the record what was 
     ]);
     runtime.start(); await runtime.idle(); await runtime.tick(); await runtime.idle();
     assert.equal(f.reviewFaux.state.callCount, 3);
-    const kept = store.development(['person:qq:user:7'])[0]!;
+    const kept = store.development(['person:chat:user:7'])[0]!;
     // The review is told what she kept as it was said, though not her diary, and asked to check it against the record.
     assert.match(prompt, new RegExp(`Since your last review you kept these in conversation, as they were said: ${kept.id} \\(impression: 读研的地方\\)\\. Each had only that moment to go on\\..*check them against it`));
     assert.doesNotMatch(prompt, /今天的日记/);
@@ -381,7 +379,7 @@ test('a review gives its sources itself, and checks against the record what was 
 });
 
 test('an experience tells one thing, and the longer ones from before are due to be gone back over, once', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
     const bounds = { entryChars: 60, scopeChars: 200, experienceChars: 30 };
     const DAY = 86_400_000; const now = Date.now();
@@ -403,7 +401,7 @@ test('an experience tells one thing, and the longer ones from before are due to 
     assert.deepEqual(due.map(item => item.memory.id), [older.id, digest.id]);
     assert.ok(![brief.id, recalled.id, young.id].some(id => due.some(item => item.memory.id === id)));
     // Each comes with the stretch of every chat its events are from.
-    assert.deepEqual(due[1]!.spans, [{ conversation: 'qq:900:group:100', from: first.at, to: last.at, events: 2 }, { conversation: 'qq:900:private:7', from: elsewhere.at, to: elsewhere.at, events: 1 }]);
+    assert.deepEqual(due[1]!.spans, [{ conversation: 'chat:900:group:100', from: first.at, to: last.at, events: 2 }, { conversation: 'chat:900:private:7', from: elsewhere.at, to: elsewhere.at, events: 1 }]);
     assert.deepEqual(store.revisitDue(1, 30, now).map(item => item.memory.id), [older.id]);
     // Among them, the one that has come to mind goes first.
     store.noteRecalled('spontaneous', [{ id: digest.id, similarity: 0.7 }]);
@@ -422,7 +420,7 @@ test('going back over old memories runs batch after batch until none are left, r
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   const DAY = 86_400_000; const now = Date.now();
   try {
-    const store = f.store; store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    const store = f.store; store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     f.cfg.memory.reflectionEveryEvents = 10_000; f.cfg.memory.experienceChars = 30; f.cfg.memory.revisitBatch = 1; f.cfg.compaction.idleAfterMs = 0;
     const lunch = say(store, 7, '午饭吃了小笼包', { at: now - 3 * DAY }); const film = say(store, 8, '晚上去看新番', { at: now - 3 * DAY + 3_600_000 });
     say(store, 9, '后来才来的人', { at: now - DAY });
@@ -430,7 +428,7 @@ test('going back over old memories runs batch after batch until none are left, r
     const aged = (memory: { id: string }, days = 2) => { store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(now - days * DAY, memory.id); return memory; };
     const digest = aged(store.writeMemory({ kind: 'experience', title: 'A whole afternoon', content: '1. 午饭吃了小笼包，大家都在聊\n2. 晚上约了去看新番的首映', importance: 5, sources: [lunch.id, film.id] }, false), 4);
     const second = aged(store.writeMemory({ kind: 'experience', title: 'Another afternoon', content: 'z'.repeat(40), importance: 5, sources: [film.id] }, false), 3);
-    const knows = (person: number, content: string) => store.writeMemory({ kind: 'impression', title: `P${person}`, content, importance: 5, scope: `person:qq:user:${person}`, sources: [lunch.id] }, false);
+    const knows = (person: number, content: string) => store.writeMemory({ kind: 'impression', title: `P${person}`, content, importance: 5, scope: `person:chat:user:${person}`, sources: [lunch.id] }, false);
     const seven = knows(7, 'Likes buns'); knows(9, 'Came later');
     // A diary entry rests on the digest, and a commitment under way had it in view.
     const diary = store.writeMemory({ kind: 'note', title: 'Diary', content: 'A good afternoon', importance: 5, sources: [digest.id] }, false);
@@ -442,10 +440,10 @@ test('going back over old memories runs batch after batch until none are left, r
       context => {
         prompt = JSON.stringify(context.messages.at(-2) ?? ''); tools = getCurrentTools(context.messages).map(tool => tool.name);
         impressions = updates(context.messages as Message[]).at(-1).impressions.map((item: { id: string }) => item.id);
-        return answer([call('recall', { id: digest.id }), call('read_chat_record', { conversation: 'qq:900:group:100', from: new Date(lunch.at).toISOString() })]);
+        return answer([call('recall', { id: digest.id }), call('read_chat_record', { conversation: 'chat:900:group:100', from: new Date(lunch.at).toISOString() })]);
       },
       context => {
-        assert.match(JSON.stringify(context.messages.slice(-2)), /小笼包.*P7: 午饭吃了小笼包/);
+        assert.match(JSON.stringify(context.messages.slice(-2)), /小笼包.*P7 chat:user:7: 午饭吃了小笼包/);
         return answer([call('remember', { kind: 'experience', title: '午饭的小笼包', content: '午饭吃了小笼包，大家都在聊', importance: 5, sources: [lunch.id], supersedes: digest.id }), call('remember', { kind: 'experience', title: '约看新番首映', content: '晚上约了去看新番的首映', importance: 5, sources: [film.id] })]);
       },
       context => { results = JSON.stringify(context.messages.filter(message => message.role === 'toolResult').slice(-2)); return answer('Done'); },
@@ -453,10 +451,10 @@ test('going back over old memories runs batch after batch until none are left, r
     runtime.start(); await runtime.idle();
     assert.equal(f.reviewFaux.state.callCount, 3); assert.ok(!store.logs(80).some(log => log.kind === 'review_stopped'));
     // The prompt names the oldest due memory and where to read what it rests on; the review has what is kept of those who spoke in that stretch, not of who came later.
-    assert.match(prompt, new RegExp(`go back over memories you wrote a while ago.*${digest.id} \\(A whole afternoon\\), written \\S+: 2 events in qq:900:group:100 from \\S+\\+08:00 to \\S+\\+08:00`));
+    assert.match(prompt, new RegExp(`go back over memories you wrote a while ago.*${digest.id} \\(A whole afternoon\\), written \\S+: 2 events in chat:900:group:100 from \\S+\\+08:00 to \\S+\\+08:00`));
     assert.doesNotMatch(prompt, new RegExp(second.id));
     assert.deepEqual(impressions, [seven.id]);
-    assert.ok(tools.includes('remember') && tools.includes('read_chat_record') && !tools.some(name => name.endsWith('send_group_msg')));
+    assert.ok(tools.includes('remember') && tools.includes('read_chat_record') && !tools.some(name => name.endsWith('send_message')));
     // What it wrote is one thing each and has just been checked; the batch counts as gone over.
     const kept = store.search('', 20).filter(memory => memory.kind === 'experience' && memory.id !== second.id);
     assert.deepEqual(kept.map(memory => memory.title).sort(), ['午饭的小笼包', '约看新番首映'].sort());
@@ -503,7 +501,7 @@ test('recall batch ids reads multiple memories in one call with full provenance 
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   const DAY = 86_400_000; const now = Date.now();
   try {
-    const store = f.store; store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    const store = f.store; store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     f.cfg.memory.reflectionEveryEvents = 10_000; f.cfg.memory.experienceChars = 30; f.cfg.memory.revisitBatch = 4; f.cfg.compaction.idleAfterMs = 0;
     const e1 = say(store, 7, '上午练琴很顺利', { at: now - 4 * DAY });
     const e2 = say(store, 8, '下午去公园散步了', { at: now - 3 * DAY });
@@ -548,7 +546,7 @@ test('recall batch ids reads multiple memories in one call with full provenance 
 test('review waits for a quiet moment and lists the chats it has not read', async () => {
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     f.cfg.memory.reflectionEveryEvents = 1; f.cfg.compaction.idleAfterMs = 60_000;
     say(f.store, 7, 'Earlier chat'); f.store.acknowledge(f.store.claim(1)!.batchId);
     event(f.store, 'Arrives while due');
@@ -576,7 +574,7 @@ test('a review runs beside a conversation: new messages reach the thought, never
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   const deciding = deferred(); const release = deferred();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     f.cfg.memory.reflectionEveryEvents = 1; f.cfg.compaction.idleAfterMs = 0;
     say(f.store, 7, 'Earlier chat'); f.store.acknowledge(f.store.claim(1)!.batchId);
     f.reviewFaux.setResponses([
@@ -584,7 +582,7 @@ test('a review runs beside a conversation: new messages reach the thought, never
         deciding.resolve();
         const tools = getCurrentTools(context.messages).map(tool => tool.name);
         assert.ok(['read_chat_record', 'remember', 'retire_memory', 'schedule_activity'].every(name => tools.includes(name)));
-        assert.ok(!tools.some(name => ['send_group_msg', 'send_private_msg', 'send_custom_face', 'set_activity', 'finish_activity', 'update_pursuit'].includes(name)));
+        assert.ok(!tools.some(name => ['send_message', 'send_private', 'send_sticker', 'set_activity', 'finish_activity', 'update_pursuit'].includes(name)));
         await release.promise;
         return answer(call('inspect_actions', {}));
       },
@@ -597,7 +595,7 @@ test('a review runs beside a conversation: new messages reach the thought, never
     f.faux.setResponses([context => {
       release.resolve();
       assert.doesNotMatch(exchanges(context.messages), /memory_maintenance/);
-      return answer(call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Here') }));
+      return answer(call("chat_main__send_message", { group_id: 100, message: textMsg('Here') }));
     }]);
     await runtime.tick(); await runtime.idle();
     assert.deepEqual(f.sent.map(item => item.args.message), [textMsg('Here')]);
@@ -610,11 +608,11 @@ test('a review runs beside a conversation: new messages reach the thought, never
 test('a review schedules only commitments, and hands on together, once it ends, the revisions that something under way cites', async () => {
   const f = fixture(); const runtime = new LifeRuntime(f.cfg, f.store, f.brain, f.reviewer);
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     f.cfg.memory.reflectionEveryEvents = 1; f.cfg.compaction.idleAfterMs = 0;
     const said = say(f.store, 7, 'I moved to Wuhan', { groupId: undefined });
     f.store.acknowledge(f.store.claim(20)!.batchId);
-    const where = f.store.writeMemory({ kind: 'impression', title: 'P7', content: 'Lives in Beijing', importance: 5, scope: "person:qq:user:7", sources: [said.id] }, false);
+    const where = f.store.writeMemory({ kind: 'impression', title: 'P7', content: 'Lives in Beijing', importance: 5, scope: "person:chat:user:7", sources: [said.id] }, false);
     const style = f.store.writeMemory({ kind: 'habit', title: 'Short replies', content: 'Short replies', importance: 5, sources: [said.id] }, false);
     const tone = f.store.writeMemory({ kind: 'practice', title: 'Tildes', content: 'Friends end lines with ~', importance: 4, sources: [said.id] }, false);
     const unseen = f.store.writeMemory({ kind: 'understanding', title: 'Weather', content: 'Sunny', importance: 3, sources: [said.id] }, false);
@@ -629,7 +627,7 @@ test('a review schedules only commitments, and hands on together, once it ends, 
         assert.match(JSON.stringify(life), /schedules only commitments/); assert.match(JSON.stringify(rest), /schedules only commitments/);
         assert.equal(owed?.role === 'toolResult' && owed.isError, false);
         return answer([
-          call('remember', { kind: 'impression', title: 'P7', content: 'Lives in Wuhan now', importance: 6, scope: "person:qq:user:7", sources: [said.id], supersedes: where.id }),
+          call('remember', { kind: 'impression', title: 'P7', content: 'Lives in Wuhan now', importance: 6, scope: "person:chat:user:7", sources: [said.id], supersedes: where.id }),
           call('remember', { kind: 'habit', title: 'Short replies', content: 'Short replies, longer in private', importance: 5, sources: [said.id], supersedes: style.id }),
           call('remember', { kind: 'practice', title: 'Tildes', content: 'Friends end lines with ~ or ～', importance: 4, sources: [said.id], supersedes: tone.id }),
           call('remember', { kind: 'understanding', title: 'Weather', content: 'Cloudy', importance: 3, sources: [said.id], supersedes: unseen.id }),
@@ -661,10 +659,10 @@ test('a review schedules only commitments, and hands on together, once it ends, 
 });
 
 test('revising or citing a version that was already replaced names the version that holds now', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
     const said = say(store, 7, 'Call me Qi');
-    const impression = (content: string, supersedes?: string) => store.writeMemory({ kind: 'impression', title: 'P7', content, importance: 5, scope: "person:qq:user:7", sources: [said.id], supersedes }, false);
+    const impression = (content: string, supersedes?: string) => store.writeMemory({ kind: 'impression', title: 'P7', content, importance: 5, scope: "person:chat:user:7", sources: [said.id], supersedes }, false);
     const first = impression('Goes by P7');
     const second = impression('Goes by Qi', first.id);
     // A review that read the first version revises it after a conversation already has.
@@ -676,7 +674,7 @@ test('revising or citing a version that was already replaced names the version t
 });
 
 test('a reference resolves without its #, and a full ID made up from one resolves by its digits', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
     const said = say(store, 7, 'Hello');
     const digits = said.id.slice(2, 10);
@@ -696,7 +694,7 @@ test('a reference resolves without its #, and a full ID made up from one resolve
 test('her own revision reports what it reached in its result and starts no thought; an operator correction comes to her as an event', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
     const source = say(f.store, 7, 'I moved to Wuhan', { groupId: undefined });
     f.store.acknowledge(f.store.claim(20)!.batchId);
     const fact = f.store.writeMemory({ kind: 'understanding', title: 'Where P7 lives', content: 'Lives in Beijing', importance: 5, sources: [source.id] }, false);
@@ -726,7 +724,7 @@ test('the limit on impressions counts people who have one, not everyone who spok
     f.cfg.development.people = 1;
     const known = say(f.store, 8, 'I only drink oolong');
     f.store.acknowledge(f.store.claim(20)!.batchId);
-    f.store.writeMemory({ kind: 'impression', title: 'P8', content: 'Drinks only oolong', importance: 5, scope: 'person:qq:user:8', sources: [known.id] }, false);
+    f.store.writeMemory({ kind: 'impression', title: 'P8', content: 'Drinks only oolong', importance: 5, scope: 'person:chat:user:8', sources: [known.id] }, false);
     // The most recent speaker has no impression yet; the one before has.
     say(f.store, 8, 'Tea, anyone?'); say(f.store, 7, 'Hello');
     let seen = '';

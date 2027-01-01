@@ -294,7 +294,7 @@ test('only Messages 401 or an authenticated Platform 401/40003 expires a grant',
   }
 });
 
-const toolReply = () => sse('qq_main__send_group_msg', { group_id: 100, message: [{ type: 'text', data: { text: 'delivery' } }] });
+const toolReply = () => sse('chat_main__send_message', { group_id: 100, message: [{ type: 'text', data: { text: 'delivery' } }] });
 
 function brainFixture(t: TestContext, onSend?: () => Promise<void>) {
   const f = fixture(t);
@@ -303,7 +303,7 @@ function brainFixture(t: TestContext, onSend?: () => Promise<void>) {
   cfg.credentialsFile = f.file;
   cfg.database = join(f.dir, 'life.sqlite');
   cfg.model = model;
-  cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
+  cfg.apps.chat_main!.tools = { allow: ['send_message'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const store = new Store(cfg.database);
   deferCleanup(t, () => store.close());
@@ -979,7 +979,7 @@ for (const scenario of ['switch', 'logout', 'steady', 'network', 'queued']) {
     cfg.database = TestWebUi.paths(f.path).database;
     cfg.credentialsFile = f.file;
     cfg.model = model;
-    cfg.apps.qq_main!.tools = { allow: ['send_group_msg'], deny: [] };
+    cfg.apps.chat_main!.tools = { allow: ['send_message'], deny: [] };
     cfg.apps.gallery!.enabled = false;
     const marker = 'later-' + randomUUID();
     const calls: { account: string; later: boolean }[] = [];

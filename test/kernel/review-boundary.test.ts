@@ -74,7 +74,7 @@ test('a final length stop does not claim recovery, enter error backoff or repeat
     const observed = event(f.store);
     f.faux.setResponses([
       ...Array.from({ length: 14 }, (_, i) => answer(call('set_activity', { activity: 'x'.repeat(280) + i }))),
-      answer([call('qq_main__send_group_msg', { group_id: 100, message: textMsg('sent') }), call('set_activity', { activity: 'final' })]),
+      answer([call('chat_main__send_message', { group_id: 100, message: textMsg('sent') }), call('set_activity', { activity: 'final' })]),
       { ...answer('partial'), stopReason: 'length' },
     ]);
     runtime.start(); await runtime.idle();

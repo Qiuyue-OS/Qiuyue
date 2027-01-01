@@ -7,7 +7,7 @@ import { LifeReader } from '../../src/webui/reader.js';
 import { inspectHealth } from '../../src/health.js';
 import { Store } from '../../src/store.js';
 import { callControl, handleControl, requestControl, serveControl } from '../../src/control.js';
-import { beginAction, config, event, fixture, qqEvent } from '../helpers/runtime.js';
+import { beginAction, config, event, fixture, chatEvent } from '../helpers/runtime.js';
 
 test('inspectHealth reports healthy clean state on a fresh store', () => {
   const cfg = config();
@@ -112,7 +112,7 @@ test('health measures dispatchable work during rest and notices real queue progr
   };
   check(now + 600_000, 'ok', 0);
   event(store, 'Tea time');
-  store.receive(qqEvent({ key: 'direct', at: now, kind: 'message', actorId: 7, text: 'Hi', payload: { message_type: 'private' } }, store))!;
+  store.receive(chatEvent({ key: 'direct', at: now, kind: 'message', actorId: 7, text: 'Hi', payload: { message_type: 'private' } }, store))!;
   check(now + 600_000, 'bad', 2);
   store.log('observation_dispatched', { mode: 'run' });
   store.db.prepare("UPDATE trace SET at=? WHERE kind='observation_dispatched'").run(now + 590_000);
@@ -160,12 +160,12 @@ test('inspectHealth flags dominant non-send tools and repeated silent notes in w
   try {
     // Dominant non-send tool: 25 non-send vs 5 sends (>40% and >=20).
     for (let i = 0; i < 25; i++) {
-      const { action } = beginAction(store, `mark-${i}`, 'qq_main__mark_group_msg_as_read', { group_id: 100, message_id: i }, []);
+      const { action } = beginAction(store, `mark-${i}`, 'chat_main__mark_group_msg_as_read', { group_id: 100, message_id: i }, []);
       store.finishAction(action.id, 'success', { ok: true });
       store.db.prepare('UPDATE actions SET created_at=? WHERE id=?').run(now - 1000 * (i + 1), action.id);
     }
     for (let i = 0; i < 5; i++) {
-      const { action } = beginAction(store, `send-${i}`, 'qq_main__send_group_msg', { group_id: 100, message: `hi ${i}` }, []);
+      const { action } = beginAction(store, `send-${i}`, 'chat_main__send_message', { group_id: 100, message: `hi ${i}` }, []);
       store.finishAction(action.id, 'success', { message_id: i });
       store.db.prepare('UPDATE actions SET created_at=? WHERE id=?').run(now - 1000 * (i + 1), action.id);
     }
@@ -184,10 +184,10 @@ test('inspectHealth flags dominant non-send tools and repeated silent notes in w
 
     const report = inspectHealth(cfg, store, { now });
     assert.equal(report.behaviorAnomalies.dominantNonSendTools.length, 1);
-    assert.equal(report.behaviorAnomalies.dominantNonSendTools[0]!.kind, 'qq_main__mark_group_msg_as_read');
+    assert.equal(report.behaviorAnomalies.dominantNonSendTools[0]!.kind, 'chat_main__mark_group_msg_as_read');
     assert.equal(report.behaviorAnomalies.repeatedSilentNotes.length, 1);
     assert.equal(report.behaviorAnomalies.repeatedSilentNotes[0]!.count, 5);
-    assert.ok(report.warnings.some(w => /Non-send tool qq_main__mark_group_msg_as_read/.test(w)));
+    assert.ok(report.warnings.some(w => /Non-send tool chat_main__mark_group_msg_as_read/.test(w)));
     assert.ok(report.warnings.some(w => /Working context contains 5 repeated silent notes/.test(w)));
   } finally { store.close(); }
 });
@@ -206,19 +206,19 @@ test('inspectHealth reports DB size, backlog, scopes >= 75% cap, unknown actions
     // 1. Pending backlog: 1 stale waking event + 1 ambient event.
     const waking = event(store, 'Stale pending message');
     store.db.prepare('UPDATE events SET received_at=? WHERE id=?').run(now - 600_000, waking.id);
-    const ambient = store.receive(qqEvent({ key: 'amb-1', kind: 'notice:notify:input_status', at: now - 10_000, actorId: 7, text: 'typing', payload: {} }, store))!;
+    const ambient = store.receive(chatEvent({ key: 'amb-1', kind: 'notice:typing', at: now - 10_000, actorId: 7, text: 'typing', payload: {} }, store))!;
     assert.ok(ambient);
 
     // 2. Development scopes: habit:global at 82% (>= 75%, reported) and practice:global at 40% (< 75%, omitted).
-    const src = store.receive(qqEvent({ key: 'src-1', kind: 'message', at: now - 30 * 86_400_000, groupId: 100, actorId: 7, text: 'Source', payload: { message_type: 'group', group_name: 'Music Room', message: [{ type: 'text', data: { text: 'Source' } }] } }, store), true)!;
+    const src = store.receive(chatEvent({ key: 'src-1', kind: 'message', at: now - 30 * 86_400_000, groupId: 100, actorId: 7, text: 'Source', payload: { message_type: 'group', group_name: 'Music Room', message: [{ type: 'text', data: { text: 'Source' } }] } }, store), true)!;
     const habit = store.writeMemory({ kind: 'habit', scope: 'global', title: 'Short replies', content: 'a'.repeat(82), importance: 6, sources: [src.id] }, false);
     store.writeMemory({ kind: 'practice', scope: 'global', title: 'Group slang', content: 'b'.repeat(40), importance: 5, sources: [src.id] }, false);
-    store.writeMemory({ kind: 'impression', scope: 'person:qq:user:7', title: 'Close friend', content: 'c'.repeat(96), importance: 7, sources: [src.id] }, false);
+    store.writeMemory({ kind: 'impression', scope: 'person:chat:user:7', title: 'Close friend', content: 'c'.repeat(96), importance: 7, sources: [src.id] }, false);
 
     // 3. Unresolved unknown action.
-    const unknown = beginAction(store, 'unk-1', 'qq_main__send_group_msg', { group_id: 100, message: 'Hello?' }, [src.id]);
+    const unknown = beginAction(store, 'unk-1', 'chat_main__send_message', { group_id: 100, message: 'Hello?' }, [src.id]);
     store.finishAction(unknown.action.id, 'unknown', { message: 'timeout' });
-    const okAct = beginAction(store, 'ok-1', 'qq_main__send_group_msg', { group_id: 100, message: 'Confirmed' }, [src.id]);
+    const okAct = beginAction(store, 'ok-1', 'chat_main__send_message', { group_id: 100, message: 'Confirmed' }, [src.id]);
     store.finishAction(okAct.action.id, 'success', { message_id: 1 });
 
     // 4. Aging 0-recall memories (> 14d with 0 recalls) vs recalled aging memory vs recent memory.
@@ -243,7 +243,7 @@ test('inspectHealth reports DB size, backlog, scopes >= 75% cap, unknown actions
     assert.equal(report.pendingBacklog.oldestPendingAgeMs, 600_000);
 
     assert.equal(report.scopesNearCap.length, 2);
-    assert.equal(report.scopesNearCap[0]!.scope, 'person:qq:user:7');
+    assert.equal(report.scopesNearCap[0]!.scope, 'person:chat:user:7');
     assert.equal(report.scopesNearCap[0]!.percent, 96);
     assert.equal(report.scopesNearCap[1]!.scope, 'global');
     assert.equal(report.scopesNearCap[1]!.kind, 'habit');

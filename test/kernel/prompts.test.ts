@@ -17,7 +17,7 @@ import { defineApp } from '../../src/app-sdk.js';
 import { Store } from '../../src/store.js';
 import { createTools } from '../../src/tools.js';
 import type { SemanticRecall } from '../../src/recall.js';
-import { config, createPlugins, event, fixture, makeTestAppInstance } from '../helpers/runtime.js';
+import { config, event, fixture, makeTestAppInstance } from '../helpers/runtime.js';
 
 test('prompt placeholders expand once in the original template, independent of key order', () => {
   const literal = "{{next}} $& $$ $1 $` $' \\ \n{{field}}";
@@ -187,25 +187,9 @@ test('built-in system prompt and example personas preserve prompt markers and re
   }
 });
 
-test('adapter platform notes are injected dynamically, deduplicated, and kept literal', async () => {
+test('App notes are injected dynamically, deduplicated, and kept literal', async () => {
   const store = new Store(':memory:');
   try {
-    const dcOnly = config();
-    dcOnly.apps.qq_main!.enabled = false;
-    dcOnly.apps.discord_main!.enabled = true;
-    dcOnly.apps.discord_main!.accountId = '1234567890123456789';
-    const dcHost = createPlugins(dcOnly, store, undefined, undefined, () => 'discord-test-token');
-    assert.ok(dcHost.platformNotes().some(note => note.includes('Discord')));
-    assert.ok(!dcHost.platformNotes().some(note => note.includes('Telegram')));
-
-    const tgOnly = config();
-    tgOnly.apps.qq_main!.enabled = false;
-    tgOnly.apps.telegram_main!.enabled = true;
-    tgOnly.apps.telegram_main!.accountId = '42';
-    const tgHost = createPlugins(tgOnly, store, undefined, undefined, () => '42:test');
-    assert.ok(tgHost.platformNotes().some(note => note.includes('Telegram')));
-    assert.ok(!tgHost.platformNotes().some(note => note.includes('Discord')));
-
     // Deduplication and literal rendering (no {{persona}} expansion inside platform notes).
     const host = new AppHost();
     const noteApp = (id: string, notes: string[]) => defineApp({
@@ -219,7 +203,7 @@ test('adapter platform notes are injected dynamically, deduplicated, and kept li
     await instC.stop();
     host.install([instA, instB, instC]);
     assert.deepEqual(host.platformNotes(), ['Note for {{persona}}.', 'Shared note.']);
-    const rendered = systemInstructions(dcOnly, [], [], host.platformNotes());
+    const rendered = systemInstructions(config(), [], [], host.platformNotes());
     assert.ok(rendered.includes('## Platform Notes'));
     assert.ok(rendered.includes('- Note for {{persona}}.'));
     assert.ok(!rendered.includes('Disabled note.'));

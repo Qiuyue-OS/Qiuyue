@@ -16,7 +16,7 @@ import { loadConfig } from '../../src/config.js';
 import { Store, eventRef } from '../../src/store.js';
 import { AppHost } from '../../src/app-host.js';
 import { defineApp, type AppDefinition } from '../../src/app-sdk.js';
-import { deferred, fixture, makeTestAppInstance, qqEvent } from '../helpers/runtime.js';
+import { deferred, fixture, makeTestAppInstance, chatEvent } from '../helpers/runtime.js';
 
 const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('picture')]);
 const jpg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46]);
@@ -88,7 +88,7 @@ test('imagen generates an image apart from the thought and returns an observatio
     const data = parseDrawingEvent(event)!;
     assert.deepEqual([isDrawingEvent(event.kind), data.drawingId, data.sources, data.error], [true, started.drawingId, ['e:asked'], undefined]);
     assert.match(event.text, new RegExp(`pass ${started.drawingId} wherever an installed app accepts an image reference or file attachment`));
-    assert.doesNotMatch(event.text, /send_group_msg|send_private_msg|send_qzone_msg|add_custom_face/);
+    assert.doesNotMatch(event.text, /send_message|send_private|publish_post|add_custom_face/);
     const imagenTool = f.tools.current().find(tool => tool.name === 'imagen')!;
     assert.doesNotMatch(JSON.stringify(imagenTool.parameters), /Qzone/);
     assert.deepEqual(f.store.setting('app:drawing:drawingsUnderWay', {}), {});
@@ -127,15 +127,15 @@ test('a drawing is sent by its ID: what is sent carries the picture, and the act
     const { drawingId } = text(await run('imagen', { prompt: 'A mug of cocoa by a snowy window, watercolor' }));
     const finished = done(); paint.finish(png); await finished;
     const message = [{ type: 'image', data: { file: drawingId } }, { type: 'text', data: { text: '画好啦' } }];
-    await run("qq_main__send_group_msg", { group_id: 100, message });
-    assert.deepEqual(sent, [{ action: 'send_group_msg', args: { group_id: 100, message: [{ type: 'image', data: { file: `base64://${png.toString('base64')}` } }, { type: 'text', data: { text: '画好啦' } }] } }]);
-    const action = f.store.actions().find(item => item.kind === 'qq_main__send_group_msg')!;
+    await run("chat_main__send_message", { group_id: 100, message });
+    assert.deepEqual(sent, [{ action: 'send_message', args: { group_id: 100, message: [{ type: 'image', data: { file: `base64://${png.toString('base64')}` } }, { type: 'text', data: { text: '画好啦' } }] } }]);
+    const action = f.store.actions().find(item => item.kind === 'chat_main__send_message')!;
     assert.deepEqual([action.status, action.args], ['success', { group_id: 100, message }]);
-    await run("qq_main__send_qzone_msg", { content: '今天画的', images: [drawingId] });
+    await run("chat_main__publish_post", { content: '今天画的', images: [drawingId] });
     assert.deepEqual((sent[1]!.args as { images?: unknown }).images, [`base64://${png.toString('base64')}`]);
     // A drawing that does not exist fails before anything is sent.
     const missing = 'drawing:00000000-0000-4000-8000-000000000000';
-    const missingResult = text(await run('qq_main__send_group_msg', { group_id: 100, message: [{ type: 'image', data: { file: missing } }] }));
+    const missingResult = text(await run('chat_main__send_message', { group_id: 100, message: [{ type: 'image', data: { file: missing } }] }));
     assert.equal(missingResult.outcome.status, 'failed');
     assert.match(String(missingResult.outcome.result?.message ?? ''), /does not exist/);
     assert.equal(sent.length, 2);
@@ -293,21 +293,21 @@ test('imagen supports referencing gallery drawings and plugin event images, reco
     f.store.claim(20);
 
     // Create an incoming event whose image comes from a platform adapter (like Telegram)
-    const chatEvent = f.store.receive(qqEvent({ key: 'tg:photo:1', kind: 'message', at: Date.now(), text: 'Look at this background', payload: { message: [] } }, f.store))!;
-    pluginEventId = chatEvent.id;
+    const photo = f.store.receive(chatEvent({ key: 'tg:photo:1', kind: 'message', at: Date.now(), text: 'Look at this background', payload: { message: [] } }, f.store))!;
+    pluginEventId = photo.id;
     f.brain.thought.triggers = new Set(['e:ask']);
 
     // Reference both the gallery work and the platform event image (using short #xxxxxxxx ref) with transparent_background
     const editStarted = text(await run('imagen', {
       prompt: 'Put the character from Image 1 into the lighting of Image 2 as a sticker',
-      images: [{ drawingId: baseStarted.drawingId }, { event: eventRef(chatEvent.id), index: 0 }],
+      images: [{ drawingId: baseStarted.drawingId }, { event: eventRef(photo.id), index: 0 }],
       transparent_background: true,
     }));
     assert.equal(editStarted.status, 'drawing');
     assert.equal(editStarted.referenceCount, 2);
     assert.equal(editStarted.transparentBackground, true);
     // Referenced event is added to the thought's sources
-    assert.ok(f.brain.thought.sources.has(chatEvent.id));
+    assert.ok(f.brain.thought.sources.has(photo.id));
 
     await paint.waitCall(1);
     assert.equal(paint.options[1]?.transparentBackground, true);
@@ -323,16 +323,16 @@ test('imagen supports referencing gallery drawings and plugin event images, reco
     const observation = f.store.claim(20)!;
     const event = observation.events.find(e => isDrawingEvent(e.kind))!;
     const data = parseDrawingEvent(event)!;
-    const expectedRefs = [{ drawingId: baseStarted.drawingId }, { eventId: chatEvent.id, index: 0 }];
+    const expectedRefs = [{ drawingId: baseStarted.drawingId }, { eventId: photo.id, index: 0 }];
     assert.deepEqual(data.references, expectedRefs);
     assert.equal(data.transparentBackground, true);
-    assert.deepEqual(data.sources, ['e:ask', chatEvent.id]);
-    assert.match(event.text, new RegExp(`Referenced images: Image 1: ${baseStarted.drawingId}; Image 2: image 0 from ${eventRef(chatEvent.id)}`));
+    assert.deepEqual(data.sources, ['e:ask', photo.id]);
+    assert.match(event.text, new RegExp(`Referenced images: Image 1: ${baseStarted.drawingId}; Image 2: image 0 from ${eventRef(photo.id)}`));
 
     const saved = new DrawingLibrary(f.store.db, dir).get(editStarted.drawingId)!;
     assert.deepEqual(saved.references, expectedRefs);
     assert.equal(saved.transparentBackground, true);
-    assert.ok(saved.sources.some(source => source.id === chatEvent.id));
+    assert.ok(saved.sources.some(source => source.id === photo.id));
 
     // Empty images array behaves like text-to-image (no options passed)
     const emptyStarted = text(await run('imagen', { prompt: 'A fresh sketch', images: [] }));
@@ -363,8 +363,8 @@ test('imagen preserves App-supplied message and tool-result image URLs', { timeo
   try {
     const qqImgUrl = `http://m.qpic.cn:${address.port}/psc?/CHAT_IMG!/b&ek=1&t=8`;
     const qzoneUrl = `http://m.qpic.cn:${address.port}/psc?/QZONE_IMG!/c&ek=1&t=8`;
-    const msgEvent = f.store.receive(qqEvent({ key: 'qq:msg:img', kind: 'message', at: Date.now(), text: '[image]', payload: { message: [{ type: 'image', data: { url: qqImgUrl } }] } }, f.store))!;
-    const feedEvent = f.store.receive(qqEvent({ key: 'tool:qzone', kind: 'adapter:qq_main:get_qzone_public_feeds', at: Date.now(), text: '{}', payload: { result: { html: `<img src="${qzoneUrl.replaceAll('&', '&amp;')}">` } } }, f.store), true)!;
+    const msgEvent = f.store.receive(chatEvent({ key: 'chat:msg:img', kind: 'message', at: Date.now(), text: '[image]', payload: { message: [{ type: 'image', data: { url: qqImgUrl } }] } }, f.store))!;
+    const feedEvent = f.store.receive(chatEvent({ key: 'tool:feed', kind: 'adapter:chat_main:read_feed', at: Date.now(), text: '{}', payload: { result: { html: `<img src="${qzoneUrl.replaceAll('&', '&amp;')}">` } } }, f.store), true)!;
 
     const started = text(await run('imagen', {
       prompt: 'Blend Image 1 and Image 2 into a postcard',
@@ -401,8 +401,8 @@ test('imagen rejects invalid references synchronously and reports background loa
   });
   const { f, paint, run, done, close } = setup(undefined, () => [brokenPlugin]);
   try {
-    const msgEvent = f.store.receive(qqEvent({ key: 'qq:msg:noimg', kind: 'message', at: Date.now(), text: 'hello', payload: { message: [{ type: 'text', data: { text: 'hello' } }] } }, f.store))!;
-    const brokenEvent = f.store.receive(qqEvent({ key: 'tg:broken', kind: 'message', at: Date.now(), text: 'photo', payload: { message: [] } }, f.store))!;
+    const msgEvent = f.store.receive(chatEvent({ key: 'chat:msg:noimg', kind: 'message', at: Date.now(), text: 'hello', payload: { message: [{ type: 'text', data: { text: 'hello' } }] } }, f.store))!;
+    const brokenEvent = f.store.receive(chatEvent({ key: 'tg:broken', kind: 'message', at: Date.now(), text: 'photo', payload: { message: [] } }, f.store))!;
     brokenEventId = brokenEvent.id;
 
     // A failed drawing event should also be rejected synchronously if referenced via { event, index: 0 }

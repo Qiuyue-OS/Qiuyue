@@ -751,7 +751,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.equal(safeQqBotAttachmentUrl('https://multimedia.nt.qq.com.cn/file.png'), 'https://multimedia.nt.qq.com.cn/file.png');
   assert.equal(safeQqBotAttachmentUrl('https://evil.example.com/file.png'), undefined);
 
-  // --- M10 & M1 & R2-07: legacy Bot auth mode, no 401 retry on fixed credentials, secret redaction in REST & OAuth error receipts ---
+  // --- legacy Bot auth mode, no 401 retry on fixed credentials, secret redaction in REST & OAuth error receipts ---
   const oauthRedactionMgr = new QqBotTokenManager({
     appId: APP_ID,
     secret: 'oauth_secret_xyz',
@@ -1042,7 +1042,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     timestamp: new Date(clock + 3000).toISOString(),
   }, 5);
 
-  // M5 & R2-04 & M7 & M9: GROUP_MESSAGE_CREATE with is_you=true vs another bot (bot=true, is_you=false) + mixed attachments
+  // GROUP_MESSAGE_CREATE with is_you=true vs another bot (bot=true, is_you=false) + mixed attachments
   mock.dispatch('GROUP_MESSAGE_CREATE', {
     id: 'grp_other_bot',
     group_openid: 'GRP_1',
@@ -1081,7 +1081,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.equal(memberRemEv.at, clock + 2500, 'GUILD_MEMBER_REMOVE must use event timestamp, not 2024 joined_at');
   const interEv = allEvents.find(e => e.kind === 'notice:interaction')!;
   assert.ok(interEv && interEv.text.includes('inter_42'));
-  // R2-02: observe-only policy suppresses notice:interaction from waking while keeping it in conversation history
+  // observe-only policy suppresses notice:interaction from waking while keeping it in conversation history
   store.applyPolicies(cfg.policies);
   const pendingAfterPolicy = store.claim(50);
   assert.ok(!(pendingAfterPolicy?.events ?? []).some(e => e.id === interEv.id), 'observe-only interaction must not wake agent');
@@ -1138,7 +1138,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   assert.equal(grpMsgs[1].msg_id, 'grp_newer');
   assert.equal(grpMsgs[1].msg_seq, 2);
 
-  // R2-06: duplicate explicit msg_seq on a media_ref send must fail BEFORE any /files upload HTTP call!
+  // duplicate explicit msg_seq on a media_ref send must fail BEFORE any /files upload HTTP call!
   const uploadsBeforeDupMedia = mock.requests.filter(r => r.path === '/v2/groups/GRP_1/files').length;
   const dupMediaSeqRes = await run('qqbot_sec__sendGroupMessage', {
     group_openid: 'GRP_1',
@@ -1152,7 +1152,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
     'duplicate msg_seq on media_ref must not upload media bytes',
   );
 
-  // R2-05: 205 distinct replyable messages within 1s must not evict active msg_seq counter for the 1st message
+  // 205 distinct replyable messages within 1s must not evict active msg_seq counter for the 1st message
   for (let i = 0; i < 205; i++) {
     const r = await run('qqbot_sec__sendGroupMessage', { group_openid: 'GRP_1', content: `bulk ${i}`, msg_id: `bulk_msg_${i}` });
     assert.equal(r.outcome.status, 'success');
@@ -1233,7 +1233,7 @@ test('QQ Bot security & protocol regression suite: media path restriction, JPEG 
   const okAnnounceRec = store.actionById(okAnnounce.outcome.id);
   assert.equal(okAnnounceRec?.conversation, conversationRef({ platform: 'qqbot', accountId: APP_ID }, 'channel', 'CH_ALLOWED'));
 
-  // R2-09: multi-account ChatRecordFormatter matches its own accountId regardless of registration order
+  // multi-account ChatRecordFormatter matches its own accountId regardless of registration order
   const fmtA = createQqBotChatRecordFormatter(mock.baseUrl, () => ['111111', 'bot_A'], '111111');
   const fmtB = createQqBotChatRecordFormatter(mock.baseUrl, () => ['222222', 'bot_B'], '222222');
   const convB = conversationRef({ platform: 'qqbot', accountId: '222222' }, 'channel', 'CH_MULTI');
@@ -1289,13 +1289,13 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
       receivedFrames.push({ idx, frame });
       if (frame.op === 2) {
         if (idx === 1) {
-          // R2-08: Initial 4004 before first READY -> must refresh OAuth token and retry startup cleanly!
+          // Initial 4004 before first READY -> must refresh OAuth token and retry startup cleanly!
           ws.close(4004, 'initial stale token');
           return;
         }
         ws.send(JSON.stringify({ op: 0, s: 1, t: 'READY', d: { session_id: `sess_${idx}`, user: { id: 'bot1' } } }));
         if (idx === 2) {
-          // R2-01: Send OK s=2, then THROW s=3, then OK s=4 on same socket -> client must abort socket on s=3 and RESUME from s=2 (never skipping s=3!)
+          // Send OK s=2, then THROW s=3, then OK s=4 on same socket -> client must abort socket on s=3 and RESUME from s=2 (never skipping s=3!)
           ws.send(JSON.stringify({ op: 0, s: 2, t: 'OK_EVENT', d: {} }));
           ws.send(JSON.stringify({ op: 0, s: 3, t: 'THROW_EVENT', d: {} }));
           ws.send(JSON.stringify({ op: 0, s: 4, t: 'OK_AFTER_THROW', d: {} }));
@@ -1343,7 +1343,7 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
       acceptedEvents.push(eventName);
     },
     onLog: () => {
-      // R3-01: simulate SQLite log failure coinciding with dispatch failure; must never crash or prevent resume!
+      // simulate SQLite log failure coinciding with dispatch failure; must never crash or prevent resume!
       if (logThrows) throw new Error('SQLITE_FULL in logger');
     },
     onFatalClose: code => {
@@ -1380,7 +1380,7 @@ test('QQ Bot Gateway recovers from initial & post-READY 4004/4006/4009, enforces
 });
 
 test('QQ Bot voice send prepares reply mode once before upload and does not adopt messages arriving mid-upload', async t => {
-  // R3-02: Voice capability reserves reply mode ONCE before upload — an incoming message during upload does NOT hijack an initially proactive voice send
+  // Voice capability reserves reply mode ONCE before upload — an incoming message during upload does NOT hijack an initially proactive voice send
   let voiceUploadArrived: (() => void) | undefined;
   let releaseVoiceUpload: (() => void) | undefined;
   const slowUploadMock = await createMockQqBotServer(t);

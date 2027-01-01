@@ -1,4 +1,4 @@
-import { beginAction } from '../helpers/runtime.js';
+import { beginAction, config, createTools, deferred, dropEvents, event, textMsg } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
@@ -14,12 +14,10 @@ import { Credentials, createRedactionSecretSource, redactionSecrets } from '../.
 import { controlEndpoint } from '../../src/platform-io.js';
 import { Store } from '../../src/store.js';
 import { PiBrain } from '../../src/brain.js';
-import { createTools } from '../helpers/runtime.js';
 
 import { callControl, handleControl, serveControl, type ControlRequest } from '../../src/control.js';
 import { followDisplay } from '../../src/display-client.js';
 import { DisplayModel } from '../../src/tui.js';
-import { config, deferred, dropEvents, event, textMsg } from '../helpers/runtime.js';
 
 export async function waitFor(predicate: () => boolean, message = 'condition', ms = 2500) {
   const deadline = Date.now() + ms;
@@ -37,7 +35,7 @@ test('display notices describe committed records only, and broken observers cann
     assert.equal(store.pending(), 0);
     store.subscribe(() => { throw new Error('viewer failure'); });
     const source = event(store, 'committed');
-    const attempt = beginAction(store, 'action:1', "qq_main__send_group_msg", { message: 'committed' }, [source.id]);
+    const attempt = beginAction(store, 'action:1', "chat_main__send_message", { message: 'committed' }, [source.id]);
     store.finishAction(attempt.action.id, 'unknown', { reason: 'receipt lost' });
     assert.equal(store.actionById(attempt.action.id)?.status, 'unknown');
     const item = monitor.snapshot().items.find(item => item.id === attempt.action.id);
@@ -59,7 +57,7 @@ test('real Pi deltas, queued steering and tool execution appear live while unkno
   const source = event(store, 'First message');
   const batch = store.claim(10)!;
   faux.setResponses([
-    answer([fauxThinking('private-thought-never-publish'), fauxText('This is public text appearing one character at a time.'), fauxToolCall("qq_main__send_group_msg", { group_id: 100, message: textMsg('Hello') })]),
+    answer([fauxThinking('private-thought-never-publish'), fauxText('This is public text appearing one character at a time.'), fauxToolCall("chat_main__send_message", { group_id: 100, message: textMsg('Hello') })]),
     answer('Stay quiet'),
   ]);
   const running = brain.run(batch);
@@ -69,7 +67,7 @@ test('real Pi deltas, queued steering and tool execution appear live while unkno
     await entered.promise;
     assert.ok(monitor.snapshot().items.some(item => item.type === 'tool' && item.state === 'running'));
     const busy = monitor.snapshot().status.busy!;
-    assert.equal(busy.stage, 'tool'); assert.equal(busy.tool, 'qq_main__send_group_msg');
+    assert.equal(busy.stage, 'tool'); assert.equal(busy.tool, 'chat_main__send_message');
     assert.equal(busy.requestCount, 1); assert.ok(busy.lastOutputAt! >= busy.requestStartedAt!);
     assert.ok(busy.outputChunks! > 0);
     const stages = packets.flatMap(packet => packet.type === 'event' && packet.change.type === 'status' && packet.change.status.busy ? [packet.change.status.busy.stage] : []);
@@ -97,7 +95,7 @@ test('real Pi deltas, queued steering and tool execution appear live while unkno
   } finally { release.resolve(); await running.catch(() => {}); monitor.close(); store.close(); }
 });
 
-test('request timing and output activity are independent of the run, tools, and QQ traffic', t => {
+test('request timing and output activity are independent of the run, tools, and chat traffic', t => {
   t.mock.timers.enable({ apis: ['Date'], now: 100_000 });
   const store = new Store(':memory:'); const monitor = new Monitor(config(), store);
   try {
@@ -114,7 +112,7 @@ test('request timing and output activity are independent of the run, tools, and 
     assert.equal(busy.lastOutputAt, 103_000); assert.equal(busy.outputChunks, 1);
     assert.equal(busy.requestStartedAt, 101_000);
     assert.ok(!JSON.stringify(monitor.snapshot()).includes('do-not-expose-this-reasoning'));
-    t.mock.timers.tick(5000); event(store, 'New QQ traffic'); store.log('connection_opened', {});
+    t.mock.timers.tick(5000); event(store, 'New chat traffic'); store.log('connection_opened', {});
     assert.equal(monitor.snapshot().status.busy!.lastOutputAt, 103_000);
     monitor.agentEvent({ type: 'tool_execution_start', toolCallId: 'read', toolName: 'read_event', args: {} });
     t.mock.timers.tick(800);
@@ -270,7 +268,7 @@ test('display projection strips credentials, reasoning, images and terminal cont
   const store = new Store(':memory:'); const monitor = new Monitor(cfg, store);
   try {
     event(store, 'hello\x1b]52;c;malicious\x07\x1b[2J test-display-secret');
-    const attempt = beginAction(store, 'private', "qq_main__get_credentials", { access_token: 'other-credential', message: 'test-display-secret' }, []);
+    const attempt = beginAction(store, 'private', "chat_main__get_credentials", { access_token: 'other-credential', message: 'test-display-secret' }, []);
     store.finishAction(attempt.action.id, 'success', { cookie: 'cookie-value' });
     monitor.startRun('run:test', { batchId: 'batch:test', events: [] });
     monitor.agentEvent({ type: 'tool_execution_update', toolCallId: 't:0', toolName: 'partial', args: {}, partialResult: { content: [{ type: 'text', text: 'Public progress' }], details: { private: 'tool-private-data' } } });

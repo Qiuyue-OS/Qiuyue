@@ -84,7 +84,7 @@ test('near-full development budgets include title-only impressions and clear whe
   write('habit', 'global', 100);
   write('practice', 'global', 78);
   write('practice', group, 200);
-  write('impression', 'person:qq:user:999', 200);
+  write('impression', 'person:chat:user:999', 200);
   const snapshot = (scopeChars: number) => buildRuntimeSnapshot({
     config: { ...cfg, development: { ...cfg.development, scopeChars, personChars: 100, entryChars: 100 } },
     store, observations: [source],
@@ -211,7 +211,7 @@ test('a review gets concise combined memory errors before retrying a valid write
   const f = fixture();
   try {
     const source = event(f.store);
-    const invalid = { title: 'Someone', content: 'PRIVATE_BODY_'.repeat(1000), importance: 5, scope: 'person:qq:user:7', sources: ['#00000000', '#ffffffff'] };
+    const invalid = { title: 'Someone', content: 'PRIVATE_BODY_'.repeat(1000), importance: 5, scope: 'person:chat:user:7', sources: ['#00000000', '#ffffffff'] };
     f.reviewFaux.setResponses([
       answer(call('remember', invalid)),
       context => {
@@ -229,12 +229,12 @@ test('a review gets concise combined memory errors before retrying a valid write
         assert.equal(result.isError, true);
         assert.match(text, /601/); assert.match(text, /at most 200 characters/);
         assert.match(text, /#00000000/); assert.match(text, /#ffffffff/);
-        assert.equal(f.store.development(['person:qq:user:7']).length, 0);
-        return answer(call('remember', { kind: 'impression', title: 'Someone', content: 'Said hello', importance: 5, scope: 'person:qq:user:7', sources: [source.id], supersedes: null, subjects: null, fictional: null }));
+        assert.equal(f.store.development(['person:chat:user:7']).length, 0);
+        return answer(call('remember', { kind: 'impression', title: 'Someone', content: 'Said hello', importance: 5, scope: 'person:chat:user:7', sources: [source.id], supersedes: null, subjects: null, fictional: null }));
       },
       context => {
         assert.equal(results(context.messages).at(-1)!.isError, false);
-        assert.equal(f.store.development(['person:qq:user:7']).length, 1);
+        assert.equal(f.store.development(['person:chat:user:7']).length, 1);
         return answer('Reviewed');
       },
     ]);
@@ -264,7 +264,7 @@ test('memory budgets count Unicode code points consistently before and after sto
     f.cfg.development.personChars = 40; f.cfg.development.scopeChars = 40; f.restart();
     const source = event(f.store);
     const remember = f.reviewTools.current().find(tool => tool.name === 'remember')!;
-    const args = { kind: 'impression' as const, title: 'P7', content: '🙂'.repeat(40), importance: 5, scope: 'person:qq:user:7', sources: [source.id] };
+    const args = { kind: 'impression' as const, title: 'P7', content: '🙂'.repeat(40), importance: 5, scope: 'person:chat:user:7', sources: [source.id] };
     await remember.prepareArguments!(args);
     const impression = f.store.writeMemory(args, false, f.cfg.development);
     assert.deepEqual(f.store.inspectMemoryWrite({ ...args, supersedes: impression.id }, f.cfg.development).problems, []);

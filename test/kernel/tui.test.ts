@@ -1,7 +1,5 @@
-import { beginAction } from '../helpers/runtime.js';
-import { MOCK_QQ_MANIFEST } from '../helpers/mock-qq-app.js';
+import { beginAction, chatEvent, config, createTools, deferred, event, textMsg } from '../helpers/runtime.js';
 import type { DisplayProjector } from '../../src/app-sdk.js';
-import { qqEvent } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,7 +8,6 @@ import { join } from 'node:path';
 import { visibleWidth, type Terminal, type ProgramStatus } from '@earendil-works/pi-tui';
 import { createModels, fauxProvider, fauxAssistantMessage as answer, fauxToolCall } from '@earendil-works/pi-ai';
 import { PiBrain } from '../../src/brain.js';
-import { createTools } from '../helpers/runtime.js';
 
 import { Store } from '../../src/store.js';
 import { Monitor, plainText, type DisplayItem } from '../../src/monitor.js';
@@ -18,7 +15,6 @@ import { callControl, handleControl, serveControl } from '../../src/control.js';
 import { ActivityLine, createTui, DisplayModel, Timeline } from '../../src/tui.js';
 import { loadUiLanguage } from '../../src/ui-language.js';
 import { CommandInput } from '../../src/tui-commands.js';
-import { config, deferred, event, textMsg } from '../helpers/runtime.js';
 
 async function waitFor(predicate: () => boolean, message: string) {
   const deadline = Date.now() + 2500;
@@ -47,7 +43,7 @@ test('timeline renders Chinese, emoji and markdown at narrow widths, and filters
   try {
     event(store, '这是中文与 emoji 🌙\n第二行消息');
     store.log('thought_error', { message: 'Connection error' });
-    const attempt = beginAction(store, 'unknown', "qq_main__send_group_msg", { group_id: 100, message: 'A message' }, []);
+    const attempt = beginAction(store, 'unknown', "chat_main__send_message", { group_id: 100, message: 'A message' }, []);
     store.finishAction(attempt.action.id, 'unknown', { reason: 'No receipt' });
     const model = new DisplayModel(); model.apply(monitor.snapshot());
     const timeline = new Timeline(model);
@@ -70,7 +66,7 @@ test('timeline renders Chinese, emoji and markdown at narrow widths, and filters
 // The running App owns the native segment layout and operation names.
 function chatMonitor(store: Store, cfg = config()) {
   const projector: DisplayProjector = {
-    platform: 'qq',
+    platform: 'chat',
     projectAction(action) {
       const parts = action.args.message;
       if (!Array.isArray(parts)) return;
@@ -80,31 +76,31 @@ function chatMonitor(store: Store, cfg = config()) {
   };
   return new Monitor(cfg, store, 2000, undefined, {
     projectors: () => [projector],
-    operationLabel: name => MOCK_QQ_MANIFEST.management?.operations?.[name.split('__').at(-1)!],
+    operationLabel: name => name.endsWith('send_message') ? { en: 'Send group message', zh: '发送群消息' } : undefined,
   });
 }
 
 test('completed conversations keep received and sent content visible while tool and model details stay folded', () => {
   const store = new Store(':memory:'); const monitor = chatMonitor(store);
   try {
-    const source = store.receive(qqEvent({ key: 'conversation', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: '今晚还练琴吗？', payload: { sender: { nickname: '阿岚' } } }, store))!;
+    const source = store.receive(chatEvent({ key: 'conversation', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: '今晚还练琴吗？', payload: { sender: { nickname: '阿岚' } } }, store))!;
     const batch = store.claim(10)!; monitor.startRun('conversation', batch);
-    monitor.agentEvent({ type: 'tool_execution_start', toolCallId: 'send', toolName: 'send_group_msg', args: {} });
-    const attempt = beginAction(store, 'send:conversation', "qq_main__send_group_msg", { group_id: 100, message: [{ type: 'text', data: { text: '练呀，今天练后半段。' } }, { type: 'image', data: { file: 'image-file' } }] }, [source.id]);
+    monitor.agentEvent({ type: 'tool_execution_start', toolCallId: 'send', toolName: 'send_message', args: {} });
+    const attempt = beginAction(store, 'send:conversation', "chat_main__send_message", { group_id: 100, message: [{ type: 'text', data: { text: '练呀，今天练后半段。' } }, { type: 'image', data: { file: 'image-file' } }] }, [source.id]);
     store.finishAction(attempt.action.id, 'success', { message_id: 9 });
-    monitor.agentEvent({ type: 'tool_execution_end', toolCallId: 'send', toolName: 'send_group_msg', isError: false, result: { content: [{ type: 'text', text: 'RAW_TOOL_RESULT' }] } });
+    monitor.agentEvent({ type: 'tool_execution_end', toolCallId: 'send', toolName: 'send_message', isError: false, result: { content: [{ type: 'text', text: 'RAW_TOOL_RESULT' }] } });
     monitor.agentEvent({ type: 'message_end', message: answer('MODEL_TEXT_NOT_SENT') });
     store.acknowledge(batch.batchId); monitor.endRun();
     const model = new DisplayModel(); model.apply(monitor.snapshot());
     const timeline = new Timeline(model);
     const text = () => timeline.render(80).map(plainText).join('\n');
-    assert.match(text(), /qq:900:group:100 \/ 阿岚/);
+    assert.match(text(), /chat:900:group:100 \/ 阿岚/);
     assert.match(text(), /今晚还练琴吗？/);
-    assert.match(text(), /Digital Life → qq:900:group:100.*Sent/);
+    assert.match(text(), /Digital Life → chat:900:group:100.*Sent/);
     assert.match(text(), /练呀，今天练后半段。\[Image\]/);
     assert.ok(!text().includes('RAW_TOOL_RESULT'));
     assert.ok(!text().includes('MODEL_TEXT_NOT_SENT'));
-    assert.equal(model.items.get(attempt.action.id)?.actionKind, 'qq_main__send_group_msg');
+    assert.equal(model.items.get(attempt.action.id)?.actionKind, 'chat_main__send_message');
     model.toggle('run:conversation');
     assert.match(text(), /Model output · not sent to a conversation/);
     const output = [...model.items.values()].find(item => item.type === 'assistant')!;
@@ -112,11 +108,11 @@ test('completed conversations keep received and sent content visible while tool 
     model.expanded.clear(); assert.match(text(), /练呀，今天练后半段。/);
     // Configured resident display name replaces the neutral fallback on outgoing actions.
     model.identityName = 'Lin Cheng';
-    assert.match(text(), /Lin Cheng → qq:900:group:100.*Sent/);
+    assert.match(text(), /Lin Cheng → chat:900:group:100.*Sent/);
     model.identityName = undefined;
     // Reconstructing history after a daemon restart still uses the confirmed action, not tool output.
     const restarted = chatMonitor(store);
-    try { model.apply(restarted.snapshot()); assert.match(text(), /Digital Life → qq:900:group:100.*Sent/); assert.match(text(), /练呀，今天练后半段。/); }
+    try { model.apply(restarted.snapshot()); assert.match(text(), /Digital Life → chat:900:group:100.*Sent/); assert.match(text(), /练呀，今天练后半段。/); }
     finally { restarted.close(); }
   } finally { monitor.close(); store.close(); }
 });
@@ -124,9 +120,9 @@ test('completed conversations keep received and sent content visible while tool 
 test('action outcomes remain distinct on narrow terminals and tool completion never implies delivery', () => {
   for (const [state, label] of [['pending', 'Waiting for remote receipt'], ['success', 'Sent'], ['failed', 'Failed'], ['unknown', 'Unknown']] as const) {
     const model = new DisplayModel();
-    const item: DisplayItem = { id: 'action', type: 'action', actionKind: 'send_group_msg', at: Date.now(), title: 'Action · send_group_msg', state, source: 'Group 12345678901234567890', message: { direction: 'outgoing', parts: [{ kind: 'text', text: '中文 🌙\nsecond line' }] }, text: JSON.stringify({ message: '中文 🌙\nsecond line' }) };
+    const item: DisplayItem = { id: 'action', type: 'action', actionKind: 'send_message', at: Date.now(), title: 'Action · send_message', state, source: 'Group 12345678901234567890', message: { direction: 'outgoing', parts: [{ kind: 'text', text: '中文 🌙\nsecond line' }] }, text: JSON.stringify({ message: '中文 🌙\nsecond line' }) };
     model.items.set(item.id, item);
-    model.items.set('tool', { id: 'tool', type: 'tool', at: item.at, title: 'send_group_msg', state: 'done', text: '{}' });
+    model.items.set('tool', { id: 'tool', type: 'tool', at: item.at, title: 'send_message', state: 'done', text: '{}' });
     for (const width of [1, 12, 30, 80, 120]) {
       const lines = new Timeline(model).render(width);
       assert.ok(lines.every(line => visibleWidth(line) <= width), `${state}, ${width}`);
@@ -143,8 +139,8 @@ test('history without run metadata keeps conversations visible and groups techni
   const items: DisplayItem[] = [
     { id: 'incoming', at, type: 'environment', title: 'Recorded · Group 100 · Friend', state: 'processed', text: 'INCOMING_HISTORY' },
     { id: 'tool', at, type: 'tool', title: 'recall', state: 'done', text: '{"query":"TECHNICAL_QUERY"}' },
-    { id: 'action', at, type: 'action', actionKind: 'send_group_msg', title: 'Action · send_group_msg', state: 'success', text: '{"group_id":100,"message":"SENT_HISTORY"}' },
-    { id: 'model', at, type: 'assistant', title: 'Model output · not sent to QQ', state: 'done', text: 'UNSENT_MODEL_TEXT' },
+    { id: 'action', at, type: 'action', actionKind: 'send_message', title: 'Action · send_message', state: 'success', text: '{"group_id":100,"message":"SENT_HISTORY"}' },
+    { id: 'model', at, type: 'assistant', title: 'Model output · not sent to chat', state: 'done', text: 'UNSENT_MODEL_TEXT' },
     { id: 'error', at, type: 'tool', title: 'failed_tool', state: 'error', text: '{}' },
   ];
   for (const item of items) model.items.set(item.id, item);
@@ -153,7 +149,7 @@ test('history without run metadata keeps conversations visible and groups techni
   assert.match(text(), /2 historical tool \/ model records/); assert.match(text(), /failed_tool/);
   assert.ok(!text().includes('TECHNICAL_QUERY')); assert.ok(!text().includes('UNSENT_MODEL_TEXT'));
   model.toggle('display:history-details'); assert.match(text(), /TECHNICAL_QUERY/);
-  assert.match(text(), /Model output · not sent to QQ/); assert.ok(!text().includes('UNSENT_MODEL_TEXT'));
+  assert.match(text(), /Model output · not sent to chat/); assert.ok(!text().includes('UNSENT_MODEL_TEXT'));
   model.toggle('model'); assert.match(text(), /UNSENT_MODEL_TEXT/);
 });
 
@@ -184,7 +180,7 @@ test('conversation view keeps triggers, queued observations, tool details and un
   const tools = createTools(cfg, store, { execute: async () => { entered.resolve(); await release.promise; throw new Error('receipt-unknown'); } }, () => brain.thought);
   brain = new PiBrain(cfg, store, tools, { model: faux.getModel(), stream: models.streamSimple.bind(models) }, monitor);
   event(store, 'TRIGGER_CONTENT 中文 🌙');
-  faux.setResponses([answer([fauxToolCall("qq_main__send_group_msg", { group_id: 100, message: textMsg('VISIBLE_MESSAGE_BODY') })]), answer('MODEL_OUTPUT_NOT_SENT')]);
+  faux.setResponses([answer([fauxToolCall("chat_main__send_message", { group_id: 100, message: textMsg('VISIBLE_MESSAGE_BODY') })]), answer('MODEL_OUTPUT_NOT_SENT')]);
   const running = brain.run(store.claim(10)!);
   try {
     await entered.promise;
@@ -195,7 +191,7 @@ test('conversation view keeps triggers, queued observations, tool details and un
     const timeline = new Timeline(model);
     const text = () => timeline.render(160).map(plainText).join('\n');
     let rendered = text();
-    assert.match(rendered, /qq:900:group:100.*\n.*TRIGGER_CONTENT/);
+    assert.match(rendered, /chat:900:group:100.*\n.*TRIGGER_CONTENT/);
     assert.match(rendered, /Waiting for remote receipt/);
     assert.equal(rendered.split('VISIBLE_MESSAGE_BODY').length - 1, 1);
     assert.match(rendered, /1 received · not yet included in the model/);
@@ -210,13 +206,13 @@ test('conversation view keeps triggers, queued observations, tool details and un
     release.resolve(); await running; model.apply(monitor.snapshot());
     rendered = text();
     assert.match(rendered, /1 unknown/);
-    assert.match(rendered, /Digital Life → qq:900:group:100.*Unknown/);
+    assert.match(rendered, /Digital Life → chat:900:group:100.*Unknown/);
     assert.match(rendered, /VISIBLE_MESSAGE_BODY/);
     assert.ok(!rendered.includes('MODEL_OUTPUT_NOT_SENT'));
     assert.ok(!rendered.includes('"group_id"'));
     const run = [...model.items.values()].find(item => item.type === 'run')!;
     model.toggle(run.id); rendered = text();
-    assert.match(rendered, /qq:900:group:200.*\n.*WAITING_CONTENT/);
+    assert.match(rendered, /chat:900:group:200.*\n.*WAITING_CONTENT/);
     assert.match(rendered, /Unknown/); assert.ok(!rendered.includes('not yet included in the model'));
     model.showDetails = true; rendered = text();
     assert.match(rendered, /SYSTEM_DETAILS_ONLY/); assert.match(rendered, /"group_id"/);
@@ -378,8 +374,8 @@ test('interface language defaults to English and supports Chinese for monitoring
   try {
     event(store, 'shared event');
     for (const [language, phase, title, note, state] of [
-      ['en', 'Idle', 'Received · qq:900:group:100', 'Use /help', 'Waiting for observation'],
-      ['zh', '空闲', '收到 · qq:900:group:100', '/help 查看命令', '等待观察'],
+      ['en', 'Idle', 'Received · chat:900:group:100', 'Use /help', 'Waiting for observation'],
+      ['zh', '空闲', '收到 · chat:900:group:100', '/help 查看命令', '等待观察'],
     ]) {
       writeFileSync(path, JSON.stringify({ uiLanguage: language })); loadUiLanguage(path);
       const monitor = new Monitor(config(), store);

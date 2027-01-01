@@ -428,7 +428,7 @@ test('a background action started while a tool awaits delivery does not change t
   const entered = deferred(), delivered = deferred();
   const f = fixture({ execute: async () => { entered.resolve(); await delivered.promise; return { message_id: 42 }; } });
   const source = event(f.store);
-  f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Hello') })), answer('')]);
+  f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Hello') })), answer('')]);
   const work = f.brain.run(f.store.claim(10)!);
   try {
     await Promise.race([entered.promise, work]);
@@ -439,7 +439,7 @@ test('a background action started while a tool awaits delivery does not change t
     await work;
     const settled = f.store.logs().find(log => log.kind === 'thought_xray')!.data as { outcome: string; actionKinds: string[] };
     assert.equal(settled.outcome, 'acted');
-    assert.deepEqual(settled.actionKinds, ['qq_main__send_group_msg']);
+    assert.deepEqual(settled.actionKinds, ['chat_main__send_message']);
   } finally { delivered.resolve(); await work.catch(() => {}); f.store.close(); }
 });
 
@@ -450,7 +450,7 @@ test('a lost action receipt stays unknown, without exposing transport errors or 
     // The second thought gets a reused receipt, with no new ledger notification.
     for (const text of ['Hello', 'Did you send it?']) {
       event(f.store, text);
-      f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('outgoing') })), answer('')]);
+      f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('outgoing') })), answer('')]);
       await f.brain.run(f.store.claim(10)!);
     }
     assert.equal(attempts, 1);

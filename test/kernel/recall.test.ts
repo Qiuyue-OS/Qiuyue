@@ -1,4 +1,4 @@
-import { qqEvent } from '../helpers/runtime.js';
+import { chatEvent, deferred, event, fixture } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxToolCall as call, type Message } from '@earendil-works/pi-ai';
@@ -8,7 +8,6 @@ import { EmbeddingClient, SemanticRecall, adaptiveThreshold, contextBoost, memor
 import type { Embedder } from '../../src/embedding.js';
 import type { EnvironmentEvent } from '../../src/domain.js';
 import { readHealthState } from '../../src/health.js';
-import { deferred, event, fixture } from '../helpers/runtime.js';
 import { topics, embeddingConfig } from '../helpers/embedding-helpers.js';
 
 const updates = (messages: Message[]) => messages.flatMap(message => message.role === 'user' && typeof message.content === 'string' && message.content.startsWith('<runtime_data>')
@@ -27,7 +26,7 @@ test('memories are embedded line by line, and messages by their App reading with
 });
 
 test('what people say calls up the memory and line it is about, never development, their shared group alone, or her own messages', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const song = remember(store, '日记', '晚上的小记：\n1. 练夜曲的副歌又破音了，有点烦\n2. 群友们一直在聊新番，聊得很热闹');
   const lunch = remember(store, '午饭', '地铁请大家吃小笼包，说下次还请', 'experience');
   const habit = remember(store, '习惯', '有人提到夜曲时我会多说两句', 'habit');
@@ -40,7 +39,7 @@ test('what people say calls up the memory and line it is about, never developmen
     assert.deepEqual(new Set(vectorRows(store).map(([id]) => id)), new Set([song.id, lunch.id, habit.id]));
     assert.ok(embedder.calls.flat().includes('日记：1. 练夜曲的副歌又破音了，有点烦'));
     const asked = event(store, '秋月姐姐，昨天那首夜曲练得怎么样了');
-    const mine = store.receive(qqEvent({ key: 'mine', kind: 'message', at: Date.now(), text: '小笼包真好吃', groupId: 100, actorId: 900, payload: {} }, store))!;
+    const mine = store.receive(chatEvent({ key: 'mine', kind: 'message', at: Date.now(), text: '小笼包真好吃', groupId: 100, actorId: 900, payload: {} }, store))!;
     const chat = event(store, '今天随便聊聊');
     await recall.idle();
     assert.ok(embedder.calls.flat().includes('，昨天那首夜曲练得怎么样了'));
@@ -58,7 +57,7 @@ test('what people say calls up the memory and line it is about, never developmen
 });
 
 test('a correction replaces what is recalled, retirement keeps archived vectors, and a model switch rebuilds active ones', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const song = remember(store, '日记', '练夜曲的副歌又破音了，有点烦');
   const lunch = remember(store, '午饭', '地铁请大家吃小笼包，说下次还请');
   let recall = new SemanticRecall(embeddingConfig(), store, topics());
@@ -88,7 +87,7 @@ test('a correction replaces what is recalled, retirement keeps archived vectors,
 });
 
 test('an unreachable endpoint leaves thoughts without recall and logs once, and a rejected memory does not hold up the rest', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   let down = true;
   const embedder = topics('topics', texts => down ? new Error('connect ECONNREFUSED') : texts.some(text => text.includes('坏')) ? Object.assign(new Error('HTTP 400'), { status: 400 }) : undefined);
   const errors = () => store.logs(50).filter(log => log.kind === 'recall_error').map(log => log.data as { stage: string; memoryId?: string });
@@ -114,7 +113,7 @@ test('an unreachable endpoint leaves thoughts without recall and logs once, and 
 });
 
 test('a deliberate search finds memories by meaning and by exact words, earlier versions on request, and words alone when the endpoint is down', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   let down = false;
   const base = topics('topics', () => down ? new Error('connect ECONNREFUSED') : undefined);
   // Treat "肖邦演奏" as semantically aligned with "夜曲" despite zero shared lexical tokens.
@@ -136,7 +135,7 @@ test('a deliberate search finds memories by meaning and by exact words, earlier 
     const byMeaning = await recall.search('肖邦演奏', 8);
     assert.deepEqual(new Set(byMeaning.map(memory => memory.id)), new Set([song.id, habit.id]));
     assert.equal(byMeaning.find(memory => memory.id === song.id)?.matchedLine, '练夜曲的副歌又破音了，有点烦');
-    // Names and QQ numbers come from text search, with no matched line.
+    // Names and account IDs come from text search, with no matched line.
     for (const query of ['dixiatielu', '1397749594']) assert.deepEqual((await recall.search(query, 8)).map(memory => [memory.id, memory.matchedLine]), [[repo.id, undefined]]);
     // Found both ways ranks above what only one way finds first: song by meaning, and repo by its name, which its importance puts ahead in text search.
     const both = store.writeMemory({ kind: 'note', title: '伴奏', content: 'dixiatielu 给夜曲写了一段伴奏', importance: 2, sources: [event(store, 'accompaniment').id] }, false);
@@ -157,7 +156,7 @@ test('a deliberate search finds memories by meaning and by exact words, earlier 
 });
 
 test('the recall tool searches by meaning when embedding is on, and records what it found as sources', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const song = remember(store, '日记', '练夜曲的副歌又破音了，有点烦');
   const recall = new SemanticRecall(embeddingConfig(), store, topics());
   const f = fixture(undefined, store, recall);
@@ -179,7 +178,7 @@ test('the recall tool searches by meaning when embedding is on, and records what
 
 test('embedding dimensions separate cached vectors without changing the wire model, and health follows the active index', async () => {
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
   const lines = ['An evening rehearsal in the hall', 'A shelter from the rain next door', 'Two friends came along after work'];
   remember(store, 'Rehearsal', lines.join('\n'));
   const calls: number[] = [];
@@ -229,7 +228,7 @@ test('the embeddings client posts the model and texts and returns vectors in inp
 });
 
 test('a thought sees the memories its messages call up, with the matching line, instead of everything from the same group', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const song = remember(store, '日记', '晚上的小记：\n1. 练夜曲的副歌又破音了，有点烦\n2. 群友们一直在聊新番');
   remember(store, '午饭', '地铁请大家吃小笼包，说下次还请');
   const recall = new SemanticRecall(embeddingConfig(), store, topics());
@@ -246,7 +245,7 @@ test('a thought sees the memories its messages call up, with the matching line, 
 });
 
 test('what comes to mind is counted once a thought and its recall history survives retirement', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const song = remember(store, '日记', '练夜曲的副歌又破音了，有点烦');
   const lunch = remember(store, '午饭', '地铁请大家吃小笼包，说下次还请');
   const recall = new SemanticRecall(embeddingConfig(), store, topics());
@@ -286,7 +285,7 @@ test('adaptive threshold rescues strong low-baseline matches, suppresses high-ba
   assert.ok(high >= 0.67 && high <= 0.681, `expected high adaptive threshold, got ${high}`);
 
   // Spontaneous recall caps note/fiction to 1 slot so experiences are not crowded out.
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const note1 = remember(store, '日记一', '练夜曲副歌又卡壳了', 'note');
   const note2 = remember(store, '日记二', '今晚继续练夜曲副歌', 'note');
   const fiction = store.writeMemory({ kind: 'experience', fictional: true, title: '想象', content: '在月亮上练夜曲', importance: 6, sources: [] }, true);
@@ -306,14 +305,14 @@ test('adaptive threshold rescues strong low-baseline matches, suppresses high-ba
 });
 
 test('quoted messages enrich incoming recall queries, long messages are truncated, and a rejected message does not wipe its batch', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const song = remember(store, '经历', '练夜曲的副歌又破音了，有点烦', 'experience');
   const embedder = topics('topics', texts => texts.some(text => text.includes('BAD_INPUT')) ? Object.assign(new Error('HTTP 422'), { status: 422 }) : undefined);
   const recall = new SemanticRecall(embeddingConfig(), store, embedder);
   try {
     recall.start(); await recall.idle();
-    const original = store.receive(qqEvent({ key: 'q-orig', kind: 'message', at: Date.now(), text: '那首夜曲怎么样了', groupId: 100, actorId: 7, payload: { message_id: 777, message_type: 'group', message: [{ type: 'text', data: { text: '那首夜曲怎么样了' } }] } }, store))!;
-    const reply = store.receive(qqEvent({ key: 'q-reply', kind: 'message', at: Date.now() + 100, text: '[Quoted message 777]确实', groupId: 100, actorId: 8, payload: { message_id: 778, message_type: 'group', message: [{ type: 'reply', data: { id: '777' } }, { type: 'text', data: { text: '确实' } }] } }, store))!;
+    const original = store.receive(chatEvent({ key: 'q-orig', kind: 'message', at: Date.now(), text: '那首夜曲怎么样了', groupId: 100, actorId: 7, payload: { message_id: 777, message_type: 'group', message: [{ type: 'text', data: { text: '那首夜曲怎么样了' } }] } }, store))!;
+    const reply = store.receive(chatEvent({ key: 'q-reply', kind: 'message', at: Date.now() + 100, text: '[Quoted message 777]确实', groupId: 100, actorId: 8, payload: { message_id: 778, message_type: 'group', message: [{ type: 'reply', data: { id: '777' } }, { type: 'text', data: { text: '确实' } }] } }, store))!;
     await recall.idle();
     assert.ok(original.id);
     assert.deepEqual(recall.recall([reply]).map(item => item.memory.id), [song.id]);
@@ -334,7 +333,7 @@ test('quoted messages enrich incoming recall queries, long messages are truncate
 test('fading preserves high-importance and deliberate recall without strengthening repeated access', async () => {
   const DAY = 86_400_000;
   const now = Date.now();
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const embedder: Embedder = {
     model: 'fading-test',
     async embed(texts) {
@@ -356,7 +355,7 @@ test('fading preserves high-importance and deliberate recall without strengtheni
     store.db.prepare('INSERT INTO memory_recalls(memory_id,spontaneous,deliberate,last_at) VALUES (?,?,?,?)').run(recalled.id, 4, 2, now - 2 * DAY);
     recall.start(); await recall.idle();
     // Ask from a different group/actor so contextual boost is 0.
-    const query = store.receive(qqEvent({ key: 'fade-q', kind: 'message', at: now, text: '聊聊触发词吧', groupId: 100, actorId: 8, payload: {} }, store))!;
+    const query = store.receive(chatEvent({ key: 'fade-q', kind: 'message', at: now, text: '聊聊触发词吧', groupId: 100, actorId: 8, payload: {} }, store))!;
     await recall.idle();
     const got = recall.recall([query], now).map(item => item.memory.id);
     assert.ok(!got.includes(trivia.id), 'old low-importance trivia should recede from spontaneous recall');
@@ -371,14 +370,14 @@ test('fading preserves high-importance and deliberate recall without strengtheni
 });
 
 test('contextual boost gently prioritizes shared conversation and present/linked actors without isolating groups (ADR-0001)', async () => {
-  const ctx = { conversations: new Set(['qq:900:group:100']), actors: new Set(['qq:user:7', 'telegram:user:42']) };
+  const ctx = { conversations: new Set(['chat:900:group:100']), actors: new Set(['chat:user:7', 'telegram:user:42']) };
   assert.equal(contextBoost({ conversations: [], subjects: [] }, ctx), 0);
-  assert.equal(contextBoost({ conversations: ['qq:900:group:100'], subjects: [] }, ctx), 0.015);
+  assert.equal(contextBoost({ conversations: ['chat:900:group:100'], subjects: [] }, ctx), 0.015);
   assert.equal(contextBoost({ conversations: [], subjects: ['telegram:user:42'] }, ctx), 0.02);
-  assert.equal(contextBoost({ conversations: ['qq:900:group:100'], subjects: ['qq:user:7'] }, ctx), 0.03);
+  assert.equal(contextBoost({ conversations: ['chat:900:group:100'], subjects: ['chat:user:7'] }, ctx), 0.03);
 
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
-  store.linkPersons('qq:user:7', 'telegram:user:42');
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
+  store.linkPersons('chat:user:7', 'telegram:user:42');
   const embedder: Embedder = {
     model: 'ctx-test',
     async embed(texts) {
@@ -394,14 +393,14 @@ test('contextual boost gently prioritizes shared conversation and present/linked
   const cfg = embeddingConfig({ model: 'ctx-test', threshold: 0.65, limit: 2 });
   const recall = new SemanticRecall(cfg, store, embedder);
   try {
-    const srcOther = store.receive(qqEvent({ key: 'ctx-other', kind: 'message', at: Date.now(), text: '别群聊过', groupId: 200, actorId: 8, payload: {} }, store))!;
-    const srcSame = store.receive(qqEvent({ key: 'ctx-same', kind: 'message', at: Date.now(), text: '同群聊过', groupId: 100, actorId: 7, payload: {} }, store))!;
-    const shared = store.writeMemory({ kind: 'experience', title: '同人历史', content: '同人历史里提过一起喝拿铁的事', importance: 5, subjects: ['qq:user:7'], sources: [srcSame.id] }, false);
-    const nearOther = store.writeMemory({ kind: 'experience', title: '别群相近', content: '别群相近的话题里提过美式', importance: 5, subjects: ['qq:user:8'], sources: [srcOther.id] }, false);
-    const strongOther = store.writeMemory({ kind: 'experience', title: '远群强相关', content: '远群强相关的手冲咖啡体验记录', importance: 5, subjects: ['qq:user:8'], sources: [srcOther.id] }, false);
-    const unrelated = store.writeMemory({ kind: 'experience', title: '无关', content: '完全无关的雨天散步记录', importance: 5, subjects: ['qq:user:7'], sources: [srcSame.id] }, false);
+    const srcOther = store.receive(chatEvent({ key: 'ctx-other', kind: 'message', at: Date.now(), text: '别群聊过', groupId: 200, actorId: 8, payload: {} }, store))!;
+    const srcSame = store.receive(chatEvent({ key: 'ctx-same', kind: 'message', at: Date.now(), text: '同群聊过', groupId: 100, actorId: 7, payload: {} }, store))!;
+    const shared = store.writeMemory({ kind: 'experience', title: '同人历史', content: '同人历史里提过一起喝拿铁的事', importance: 5, subjects: ['chat:user:7'], sources: [srcSame.id] }, false);
+    const nearOther = store.writeMemory({ kind: 'experience', title: '别群相近', content: '别群相近的话题里提过美式', importance: 5, subjects: ['chat:user:8'], sources: [srcOther.id] }, false);
+    const strongOther = store.writeMemory({ kind: 'experience', title: '远群强相关', content: '远群强相关的手冲咖啡体验记录', importance: 5, subjects: ['chat:user:8'], sources: [srcOther.id] }, false);
+    const unrelated = store.writeMemory({ kind: 'experience', title: '无关', content: '完全无关的雨天散步记录', importance: 5, subjects: ['chat:user:7'], sources: [srcSame.id] }, false);
     recall.start(); await recall.idle();
-    // Telegram user 42 is linked to qq:user:7; asking from another chat still boosts shared history with qq:user:7, while strongOther (0.92) still ranks #1!
+    // Telegram user 42 is linked to chat:user:7; asking from another chat still boosts shared history with chat:user:7, while strongOther (0.92) still ranks #1!
     const tgAsk = store.receive({
       key: 'tg-ctx-ask', kind: 'message', at: Date.now(), text: '今天想喝咖啡',
       source: { platform: 'telegram', accountId: '900', instance: 'tg_main', conversation: 'telegram:900:private:42', conversationType: 'private', actor: 'telegram:user:42', own: false, addressed: true, attention: 'normal' },
@@ -415,7 +414,7 @@ test('contextual boost gently prioritizes shared conversation and present/linked
 });
 
 test('short-burst message aggregation combines consecutive same-actor messages within 45s and resets across gaps, other actors, self, or completed thoughts', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   // Needs BOTH "昨天" and "小笼包" to exceed threshold 0.65 (each alone scores 0.50).
   const embedder: Embedder = {
     model: 'burst-test',
@@ -435,7 +434,7 @@ test('short-burst message aggregation combines consecutive same-actor messages w
     recall.start(); await recall.idle();
     const t0 = Date.now();
     const say = (key: string, text: string, actorId: number, at: number) =>
-      store.receive(qqEvent({ key, kind: 'message', at, text, groupId: 100, actorId, payload: {} }, store))!;
+      store.receive(chatEvent({ key, kind: 'message', at, text, groupId: 100, actorId, payload: {} }, store))!;
 
     // Fragmented two-line burst within 45s: neither message alone reaches 0.85 (each is 0.707), combined reaches 1.0!
     const m1 = say('b1', '昨天那个', 7, t0);
@@ -476,45 +475,45 @@ test('short-burst message aggregation combines consecutive same-actor messages w
 });
 
 test('memoriesInView unifies cross-platform linked person impressions under one logical person budget (ADR-0001)', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
     const cfg = embeddingConfig();
     cfg.development.personChars = 25;
     cfg.development.people = 2;
-    const qqMsg = store.receive(qqEvent({ key: 'link-qq', kind: 'message', at: 1000, text: 'hi from qq', groupId: 100, actorId: 7, payload: {} }, store), true)!;
+    const firstMsg = store.receive(chatEvent({ key: 'link-chat', kind: 'message', at: 1000, text: 'hi from chat', groupId: 100, actorId: 7, payload: {} }, store), true)!;
     const tgMsg = store.receive({
       key: 'link-tg', kind: 'message', at: 2000, text: 'hi from tg',
       source: { platform: 'telegram', accountId: '900', instance: 'tg_main', conversation: 'telegram:900:private:42', conversationType: 'private', actor: 'telegram:user:42', own: false, addressed: true, attention: 'normal' },
       payload: {},
     }, true)!;
-    const otherMsg = store.receive(qqEvent({ key: 'link-other', kind: 'message', at: 3000, text: 'hi from other', groupId: 100, actorId: 8, payload: {} }, store), true)!;
+    const otherMsg = store.receive(chatEvent({ key: 'link-other', kind: 'message', at: 3000, text: 'hi from other', groupId: 100, actorId: 8, payload: {} }, store), true)!;
 
-    // Link a 3-way cycle: qq:user:7 <-> telegram:user:42 <-> discord:user:99 <-> qq:user:7.
-    store.linkPersons('qq:user:7', 'telegram:user:42');
+    // Link a 3-way cycle: chat:user:7 <-> telegram:user:42 <-> discord:user:99 <-> chat:user:7.
+    store.linkPersons('chat:user:7', 'telegram:user:42');
     store.linkPersons('telegram:user:42', 'discord:user:99');
-    store.linkPersons('discord:user:99', 'qq:user:7');
+    store.linkPersons('discord:user:99', 'chat:user:7');
 
-    const impQQ = store.writeMemory({ kind: 'impression', title: 'QQ印象', content: 'QQ上爱聊夜曲的老朋友', importance: 9, scope: 'person:qq:user:7', sources: [qqMsg.id] }, false);
+    const impChat = store.writeMemory({ kind: 'impression', title: '聊天印象', content: '群聊里爱聊夜曲的老朋友', importance: 9, scope: 'person:chat:user:7', sources: [firstMsg.id] }, false);
     const impTG = store.writeMemory({ kind: 'impression', title: 'TG印象', content: 'TG上常分享摄影作品', importance: 7, scope: 'person:telegram:user:42', sources: [tgMsg.id] }, false);
-    const impDC = store.writeMemory({ kind: 'impression', title: 'DC印象', content: 'Discord上经常一起打联机游戏', importance: 4, scope: 'person:discord:user:99', sources: [qqMsg.id] }, false);
-    const impOther = store.writeMemory({ kind: 'impression', title: 'P8印象', content: '爱吃小笼包', importance: 6, scope: 'person:qq:user:8', sources: [otherMsg.id] }, false);
+    const impDC = store.writeMemory({ kind: 'impression', title: 'DC印象', content: 'Discord上经常一起打联机游戏', importance: 4, scope: 'person:discord:user:99', sources: [firstMsg.id] }, false);
+    const impOther = store.writeMemory({ kind: 'impression', title: 'P8印象', content: '爱吃小笼包', importance: 6, scope: 'person:chat:user:8', sources: [otherMsg.id] }, false);
 
     // When telegram:user:42 speaks alone, impressions from ALL linked refs are unified and budgeted to personChars=25.
     const viewTG = memoriesInView(cfg, store, undefined, [tgMsg]);
-    assert.deepEqual(viewTG.development.map(m => m.id).sort(), [impQQ.id, impTG.id].sort(), 'top two entries fit within 25 chars (11 + 10 <= 25)');
+    assert.deepEqual(viewTG.development.map(m => m.id).sort(), [impChat.id, impTG.id].sort(), 'top two entries fit within 25 chars (11 + 10 <= 25)');
     assert.deepEqual(viewTG.listed.map(m => m.id), [impDC.id], 'overflow entry goes into impressionIndex');
 
-    // When BOTH qq:user:7 and telegram:user:42 appear with qq:user:8, linked accounts take only ONE of development.people=2 slots (so P8 still fits) and emit no duplicates.
-    const viewBoth = memoriesInView(cfg, store, undefined, [otherMsg, qqMsg, tgMsg]);
+    // When BOTH chat:user:7 and telegram:user:42 appear with chat:user:8, linked accounts take only ONE of development.people=2 slots (so P8 still fits) and emit no duplicates.
+    const viewBoth = memoriesInView(cfg, store, undefined, [otherMsg, firstMsg, tgMsg]);
     const devIds = viewBoth.development.map(m => m.id);
     assert.equal(new Set(devIds).size, devIds.length, 'no duplicate impressions');
-    assert.deepEqual(new Set(devIds), new Set([impQQ.id, impTG.id, impOther.id]));
+    assert.deepEqual(new Set(devIds), new Set([impChat.id, impTG.id, impOther.id]));
     assert.deepEqual(viewBoth.listed.map(m => m.id), [impDC.id]);
   } finally { store.close(); }
 });
 
 test('failed or retried thoughts do not increment memory_recalls until a turn actually succeeds', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const song = remember(store, '日记', '练夜曲的副歌又破音了，有点烦');
   const recall = new SemanticRecall(embeddingConfig(), store, topics());
   const f = fixture(undefined, store, recall);
@@ -540,7 +539,7 @@ test('failed or retried thoughts do not increment memory_recalls until a turn ac
 });
 
 test('4xx-rejected messages and in-flight embeddings are not re-queued on claim, releaseClaims, or acknowledge broadcasts', async () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   let releaseInFlight!: () => void;
   const inFlightGate = new Promise<void>(resolve => { releaseInFlight = resolve; });
   let inFlightStarted!: () => void;
@@ -565,8 +564,8 @@ test('4xx-rejected messages and in-flight embeddings are not re-queued on claim,
     recall.start(); await recall.idle();
     // 1. A 422-rejected message followed by another actor (evicting it from bursts) must never be retried on claim/releaseClaims/acknowledge.
     const t0 = Date.now();
-    const bad = store.receive(qqEvent({ key: 'r-bad', kind: 'message', at: t0, text: 'BAD_422 测试', groupId: 100, actorId: 7, payload: {} }, store))!;
-    store.receive(qqEvent({ key: 'r-other', kind: 'message', at: t0 + 1000, text: '另一个人说话', groupId: 100, actorId: 8, payload: {} }, store))!;
+    const bad = store.receive(chatEvent({ key: 'r-bad', kind: 'message', at: t0, text: 'BAD_422 测试', groupId: 100, actorId: 7, payload: {} }, store))!;
+    store.receive(chatEvent({ key: 'r-other', kind: 'message', at: t0 + 1000, text: '另一个人说话', groupId: 100, actorId: 8, payload: {} }, store))!;
     await recall.idle();
     const callsAfterFirst = calls.length;
     const badErrors = () => store.logs(50).filter(log => log.kind === 'recall_error' && (log.data as { eventId?: string }).eventId === bad.id);
@@ -582,9 +581,9 @@ test('4xx-rejected messages and in-flight embeddings are not re-queued on claim,
     assert.equal(badErrors().length, 1, '422-rejected message must log recall_error only once');
 
     // 2. An in-flight message evicted from bursts by another actor must not be duplicated when claim() broadcasts its status.
-    const slow = store.receive(qqEvent({ key: 'r-slow', kind: 'message', at: t0 + 5000, text: 'SLOW_MSG 正在嵌入', groupId: 100, actorId: 7, payload: {} }, store))!;
+    const slow = store.receive(chatEvent({ key: 'r-slow', kind: 'message', at: t0 + 5000, text: 'SLOW_MSG 正在嵌入', groupId: 100, actorId: 7, payload: {} }, store))!;
     await inFlightReady;
-    store.receive(qqEvent({ key: 'r-evict', kind: 'message', at: t0 + 6000, text: '打断连发', groupId: 100, actorId: 8, payload: {} }, store))!;
+    store.receive(chatEvent({ key: 'r-evict', kind: 'message', at: t0 + 6000, text: '打断连发', groupId: 100, actorId: 8, payload: {} }, store))!;
     store.claim(20);
     store.releaseClaims();
     releaseInFlight();

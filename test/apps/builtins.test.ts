@@ -397,7 +397,7 @@ test('gallery inherits drawing dir by default, supports explicit dir override, a
       prompt: 'Moonlit lakeside cabin in watercolor',
       model: 'gpt-image-2.5',
       createdAt: Date.now(),
-      sources: [{ id: 'e:src1', person: 'qq:user:7', conversation: 'qq:900:group:100', text: 'Draw a cabin' }],
+      sources: [{ id: 'e:src1', person: 'chat:user:7', conversation: 'chat:900:group:100', text: 'Draw a cabin' }],
     });
 
     // Case A: drawing is disabled; gallery: true inherits drawingDir via defaultDir.

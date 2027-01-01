@@ -127,15 +127,15 @@ test('validateAppManifest and resolveAppTraits enforce apiVersion: 3, essential 
   );
 
   // account + reload: 'hot' => essential defaults to false
-  const biliTraits = resolveAppTraits({
+  const readerTraits = resolveAppTraits({
     traits: {
       multiInstance: true,
       reload: 'hot',
-      account: { platform: 'bilibili', required: false, defaultTokenEnv: 'BILIBILI_COOKIE' },
+      account: { platform: 'reader', required: false, defaultTokenEnv: 'READER_TOKEN' },
     },
   });
-  assert.equal(biliTraits.essential, false);
-  assert.equal(biliTraits.account?.required, false);
+  assert.equal(readerTraits.essential, false);
+  assert.equal(readerTraits.account?.required, false);
 
   // reload: 'restart' without account => essential defaults to false
   assert.equal(resolveAppTraits({ traits: { reload: 'restart' } }).essential, false);
@@ -237,14 +237,14 @@ test('instance key validation and strict multi-instance tool namespacing (zero s
   // Multi-instance key checks
   assert.equal(validAppId('web-reader'), true);
   assert.equal(validAppId('all'), false);
-  assert.equal(validInstanceId('qq_main', 'snowluma', true), true);
-  assert.equal(validInstanceId('bili_alt_2', 'bilibili', true), true);
-  assert.equal(validInstanceId('all', 'bilibili', true), false);
-  assert.equal(validInstanceId('bili__main', 'bilibili', true), false);
-  assert.equal(validInstanceId('bili-main', 'bilibili', true), false);
-  assert.equal(validInstanceId('a'.repeat(25), 'bilibili', true), false);
-  assert.throws(() => assertValidInstanceId('bili__main', 'bilibili', true), /must not contain "__"/);
-  assert.throws(() => assertValidInstanceId('all', 'bilibili', true), /must not be "all"/);
+  assert.equal(validInstanceId('chat_main', 'chat', true), true);
+  assert.equal(validInstanceId('reader_alt_2', 'reader', true), true);
+  assert.equal(validInstanceId('all', 'reader', true), false);
+  assert.equal(validInstanceId('reader__main', 'reader', true), false);
+  assert.equal(validInstanceId('reader-main', 'reader', true), false);
+  assert.equal(validInstanceId('a'.repeat(25), 'reader', true), false);
+  assert.throws(() => assertValidInstanceId('reader__main', 'reader', true), /must not contain "__"/);
+  assert.throws(() => assertValidInstanceId('all', 'reader', true), /must not be "all"/);
 
   // Singleton key checks
   assert.equal(validInstanceId('drawing', 'drawing', false), true);
@@ -252,7 +252,7 @@ test('instance key validation and strict multi-instance tool namespacing (zero s
   assert.throws(() => assertValidInstanceId('drawing_alt', 'drawing', false), /Singleton app/);
 
   // Formatting
-  assert.equal(formatAppToolName('bili_main', 'read', true), 'bili_main__read');
+  assert.equal(formatAppToolName('reader_main', 'read', true), 'reader_main__read');
   assert.equal(formatAppToolName('discord_main', 'createMessage', true), 'discord_main__createMessage');
   assert.equal(formatAppToolName('drawing', 'imagen', false), 'imagen');
 
@@ -260,19 +260,19 @@ test('instance key validation and strict multi-instance tool namespacing (zero s
   const store = new Store(':memory:');
   const dir = makeTempDir();
   try {
-    const biliDef = defineApp({
-      id: 'bilibili',
+    const readerDef = defineApp({
+      id: 'reader',
       apiVersion: 3,
       traits: { multiInstance: true, reload: 'hot' },
       setup(ctx) {
         ctx.tool({
           name: 'read',
-          description: 'Read a Bilibili video',
-          parameters: { type: 'object', properties: { bvid: { type: 'string' } } },
+          description: 'Read a video',
+          parameters: { type: 'object', properties: { videoId: { type: 'string' } } },
           readOnly: true,
-          execute: async args => ({ bvid: args.bvid }),
+          execute: async args => ({ videoId: args.videoId }),
         });
-        ctx.activity({ activity: 'Watch Bilibili', tools: ['read'], instructions: 'Use read.' });
+        ctx.activity({ activity: 'Watch a video', tools: ['read'], instructions: 'Use read.' });
       },
     });
     const drawingDef = defineApp({
@@ -290,12 +290,12 @@ test('instance key validation and strict multi-instance tool namespacing (zero s
     });
 
     const host = new AppHost();
-    const biliInstance = await createAppInstance({
-      definition: biliDef,
-      instanceId: 'bili_main',
+    const readerInstance = await createAppInstance({
+      definition: readerDef,
+      instanceId: 'reader_main',
       settings: {},
       directory: dir,
-      dataDirectory: join(dir, 'data', 'bili_main'),
+      dataDirectory: join(dir, 'data', 'reader_main'),
       store,
       credential: () => undefined,
       host,
@@ -310,18 +310,18 @@ test('instance key validation and strict multi-instance tool namespacing (zero s
       credential: () => undefined,
       host,
     });
-    await biliInstance.start();
+    await readerInstance.start();
     await drawingInstance.start();
-    host.install([biliInstance, drawingInstance]);
+    host.install([readerInstance, drawingInstance]);
 
     const runtime = new ToolRuntime(makeBaseConfig(), store, () => makeThought(store), host);
     const tools = host.bind(runtime)([]);
     const names = tools.map(t => t.name);
     // Single instance of multiInstance: true STILL gets <instanceId>__<op>
-    assert.ok(names.includes('bili_main__read'));
+    assert.ok(names.includes('reader_main__read'));
     assert.ok(!names.includes('read'));
     // Activity tool reference automatically qualified
-    assert.deepEqual(biliInstance.activities()[0]?.tools, ['bili_main__read']);
+    assert.deepEqual(readerInstance.activities()[0]?.tools, ['reader_main__read']);
     // Singleton app remains unprefixed
     assert.ok(names.includes('imagen'));
     assert.ok(!names.includes('drawing__imagen'));
@@ -1148,22 +1148,22 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
       traits: {
         multiInstance: true,
         reload: 'restart',
-        account: { platform: 'qq', required: true },
+        account: { platform: 'chat', required: true },
       },
       setup(ctx) {
         ctx.encodeMedia(asset => ({ encodedMime: asset.mimeType, size: asset.data.byteLength }));
         ctx.catalog({
-          version: 'qq-v1',
-          endsThoughtActions: ['send_group_msg'],
+          version: 'chat-v1',
+          endsThoughtActions: ['send_message'],
           actions: [
             {
               name: 'sign_card',
               summary: 'Sign a share card',
               readOnly: true,
-              inputSchema: { type: 'object', properties: { bvid: { type: 'string' } }, required: ['bvid'] },
+              inputSchema: { type: 'object', properties: { videoId: { type: 'string' } }, required: ['videoId'] },
             },
             {
-              name: 'send_group_msg',
+              name: 'send_message',
               summary: 'Send a group message',
               readOnly: false,
               inputSchema: {
@@ -1186,9 +1186,9 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
           conversation: (_op, args) => args.group_id ? { type: 'group', id: String(args.group_id) } : undefined,
           execute: async (op, args) => {
             if (op === 'sign_card') {
-              return { signed: `ark:${args.bvid}` };
+              return { signed: `card:${args.videoId}` };
             }
-            if (op === 'send_group_msg') {
+            if (op === 'send_message') {
               sendAttempts++;
               receivedSendPayloads.push(args);
               if (sendBehavior === 'not-dispatched-cross-realm') {
@@ -1199,7 +1199,7 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
                 // The sender classifies the dispatched operation even when the caller records a different kind.
                 throw Object.assign(new Error('HTTP 400 invalid group'), {
                   response: { code: 400, reason: 'invalid_group' },
-                  definitelyFailed: (operation: string) => operation === 'send_group_msg',
+                  definitelyFailed: (operation: string) => operation === 'send_message',
                 });
               }
               if (sendBehavior === 'native-unknown-cross-realm') {
@@ -1237,7 +1237,7 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
     let directAttempts = 0;
 
     const socialDef = defineApp({
-      id: 'bilibili',
+      id: 'reader',
       apiVersion: 3,
       traits: { multiInstance: true, reload: 'hot' },
       setup(ctx) {
@@ -1248,11 +1248,11 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
           readOnly: true,
           execute: async (_args, call) => {
             const allApps = call.apps.list();
-            const qqApps = call.apps.list({ platform: 'qq' });
-            const canSend = call.apps.allowed('qq_main', 'send_group_msg');
-            const canBan = call.apps.allowed('qq_main', 'ban_member');
-            const card = await call.apps.query('qq_main', 'sign_card', { bvid: 'BV1xx' });
-            return { allApps, qqApps, canSend, canBan, card };
+            const chatApps = call.apps.list({ platform: 'chat' });
+            const canSend = call.apps.allowed('chat_main', 'send_message');
+            const canBan = call.apps.allowed('chat_main', 'ban_member');
+            const card = await call.apps.query('chat_main', 'sign_card', { videoId: 'video-1' });
+            return { allApps, chatApps, canSend, canBan, card };
           },
         });
         ctx.tool({
@@ -1261,18 +1261,18 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
           parameters: {
             type: 'object',
             properties: {
-              bvid: { type: 'string' },
+              videoId: { type: 'string' },
               group_id: { type: 'integer' },
               op: { type: 'string' },
             },
-            required: ['bvid', 'group_id'],
+            required: ['videoId', 'group_id'],
           },
-          chatTarget: args => ({ instance: 'qq_main', type: 'group', id: String(args.group_id) }),
+          chatTarget: args => ({ instance: 'chat_main', type: 'group', id: String(args.group_id) }),
           execute: async (args, call) => {
-            const targetOp = args.op ?? 'send_group_msg';
-            return call.apps.perform('share_video', { bvid: args.bvid, group_id: args.group_id }, async dispatch => {
-              const card = await call.apps.query('qq_main', 'sign_card', { bvid: args.bvid }) as { signed: string };
-              return dispatch('qq_main', targetOp, {
+            const targetOp = args.op ?? 'send_message';
+            return call.apps.perform('share_video', { videoId: args.videoId, group_id: args.group_id }, async dispatch => {
+              const card = await call.apps.query('chat_main', 'sign_card', { videoId: args.videoId }) as { signed: string };
+              return dispatch('chat_main', targetOp, {
                 group_id: args.group_id,
                 text: card.signed,
                 media: 'drawing:test-1',
@@ -1284,7 +1284,7 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
           name: 'direct_send',
           description: 'Send directly via call.apps.action',
           parameters: { type: 'object', properties: { group_id: { type: 'integer' }, text: { type: 'string' } } },
-          execute: async (args, call) => call.apps.action('qq_main', 'send_group_msg', {
+          execute: async (args, call) => call.apps.action('chat_main', 'send_message', {
             group_id: args.group_id,
             text: args.text,
             media: 'drawing:test-1',
@@ -1307,14 +1307,14 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
     });
 
     const host = new AppHost();
-    const qq = await createAppInstance({
+    const chat = await createAppInstance({
       definition: chatDef,
-      instanceId: 'qq_main',
-      account: { platform: 'qq', accountId: '900' },
+      instanceId: 'chat_main',
+      account: { platform: 'chat', accountId: '900' },
       permissions: { allow: '*', deny: ['ban_member'] },
       settings: {},
       directory: dir,
-      dataDirectory: join(dir, 'data', 'qq_main'),
+      dataDirectory: join(dir, 'data', 'chat_main'),
       store,
       credential: () => undefined,
       host,
@@ -1329,20 +1329,20 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
       credential: () => undefined,
       host,
     });
-    const bili = await createAppInstance({
+    const reader = await createAppInstance({
       definition: socialDef,
-      instanceId: 'bili_main',
+      instanceId: 'reader_main',
       settings: {},
       directory: dir,
-      dataDirectory: join(dir, 'data', 'bili_main'),
+      dataDirectory: join(dir, 'data', 'reader_main'),
       store,
       credential: () => undefined,
       host,
     });
-    await qq.start();
+    await chat.start();
     await gallery.start();
-    await bili.start();
-    host.install([qq, gallery, bili]);
+    await reader.start();
+    host.install([chat, gallery, reader]);
 
     const thought = makeThought(store);
     const runtime = new ToolRuntime(makeBaseConfig(), store, () => thought, host);
@@ -1361,74 +1361,74 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
     assert.equal(definitelyFailed(new Error('network drop')), false);
 
     // 1) call.apps.list / allowed / query
-    const inspected = await invoke('bili_main__inspect');
-    assert.equal(inspected.qqApps.length, 1);
-    assert.equal(inspected.qqApps[0].instanceId, 'qq_main');
+    const inspected = await invoke('reader_main__inspect');
+    assert.equal(inspected.chatApps.length, 1);
+    assert.equal(inspected.chatApps[0].instanceId, 'chat_main');
     assert.equal(inspected.canSend, true);
     assert.equal(inspected.canBan, false);
-    assert.deepEqual(inspected.card, { signed: 'ark:BV1xx' });
+    assert.deepEqual(inspected.card, { signed: 'card:video-1' });
 
     // Refusing query on mutating operation
     await assert.rejects(
-      () => host.queryOperation('qq_main', 'send_group_msg', { group_id: 100 }, runtime, new AbortController().signal),
+      () => host.queryOperation('chat_main', 'send_message', { group_id: 100 }, runtime, new AbortController().signal),
       err => isActionNotDispatched(err) && /not read-only/.test(err.message),
     );
 
     // 2) call.apps.perform failure BEFORE dispatch (denied operation) => status: 'failed'
-    const deniedRes = await invoke('bili_main__share', { bvid: 'BV_DENY', group_id: 100, op: 'ban_member' });
+    const deniedRes = await invoke('reader_main__share', { videoId: 'video-DENY', group_id: 100, op: 'ban_member' });
     assert.equal(deniedRes.outcome.status, 'failed');
     assert.equal(deniedRes.reused, false);
     assert.equal(sendAttempts, 0);
 
     // 3) call.apps.perform cross-realm ActionNotDispatchedError => status: 'failed', retryable
     sendBehavior = 'not-dispatched-cross-realm';
-    const ndRes = await invoke('bili_main__share', { bvid: 'BV_ND', group_id: 100 });
+    const ndRes = await invoke('reader_main__share', { videoId: 'video-ND', group_id: 100 });
     assert.equal(ndRes.outcome.status, 'failed');
     assert.equal(ndRes.reused, false);
     assert.equal(sendAttempts, 1);
 
     // Retry same args after confirmed 'failed' => ALLOWED (reused: false)!
     sendBehavior = 'ok';
-    const retryAfterFail = await invoke('bili_main__share', { bvid: 'BV_ND', group_id: 100 });
+    const retryAfterFail = await invoke('reader_main__share', { videoId: 'video-ND', group_id: 100 });
     assert.equal(retryAfterFail.outcome.status, 'success');
     assert.equal(retryAfterFail.reused, false);
     assert.equal(sendAttempts, 2);
-    // Media ref was resolved via gallery + encoded via qq_main's encodeMedia!
+    // Media ref was resolved via gallery + encoded via chat_main's encodeMedia!
     assert.deepEqual(receivedSendPayloads.at(-1)?.media, { encodedMime: 'image/png', size: 4 });
     // Stored ledger action retains stable conversation reference
-    assert.equal(store.actionById(retryAfterFail.outcome.id)?.conversation, 'qq:900:group:100');
+    assert.equal(store.actionById(retryAfterFail.outcome.id)?.conversation, 'chat:900:group:100');
     assert.equal(store.actionById(retryAfterFail.outcome.id)?.chatAction, true, 'apps.perform preserves the dispatched operation behavior');
 
     // 4) Cross-realm NativeApiError with definitelyFailed() === true => 'failed' with preserved response
     sendBehavior = 'native-failed-cross-realm';
-    const nfRes = await invoke('bili_main__share', { bvid: 'BV_NF', group_id: 100 });
+    const nfRes = await invoke('reader_main__share', { videoId: 'video-NF', group_id: 100 });
     assert.equal(nfRes.outcome.status, 'failed');
     assert.deepEqual(nfRes.outcome.result, { code: 400, reason: 'invalid_group' });
 
     // 5) Cross-realm NativeApiError with definitelyFailed() === false => 'unknown' & deduped!
     sendBehavior = 'native-unknown-cross-realm';
-    const nuRes = await invoke('bili_main__share', { bvid: 'BV_NU', group_id: 100 });
+    const nuRes = await invoke('reader_main__share', { videoId: 'video-NU', group_id: 100 });
     assert.equal(nuRes.outcome.status, 'unknown');
     assert.deepEqual(nuRes.outcome.result, { code: 504, reason: 'gateway_timeout' });
     const countBeforeRepeat = sendAttempts;
-    const nuRepeat = await invoke('bili_main__share', { bvid: 'BV_NU', group_id: 100 });
+    const nuRepeat = await invoke('reader_main__share', { videoId: 'video-NU', group_id: 100 });
     assert.equal(nuRepeat.outcome.status, 'unknown');
     assert.equal(nuRepeat.reused, true);
     assert.equal(sendAttempts, countBeforeRepeat, 'must NOT re-dispatch after unknown outcome (ADR-0008)');
 
     // 6) Timeout after dispatch => 'unknown' & deduped!
     sendBehavior = 'timeout';
-    const toRes = await invoke('bili_main__share', { bvid: 'BV_TO', group_id: 100 });
+    const toRes = await invoke('reader_main__share', { videoId: 'video-TO', group_id: 100 });
     assert.equal(toRes.outcome.status, 'unknown');
     const countBeforeTimeoutRepeat = sendAttempts;
-    const toRepeat = await invoke('bili_main__share', { bvid: 'BV_TO', group_id: 100 });
+    const toRepeat = await invoke('reader_main__share', { videoId: 'video-TO', group_id: 100 });
     assert.equal(toRepeat.outcome.status, 'unknown');
     assert.equal(toRepeat.reused, true);
     assert.equal(sendAttempts, countBeforeTimeoutRepeat);
 
     // 7) call.apps.action with media resolution & stable stored args
     sendBehavior = 'ok';
-    const directRes = await invoke('bili_main__direct_send', { group_id: 100, text: 'hello' });
+    const directRes = await invoke('reader_main__direct_send', { group_id: 100, text: 'hello' });
     assert.equal(directRes.outcome.status, 'success');
     assert.deepEqual(receivedSendPayloads.at(-1)?.media, { encodedMime: 'image/png', size: 4 });
     // Stored action keeps the compact ref 'drawing:test-1', not the encoded binary!
@@ -1436,16 +1436,16 @@ test('call.apps.{list, allowed, query, action, perform} and ADR-0008 cross-realm
 
     // 8) call.action direct ADR-0008 classification (failed vs unknown & dedupe)
     directActionMode = 'not-dispatched';
-    assert.equal((await invoke('bili_main__like', { id: 'vid1' })).outcome.status, 'failed');
+    assert.equal((await invoke('reader_main__like', { id: 'vid1' })).outcome.status, 'failed');
     directActionMode = 'native-failed';
-    const lnf = await invoke('bili_main__like', { id: 'vid1' });
+    const lnf = await invoke('reader_main__like', { id: 'vid1' });
     assert.equal(lnf.outcome.status, 'failed');
     assert.deepEqual(lnf.outcome.result, { code: -400 });
     directActionMode = 'error';
-    const lerr = await invoke('bili_main__like', { id: 'vid1' });
+    const lerr = await invoke('reader_main__like', { id: 'vid1' });
     assert.equal(lerr.outcome.status, 'unknown');
     const attemptsBefore = directAttempts;
-    const lerrRepeat = await invoke('bili_main__like', { id: 'vid1' });
+    const lerrRepeat = await invoke('reader_main__like', { id: 'vid1' });
     assert.equal(lerrRepeat.outcome.status, 'unknown');
     assert.equal(lerrRepeat.reused, true);
     assert.equal(directAttempts, attemptsBefore);
@@ -1484,7 +1484,7 @@ test('one App sending through another resolves the chat as the sending App does 
       },
     });
     const sharerDef = defineApp({
-      id: 'bilibili',
+      id: 'reader',
       apiVersion: 3,
       traits: { multiInstance: true, reload: 'hot' },
       setup(ctx) {
@@ -1515,10 +1515,10 @@ test('one App sending through another resolves the chat as the sending App does 
     const host = new AppHost();
     const base = { settings: {}, directory: dir, store, credential: () => undefined, host };
     const discord = await createAppInstance({ ...base, definition: chatDef, instanceId: 'discord_main', account: { platform: 'discord', accountId: '900' }, permissions: { allow: '*', deny: [] }, dataDirectory: join(dir, 'data', 'discord_main') });
-    const bili = await createAppInstance({ ...base, definition: sharerDef, instanceId: 'bili_main', dataDirectory: join(dir, 'data', 'bili_main') });
+    const reader = await createAppInstance({ ...base, definition: sharerDef, instanceId: 'reader_main', dataDirectory: join(dir, 'data', 'reader_main') });
     await discord.start();
-    await bili.start();
-    host.install([discord, bili]);
+    await reader.start();
+    host.install([discord, reader]);
 
     const config = makeBaseConfig();
     config.policies = { conversations: { 'discord:900:private:dm1': { mode: 'observe-only' } }, ignoredActors: [] };
@@ -1531,24 +1531,24 @@ test('one App sending through another resolves the chat as the sending App does 
     };
 
     // The sharing tool is aimed at the chat the chat App resolves, which is what the conversation policy is matched against.
-    assert.deepEqual((await invoke('bili_main__where', { channel_id: 'dm1' })).chat, { instance: 'discord_main', type: 'private', id: 'dm1' });
-    assert.equal(host.chatTarget('bili_main__share', { channel_id: 'dm1' }), 'discord:900:private:dm1');
-    assert.equal(host.chatTarget('bili_main__share', { channel_id: 'c1' }), 'discord:900:channel:c1');
+    assert.deepEqual((await invoke('reader_main__where', { channel_id: 'dm1' })).chat, { instance: 'discord_main', type: 'private', id: 'dm1' });
+    assert.equal(host.chatTarget('reader_main__share', { channel_id: 'dm1' }), 'discord:900:private:dm1');
+    assert.equal(host.chatTarget('reader_main__share', { channel_id: 'c1' }), 'discord:900:channel:c1');
     assert.equal(host.operationChatTarget('discord_main', 'noSuchOperation', { channel_id: 'dm1' }), undefined);
 
     // A tool that declares no chat cannot send into an observe-only conversation through another App either.
-    const blocked = await invoke('bili_main__blind_send', { channel_id: 'dm1' });
+    const blocked = await invoke('reader_main__blind_send', { channel_id: 'dm1' });
     assert.equal(blocked.outcome.status, 'failed');
     assert.match(JSON.stringify(blocked.outcome), /Blocked by operator conversation policy.*discord:900:private:dm1.*observe-only/);
-    const blockedShare = await invoke('bili_main__share', { channel_id: 'dm1' });
+    const blockedShare = await invoke('reader_main__share', { channel_id: 'dm1' });
     assert.equal(blockedShare.outcome.status, 'failed');
     assert.equal(sent.length, 0);
 
     // Other conversations are unaffected.
-    assert.equal((await invoke('bili_main__blind_send', { channel_id: 'c1' })).outcome.status, 'success');
-    assert.equal((await invoke('bili_main__share', { channel_id: 'c1' })).outcome.status, 'success');
+    assert.equal((await invoke('reader_main__blind_send', { channel_id: 'c1' })).outcome.status, 'success');
+    assert.equal((await invoke('reader_main__share', { channel_id: 'c1' })).outcome.status, 'success');
     assert.deepEqual(sent.map(item => item.channel_id), ['c1', 'c1']);
-    const shareAction = store.actions().find(action => action.kind === 'app:bili_main:share_video' && action.status === 'success')!;
+    const shareAction = store.actions().find(action => action.kind === 'app:reader_main:share_video' && action.status === 'success')!;
     assert.equal(shareAction.conversation, 'discord:900:channel:c1');
   } finally {
     store.close();
@@ -2121,7 +2121,7 @@ test('call.attachImageData appends image blocks cleanly without leaking base64 i
             required: ['id'],
           },
           execute(args, call) {
-            call.attachImageData(`QQ system face [${args.id}], as it looks:`, { data: pngBytes, mimeType: 'image/png' });
+            call.attachImageData(`Chat system face [${args.id}], as it looks:`, { data: pngBytes, mimeType: 'image/png' });
           },
         });
         ctx.tool({
@@ -2178,7 +2178,7 @@ test('call.attachImageData appends image blocks cleanly without leaking base64 i
     const viewFace = tools.find(t => t.name === 'view_face')!;
     const faceRes = await viewFace.execute('call-2', { id: '14' });
     assert.deepEqual(faceRes.content, [
-      { type: 'text', text: 'QQ system face [14], as it looks:' },
+      { type: 'text', text: 'Chat system face [14], as it looks:' },
       { type: 'image', data: expectedBase64, mimeType: 'image/png' },
     ]);
 

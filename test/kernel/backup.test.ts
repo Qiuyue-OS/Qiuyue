@@ -106,7 +106,7 @@ function setupWorkspace(options: { withExternalApps?: boolean; customCredentials
   mkdirSync(appsDir, { recursive: true });
   const extraAppConfig: Record<string, unknown> = {};
   if (options.withExternalApps) {
-    writeExternalApp(appsDir, 'snowluma', { version: '2.1.0', category: 'chat' }, poisonMarker);
+    writeExternalApp(appsDir, 'chat', { version: '2.1.0', category: 'chat' }, poisonMarker);
     writeExternalApp(appsDir, 'minimal-ext', { version: undefined, category: undefined, traits: { multiInstance: false } }, poisonMarker);
     // Non-app / ignored entries in apps/
     writeFileSync(join(appsDir, '.qiuyue-apps.lock.json'), JSON.stringify({ version: 1, apps: {} }));
@@ -120,7 +120,7 @@ function setupWorkspace(options: { withExternalApps?: boolean; customCredentials
     writeExternalApp(outsideApp, 'linked-app', { version: '0.1.0', category: 'utility', traits: { multiInstance: false } });
     symlinkSync(join(outsideApp, 'linked-app'), join(appsDir, 'linked-app'));
 
-    extraAppConfig.qq_main = { app: 'snowluma', enabled: true };
+    extraAppConfig.chat_main = { app: 'chat', enabled: true };
   }
 
   const configPath = join(dir, 'config.json');
@@ -151,29 +151,29 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
   const store = new Store(cfg.database, true);
 
   // Seed per-instance appsDataDirectory with regular files, nested dirs, live WAL SQLite DB, and decoys.
-  const qqDataDir = join(dir, 'data', 'apps', 'qq_main');
-  const biliDataDir = join(dir, 'data', 'apps', 'bili_main', 'cache');
-  mkdirSync(qqDataDir, { recursive: true });
-  mkdirSync(biliDataDir, { recursive: true });
-  writeFileSync(join(qqDataDir, 'state.json'), JSON.stringify({ cursor: 42 }));
-  writeFileSync(join(biliDataDir, 'feed.txt'), 'favorite video notes');
+  const chatDataDir = join(dir, 'data', 'apps', 'chat_main');
+  const archiveDataDir = join(dir, 'data', 'apps', 'archive_main', 'cache');
+  mkdirSync(chatDataDir, { recursive: true });
+  mkdirSync(archiveDataDir, { recursive: true });
+  writeFileSync(join(chatDataDir, 'state.json'), JSON.stringify({ cursor: 42 }));
+  writeFileSync(join(archiveDataDir, 'feed.txt'), 'favorite video notes');
   // Decoys inside appsDataDirectory must NEVER be copied!
   for (const filename of ['credentials.oauth.json', 'credentials.oauth.json.lock', 'credentials.oauth.json.1234.tmp']) {
-    writeFileSync(join(qqDataDir, filename), 'SUPER_SECRET_KEY_NEVER_COPY');
+    writeFileSync(join(chatDataDir, filename), 'SUPER_SECRET_KEY_NEVER_COPY');
   }
-  writeFileSync(join(qqDataDir, 'credentials.json'), '{"TOKEN":"SUPER_SECRET_KEY_NEVER_COPY"}');
-  writeFileSync(join(qqDataDir, '.env'), 'API_KEY=SUPER_SECRET_KEY_NEVER_COPY');
-  symlinkSync(join(dir, credentialsFile), join(qqDataDir, 'linked-cred.json'));
+  writeFileSync(join(chatDataDir, 'credentials.json'), '{"TOKEN":"SUPER_SECRET_KEY_NEVER_COPY"}');
+  writeFileSync(join(chatDataDir, '.env'), 'API_KEY=SUPER_SECRET_KEY_NEVER_COPY');
+  symlinkSync(join(dir, credentialsFile), join(chatDataDir, 'linked-cred.json'));
 
   // Open a live WAL-mode stickers.sqlite and a nested .db WAL database and keep both open during backup!
-  const stickersPath = join(qqDataDir, 'stickers.sqlite');
+  const stickersPath = join(chatDataDir, 'stickers.sqlite');
   const stickerDb = new DatabaseSync(stickersPath);
   stickerDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE stickers(id TEXT PRIMARY KEY, desc TEXT NOT NULL);');
   stickerDb.prepare('INSERT INTO stickers VALUES (?, ?)').run('stk:1', 'laughing cat');
   stickerDb.prepare('INSERT INTO stickers VALUES (?, ?)').run('stk:2', 'sleepy moon');
   assert.equal(existsSync(`${stickersPath}-wal`), true, 'live WAL sidecar should exist during hot backup');
 
-  const cacheDbPath = join(biliDataDir, 'index.db');
+  const cacheDbPath = join(archiveDataDir, 'index.db');
   const cacheDb = new DatabaseSync(cacheDbPath);
   cacheDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE items(k TEXT PRIMARY KEY, v TEXT NOT NULL);');
   cacheDb.prepare('INSERT INTO items VALUES (?, ?)').run('bv1', 'live-wal-db-row');
@@ -194,11 +194,11 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
     assert.ok(result.manifest.files.includes('system-prompt/system-prompt.md'));
 
     // Verify appsData summary and live WAL SQLite (.sqlite and .db) consistency
-    assert.deepEqual(result.manifest.appsData.instances, ['bili_main', 'qq_main']);
+    assert.deepEqual(result.manifest.appsData.instances, ['archive_main', 'chat_main']);
     assert.equal(result.manifest.appsData.count, 4); // feed.txt, index.db, state.json, stickers.sqlite
     assert.ok(result.manifest.appsData.bytes > 0);
 
-    const backedCacheDbPath = join(result.backupDir, 'apps-data', 'bili_main', 'cache', 'index.db');
+    const backedCacheDbPath = join(result.backupDir, 'apps-data', 'archive_main', 'cache', 'index.db');
     assert.equal(existsSync(backedCacheDbPath), true);
     assert.equal(existsSync(`${backedCacheDbPath}-wal`), false);
     const verifyCacheDb = new DatabaseSync(backedCacheDbPath, { readOnly: true });
@@ -211,12 +211,12 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
       verifyCacheDb.close();
     }
 
-    const backedStickersPath = join(result.backupDir, 'apps-data', 'qq_main', 'stickers.sqlite');
+    const backedStickersPath = join(result.backupDir, 'apps-data', 'chat_main', 'stickers.sqlite');
     assert.equal(existsSync(backedStickersPath), true);
     assert.equal(existsSync(`${backedStickersPath}-wal`), false, 'transient -wal sidecar must not be copied');
     assert.equal(existsSync(`${backedStickersPath}-shm`), false, 'transient -shm sidecar must not be copied');
     assertPosixMode(backedStickersPath, 0o600);
-    assertPosixMode(join(result.backupDir, 'apps-data', 'qq_main'), 0o700);
+    assertPosixMode(join(result.backupDir, 'apps-data', 'chat_main'), 0o700);
     assertPosixMode(join(result.backupDir, 'life.sqlite'), 0o600);
     assertPosixMode(join(result.backupDir, 'manifest.json'), 0o600);
 
@@ -235,8 +235,8 @@ test('createBackup produces Snapshot v2 with appsData (regular + live WAL SQLite
     // Verify static installedApps inventory (ADR-0020: index.mjs NEVER imported!)
     assert.equal(existsSync(poisonMarker), false, 'external app code must NEVER be executed during backup');
     assert.deepEqual(result.manifest.installedApps, [
+      { id: 'chat', version: '2.1.0', category: 'chat' },
       { id: 'minimal-ext' },
-      { id: 'snowluma', version: '2.1.0', category: 'chat' },
     ]);
 
     // Verify backed-up life.sqlite contains live WAL data
@@ -312,7 +312,7 @@ test('createBackup still lists installed apps when appsDirectory is a link', t =
   symlinkSync(join(dir, 'apps-elsewhere'), join(dir, 'apps'), 'dir');
 
   const result = createBackup(configPath, cfg, join(dir, 'backups'));
-  assert.deepEqual(result.manifest.installedApps.map(app => app.id), ['minimal-ext', 'snowluma']);
+  assert.deepEqual(result.manifest.installedApps.map(app => app.id), ['chat', 'minimal-ext']);
 });
 
 test('createBackup rotates oldest backups cleanly when keepCount is set and ignores unrelated directories', async () => {
@@ -373,7 +373,7 @@ test('backup and a restore preview over an existing installation never run exter
   const { dir, configPath, cfg, poisonMarker } = setupWorkspace({ withExternalApps: true });
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const store = new Store(cfg.database);
-  store.setSetting('app:qq_main:cache', ['private entry']);
+  store.setSetting('app:chat_main:cache', ['private entry']);
   store.close();
   const { backupDir } = createBackup(configPath, cfg, join(dir, 'versions'));
   assert.equal(restoreBackup(backupDir, configPath, { dryRun: true }).dryRun, true);
@@ -483,9 +483,9 @@ test('inspectBackup validates snapshots and restoreBackup dryRun returns full pl
   const { dir, configPath, cfg, poisonMarker } = setupWorkspace({ withExternalApps: true });
   const freshParent = mkdtempSync(join(tmpdir(), 'qiuyue-restore-dryrun-'));
   const store = new Store(cfg.database, true);
-  const qqDataDir = join(dir, 'data', 'apps', 'qq_main');
-  mkdirSync(qqDataDir, { recursive: true });
-  writeFileSync(join(qqDataDir, 'prefs.json'), '{"ok":true}');
+  const chatDataDir = join(dir, 'data', 'apps', 'chat_main');
+  mkdirSync(chatDataDir, { recursive: true });
+  writeFileSync(join(chatDataDir, 'prefs.json'), '{"ok":true}');
 
   try {
     const ev = event(store, 'Dry run memory source');
@@ -496,11 +496,11 @@ test('inspectBackup validates snapshots and restoreBackup dryRun returns full pl
     assert.equal(inspected.version, 2);
     assert.equal(inspected.integrityOk, true);
     assert.equal(inspected.drawings.count, 2);
-    assert.deepEqual(inspected.appsData.instances, ['qq_main']);
+    assert.deepEqual(inspected.appsData.instances, ['chat_main']);
     assert.equal(inspected.appsData.count, 1);
     assert.deepEqual(inspected.installedApps, [
+      { id: 'chat', version: '2.1.0', category: 'chat' },
       { id: 'minimal-ext' },
-      { id: 'snowluma', version: '2.1.0', category: 'chat' },
     ]);
 
     const freshTargetDir = join(freshParent, 'new-life');
@@ -513,15 +513,15 @@ test('inspectBackup validates snapshots and restoreBackup dryRun returns full pl
     assert.equal(plan.targetDatabaseExists, false);
     assert.equal(plan.targetConfigExists, false);
     assert.equal(plan.drawings.count, 2);
-    assert.deepEqual(plan.appsData.instances, ['qq_main']);
+    assert.deepEqual(plan.appsData.instances, ['chat_main']);
     assert.equal(plan.appsData.count, 1);
     assert.ok(plan.files.some(f => f.source === 'life.sqlite'));
     assert.ok(plan.files.some(f => f.source === 'config.json' && f.target === freshConfigPath));
     assert.ok(plan.files.some(f => f.source === 'persona/persona.md'));
     assert.ok(plan.files.some(f => f.source === 'system-prompt/system-prompt.md'));
     // Built-ins must NOT be flagged missing; external apps not installed in freshTargetDir/apps MUST be flagged!
-    assert.deepEqual(plan.missingApps, ['minimal-ext', 'snowluma']);
-    assert.ok(plan.warnings.some(w => w.includes('minimal-ext') && w.includes('snowluma')));
+    assert.deepEqual(plan.missingApps, ['chat', 'minimal-ext']);
+    assert.ok(plan.warnings.some(w => w.includes('minimal-ext') && w.includes('chat')));
     assert.deepEqual(plan.excluded, ['credentialsFile']);
 
     // Crucial: dryRun MUST NOT mutate disk at all!
@@ -541,10 +541,10 @@ test('restoreBackup restores v2 snapshot cleanly to a fresh directory, strips sn
   // Hold a live daemon lease WHILE taking the hot backup so snapshot life.sqlite carries a live PID lease!
   const releaseSourceDaemon = store.acquireDaemon();
 
-  const qqDataDir = join(dir, 'data', 'apps', 'qq_main');
-  mkdirSync(qqDataDir, { recursive: true });
-  writeFileSync(join(qqDataDir, 'meta.json'), '{"version":3}');
-  const stickerDb = new DatabaseSync(join(qqDataDir, 'stickers.sqlite'));
+  const chatDataDir = join(dir, 'data', 'apps', 'chat_main');
+  mkdirSync(chatDataDir, { recursive: true });
+  writeFileSync(join(chatDataDir, 'meta.json'), '{"version":3}');
+  const stickerDb = new DatabaseSync(join(chatDataDir, 'stickers.sqlite'));
   stickerDb.exec('PRAGMA journal_mode=WAL; CREATE TABLE stickers(id TEXT PRIMARY KEY, tag TEXT);');
   stickerDb.prepare('INSERT INTO stickers VALUES (?, ?)').run('s1', 'starlight');
 
@@ -553,10 +553,10 @@ test('restoreBackup restores v2 snapshot cleanly to a fresh directory, strips sn
     store.writeMemory({ kind: 'note', title: 'Portable Soul', content: 'Moved to a new home cleanly.', importance: 8, sources: [ev.id] }, false);
     const snap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
 
-    // Pre-install only `snowluma` in target appsDirectory so `minimal-ext` remains reported in missingApps.
+    // Pre-install only `chat` in target appsDirectory so `minimal-ext` remains reported in missingApps.
     const targetConfigPath = join(freshDir, 'config.json');
     const targetPoisonMarker = join(freshDir, 'target-poison.flag');
-    writeExternalApp(join(freshDir, 'apps'), 'snowluma', { version: '2.1.0', category: 'chat' }, targetPoisonMarker);
+    writeExternalApp(join(freshDir, 'apps'), 'chat', { version: '2.1.0', category: 'chat' }, targetPoisonMarker);
     // Pre-create target credentialsFile to verify it is NEVER overwritten or deleted!
     const targetCredPath = join(freshDir, 'credentials.json');
     const targetCredContent = JSON.stringify({ version: 1, credentials: { MODEL_API_KEY: 'TARGET_OWN_SECRET' }, changes: [] });
@@ -569,7 +569,7 @@ test('restoreBackup restores v2 snapshot cleanly to a fresh directory, strips sn
     assert.equal(res.integrityOk, true);
     assert.equal(res.safetyBackupDir, undefined, 'fresh directory restore needs no safety backup');
     assert.equal(res.drawings.count, 2);
-    assert.deepEqual(res.appsData.instances, ['qq_main']);
+    assert.deepEqual(res.appsData.instances, ['chat_main']);
     assert.equal(res.appsData.count, 2);
     assert.deepEqual(res.missingApps, ['minimal-ext']);
     assert.equal(existsSync(targetPoisonMarker), false, 'target external app code must never execute');
@@ -587,8 +587,8 @@ test('restoreBackup restores v2 snapshot cleanly to a fresh directory, strips sn
     assertPosixMode(res.targetDatabase, 0o600);
     assertPosixMode(join(freshDir, 'data', 'drawings'), 0o700);
     assertPosixMode(join(freshDir, 'data', 'drawings', 'moon.png'), 0o600);
-    assertPosixMode(join(freshDir, 'data', 'apps', 'qq_main'), 0o700);
-    assertPosixMode(join(freshDir, 'data', 'apps', 'qq_main', 'stickers.sqlite'), 0o600);
+    assertPosixMode(join(freshDir, 'data', 'apps', 'chat_main'), 0o700);
+    assertPosixMode(join(freshDir, 'data', 'apps', 'chat_main', 'stickers.sqlite'), 0o600);
 
     // Verify restored life.sqlite data AND that snapshot daemon lease was stripped (so acquireDaemon works!)
     const restoredStore = new Store(res.targetDatabase, true);
@@ -603,8 +603,8 @@ test('restoreBackup restores v2 snapshot cleanly to a fresh directory, strips sn
     }
 
     // Verify restored apps-data SQLite + regular files
-    assert.equal(readFileSync(join(freshDir, 'data', 'apps', 'qq_main', 'meta.json'), 'utf8'), '{"version":3}');
-    const restoredStickerDb = new DatabaseSync(join(freshDir, 'data', 'apps', 'qq_main', 'stickers.sqlite'), { readOnly: true });
+    assert.equal(readFileSync(join(freshDir, 'data', 'apps', 'chat_main', 'meta.json'), 'utf8'), '{"version":3}');
+    const restoredStickerDb = new DatabaseSync(join(freshDir, 'data', 'apps', 'chat_main', 'stickers.sqlite'), { readOnly: true });
     try {
       assert.equal(restoredStickerDb.prepare('PRAGMA integrity_check').get()!.integrity_check, 'ok');
       const rows = restoredStickerDb.prepare('SELECT id, tag FROM stickers').all();
@@ -636,9 +636,9 @@ test('restoreBackup over existing installation creates safety backup, cleans sta
   const store1 = new Store(cfg.database, true);
   const ev1 = event(store1, 'Original timeline event');
   store1.writeMemory({ kind: 'note', title: 'Before mistake', content: 'Good memory state.', importance: 8, sources: [ev1.id] }, false);
-  const qqDataDir = join(dir, 'data', 'apps', 'qq_main');
-  mkdirSync(qqDataDir, { recursive: true });
-  const sticker1 = new DatabaseSync(join(qqDataDir, 'stickers.sqlite'));
+  const chatDataDir = join(dir, 'data', 'apps', 'chat_main');
+  mkdirSync(chatDataDir, { recursive: true });
+  const sticker1 = new DatabaseSync(join(chatDataDir, 'stickers.sqlite'));
   sticker1.exec('PRAGMA journal_mode=WAL; CREATE TABLE stickers(id TEXT PRIMARY KEY, tag TEXT);');
   sticker1.prepare('INSERT INTO stickers VALUES (?, ?)').run('s1', 'original-sticker');
   const snap = createBackup(configPath, cfg, snapDest, undefined, store1);
@@ -658,11 +658,11 @@ test('restoreBackup over existing installation creates safety backup, cleans sta
   writeFileSync(`${cfg.database}-wal`, Buffer.from('STALE_WAL_BYTES_MUST_BE_REMOVED'));
   writeFileSync(`${cfg.database}-shm`, Buffer.from('STALE_SHM_BYTES_MUST_BE_REMOVED'));
 
-  const sticker2 = new DatabaseSync(join(qqDataDir, 'stickers.sqlite'));
+  const sticker2 = new DatabaseSync(join(chatDataDir, 'stickers.sqlite'));
   sticker2.prepare('INSERT INTO stickers VALUES (?, ?)').run('s2', 'post-snapshot-sticker');
   sticker2.close();
-  writeFileSync(`${join(qqDataDir, 'stickers.sqlite')}-wal`, Buffer.from('STALE_APP_WAL'));
-  writeFileSync(`${join(qqDataDir, 'stickers.sqlite')}-shm`, Buffer.from('STALE_APP_SHM'));
+  writeFileSync(`${join(chatDataDir, 'stickers.sqlite')}-wal`, Buffer.from('STALE_APP_WAL'));
+  writeFileSync(`${join(chatDataDir, 'stickers.sqlite')}-shm`, Buffer.from('STALE_APP_SHM'));
 
   try {
     const fixedNow = new Date('2026-12-15T08:30:00.000Z');
@@ -677,8 +677,8 @@ test('restoreBackup over existing installation creates safety backup, cleans sta
     // Stale -wal/-shm sidecars must be gone!
     assert.equal(existsSync(`${cfg.database}-wal`), false);
     assert.equal(existsSync(`${cfg.database}-shm`), false);
-    assert.equal(existsSync(`${join(qqDataDir, 'stickers.sqlite')}-wal`), false);
-    assert.equal(existsSync(`${join(qqDataDir, 'stickers.sqlite')}-shm`), false);
+    assert.equal(existsSync(`${join(chatDataDir, 'stickers.sqlite')}-wal`), false);
+    assert.equal(existsSync(`${join(chatDataDir, 'stickers.sqlite')}-shm`), false);
 
     // Custom credentialsFile must be untouched AND excluded from safetyBackupDir!
     assert.equal(readFileSync(join(dir, credentialsFile), 'utf8'), credBefore);
@@ -698,7 +698,7 @@ test('restoreBackup over existing installation creates safety backup, cleans sta
       restoredDb.close();
     }
 
-    const restoredStickers = new DatabaseSync(join(qqDataDir, 'stickers.sqlite'), { readOnly: true });
+    const restoredStickers = new DatabaseSync(join(chatDataDir, 'stickers.sqlite'), { readOnly: true });
     try {
       const rows = restoredStickers.prepare('SELECT id FROM stickers ORDER BY id').all().map(r => r.id);
       assert.deepEqual(rows, ['s1']);
@@ -917,14 +917,14 @@ test('inspectBackup and restoreBackup reject path traversal, symlinks, credentia
 
     // 6. Symlink inside snapshot apps-data/
     const symlinkAppsSnap = cloneSnap('symlink-apps');
-    mkdirSync(join(symlinkAppsSnap, 'apps-data', 'qq_main'), { recursive: true });
-    symlinkSync(join(dir, 'credentials.json'), join(symlinkAppsSnap, 'apps-data', 'qq_main', 'sneaky.json'));
+    mkdirSync(join(symlinkAppsSnap, 'apps-data', 'chat_main'), { recursive: true });
+    symlinkSync(join(dir, 'credentials.json'), join(symlinkAppsSnap, 'apps-data', 'chat_main', 'sneaky.json'));
     assert.throws(() => inspectBackup(symlinkAppsSnap), /symbolic link/);
 
     // 7. Forbidden credential file sneaked into snapshot apps-data/
     const credAppsSnap = cloneSnap('cred-apps');
-    mkdirSync(join(credAppsSnap, 'apps-data', 'qq_main'), { recursive: true });
-    writeFileSync(join(credAppsSnap, 'apps-data', 'qq_main', 'credentials.json'), '{"bad":true}');
+    mkdirSync(join(credAppsSnap, 'apps-data', 'chat_main'), { recursive: true });
+    writeFileSync(join(credAppsSnap, 'apps-data', 'chat_main', 'credentials.json'), '{"bad":true}');
     assert.throws(() => inspectBackup(credAppsSnap), /credential file/);
 
     // 8. Path traversal in snapshot config.json targets (database, personaFile, appsDataDirectory, drawing dir)
@@ -983,8 +983,8 @@ test('inspectBackup and restoreBackup reject path traversal, symlinks, credentia
 
     // 12. Corrupt SQLite file inside apps-data rejected before touching target
     const corruptAppDbSnap = cloneSnap('corrupt-app-db');
-    mkdirSync(join(corruptAppDbSnap, 'apps-data', 'qq_main'), { recursive: true });
-    writeFileSync(join(corruptAppDbSnap, 'apps-data', 'qq_main', 'stickers.sqlite'), 'broken-db-bytes');
+    mkdirSync(join(corruptAppDbSnap, 'apps-data', 'chat_main'), { recursive: true });
+    writeFileSync(join(corruptAppDbSnap, 'apps-data', 'chat_main', 'stickers.sqlite'), 'broken-db-bytes');
     assert.throws(() => inspectBackup(corruptAppDbSnap), /integrity check/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1146,10 +1146,10 @@ test('restoreBackup rejects escaping fallback personaFile/systemPromptFile when 
 test('inspectBackup verifies database, drawings, and apps-data manifest counts, bytes, and instances', () => {
   const { dir, configPath, cfg } = setupWorkspace();
   const store = new Store(cfg.database, false);
-  mkdirSync(join(dir, 'data', 'apps', 'qq_main'), { recursive: true });
-  mkdirSync(join(dir, 'data', 'apps', 'bili_main'), { recursive: true });
-  writeFileSync(join(dir, 'data', 'apps', 'qq_main', 'state.json'), '{"v":1}');
-  writeFileSync(join(dir, 'data', 'apps', 'bili_main', 'feed.txt'), 'notes');
+  mkdirSync(join(dir, 'data', 'apps', 'chat_main'), { recursive: true });
+  mkdirSync(join(dir, 'data', 'apps', 'archive_main'), { recursive: true });
+  writeFileSync(join(dir, 'data', 'apps', 'chat_main', 'state.json'), '{"v":1}');
+  writeFileSync(join(dir, 'data', 'apps', 'archive_main', 'feed.txt'), 'notes');
   event(store, 'Manifest consistency baseline');
   const baseSnap = createBackup(configPath, cfg, join(dir, 'backups'), undefined, store);
   store.close();
@@ -1188,24 +1188,24 @@ test('inspectBackup verifies database, drawings, and apps-data manifest counts, 
 
     // 3. Missing apps-data file and resized apps-data file
     const missingAppFileSnap = cloneSnap('missing-app-file');
-    rmSync(join(missingAppFileSnap, 'apps-data', 'qq_main', 'state.json'));
+    rmSync(join(missingAppFileSnap, 'apps-data', 'chat_main', 'state.json'));
     assert.throws(() => inspectBackup(missingAppFileSnap), /apps-data mismatch/i);
 
     const resizedAppFileSnap = cloneSnap('resized-app-file');
-    writeFileSync(join(resizedAppFileSnap, 'apps-data', 'qq_main', 'state.json'), '{"v":123}');
+    writeFileSync(join(resizedAppFileSnap, 'apps-data', 'chat_main', 'state.json'), '{"v":123}');
     assert.throws(() => inspectBackup(resizedAppFileSnap), /apps-data mismatch/i);
 
     // 4. Mismatched apps-data instances list (same file count and bytes)
     const wrongInstancesSnap = cloneSnap('wrong-instances');
     const instManifest = JSON.parse(readFileSync(join(wrongInstancesSnap, 'manifest.json'), 'utf8'));
-    instManifest.appsData.instances = ['bili_main', 'other_main'];
+    instManifest.appsData.instances = ['archive_main', 'other_main'];
     writeFileSync(join(wrongInstancesSnap, 'manifest.json'), JSON.stringify(instManifest));
     assert.throws(() => inspectBackup(wrongInstancesSnap), /apps-data instances mismatch/i);
 
     // 5. Unsorted manifest.appsData.instances still matches sorted actual instances
     const reorderedInstancesSnap = cloneSnap('reordered-instances');
     const reorderedManifest = JSON.parse(readFileSync(join(reorderedInstancesSnap, 'manifest.json'), 'utf8'));
-    reorderedManifest.appsData.instances = ['qq_main', 'bili_main'];
+    reorderedManifest.appsData.instances = ['chat_main', 'archive_main'];
     writeFileSync(join(reorderedInstancesSnap, 'manifest.json'), JSON.stringify(reorderedManifest));
     assert.equal(inspectBackup(reorderedInstancesSnap).integrityOk, true);
   } finally {
@@ -1233,9 +1233,9 @@ test('restoreBackup clears stale files on valid empty snapshots while preserving
     writeFileSync(join(targetV2, 'data', 'drawings', 'nested', 'extra.png'), 'stale-nested');
     writeFileSync(join(targetV2, 'data', 'drawings', 'credentials.json'), '{"keep":"draw-cred"}');
     writeFileSync(join(targetV2, 'data', 'drawings', 'nested', '.env'), 'KEEP=1');
-    mkdirSync(join(targetV2, 'data', 'apps', 'qq_main'), { recursive: true });
-    writeFileSync(join(targetV2, 'data', 'apps', 'qq_main', 'future.json'), 'stale-app');
-    writeFileSync(join(targetV2, 'data', 'apps', 'qq_main', 'credentials.json'), '{"keep":"app-cred"}');
+    mkdirSync(join(targetV2, 'data', 'apps', 'chat_main'), { recursive: true });
+    writeFileSync(join(targetV2, 'data', 'apps', 'chat_main', 'future.json'), 'stale-app');
+    writeFileSync(join(targetV2, 'data', 'apps', 'chat_main', 'credentials.json'), '{"keep":"app-cred"}');
 
     // Preflight rejects symlinks inside target drawings/ and apps-data/ before mutating disk.
     const drawingLink = join(targetV2, 'data', 'drawings', 'sneaky-link');
@@ -1246,11 +1246,11 @@ test('restoreBackup clears stale files on valid empty snapshots while preserving
     assert.equal(existsSync(join(targetV2, 'data', 'drawings', 'future.png')), true);
     rmSync(drawingLink);
 
-    const appLink = join(targetV2, 'data', 'apps', 'qq_main', 'sneaky-link');
+    const appLink = join(targetV2, 'data', 'apps', 'chat_main', 'sneaky-link');
     symlinkSync(join(dir, 'persona.md'), appLink);
     assert.throws(() => restoreBackup(emptyV2Snap.backupDir, join(targetV2, 'config.json')), /symbolic link/);
     assert.equal(existsSync(join(targetV2, 'config.json')), false);
-    assert.equal(existsSync(join(targetV2, 'data', 'apps', 'qq_main', 'future.json')), true);
+    assert.equal(existsSync(join(targetV2, 'data', 'apps', 'chat_main', 'future.json')), true);
     rmSync(appLink);
 
     // Valid empty v2 restore clears stale drawings & appsData while preserving credentials.
@@ -1262,8 +1262,8 @@ test('restoreBackup clears stale files on valid empty snapshots while preserving
     assert.equal(existsSync(join(targetV2, 'data', 'drawings', 'nested', 'extra.png')), false);
     assert.equal(readFileSync(join(targetV2, 'data', 'drawings', 'credentials.json'), 'utf8'), '{"keep":"draw-cred"}');
     assert.equal(readFileSync(join(targetV2, 'data', 'drawings', 'nested', '.env'), 'utf8'), 'KEEP=1');
-    assert.equal(existsSync(join(targetV2, 'data', 'apps', 'qq_main', 'future.json')), false);
-    assert.equal(readFileSync(join(targetV2, 'data', 'apps', 'qq_main', 'credentials.json'), 'utf8'), '{"keep":"app-cred"}');
+    assert.equal(existsSync(join(targetV2, 'data', 'apps', 'chat_main', 'future.json')), false);
+    assert.equal(readFileSync(join(targetV2, 'data', 'apps', 'chat_main', 'credentials.json'), 'utf8'), '{"keep":"app-cred"}');
 
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -1413,15 +1413,15 @@ test('restoreBackup creates a pre-restore safety backup when only drawings or ap
 
     // 2. Only appsDataDirectory exists
     const appsOnlyV2 = join(targetRoot, 'apps-only-v2');
-    mkdirSync(join(appsOnlyV2, 'data', 'apps', 'qq_main'), { recursive: true });
-    writeFileSync(join(appsOnlyV2, 'data', 'apps', 'qq_main', 'state.json'), '{"before":true}');
+    mkdirSync(join(appsOnlyV2, 'data', 'apps', 'chat_main'), { recursive: true });
+    writeFileSync(join(appsOnlyV2, 'data', 'apps', 'chat_main', 'state.json'), '{"before":true}');
 
     const resApps = restoreBackup(v2Snap.backupDir, join(appsOnlyV2, 'config.json'), { preBackupDir: join(appsOnlyV2, 'pre') });
     assert.ok(resApps.safetyBackupDir, 'expected safety backup when appsDataDirectory exists');
     const appsMeta = JSON.parse(readFileSync(join(resApps.safetyBackupDir, 'pre-restore-meta.json'), 'utf8'));
     assert.equal(appsMeta.kind, 'pre-restore-safety-backup');
     assert.equal(appsMeta.appsData.count, 1);
-    assert.equal(readFileSync(join(resApps.safetyBackupDir, 'apps-data', 'qq_main', 'state.json'), 'utf8'), '{"before":true}');
+    assert.equal(readFileSync(join(resApps.safetyBackupDir, 'apps-data', 'chat_main', 'state.json'), 'utf8'), '{"before":true}');
 
     // 3. Only a credential file inside drawings (no non-credential files -> no safety backup needed)
     const credOnly = join(targetRoot, 'cred-only');

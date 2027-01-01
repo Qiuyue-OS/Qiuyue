@@ -82,7 +82,7 @@ test('config rejects partial overrides and invalid role settings while allowing 
 
 /** A thought whose words stay in the working context: the text rides in a send, labelled past what a snapshot previews. */
 let sends = 0;
-const longSend = (label: string) => answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(600)}${label}`) }));
+const longSend = (label: string) => answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(600)}${label}`) }));
 function brains(independentSummary = true, sameSummaryId = false) {
   const selectedSummary = sameSummaryId ? { ...summaryModel, id: model.id } : summaryModel;
   const cfg = config(); const store = new Store(':memory:');
@@ -90,7 +90,7 @@ function brains(independentSummary = true, sameSummaryId = false) {
   if (independentSummary) cfg.compaction.model = selectedSummary;
   cfg.compaction.contextTokens = 131072;
   cfg.compaction.summaryMaxTokens = 512; cfg.compaction.retries = 0; cfg.compaction.keepRecentTokens = 1500;
-  cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'send_private_msg', 'get_msg'], deny: [] };
+  cfg.apps.chat_main!.tools = { allow: ['send_message', 'send_private', 'get_message'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const scripts = { main: fauxProvider(), review: fauxProvider(), summary: fauxProvider() };
   const requests: { target: string; messages: Message[]; options: any }[] = [];
@@ -106,7 +106,7 @@ function brains(independentSummary = true, sameSummaryId = false) {
   const keys = (name: string) => ({ DAILY_KEY: 'daily-secret', REVIEW_KEY: 'review-secret', SUMMARY_KEY: 'summary-secret' })[name];
   let main!: PiBrain; let review!: PiBrain;
   // Sends carry the long history a reply no longer keeps (ADR-0024); nothing else reaches the platform.
-  const social = { execute: async (kind: string) => { if (kind === 'send_group_msg') return { message_id: -1 }; throw new Error('Unexpected social action'); } };
+  const social = { execute: async (kind: string) => { if (kind === 'send_message') return { message_id: -1 }; throw new Error('Unexpected social action'); } };
   const tools = createTools(cfg, store, social, () => main.thought);
   const reviewTools = forReview(createTools(cfg, store, social, () => review.thought));
   main = new PiBrain(cfg, store, tools, backend('main', model), undefined, undefined, keys, 'main', summaries);
@@ -235,7 +235,7 @@ test('a summary sent to another endpoint strips signatures even for the same pro
     f.scripts.main.setResponses(Array.from({ length: 8 }, () => answer([
       { type: 'thinking', thinking: 'PRIVATE_REASONING', thinkingSignature: 'PRIVATE_SIGNATURE' },
       { type: 'text', text: 'Thinking aloud.', textSignature: 'PRIVATE_TEXT_SIGNATURE' },
-      { ...call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(600)}Keep source event-1.`) }), thoughtSignature: 'PRIVATE_CALL_SIGNATURE' },
+      { ...call('chat_main__send_message', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(600)}Keep source event-1.`) }), thoughtSignature: 'PRIVATE_CALL_SIGNATURE' },
     ])));
     f.scripts.summary.setResponses(Array.from({ length: 8 }, () => context => {
       assert.doesNotMatch(JSON.stringify(context.messages), /PRIVATE_/);

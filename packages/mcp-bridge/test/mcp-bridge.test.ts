@@ -3475,7 +3475,7 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
     assert.equal(res.outcome, 'failed', `expected ${name} -> failed, got ${JSON.stringify(res)}`);
   }
 
-  // R5 #2: HTTP 500 JSON-RPC error whose error.message contains JSON-stringified quoted secret stays unknown and leaks nothing.
+  // HTTP 500 JSON-RPC error whose error.message contains JSON-stringified quoted secret stays unknown and leaks nothing.
   currentThought = makeThought(store);
   const nested500 = jsonOf(await callTool.execute('m4_500_nested', { name: 'http500_nested_secret', arguments: {} }));
   assert.equal(nested500.outcome, 'unknown');
@@ -3490,7 +3490,7 @@ test('MCP preserves 5,000-char structuredContent losslessly, scrubs JSON-escaped
     if (typeof item.error === 'string') assertNoSecret('viewAfter500.error', item.error);
   }
 
-  // R5 #3: >200,000-char pure structuredContent write preserves 8,000-char preview, truncated=true, totalChars, and note on fresh & reused receipts.
+  // >200,000-char pure structuredContent write preserves 8,000-char preview, truncated=true, totalChars, and note on fresh & reused receipts.
   const triggerEv = store.receive({ key: 'trig:huge', kind: 'wake', at: Date.now(), text: 'run', payload: {} }, true)!;
   currentThought = makeThought(store);
   currentThought.triggers.add(triggerEv.id);

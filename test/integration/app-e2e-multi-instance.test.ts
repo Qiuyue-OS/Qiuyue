@@ -20,7 +20,6 @@ import { APPS, packageApp } from '../../packages/build.mjs';
 import {
   installPackagedApp,
   makeAppTestConfig,
-  makeMockSnowlumaClientFactory,
 } from '../helpers/packaged-apps.js';
 
 const WBI_IMG = 'https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png';
@@ -569,12 +568,12 @@ test('E2E multi-instance: dual Bilibili accounts isolate cookies, permissions, s
     appsDirectory: appsDir,
     builtins: [
       createMockQqRegistration({
-        createClient: makeMockSnowlumaClientFactory(async (instanceId, action, params) => {
+        dispatch: async (instanceId, action, params) => {
           qqCalls.push({ instanceId, action, params });
           if (action === 'get_mini_app_ark') return { data: signedCard };
           if (action === 'send_group_msg') return { message_id: 774411 };
           return {};
-        }),
+        },
       }),
     ],
   });

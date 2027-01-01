@@ -18,7 +18,6 @@ import type { ThoughtContext } from '../../../src/tool-runtime.js';
 import {
   installPackagedApp,
   makeAppTestConfig,
-  makeMockSnowlumaClientFactory,
 } from '../../../test/helpers/packaged-apps.js';
 
 const QQ_ACCOUNT_ID = '1000000001';
@@ -125,12 +124,11 @@ async function setupMusicHarness(
   });
 
   const snowlumaReg = createMockQqRegistration({
-    store,
-    createClient: makeMockSnowlumaClientFactory(async (_inst, action, params) => {
+    dispatch: async (_inst, action, params) => {
       if (qqExecute) return qqExecute(action, params);
       if (action === 'get_group_msg_history') return { messages: [] };
       return { message_id: -42 };
-    }),
+    },
   });
 
   const registry = new AppRegistry({ appsDirectory: appsDir, builtins: [snowlumaReg] });

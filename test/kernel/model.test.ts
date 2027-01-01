@@ -179,7 +179,7 @@ test('custom gateway handles real Pi tool cycles and preserves the remote model 
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     requests.push({ path: request.url, authorization: request.headers.authorization, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
     const calls = [
-      { name: 'find_tools', arguments: '{"names":["qq_main__send_custom_face"]}' },
+      { name: 'find_tools', arguments: '{"names":["chat_main__send_sticker"]}' },
       { name: 'set_activity', arguments: '{"activity":"Gateway integration"}' },
     ];
     const next = calls[requests.length - 1];
@@ -215,7 +215,7 @@ test('custom gateway handles real Pi tool cycles and preserves the remote model 
       assert.equal(request.body.model, custom.id);
       assert.equal(request.body.max_tokens, 8192);
       assert.ok(request.body.tools.some((tool: any) => tool.function.name === 'set_activity'));
-      assert.ok(request.body.tools.some((tool: any) => tool.function.name === "qq_main__send_custom_face"));
+      assert.ok(request.body.tools.some((tool: any) => tool.function.name === "chat_main__send_sticker"));
       // Universal deferred tools (ADR-0023): seldom-used tools stay out of the declaration until requested.
       assert.equal(request.body.tools.length, tools.declared().length);
       assert.ok(request.body.tools.length < tools.current().length);

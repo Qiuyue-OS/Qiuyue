@@ -35,7 +35,11 @@ function harness(readCredentials?: () => CredentialReader, adapter?: SocialAdapt
   f.cfg.appsDirectory = appsDirectory;
   f.cfg.appsDataDirectory = appsDataDirectory;
   f.cfg.appReloadTimeoutMs = 5000;
-  f.cfg.apps.qq_main!.accountId = '10001';
+  delete f.cfg.apps.chat_main;
+  f.cfg.apps.qq_main = {
+    app: 'snowluma', enabled: true, accountId: '10001', tokenEnv: 'SNOWLUMA_TOKEN',
+    tools: { allow: '*', deny: [] }, settings: { url: 'ws://127.0.0.1:3001' },
+  };
   f.store.db.prepare("DELETE FROM settings WHERE key='platformAccounts'").run();
   f.cfg.apps.drawing!.settings.dir = drawingDir;
   f.cfg.apps.gallery!.settings.dir = drawingDir;

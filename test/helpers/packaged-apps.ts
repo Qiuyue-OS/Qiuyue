@@ -3,9 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { APPS, packageApp } from '../../packages/build.mjs';
-import type { AppHost } from '../../src/app-host.js';
 import type { AppInstanceEntryConfig, AppsRuntimeConfig } from '../../src/app-manager.js';
-import type { MockQqClientLike, MockQqClientFactoryOptions } from './mock-qq-app.js';
 import { packageCatalogText } from './package-catalog.js';
 
 export const PACKAGED_APP_IDS: readonly string[] = APPS;
@@ -206,28 +204,5 @@ export function makeAppTestConfig(overrides: {
       timeoutMs: 15_000,
       selfNames: [],
     },
-  };
-}
-
-/** Build a lightweight mock SnowLuma WebSocket client factory for cross-App sharing tests. */
-export function makeMockSnowlumaClientFactory(
-  handler: (instanceId: string, action: string, params: Record<string, unknown>) => Promise<unknown>,
-) {
-  return (options: MockQqClientFactoryOptions): MockQqClientLike => {
-    let connected = false;
-    return {
-      get isConnected() { return connected; },
-      async connect() { connected = true; },
-      close() { connected = false; },
-      async getLoginInfo() { return { user_id: Number(options.accountId), nickname: 'Qiuyue' }; },
-      async raw(action, params = {}) {
-        return handler(options.instanceId, action, params);
-      },
-      stream() {
-        return (async function* () {})();
-      },
-      onEvent() { return () => {}; },
-      on() { return () => {}; },
-    };
   };
 }

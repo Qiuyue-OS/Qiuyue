@@ -168,7 +168,7 @@ for (const group of [100, 200]) for (const restart of [false, true]) {
         const messages = JSON.stringify(context.messages);
         assert.match(messages, /ordinary-marker/);
         assert.doesNotMatch(messages, /refused-marker/);
-        return answer(call('qq_main__send_group_msg', { group_id: group, message: textMsg('Answered') }));
+        return answer(call('chat_main__send_message', { group_id: group, message: textMsg('Answered') }));
       }]);
       if (restart) runtime.start();
       await runtime.idle();
@@ -197,7 +197,7 @@ test('completed turns stay perceived when a later steered observation fails', as
   try {
     const first = event(f.store, 'first');
     const refused = answer('', { stopReason: 'error', errorMessage: '400: blocked' });
-    f.faux.setResponses([answer(call('qq_main__get_msg', { message_id: -42 })), refused, refused, refused]);
+    f.faux.setResponses([answer(call('chat_main__get_message', { message_id: -42 })), refused, refused, refused]);
     runtime.start(); await reading.promise;
     const later = event(f.store, 'later');
     await runtime.tick(); await new Promise(resolve => setImmediate(resolve));

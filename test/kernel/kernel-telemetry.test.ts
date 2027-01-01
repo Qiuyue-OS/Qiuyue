@@ -32,7 +32,7 @@ import {
 import { DisplayModel, Timeline } from '../../src/tui.js';
 import { Store } from '../../src/store.js';
 import { feedItems as browserFeedItems, presentItem as browserPresentItem } from '../../src/webui/public/feed-model.js';
-import { beginAction, config, deferred, event, fixture, qqEvent, textMsg } from '../helpers/runtime.js';
+import { beginAction, config, deferred, event, fixture, chatEvent, textMsg } from '../helpers/runtime.js';
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const thought = () => ({ generation: 0, sources: new Set<string>(), triggers: new Set<string>(), lifeOnly: false });
@@ -86,8 +86,8 @@ test('LifeRuntime.inspectTasks reports idle, resting, queue counts, maintenance,
   const runtime = new LifeRuntime(cfg, store, brain, reviewer);
   const sampleJobs: KernelAppJobSummary[] = [
     {
-      instanceId: 'bilibili',
-      appId: 'bilibili',
+      instanceId: 'reader',
+      appId: 'reader',
       kind: 'every',
       label: 'feed-poll',
       running: true,
@@ -113,7 +113,7 @@ test('LifeRuntime.inspectTasks reports idle, resting, queue counts, maintenance,
     assert.equal(preStart.retryAfter, null);
     assert.deepEqual(preStart.queue, { waking: 0, ambient: 0, processing: 0 });
     assert.equal(preStart.appJobs.length, 1);
-    assert.equal(preStart.appJobs[0]!.instanceId, 'bilibili');
+    assert.equal(preStart.appJobs[0]!.instanceId, 'reader');
 
     // Schedule rest wake and start runtime.
     const restWake = store.schedule('Morning wake', 'life', Date.now() + 4 * 3_600_000, [], true);
@@ -137,9 +137,9 @@ test('LifeRuntime.inspectTasks reports idle, resting, queue counts, maintenance,
 
     // Queue counts distinguish waking, ambient, and processing events.
     event(store, 'Held group message during rest');
-    store.receive(qqEvent({
+    store.receive(chatEvent({
       key: 'amb-typing',
-      kind: 'notice:notify:input_status',
+      kind: 'notice:typing',
       at: Date.now(),
       actorId: 7,
       text: 'typing',
@@ -153,7 +153,7 @@ test('LifeRuntime.inspectTasks reports idle, resting, queue counts, maintenance,
     store.db.prepare("UPDATE events SET status='processed' WHERE id=?").run(seed.id);
     store.setSetting('processedTotal', 3);
     store.setSetting('substantiveProcessedTotal', 3);
-    store.receive(qqEvent({
+    store.receive(chatEvent({
       key: 'dm-wake',
       kind: 'message',
       at: Date.now(),
@@ -252,7 +252,7 @@ test('LifeRuntime.inspectTasks reports revisit kind and retryAfter backoff windo
   const runtime = new LifeRuntime(cfg, store, brain, reviewer, () => 0);
   try {
     // Write an older oversized memory eligible for revisit.
-    const src = store.receive(qqEvent({
+    const src = store.receive(chatEvent({
       key: 'old-msg',
       kind: 'message',
       at: baseNow - 3 * 86_400_000,
@@ -375,7 +375,7 @@ test('LifeRuntime.cancelTask cleanly aborts thought, review, or compaction indep
     store.setSetting('processedTotal', 3);
     store.setSetting('substantiveProcessedTotal', 3);
     const incoming = event(store, 'Active message');
-    const action = beginAction(store, 'act-in-flight', 'qq_main__send_group_msg', { group_id: 100, message: 'hi' }, [incoming.id]);
+    const action = beginAction(store, 'act-in-flight', 'chat_main__send_message', { group_id: 100, message: 'hi' }, [incoming.id]);
     store.finishAction(action.action.id, 'unknown', { reason: 'timeout' });
     await runtime.tick();
 
@@ -420,7 +420,7 @@ test('LifeRuntime.cancelTask cancels active compaction and concurrent thought in
     f.cfg.compaction.idleAfterMs = 0;
     f.cfg.limits.debounceMs = 0;
     f.cfg.limits.maxDelayMs = 0;
-    f.cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'send_private_msg', 'set_group_reaction', 'group_poke', 'get_msg', 'get_group_member_info'], deny: [] };
+    f.cfg.apps.chat_main!.tools = { allow: ['send_message', 'send_private', 'react', 'nudge_member', 'get_message', 'get_member'], deny: [] };
     f.cfg.apps.gallery!.enabled = false;
     f.restart();
     f.cfg.limits.outputReserveTokens = 4096;
@@ -431,7 +431,7 @@ test('LifeRuntime.cancelTask cancels active compaction and concurrent thought in
     f.cfg.compaction.retries = 0;
 
     event(f.store, 'Initial long message');
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`${'old working fact '.repeat(600)}Judgment anchor.`) }))]);
+    f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`${'old working fact '.repeat(600)}Judgment anchor.`) }))]);
     await f.brain.run(f.store.claim(20)!);
     event(f.store, 'Second short message', 200);
     f.faux.setResponses([answer('Short reply')]);
@@ -566,7 +566,7 @@ test('inspectHealth includes optional app instance health, emits warnings, and m
     // Non-essential failed app, restartRequired app, and job failures produce warnings while keeping ok: true.
     const nonEssentialApps: HealthAppInstanceSummary[] = [
       { instanceId: 'gallery', appId: 'gallery', state: 'running', reload: 'hot', restartRequired: false, essential: false, failures: 0, error: null },
-      { instanceId: 'bilibili', appId: 'bilibili', state: 'failed', reload: 'hot', restartRequired: false, essential: false, failures: 3, error: 'HTTP 412' },
+      { instanceId: 'reader', appId: 'reader', state: 'failed', reload: 'hot', restartRequired: false, essential: false, failures: 3, error: 'HTTP 412' },
       { instanceId: 'discord_main', appId: 'discord', state: 'running', reload: 'restart', restartRequired: true, essential: true, failures: 0, error: null },
       { instanceId: 'music', appId: 'music', state: 'disabled', reload: 'hot', restartRequired: false, essential: false },
     ];
@@ -578,9 +578,9 @@ test('inspectHealth includes optional app instance health, emits warnings, and m
     assert.equal(warnReport.apps.failed, 1);
     assert.equal(warnReport.apps.restartRequired, 1);
     assert.equal(warnReport.apps.items.length, 4);
-    assert.ok(warnReport.warnings.some(msg => msg.includes('bilibili') && msg.includes('failed') && msg.includes('HTTP 412')));
+    assert.ok(warnReport.warnings.some(msg => msg.includes('reader') && msg.includes('failed') && msg.includes('HTTP 412')));
     assert.ok(warnReport.warnings.some(msg => msg.includes('discord_main') && msg.includes('restart')));
-    assert.ok(warnReport.warnings.some(msg => msg.includes('bilibili') && msg.includes('3 background job failure')));
+    assert.ok(warnReport.warnings.some(msg => msg.includes('reader') && msg.includes('3 background job failure')));
 
     // Essential failed app marks report.ok === false.
     const essentialFailure: HealthAppInstanceSummary[] = [
@@ -623,7 +623,7 @@ test('ControlServer handles tasks, tasks list, tasks cancel, and health with app
   const runtime = new LifeRuntime(cfg, store, brain);
 
   const jobs: KernelAppJobSummary[] = [
-    { instanceId: 'xhs', appId: 'xiaohongshu', kind: 'every', label: 'home-feed', running: false, runs: 4, failures: 0 },
+    { instanceId: 'feed_main', appId: 'feed', kind: 'every', label: 'home-feed', running: false, runs: 4, failures: 0 },
   ];
   const appHealthList: HealthAppInstanceSummary[] = [
     { instanceId: 'tg_main', appId: 'telegram', state: 'failed', reload: 'restart', restartRequired: false, essential: true, error: '401 Unauthorized' },

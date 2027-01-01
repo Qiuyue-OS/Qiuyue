@@ -21,7 +21,7 @@ const isSummary = (messages: Message[]) => messages.at(-1)?.role === 'user' && t
 function smallWindow(f: ReturnType<typeof fixture>) {
   // The faux provider's usage omits tool schemas. Keep this pressure fixture
   // small and test the complete catalog separately at the actual request seam.
-  f.cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'send_private_msg', 'set_group_reaction', 'group_poke', 'get_msg', 'get_group_member_info'], deny: [] };
+  f.cfg.apps.chat_main!.tools = { allow: ['send_message', 'send_private', 'react', 'nudge_member', 'get_message', 'get_member'], deny: [] };
   // This fixed-size pressure scenario exercises core exchanges, independently of optional gallery tools.
   f.cfg.apps.gallery!.enabled = false;
   f.restart();
@@ -40,7 +40,7 @@ function smallWindow(f: ReturnType<typeof fixture>) {
  * previews, so a snapshot never shows it; a counter keeps each send its own.
  */
 let sends = 0;
-const longSend = (label: string, repeat = 1100) => answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(repeat)}${label}`) }));
+const longSend = (label: string, repeat = 1100) => answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`${++sends} ${'old working fact '.repeat(repeat)}${label}`) }));
 
 test('unknown actions use the same bounded recent window and redaction as other receipts', async () => {
   const { store, brain, faux, sent } = fixture();
@@ -101,8 +101,8 @@ test('runtime_data removes header arrays and bare credentials before previewing 
   const pairs = [['Cookie', 'a=private-a; b=' + 'private-b'.repeat(300)], ['Authorization', 'Digest username="private-u", response="private-r"'], ['Host', 'example.org']];
   const previous = event(store, 'Previous exchange');
   store.acknowledge(store.claim(1)!.batchId);
-  const sent = store.beginAction('sent', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Sent'), note: saved },
-    [previous.id], [previous.id], null, 'qq:900:group:100').action;
+  const sent = store.beginAction('sent', 'chat_main__send_message', { group_id: 100, message: textMsg('Sent'), note: saved },
+    [previous.id], [previous.id], null, 'chat:900:group:100').action;
   store.finishAction(sent.id, 'success', { note: active, headers: pairs });
   const pending = (headers: unknown, index: number) => {
     const { action } = store.beginAction('old-' + index, 'send', { headers, index, note: saved }, []);
@@ -365,14 +365,14 @@ test('new runs preserve the exact preceding request prefix and what earlier repl
     f.faux.setResponses([context => {
       prefix = structuredClone(context.messages);
       assert.doesNotMatch(getCurrentSystemPrompt(context.messages), /<runtime_data>|\d{4}-\d{2}-\d{2}T/);
-      return answer([fauxText('Judgment only in the previous model reply: discuss lunar maria next.'), call('qq_main__group_poke', { group_id: 100, user_id: 7 })]);
+      return answer([fauxText('Judgment only in the previous model reply: discuss lunar maria next.'), call('chat_main__nudge_member', { group_id: 100, user_id: 7 })]);
     }]);
     await f.brain.run(f.store.claim(20)!);
     event(f.store, 'Continue the conversation', 200);
     f.faux.setResponses([context => {
       assert.deepEqual(context.messages.slice(0, prefix.length), prefix);
       assert.doesNotMatch(JSON.stringify(context.messages), /Judgment only in the previous model reply/);
-      assert.match(JSON.stringify(context.messages), /qq_main__group_poke/);
+      assert.match(JSON.stringify(context.messages), /chat_main__nudge_member/);
       // The first message came in its own observation, so no delta repeats it as a recent event.
       assert.equal(snapshots(context.messages).length, 1);
       return answer('Continue');
@@ -579,7 +579,7 @@ test('SQLite checkpoints restore the compacted window, source records and tools 
   let f = fixture(undefined, new Store(path));
   try {
     smallWindow(f); event(f.store, 'Observation before restart');
-    f.faux.setResponses([answer(call("find_tools", { names: ['qq_main__get_group_member_info'] })), longSend('Judgment only in working history')]);
+    f.faux.setResponses([answer(call("find_tools", { names: ['chat_main__get_member'] })), longSend('Judgment only in working history')]);
     await f.brain.run(f.store.claim(20)!);
     event(f.store, 'Trigger compaction');
     f.faux.setResponses([answer('Handoff summary that must survive restart.'), answer('Run completed')]);
@@ -590,7 +590,7 @@ test('SQLite checkpoints restore the compacted window, source records and tools 
     event(f.store, 'Observation after restart');
     f.faux.setResponses([context => {
       assert.match(JSON.stringify(context.messages), /Handoff summary that must survive restart/);
-      assert.ok(getCurrentTools(context.messages).some(tool => tool.name === "qq_main__get_group_member_info"));
+      assert.ok(getCurrentTools(context.messages).some(tool => tool.name === "chat_main__get_member"));
       return answer(call('read_context', { id: recordId }));
     }, context => {
       assert.ok(context.messages.some(message => message.role === 'toolResult' && message.toolName === 'read_context' && !message.isError));
@@ -624,7 +624,7 @@ test('pressure can be resolved by pruning old tool output without a summary call
   try {
     smallWindow(f); f.cfg.limits.contextTokens += 4000; event(f.store, 'Read a large result');
     // She does something beside reading, so what she read stays (a thought of lookups alone leaves none, ADR-0024).
-    f.faux.setResponses([answer([call("qq_main__get_msg", { message_id: 1 }), call('set_activity', { activity: 'Reading' })]), answer('Finished reading')]);
+    f.faux.setResponses([answer([call("chat_main__get_message", { message_id: 1 }), call('set_activity', { activity: 'Reading' })]), answer('Finished reading')]);
     await f.brain.run(f.store.claim(20)!);
     const originalResult = f.brain.agent.state.messages.find(message => message.role === 'toolResult')!;
     const originalId = (await import('../../src/context.js')).contextRecordId(originalResult);
@@ -824,7 +824,7 @@ async function summaryFixture(t: TestContext, silent = false) {
     decisions.push(messages);
     if (JSON.stringify(messages).includes('refuse-main-input')) return fail(filter);
     if (silent) return answer('Continued');
-    return answer([100, 200].map(group_id => call('qq_main__send_group_msg', { group_id, message: textMsg('Reply ' + group_id) })));
+    return answer([100, 200].map(group_id => call('chat_main__send_message', { group_id, message: textMsg('Reply ' + group_id) })));
   };
   f.faux.setResponses(Array(24).fill(provider));
   const full = () => {
@@ -849,7 +849,7 @@ function refuseOnlyNew(f: Awaited<ReturnType<typeof summaryFixture>>) {
     (summary ? f.summaries : f.decisions).push(messages);
     if (JSON.stringify(messages).includes(newMarker)) return answer('', { stopReason: 'error', errorMessage: filter });
     if (summary) return answer(realSummary);
-    return answer(call('qq_main__send_group_msg', { group_id: 200, message: textMsg('Answered') }));
+    return answer(call('chat_main__send_message', { group_id: 200, message: textMsg('Answered') }));
   };
   f.faux.setResponses(Array(16).fill(provider));
 }
@@ -1276,7 +1276,7 @@ test('background compaction preserves replies and runtime updates made while its
         assert.match(JSON.stringify(context.messages), /Judgment from the previous run/);
         return answer(call('set_activity', { activity: 'New activity during compaction' }));
       },
-      answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Reply while summarizing') })),
+      answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Reply while summarizing') })),
     ]);
     background = f.brain.consolidate(); await entered.promise;
     const latest = event(f.store, 'Message arriving during compaction');
@@ -1422,18 +1422,18 @@ test('a fresh main working context seeds recent successful chat actions as alter
   const f = fixture();
   try {
     const first = event(f.store, 'Remember to study for math');
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Go cram now') }))]);
+    f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Go cram now') }))]);
     await f.brain.run(f.store.claim(20)!);
 
     event(f.store, 'A question whose reply was redacted');
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Redacted reply') }))]);
+    f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Redacted reply') }))]);
     await f.brain.run(f.store.claim(20)!);
     f.store.db.prepare("UPDATE actions SET args='{}',result=? WHERE instr(args,'Redacted reply')>0").run(JSON.stringify({ redacted: true }));
 
     // A non-chat / undeclared / unknown action must never be seeded.
-    const unknown = f.store.beginAction('u1', 'qq_main__send_group_msg', { group_id: 100, message: 'Unknown outcome' }, [first.id], [], null, 'qq:900:group:100').action;
+    const unknown = f.store.beginAction('u1', 'chat_main__send_message', { group_id: 100, message: 'Unknown outcome' }, [first.id], [], null, 'chat:900:group:100').action;
     f.store.finishAction(unknown.id, 'unknown', { reason: 'timeout' });
-    const undeclared = f.store.beginAction('p1', 'plugin:demo:like', { id: 'x1' }, [first.id], [], null, 'qq:900:group:100').action;
+    const undeclared = f.store.beginAction('p1', 'plugin:demo:like', { id: 'x1' }, [first.id], [], null, 'chat:900:group:100').action;
     f.store.finishAction(undeclared.id, 'success', { ok: true });
 
     // Force a fresh working context (as a prompt edit or restart with changed identity does).
@@ -1457,7 +1457,7 @@ test('a fresh main working context seeds recent successful chat actions as alter
       assert.equal(JSON.stringify(context.messages).split('Remember to study for math').length - 1, 1);
       assert.ok(!JSON.stringify(snapshots(context.messages)).includes('Remember to study for math'));
       assert.equal(seededAssistant.role, 'assistant');
-      assert.ok(seededAssistant.content.some(block => block.type === 'toolCall' && block.name === 'qq_main__send_group_msg' && JSON.stringify((block.arguments as any).message) === JSON.stringify(textMsg('Go cram now'))));
+      assert.ok(seededAssistant.content.some(block => block.type === 'toolCall' && block.name === 'chat_main__send_message' && JSON.stringify((block.arguments as any).message) === JSON.stringify(textMsg('Go cram now'))));
       assert.equal(seededResult.role, 'toolResult');
       assert.equal(seededResult.isError, false);
       const allText = JSON.stringify(context.messages);
@@ -1472,7 +1472,7 @@ test('a fresh main working context seeds recent successful chat actions as alter
     const next = event(f.store, 'Reply to me directly');
     f.faux.setResponses([context => {
       assert.deepEqual(context.messages.slice(0, firstPrefix.length), firstPrefix);
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Here!') }));
+      return answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Here!') }));
     }]);
     await f.brain.run(f.store.claim(20)!);
     const sent = f.store.actions().find(action => JSON.stringify(action.args.message) === JSON.stringify(textMsg('Here!')))!;

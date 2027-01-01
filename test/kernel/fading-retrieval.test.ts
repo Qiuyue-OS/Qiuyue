@@ -73,7 +73,7 @@ for (const route of ['vector', 'rerank', 'fallback'] as const) {
       },
     });
     const diary = write(120, 'Whispering Sands');
-    const impression = write(120, '雾海茶社的故事', { kind: 'impression', scope: 'person:qq:user:7', standing: false });
+    const impression = write(120, '雾海茶社的故事', { kind: 'impression', scope: 'person:chat:user:7', standing: false });
     const other = write(120, 'Unrelated old memory', { content: 'Last time I said a silver mirror was at the lake.' });
     const dated = write(120, 'Earlier walk', { content: 'Saw Alicia at Yuelin on 2025-02-12.' });
     recall.start();
@@ -116,7 +116,7 @@ test('lexical candidates respect dormancy, and a delayed reranker cannot revive 
   const dormant = write(120, 'LexOnly anniversary', { content: 'LexOnly hidden-body codename' });
   const faded = write(30, 'LexOnly concert', { content: 'LexOnly hidden-body codename' });
   const fresh = write(1, 'LexOnly story', { content: 'LexOnly visible codename' });
-  const visible = write(1, 'Standing request', { kind: 'impression', scope: 'person:qq:user:7', standing: true });
+  const visible = write(1, 'Standing request', { kind: 'impression', scope: 'person:chat:user:7', standing: true });
   recall.start();
   const trigger = event(store, 'codename');
   await recall.idle();
@@ -136,7 +136,7 @@ test('lexical candidates respect dormancy, and a delayed reranker cannot revive 
 
 test('dormant impressions and practices fade without evicting boundaries or losing storage budget', t => {
   const { config, store, write } = scenario(t);
-  const scope = 'person:qq:user:7';
+  const scope = 'person:chat:user:7';
   const writeFact = (title: string, standing: boolean) => write(360, title, { kind: 'impression', scope, standing });
   const faded = writeFact('Old preference', false);
   const standing = writeFact('Standing boundary', true);

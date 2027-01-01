@@ -45,16 +45,16 @@ const says = (text: string): Step => ({ type: 'model_output', content: [{ type: 
 test('a deferred tool is asked for, declared in place without changing the request\'s tool list, and still loaded after a restart', async () => {
   const requests: { path: string; key?: string; authorization?: string; body: any }[] = [];
   const answers: Step[][] = [
-    [thought('one'), call('call_find', 'find_tools', { names: ['qq_main__get_group_honor_info'] })],
-    [thought('two'), call('call_honor', 'qq_main__get_group_honor_info', { group_id: 100 })],
+    [thought('one'), call('call_find', 'find_tools', { names: ['chat_main__get_highlights'] })],
+    [thought('two'), call('call_honor', 'chat_main__get_highlights', { group_id: 100 })],
     [thought('three'), says('User 7 does')],
     // After a restart: the loaded tool is called at once.
-    [thought('four'), call('call_again', 'qq_main__get_group_honor_info', { group_id: 200 })],
+    [thought('four'), call('call_again', 'chat_main__get_highlights', { group_id: 200 })],
     [says('Nobody yet')],
     // A tool called before it is loaded fails as not found without auto-loading; find_tools must load it explicitly (ADR-0023).
-    [thought('five'), call('call_early', 'qq_main__get_group_info', { group_id: 100 })],
-    [thought('six'), call('call_find_info', 'find_tools', { names: ['qq_main__get_group_info'] })],
-    [thought('seven'), call('call_late', 'qq_main__get_group_info', { group_id: 100 })],
+    [thought('five'), call('call_early', 'chat_main__get_room', { group_id: 100 })],
+    [thought('six'), call('call_find_info', 'find_tools', { names: ['chat_main__get_room'] })],
+    [thought('seven'), call('call_late', 'chat_main__get_room', { group_id: 100 })],
     [says('Done')],
   ];
   await using server = createServer(async (request, response) => {
@@ -80,7 +80,7 @@ test('a deferred tool is asked for, declared in place without changing the reque
     brain = restart();
     event(store, 'Who holds the group honors?');
     await brain.run(store.claim(10)!);
-    assert.deepEqual(sent, ['get_group_honor_info:100']);
+    assert.deepEqual(sent, ['get_highlights:100']);
     assert.equal(requests.length, 3);
     for (const request of requests) {
       assert.equal(request.path, '/gateway/v1beta/interactions');
@@ -90,13 +90,13 @@ test('a deferred tool is asked for, declared in place without changing the reque
       assert.deepEqual(request.body.generation_config, { thinking_level: 'medium', thinking_summaries: 'auto', max_output_tokens: 8192 });
       // The tool that loads the others is the API's client-side tool search; the deferred ones are listed in the instructions and not declared.
       assert.deepEqual([declared(request, 'find_tools').type, declared(request, 'find_tools').execution], ['tool_search', 'client']);
-      assert.match(request.body.system_instruction, /Tools loaded on demand\.[^\n]*\n(- [^\n]+\n)*- qq_main__get_group_honor_info: Fetch QQ group honor info\./);
-      assert.equal(declared(request, 'qq_main__get_group_honor_info'), undefined);
-      for (const name of ['qq_main__send_group_msg', 'set_activity', 'remember']) assert.equal(declared(request, name).type, 'function', name);
+      assert.match(request.body.system_instruction, /Tools loaded on demand\.[^\n]*\n(- [^\n]+\n)*- chat_main__get_highlights: get highlights\./);
+      assert.equal(declared(request, 'chat_main__get_highlights'), undefined);
+      for (const name of ['chat_main__send_message', 'set_activity', 'remember']) assert.equal(declared(request, name).type, 'function', name);
       // The instructions name an activity's tools, and a model calls what it is told of by name, so those are declared from the start.
-      assert.match(request.body.system_instruction, /Available tools: qq_main__set_self_longnick/);
-      assert.equal(declared(request, 'qq_main__set_self_longnick').type, 'function');
-      assert.doesNotMatch(request.body.system_instruction, /- qq_main__set_self_longnick:/);
+      assert.match(request.body.system_instruction, /Available tools: chat_main__set_signature/);
+      assert.equal(declared(request, 'chat_main__set_signature').type, 'function');
+      assert.doesNotMatch(request.body.system_instruction, /- chat_main__set_signature:/);
       // Loading leaves the request's tool list, and so the cached prefix, as it was.
       assert.deepEqual(request.body.tools, requests[0]!.body.tools);
       assert.equal(request.body.input[0].type, 'user_input');
@@ -104,7 +104,7 @@ test('a deferred tool is asked for, declared in place without changing the reque
     const found: Step = requests[1]!.body.input.at(-1);
     assert.deepEqual([found.type, found.name, found.call_id], ['function_result', 'find_tools', 'call_find']);
     assert.match(found.result[0].text, /"status":"loaded".*"returnsSchema"/);
-    assert.deepEqual(found.result.slice(1).map((item: any) => [item.type, item.name, item.parameters.properties.group_id.type]), [['function', 'qq_main__get_group_honor_info', 'integer']]);
+    assert.deepEqual(found.result.slice(1).map((item: any) => [item.type, item.name, item.parameters.properties.group_id.type]), [['function', 'chat_main__get_highlights', 'integer']]);
     // Within the turn the API's steps return as they came.
     assert.deepEqual(requests[1]!.body.input.slice(-3, -1), answers[0]);
     assert.deepEqual(requests[2]!.body.input.slice(-6, -4), answers[0]);
@@ -118,27 +118,27 @@ test('a deferred tool is asked for, declared in place without changing the reque
     event(store, 'And in the other group?');
     await brain.run(store.claim(10)!);
     assert.equal(requests.length, 5);
-    assert.deepEqual(sent, ['get_group_honor_info:100', 'get_group_honor_info:200']);
+    assert.deepEqual(sent, ['get_highlights:100', 'get_highlights:200']);
     const restored: Step[] = requests[3]!.body.input;
     // The saved context keeps no thinking, and the loaded tool is still declared where it was loaded.
     assert.equal(restored.some(step => step.type === 'thought'), false);
-    assert.deepEqual(restored.find(step => step.type === 'function_result' && step.name === 'find_tools')!.result.at(-1).name, 'qq_main__get_group_honor_info');
+    assert.deepEqual(restored.find(step => step.type === 'function_result' && step.name === 'find_tools')!.result.at(-1).name, 'chat_main__get_highlights');
     assert.deepEqual(requests[3]!.body.tools, requests[0]!.body.tools);
 
     event(store, 'What is this group called?');
     await brain.run(store.claim(10)!);
     assert.equal(requests.length, 9);
-    assert.deepEqual(sent.at(-1), 'get_group_info:100');
+    assert.deepEqual(sent.at(-1), 'get_room:100');
     const early: Step = requests[6]!.body.input.at(-1);
-    assert.deepEqual([early.call_id, early.is_error, early.result], ['call_early', true, 'Tool qq_main__get_group_info not found']);
+    assert.deepEqual([early.call_id, early.is_error, early.result], ['call_early', true, 'Tool chat_main__get_room not found']);
     // Direct call to an unloaded deferred tool does NOT auto-load it or mutate the top-level tool list.
-    assert.equal(declared(requests[5]!, 'qq_main__get_group_info'), undefined);
-    assert.equal(declared(requests[6]!, 'qq_main__get_group_info'), undefined);
+    assert.equal(declared(requests[5]!, 'chat_main__get_room'), undefined);
+    assert.equal(declared(requests[6]!, 'chat_main__get_room'), undefined);
     assert.deepEqual(requests[6]!.body.tools, requests[0]!.body.tools);
     // Explicit find_tools loads it in place via function_result without disturbing the top-level tool list.
     const loadedInfo: Step = requests[7]!.body.input.at(-1);
     assert.deepEqual([loadedInfo.type, loadedInfo.name, loadedInfo.call_id], ['function_result', 'find_tools', 'call_find_info']);
-    assert.deepEqual(loadedInfo.result.slice(1).map((item: any) => item.name), ['qq_main__get_group_info']);
+    assert.deepEqual(loadedInfo.result.slice(1).map((item: any) => item.name), ['chat_main__get_room']);
     assert.deepEqual(requests[7]!.body.tools, requests[0]!.body.tools);
   } finally {
     store.close(); server.closeAllConnections();
@@ -267,11 +267,11 @@ test('an output cut off, an error in the stream, a refusal and an answer that wa
   assert.equal(ended.stopReason, 'error');
   assert.match(ended.errorMessage!, /ended before it completed/);
 
-  const steps = [thought('one'), says('One moment'), call('call_sign', 'qq_main__set_group_sign', { group_id: 100 })];
+  const steps = [thought('one'), says('One moment'), call('call_sign', 'chat_main__set_group_sign', { group_id: 100 })];
   const whole = await answer(() => Response.json({ status: 'requires_action', steps, usage: { total_input_tokens: 10, total_output_tokens: 2, total_tokens: 12 } }));
   assert.equal(whole.stopReason, 'toolUse');
   assert.deepEqual(whole.content.map(block => block.type), ['thinking', 'text', 'toolCall']);
-  assert.deepEqual(whole.content[2], { type: 'toolCall', id: 'call_sign', name: 'qq_main__set_group_sign', arguments: { group_id: 100 } });
+  assert.deepEqual(whole.content[2], { type: 'toolCall', id: 'call_sign', name: 'chat_main__set_group_sign', arguments: { group_id: 100 } });
   assert.deepEqual(interactionRequest(model, normalizeContext({ messages: [whole] })).input.slice(0, 3), steps);
 });
 
@@ -288,26 +288,23 @@ test('tools wait to be asked for only under a model that can take them mid-conve
     assert.match(plain.current().find(item => item.name === 'find_tools')!.description, /Every tool is already callable/);
 
     cfg.model = interactionsModel;
-    cfg.apps.qq_main!.enabled = false;
-    cfg.apps.discord_main!.enabled = true;
-    cfg.apps.discord_main!.accountId = '900000000000000001';
     const tools = createTools(cfg, store, { execute: async () => ({}) }, thoughtContext);
     const waiting = names(tools.deferred());
-    assert.ok(tools.loading.enabled && waiting.length >= 20 && waiting.every(name => name.startsWith('discord_main__')));
+    assert.ok(tools.loading.enabled && waiting.includes('chat_main__get_room'));
     assert.deepEqual(names(tools.declared()), names(tools.current()).filter(name => !waiting.includes(name)));
-    assert.ok(tools.deferred().find(item => item.name === 'discord_main__crosspostMessage')?.summary);
+    assert.ok(tools.deferred().find(item => item.name === 'chat_main__get_highlights')?.summary);
     const find = async (set: typeof tools, asked: string[]) => JSON.parse(((await set.current().find(item => item.name === 'find_tools')!.execute('find', { names: asked })).content[0] as { text: string }).text);
-    const answer = await find(tools, ['crosspostMessage', 'discord_main__createMessage']);
-    assert.deepEqual(answer.tools.map((item: any) => [item.name, item.status]), [['discord_main__crosspostMessage', 'loaded'], ['discord_main__createMessage', 'available']]);
+    const answer = await find(tools, ['get_highlights', 'chat_main__send_message']);
+    assert.deepEqual(answer.tools.map((item: any) => [item.name, item.status]), [['chat_main__get_highlights', 'loaded'], ['chat_main__send_message', 'available']]);
     assert.match(answer.note, /callable from your next step/);
-    assert.equal((await find(tools, ['discord_main__crosspostMessage'])).tools[0].status, 'available');
-    assert.ok(names(tools.declared()).includes('discord_main__crosspostMessage'));
+    assert.equal((await find(tools, ['chat_main__get_highlights'])).tools[0].status, 'available');
+    assert.ok(names(tools.declared()).includes('chat_main__get_highlights'));
     // The list in the instructions does not change as tools are loaded, or the prompt would.
     assert.deepEqual(names(tools.deferred()), waiting);
-    assert.deepEqual([tools.loading.add('discord_main__deleteUserReaction'), tools.loading.add('discord_main__deleteUserReaction'), tools.loading.add('remember'), tools.loading.add('nothing')], [true, false, false, false]);
+    assert.deepEqual([tools.loading.add('chat_main__get_member'), tools.loading.add('chat_main__get_member'), tools.loading.add('remember'), tools.loading.add('nothing')], [true, false, false, false]);
     // A restored context has loaded what it declares; a new one, nothing.
-    tools.loading.restore(['remember', 'discord_main__deleteAllReactions', 'gone']);
-    assert.deepEqual(names(tools.declared()).filter(name => waiting.includes(name)), ['discord_main__deleteAllReactions']);
+    tools.loading.restore(['remember', 'chat_main__get_room', 'gone']);
+    assert.deepEqual(names(tools.declared()).filter(name => waiting.includes(name)), ['chat_main__get_room']);
     tools.loading.restore([]);
     assert.equal(names(tools.declared()).some(name => waiting.includes(name)), false);
 

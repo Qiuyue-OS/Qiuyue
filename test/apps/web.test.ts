@@ -1,4 +1,4 @@
-import { qqEvent } from '../helpers/runtime.js';
+import { chatEvent, config, fixture } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -8,7 +8,6 @@ import { once } from 'node:events';
 import { fetchImage, publicFetch } from '../../src/web.js';
 import { WebReader, extractHtmlArticle, createWebReaderApp } from '../../src/apps/web-reader/index.js';
 import { WebSearch } from '../../src/apps/web-search/index.js';
-import { config, fixture } from '../helpers/runtime.js';
 
 test('the shared image fetcher preserves the exact URL supplied by the App', async () => {
   const url = 'https://m.qpic.cn/psc?/SAMPLE*IMAGE!/b&ek=1&t=8&tl=17#sce=5-1-1';
@@ -52,7 +51,7 @@ test('view_event_image reads the exact App-provided URL found in a tool result',
   f.brain.thought.lifeOnly = false;
   const image = `http://m.qpic.cn:${address.port}/psc?/SAMPLE_A!/b&ek=1&tl=17#sce=5-1-1`;
   const page = `http://m.qpic.cn:${address.port}/psc?/SAMPLE_B!/c&ek=1&tl=1`;
-  const feeds = f.store.receive(qqEvent({ key: 'tool:feeds', kind: 'adapter:qq_main:get_qzone_public_feeds', at: Date.now(), text: '{}', payload: { result: { feeds: [{ cell_media: { media_items: [{ image: { default_url: { url: image } } }] }, html: `<img src="${page.replaceAll('&', '&amp;')}">` }] } } }, f.store), true)!;
+  const feeds = f.store.receive(chatEvent({ key: 'tool:feeds', kind: 'adapter:chat_main:get_qzone_public_feeds', at: Date.now(), text: '{}', payload: { result: { feeds: [{ cell_media: { media_items: [{ image: { default_url: { url: image } } }] }, html: `<img src="${page.replaceAll('&', '&amp;')}">` }] } } }, f.store), true)!;
   const view = f.tools.current().find(tool => tool.name === 'view_event_image')!;
   try {
     const seen = await view.execute('view', { id: feeds.id, url: image });

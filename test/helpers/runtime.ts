@@ -2,23 +2,14 @@ import assert from 'node:assert/strict';
 import type { ThoughtContext } from '../../src/tool-runtime.js';
 import { environmentCredential, type CredentialReader } from '../../src/credentials.js';
 import { AppHost, createAppInstanceSync, type AppRuntimeInstance } from '../../src/app-host.js';
-import { AppRegistry } from '../../src/app-registry.js';
+import type { BuiltinAppRegistration } from '../../src/app-registry.js';
 import type { AppDefinition, AppPublishEvent } from '../../src/app-sdk.js';
-import { createBuiltinAppRegistrations, type BuiltinAppRuntimeDeps } from '../../src/apps/index.js';
-import { createDiscordRegistration, DISCORD_MANIFEST } from '../../packages/discord/index.js';
-import { createTelegramRegistration, TELEGRAM_MANIFEST } from '../../packages/telegram/index.js';
-import {
-  MOCK_QQ_ACTION_NAMES,
-  createMockQqApp,
-  createMockQqRegistration,
-  mockQqMessages,
-  normalizeMockQqEvent,
-} from './mock-qq-app.js';
+import { createBuiltinAppRegistrations } from '../../src/apps/index.js';
+import { chatApp, chatMessages, chatOperations } from './chat.js';
 import { loadConfig, resolveDefaultGalleryDirectory } from '../../src/config.js';
 import { conversationRef, parseConversationRef, personRef } from '../../src/identity.js';
 import { messageContext } from '../../src/store/messages.js';
 import { Store } from '../../src/store.js';
-export type InboundEvent = Parameters<Store['receive']>[0];
 import { PiBrain } from '../../src/brain.js';
 import { createTools as builtinTools, forReview } from '../../src/tools.js';
 import { createModels, fauxProvider } from '@earendil-works/pi-ai';
@@ -28,6 +19,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 
+export type InboundEvent = Parameters<Store['receive']>[0];
+
 const scratch = join(tmpdir(), `qiuyue-fixture-${process.pid}-${crypto.randomUUID()}`);
 
 export function config() {
@@ -35,35 +28,9 @@ export function config() {
   // Fixed wall-clock expectations in chat records and life wakes.
   value.timeZone = 'Asia/Shanghai';
   // Prompt-pressure fixtures must not depend on the length of the editable example persona.
-  value.persona = 'Qiuyue, a virtual singer with her own interests and daily life.';
-  value.apps.discord_main = {
-    app: 'discord',
-    enabled: false,
-    accountId: '1234567890123456789',
-    tokenEnv: 'DISCORD_BOT_TOKEN',
-    tools: { allow: '*', deny: ['bulkDeleteMessages', 'deleteMessage', 'createWebhook', 'executeWebhook'] },
-    settings: structuredClone(DISCORD_MANIFEST.defaults ?? {}),
-  };
-  value.apps.telegram_main = {
-    app: 'telegram',
-    enabled: false,
-    accountId: '123456789',
-    tokenEnv: 'TELEGRAM_BOT_TOKEN',
-    tools: { allow: '*', deny: ['deleteMessage', 'deleteMessages', 'banChatMember', 'logOut', 'close', 'setWebhook', 'deleteWebhook'] },
-    settings: structuredClone(TELEGRAM_MANIFEST.defaults ?? {}),
-  };
-  value.apps.qq_main = {
-    app: 'snowluma',
-    enabled: true,
-    accountId: '900',
-    tokenEnv: 'SNOWLUMA_TOKEN',
-    tools: { allow: '*', deny: [] },
-    settings: {
-      url: 'ws://127.0.0.1:3001',
-      groups: [100, 200],
-      maxStreamBytes: 32_000_000,
-      features: { stickers: true, faces: true, qzoneShare: true },
-    },
+  value.persona = 'A virtual singer with her own interests and daily life.';
+  value.apps.chat_main = {
+    app: 'chat', enabled: true, accountId: '900', tools: { allow: '*', deny: [] }, settings: {},
   };
   value.apps['web-reader']!.enabled = false;
   value.apps['web-search']!.enabled = false;
@@ -95,7 +62,7 @@ export function dropEvents(store: Store, ...ids: string[]) {
 export const textMsg = (text: string) => [{ type: 'text', data: { text } }];
 
 export function event(store: Store, text = 'Hello', groupId = 100, key: string = crypto.randomUUID()) {
-  return store.receive(qqEvent({ key, kind: 'message', at: Date.now(), text, groupId, actorId: 7, payload: { message: [{ type: 'text', data: { text } }] } }, store))!;
+  return store.receive(chatEvent({ key, kind: 'message', at: Date.now(), text, groupId, actorId: 7, payload: { message: [{ type: 'text', data: { text } }] } }, store))!;
 }
 
 export function deferred<T = void>() {
@@ -169,7 +136,7 @@ export function fixture(
   const adapter = social ?? {
     execute: async (kind: string, args: Record<string, unknown>) => {
       sent.push({ kind, args });
-      return kind === 'get_msg' ? { group_id: 100, message_type: 'group', message_id: -42 } : { message_id: -42 };
+      return kind === 'get_message' ? { group_id: 100, message_type: 'group', message_id: -42 } : { message_id: -42 };
     },
   };
   const faux = fauxProvider();
@@ -185,7 +152,7 @@ export function fixture(
   let reviewTools: ReturnType<typeof createTools>;
 
   let plugins!: AppHost;
-  const buildHost = () => {
+  const buildHost = (extra: BuiltinAppRegistration[]) => {
     if (extensions) {
       const host = new AppHost();
       const rawItems = extensions(store, cfg, { social: adapter, host });
@@ -194,42 +161,20 @@ export function fixture(
           ? item
           : makeTestAppInstance(item, { store, host, dataDir: join(cfg.appsDataDirectory, item.id) }),
       );
-      if (!instances.some(item => item.instanceId === 'qq_main') && cfg.apps.qq_main?.enabled) {
-        const qqEntry = cfg.apps.qq_main;
-        instances.push(
-          createAppInstanceSync({
-            instanceId: 'qq_main',
-            definition: createMockQqApp({
-              store,
-              social: adapter,
-              semantics: recall,
-              embedding: cfg.embedding,
-              timeZone: cfg.timeZone,
-              actionsPerHour: cfg.limits.actionsPerHour,
-            }),
-            settings: qqEntry.settings,
-            permissions: qqEntry.tools,
-            account: { platform: 'qq', accountId: qqEntry.accountId ?? '900' },
-            tokenEnv: qqEntry.tokenEnv,
-            directory: join(cfg.appsDirectory, 'snowluma'),
-            dataDirectory: join(cfg.appsDataDirectory, 'qq_main'),
-            store,
-            credential: environmentCredential,
-            host,
-            activate: true,
-            skipStartHooks: true,
-          }),
-        );
+      if (!instances.some(item => item.instanceId === 'chat_main') && cfg.apps.chat_main?.enabled) {
+        const entry = cfg.apps.chat_main;
+        instances.push(makeTestAppInstance(chatApp(adapter), {
+          host, store, instanceId: 'chat_main', settings: entry.settings, permissions: entry.tools,
+          account: { platform: 'chat', accountId: entry.accountId! },
+        }));
       }
       host.install(instances);
       return host;
     }
-    return createPlugins(cfg, store, adapter, recall);
+    return createTestHost(cfg, store, adapter, recall, extra);
   };
-  plugins = buildHost();
-
-  const restart = () => {
-    if (!extensions) plugins = buildHost();
+  const restart = (extra: BuiltinAppRegistration[] = []) => {
+    if (!extensions || !plugins) plugins = buildHost(extra);
     tools = createTools(cfg, store, adapter, () => brain.thought, recall, plugins);
     // pi-ai's fauxProvider double-counts input + cacheWrite when sessionId is set with cacheRetention !== 'none'.
     const fauxStream = (target: typeof models, selected: () => ReturnType<typeof config>['model']) => (m: any, c: any, o: any) =>
@@ -261,7 +206,7 @@ export function toPublishedInboundEvent(
   account: { platform: string; accountId: string },
   instanceId: string,
 ): InboundEvent {
-  const message = mockQqMessages.event(published);
+  const message = chatMessages.event(published);
   return {
     key: `adapter:${account.platform}:${account.accountId}:${published.key}`,
     kind: published.kind,
@@ -294,101 +239,72 @@ export function toPublishedInboundEvent(
   };
 }
 
-/** Normalize a raw SnowLuma/OneBot push event into a canonical `InboundEvent` for tests. */
-export function normalizeQqInbound(
-  raw: Record<string, any>,
-  accountId = '900',
-  sent: (id: number) => boolean = () => false,
-  instanceId = 'qq_main',
-): InboundEvent | undefined {
-  const published = normalizeMockQqEvent(raw, accountId, sent);
-  if (!published) return undefined;
-  return toPublishedInboundEvent(published, { platform: 'qq', accountId }, instanceId);
-}
+type ChatInput = InboundEvent & { groupId?: number; actorId?: number };
 
-/** Explicit native QQ input fixtures; production only accepts canonical events. */
-export function qqEvent(input: any, store?: Store): any {
-  if (input.source) {
-    const { groupId, actorId, ...canonical } = input;
-    return canonical;
-  }
-  const { groupId, actorId, ...rest } = input;
-  if (groupId === undefined && actorId === undefined && !/^(message|notice:|request:|meta_event:)/.test(input.kind)) return rest;
-  const payload = input.payload ?? {};
-  const native = {
-    ...payload,
-    self_id: 900,
-    group_id: payload.group_id ?? groupId,
-    user_id: payload.user_id ?? actorId,
-    post_type: payload.post_type ?? input.kind.split(':')[0],
-    notice_type: payload.notice_type ?? (input.kind.startsWith('notice:') ? input.kind.split(':')[1] : undefined),
-    sub_type: payload.sub_type ?? input.kind.split(':')[2],
+/** Build a canonical event directly, without a network protocol or account login. */
+export function chatEvent({ groupId, actorId, ...input }: ChatInput, store?: Store): InboundEvent {
+  if (input.source || (groupId == null && actorId == null && !input.kind.startsWith('message'))) return input;
+  const data = input.payload;
+  const sender = data.sender as { card?: string; nickname?: string } | undefined;
+  const actor = actorId ?? data.user_id;
+  const group = groupId ?? data.group_id;
+  const type = group == null || data.message_type === 'private' ? 'private' : 'group';
+  const room = type === 'group' ? group : actor;
+  const own = String(actor) === '900' && data.operator_id == null;
+  const parts = Array.isArray(data.message) ? data.message : [];
+  const addressed = input.kind === 'message'
+    ? type === 'private' || parts.some(part =>
+        (part.type === 'at' && String(part.data?.id) === '900')
+        || (part.type === 'reply' && store?.sentMessage(Number(part.data?.id), { platform: 'chat', accountId: '900' })))
+    : String(data.target_id) === '900' || (String(actor) === '900' && data.operator_id != null);
+  const typing = input.kind === 'notice:typing';
+  const ambient = typing || input.kind === 'notice:reaction' || (input.kind === 'notice:nudge' && own);
+  const published: AppPublishEvent = {
+    ...input, own, addressed: !own && addressed, attention: ambient ? 'ambient' : 'normal',
+    ...(typing && { ephemeral: true }),
+    ...(actor != null && { actor: String(actor), actorName: sender?.card || sender?.nickname }),
+    ...(room != null && { conversation: { type, id: String(room) }, conversationName: typeof data.group_name === 'string' ? data.group_name : undefined }),
+    ...(data.message_id != null && { messageId: String(data.message_id) }),
   };
-  const normalized = normalizeQqInbound(
-    native,
-    '900',
-    id => store?.sentMessage(id, { platform: 'qq', accountId: '900' }) ?? false,
-    'qq_main',
-  )!;
-  return { ...rest, source: normalized.source };
+  const { source } = toPublishedInboundEvent(published, { platform: 'chat', accountId: '900' }, 'chat_main');
+  return { ...input, source };
 }
 
-/** Synchronously instantiate all enabled built-in Apps from `cfg.apps` into an `AppHost`. */
-export function createPlugins(
+/** Only install the synthetic chat, built-ins and any explicitly supplied registrations. */
+function createTestHost(
   cfg: ReturnType<typeof config>,
   store: Store,
   social?: SocialAdapter,
   semantics?: SemanticRecall,
-  credential?: CredentialReader,
-  extraDeps?: Partial<BuiltinAppRuntimeDeps>,
+  extra: BuiltinAppRegistration[] = [],
 ): AppHost {
   const host = new AppHost();
-  const registrations = [
+  const chat = chatApp(social);
+  const registrations: BuiltinAppRegistration[] = [
     ...createBuiltinAppRegistrations({
-      store,
-      host,
-      semantics,
-      embedding: cfg.embedding,
+      store, host, semantics, embedding: cfg.embedding,
       defaultGalleryDir: () => resolveDefaultGalleryDirectory(cfg),
-      ...extraDeps,
     }),
-    createDiscordRegistration(),
-    createTelegramRegistration(),
-    createMockQqRegistration(social ? { social } : {}),
+    { manifest: chat, definition: chat },
+    ...extra,
   ];
-  const registry = new AppRegistry({ builtins: registrations });
-  const regById = new Map(registrations.map(reg => [reg.manifest.id, reg]));
   const instances: AppRuntimeInstance[] = [];
   for (const [instanceId, entry] of Object.entries(cfg.apps)) {
     if (!entry.enabled) continue;
-    const reg = registry.get(entry.app);
-    const builtin = regById.get(entry.app);
-    if (!reg || !builtin) continue;
-    const resolved = typeof builtin.definition === 'function' ? builtin.definition() : builtin.definition;
-    if (resolved instanceof Promise) {
+    const builtin = registrations.find(item => item.manifest.id === entry.app);
+    if (!builtin) continue;
+    const definition = typeof builtin.definition === 'function' ? builtin.definition() : builtin.definition;
+    if (definition instanceof Promise) {
       throw new Error(`Built-in app "${entry.app}" returned an async definition in synchronous test helper.`);
     }
-    const definition = resolved;
-    const account = reg.manifest.traits?.account && entry.accountId
-      ? { platform: reg.manifest.traits.account.platform, accountId: entry.accountId }
+    const account = builtin.manifest.traits?.account && entry.accountId
+      ? { platform: builtin.manifest.traits.account.platform, accountId: entry.accountId }
       : undefined;
-    instances.push(
-      createAppInstanceSync({
-        instanceId,
-        definition,
-        settings: entry.settings,
-        permissions: entry.tools,
-        ...(account ? { account } : {}),
-        ...(entry.tokenEnv !== undefined ? { tokenEnv: entry.tokenEnv } : {}),
-        directory: reg.directory ?? join(cfg.appsDirectory, entry.app),
-        dataDirectory: join(cfg.appsDataDirectory, instanceId),
-        store,
-        credential: credential ?? environmentCredential,
-        host,
-        activate: true,
-        skipStartHooks: true,
-      }),
-    );
+    instances.push(makeTestAppInstance(definition, {
+      instanceId, host, store, settings: entry.settings, permissions: entry.tools, account, tokenEnv: entry.tokenEnv,
+      directory: builtin.directory ?? join(cfg.appsDirectory, entry.app),
+      dataDir: join(cfg.appsDataDirectory, instanceId),
+    }));
   }
   host.install(instances);
   return host;
@@ -402,30 +318,30 @@ export function createTools(
   recall?: SemanticRecall,
   host?: AppHost,
 ) {
-  return builtinTools(cfg, store, context, recall, host ?? createPlugins(cfg, store, social, recall));
+  return builtinTools(cfg, store, context, recall, host ?? createTestHost(cfg, store, social, recall));
 }
 
 /** Record a native fixture action with its canonical account and conversation. */
 export function beginAction(store: Store, ...values: Parameters<Store['beginAction']>) {
   let [key, kind, args, sources, triggers, limit, conversation] = values;
-  if (MOCK_QQ_ACTION_NAMES.has(kind) || kind === 'share_qzone_post' || kind === 'share_qzone_feed') {
-    kind = `qq_main__${kind}`;
+  if (chatOperations.has(kind)) {
+    kind = `chat_main__${kind}`;
   }
-  if (!conversation && kind.startsWith('qq_main__') && (args.group_id != null || args.user_id != null)) {
-    conversation = `qq:900:${args.group_id != null ? 'group' : 'private'}:${args.group_id ?? args.user_id}`;
+  if (!conversation && kind.startsWith('chat_main__') && (args.group_id != null || args.user_id != null)) {
+    conversation = `chat:900:${args.group_id != null ? 'group' : 'private'}:${args.group_id ?? args.user_id}`;
   }
-  return store.beginAction(key, kind, args, sources, triggers, limit, conversation, undefined, qqDispatch(kind, args, conversation));
+  return store.beginAction(key, kind, args, sources, triggers, limit, conversation, undefined, chatDispatch(kind, args, conversation));
 }
 
-/** The message projection the host stores for a mock QQ operation. */
-function qqDispatch(kind: string, args: Record<string, unknown>, conversation?: string) {
-  const action = kind.startsWith('qq_main__') ? mockQqMessages.action(kind.slice('qq_main__'.length), args) : undefined;
+/** The message projection the host stores for a synthetic chat operation. */
+function chatDispatch(kind: string, args: Record<string, unknown>, conversation?: string) {
+  const action = kind.startsWith('chat_main__') ? chatMessages.action(kind.slice('chat_main__'.length), args) : undefined;
   if (!action) return;
   const scope = conversation ? parseConversationRef(conversation) : undefined;
-  return { ...action, instance: 'qq_main', account: { platform: 'qq', accountId: scope?.accountId ?? '900' } };
+  return { ...action, instance: 'chat_main', account: { platform: 'chat', accountId: scope?.accountId ?? '900' } };
 }
 
 /** Confirm a send as the host does, keeping the message IDs its receipt names. */
 export function finishSend(store: Store, action: { id: string; kind: string; args: Record<string, unknown>; conversation?: string }, result: unknown) {
-  store.finishAction(action.id, 'success', result, undefined, qqDispatch(action.kind, action.args, action.conversation));
+  store.finishAction(action.id, 'success', result, undefined, chatDispatch(action.kind, action.args, action.conversation));
 }

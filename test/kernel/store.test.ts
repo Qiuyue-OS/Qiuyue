@@ -1,5 +1,4 @@
-import { beginAction, finishSend } from '../helpers/runtime.js';
-import { normalizeQqInbound, qqEvent } from '../helpers/runtime.js';
+import { beginAction, chatEvent, config, event, finishSend } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -9,8 +8,6 @@ import { join } from 'node:path';
 import { Store } from '../../src/store.js';
 import { tokenizeSearchQuery } from '../../src/store/memory.js';
 import { handleControl, requestControl } from '../../src/control.js';
-import { config } from '../helpers/runtime.js';
-import { event } from '../helpers/runtime.js';
 
 test('a tombstoned source key blocks replay and a late result cannot replace a redacted one', () => {
   const store = new Store(':memory:', true);
@@ -18,7 +15,7 @@ test('a tombstoned source key blocks replay and a late result cannot replace a r
     store.db.prepare('INSERT INTO tombstones VALUES (?)').run('deleted-event');
     assert.equal(event(store, 'Secret code mooncake', 100, 'deleted-event'), undefined);
     assert.equal(store.pending(), 0);
-    const { action } = beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, []);
+    const { action } = beginAction(store, 'a', "chat_main__send_message", { group_id: 100, message: 'Hello' }, []);
     store.db.prepare('UPDATE actions SET result=? WHERE id=?').run(JSON.stringify({ redacted: true }), action.id);
     store.finishAction(action.id, 'success', { text: 'Secret code mooncake' });
     assert.deepEqual(store.actions()[0]?.result, { redacted: true });
@@ -32,12 +29,12 @@ test('persistence recovers claimed observations, commitments and uncertain side 
     const source = event(store); store.claim(10);
     store.setActivity('Reading a book', [source.id]);
     const wake = store.schedule('Promised to return tomorrow', 'commitment', Date.now() + 100000, [source.id]);
-    const action = beginAction(store, 'send-1', "qq_main__send_group_msg", { group_id: 100, message: 'OK' }, [source.id]);
+    const action = beginAction(store, 'send-1', "chat_main__send_message", { group_id: 100, message: 'OK' }, [source.id]);
     store.close(); store = new Store(join(dir, 'life.sqlite')); store.recover();
     assert.equal(store.pending(), 1); assert.equal(store.settings().activity, 'Reading a book');
     assert.equal(store.wakes()[0]?.id, wake.id); assert.equal(store.actions()[0]?.status, 'unknown');
     assert.deepEqual(store.actions()[0]?.result, { reason: 'Process interrupted; the remote outcome is unconfirmed' });
-    assert.equal(beginAction(store, 'different-key', "qq_main__send_group_msg", { group_id: 100, message: 'OK' }, []).action.id, action.action.id);
+    assert.equal(beginAction(store, 'different-key', "chat_main__send_message", { group_id: 100, message: 'OK' }, []).action.id, action.action.id);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -95,11 +92,11 @@ test('retention preserves pending events and required evidence; processed waterm
   const store = new Store(':memory:');
   try {
     const old = { kind: 'message', at: 1, text: 'Old experience', payload: {} };
-    const retained = store.receive(qqEvent({ ...old, key: 'retained' }, store))!;
+    const retained = store.receive(chatEvent({ ...old, key: 'retained' }, store))!;
     store.writeMemory({ kind: 'experience', title: 'Important experience', content: 'Old experience', importance: 8, sources: [retained.id] }, false);
-    store.receive(qqEvent({ ...old, key: 'forgettable' }, store));
+    store.receive(chatEvent({ ...old, key: 'forgettable' }, store));
     const claimed = store.claim(10)!; store.acknowledge(claimed.batchId); store.acknowledge(claimed.batchId);
-    const pending = store.receive(qqEvent({ ...old, key: 'pending' }, store))!;
+    const pending = store.receive(chatEvent({ ...old, key: 'pending' }, store))!;
     assert.equal(store.processedCount(), 2); assert.equal(store.retain(90), 1);
     assert.equal(store.processedCount(), 2); assert.ok(store.event(retained.id)); assert.ok(store.event(pending.id));
   } finally { store.close(); }
@@ -172,7 +169,7 @@ test('retention keeps what an unresolved action cites until its outcome is known
   const store = new Store(':memory:');
   try {
     const old = { kind: 'message', at: 1, text: 'Old experience', payload: {} };
-    const [waiting, unconfirmed, settled, trigger] = ['waiting', 'unconfirmed', 'settled', 'trigger'].map(key => store.receive(qqEvent({ ...old, key }, store))!);
+    const [waiting, unconfirmed, settled, trigger] = ['waiting', 'unconfirmed', 'settled', 'trigger'].map(key => store.receive(chatEvent({ ...old, key }, store))!);
     store.acknowledge(store.claim(10)!.batchId);
     const pending = store.beginAction('k:waiting', 'send', { n: 1 }, [waiting!.id], [trigger!.id]).action;
     store.finishAction(store.beginAction('k:unconfirmed', 'send', { n: 2 }, [unconfirmed!.id]).action.id, 'unknown', { reason: 'timeout' });
@@ -218,7 +215,7 @@ test('a plan or pursuit that ended before the period leaves with what it had in 
   try {
     const now = Date.now(); const long = now - 100 * 86_400_000;
     const old = { kind: 'message', at: long, text: 'Old experience', payload: {} };
-    const [planned, pursued, underWay, remembered] = ['planned', 'pursued', 'under way', 'remembered'].map(key => store.receive(qqEvent({ ...old, key }, store))!);
+    const [planned, pursued, underWay, remembered] = ['planned', 'pursued', 'under way', 'remembered'].map(key => store.receive(chatEvent({ ...old, key }, store))!);
     store.acknowledge(store.claim(10)!.batchId);
     const ended = store.schedule('Finished long ago', 'life', long, [planned!.id]); store.finishWake(ended.id, 'done');
     const open = store.schedule('Still to come', 'commitment', long, [underWay!.id]);
@@ -263,11 +260,11 @@ test('fiction retains provenance and cannot become real evidence', () => {
 test('success is deduplicated for replayed observations, but new events can produce the same action', () => {
   const store = new Store(':memory:');
   try {
-    const first = beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, [], ['e:1']);
+    const first = beginAction(store, 'a', "chat_main__send_message", { group_id: 100, message: 'Hello' }, [], ['e:1']);
     store.finishAction(first.action.id, 'success', {});
-    assert.equal(beginAction(store, 'b', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, [], ['e:1']).fresh, false);
-    assert.equal(beginAction(store, 'c', "qq_main__send_group_msg", { group_id: 100, message: 'Hello' }, [], ['e:2']).fresh, true);
-    assert.throws(() => beginAction(store, 'a', "qq_main__send_group_msg", { group_id: 100, message: 'Different' }, []), /same action key/);
+    assert.equal(beginAction(store, 'b', "chat_main__send_message", { group_id: 100, message: 'Hello' }, [], ['e:1']).fresh, false);
+    assert.equal(beginAction(store, 'c', "chat_main__send_message", { group_id: 100, message: 'Hello' }, [], ['e:2']).fresh, true);
+    assert.throws(() => beginAction(store, 'a', "chat_main__send_message", { group_id: 100, message: 'Different' }, []), /same action key/);
   } finally { store.close(); }
 });
 
@@ -286,31 +283,31 @@ test('whole pause stops wakes; life off keeps commitments and blocks life plans'
 test('events from before receive times were recorded count as overdue, and ambient events are timed separately', () => {
   const dir = mkdtempSync(join(tmpdir(), 'life-received-')); const path = join(dir, 'life.sqlite');
   const store = new Store(path);
-  const old = store.receive(qqEvent({ key: 'old', kind: 'message', at: 1, groupId: 100, actorId: 7, text: 'Before receive timestamps', payload: {} }, store))!;
+  const old = store.receive(chatEvent({ key: 'old', kind: 'message', at: 1, groupId: 100, actorId: 7, text: 'Before receive timestamps', payload: {} }, store))!;
   store.db.prepare('UPDATE events SET received_at=NULL WHERE id=?').run(old.id);
   try {
     assert.deepEqual(store.pendingTiming(), { first: 0, last: 0, ambient: undefined });
     assert.equal(store.event(old.id)?.receivedAt, undefined);
-    const typing = store.receive(qqEvent({ key: 'typing', kind: 'notice:notify:input_status', at: 2000, actorId: 7, text: 'notify', payload: {} }, store))!;
+    const typing = store.receive(chatEvent({ key: 'typing', kind: 'notice:typing', at: 2000, actorId: 7, text: 'notify', payload: {} }, store))!;
     assert.deepEqual(store.pendingTiming(), { first: 0, last: typing.receivedAt, ambient: typing.receivedAt });
     assert.equal(store.event(typing.id)?.receivedAt, typing.receivedAt);
   } finally { store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('while the digital life rests, group chat not addressed to it is neither claimed nor timed', () => {
-  const store = new Store(':memory:', true); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(':memory:', true); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   try {
-    const { action } = beginAction(store, 'send-1', "qq_main__send_group_msg", { group_id: 100, message: 'Hi' }, []);
+    const { action } = beginAction(store, 'send-1', "chat_main__send_message", { group_id: 100, message: 'Hi' }, []);
     finishSend(store, action, { message_id: -42 });
-    const receive = (kind: string, payload: Record<string, unknown>, groupId: number | undefined = 100, actorId = 7) => store.receive(qqEvent({ key: crypto.randomUUID(), kind, at: Date.now(), groupId, actorId, text: kind, payload }, store))!;
+    const receive = (kind: string, payload: Record<string, unknown>, groupId: number | undefined = 100, actorId = 7) => store.receive(chatEvent({ key: crypto.randomUUID(), kind, at: Date.now(), groupId, actorId, text: kind, payload }, store))!;
     const say = (...message: unknown[]) => receive('message', { message_type: 'group', message });
     const chatter = say({ type: 'text', data: { text: 'Chatter' } });
-    const reaction = receive('notice:group_msg_emoji_like:add', { user_id: 8 }, 100, 8);
-    const pokeOther = receive('notice:notify:poke', { user_id: 7, target_id: 8 });
-    const mention = say({ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: ' Awake?' } });
+    const reaction = receive('notice:reaction', { user_id: 8 }, 100, 8);
+    const pokeOther = receive('notice:nudge', { user_id: 7, target_id: 8 });
+    const mention = say({ type: 'at', data: { id: '900' } }, { type: 'text', data: { text: ' Awake?' } });
     const reply = say({ type: 'reply', data: { id: '-42' } }, { type: 'text', data: { text: 'Nice' } });
-    const poke = receive('notice:notify:poke', { user_id: 7, target_id: 900 });
-    const ban = receive('notice:group_ban:ban', { user_id: 900, operator_id: 7, duration: 60 }, 100, 900);
+    const poke = receive('notice:nudge', { user_id: 7, target_id: 900 });
+    const ban = receive('notice:moderation', { user_id: 900, operator_id: 7, duration: 60 }, 100, 900);
     const whisper = receive('message', { message_type: 'private', message: [{ type: 'text', data: { text: 'Psst' } }] }, undefined);
     const temporary = receive('message', { message_type: 'private', message: [{ type: 'text', data: { text: 'From the group' } }] });
     assert.equal(store.resting(), false);
@@ -396,7 +393,7 @@ test('multilingual Intl.Segmenter tokenizer improves Chinese lexical recall for 
   const store = new Store(':memory:');
   try {
     const src = event(store, 'chat');
-    const bun = store.writeMemory({ kind: 'experience', title: '春熙路探店', content: '寒火推荐了春熙路一家老字号小笼包', importance: 6, subjects: ['qq:user:7'], sources: [src.id] }, false);
+    const bun = store.writeMemory({ kind: 'experience', title: '春熙路探店', content: '寒火推荐了春熙路一家老字号小笼包', importance: 6, subjects: ['chat:user:7'], sources: [src.id] }, false);
     const note = store.writeMemory({ kind: 'note', title: '小红书攻略', content: '在小红书刷到乌鲁木齐大巴扎攻略，绝绝子 yyds', importance: 5, sources: [src.id] }, false);
     const friend = store.writeMemory({ kind: 'experience', title: '新朋友', content: '群里新来的张伟喜欢打羽毛球', importance: 5, sources: [src.id] }, false);
 
@@ -409,7 +406,7 @@ test('multilingual Intl.Segmenter tokenizer improves Chinese lexical recall for 
     assert.equal(store.search('乌鲁木齐市')[0]?.id, note.id);
     // ASCII/numeric/ref tokens preserved.
     assert.equal(store.search('yyds')[0]?.id, note.id);
-    assert.equal(store.search('qq:user:7')[0]?.id, bun.id);
+    assert.equal(store.search('chat:user:7')[0]?.id, bun.id);
   } finally { store.close(); }
 });
 
@@ -422,7 +419,7 @@ test('temporary attention keeps its original deadline across reopen and clears o
   const wake = () => {
     event(store, 'Are you awake?');
     store.acknowledge(store.claim(10, true, true)!.batchId);
-    assert.deepEqual(store.temporarilyAwakeIn(), ['qq:900:group:100']);
+    assert.deepEqual(store.temporarilyAwakeIn(), ['chat:900:group:100']);
   };
   try {
     const alarm = rest();
@@ -431,7 +428,7 @@ test('temporary attention keeps its original deadline across reopen and clears o
     t.mock.timers.tick(299_999);
     store = new Store(file);
     store.recover();
-    assert.deepEqual(store.temporarilyAwakeIn(), ['qq:900:group:100']);
+    assert.deepEqual(store.temporarilyAwakeIn(), ['chat:900:group:100']);
     t.mock.timers.tick(1);
     assert.deepEqual(store.temporarilyAwakeIn(), []);
     wake();
@@ -464,13 +461,13 @@ test('released and quarantined wake events cannot admit ordinary follow-ups', ()
 test('canonical stores reject old identities at write and query boundaries', () => {
   const store = new Store(':memory:');
   try {
-    const event = normalizeQqInbound({ self_id: 100001, post_type: 'message', group_id: 100, user_id: 7, message: 'hello' }, '100001')!;
+    const event = chatEvent({ key: 'message', kind: 'message', at: 123, text: 'hello', groupId: 100, actorId: 7, payload: {} });
     assert.throws(() => store.receive({ ...event, groupId: 100 } as any), /canonical/);
     assert.throws(() => store.receive({ ...event, source: undefined }), /canonical/);
     const source = store.receive(event)!;
-    for (const scope of ['group:100', 'conversation:qq:100001:group:%31%30%30']) assert.throws(() => store.writeMemory({ kind: 'practice', scope, title: 'Old', content: 'Old scope', importance: 3, sources: [source.id] }, false), /canonical/);
+    for (const scope of ['group:100', 'conversation:chat:900:group:%31%30%30']) assert.throws(() => store.writeMemory({ kind: 'practice', scope, title: 'Old', content: 'Old scope', importance: 3, sources: [source.id] }, false), /canonical/);
     assert.throws(() => store.conversationRecord('group:100', 0, 10), /canonical/);
-    assert.throws(() => store.conversationMatches('qq:100001:group:100', 10, { person: '7' }), /canonical/);
+    assert.throws(() => store.conversationMatches('chat:900:group:100', 10, { person: '7' }), /canonical/);
     assert.throws(() => store.beginAction('old', 'tool', {}, [], [], null, 'group:100'), /canonical/);
   } finally { store.close(); }
 });

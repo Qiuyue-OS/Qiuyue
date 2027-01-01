@@ -7,13 +7,13 @@ import { toModelMessages } from '../../src/context.js';
 import { ActionNotDispatchedError } from '../../src/platform.js';
 import { LifeRuntime } from '../../src/runtime.js';
 import { thoughtXrayRuns } from '../../src/webui/public/reply-status.js';
-import { event, fixture, qqEvent, textMsg } from '../helpers/runtime.js';
+import { event, fixture, chatEvent, textMsg } from '../helpers/runtime.js';
 
-const privateMessage = (f: ReturnType<typeof fixture>) => f.store.receive(qqEvent({
+const privateMessage = (f: ReturnType<typeof fixture>) => f.store.receive(chatEvent({
   key: 'question', kind: 'message', at: Date.now(), text: 'Did you find it?', actorId: 7,
   payload: { message_type: 'private', message: textMsg('Did you find it?') },
 }, f.store))!;
-const send = () => call('qq_main__send_private_msg', { user_id: 7, message: textMsg('Found it') });
+const send = () => call('chat_main__send_private', { user_id: 7, message: textMsg('Found it') });
 const hint = /last step in this thought/gi;
 
 for (const reply of [true, false]) {
@@ -52,7 +52,7 @@ for (const reply of [true, false]) {
     const saved = f.store.loadContext(contextIdentity(f.cfg, f.tools))!;
     assert.doesNotMatch(JSON.stringify(saved), hint);
     assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), hint);
-    assert.ok(saved.messages.some(m => m.role === 'toolResult' && m.toolName === (reply ? 'qq_main__send_private_msg' : 'recall')));
+    assert.ok(saved.messages.some(m => m.role === 'toolResult' && m.toolName === (reply ? 'chat_main__send_private' : 'recall')));
     if (reply) assert.match(JSON.stringify(saved.messages), /Found it.*success/);
     assert.deepEqual(logs.filter(log => log.kind === 'thought_turn_limit').map(log => log.data),
       reply ? [] : [{ runId: settled.runId, owner: 'main', calls: 16, actedChat: false }]);
@@ -259,7 +259,7 @@ test('timeout in an unfinished lookup does not commit its observation', async t 
     signal!.throwIfAborted();
   } }));
   const source = privateMessage(f);
-  f.faux.setResponses([answer(call('qq_main__get_msg', { message_id: -42 }))]);
+  f.faux.setResponses([answer(call('chat_main__get_message', { message_id: -42 }))]);
   await timeout();
   assert.equal(f.store.event(source.id)?.status, 'pending');
   assert.ok(f.brain.agent.state.messages.every(m => m.role === 'system'));
@@ -274,7 +274,7 @@ test('timeout in a dispatched send keeps an unknown receipt and prevents a secon
     return { message_id: 2 };
   } }));
   const source = privateMessage(f);
-  f.faux.setResponses([answer([send(), call('qq_main__send_private_msg', { user_id: 7, message: textMsg('Never dispatched') })])]);
+  f.faux.setResponses([answer([send(), call('chat_main__send_private', { user_id: 7, message: textMsg('Never dispatched') })])]);
   await timeout();
   assert.equal(f.store.event(source.id)?.status, 'processed');
   assert.deepEqual(f.store.actions().map(a => a.status), ['unknown']);

@@ -22,7 +22,7 @@ function sandbox(t: TestContext) {
 function write(store: Store, source: string, kind: Memory['kind'] = 'experience') {
   return store.writeMemory({
     title: 'Jasmine garden', content: 'Met by the jasmine garden', kind, importance: 5, sources: [source],
-    ...(kind === 'impression' && { scope: 'person:qq:user:7' }),
+    ...(kind === 'impression' && { scope: 'person:chat:user:7' }),
   }, false);
 }
 
@@ -64,7 +64,7 @@ test('all kinds can be weakened, retired, inspected and restored across reopen w
     store = new Store(path);
     assert.deepEqual(store.search('Jasmine').map(m => m.id), [other.id]);
     assert.equal(store.search('Jasmine', 20, [], true).length, items.length + 1);
-    assert.deepEqual(store.development(['global','person:qq:user:7']), []);
+    assert.deepEqual(store.development(['global','person:chat:user:7']), []);
     assert.throws(() => controls('restore', ids[0]!, other.id));
     for (const id of ids) {
       assert.equal(store.memory(id)?.retired, true);

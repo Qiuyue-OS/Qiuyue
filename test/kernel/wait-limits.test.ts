@@ -18,7 +18,7 @@ import { loadUiLanguage } from '../../src/ui-language.js';
 import { forReview } from '../../src/tools.js';
 import { classifyError } from '../../src/webui/diagnostics.js';
 import { OperatorFiles } from '../../src/webui/files.js';
-import { config, createTools, deferred, event, fixture, qqEvent, textMsg } from '../helpers/runtime.js';
+import { config, createTools, deferred, event, fixture, chatEvent, textMsg } from '../helpers/runtime.js';
 import { TestWebUi } from '../helpers/webui-server.js';
 
 const parameters = { type: 'object', properties: {} };
@@ -138,7 +138,7 @@ for (const stop of ['cancelThought', 'preemption']) {
         } });
       },
     })]);
-    const message = (text: string) => f.store.receive(qqEvent({
+    const message = (text: string) => f.store.receive(chatEvent({
       key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, actorId: 7,
       payload: { message_type: 'private', message: textMsg(text) },
     }, f.store));

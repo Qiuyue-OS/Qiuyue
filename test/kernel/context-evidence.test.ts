@@ -10,7 +10,7 @@ import { parseRuntimeMessage } from '../../src/runtime-context.js';
 import { Store, eventRef } from '../../src/store.js';
 import { ChatRecord } from '../../src/record.js';
 import { recordClock } from '../../src/record-format.js';
-import { deferred, event, fixture, qqEvent, textMsg } from '../helpers/runtime.js';
+import { deferred, event, fixture, chatEvent, textMsg } from '../helpers/runtime.js';
 
 const marker = 'Rehearse the Tuesday bridge';
 const decide = () => answer([
@@ -46,7 +46,7 @@ for (const mode of ['overflow', 'idle', 'foreground', 'background', 'seed'] as c
       for (let i = 0; i < (mode === 'seed' ? 1 : 3); i++) {
         older.push(event(store, ('History ' + i + ' ').repeat(mode === 'seed' ? 1 : 480)).id);
         f.faux.setResponses([mode === 'seed'
-          ? answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Noted') }))
+          ? answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Noted') }))
           : answer('Earlier ' + i)]);
         await f.brain.run(store.claim(10)!);
       }
@@ -69,7 +69,7 @@ for (const mode of ['overflow', 'idle', 'foreground', 'background', 'seed'] as c
         const started = deferred();
         f.faux.setResponses([
           async () => { started.resolve(); await finish.promise; return answer('Short summary'); },
-          async () => { finish.resolve(); await background; return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Concurrent reply') })); },
+          async () => { finish.resolve(); await background; return answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Concurrent reply') })); },
         ]);
         background = f.brain.consolidate();
         await started.promise;
@@ -150,7 +150,7 @@ for (const mode of ['query', 'person', 'page', 'next-page', 'self', 'receipt', '
     const f = fixture(undefined, store);
     try {
       const at = Date.now() - 60_000;
-      const say = (index: number, person: number, text: string) => store.receive(qqEvent({
+      const say = (index: number, person: number, text: string) => store.receive(chatEvent({
         key: 'msg-' + index, at: at + index * 1000, kind: 'message', actorId: person, groupId: 100, text,
         payload: { message_type: 'group', message: textMsg(text) },
       }, store), true)!;
@@ -164,7 +164,7 @@ for (const mode of ['query', 'person', 'page', 'next-page', 'self', 'receipt', '
       await f.brain.run(store.claim(10)!);
       const own = ['self', 'receipt', 'receipts'].includes(mode);
       const sent = (name: string, id: string) => {
-        const item = store.beginAction(name, 'qq_main__send_group_msg', { group_id: 100, message: textMsg(name) }, [id], [], null, conversation);
+        const item = store.beginAction(name, 'chat_main__send_message', { group_id: 100, message: textMsg(name) }, [id], [], null, conversation);
         store.finishAction(item.action.id, 'success', { message_id: name });
         return item.action.id;
       };
@@ -175,7 +175,7 @@ for (const mode of ['query', 'person', 'page', 'next-page', 'self', 'receipt', '
         : call('read_chat_record', {
           conversation, limit: 1,
           ...(mode === 'query' ? { query: 'Bridge' }
-            : mode === 'person' ? { person: 'qq:user:7' }
+            : mode === 'person' ? { person: 'chat:user:7' }
             : mode === 'self' ? { person: 'self', query: 'Tuesday' }
             : { from: new Date(source.at).toISOString() }),
         });
@@ -291,7 +291,7 @@ test('a seeded reply retains its own evidence independently of the conversation 
     store.acknowledge(store.claim(10)!.batchId);
     for (const [index, memory] of [first, second, unrelated].entries()) {
       const group = index === 2 ? 300 : 100;
-      const sent = store.beginAction('prior-' + index, 'qq_main__send_group_msg', {
+      const sent = store.beginAction('prior-' + index, 'chat_main__send_message', {
         group_id: group, message: textMsg('Reply ' + index),
       }, [memory.id], group === 100 ? [trigger.id] : [], null, trigger.source!.conversation!.replace(/100$/, String(group)));
       store.finishAction(sent.action.id, 'success', { message_id: 500 + index });
@@ -323,7 +323,7 @@ test('a record formatter can hide a duplicate while keeping a captioned send and
     const send = store.beginAction('send', 'send', { text: 'Reply' }, [memory.id], [], null, chat);
     store.finishAction(send.action.id, 'success', {});
     const record = new ChatRecord(store, chat, {}, undefined, undefined, [{
-      platform: 'qq',
+      platform: 'chat',
       create: ctx => ({
         heading: () => 'Chat', title: () => 'Chat', legend: () => '',
         render(events, actions) {
@@ -410,14 +410,13 @@ for (const mode of ['foreground', 'overflow'] as const) {
         kind: 'experience', title: 'Garden', content: 'Unrelated garden detail', importance: 5, sources: [unrelatedEv.id],
       }, false);
 
-      // Seed a successful chat action in group 100 that rested on secretMem.
-      // Keep foreground seed under buildSeedTurns's 15% seedBudget; in overflow use >1000-token seed toolResult
-      // to also exercise pre-compaction pruneToolResults archiving of seeded tool results!
+      // Foreground needs a seed within the 15% allowance. Overflow also exercises archiving
+      // a tool result larger than 1,000 tokens before compaction.
       const seedTrigger = event(store, 'Can you remind me what we noted? ' + '梅'.repeat(200), 100);
       store.acknowledge(store.claim(10)!.batchId);
       const sent = store.beginAction(
-        `seed-action-${mode}`, 'qq_main__send_group_msg',
-        { group_id: 100, message: textMsg(`Remembered ${secretMarker} ` + '兰'.repeat(mode === 'foreground' ? 600 : 1200)) },
+        `seed-action-${mode}`, 'chat_main__send_message',
+        { group_id: 100, message: textMsg(`Remembered ${secretMarker} ` + '兰'.repeat(mode === 'foreground' ? 420 : 1200)) },
         [seedTrigger.id, secretMem.id], [seedTrigger.id], null, seedTrigger.source!.conversation!, true,
       );
       store.finishAction(sent.action.id, 'success', { message_id: 9001 });
@@ -428,8 +427,7 @@ for (const mode of ['foreground', 'overflow'] as const) {
       // Fresh brain loads seeded turns into a new context (no saved checkpoint).
       f.cfg.limits.contextTokens = 200_000;
       f.restart();
-      // For foreground compaction, size the budget so seedTurns (~1500 tokens < 15% of ~14.5k budget) is kept,
-      // while [system + seedTurns + Turn1 + snapshot] exceeds budget and [system + summary + Turn1 + snapshot] fits.
+      // Leave room for the current observation and summary, but not for the original seeded exchange too.
       if (mode === 'foreground') {
         const systemTok = estimatedContextTokens(f.brain.agent.state.messages);
         f.cfg.limits.contextTokens = f.cfg.limits.outputReserveTokens + f.cfg.limits.contextSafetyTokens + systemTok + 3200;
@@ -522,7 +520,7 @@ test('cancelled request after seed compaction does not prematurely commit summar
     const secretMem = store.writeMemory({ kind: 'experience', title: 'Secret', content: 'Cancel secret', importance: 7, sources: [secretEv.id] }, false);
     const seedEv = event(store, 'Trigger seed', 100);
     store.acknowledge(store.claim(10)!.batchId);
-    const sent = store.beginAction('seed-cancel', 'qq_main__send_group_msg', { group_id: 100, message: textMsg('Cancel secret') }, [seedEv.id, secretMem.id], [seedEv.id], null, seedEv.source!.conversation!, true);
+    const sent = store.beginAction('seed-cancel', 'chat_main__send_message', { group_id: 100, message: textMsg('Cancel secret') }, [seedEv.id, secretMem.id], [seedEv.id], null, seedEv.source!.conversation!, true);
     store.finishAction(sent.action.id, 'success', { message_id: 9002 });
     event(store, 'Spacer', 400);
     store.acknowledge(store.claim(10)!.batchId);
@@ -655,12 +653,12 @@ for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-len
           const found = extractSentinels(ctx.messages);
           assert.equal(found.length, 1);
           const pad = foreground ? '梅'.repeat(160) : '梅'.repeat(40);
-          return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`Sharing ${found[0]} ${pad}`) }));
+          return answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`Sharing ${found[0]} ${pad}`) }));
         },
         answer('Sent'),
       ]);
       await f.brain.run(store.claim(10)!);
-      const seedAction = store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(sentinel))!;
+      const seedAction = store.actions().find(a => a.kind === 'chat_main__send_message' && JSON.stringify(a.args).includes(sentinel))!;
       assert.ok(seedAction && seedAction.sources.includes(secretMem.id));
 
       // Displace the original event and action from the runtime snapshot, keeping the reply as the sixth seed.
@@ -670,7 +668,7 @@ for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-len
         const ev = event(store, `Newer unrelated chat ${i}`, 100);
         store.acknowledge(store.claim(10)!.batchId);
         const pad = foreground ? '竹'.repeat(150) : '竹'.repeat(20);
-        const act = store.beginAction(`newer-chat-${i}`, 'qq_main__send_group_msg', { group_id: 100, message: textMsg(`Unrelated reply ${i} ${pad}`) }, [ev.id], [ev.id], null, ev.source!.conversation!, true);
+        const act = store.beginAction(`newer-chat-${i}`, 'chat_main__send_message', { group_id: 100, message: textMsg(`Unrelated reply ${i} ${pad}`) }, [ev.id], [ev.id], null, ev.source!.conversation!, true);
         store.finishAction(act.action.id, 'success', { message_id: 7000 + i });
       }
       t.mock.timers.tick(1000);
@@ -692,7 +690,7 @@ for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-len
 
       if (trigger === 'fg-4images') {
         for (let i = 0; i < 10; i++) {
-          store.receive(qqEvent({
+          store.receive(chatEvent({
             key: `fg-img-${i}`,
             kind: 'message',
             at: Date.now() + i,
@@ -707,9 +705,9 @@ for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-len
         }
       } else if (trigger === 'fg-rest-backlog') {
         const from = Date.now() - 60_000;
-        const conv = 'qq:900:group:500';
+        const conv = 'chat:900:group:500';
         for (let i = 0; i < 47; i++) {
-          store.receive(qqEvent({
+          store.receive(chatEvent({
             key: `held-${i}`,
             kind: 'message',
             at: from + i * 1000,
@@ -749,7 +747,7 @@ for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-len
           call('set_activity', { activity: `Activity ${copied}` }),
           call('schedule_activity', { kind: 'life', title: `Plan ${copied}`, at: new Date(Date.now() + 86_400_000).toISOString() }),
           call('update_pursuit', { title: `Pursuit ${copied}`, progress: `Step ${copied}`, fictional: false }),
-          ...(foreground ? [] : [call('qq_main__send_group_msg', { group_id: 500, message: textMsg(`Derived chat ${copied}`) })]),
+          ...(foreground ? [] : [call('chat_main__send_message', { group_id: 500, message: textMsg(`Derived chat ${copied}`) })]),
         ]);
       };
 
@@ -809,7 +807,7 @@ for (const trigger of ['normal', 'overflow-error', 'overflow-413', 'overflow-len
       assert.equal(cites(store, independentWake.id, secretMem.id), false);
       assert.deepEqual(store.memory(unrelatedKeepMem.id)?.sources, [keepEv.id]);
       if (!foreground) {
-        const chat = store.actions().find(a => a.kind === 'qq_main__send_group_msg' && JSON.stringify(a.args).includes(`Derived chat ${sentinel}`));
+        const chat = store.actions().find(a => a.kind === 'chat_main__send_message' && JSON.stringify(a.args).includes(`Derived chat ${sentinel}`));
         assert.ok(chat);
         assert.ok(chat.sources.includes(secretMem.id));
         assert.ok(!chat.sources.includes(unrelatedKeepMem.id));

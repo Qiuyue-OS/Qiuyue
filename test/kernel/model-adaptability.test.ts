@@ -30,11 +30,10 @@ import { PiBrain, contextIdentity } from '../../src/brain.js';
 import { Store } from '../../src/store.js';
 import { AppHost } from '../../src/app-host.js';
 import { defineApp } from '../../src/app-sdk.js';
-import { makeTestAppInstance } from '../helpers/runtime.js';
+import { chatEvent, config, createTools, event, fixture, makeTestAppInstance, textMsg } from '../helpers/runtime.js';
 import { ActionNotDispatchedError } from '../../src/platform.js';
 import { probeModel } from '../../src/probe.js';
 import { testModel } from '../../src/webui/providers.js';
-import { config, createTools, event, fixture, qqEvent, textMsg } from '../helpers/runtime.js';
 
 const baseCustom: ModelConfig = {
   provider: 'my-gateway',
@@ -367,7 +366,7 @@ test('mergeConsecutiveUserMessages combines adjacent user turns cleanly and PiBr
 
 test('PiBrain persists sessionId across restarts on the same route and performs seamless cross-model Working Context handoff', async () => {
   const cfg = config();
-  cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'get_msg'], deny: [] };
+  cfg.apps.chat_main!.tools = { allow: ['send_message', 'get_message'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const store = new Store(':memory:');
   const social = { execute: async () => ({ message_id: 7 }) };
@@ -403,7 +402,7 @@ test('PiBrain persists sessionId across restarts on the same route and performs 
     const toolsA = createTools(cfg, store, social, () => brainA.thought);
     brainA = new PiBrain(cfg, store, toolsA, backendA);
     event(store, 'Tell me about the Moon');
-    fauxA.setResponses([answer([{ ...call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Lunar seas!') }), thoughtSignature: 'GEMINI_SECRET_SIG' }])]);
+    fauxA.setResponses([answer([{ ...call('chat_main__send_message', { group_id: 100, message: textMsg('Lunar seas!') }), thoughtSignature: 'GEMINI_SECRET_SIG' }])]);
     await brainA.run(store.claim(10)!);
     assert.ok(seenSessionsA[0]);
     assert.equal(seenRetentionA[0], 'short');
@@ -444,7 +443,7 @@ test('PiBrain recovers once from provider context overflow and recoverable lengt
     // Seed 2 earlier turns so compaction has older history to condense.
     for (let i = 0; i < 2; i++) {
       event(f.store, `Old topic ${i}: ` + 'detail '.repeat(120));
-      f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`Reply ${i}: ` + 'history '.repeat(120)) }))]);
+      f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`Reply ${i}: ` + 'history '.repeat(120)) }))]);
       await f.brain.run(f.store.claim(10)!);
     }
 
@@ -468,7 +467,7 @@ test('PiBrain recovers once from provider context overflow and recoverable lengt
     // 2. Recoverable length (stopReason: 'length' with output < desiredMaxOutput and no toolCall) -> compacts and retries once.
     for (let i = 0; i < 2; i++) {
       event(f.store, `More old topic ${i}: ` + 'detail '.repeat(120));
-      f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`More reply ${i}: ` + 'history '.repeat(120)) }))]);
+      f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`More reply ${i}: ` + 'history '.repeat(120)) }))]);
       await f.brain.run(f.store.claim(10)!);
     }
     const evtLen = event(f.store, 'Question hitting recoverable length cutoff');
@@ -492,7 +491,7 @@ test('PiBrain recovers once from provider context overflow and recoverable lengt
     const recoveredBefore = f.store.logs(50).filter(log => log.kind === 'context_overflow_recovered').length;
     event(f.store, 'Truncated turn with tool call');
     f.faux.setResponses([
-      { ...answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Truncated args') })), stopReason: 'length' } as AssistantMessage,
+      { ...answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Truncated args') })), stopReason: 'length' } as AssistantMessage,
       context => {
         const lastResult = context.messages.findLast(m => m.role === 'toolResult');
         assert.ok(lastResult?.role === 'toolResult' && lastResult.isError);
@@ -512,7 +511,7 @@ test('PiBrain recovers from a LiteLLM gateway rejecting an oversized request bef
   try {
     for (let i = 0; i < 2; i++) {
       event(f.store, `Old topic ${i}: ` + 'detail '.repeat(120));
-      f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`Reply ${i}: ` + 'history '.repeat(120)) }))]);
+      f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`Reply ${i}: ` + 'history '.repeat(120)) }))]);
       await f.brain.run(f.store.claim(10)!);
     }
     // Gateway 400 when a route exposes a smaller context window than the configured model's window.
@@ -573,7 +572,7 @@ test('PiBrain recovers from HTTP 413 Request Entity Too Large on image observati
     await f.brain.run(f.store.claim(10)!);
 
     const rejected413 = '413: {"message":"litellm.APIError: APIError: OpenAIException - Request Entity Too Large\\n\\nLiteLLM: model group \'gemini-4-hydrogen\' failed with the error above and no fallback model group was found for it.","type":"invalid_request_error","param":null,"code":"413"}';
-    const photoEvt = f.store.receive(qqEvent({
+    const photoEvt = f.store.receive(chatEvent({
       key: 'photo-burst-1',
       kind: 'message',
       at: Date.now(),
@@ -613,7 +612,7 @@ test('PiBrain recovers from HTTP 413 Request Entity Too Large on image observati
 
     // If a 413 retry still fails, failed retries must not archive raw image observations into context_records.
     const beforeRecords = Number((f.store.db.prepare('SELECT count(*) AS n FROM context_records').get() as { n: number }).n);
-    const stuckEvt = f.store.receive(qqEvent({
+    const stuckEvt = f.store.receive(chatEvent({
       key: 'photo-burst-stuck',
       kind: 'message',
       at: Date.now() + 1000,
@@ -677,7 +676,7 @@ test('PiBrain proactively compresses multi-image requests to stay within total i
   const f = fixture(undefined, undefined, undefined, () => [photoApp]);
   f.cfg.limits.maxImages = 8;
   try {
-    const evt = f.store.receive(qqEvent({
+    const evt = f.store.receive(chatEvent({
       key: 'hi-res-burst',
       kind: 'message',
       at: Date.now(),
@@ -718,7 +717,7 @@ test('PiBrain recovers from pure-text HTTP 413 by excluding the rejected recent 
   try {
     for (let i = 0; i < 2; i++) {
       event(f.store, `Old topic ${i}: ` + 'detail '.repeat(120));
-      f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`Reply ${i}: ` + 'history '.repeat(120)) }))]);
+      f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`Reply ${i}: ` + 'history '.repeat(120)) }))]);
       await f.brain.run(f.store.claim(10)!);
     }
     const rejected413 = '413: {"message":"litellm.APIError: APIError: OpenAIException - Request Entity Too Large","type":"invalid_request_error","param":null,"code":"413"}';
@@ -1080,13 +1079,13 @@ test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned 
       role: 'assistant',
       content: [
         { type: 'thinking', thinking: 'internal' },
-        { type: 'toolCall', id: 'c1', name: 'qq_main__send_group_msg', arguments: { group_id: 100, message: 'Lunar note' } },
+        { type: 'toolCall', id: 'c1', name: 'chat_main__send_message', arguments: { group_id: 100, message: 'Lunar note' } },
       ],
       api: 'anthropic-messages', provider: 'anthropic', model: 'claude',
       usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
       stopReason: 'toolUse', timestamp: 3,
     },
-    { role: 'toolResult', toolCallId: 'c1', toolName: 'qq_main__send_group_msg', content: [{ type: 'text', text: '{"message_id":42}' }], isError: false, timestamp: 4 },
+    { role: 'toolResult', toolCallId: 'c1', toolName: 'chat_main__send_message', content: [{ type: 'text', text: '{"message_id":42}' }], isError: false, timestamp: 4 },
   ], { flattenToolCalls: true });
   assert.ok(flattened.some(m => m.role === 'system' && (m as any).toolsAdded?.length === 1));
   assert.ok(!flattened.some(m => m.role === 'toolResult'));
@@ -1119,7 +1118,7 @@ test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned 
 
   const cfg = config();
   cfg.model = { ...baseCustom, id: 'claude-sonnet', api: 'anthropic-messages', baseUrl: 'https://claude.example', reasoning: false };
-  cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'get_msg'], deny: [] };
+  cfg.apps.chat_main!.tools = { allow: ['send_message', 'get_message'], deny: [] };
   cfg.apps.gallery!.enabled = false;
   const store = new Store(':memory:');
   const social = { execute: async () => ({ message_id: 77 }) };
@@ -1135,7 +1134,7 @@ test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned 
     const tools = createTools(cfg, store, social, () => brain.thought);
     brain = new PiBrain(cfg, store, tools, claudeBackend);
     event(store, 'Tell me about Tycho crater');
-    fauxClaude.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Tycho has bright rays!') }))]);
+    fauxClaude.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Tycho has bright rays!') }))]);
     await brain.run(store.claim(10)!);
 
     // Turn 2 switches to Gemini 3 Flash (google-generative-ai): seamless handoff flattens unsigned tool turns.
@@ -1163,7 +1162,7 @@ test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned 
     await brain.run(store.claim(10)!);
 
     assert.equal(requests.length, 2);
-    const seeded = requests[1].contents.findIndex((c: any) => (c.parts ?? []).some((p: any) => p.functionCall?.name === 'qq_main__send_group_msg' && JSON.stringify(p.functionCall.args?.message) === JSON.stringify(textMsg('Tycho has bright rays!')) && !p.thoughtSignature));
+    const seeded = requests[1].contents.findIndex((c: any) => (c.parts ?? []).some((p: any) => p.functionCall?.name === 'chat_main__send_message' && JSON.stringify(p.functionCall.args?.message) === JSON.stringify(textMsg('Tycho has bright rays!')) && !p.thoughtSignature));
     assert.ok(seeded >= 0);
     assert.ok(requests[1].contents.slice(seeded + 1).some((c: any) => c.role === 'user' && (c.parts ?? []).some((p: any) => typeof p.text === 'string' && p.text.includes('Fresh context after persona edit'))));
     assert.ok(!store.logs(50).some(log => log.kind === 'thought_error'));
@@ -1176,7 +1175,7 @@ test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned 
 test('compaction sets toolChoice="none" on independent summary models and retries while preserving same-route first-attempt cache', async () => {
   const runCase = async (independent: boolean) => {
     const cfg = config();
-    cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'get_msg'], deny: [] };
+    cfg.apps.chat_main!.tools = { allow: ['send_message', 'get_message'], deny: [] };
     cfg.apps.gallery!.enabled = false;
     cfg.compaction.summaryMaxTokens = 512;
     cfg.compaction.keepRecentTokens = 300;
@@ -1214,7 +1213,7 @@ test('compaction sets toolChoice="none" on independent summary models and retrie
     cfg.limits.contextTokens = cfg.limits.outputReserveTokens + cfg.limits.contextSafetyTokens + fixed + 2400;
 
     try {
-      const longMsg = (n: number) => answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg(`turn ${n} ` + 'history detail '.repeat(600)) }));
+      const longMsg = (n: number) => answer(call('chat_main__send_message', { group_id: 100, message: textMsg(`turn ${n} ` + 'history detail '.repeat(600)) }));
       if (independent) {
         mainFaux.setResponses([longMsg(1), longMsg(2), answer('Done')]);
         sumFaux.setResponses(Array.from({ length: 4 }, () => answer('Compact summary of earlier turns.')));
@@ -1224,7 +1223,7 @@ test('compaction sets toolChoice="none" on independent summary models and retrie
         const respond = (ctx: any) => {
           if (isSummary(ctx.messages)) {
             return summaryAttempt++ === 0
-              ? answer(call('qq_main__get_msg', { message_id: 1 }))
+              ? answer(call('chat_main__get_message', { message_id: 1 }))
               : answer('Compact summary on retry with toolChoice none.');
           }
           return answer('Done');

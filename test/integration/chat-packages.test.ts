@@ -44,7 +44,7 @@ import {
   loadDiscordStaticCatalog,
 } from '../../packages/discord/index.js';
 import { loadQqBotStaticCatalog } from '../../packages/qq-bot/index.js';
-import { config as makeBaseConfig, toPublishedInboundEvent } from '../helpers/runtime.js';
+import { config as makeBaseConfig, makeTestAppInstance, toPublishedInboundEvent } from '../helpers/runtime.js';
 
 const DISCORD_MAIN_ID = '1234567890123456789';
 const DISCORD_ALT_ID = '2345678901234567890';
@@ -461,6 +461,14 @@ test('installed discord and telegram bundles write chat records in the configure
     const event = store.receive(toPublishedInboundEvent({
       key: `${item.id}-zone`, kind: 'message', at, text: 'Morning check-in', actor: '42', actorName: 'Ming', messageId: '9001', conversation: item.conversation,
     }, { platform: item.id, accountId: item.accountId }, `${item.id}_main`), true)!;
+    const host = new AppHost();
+    host.install([makeTestAppInstance(bundle.default, {
+      host, store, instanceId: item.id + '_main', account: { platform: item.id, accountId: item.accountId },
+    })]);
+    const notes = host.platformNotes().join('\n');
+    assert.match(notes, item.id === 'discord' ? /Discord/ : /Telegram/);
+    assert.doesNotMatch(notes, item.id === 'discord' ? /Telegram/ : /Discord/);
+    await host.stop();
     const record = new ChatRecord(store, event.source!.conversation!, {}, undefined, undefined, [bundle[item.formatter]], 'America/New_York');
     const page = record.page(at - 60_000, 10).text;
     assert.match(page, /^— 2026-10-01 —$/m, `${item.id} date line`);

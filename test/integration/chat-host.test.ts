@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Type } from 'typebox';
-import { config, makeTestAppInstance, qqEvent } from '../helpers/runtime.js';
+import { config, makeTestAppInstance, chatEvent } from '../helpers/runtime.js';
 import { Store } from '../../src/store.js';
 import { defineApp } from '../../src/app-sdk.js';
 import { AppHost, createAppInstance } from '../../src/app-host.js';
@@ -86,24 +86,24 @@ test('one host exposes every QQ mock and Telegram operation and routes each acco
   }
 });
 
-test('binding a canonical QQ account preserves records and separates another account', () => {
-  const store = new Store(':memory:'); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
-  const event = store.receive(qqEvent({ key: 'old', kind: 'message', at: 123, groupId: 100, actorId: 7, text: 'legacy', payload: { message_id: 1, message: [{ type: 'text', data: { text: 'legacy' } }] } }, store))!;
-  const memory = store.writeMemory({ kind: 'impression', scope: 'person:qq:user:7', title: 'Friend', content: 'Likes music', importance: 5, sources: [event.id] }, false);
-  const action = store.beginAction('old-action', 'qq_main__send_group_msg', { group_id: 100, message: 'hello' }, [event.id], [], null, 'qq:900:group:100').action;
-  store.finishAction(action.id, 'success', { message_id: 2 }); store.setSetting('reviewMarks', { 'qq:900:group:100': 100 });
+test('binding a canonical chat account preserves records and separates another account', () => {
+  const store = new Store(':memory:'); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
+  const event = store.receive(chatEvent({ key: 'old', kind: 'message', at: 123, groupId: 100, actorId: 7, text: 'legacy', payload: { message_id: 1, message: [{ type: 'text', data: { text: 'legacy' } }] } }, store))!;
+  const memory = store.writeMemory({ kind: 'impression', scope: 'person:chat:user:7', title: 'Friend', content: 'Likes music', importance: 5, sources: [event.id] }, false);
+  const action = store.beginAction('old-action', 'chat_main__send_message', { group_id: 100, message: 'hello' }, [event.id], [], null, 'chat:900:group:100').action;
+  store.finishAction(action.id, 'success', { message_id: 2 }); store.setSetting('reviewMarks', { 'chat:900:group:100': 100 });
   try {
-    store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
     assert.deepEqual(store.event(event.id)!.payload, event.payload);
-    assert.equal(store.event(event.id)!.source!.conversation, 'qq:900:group:100');
-    const migrated = store.development(['person:qq:user:7'])[0]!; assert.equal(migrated.id, memory.id); assert.deepEqual(migrated.sources, [event.id]);
-    assert.equal(store.actionById(action.id)!.conversation, 'qq:900:group:100');
-    assert.equal(store.setting<any>('reviewMarks')['qq:900:group:100'], 100);
-    store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
-    assert.throws(() => store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '901' }), /another platform account/);
-    store.bindPlatformAccount('other', { platform: 'qq', accountId: '901' });
-    assert.equal(store.conversationRecord('qq:901:group:100', 0, 10).events.length, 0);
-    assert.equal(store.conversationRecord('qq:900:group:100', 0, 10).events[0]!.id, event.id);
+    assert.equal(store.event(event.id)!.source!.conversation, 'chat:900:group:100');
+    const migrated = store.development(['person:chat:user:7'])[0]!; assert.equal(migrated.id, memory.id); assert.deepEqual(migrated.sources, [event.id]);
+    assert.equal(store.actionById(action.id)!.conversation, 'chat:900:group:100');
+    assert.equal(store.setting<any>('reviewMarks')['chat:900:group:100'], 100);
+    store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
+    assert.throws(() => store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '901' }), /another platform account/);
+    store.bindPlatformAccount('other', { platform: 'chat', accountId: '901' });
+    assert.equal(store.conversationRecord('chat:901:group:100', 0, 10).events.length, 0);
+    assert.equal(store.conversationRecord('chat:900:group:100', 0, 10).events[0]!.id, event.id);
   } finally { store.close(); }
 });
 
@@ -205,16 +205,16 @@ test('an app catalog that names its frequent operations has the others loaded on
 test('messages on another platform recall the same memories and review finds canonical impressions', async () => {
   const { SemanticRecall } = await import('../../src/recall.js');
   const store = new Store(':memory:'); const cfg = config(); cfg.apps = {};
-  const original = store.receive(qqEvent({ key: 'original', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: 'music', payload: {} }, store))!;
+  const original = store.receive(chatEvent({ key: 'original', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: 'music', payload: {} }, store))!;
   const memory = store.writeMemory({ kind: 'experience', title: 'Music', content: 'We talked about a song yesterday.', importance: 5, sources: [original.id] }, false);
   const recall = new SemanticRecall(cfg, store, { model: 'fixture', embed: async texts => texts.map(() => new Float32Array([1, 0])) });
   try {
     recall.start(); await recall.idle();
-    const message = store.receive(qqEvent({ key: 'telegram', kind: 'message', at: Date.now(), text: 'The same song again', payload: {}, source: { platform: 'telegram', accountId: '900', instance: 'tg_main', conversation: 'telegram:900:private:7', conversationType: 'private', actor: 'telegram:user:7', own: false, addressed: true, attention: 'normal' } }, store))!;
+    const message = store.receive(chatEvent({ key: 'telegram', kind: 'message', at: Date.now(), text: 'The same song again', payload: {}, source: { platform: 'telegram', accountId: '900', instance: 'tg_main', conversation: 'telegram:900:private:7', conversationType: 'private', actor: 'telegram:user:7', own: false, addressed: true, attention: 'normal' } }, store))!;
     await recall.idle(); assert.equal(recall.recall([message])[0]!.memory.id, memory.id);
     store.writeMemory({ kind: 'impression', title: 'Friend', content: 'Enjoys the same song', importance: 5, scope: 'person:telegram:user:7', sources: [message.id] }, false);
     assert.deepEqual(store.impressionsIn([{ conversation: message.source!.conversation!, since: 0 }], 10), ['telegram:user:7']);
-    const own = store.receive(qqEvent({ ...message, key: 'own', source: { ...message.source!, own: true, actor: 'telegram:user:900' } }, store))!; await recall.idle(); assert.equal(recall.queries([own]).length, 0);
+    const own = store.receive(chatEvent({ ...message, key: 'own', source: { ...message.source!, own: true, actor: 'telegram:user:900' } }, store))!; await recall.idle(); assert.equal(recall.queries([own]).length, 0);
   } finally { await recall.stop(); store.close(); }
 });
 
@@ -225,9 +225,9 @@ test('a configured essential account that cannot connect stops startup, while an
     const essentialDef = defineApp({
       id: 'essential-chat',
       apiVersion: 3,
-      traits: { essential: true, multiInstance: true, account: { platform: 'qq', required: true } },
+      traits: { essential: true, multiInstance: true, account: { platform: 'chat', required: true } },
       setup(ctx) {
-        ctx.onStart(async () => { throw new Error('SnowLuma WebSocket closed'); });
+        ctx.onStart(async () => { throw new Error('Chat session closed'); });
       },
     });
     const optionalDef = defineApp({
@@ -250,13 +250,13 @@ test('a configured essential account that cannot connect stops startup, while an
         appsDirectory: join(dir, 'apps'),
         appsDataDirectory: join(dir, 'data1'),
         appReloadTimeoutMs: 5000,
-        apps: { qq_main: { app: 'essential-chat', enabled: true, accountId: '900', tools: { allow: '*', deny: [] }, settings: {} } },
+        apps: { chat_main: { app: 'essential-chat', enabled: true, accountId: '900', tools: { allow: '*', deny: [] }, settings: {} } },
       },
       registry,
       host: host1,
       store,
     });
-    await assert.rejects(mgr1.start(), /SnowLuma WebSocket closed/);
+    await assert.rejects(mgr1.start(), /Chat session closed/);
 
     const host2 = new AppHost();
     const mgr2 = new AppManager({

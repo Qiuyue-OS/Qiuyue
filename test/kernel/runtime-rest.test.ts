@@ -8,7 +8,7 @@ import { LifeRuntime } from '../../src/runtime.js';
 import { Store } from '../../src/store.js';
 import { config } from '../helpers/runtime.js';
 
-const group = 'qq:900:group:100';
+const group = 'chat:900:group:100';
 const thread = 'discord:900:thread:100';
 const channel = 'discord:900:channel:100';
 const minute = 60_000;
@@ -82,10 +82,10 @@ test('an urgent recall in an awake chat leaves unrelated rest records alone', as
   await step();
   const held = message(thread, 'Elsewhere');
   const original = message(group, 'Mistake');
-  store.receive({ key: 'recall', kind: 'notice:group_recall:', at: Date.now(),
-    text: 'Recalled', payload: {}, source: original.source });
+  store.receive({ key: 'recall', kind: 'notice:retract', at: Date.now(),
+    text: 'Recalled', payload: {}, source: { ...original.source!, message: { type: 'retract' } } });
   await step();
-  assert.deepEqual(runs[1], ['Mistake', 'notice:group_recall:']);
+  assert.deepEqual(runs[1], ['Mistake', 'notice:retract']);
   assert.equal(store.event(held.id)?.status, 'pending');
 });
 

@@ -114,7 +114,7 @@ test('Gemini fresh context after a prompt change seeds recent chat actions with 
     const chunks: Buffer[] = []; for await (const chunk of request) chunks.push(Buffer.from(chunk));
     requests.push({ body: JSON.parse(Buffer.concat(chunks).toString()) });
     const parts = requests.length === 1
-      ? [{ functionCall: { name: 'qq_main__send_group_msg', args: { group_id: 100, message: textMsg('Akizuki') } }, thoughtSignature: sendSignature }]
+      ? [{ functionCall: { name: 'chat_main__send_message', args: { group_id: 100, message: textMsg('Akizuki') } }, thoughtSignature: sendSignature }]
       : [{ text: 'Quiet' }];
     response.writeHead(200, { 'content-type': 'text/event-stream' });
     response.end(`data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP', index: 0 }], usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 10, thoughtsTokenCount: 5, totalTokenCount: 115 } })}\n\n`);
@@ -145,10 +145,10 @@ test('Gemini fresh context after a prompt change seeds recent chat actions with 
     assert.match(JSON.stringify(contents[0]), /How do you pronounce your name/);
     assert.equal(contents[1].role, 'model');
     const seededCall = contents[1].parts.find((part: any) => part.functionCall);
-    assert.equal(seededCall.functionCall.name, 'qq_main__send_group_msg');
+    assert.equal(seededCall.functionCall.name, 'chat_main__send_message');
     assert.equal(seededCall.thoughtSignature, sendSignature);
     assert.equal(contents[2].role, 'user');
-    assert.ok(contents[2].parts.some((part: any) => part.functionResponse?.name === 'qq_main__send_group_msg'));
+    assert.ok(contents[2].parts.some((part: any) => part.functionResponse?.name === 'chat_main__send_message'));
   } finally {
     store.close(); server.closeAllConnections();
   }

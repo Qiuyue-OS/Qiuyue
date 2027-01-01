@@ -15,26 +15,10 @@ import { startTestWebUi } from '../helpers/webui-server.js';
 import { validateAppManifest } from '../../src/app-sdk.js';
 import { decodeConversationKey } from '../../src/webui/conversations-life.js';
 import { primaryChat } from '../../src/webui/life/preview.js';
-
-function createManifest() {
-  return {
-    apiVersion: 3, id: 'letters', version: '1.0.0', category: 'chat',
-    traits: { multiInstance: true, account: { platform: 'letters', required: true, tokenOptional: true } },
-    configSchema: { type: 'object', properties: {
-      destination: { type: 'string' }, sender: { type: 'string' }, alias: { type: 'string' },
-      keyName: { type: 'string', credential: true },
-    } },
-    defaults: { destination: 'home', sender: 'author', alias: 'Robin', keyName: 'TEST_KEY' },
-    contributes: {
-      views: [{ id: 'mail', title: 'Mail', layout: 'list', manageCommand: 'view' }],
-      composer: { protocol: 'social-chat-v1', view: 'mail', groups: true, imageUploads: false, xray: false,
-        bindings: { room: 'destination', senderId: 'sender', senderName: 'alias' } },
-    },
-  };
-}
+import { composerManifest } from '../helpers/composer.js';
 
 test('composer validates the chat account, fixed protocol, view and non-credential defaults', () => {
-  const app = createManifest();
+  const app = composerManifest();
   assert.deepEqual(validateAppManifest(app).contributes?.composer, app.contributes.composer);
   const invalid = (patch: object) => assert.throws(() => validateAppManifest({ ...app, contributes: {
     ...app.contributes, composer: { ...app.contributes.composer, ...patch },
@@ -64,7 +48,7 @@ test('a third-party social composer works offline and live without access to pai
   writeFileSync(join(dir, raw.personaFile), 'Test.');
   const pkg = join(dir, 'apps', 'letters');
   mkdirSync(pkg, { recursive: true });
-  const manifest = createManifest();
+  const manifest = composerManifest();
   const writeManifest = () => writeFileSync(join(pkg, 'app.json'), JSON.stringify(manifest));
   writeManifest();
   const module = join(pkg, 'index.mjs');

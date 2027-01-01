@@ -8,7 +8,7 @@ import { PiBrain } from '../../src/brain.js';
 import { estimatedContextTokens } from '../../src/context.js';
 import { createTools } from '../../src/tools.js';
 import { Store } from '../../src/store.js';
-import { event, fixture, qqEvent } from '../helpers/runtime.js';
+import { event, fixture, chatEvent } from '../helpers/runtime.js';
 
 // The large lookup fits on its own. Steering pushes it over the input budget,
 // whereas the 4k control still fits. Size the room against this run's actual prompt.
@@ -152,7 +152,7 @@ test('a preview interrupted by message withdrawal is credited only after reopeni
   try {
     store.acknowledge(store.claim(1)!.batchId);
     event(store, 'filler'); store.acknowledge(store.claim(1)!.batchId);
-    store.receive(qqEvent({ key: 'message', kind: 'message', at: Date.now(), groupId: 100, actorId: 7,
+    store.receive(chatEvent({ key: 'message', kind: 'message', at: Date.now(), groupId: 100, actorId: 7,
       text: 'first', payload: { message_type: 'group', message_id: 7777 } }, store));
     f.faux.setResponses([
       async ctx => {
@@ -161,7 +161,7 @@ test('a preview interrupted by message withdrawal is credited only after reopeni
       },
       async ctx => {
         assert.match(lookup(ctx.messages), /Old tool result pruned/);
-        store!.receive(qqEvent({ key: 'withdraw', kind: 'notice:group_recall:', at: Date.now(), groupId: 100, actorId: 7,
+        store!.receive(chatEvent({ key: 'withdraw', kind: 'notice:retract', at: Date.now(), groupId: 100, actorId: 7,
           text: 'withdrawn', payload: { group_id: 100, user_id: 7, operator_id: 7, message_id: 7777 } }, store!));
         const withdrawal = store!.claim(1)!;
         assert.equal(await f.brain.steer(withdrawal), false);

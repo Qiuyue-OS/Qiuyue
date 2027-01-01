@@ -1,9 +1,7 @@
-import { beginAction, finishSend } from '../helpers/runtime.js';
-import { qqEvent } from '../helpers/runtime.js';
+import { beginAction, chatEvent, deferred, event, finishSend, fixture, textMsg } from '../helpers/runtime.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fauxAssistantMessage as answer, fauxText, fauxThinking, fauxToolCall as call } from '@earendil-works/pi-ai';
-import { deferred, event, fixture, textMsg } from '../helpers/runtime.js';
 import { LifeRuntime } from '../../src/runtime.js';
 import { ActionNotDispatchedError } from '../../src/platform.js';
 import { eventRef, type Store } from '../../src/store.js';
@@ -13,11 +11,11 @@ import { defineApp } from '../../src/app-sdk.js';
 import { forReview } from '../../src/tools.js';
 
 /** A private message from person 7. */
-const say = (store: Store, text: string) => store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, actorId: 7, payload: { message_type: 'private', message: [{ type: 'text', data: { text } }] } }, store))!;
+const say = (store: Store, text: string) => store.receive(chatEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, actorId: 7, payload: { message_type: 'private', message: [{ type: 'text', data: { text } }] } }, store))!;
 /** A model call that is still deciding when it is cancelled. */
 const deciding = (started: { resolve: () => void }, decision: string) => async (_context: unknown, options?: { signal?: AbortSignal }) => {
   started.resolve(); await new Promise(resolve => options?.signal?.addEventListener('abort', resolve));
-  return answer(call("qq_main__send_private_msg", { user_id: 7, message: textMsg(decision) }));
+  return answer(call("chat_main__send_private", { user_id: 7, message: textMsg(decision) }));
 };
 
 test('real Pi loop can choose silence and never forwards ordinary assistant text', async () => {
@@ -35,10 +33,10 @@ test('steering enters the same Pi brain after current tools and changes next act
   const f = fixture({ execute: async (_kind, args) => { sent.push(Number(args.group_id)); if (sent.length === 1) { entered.resolve(); await release.promise; } return { message_id: sent.length }; } });
   try {
     // A quote names a message the chat holds (ADR-0010).
-    const source = f.store.receive(qqEvent({ key: 'tea', kind: 'message', at: Date.now(), text: 'Talk about tea', groupId: 100, actorId: 7, payload: { message_id: -12, message: [{ type: 'text', data: { text: 'Talk about tea' } }] } }, f.store))!;
+    const source = f.store.receive(chatEvent({ key: 'tea', kind: 'message', at: Date.now(), text: 'Talk about tea', groupId: 100, actorId: 7, payload: { message_id: -12, message: [{ type: 'text', data: { text: 'Talk about tea' } }] } }, f.store))!;
     f.faux.setResponses([
-      answer(call("qq_main__send_group_msg", { group_id: 100, message: [{ type: 'reply', data: { id: '-12' } }, { type: 'text', data: { text: 'I like tea too' } }] })),
-      context => { assert.ok(JSON.stringify(context).includes('New message from another group')); return answer(call("qq_main__send_group_msg", { group_id: 200, message: textMsg('Heard you') })); },
+      answer(call("chat_main__send_message", { group_id: 100, message: [{ type: 'reply', data: { id: '-12' } }, { type: 'text', data: { text: 'I like tea too' } }] })),
+      context => { assert.ok(JSON.stringify(context).includes('New message from another group')); return answer(call("chat_main__send_message", { group_id: 200, message: textMsg('Heard you') })); },
       answer('Done'),
     ]);
     const work = f.brain.run(f.store.claim(10)!); await entered.promise;
@@ -71,8 +69,8 @@ test('uncertain transport outcome cannot be blindly resent through native tools'
   const f = fixture({ execute: async () => { attempts++; throw new Error('receipt lost'); } });
   try {
     event(f.store); f.faux.setResponses([
-      answer(call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Hello') })),
-      answer(call("qq_main__send_group_msg", { message: textMsg('Hello'), group_id: 100 })), answer('Stop retrying'),
+      answer(call("chat_main__send_message", { group_id: 100, message: textMsg('Hello') })),
+      answer(call("chat_main__send_message", { message: textMsg('Hello'), group_id: 100 })), answer('Stop retrying'),
     ]);
     await f.brain.run(f.store.claim(10)!);
     assert.equal(attempts, 1); assert.equal(f.store.actions()[0]?.status, 'unknown');
@@ -83,7 +81,7 @@ test('operator pause aborts current generation but leaves newly received events 
   const entered = deferred(); const release = deferred(); const f = fixture();
   const runtime = new LifeRuntime(f.cfg, f.store, f.brain);
   try {
-    event(f.store); f.faux.setResponses([async () => { entered.resolve(); await release.promise; return answer(call("qq_main__group_poke", { group_id: 100, user_id: 7 })); }]);
+    event(f.store); f.faux.setResponses([async () => { entered.resolve(); await release.promise; return answer(call("chat_main__nudge_member", { group_id: 100, user_id: 7 })); }]);
     runtime.start(); await entered.promise;
     runtime.control('pause'); event(f.store, 'Keep perceiving while paused', 200); release.resolve(); await runtime.idle();
     assert.equal(f.sent.length, 0); assert.equal(f.store.pending(), 2);
@@ -122,13 +120,13 @@ test('default unlimited budgets keep scheduling and acting beyond the former cap
     assert.equal(f.cfg.limits.modelCallsPerDay, null); assert.equal(f.cfg.limits.actionsPerHour, null);
     for (let index = 0; index < 201; index++) f.store.chargeCall('earlier-run', f.cfg.limits.modelCallsPerDay);
     for (let index = 0; index < 31; index++) {
-      const attempt = beginAction(f.store, `earlier-${index}`, "qq_main__group_poke", { group_id: 100, user_id: index + 1 }, [], [], f.cfg.limits.actionsPerHour);
+      const attempt = beginAction(f.store, `earlier-${index}`, "chat_main__nudge_member", { group_id: 100, user_id: index + 1 }, [], [], f.cfg.limits.actionsPerHour);
       f.store.finishAction(attempt.action.id, 'success', {});
     }
     event(f.store, 'Keep reasoning with unlimited default budgets');
-    f.faux.setResponses([answer(call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Received') }))]);
+    f.faux.setResponses([answer(call("chat_main__send_message", { group_id: 100, message: textMsg('Received') }))]);
     runtime.start(); await runtime.idle();
-    assert.deepEqual(f.sent.map(item => item.kind), ['send_group_msg']);
+    assert.deepEqual(f.sent.map(item => item.kind), ['send_message']);
     assert.equal(f.store.processedCount(), 1); assert.equal(f.store.pending(), 0);
     assert.equal(f.store.dailyCalls(), 202); assert.equal(f.store.hourlyActions(), 32);
     assert.ok(!f.store.logs().some(log => log.kind === 'thought_error'));
@@ -281,15 +279,15 @@ test('life wakes show when available online activities were last done, other obs
   const f = fixture();
   try {
     f.store.setSetting('lifeEnabled', true);
-    const feeds = f.store.receive(qqEvent({ key: 'tool:feeds', kind: 'app:qq_main:get_qzone_feeds', at: Date.parse('2026-10-27T12:00:00Z'), text: '[]', payload: { result: [] } }, f.store), true)!;
-    const signature = beginAction(f.store, 'signature', "qq_main__set_self_longnick", { longNick: 'Practicing a new song' }, []);
+    const feeds = f.store.receive(chatEvent({ key: 'tool:feeds', kind: 'app:chat_main:read_feed', at: Date.parse('2026-10-27T12:00:00Z'), text: '[]', payload: { result: [] } }, f.store), true)!;
+    const signature = beginAction(f.store, 'signature', "chat_main__set_signature", { longNick: 'Practicing a new song' }, []);
     f.store.finishAction(signature.action.id, 'success', {});
-    const status = beginAction(f.store, 'status', "qq_main__set_diy_online_status", { face_id: 1, wording: 'Humming along' }, []);
+    const status = beginAction(f.store, 'status', "chat_main__set_status", { face_id: 1, wording: 'Humming along' }, []);
     f.store.finishAction(status.action.id, 'success', {});
     // A native action leaves no event, so only the action ledger knows it was done; a failed one was not.
-    const post = beginAction(f.store, 'post', 'qq_main__send_qzone_msg', { content: 'A doodle' }, []);
+    const post = beginAction(f.store, 'post', 'chat_main__publish_post', { content: 'A doodle' }, []);
     f.store.finishAction(post.action.id, 'success', { tid: 'p1' });
-    const like = beginAction(f.store, 'like', 'qq_main__like_qzone', { tid: 'p0' }, []);
+    const like = beginAction(f.store, 'like', 'chat_main__like_post', { tid: 'p0' }, []);
     f.store.finishAction(like.action.id, 'failed', { error: 'rejected' });
     const diary = f.store.writeMemory({ kind: 'note', title: 'Today', content: 'A quiet day', importance: 3, sources: [feeds.id] }, false);
     const prompts: string[] = [];
@@ -301,12 +299,12 @@ test('life wakes show when available online activities were last done, other obs
     assert.ok(prompts[1]!.includes('Online activities'));
     assert.ok(prompts[1]!.includes('2026-10-27T12:00:00.000Z'));
     assert.ok(prompts[1]!.includes('Practicing a new song') && prompts[1]!.includes('Humming along'));
-    assert.ok(prompts[1]!.includes('Post to your Qzone') && prompts[1]!.includes('Share a light moment or find in a quiet group chat') && !prompts[1]!.includes('Look things up or read online'));
+    assert.ok(prompts[1]!.includes('Publish a post') && prompts[1]!.includes('Share a light moment or find in a quiet group chat') && !prompts[1]!.includes('Look things up or read online'));
     const online = (JSON.parse(prompts[1]!) as { content: { type: string; text?: string }[] }).content.flatMap(item => item.text?.split('\n\n') ?? []).find(text => text.startsWith('Online activities'))!;
     const lastDone = new Map((JSON.parse(online.slice(online.indexOf('\n') + 1)) as { activity: string; lastDone: string }[]).map(item => [item.activity, item.lastDone]));
     assert.equal(lastDone.get('Write a note or diary entry'), new Date(diary.createdAt).toISOString());
-    assert.equal(lastDone.get('Post to your Qzone'), new Date(post.action.createdAt).toISOString());
-    assert.equal(lastDone.get("Browse friends' Qzone feeds"), '2026-10-27T12:00:00.000Z');
+    assert.equal(lastDone.get('Publish a post'), new Date(post.action.createdAt).toISOString());
+    assert.equal(lastDone.get("Browse shared posts"), '2026-10-27T12:00:00.000Z');
     assert.ok(!prompts[1]!.includes('Group chats right now:'));
   } finally { f.store.close(); }
 });
@@ -321,7 +319,7 @@ test('an evening life wake keeps plans without random memories, diary reminders 
     const past = f.store.schedule('Practiced scales on the balcony', 'life', Date.parse('2026-10-29T04:00:00Z')); f.store.finishWake(past.id, 'done');
     const note = f.store.writeMemory({ kind: 'note', title: 'The day the steamer shop closed', content: 'Walked past and it was shut', importance: 4, sources: [source.id] }, false);
     f.store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(Date.now() - 2 * 86_400_000, note.id);
-    const impression = f.store.writeMemory({ kind: 'impression', title: 'Teases me about buns', content: 'Friendly, jokes a lot', importance: 5, sources: [source.id], scope: "person:qq:user:7" }, false);
+    const impression = f.store.writeMemory({ kind: 'impression', title: 'Teases me about buns', content: 'Friendly, jokes a lot', importance: 5, sources: [source.id], scope: "person:chat:user:7" }, false);
     f.store.acknowledge(f.store.claim(10)!.batchId);
     let prompt = ''; let request = '';
     f.faux.setResponses([context => { request = JSON.stringify(context); prompt = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations'))); return answer('Rest'); }]);
@@ -342,7 +340,7 @@ test('a free-time pursuit does not cite an impression from a previous thought', 
     const tea = event(store, 'I like green tea');
     store.acknowledge(store.claim(1)!.batchId);
     const impression = store.writeMemory({
-      kind: 'impression', scope: 'person:qq:user:7', title: 'Tea', content: 'Likes green tea', importance: 5, sources: [tea.id],
+      kind: 'impression', scope: 'person:chat:user:7', title: 'Tea', content: 'Likes green tea', importance: 5, sources: [tea.id],
     }, false);
     // Present the recent events once before the wake. Seeing one for the first
     // time in a fresh snapshot would legitimately make it a source (ADR-0017).
@@ -639,17 +637,17 @@ test('memory maintenance continues with life mode disabled and runs apart from t
 test('a batch of successful messages, reactions, or pokes ends the thought; another tool or a failure keeps it going', async () => {
   const f = fixture();
   try {
-    event(f.store); f.faux.setResponses([answer([call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Hi') }), call("qq_main__group_poke", { group_id: 100, user_id: 7 })]), answer('Must not be called')]);
+    event(f.store); f.faux.setResponses([answer([call("chat_main__send_message", { group_id: 100, message: textMsg('Hi') }), call("chat_main__nudge_member", { group_id: 100, user_id: 7 })]), answer('Must not be called')]);
     await f.brain.run(f.store.claim(10)!); assert.equal(f.faux.state.callCount, 1);
-    event(f.store); f.faux.setResponses([answer([call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Noted') }), call('set_activity', { activity: 'Chatting' })]), answer('Rest')]);
+    event(f.store); f.faux.setResponses([answer([call("chat_main__send_message", { group_id: 100, message: textMsg('Noted') }), call('set_activity', { activity: 'Chatting' })]), answer('Rest')]);
     await f.brain.run(f.store.claim(10)!); assert.equal(f.faux.state.callCount, 3);
     // Something remembered beside a message is part of the reply and ends the thought with it (ADR-0028).
-    const said = event(f.store); f.faux.setResponses([answer([call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Got it') }), call('remember', { kind: 'experience', content: 'They said hello', sources: [said.id] })]), answer('Must not be called')]);
+    const said = event(f.store); f.faux.setResponses([answer([call("chat_main__send_message", { group_id: 100, message: textMsg('Got it') }), call('remember', { kind: 'experience', content: 'They said hello', sources: [said.id] })]), answer('Must not be called')]);
     await f.brain.run(f.store.claim(10)!); assert.equal(f.faux.state.callCount, 4);
   } finally { f.store.close(); }
-  const failing = fixture({ execute: async () => { throw new ActionNotDispatchedError('SnowLuma is not connected'); } });
+  const failing = fixture({ execute: async () => { throw new ActionNotDispatchedError('Test chat is not connected'); } });
   try {
-    event(failing.store); failing.faux.setResponses([answer(call("qq_main__send_group_msg", { group_id: 100, message: textMsg('Hi') })), answer('Try later')]);
+    event(failing.store); failing.faux.setResponses([answer(call("chat_main__send_message", { group_id: 100, message: textMsg('Hi') })), answer('Try later')]);
     await failing.brain.run(failing.store.claim(10)!); assert.equal(failing.faux.state.callCount, 2);
   } finally { failing.store.close(); }
 });
@@ -664,7 +662,7 @@ test('a reply from the person being answered cancels the call deciding the reply
       context => {
         const seen = JSON.stringify(context.messages);
         assert.match(seen, /Did you never eat xiaolongbao/); assert.match(seen, /Chatting about dinner/); assert.doesNotMatch(seen, /Stale reply/);
-        return answer(call("qq_main__send_private_msg", { user_id: 7, message: textMsg('Fresh reply') }));
+        return answer(call("chat_main__send_private", { user_id: 7, message: textMsg('Fresh reply') }));
       },
     ]);
     runtime.start(); await calling.promise;
@@ -679,11 +677,11 @@ test('a reply from the person being answered cancels the call deciding the reply
 
 test('a call that fails after the thought acted keeps what it did, and what it had not yet decided on comes again', async () => {
   const reading = deferred(); const release = deferred();
-  const f = fixture({ execute: async kind => { if (kind === 'get_msg') { reading.resolve(); await release.promise; } return { message_id: -42 }; } });
+  const f = fixture({ execute: async kind => { if (kind === 'get_message') { reading.resolve(); await release.promise; } return { message_id: -42 }; } });
   try {
     const first = event(f.store, 'Do you remember what I said?');
     f.faux.setResponses([
-      answer(call('qq_main__get_msg', { message_id: -42 })),
+      answer(call('chat_main__get_message', { message_id: -42 })),
       answer('', { stopReason: 'error', errorMessage: 'The interaction ended as failed.' }),
     ]);
     const work = f.brain.run(f.store.claim(10)!); await reading.promise;
@@ -693,10 +691,10 @@ test('a call that fails after the thought acted keeps what it did, and what it h
     // The first observation was decided on; the steered one entered only the failed call.
     assert.equal(f.store.event(first.id)?.status, 'processed'); assert.equal(f.store.event(later.id)?.status, 'processing');
     const kept = JSON.stringify(f.brain.agent.state.messages);
-    assert.match(kept, /qq_main__get_msg/); assert.doesNotMatch(kept, /Hello\?/);
+    assert.match(kept, /chat_main__get_message/); assert.doesNotMatch(kept, /Hello\?/);
     assert.equal((f.store.logs().find(log => log.kind === 'thought_turns_kept')?.data as { turns: number }).turns, 1);
     f.store.releaseClaims(); f.restart();
-    f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /Do you remember what I said\?.*qq_main__get_msg.*Hello\?/); return answer('Read it'); }]);
+    f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /Do you remember what I said\?.*chat_main__get_message.*Hello\?/); return answer('Read it'); }]);
     await f.brain.run(f.store.claim(10)!);
     assert.equal(f.store.event(later.id)?.status, 'processed');
   } finally { release.resolve(); f.store.close(); }
@@ -730,7 +728,7 @@ test('a cancelled thought leaves its images in view for the next thought, which 
     // Replies fold at every end (ADR-0024); images wait for the thought that decides again.
     assert.ok(!f.store.logs().some(log => log.kind === 'context_folded' && (log.data as { images?: number }).images));
     f.restart();
-    f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /aGVsbG8=/); return answer(call("qq_main__send_private_msg", { user_id: 7, message: textMsg('A cute cat') })); }]);
+    f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /aGVsbG8=/); return answer(call("chat_main__send_private", { user_id: 7, message: textMsg('A cute cat') })); }]);
     await f.brain.run(f.store.claim(10)!);
     assert.deepEqual(f.sent.map(item => item.args.message), [textMsg('A cute cat')]);
     assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /aGVsbG8=/);
@@ -753,11 +751,11 @@ test('a cancelled thought keeps what it looked up for the thought that decides a
 });
 
 test('in a group only a mention of or reply to the digital life cancels the call; other messages steer at the boundary', async () => {
-  const f = fixture(); const groupMessage = (actorId: number, text: string, segments: unknown[]) => f.store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, groupId: 100, actorId, payload: { message: segments } }, f.store))!;
+  const f = fixture(); const groupMessage = (actorId: number, text: string, segments: unknown[]) => f.store.receive(chatEvent({ key: crypto.randomUUID(), kind: 'message', at: Date.now(), text, groupId: 100, actorId, payload: { message: segments } }, f.store))!;
   try {
-    const earlier = beginAction(f.store, 'earlier-send', "qq_main__send_group_msg", { group_id: 100, message: 'Tea is nice' }, []);
+    const earlier = beginAction(f.store, 'earlier-send', "chat_main__send_message", { group_id: 100, message: 'Tea is nice' }, []);
     finishSend(f.store, earlier.action, { message_id: -42 });
-    for (const addressed of [[{ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: ' you?' } }], [{ type: 'reply', data: { id: '-42' } }, { type: 'text', data: { text: 'Which tea?' } }]]) {
+    for (const addressed of [[{ type: 'at', data: { id: '900' } }, { type: 'text', data: { text: ' you?' } }], [{ type: 'reply', data: { id: '-42' } }, { type: 'text', data: { text: 'Which tea?' } }]]) {
       const calling = deferred();
       event(f.store, 'Anyone like tea?', 100); f.faux.setResponses([deciding(calling, 'unused')]);
       const work = f.brain.run(f.store.claim(10)!); await calling.promise;
@@ -775,17 +773,17 @@ test('in a group only a mention of or reply to the digital life cancels the call
 
 test('a message that arrives while tools run skips sends to that chat not yet made, and the model decides again', async () => {
   const poked = deferred(); const release = deferred(); const sent: unknown[] = [];
-  const f = fixture({ execute: async (kind, args) => { sent.push(args.message ?? kind); if (kind === 'send_poke') { poked.resolve(); await release.promise; } return { message_id: -42 }; } });
+  const f = fixture({ execute: async (kind, args) => { sent.push(args.message ?? kind); if (kind === 'nudge') { poked.resolve(); await release.promise; } return { message_id: -42 }; } });
   try {
     say(f.store, 'Guess what I had');
     f.faux.setResponses([
-      answer([call("qq_main__send_poke", { user_id: 7 }), call("qq_main__send_private_msg", { user_id: 7, message: textMsg('Stale guess') })]),
-      context => { const seen = JSON.stringify(context.messages); assert.match(seen, /Not sent/); assert.match(seen, /It was hotpot/); return answer(call("qq_main__send_private_msg", { user_id: 7, message: textMsg('Hotpot, nice') })); },
+      answer([call("chat_main__nudge", { user_id: 7 }), call("chat_main__send_private", { user_id: 7, message: textMsg('Stale guess') })]),
+      context => { const seen = JSON.stringify(context.messages); assert.match(seen, /Not sent/); assert.match(seen, /It was hotpot/); return answer(call("chat_main__send_private", { user_id: 7, message: textMsg('Hotpot, nice') })); },
     ]);
     const work = f.brain.run(f.store.claim(10)!); await poked.promise;
     say(f.store, 'It was hotpot'); assert.equal(await f.brain.steer(f.store.claim(10)!), true);
     release.resolve(); await work;
-    assert.deepEqual(sent, ['send_poke', textMsg('Hotpot, nice')]);
+    assert.deepEqual(sent, ['nudge', textMsg('Hotpot, nice')]);
     assert.equal((f.store.logs().find(log => log.kind === 'thought_preempted')?.data as { phase: string }).phase, 'acting');
   } finally { release.resolve(); f.store.close(); }
 });
@@ -809,15 +807,15 @@ test('a message whose observation is still being prepared when the tools finish 
       });
     },
   });
-  const f = fixture({ execute: async (kind, args) => { sent.push(args.message ?? kind); if (kind === 'send_poke') { poked.resolve(); await release.promise; } return { message_id: -42 }; } }, undefined, undefined, () => [slow]);
+  const f = fixture({ execute: async (kind, args) => { sent.push(args.message ?? kind); if (kind === 'nudge') { poked.resolve(); await release.promise; } return { message_id: -42 }; } }, undefined, undefined, () => [slow]);
   try {
     say(f.store, 'Guess what I had');
     f.faux.setResponses([
-      answer([call("qq_main__send_poke", { user_id: 7 }), call("qq_main__send_private_msg", { user_id: 7, message: textMsg('Stale guess') })]),
+      answer([call("chat_main__nudge", { user_id: 7 }), call("chat_main__send_private", { user_id: 7, message: textMsg('Stale guess') })]),
       async (context, options) => {
         assert.doesNotMatch(JSON.stringify(context.messages), /It was hotpot/); deciding.resolve();
         await Promise.race([new Promise(resolve => options?.signal?.addEventListener('abort', resolve)), giveUp.promise]);
-        return answer(call("qq_main__send_private_msg", { user_id: 7, message: textMsg('Stale guess again') }));
+        return answer(call("chat_main__send_private", { user_id: 7, message: textMsg('Stale guess again') }));
       },
     ]);
     const work = f.brain.run(f.store.claim(10)!); await poked.promise;
@@ -825,9 +823,9 @@ test('a message whose observation is still being prepared when the tools finish 
     const steering = f.brain.steer(arrived); await preparing.promise;
     release.resolve(); await deciding.promise; prepared.resolve();
     assert.equal(await steering, false); f.store.releaseBatch(arrived.batchId); await work;
-    f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /It was hotpot/); return answer(call("qq_main__send_private_msg", { user_id: 7, message: textMsg('Hotpot, nice') })); }]);
+    f.faux.setResponses([context => { assert.match(JSON.stringify(context.messages), /It was hotpot/); return answer(call("chat_main__send_private", { user_id: 7, message: textMsg('Hotpot, nice') })); }]);
     await f.brain.run(f.store.claim(10)!);
-    assert.deepEqual(sent, ['send_poke', textMsg('Hotpot, nice')]);
+    assert.deepEqual(sent, ['nudge', textMsg('Hotpot, nice')]);
     // The send it made stale and the call stopped afterwards are one preemption.
     assert.deepEqual(f.store.logs().filter(log => log.kind === 'thought_preempted').map(log => (log.data as { phase: string }).phase).sort(), ['acting', 'calling']);
   } finally { release.resolve(); prepared.resolve(); giveUp.resolve(); f.store.close(); }
@@ -841,7 +839,7 @@ test('after maxPreemptions in a row the next decision is carried out as made', a
     const first = f.brain.run(f.store.claim(10)!); await cancelled.promise;
     say(f.store, 'Two'); const preempting = f.store.claim(10)!;
     assert.equal(await f.brain.steer(preempting), false); f.store.releaseBatch(preempting.batchId); await first;
-    f.faux.setResponses([async () => { calling.resolve(); await release.promise; return answer(call("qq_main__send_private_msg", { user_id: 7, message: textMsg('As decided') })); }, answer('Quiet')]);
+    f.faux.setResponses([async () => { calling.resolve(); await release.promise; return answer(call("chat_main__send_private", { user_id: 7, message: textMsg('As decided') })); }, answer('Quiet')]);
     const second = f.brain.run(f.store.claim(10)!); await calling.promise;
     say(f.store, 'Three'); assert.equal(await f.brain.steer(f.store.claim(10)!), true);
     release.resolve(); await second;
@@ -852,7 +850,7 @@ test('after maxPreemptions in a row the next decision is carried out as made', a
 
 test('a waking model call sees all held groups together with the message that woke her', async t => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-11-01T14:30:00Z') });
-  const f = fixture(); f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) }); f.store.setSetting('lifeEnabled', true);
+  const f = fixture(); f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) }); f.store.setSetting('lifeEnabled', true);
   f.cfg.life.freeTime.enabled = false; f.cfg.limits.batchSize = 1;
   const runtime = new LifeRuntime(f.cfg, f.store, f.brain);
   let calls = 0;
@@ -864,13 +862,13 @@ test('a waking model call sees all held groups together with the message that wo
     assert.equal(f.store.dailyCalls(), 0);
     t.mock.timers.tick(1000);
     // A remote clock slightly ahead must not let the backlog displace the waking message.
-    f.store.receive(qqEvent({ key: 'waking', kind: 'message', at: Date.now() + 1000, groupId: 100, actorId: 7, text: 'Are you asleep?', payload: { message: [{ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: 'Are you asleep?' } }] } }, f.store));
+    f.store.receive(chatEvent({ key: 'waking', kind: 'message', at: Date.now() + 1000, groupId: 100, actorId: 7, text: 'Are you asleep?', payload: { message: [{ type: 'at', data: { id: '900' } }, { type: 'text', data: { text: 'Are you asleep?' } }] } }, f.store));
     f.faux.setResponses([context => {
       calls++;
       const observed = JSON.stringify(context.messages.findLast(message => JSON.stringify(message).includes('New environment observations')));
       assert.match(observed, /Are you asleep\?/);
-      assert.match(observed, /Chat record of group 100/); assert.match(observed, /The topic before the mention/);
-      assert.match(observed, /Chat record of group 200/); assert.match(observed, /News from the other group/);
+      assert.match(observed, /Chat record of chat:900:group:100/); assert.match(observed, /The topic before the mention/);
+      assert.match(observed, /Chat record of chat:900:group:200/); assert.match(observed, /News from the other group/);
       return answer('I heard you');
     }]);
     await runtime.tick(); await runtime.idle();
@@ -882,19 +880,19 @@ test('when a rest ends, the group chat it held comes in one observation as a cha
   const f = fixture();
   try {
     const from = Date.now() - 3_600_000;
-    const night = Array.from({ length: 40 }, (_, index) => f.store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: from + index * 60_000, text: `Night ${index}`, groupId: 100, actorId: 7, payload: { message_type: 'group', sender: { nickname: 'Owl' }, message: [{ type: 'text', data: { text: `Night ${index}` } }] } }, f.store))!);
+    const night = Array.from({ length: 40 }, (_, index) => f.store.receive(chatEvent({ key: crypto.randomUUID(), kind: 'message', at: from + index * 60_000, text: `Night ${index}`, groupId: 100, actorId: 7, payload: { message_type: 'group', sender: { nickname: 'Owl' }, message: [{ type: 'text', data: { text: `Night ${index}` } }] } }, f.store))!);
     f.store.setAside(night.map(item => item.id));
     const until = Date.now();
-    f.store.receive(qqEvent({ key: 'rest:1', kind: 'rest_backlog', at: until, text: 'While you rested, group chat waited. Its record follows.', payload: { since: from, until, chats: [{ conversation: "qq:900:group:100", from, messages: 40, notices: 0 }] } }, f.store));
+    f.store.receive(chatEvent({ key: 'rest:1', kind: 'rest_backlog', at: until, text: 'While you rested, group chat waited. Its record follows.', payload: { since: from, until, chats: [{ conversation: "chat:900:group:100", from, messages: 40, notices: 0 }] } }, f.store));
     f.faux.setResponses([context => {
       const text = JSON.stringify(context.messages);
-      assert.match(text, /Chat record of group 100, from .* through .*/);
-      assert.match(text, /Owl: Night 0\b/); assert.match(text, /Owl: Night 39\b/);
+      assert.match(text, /Chat record of chat:900:group:100, from .* through .*/);
+      assert.match(text, /Owl chat:user:7: Night 0\b/); assert.match(text, /Owl chat:user:7: Night 39\b/);
       assert.equal(text.match(/"kind":"message"/g), null);
       return answer('Good morning');
     }]);
     await f.brain.run(f.store.claim(20)!);
-    const record = new ChatRecord(f.store, "qq:900:group:100").span(from, until, 60);
+    const record = new ChatRecord(f.store, "chat:900:group:100").span(from, until, 60);
     assert.ok(record.omitted > 0);
     assert.doesNotMatch(record.text, /Night 0\b/); assert.match(record.text, /Night 39\b/);
   } finally { f.store.close(); }
@@ -905,11 +903,11 @@ test('a thought cites what it had in view, not what earlier thoughts in the same
   try {
     f.cfg.memory.recentEvents = 0; // Recent events are in view of every thought; leave only what each one observed.
     const first = event(f.store, 'First message');
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('One') }))]);
+    f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('One') }))]);
     await f.brain.run(f.store.claim(10)!);
     const second = event(f.store, 'Second message');
     f.faux.setResponses([
-      context => { assert.ok(JSON.stringify(context).includes('First message')); return answer([call('schedule_activity', { title: 'Follow up', kind: 'commitment', at: new Date(Date.now() + 86_400_000).toISOString() }), call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Two') })]); },
+      context => { assert.ok(JSON.stringify(context).includes('First message')); return answer([call('schedule_activity', { title: 'Follow up', kind: 'commitment', at: new Date(Date.now() + 86_400_000).toISOString() }), call('chat_main__send_message', { group_id: 100, message: textMsg('Two') })]); },
       answer('Rest'),
     ]);
     await f.brain.run(f.store.claim(10)!);
@@ -1000,7 +998,7 @@ test('configurable timeZone flows through observations, runtime_data, chat recor
     f.cfg.timeZone = 'America/New_York';
     f.restart();
     f.store.setSetting('lifeEnabled', true);
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
     // Upcoming commitment within 48h appears; one 72h away does not.
     f.store.schedule('Send demo track to Xiaoyu', 'commitment', now + 24 * 3_600_000);
     f.store.schedule('Far future concert', 'commitment', now + 72 * 3_600_000);
@@ -1036,7 +1034,7 @@ test('configurable timeZone flows through observations, runtime_data, chat recor
 
     // ChatRecord formats timestamps in the configured timezone.
     event(f.store, 'Morning check-in');
-    const page = new ChatRecord(f.store, 'qq:900:group:100', {}, undefined, undefined, [], 'America/New_York').page(now - 60_000, 10).text;
+    const page = new ChatRecord(f.store, 'chat:900:group:100', {}, undefined, undefined, [], 'America/New_York').page(now - 60_000, 10).text;
     assert.match(page, /from 2026-10-01T08:59:00\.000-04:00:/);
     assert.match(page, /Times are -04:00 \(America\/New_York\)\./);
 
@@ -1051,24 +1049,24 @@ test('configurable timeZone flows through observations, runtime_data, chat recor
 test('observe-only conversation policy blocks outgoing social actions cleanly while allowing reads and normal groups', async () => {
   const f = fixture();
   try {
-    f.cfg.policies = { conversations: { 'qq:900:group:200': { mode: 'observe-only' } }, ignoredActors: [] };
+    f.cfg.policies = { conversations: { 'chat:900:group:200': { mode: 'observe-only' } }, ignoredActors: [] };
     f.restart();
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
     event(f.store, 'Please post in group 200', 100);
     let errorResultText = '';
     f.faux.setResponses([
-      answer(call('qq_main__send_group_msg', { group_id: 200, message: textMsg('Should be blocked') })),
+      answer(call('chat_main__send_message', { group_id: 200, message: textMsg('Should be blocked') })),
       context => {
         const last = context.messages.at(-1)!;
         errorResultText = JSON.stringify(last);
-        return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Allowed in group 100') }));
+        return answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Allowed in group 100') }));
       },
     ]);
     await f.brain.run(f.store.claim(10)!);
-    assert.match(errorResultText, /Blocked by operator conversation policy.*qq:900:group:200.*observe-only/);
+    assert.match(errorResultText, /Blocked by operator conversation policy.*chat:900:group:200.*observe-only/);
     assert.equal(f.sent.length, 1);
     assert.equal(f.sent[0]!.args.group_id, 100);
-    assert.equal(f.store.actions(10).filter(a => a.conversation === 'qq:900:group:200').length, 0);
+    assert.equal(f.store.actions(10).filter(a => a.conversation === 'chat:900:group:200').length, 0);
   } finally { f.store.close(); }
 });
 
@@ -1083,7 +1081,7 @@ test('schedule_activity supports watch on rest wakes and rejects watch without r
       answer(call('schedule_activity', { title: 'No rest watch', kind: 'life', at: due, watch: { keywords: ['concert'] } })),
       context => {
         badResult = JSON.stringify(context.messages.at(-1));
-        return answer(call('schedule_activity', { title: 'Nap', kind: 'life', at: due, rest: true, watch: { people: ['qq:user:7'], keywords: ['concert'] } }));
+        return answer(call('schedule_activity', { title: 'Nap', kind: 'life', at: due, rest: true, watch: { people: ['chat:user:7'], keywords: ['concert'] } }));
       },
       answer('Resting'),
     ]);
@@ -1092,7 +1090,7 @@ test('schedule_activity supports watch on rest wakes and rejects watch without r
     const wakes = f.store.wakes();
     assert.equal(wakes.length, 1);
     assert.equal(wakes[0]!.rest, true);
-    assert.deepEqual(wakes[0]!.watch, { people: ['qq:user:7'], keywords: ['concert'] });
+    assert.deepEqual(wakes[0]!.watch, { people: ['chat:user:7'], keywords: ['concert'] });
   } finally { f.store.close(); }
 });
 
@@ -1102,7 +1100,7 @@ test('retiring an impression leaves an existing commitment and its evidence inta
     const src = event(f.store, 'My favorite city is Lisbon.');
     const imp = f.store.writeMemory({
       kind: 'impression', title: 'Favorite city', content: 'Lisbon', importance: 9,
-      scope: 'person:qq:user:7', sources: [src.id],
+      scope: 'person:chat:user:7', sources: [src.id],
     }, false);
     for (let i = 0; i < f.cfg.memory.recentEvents + 5; i++) event(f.store, 'filler ' + i);
     f.store.acknowledge(f.store.claim(100)!.batchId);
@@ -1132,7 +1130,7 @@ test('recalling a message currently in view preempts an in-flight call so the mo
   const calling = deferred();
   const giveUp = deferred();
   try {
-    f.store.receive(qqEvent({
+    f.store.receive(chatEvent({
       key: 'msg-to-recall', kind: 'message', at: Date.now(), groupId: 100, actorId: 7, text: 'Oops wrong chat',
       payload: { message_type: 'group', message_id: 7777, message: [{ type: 'text', data: { text: 'Oops wrong chat' } }] },
     }, f.store));
@@ -1140,15 +1138,15 @@ test('recalling a message currently in view preempts an in-flight call so the mo
       async (_context, options) => {
         calling.resolve();
         await Promise.race([new Promise(resolve => options?.signal?.addEventListener('abort', resolve)), giveUp.promise]);
-        return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Replying to recalled msg') }));
+        return answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Replying to recalled msg') }));
       },
     ]);
     const first = f.brain.run(f.store.claim(10)!);
     await calling.promise;
 
     // Recall of the observed message_id 7777 preempts the in-flight LLM call.
-    f.store.receive(qqEvent({
-      key: 'recall-7777', kind: 'notice:group_recall:', at: Date.now(), groupId: 100, actorId: 7, text: 'recalled 7777',
+    f.store.receive(chatEvent({
+      key: 'recall-7777', kind: 'notice:retract', at: Date.now(), groupId: 100, actorId: 7, text: 'recalled 7777',
       payload: { group_id: 100, user_id: 7, operator_id: 7, message_id: 7777 },
     }, f.store));
     const recallBatch = f.store.claim(10)!;
@@ -1174,22 +1172,22 @@ test('a recall in a second group stops the first reply to a message steered into
     event(f.store, 'First group', 100);
     f.faux.setResponses([
       async () => {
-        f.store.receive(qqEvent({
+        f.store.receive(chatEvent({
           key: 'second-group', kind: 'message', at: Date.now(), groupId: 200, actorId: 7, text: 'Wrong group',
-          payload: { message_type: 'group', message_id: 42, message: [{ type: 'at', data: { qq: '900' } }, ...textMsg('Wrong group')] },
+          payload: { message_type: 'group', message_id: 42, message: [{ type: 'at', data: { id: '900' } }, ...textMsg('Wrong group')] },
         }, f.store));
         assert.equal(await f.brain.steer(f.store.claim(10)!), true);
         return answer('Nothing to add here.');
       },
       async context => {
         assert.match(JSON.stringify(context.messages), /Wrong group/);
-        f.store.receive(qqEvent({
-          key: 'recall-42', kind: 'notice:group_recall:', at: Date.now(), groupId: 200, actorId: 7, text: 'recalled 42',
+        f.store.receive(chatEvent({
+          key: 'recall-42', kind: 'notice:retract', at: Date.now(), groupId: 200, actorId: 7, text: 'recalled 42',
           payload: { group_id: 200, user_id: 7, operator_id: 7, message_id: 42 },
         }, f.store));
         const recall = f.store.claim(10)!;
         if (!await f.brain.steer(recall)) f.store.releaseBatch(recall.batchId);
-        return answer(call('qq_main__send_group_msg', { group_id: 200, message: textMsg('Reply to the withdrawn message') }));
+        return answer(call('chat_main__send_message', { group_id: 200, message: textMsg('Reply to the withdrawn message') }));
       },
       answer('Saw the recall.'),
     ]);
@@ -1222,8 +1220,8 @@ test('stripInvalidToolCalls drops unnamed tool calls and paired results while pr
   // Mixed valid + unnamed tool calls keep the valid call and its result, dropping only the invalid pair.
   const mixed = stripInvalidToolCalls([
     { role: 'user', content: 'hi', timestamp: 1 },
-    answer([call('qq_main__send_group_msg', { group_id: 100, message: textMsg('ok') }, { id: 'c-ok' }), call('   ', {}, { id: 'c-bad' })]),
-    { role: 'toolResult', toolCallId: 'c-ok', toolName: 'qq_main__send_group_msg', content: [{ type: 'text', text: '{"message_id":1}' }], isError: false, timestamp: 2 },
+    answer([call('chat_main__send_message', { group_id: 100, message: textMsg('ok') }, { id: 'c-ok' }), call('   ', {}, { id: 'c-bad' })]),
+    { role: 'toolResult', toolCallId: 'c-ok', toolName: 'chat_main__send_message', content: [{ type: 'text', text: '{"message_id":1}' }], isError: false, timestamp: 2 },
     { role: 'toolResult', toolCallId: 'c-bad', toolName: '   ', content: [{ type: 'text', text: 'Tool     not found' }], isError: true, timestamp: 3 },
   ]);
   assert.equal(mixed.changed, 2);
@@ -1231,9 +1229,9 @@ test('stripInvalidToolCalls drops unnamed tool calls and paired results while pr
   assert.equal(mixed.messages[1]?.role, 'assistant');
   assert.deepEqual(
     mixed.messages[1]?.role === 'assistant' ? mixed.messages[1].content.map(b => b.type === 'toolCall' ? b.name : b.type) : [],
-    ['qq_main__send_group_msg'],
+    ['chat_main__send_message'],
   );
-  assert.equal(mixed.messages[2]?.role === 'toolResult' ? mixed.messages[2].toolName : '', 'qq_main__send_group_msg');
+  assert.equal(mixed.messages[2]?.role === 'toolResult' ? mixed.messages[2].toolName : '', 'chat_main__send_message');
 
   // Visible text beside an unnamed tool call stays as a normal stop reply.
   const textWithBad = stripInvalidToolCalls([
@@ -1255,7 +1253,7 @@ test('an unnamed tool call from a provider glitch is stripped before the retry t
       context => {
         const serialized = JSON.stringify(context.messages);
         assert.doesNotMatch(serialized, /call_empty_1|"name":""|"toolName":""/);
-        return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Recovered cleanly') }));
+        return answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Recovered cleanly') }));
       },
     ]);
     await f.brain.run(f.store.claim(10)!);
@@ -1296,7 +1294,7 @@ test('keepCompleted strips unnamed tool calls while keeping real actions from a 
     event(f.store, 'Send something', 100);
     f.faux.setResponses([
       answer([
-        call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Real message') }, { id: 'call_real' }),
+        call('chat_main__send_message', { group_id: 100, message: textMsg('Real message') }, { id: 'call_real' }),
         call('', {}, { id: 'call_glitch' }),
       ]),
       answer('', { stopReason: 'error', errorMessage: 'Upstream 502' }),
@@ -1305,7 +1303,7 @@ test('keepCompleted strips unnamed tool calls while keeping real actions from a 
     assert.equal(f.sent.length, 1);
     assert.ok(f.store.logs().some(log => log.kind === 'thought_turns_kept'));
     const kept = JSON.stringify(f.brain.agent.state.messages);
-    assert.match(kept, /qq_main__send_group_msg/);
+    assert.match(kept, /chat_main__send_message/);
     assert.doesNotMatch(kept, /call_glitch|"name":""|"toolName":""/);
 
     // Subsequent thought after restart replays cleanly without any empty tool name.
@@ -1314,7 +1312,7 @@ test('keepCompleted strips unnamed tool calls while keeping real actions from a 
     event(f.store, 'Next turn', 100);
     f.faux.setResponses([context => {
       const serialized = JSON.stringify(context.messages);
-      assert.match(serialized, /qq_main__send_group_msg/);
+      assert.match(serialized, /chat_main__send_message/);
       assert.doesNotMatch(serialized, /call_glitch|"name":""|"toolName":""/);
       return answer('All good');
     }]);
@@ -1346,7 +1344,7 @@ test('restarting from a checkpoint poisoned with an unnamed tool call sanitizes 
       const serialized = JSON.stringify(context.messages);
       assert.doesNotMatch(serialized, /call_poison_persisted|"name":""|"toolName":""/);
       assert.match(serialized, /After restart/);
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Back online') }));
+      return answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Back online') }));
     }]);
     await f.brain.run(f.store.claim(10)!);
     assert.deepEqual(f.sent.map(item => item.args.message), [textMsg('Back online')]);
@@ -1418,7 +1416,7 @@ test('selective parallel execution overlaps pure read-only batches while keeping
     assert.equal(toolsByName.get('probe_write')?.executionMode, 'sequential');
     assert.equal(toolsByName.get('remember')?.executionMode, 'sequential');
     assert.equal(toolsByName.get('read_chat_record')?.executionMode, 'sequential');
-    assert.equal(toolsByName.get('qq_main__send_group_msg')?.executionMode, 'sequential');
+    assert.equal(toolsByName.get('chat_main__send_message')?.executionMode, 'sequential');
 
     // 1. Pure read-only batch runs in parallel (p2 starts before p1 completes, unlocking p1) and preserves call result order.
     event(f.store, 'Check two sources in parallel');

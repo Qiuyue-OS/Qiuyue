@@ -103,7 +103,7 @@ test('existing entries follow the selected profile consistently in recall, manag
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'life.sqlite');
   const seed = new Store(path);
-  const person = 'qq:user:7';
+  const person = 'chat:user:7';
   const source = event(seed, '天气');
   seed.acknowledge(seed.claim(1)!.batchId);
   const trip = episode(seed, source.id, 21, '天气');

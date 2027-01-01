@@ -14,7 +14,7 @@ import { event, fixture, textMsg } from '../helpers/runtime.js';
 const picture = Buffer.from('synthetic refused content');
 const marker = picture.toString('base64');
 const page = (id: string) => call('read_webpage', { url: 'https://example.invalid/' + id }, { id });
-const send = (text: string) => call('qq_main__send_group_msg', { group_id: 100, message: textMsg(text) });
+const send = (text: string) => call('chat_main__send_message', { group_id: 100, message: textMsg(text) });
 const filter = '400: ' + JSON.stringify({ error: { code: 'content_filter', message: 'Private diagnostic' } });
 const rejected = (errorMessage = filter) => answer('', { stopReason: 'error', errorMessage });
 const results = (messages: Message[]) => messages.filter(m => m.role === 'toolResult');
@@ -93,7 +93,7 @@ test('a refused lookup beside a send preserves the exact receipt and never repea
   event(f.store);
   await f.start();
   assert.equal(f.requests.length, 3);
-  const [before, after] = [f.requests[1]!, f.requests[2]!].map(messages => results(messages).find(item => item.toolName.endsWith('send_group_msg'))!);
+  const [before, after] = [f.requests[1]!, f.requests[2]!].map(messages => results(messages).find(item => item.toolName.endsWith('send_message'))!);
   assert.match(JSON.stringify(before), /success/);
   assert.deepEqual(after, before);
   assert.equal(f.sent.length, 1);

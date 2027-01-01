@@ -12,7 +12,7 @@ import { createDrawingApp } from '../../src/apps/drawing/index.js';
 import { appCredentialReferences, credentialNames } from '../../src/credentials.js';
 import { ToolRuntime, type ThoughtContext } from '../../src/tool-runtime.js';
 import { Store } from '../../src/store.js';
-import { config, event, fixture, makeTestAppInstance, qqEvent } from '../helpers/runtime.js';
+import { config, event, fixture, makeTestAppInstance, chatEvent } from '../helpers/runtime.js';
 
 test('app switches are independent and block an already held tool', async () => {
   const f = fixture(
@@ -46,7 +46,7 @@ test('app switches are independent and block an already held tool', async () => 
   const names = () => f.tools.current().map(tool => tool.name);
   try {
     const search = f.tools.current().find(tool => tool.name === 'search_web')!;
-    assert.ok(names().includes('search_web') && names().includes('read_webpage') && names().includes('qq_main__share_qzone_post'));
+    assert.ok(names().includes('search_web') && names().includes('read_webpage') && names().includes('chat_main__share_post'));
     f.cfg.apps['web-search']!.enabled = false;
     assert.ok(!names().includes('search_web') && names().includes('read_webpage'));
     await assert.rejects(search.execute('held', { query: 'hello' }), /disabled/);
@@ -55,13 +55,13 @@ test('app switches are independent and block an already held tool', async () => 
     assert.ok(f.plugins.activities().every(item => !item.tools.some(tool => ['search_web', 'read_webpage'].includes(tool))));
     assert.ok(!f.reviewTools.current().some(tool => ['search_web', 'read_webpage'].includes(tool.name)));
 
-    // Denying a specific SnowLuma operation leaves other QQ tools unaffected.
+    // Denying one operation leaves the other chat tools available.
     const f2 = fixture();
     try {
-      f2.cfg.apps.qq_main!.tools.deny = ['share_qzone_post'];
+      f2.cfg.apps.chat_main!.tools.deny = ['share_post'];
       f2.restart();
       const names2 = f2.tools.current().map(tool => tool.name);
-      assert.ok(!names2.includes('qq_main__share_qzone_post') && names2.includes('qq_main__send_group_msg'));
+      assert.ok(!names2.includes('chat_main__share_post') && names2.includes('chat_main__send_message'));
     } finally { f2.store.close(); }
 
     f.cfg.apps.drawing = { app: 'drawing', enabled: false, tools: { allow: '*', deny: [] }, settings: { dir: '/tmp/drawing' } };
@@ -126,7 +126,7 @@ test('app action metadata can finish a thought without the brain knowing its too
         name: 'send_test_chat',
         description: 'Send in a test setting',
         parameters: { type: 'object', properties: {} },
-        chatTarget: () => ({ instance: 'qq_main', type: 'group', id: '100' }),
+        chatTarget: () => ({ instance: 'chat_main', type: 'group', id: '100' }),
         stale: true,
         endsThought: true,
         execute: () => { sent++; return { sent: true }; },
@@ -138,8 +138,8 @@ test('app action metadata can finish a thought without the brain knowing its too
     f.faux.setResponses([answer(call('send_test_chat', {})), answer('Must not be called')]);
     await f.brain.run(f.store.claim(10)!);
     assert.equal(sent, 1); assert.equal(f.faux.state.callCount, 1);
-    assert.equal(f.plugins.chatTarget('send_test_chat', {}), 'qq:900:group:100');
-    assert.equal(f.plugins.chatTarget('send_test_chat', {}, true), 'qq:900:group:100');
+    assert.equal(f.plugins.chatTarget('send_test_chat', {}), 'chat:900:group:100');
+    assert.equal(f.plugins.chatTarget('send_test_chat', {}, true), 'chat:900:group:100');
   } finally { f.store.close(); }
 });
 
@@ -169,13 +169,13 @@ test('app images, media references, and life activities work without capability 
   })]);
   try {
     const at = Date.now() - 1000;
-    const art = f.store.receive(qqEvent({ key: 'test:art', kind: 'app:test-art:test_art', at, text: 'Art finished', payload: { origin: 'self' } }, f.store))!;
+    const art = f.store.receive(chatEvent({ key: 'test:art', kind: 'app:test-art:test_art', at, text: 'Art finished', payload: { origin: 'self' } }, f.store))!;
     f.faux.setResponses([context => { assert.ok(JSON.stringify(context).includes(picture.toString('base64'))); return answer('Seen it'); }]);
     await f.brain.run(f.store.claim(10)!);
     const view = f.tools.current().find(tool => tool.name === 'view_event_image')!;
     assert.deepEqual((await view.execute('view', { id: art.id, index: 0 })).content[1], { type: 'image', data: picture.toString('base64'), mimeType: 'image/png' });
     const message = [{ type: 'image', data: { file: 'art:test' } }];
-    await f.tools.current().find(tool => tool.name === 'qq_main__send_group_msg')!.execute('send', { group_id: 100, message });
+    await f.tools.current().find(tool => tool.name === 'chat_main__send_message')!.execute('send', { group_id: 100, message });
     assert.deepEqual(f.store.actions()[0]!.args.message, message);
     assert.deepEqual(f.sent[0]!.args.message, [{ type: 'image', data: { file: `base64://${picture.toString('base64')}` } }]);
     f.store.setSetting('lifeEnabled', true); f.store.schedule('Free time', 'life', Date.now()); f.store.enqueueDue();
@@ -222,7 +222,7 @@ test('a broken app picture leaves room for another, and excess pictures can be v
   })]);
   try {
     f.cfg.limits.maxImages = 1;
-    const source = f.store.receive(qqEvent({ key: 'test:pictures', kind: 'pictures', at: Date.now(), text: 'Some pictures', payload: { origin: 'self' } }, f.store))!;
+    const source = f.store.receive(chatEvent({ key: 'test:pictures', kind: 'pictures', at: Date.now(), text: 'Some pictures', payload: { origin: 'self' } }, f.store))!;
     f.faux.setResponses([context => {
       const text = JSON.stringify(context);
       assert.ok(text.includes('Picture 0 is missing') && text.includes(Buffer.from('picture-1').toString('base64')) && text.includes('View picture 2 later'));
@@ -242,6 +242,7 @@ test('app lifetimes are shared across both tool sets and shutdown settles every 
     defineApp({
       id: 'a',
       apiVersion: 3,
+      traits: { essential: true },
       setup(ctx) {
         ctx.onStart(() => { calls.push('start-a'); });
         ctx.onDispose(() => { calls.push('stop-a'); throw new Error('stop failed'); });
@@ -330,8 +331,8 @@ test('primary app pictures are loaded before incoming message images within maxI
     f.cfg.limits.maxImages = 1;
     const now = Date.now();
     // Chat photo arrives earlier in the same observation than the primary app picture.
-    f.store.receive(qqEvent({ key: 'chat:1', kind: 'chat_photo', at: now, text: '[photo]', payload: { origin: 'external' } }, f.store));
-    f.store.receive(qqEvent({ key: 'art:1', kind: 'art_ready', at: now + 1, text: 'Art ready', payload: { origin: 'self' } }, f.store));
+    f.store.receive(chatEvent({ key: 'chat:1', kind: 'chat_photo', at: now, text: '[photo]', payload: { origin: 'external' } }, f.store));
+    f.store.receive(chatEvent({ key: 'art:1', kind: 'art_ready', at: now + 1, text: 'Art ready', payload: { origin: 'self' } }, f.store));
     f.faux.setResponses([context => {
       const text = JSON.stringify(context);
       assert.ok(text.includes(primaryImg.toString('base64')));

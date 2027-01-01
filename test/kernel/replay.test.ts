@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../../src/store.js';
 import { cachedEmbedder, replay, type ReplayCase } from '../../src/replay.js';
-import { qqEvent } from '../helpers/runtime.js';
+import { chatEvent } from '../helpers/runtime.js';
 import { topics, embeddingConfig } from '../helpers/embedding-helpers.js';
 import { SemanticRecall } from '../../src/recall.js';
 
@@ -13,9 +13,9 @@ const DAY = 86_400_000;
 test('a replay asks what was in view at a past moment, with the memories held then, and reads the database only', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-replay-')); const path = join(dir, 'life.sqlite');
   const cfg = embeddingConfig(); cfg.embedding.limit = 1; cfg.development.personChars = 8;
-  const store = new Store(path); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(path); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const start = Date.now() - 10 * DAY;
-  const said = (text: string, day: number, actorId = 7) => store.receive(qqEvent({ key: crypto.randomUUID(), kind: 'message', at: start + day * DAY, text, groupId: 100, actorId, payload: { message_type: 'group', sender: { user_id: actorId }, message: [{ type: 'text', data: { text } }] } }, store), true)!;
+  const said = (text: string, day: number, actorId = 7) => store.receive(chatEvent({ key: crypto.randomUUID(), kind: 'message', at: start + day * DAY, text, groupId: 100, actorId, payload: { message_type: 'group', sender: { user_id: actorId }, message: [{ type: 'text', data: { text } }] } }, store), true)!;
   /** Written on a given day, which the store itself would stamp as now. */
   const remembered = (day: number, input: Parameters<Store['writeMemory']>[0]) => { const memory = store.writeMemory(input, false); store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(start + day * DAY, memory.id); return memory; };
   const note = (day: number, title: string, content: string, source: string, supersedes?: string) => remembered(day, { kind: 'experience', title, content, importance: 5, sources: [source], supersedes });
@@ -25,8 +25,8 @@ test('a replay asks what was in view at a past moment, with the memories held th
     const songLater = note(5, '练歌', '夜曲的副歌已经练顺了', sang.id, song.id);
     const lunch = note(1, '午饭', '天气好，地铁请大家吃小笼包，说下次还请', ate.id);
     const weather = note(1, '下雨', '那天的天气很差，淋了雨', rain.id);
-    const impression = remembered(1, { kind: 'impression', title: 'P7', content: '爱聊夜曲', importance: 5, scope: 'person:qq:user:7', sources: [sang.id] });
-    const lives = remembered(1, { kind: 'impression', title: '住处', content: '住在成都，离学校很近', importance: 3, scope: 'person:qq:user:7', sources: [sang.id] });
+    const impression = remembered(1, { kind: 'impression', title: 'P7', content: '爱聊夜曲', importance: 5, scope: 'person:chat:user:7', sources: [sang.id] });
+    const lives = remembered(1, { kind: 'impression', title: '住处', content: '住在成都，离学校很近', importance: 3, scope: 'person:chat:user:7', sources: [sang.id] });
     const habit = remembered(1, { kind: 'habit', title: '少说', content: '一句就够', importance: 5, sources: [sang.id] });
     store.retireMemory(habit.id); store.db.prepare("UPDATE trace SET at=? WHERE kind='memory_retired'").run(start + 3 * DAY);
     store.db.prepare("UPDATE memory_changes SET at=? WHERE operation='retire'").run(start + 3 * DAY);
@@ -93,7 +93,7 @@ test('a replay asks what was in view at a past moment, with the memories held th
 test('replay evaluates fading at simulated historical timestamps without future leakage and honors cross-platform person links', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-replay-fade-')); const path = join(dir, 'life.sqlite');
   const cfg = embeddingConfig({ model: 'fade-replay', threshold: 0.65, searchThreshold: 0.55, limit: 3 });
-  const store = new Store(path); store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  const store = new Store(path); store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const start = Date.now() - 120 * DAY;
   const embedder = {
     model: 'fade-replay',
@@ -106,7 +106,7 @@ test('replay evaluates fading at simulated historical timestamps without future 
     },
   };
   try {
-    const src = store.receive(qqEvent({ key: 'src', kind: 'message', at: start, text: '初始消息', groupId: 200, actorId: 7, payload: {} }, store), true)!;
+    const src = store.receive(chatEvent({ key: 'src', kind: 'message', at: start, text: '初始消息', groupId: 200, actorId: 7, payload: {} }, store), true)!;
     const writeAt = (day: number, input: Parameters<Store['writeMemory']>[0]) => {
       const m = store.writeMemory(input, false);
       store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(start + day * DAY, m.id);
@@ -115,8 +115,8 @@ test('replay evaluates fading at simulated historical timestamps without future 
     const trivia = writeAt(0, { kind: 'experience', title: '甲琐事', content: '甲琐事的内容记录', importance: 1, sources: [src.id] });
     const recalledTrivia = writeAt(0, { kind: 'experience', title: '乙常提', content: '乙常提的内容记录', importance: 1, sources: [src.id] });
     const important = writeAt(0, { kind: 'experience', title: '丙重要', content: '丙重要的内容记录', importance: 9, sources: [src.id] });
-    const linkedImp = writeAt(0, { kind: 'impression', title: '跨平台印象', content: '老熟人', importance: 7, scope: 'person:qq:user:7', sources: [src.id] });
-    store.linkPersons('qq:user:7', 'telegram:user:42');
+    const linkedImp = writeAt(0, { kind: 'impression', title: '跨平台印象', content: '老熟人', importance: 7, scope: 'person:chat:user:7', sources: [src.id] });
+    store.linkPersons('chat:user:7', 'telegram:user:42');
 
     // Historical display counters are observations, not reinforcements.
     const logRecall = (memoryId: string, day: number) => {
@@ -132,8 +132,8 @@ test('replay evaluates fading at simulated historical timestamps without future 
     change.run(important.id, start + 96 * DAY, 'weaken', null, null, 0.04, 1);
 
     const indexing = new SemanticRecall(cfg, store, embedder); indexing.start(); await indexing.idle(); await indexing.stop();
-    const askEarly = store.receive(qqEvent({ key: 'ask-early', kind: 'message', at: start + 2 * DAY, text: '聊聊旧话题', groupId: 100, actorId: 8, payload: {} }, store), true)!;
-    const askLate = store.receive(qqEvent({ key: 'ask-late', kind: 'message', at: start + 90 * DAY, text: '聊聊旧话题', groupId: 100, actorId: 8, payload: {} }, store), true)!;
+    const askEarly = store.receive(chatEvent({ key: 'ask-early', kind: 'message', at: start + 2 * DAY, text: '聊聊旧话题', groupId: 100, actorId: 8, payload: {} }, store), true)!;
+    const askLate = store.receive(chatEvent({ key: 'ask-late', kind: 'message', at: start + 90 * DAY, text: '聊聊旧话题', groupId: 100, actorId: 8, payload: {} }, store), true)!;
     const tgHello = store.receive({
       key: 'tg-hello', kind: 'message', at: start + 5 * DAY, text: '在吗',
       source: { platform: 'telegram', accountId: '900', instance: 'tg_main', conversation: 'telegram:900:private:42', conversationType: 'private', actor: 'telegram:user:42', own: false, addressed: true, attention: 'normal' },

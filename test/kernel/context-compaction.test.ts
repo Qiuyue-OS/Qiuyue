@@ -32,7 +32,7 @@ import {
 import { Store } from '../../src/store.js';
 import { topics, embeddingConfig } from '../helpers/embedding-helpers.js';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { deferred, fixture, qqEvent, textMsg } from '../helpers/runtime.js';
+import { deferred, fixture, chatEvent, textMsg } from '../helpers/runtime.js';
 
 function updates(messages: Message[]) {
   return messages.flatMap(message => {
@@ -42,7 +42,7 @@ function updates(messages: Message[]) {
 }
 
 function fromPerson(store: ReturnType<typeof fixture>['store'], actorId: number, text: string, groupId = 100) {
-  return store.receive(qqEvent({
+  return store.receive(chatEvent({
     key: crypto.randomUUID(),
     kind: 'message',
     at: Date.now(),
@@ -73,7 +73,7 @@ test('recalled omits raw source UUIDs and duplicate matchedLine while keeping tr
   const harness = fixture(undefined, f.store, recall);
   harness.cfg.embedding = f.cfg.embedding;
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
     const manySources = Array.from({ length: 20 }, (_, i) => fromPerson(f.store, 7, `Guitar session note ${i}`).id);
     f.store.acknowledge(f.store.claim(50)!.batchId);
 
@@ -83,7 +83,7 @@ test('recalled omits raw source UUIDs and duplicate matchedLine while keeping tr
       content: 'Practiced the Chopin nocturne melody until the bridge stopped buzzing.',
       importance: 7,
       sources: manySources,
-      subjects: ['qq:user:7'],
+      subjects: ['chat:user:7'],
     }, false);
     const multiLine = f.store.writeMemory({
       kind: 'note',
@@ -130,7 +130,7 @@ test('recalled omits raw source UUIDs and duplicate matchedLine while keeping tr
     assert.equal(singleItem.matchedLine, undefined, 'identical matchedLine must be omitted');
     assert.equal(singleItem.sourceCount, 20);
     assert.equal(singleItem.createdAt, new Date(singleLine.createdAt).toISOString().slice(0, 10));
-    assert.deepEqual(singleItem.conversations, ['qq:900:group:100']);
+    assert.deepEqual(singleItem.conversations, ['chat:900:group:100']);
 
     assert.equal(multiItem.sources, undefined);
     assert.equal(multiItem.sourceCount, 8);
@@ -147,7 +147,7 @@ test('recalled omits raw source UUIDs and duplicate matchedLine while keeping tr
 test('development entries omit redundant global scope/title and boundRuntimeDelta enforces serialized cycle budget while keeping primary facts and removals', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
     const src7 = fromPerson(f.store, 7, 'Seed 7');
     const src8 = fromPerson(f.store, 8, 'Seed 8');
     const src9 = fromPerson(f.store, 9, 'Seed 9');
@@ -166,7 +166,7 @@ test('development entries omit redundant global scope/title and boundRuntimeDelt
       title: 'Friday meme chain',
       content: 'Members echo short puns back and forth on Friday evenings.',
       importance: 6,
-      scope: 'conversation:qq:900:group:100',
+      scope: 'conversation:chat:900:group:100',
       sources: [src7.id],
     }, false);
 
@@ -174,7 +174,7 @@ test('development entries omit redundant global scope/title and boundRuntimeDelt
     const shown = {
       myHabits: [{ id: autoTitledHabit.id, content: autoTitledHabit.content, createdAt: '2026-12-25' }],
       practices: [{ id: distinctTitlePractice.id, scope: distinctTitlePractice.scope, title: distinctTitlePractice.title, content: distinctTitlePractice.content, createdAt: '2026-12-25' }],
-      impressions: [{ id: 'm:stale', scope: 'person:qq:user:7', title: 'Old', content: 'Old fact', createdAt: '2026-12-01' }],
+      impressions: [{ id: 'm:stale', scope: 'person:chat:user:7', title: 'Old', content: 'Old fact', createdAt: '2026-12-01' }],
       impressionIndex: [],
       recalled: [],
       actualActions: [],
@@ -185,11 +185,11 @@ test('development entries omit redundant global scope/title and boundRuntimeDelt
       ...shown,
       now: '2026-12-26T10:00:00.000Z',
       impressions: [
-        { id: 'm:p8-primary', scope: 'person:qq:user:8', title: 'Primary', content: 'Primary fact about user 8.', createdAt: '2026-12-25' },
-        { id: 'm:p8-secondary-1', scope: 'person:qq:user:8', title: 'Secondary 1', content: 'Secondary detail one '.repeat(12), createdAt: '2026-12-25' },
-        { id: 'm:p8-secondary-2', scope: 'person:qq:user:8', title: 'Secondary 2', content: 'Secondary detail two '.repeat(12), createdAt: '2026-12-25' },
+        { id: 'm:p8-primary', scope: 'person:chat:user:8', title: 'Primary', content: 'Primary fact about user 8.', createdAt: '2026-12-25' },
+        { id: 'm:p8-secondary-1', scope: 'person:chat:user:8', title: 'Secondary 1', content: 'Secondary detail one '.repeat(12), createdAt: '2026-12-25' },
+        { id: 'm:p8-secondary-2', scope: 'person:chat:user:8', title: 'Secondary 2', content: 'Secondary detail two '.repeat(12), createdAt: '2026-12-25' },
       ],
-      impressionIndex: Array.from({ length: 10 }, (_, i) => ({ id: `m:idx-${i}`, scope: 'person:qq:user:8', title: `Indexed topic ${i}` })),
+      impressionIndex: Array.from({ length: 10 }, (_, i) => ({ id: `m:idx-${i}`, scope: 'person:chat:user:8', title: `Indexed topic ${i}` })),
       recalled: [
         { id: 'm:rec-1', kind: 'experience', title: 'Top recall', content: 'Top recalled story '.repeat(18), createdAt: '2026-12-20' },
         { id: 'm:rec-2', kind: 'experience', title: 'Lower recall', content: 'Lower recalled story '.repeat(18), createdAt: '2026-12-19' },
@@ -225,7 +225,7 @@ test('development entries omit redundant global scope/title and boundRuntimeDelt
     await f.brain.run(f.store.claim(10)!);
     assert.equal(firstSnap.myHabits[0].scope, undefined, 'default global scope should be omitted');
     assert.equal(firstSnap.myHabits[0].title, undefined, 'title that duplicates content prefix should be omitted');
-    assert.equal(firstSnap.practices[0].scope, 'conversation:qq:900:group:100');
+    assert.equal(firstSnap.practices[0].scope, 'conversation:chat:900:group:100');
     assert.equal(firstSnap.practices[0].title, 'Friday meme chain');
     assert.ok(src8.id && src9.id);
   } finally {
@@ -236,8 +236,8 @@ test('development entries omit redundant global scope/title and boundRuntimeDelt
 test('background and foreground compaction strip pre-snapshot deltas and prevent duplicate upserts while keeping concurrent replies', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
-    f.cfg.apps.qq_main!.tools = { allow: ['send_group_msg', 'send_private_msg', 'set_group_reaction', 'get_msg'], deny: [] };
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
+    f.cfg.apps.chat_main!.tools = { allow: ['send_message', 'send_private', 'react', 'get_message'], deny: [] };
     f.cfg.apps.gallery!.enabled = false;
     f.restart();
     f.cfg.limits.outputReserveTokens = 4096;
@@ -250,16 +250,16 @@ test('background and foreground compaction strip pre-snapshot deltas and prevent
     const src7 = fromPerson(f.store, 7, 'Origin 7');
     const src8 = fromPerson(f.store, 8, 'Origin 8');
     f.store.acknowledge(f.store.claim(10)!.batchId);
-    const imp7 = f.store.writeMemory({ kind: 'impression', title: 'User 7 trait', content: 'Collects vintage cameras.', importance: 8, scope: 'person:qq:user:7', sources: [src7.id] }, false);
-    const imp8 = f.store.writeMemory({ kind: 'impression', title: 'User 8 trait', content: 'Plays acoustic guitar.', importance: 8, scope: 'person:qq:user:8', sources: [src8.id] }, false);
+    const imp7 = f.store.writeMemory({ kind: 'impression', title: 'User 7 trait', content: 'Collects vintage cameras.', importance: 8, scope: 'person:chat:user:7', sources: [src7.id] }, false);
+    const imp8 = f.store.writeMemory({ kind: 'impression', title: 'User 8 trait', content: 'Plays acoustic guitar.', importance: 8, scope: 'person:chat:user:8', sources: [src8.id] }, false);
 
     // Seed enough history so compaction meaningfully shrinks context.
     fromPerson(f.store, 7, 'Long earlier chatter '.repeat(260));
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Earlier reply '.repeat(400)) }))]);
+    f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Earlier reply '.repeat(400)) }))]);
     await f.brain.run(f.store.claim(10)!);
 
     fromPerson(f.store, 8, 'Second earlier chatter '.repeat(260));
-    f.faux.setResponses([answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Second reply '.repeat(400)) }))]);
+    f.faux.setResponses([answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Second reply '.repeat(400)) }))]);
     await f.brain.run(f.store.claim(10)!);
 
     // Position the budget just above current tokens so idleRatio (0.75) triggers background compaction while hard budget allows concurrent replies.
@@ -271,7 +271,7 @@ test('background and foreground compaction strip pre-snapshot deltas and prevent
     const release = deferred();
     f.faux.setResponses([
       async () => { entered.resolve(); await release.promise; return answer('Summary of earlier exchanges.'); },
-      answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('Concurrent reply to User 7') })),
+      answer(call('chat_main__send_message', { group_id: 100, message: textMsg('Concurrent reply to User 7') })),
     ]);
     const bg = f.brain.consolidate();
     await entered.promise;
@@ -348,13 +348,13 @@ test('background and foreground compaction strip pre-snapshot deltas and prevent
 test('recentEvents compacts source metadata, preserves distinguishable speakers/chats, and deduplicates events already shown in observations', async () => {
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
     // Two different users with the SAME display name in two different groups, plus own event.
-    const e1 = f.store.receive(qqEvent({
+    const e1 = f.store.receive(chatEvent({
       key: 'ev-1', kind: 'message', at: Date.now() - 30_000, text: 'Hello from group 100', groupId: 100, actorId: 11,
       payload: { message_type: 'group', sender: { nickname: 'Alex' }, message: [{ type: 'text', data: { text: 'Hello from group 100' } }] },
     }, f.store))!;
-    const e2 = f.store.receive(qqEvent({
+    const e2 = f.store.receive(chatEvent({
       key: 'ev-2', kind: 'message', at: Date.now() - 20_000, text: 'Hello from group 200', groupId: 200, actorId: 22,
       payload: { message_type: 'group', sender: { nickname: 'Alex' }, message: [{ type: 'text', data: { text: 'Hello from group 200' } }] },
     }, f.store))!;
@@ -372,11 +372,11 @@ test('recentEvents compacts source metadata, preserves distinguishable speakers/
     const recent = snap.recentEvents as any[];
     assert.deepEqual(recent.map(item => item.id), [e1.id, e2.id], 'current observation event e3 must be deduplicated from recentEvents');
     assert.equal(recent[0].source, undefined, 'bulky canonical source wrapper must be stripped');
-    assert.equal(recent[0].chat, 'qq:900:group:100');
-    assert.equal(recent[1].chat, 'qq:900:group:200');
+    assert.equal(recent[0].chat, 'chat:900:group:100');
+    assert.equal(recent[1].chat, 'chat:900:group:200');
     assert.notEqual(recent[0].by, recent[1].by, 'same-nickname speakers must remain distinguishable by canonical actor ref');
-    assert.match(recent[0].by, /Alex.*qq:user:11/);
-    assert.match(recent[1].by, /Alex.*qq:user:22/);
+    assert.match(recent[0].by, /Alex.*chat:user:11/);
+    assert.match(recent[1].by, /Alex.*chat:user:22/);
     assert.equal(recent[0].truncated, undefined);
     assert.ok(!recent.some(item => item.id === e3.id));
 
@@ -449,7 +449,7 @@ test('foldEarlierImages folds answered turn images and overflows during multi-im
   // Case 4: End-to-end PiBrain multi-image preemption burst does not trigger unnecessary compaction or overflow.
   const f = fixture();
   try {
-    f.store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+    f.store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
     f.cfg.limits.maxImages = 4;
     // Establish initial working context so subsequent injected preempted observations are not reset.
     fromPerson(f.store, 7, 'Warm up turn');
@@ -605,15 +605,14 @@ test('context_records never persists image base64 while keeping viewer pointers,
     const work = f.brain.run(f.store.claim(10)!);
     await calling.promise;
     // Preempt while in-flight (addressed mention in group triggers cancellation) so working_context saves with the unfolded image.
-    f.store.receive(qqEvent({
+    f.store.receive(chatEvent({
       key: crypto.randomUUID(),
       kind: 'message',
       at: Date.now(),
       text: '[@900] Also tell me the color',
       groupId: 100,
       actorId: 7,
-      addressed: true,
-      payload: { message_type: 'group', sender: { nickname: 'User7' }, message: [{ type: 'at', data: { qq: '900' } }, { type: 'text', data: { text: ' Also tell me the color' } }] },
+      payload: { message_type: 'group', sender: { nickname: 'User7' }, message: [{ type: 'at', data: { id: '900' } }, { type: 'text', data: { text: ' Also tell me the color' } }] },
     }, f.store));
     const preempting = f.store.claim(10)!;
     assert.equal(await f.brain.steer(preempting), false);
@@ -628,7 +627,7 @@ test('context_records never persists image base64 while keeping viewer pointers,
     let sawLiveAfterRestart = false;
     f.faux.setResponses([context => {
       sawLiveAfterRestart = JSON.stringify(context.messages).includes(LIVE_BLOB);
-      return answer(call('qq_main__send_group_msg', { group_id: 100, message: textMsg('It is a blue cat') }));
+      return answer(call('chat_main__send_message', { group_id: 100, message: textMsg('It is a blue cat') }));
     }]);
     await f.brain.run(f.store.claim(10)!);
     assert.equal(sawLiveAfterRestart, true, 'live in-flight image must still reach the model after preemption + restart');
@@ -669,7 +668,7 @@ test('SemanticRecall loads only active memory vectors, evicts on retire/supersed
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-vectors-'));
   const dbPath = join(dir, 'life.sqlite');
   const store = new Store(dbPath);
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
   const cfg = embeddingConfig();
   const src1 = fromPerson(store, 7, 'Night song practice and dumplings');
   const src2 = fromPerson(store, 8, 'Group banter about anime');
@@ -752,7 +751,7 @@ test('SemanticRecall loads only active memory vectors, evicts on retire/supersed
 
 for (const pressure of [false, true]) test(`deliberate recall remains evidence for activity, plan and pursuit after later runtime trimming (pressure=${pressure})`, async () => {
   const store = new Store(':memory:', true);
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
   const cfg = embeddingConfig({ threshold: 0.7 });
   const recall = new SemanticRecall(cfg, store, topics());
   const f = fixture(undefined, store, recall);
@@ -763,7 +762,7 @@ for (const pressure of [false, true]) test(`deliberate recall remains evidence f
   try {
     // Each item has independent evidence outside the recent window. Only the first two facts fit in full.
     const fact = (title: string, importance: number) => store.writeMemory({
-      kind: 'impression', title, content: title.padEnd(20, '.'), importance, scope: 'person:qq:user:7',
+      kind: 'impression', title, content: title.padEnd(20, '.'), importance, scope: 'person:chat:user:7',
       sources: [fromPerson(store, 7, title).id],
     }, false);
     const primary = fact('primary', 10);
@@ -891,7 +890,7 @@ test('snapshot and delta trimming retain the highest ranked secondary impression
   try {
     const src = fromPerson(store, 7, 'external');
     const fact = (importance: number) => store.writeMemory({
-      kind: 'impression', title: 'Fact', content: 'Detail ' + importance, scope: 'person:qq:user:7', importance, sources: [src.id],
+      kind: 'impression', title: 'Fact', content: 'Detail ' + importance, scope: 'person:chat:user:7', importance, sources: [src.id],
     }, false);
     const primary = fact(9);
     const weak = fact(1);

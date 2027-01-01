@@ -20,7 +20,7 @@ import {
 } from '../../src/recall-rerank.js';
 import { replay } from '../../src/replay.js';
 import type { Embedder } from '../../src/embedding.js';
-import { event, fixture, qqEvent } from '../helpers/runtime.js';
+import { event, fixture, chatEvent } from '../helpers/runtime.js';
 import { embeddingConfig, topics } from '../helpers/embedding-helpers.js';
 
 const updates = (messages: Message[]) => messages.flatMap(message =>
@@ -323,7 +323,7 @@ test('Store backfills a missing description and searches it', () => {
 
 test('spontaneous vector fallback never drops below calibrated embedding.threshold even on large low-similarity corpora', async () => {
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   // 25 background memories at sim = 0.59 (above old adaptive floor 0.56, below calibrated 0.65).
   const embedder: Embedder = {
     model: 'floor-check',
@@ -355,7 +355,7 @@ test('spontaneous vector fallback never drops below calibrated embedding.thresho
 
 test('two-stage recall fuses vector + lexical + non-supplied/folded impressions, filters noise to [], and falls back with circuit breaker on error', async () => {
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const cfg = rerankConfig({ generateDescriptions: false });
   cfg.development.personChars = 10;
 
@@ -377,15 +377,15 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
   const recall = new SemanticRecall(cfg, store, topics(), reranker);
   try {
     const t0 = Date.now() - 120_000;
-    const srcA = store.receive(qqEvent({ key: 's-a', kind: 'message', at: t0, text: 'A说了夜曲', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
-    const srcB = store.receive(qqEvent({ key: 's-b', kind: 'message', at: t0 + 1000, text: 'B爱看新番', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
+    const srcA = store.receive(chatEvent({ key: 's-a', kind: 'message', at: t0, text: 'A说了夜曲', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
+    const srcB = store.receive(chatEvent({ key: 's-b', kind: 'message', at: t0 + 1000, text: 'B爱看新番', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
 
     // Supplied impression for speaker 7 (must be excluded from Stage-1 candidates).
-    const impA1 = store.writeMemory({ kind: 'impression', title: '小七主印象', content: '爱聊夜曲的老朋友', importance: 9, scope: 'person:qq:user:7', sources: [srcA.id] }, false);
+    const impA1 = store.writeMemory({ kind: 'impression', title: '小七主印象', content: '爱聊夜曲的老朋友', importance: 9, scope: 'person:chat:user:7', sources: [srcA.id] }, false);
     // Folded impression for speaker 7 (overflows personChars=10 -> lands in listed, eligible for Stage-1 promotion!).
-    const impA2 = store.writeMemory({ kind: 'impression', title: '折叠住址', content: '小七其实搬去杭州住了，离西湖很近', importance: 3, scope: 'person:qq:user:7', sources: [srcA.id] }, false);
+    const impA2 = store.writeMemory({ kind: 'impression', title: '折叠住址', content: '小七其实搬去杭州住了，离西湖很近', importance: 3, scope: 'person:chat:user:7', sources: [srcA.id] }, false);
     // Non-supplied impression for non-speaker 8 (mentioned in chat).
-    const impB = store.writeMemory({ kind: 'impression', title: '群友B印象', content: '小八最爱聊新番和夜曲', importance: 7, scope: 'person:qq:user:8', sources: [srcB.id] }, false);
+    const impB = store.writeMemory({ kind: 'impression', title: '群友B印象', content: '小八最爱聊新番和夜曲', importance: 7, scope: 'person:chat:user:8', sources: [srcB.id] }, false);
     // Lexical-only hit (different vector topic, matched by unique acronym in description/content), with raw numeric IDs that must not crowd out real names.
     const lexHit = store.writeMemory({ kind: 'experience', title: '缩写梗', content: '大家约好周末去玩XYZZY桌游', description: '聊到XYZZY桌游缩写时想起', importance: 5, subjects: ['1000000007', '99999999', '桌游局'], sources: [srcA.id] }, false);
     // Habit must NEVER enter Stage-1 candidates.
@@ -396,8 +396,8 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
     recall.start(); await recall.idle();
 
     // Recent preceding message within 10 minutes should be included in chatContext as [Before].
-    store.receive(qqEvent({ key: 'ctx-prev', kind: 'message', at: t0 + 60_000, text: '昨晚聊完小八之后', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
-    const msg = store.receive(qqEvent({ key: 'ctx-now', kind: 'message', at: t0 + 90_000, text: '小八最近也在玩XYZZY吗，还有杭州那首夜曲', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store))!;
+    store.receive(chatEvent({ key: 'ctx-prev', kind: 'message', at: t0 + 60_000, text: '昨晚聊完小八之后', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
+    const msg = store.receive(chatEvent({ key: 'ctx-now', kind: 'message', at: t0 + 90_000, text: '小八最近也在玩XYZZY吗，还有杭州那首夜曲', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store))!;
     await recall.idle();
 
     const view = await memoriesInViewAsync(cfg, store, recall, [msg], t0 + 90_000);
@@ -451,7 +451,7 @@ test('two-stage recall fuses vector + lexical + non-supplied/folded impressions,
 
 test('automatic rerank measures timeout and HTTP fallback without logging private text or caller cancellation', async () => {
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: '900' });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: '900' });
   const cfg = rerankConfig({ generateDescriptions: false, timeoutMs: 25 });
   const caller = new AbortController();
   let calls = 0;
@@ -510,7 +510,7 @@ test('a rerank reply that is not a selection fails the call, so recall falls bac
 
   // Through SemanticRecall: the failed call is logged, the vector path answers, and two in a row open the breaker.
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const cfg = rerankConfig({ generateDescriptions: false });
   let calls = 0;
   const client = new ChatRerankClient(
@@ -521,10 +521,10 @@ test('a rerank reply that is not a selection fails the call, so recall falls bac
   const recall = new SemanticRecall(cfg, store, topics(), client);
   try {
     const t0 = Date.UTC(2026, 11, 6, 4, 0, 0);
-    const src = store.receive(qqEvent({ key: 'src', kind: 'message', at: t0, text: '练歌', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
+    const src = store.receive(chatEvent({ key: 'src', kind: 'message', at: t0, text: '练歌', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
     const song = store.writeMemory({ kind: 'experience', title: '练夜曲', content: '昨天练夜曲的副歌又破音了', importance: 6, sources: [src.id] }, false);
     recall.start();
-    const msg = store.receive(qqEvent({ key: 'ask', kind: 'message', at: t0 + 60_000, text: '夜曲练得怎么样了', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
+    const msg = store.receive(chatEvent({ key: 'ask', kind: 'message', at: t0 + 60_000, text: '夜曲练得怎么样了', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
     await recall.idle();
     assert.deepEqual(recall.recall([msg], t0 + 61_000).map(item => item.memory.id), [song.id], 'the vector path recalls this memory');
 
@@ -543,7 +543,7 @@ test('a rerank reply that is not a selection fails the call, so recall falls bac
 
 test('description backfill backs off on a reply that describes nothing, and asks one by one when the endpoint refuses a batch', async () => {
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const cfg = rerankConfig({ generateDescriptions: true });
   const batches: DescribeItem[][] = [];
   let mode: 'unparsable' | 'refuse-bad' = 'unparsable';
@@ -661,7 +661,7 @@ test('memory writes share a single description retry timer, including ones arriv
 
 test('background description backfill populates missing descriptions on start and memory_written, and skips 4xx-rejected items', async () => {
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const cfg = rerankConfig({ generateDescriptions: true });
   const describedBatches: DescribeItem[][] = [];
   const reranker: RecallReranker = {
@@ -704,7 +704,7 @@ test('background description backfill populates missing descriptions on start an
 
 test('PiBrain caches Stage-2 rerank across multi-turn tool loops and re-evaluates when steered with a new observation', async () => {
   const store = new Store(':memory:');
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const cfg = rerankConfig({ generateDescriptions: false });
   const src = event(store, '背景来源');
   const song = store.writeMemory({ kind: 'experience', title: '夜曲练歌', content: '昨天练夜曲副歌破音了', description: '聊夜曲时想起', importance: 6, sources: [src.id] }, false);
@@ -776,10 +776,10 @@ test('replay passes preceding 10-minute chat context and memory descriptions to 
   const dbPath = join(dir, 'life.sqlite');
   const cfg = rerankConfig({ generateDescriptions: false });
   const store = new Store(dbPath);
-  store.bindPlatformAccount('qq_main', { platform: 'qq', accountId: String(900) });
+  store.bindPlatformAccount('chat_main', { platform: 'chat', accountId: String(900) });
   const start = Date.now() - 2 * 86_400_000;
   try {
-    const src = store.receive(qqEvent({ key: 'rp-src', kind: 'message', at: start, text: '关于夜曲的聊天', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
+    const src = store.receive(chatEvent({ key: 'rp-src', kind: 'message', at: start, text: '关于夜曲的聊天', groupId: 100, actorId: 7, payload: { sender: { nickname: '小七' } } }, store), true)!;
     const song = store.writeMemory({ kind: 'experience', title: '夜曲记录', content: '那次练夜曲破音了', description: '聊到夜曲练歌时想起', importance: 6, sources: [src.id] }, false);
     store.db.prepare('UPDATE memories SET created_at=? WHERE id=?').run(start + 1000, song.id);
     const embedder = topics();
@@ -787,11 +787,11 @@ test('replay passes preceding 10-minute chat context and memory descriptions to 
     indexer.start(); await indexer.idle(); await indexer.stop();
 
     // Preceding message 2 minutes before trigger (should be injected as [Before]).
-    store.receive(qqEvent({ key: 'rp-prev', kind: 'message', at: start + 86_400_000 - 120_000, text: '刚才说到唱歌来着', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
+    store.receive(chatEvent({ key: 'rp-prev', kind: 'message', at: start + 86_400_000 - 120_000, text: '刚才说到唱歌来着', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
     // Trigger 1: relevant -> reranker picks song.
-    const ask = store.receive(qqEvent({ key: 'rp-ask', kind: 'message', at: start + 86_400_000, text: '夜曲怎么样了', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
+    const ask = store.receive(chatEvent({ key: 'rp-ask', kind: 'message', at: start + 86_400_000, text: '夜曲怎么样了', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
     // Trigger 2: noise -> reranker rejects ([]).
-    const noise = store.receive(qqEvent({ key: 'rp-noise', kind: 'message', at: start + 86_400_000 + 30_000, text: '哈哈夜曲表情包', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
+    const noise = store.receive(chatEvent({ key: 'rp-noise', kind: 'message', at: start + 86_400_000 + 30_000, text: '哈哈夜曲表情包', groupId: 100, actorId: 8, payload: { sender: { nickname: '小八' } } }, store), true)!;
     store.close();
 
     const seenReqs: RerankRequest[] = [];

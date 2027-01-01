@@ -16,7 +16,6 @@ import { type ThoughtContext } from '../../src/tool-runtime.js';
 import {
   installPackagedApp,
   makeAppTestConfig,
-  makeMockSnowlumaClientFactory,
 } from '../helpers/packaged-apps.js';
 import { fastClock, imageTransport, instanceIdFor } from '../../packages/online-reading/test/fixtures.js';
 import { biliTransport, video } from '../../packages/bilibili/test/fixtures.js';
@@ -66,14 +65,13 @@ async function createBrainFixture(
   const store = new Store(':memory:');
   const sent: { instance: string; kind: string; args: Record<string, unknown> }[] = [];
   const snowlumaReg = createMockQqRegistration({
-    store,
-    createClient: makeMockSnowlumaClientFactory(async (inst, action, args) => {
+    dispatch: async (inst, action, args) => {
       sent.push({ instance: inst, kind: action, args });
       if (options.qqExecute) return options.qqExecute(inst, action, args);
       if (action === 'get_group_msg_history') return { messages: [] };
       if (action === 'get_msg') return { group_id: 100, message_type: 'group', message_id: -42 };
       return { message_id: -42 };
-    }),
+    },
   });
 
   const instanceId = instanceIdFor(platform);

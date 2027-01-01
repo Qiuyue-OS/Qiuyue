@@ -13,6 +13,7 @@ import { writeActionMessage } from '../../src/store/messages.js';
 import { chatMediaBindings } from '../../src/webui/app-media.js';
 import { encodeConversationKey } from '../../src/webui/conversations-life.js';
 import { chatMediaReference } from '../../src/webui/public/media-reference.js';
+import { composerManifest } from '../helpers/composer.js';
 import { deferCleanup } from '../helpers/cleanup.js';
 import { startTestWebUi } from '../helpers/webui-server.js';
 
@@ -43,14 +44,18 @@ test('media declarations bind a local prefix to a read-only view and never accep
 test('offline composer media follows the retained send, owner and source App without loading any App code', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'qiuyue-media-'));
   deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
-  const read = (file: string) => JSON.parse(readFileSync(new URL('../../' + file, import.meta.url), 'utf8'));
-  const chat = read('packages/local-chat/app.json');
-  delete chat.catalogFile;
-  chat.id = 'inbox';
-  chat.traits.account.platform = 'desk';
-  chat.permissions = { network: ['media.example.org'] };
-  chat.chatPresentation = { label: 'Desk', imageHosts: ['media.example.org'] };
-  chat.contributes.media = [{ kind: 'upload', prefix: 'photo' }];
+  const inbox = composerManifest();
+  inbox.traits.account.platform = 'desk';
+  const chat = {
+    ...inbox, id: 'inbox',
+    permissions: { network: ['media.example.org'] },
+    chatPresentation: { label: 'Desk', imageHosts: ['media.example.org'] },
+    contributes: {
+      ...inbox.contributes,
+      composer: { ...inbox.contributes.composer, imageUploads: true },
+      media: [{ kind: 'upload', prefix: 'photo' }],
+    },
+  };
   const chorus = { ...player, id: 'chorus', traits: {}, defaultEnabled: true, contributes: { ...player.contributes,
     media: [{ ...player.contributes.media[0], prefix: 'song' }] } };
   for (const manifest of [chat, player, chorus]) {
@@ -59,7 +64,7 @@ test('offline composer media follows the retained send, owner and source App wit
     writeFileSync(join(pkg, 'app.json'), JSON.stringify(manifest));
     writeFileSync(join(pkg, 'index.mjs'), 'throw new Error("Unexpected App import");');
   }
-  const raw = read('config.example.json');
+  const raw = JSON.parse(readFileSync(new URL('../../config.example.json', import.meta.url), 'utf8'));
   raw.apps = { home: { app: 'inbox', accountId: 'a' }, guest: { app: 'inbox', accountId: 'b' },
     first: { app: 'synth' }, second: { app: 'synth' } };
   const path = join(dir, 'config.json');
