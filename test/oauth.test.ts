@@ -880,6 +880,19 @@ test('a headerless subscription stream rejects an echoed credential in the first
   }
 });
 
+test('subscription streams reject JSON-escaped bearer echoes even after a safe event in the same chunk', async t => {
+  const { login, credentials } = await mock(t);
+  await login();
+  const body = created + String.raw`data: {"type":"response.output_text.delta","delta":"private-\u0061ccess-1"}` + '\n\n' + completed;
+  for (const headers of [undefined, { 'content-type': 'text/event-stream' }]) {
+    const send = subscriptionFetch(credentials.get, async () => new Response(Buffer.from(body), { headers }));
+    const reply = await send(RESOURCE + '/responses', { method: 'POST' });
+    const reader = reply.body!.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /response.created/);
+    await assert.rejects(reader.read(), /Invalid or interrupted ChatGPT stream/);
+  }
+});
+
 test('SSE failures use exact codes, distinguish local backoff, and reject stale streams', async t => {
   const { login, credentials, file } = await mock(t);
   await login();

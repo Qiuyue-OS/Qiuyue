@@ -13,7 +13,7 @@ import { dirname, join, posix, resolve, win32 } from 'node:path';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { stripWindowsVerbatimPrefix } from './platform-io.js';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { builtinCatalog } from './model-catalog.js';
 import {
   type Config,
   appCredentials,
@@ -282,7 +282,7 @@ export async function runCli(argv: readonly string[] = process.argv.slice(2), de
     return;
   }
   if (command === 'models' && subcommand !== 'probe' && subcommand !== 'eval') {
-    print(JSON.stringify(builtinModels().getModels(subcommand).map(model => ({ provider: model.provider, id: model.id, input: model.input })), null, 2));
+    print(JSON.stringify(builtinCatalog().getModels(subcommand).map(model => ({ provider: model.provider, id: model.id, input: model.input })), null, 2));
     return;
   }
   // Before loading the configuration, so initialization, the page, snapshots and package management work even without a loaded config.

@@ -16,8 +16,10 @@ function localTools(value: unknown): value is unknown[] {
   return Array.isArray(value) && value.every(tool => record(tool) && (tool.type === 'function' || tool.type === 'custom'));
 }
 
-function payload(body: BodyInit | null | undefined, model: string) {
-  const data: unknown = typeof body === 'string' ? JSON.parse(body) : undefined;
+function payload(body: BodyInit | null | undefined, model: string, native?: CompactionExchange) {
+  if (typeof body !== 'string') throw new Error(invalidPayload);
+  const data: unknown = JSON.parse(body);
+  let changed = false;
   if (!record(data) || data.model !== model || data.stream !== true || data.store !== false
     || !Array.isArray(data.input) || Object.keys(data).some(key => !fields.has(key))) throw new Error(invalidPayload);
   // Non-reasoning Pi models use system roles and a flat tools array. The subscription
@@ -25,7 +27,7 @@ function payload(body: BodyInit | null | undefined, model: string) {
   for (const item of data.input) {
     if (!record(item) || (item.type === 'additional_tools' && !localTools(item.tools))
       || ['tool_search_call', 'tool_search_output', 'configuration_update', 'compaction', 'compaction_trigger'].includes(String(item.type))) throw new Error(invalidPayload);
-    if (item.role === 'system') item.role = 'developer';
+    if (item.role === 'system') { item.role = 'developer'; changed = true; }
     if (Array.isArray(item.content) && item.content.some(part => record(part) &&
       (part.type === 'input_audio' || part.type === 'input_video'))) throw new Error(invalidPayload);
   }
@@ -33,8 +35,16 @@ function payload(body: BodyInit | null | undefined, model: string) {
     if (!localTools(data.tools)) throw new Error(invalidPayload);
     if (data.tools.length) data.input.unshift({ type: 'additional_tools', role: 'developer', tools: data.tools });
     delete data.tools;
+    changed = true;
   }
-  return data;
+  // A checkpoint goes before the fresh tool declarations; a trigger must be last.
+  if (native?.previous) {
+    const { id, encrypted_content } = native.previous;
+    data.input.unshift({ type: 'compaction', encrypted_content, ...(id && { id }) });
+    changed = true;
+  }
+  const triggerIndex = native?.trigger ? data.input.push({ type: 'compaction_trigger' }) - 1 : undefined;
+  return { body: changed || native?.trigger ? JSON.stringify(data) : body, triggerIndex };
 }
 
 // Pi finalizes usage for completed and incomplete events, but throws before doing
@@ -83,19 +93,7 @@ export function streamSubscription(
     fetch: async (input, init) => {
       let body: string;
       try {
-        const data = payload(init?.body, model);
-        // Explicit compaction does not restore additional_tools. Put the item
-        // before Pi's fresh declarations and keep the trigger strictly last.
-        const items = data.input as unknown[];
-        if (native?.previous) {
-          const { id, encrypted_content } = native.previous;
-          items.unshift({ type: 'compaction', encrypted_content, ...(id && { id }) });
-        }
-        if (native?.trigger) {
-          triggerIndex = items.length;
-          items.push({ type: 'compaction_trigger' });
-        }
-        body = JSON.stringify(data);
+        ({ body, triggerIndex } = payload(init?.body, model, native));
       }
       catch { failure = invalidPayload; throw new Error(invalidPayload); }
       const response = await send(input, { ...init, body });

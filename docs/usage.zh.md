@@ -160,7 +160,9 @@ LM Studio 默认监听 `http://127.0.0.1:1234/v1`，**自定义接口 → 本地
 }
 ```
 
-在凭据页或未加密的 `credentials.json` 中保存 `GEMINI_API_KEY`。`baseUrl` 须包含 API 版本（通常是 `/v1beta`）以及网关的路径前缀，`compat` 留空。请求用 `x-goog-api-key` 携带密钥，发往 `models/{id}:streamGenerateContent`；改用 `"api": "google-interactions"` 时发往 `<baseUrl>/interactions`。参见 Google 的 [API 参考](https://ai.google.dev/api)。`embedding` 和 `apps.drawing` 仍使用 OpenAI 兼容接口。
+在凭据页或未加密的 `credentials.json` 中保存 `GEMINI_API_KEY`。`baseUrl` 须包含 API 版本（通常是 `/v1beta`）以及网关的路径前缀。请求用 `x-goog-api-key` 携带密钥，发往 `models/{id}:streamGenerateContent`；改用 `"api": "google-interactions"` 时发往 `<baseUrl>/interactions`。参见 Google 的 [API 参考](https://ai.google.dev/api)。`embedding` 和 `apps.drawing` 仍使用 OpenAI 兼容接口。
+
+通常无需填写 `compat`。如果 `google-generative-ai` 网关使用模型别名，无法自动识别能力，可按接口要求设置 `thinkingConfig`（`"level"` 或 `"budget"`）和 `requiresToolCallId`，并根据网关是否支持严格工具 Schema 设置 `supportsStrictMode`。这些选项不适用于 `google-interactions`。
 
 **检查模型。** 在模型页点**探测能力**，或运行 `npm run dev -- models probe [main|review|compaction] --config config.json`，会发送真实的测试请求，检查连通、图片理解、多轮工具回放、严格 Schema 等，并给出建议的 `compat` 设置，网页上可一键应用。要对比不同模型的行为，运行 `npm run dev -- models eval [main|review] --config config.json`。它用模拟对话和内存数据库实际调用所配置的模型（会产生费用），不向任何聊天平台发送消息。详见[行为基准](benchmark.zh.md)。
 
@@ -176,7 +178,9 @@ LM Studio 默认监听 `http://127.0.0.1:1234/v1`，**自定义接口 → 本地
 
 ### 按需加载工具
 
-不常用的原生操作只在指令里列出名称，模型用 `find_tools` 请求后才声明（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)），你的允许和拒绝规则照常生效。默认开启（`model.deferredTools: "auto"`）。设为 `never` 会在开头声明全部工具，设为 `in-place-only` 则只在支持对话中途增加工具的线路上按需加载。这类线路增加工具时能保留提示词缓存。自定义网关支持时，在 `compat` 中声明 `supportsMidConvoSystemMessages`，再按接口加一项：`supportsMidConvoToolChanges`（Anthropic Messages）、`supportsAdditionalTools`（Responses）或 `supportsMidConvoToolAdditions`（Chat Completions）。`google-interactions` 不需要声明。工具很多时，参阅[输入预算与按需加载](apps.zh.md#输入预算与按需加载)。
+不常用的原生操作只在指令里列出名称，模型用 `find_tools` 请求后才声明（[ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)），你的允许和拒绝规则照常生效。默认开启（`model.deferredTools: "auto"`）。设为 `never` 会在开头声明全部工具，设为 `in-place-only` 则只在能保留缓存前缀、在对话中途增加工具的线路上按需加载。
+
+自定义网关支持时，在 `compat` 中启用 `supportsMidConvoSystemMessages`，再按接口加一项：`supportsMidConvoToolChanges`（Anthropic Messages）、`supportsAdditionalTools`（Responses）或 `supportsMidConvoToolAdditions`（Chat Completions）。支持客户端工具搜索的 Responses 网关也可用 `supportsToolSearch` 代替 `supportsAdditionalTools`，但 ChatGPT 订阅登录不支持这种替代方式。`google-interactions` 不需要声明。工具很多时，参阅[输入预算与按需加载](apps.zh.md#输入预算与按需加载)。
 
 ### 继承与压缩
 

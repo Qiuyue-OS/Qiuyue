@@ -54,6 +54,9 @@ test('input refusals exclude context overflow and distinguish the thought deadli
   assert.equal(result.category, 'timeout');
   assert.ok(result.hint.zh);
   assert.equal(providerRetryAt({ headers: new Headers({ 'Retry-After': '60' }) }, start), start + 60_000);
+  assert.equal(providerRetryAt({ headers: { 'retry-after': '0.125' } }, start), start + 125);
+  assert.equal(providerRetryAt({ headers: { 'retry-after': '0' } }, start), undefined);
+  assert.equal(providerRetryAt({ headers: { 'retry-after': '8640000000001' } }, start), undefined);
   assert.equal(providerRetryAt({ headers: { 'retry-after': new Date(start + 90_000).toUTCString() } }, start), start + 90_000);
 });
 

@@ -1,7 +1,7 @@
 import { DEEPSEEK, DeepSeekTurnInterrupted } from './deepseek-store.js';
-import { CHATGPT, credentialReady, subscription } from './oauth-store.js';
+import { credentialReady, subscription } from './oauth-store.js';
 import { piAccount } from './pi-accounts.js';
-import { SubscriptionPolicy } from './subscription.js';
+import { accountSource, SubscriptionPolicy } from './subscription.js';
 import { environmentCredential, readRedactionSecrets, redactKnownValues, redactionSecrets, type CredentialReader, type RedactionSecrets } from './credentials.js';
 import { Agent, type AgentMessage, type AgentTool, type BeforeToolCallResult, type StreamFn } from '@earendil-works/pi-agent-core';
 import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, withMedia, withToolLoader, type ModelOwner } from './model.js';
@@ -249,7 +249,7 @@ export class PiBrain implements Brain {
       },
     });
     const initialThinking = initialThinkingLevel(model, use.thinking.thinkingLevel ?? 'off');
-    const account = use.thinking.apiKeyEnv === CHATGPT || use.thinking.apiKeyEnv === DEEPSEEK || piAccount(use.thinking.apiKeyEnv);
+    const account = accountSource(use.thinking.apiKeyEnv);
     const mergeUsers = shouldMergeConsecutiveUsers(use.thinking, model);
     const endsThought = (name: string, details?: unknown) => name === 'resume_rest' || tools.plugins.endsThought(name, details);
     this.agent = new Agent({
@@ -747,10 +747,7 @@ export class PiBrain implements Brain {
 
   private declaredTools(): AgentTool[] {
     const tools = this.tools.declared();
-    if (this.owner !== 'main') {
-      const name = modelUse(this.config, this.owner).thinking.apiKeyEnv;
-      if (name !== DEEPSEEK && name !== CHATGPT && !piAccount(name)) return tools;
-    }
+    if (this.owner !== 'main' && !accountSource(modelUse(this.config, this.owner).thinking.apiKeyEnv)) return tools;
     return tools.map(tool => ({
       ...tool,
       execute: async (callId, ...args) => {

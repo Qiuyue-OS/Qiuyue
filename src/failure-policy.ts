@@ -85,6 +85,13 @@ export function classifyError(error: unknown): FailureCategory {
   return 'unknown';
 }
 
+/** Resolve relative delays once, when the headers arrive, not after processing the body. */
+export function retryAfterTime(value: string, receivedAt: number) {
+  const seconds = value.trim().match(/^(\d+(?:\.\d+)?)\s*(?:s(?:econds?)?)?$/i);
+  const at = seconds ? receivedAt + Math.ceil(Number(seconds[1]) * 1000) : Date.parse(value);
+  return Number.isSafeInteger(at) && at > 0 && at <= 8.64e15 ? at : undefined;
+}
+
 /** Absolute provider deadlines are milliseconds. Retry-After is either seconds or an HTTP date. */
 export function providerRetryAt(error: unknown, now: number): number | undefined {
   const e = error as {
@@ -98,9 +105,8 @@ export function providerRetryAt(error: unknown, now: number): number | undefined
   const hint = e?.retryAfter ?? (headers instanceof Headers ? headers.get('retry-after') : headers?.['retry-after'] ?? headers?.['Retry-After'])
     ?? text.match(delayed)?.[1] ?? text.match(/\bretry[- ]after[:= ]+([^\r\n]+)/i)?.[1];
   if (hint === undefined) return;
-  const seconds = String(hint).trim().match(/^(\d+(?:\.\d+)?)\s*(?:s(?:econds?)?)?$/i);
-  const at = seconds ? now + Math.ceil(Number(seconds[1]) * 1000) : Date.parse(String(hint));
-  if (Number.isSafeInteger(at) && at > now) return at;
+  const at = retryAfterTime(String(hint), now);
+  if (at !== undefined && at > now) return at;
 }
 
 export function retryDelay(failures: number, random: () => number) {

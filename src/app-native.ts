@@ -300,50 +300,28 @@ export function bindNativeCatalog(options: BindNativeCatalogOptions): BoundNativ
       const description = `${contextTag} ${summaryLine}\nNative operation: ${entry.operation}.${invariantsText} Parameters and results follow the native API; find_tools returns the full parameter documentation.`;
       return {
         ...runtime.tool(entry.toolName, description, entry.schema, async (args, signal) => {
-          const validated = validateNativeCatalogArgs(entry.toolName, entry.schema, args);
           if (entry.definition.readOnly) {
-            const queried = await runtime.query(entry.toolName, validated, signal);
+            // Pi validated the call; executeEntry validates again at the native
+            // boundary shared with direct callers. A query never creates a write receipt.
+            const queried = await runtime.query(entry.toolName, args, signal);
+            let sourceId: string | undefined;
             if (entry.definition.recordResult === false) {
-              runtime.citeEventIds(instanceId, account, querySources(entry.toolName, validated, queried));
-              const serialized = JSON.stringify({ result: queried });
-              if (serialized.length > 12_000) {
-                const preview = (JSON.stringify(queried) ?? 'null').slice(0, 12_000);
-                return {
-                  content: [{
-                    type: 'text',
-                    text: JSON.stringify({
-                      truncated: true,
-                      preview,
-                      note: RUNTIME_FRAMES.nativeTruncationNote,
-                    }),
-                  }],
-                  details: {},
-                };
-              }
-              return { content: [{ type: 'text', text: serialized }], details: {} };
+              runtime.citeEventIds(instanceId, account, querySources(entry.toolName, args, queried));
+            } else {
+              const refs = catalog.messageReferences
+                ? (Array.isArray(queried) ? queried : [queried]).flatMap(item => references(entry.operation, args, item))
+                : undefined;
+              sourceId = runtime.record(`app:${instanceId}:${entry.operation}`, queried, undefined, refs).sourceId;
             }
-            const refs = catalog.messageReferences
-              ? (Array.isArray(queried) ? queried : [queried]).flatMap(item => references(entry.operation, validated, item))
-              : undefined;
-            const recorded = runtime.record(`app:${instanceId}:${entry.operation}`, queried, undefined, refs);
-            const serialized = JSON.stringify(recorded);
-            if (serialized.length > 12_000) {
-              const preview = (JSON.stringify(queried) ?? 'null').slice(0, 12_000);
-              return {
-                content: [{
-                  type: 'text',
-                  text: JSON.stringify({
-                    sourceId: recorded.sourceId,
-                    truncated: true,
-                    preview,
-                    note: RUNTIME_FRAMES.nativeRecordedTruncationNote(recorded.sourceId),
-                  }),
-                }],
-                details: {},
-              };
-            }
-            return { content: [{ type: 'text', text: serialized }], details: {} };
+            const serialized = JSON.stringify({ sourceId, result: queried });
+            const text = serialized.length <= 12_000 ? serialized : JSON.stringify({
+              sourceId, truncated: true, preview: (JSON.stringify(queried) ?? 'null').slice(0, 12_000),
+              note: sourceId ? RUNTIME_FRAMES.nativeRecordedTruncationNote(sourceId) : RUNTIME_FRAMES.nativeTruncationNote,
+            });
+            return { content: [{ type: 'text', text }], details: {} };
           }
+          // Writes also need canonical arguments for policy and ledger checks before media resolution.
+          const validated = validateNativeCatalogArgs(entry.toolName, entry.schema, args);
           const { policies } = runtime.config;
           if (Object.values(policies?.conversations ?? {}).some(rule => rule.mode === 'observe-only')) {
             const target = chatTarget(entry.toolName, validated, policies);

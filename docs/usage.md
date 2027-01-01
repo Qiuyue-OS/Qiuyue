@@ -160,7 +160,9 @@ A built-in Gemini model needs only provider `google` and an ID from `npm run dev
 }
 ```
 
-Save `GEMINI_API_KEY` on the Credentials page or in an unencrypted `credentials.json`. Include the API version, usually `/v1beta`, and any gateway prefix in `baseUrl`, and leave `compat` empty. Requests send the key as `x-goog-api-key` to `models/{id}:streamGenerateContent`; with `"api": "google-interactions"` they go to `<baseUrl>/interactions`. See Google's [API reference](https://ai.google.dev/api). `embedding` and `apps.drawing` still use OpenAI-compatible endpoints.
+Save `GEMINI_API_KEY` on the Credentials page or in an unencrypted `credentials.json`. Include the API version, usually `/v1beta`, and any gateway prefix in `baseUrl`. Requests send the key as `x-goog-api-key` to `models/{id}:streamGenerateContent`; with `"api": "google-interactions"` they go to `<baseUrl>/interactions`. See Google's [API reference](https://ai.google.dev/api). `embedding` and `apps.drawing` still use OpenAI-compatible endpoints.
+
+Usually omit `compat`. For a `google-generative-ai` gateway whose model alias hides its capabilities, set `thinkingConfig` to `"level"` or `"budget"` and `requiresToolCallId` to match the endpoint. Set `supportsStrictMode` only according to the gateway's support for strict tool schemas. These switches do not apply to `google-interactions`.
 
 **Check a model.** **Probe capabilities** on the Models page, or `npm run dev -- models probe [main|review|compaction] --config config.json`, sends real test requests for connectivity, vision, multi-turn tool replay, strict schemas, and more, and suggests `compat` settings that the page can apply in one click. To compare behaviour between models, run `npm run dev -- models eval [main|review] --config config.json`. It calls the configured model (billed requests) with simulated chats and an in-memory database, and sends nothing to chat platforms. See the [benchmark](benchmark.md).
 
@@ -176,7 +178,9 @@ Each chat package's guide covers its own attachment readers, URL refresh rules, 
 
 ### Tools loaded on demand
 
-Seldom-used native operations are listed in the instructions by name and declared only when the model asks for them with `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). Your allow and deny rules still apply. This is on by default (`model.deferredTools: "auto"`). Set `never` to declare every tool up front, or `in-place-only` to load on demand only on routes that can add tools mid-conversation. Those routes keep the prompt cache when a tool is added. A custom gateway declares that it can do this in `compat`, with `supportsMidConvoSystemMessages` plus the flag for its API: `supportsMidConvoToolChanges` (Anthropic Messages), `supportsAdditionalTools` (Responses), or `supportsMidConvoToolAdditions` (Chat Completions). `google-interactions` needs no flag. For large tool sets, see [loading tools within the input budget](apps.md#loading-tools-within-the-input-budget).
+Seldom-used native operations are listed in the instructions by name and declared only when the model asks for them with `find_tools` ([ADR-0023](adr/0023-load-seldom-used-tools-on-demand.md)). Your allow and deny rules still apply. This is on by default (`model.deferredTools: "auto"`). Set `never` to declare every tool up front, or `in-place-only` to load on demand only on routes that can add tools mid-conversation without replacing the cached prefix.
+
+For a custom gateway, enable `supportsMidConvoSystemMessages` in `compat` together with `supportsMidConvoToolChanges` (Anthropic Messages), `supportsAdditionalTools` (Responses), or `supportsMidConvoToolAdditions` (Chat Completions). Responses gateways that accept client-side tool search can use `supportsToolSearch` instead of `supportsAdditionalTools`; ChatGPT plan sign-in cannot. `google-interactions` needs no flag. For large tool sets, see [loading tools within the input budget](apps.md#loading-tools-within-the-input-budget).
 
 ### Inheritance and compaction
 

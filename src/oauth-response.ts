@@ -1,4 +1,5 @@
-import { contentRefusal } from './failure-policy.js';
+import { SseDecoder, type ServerSentEvent } from '@earendil-works/pi-ai/utils/sse';
+import { contentRefusal, retryAfterTime } from './failure-policy.js';
 
 /** Never forward provider prose, arbitrary fields, headers or parser errors to the SDK. */
 export const CONTENT_FILTERED = 'content_filter: ChatGPT refused this content.';
@@ -12,12 +13,6 @@ const parameters = new Set(['model', 'input', 'tools', 'store', 'stream', 'servi
 
 export function quotaMessage(until?: number) {
   return `ChatGPT subscription usage limit reached${until ? ' (retry after ' + until + ')' : ''}. See ${USAGE_URL}`;
-}
-
-function retryTime(headers: Headers, receivedAt: number) {
-  const retry = headers.get('retry-after') ?? '';
-  const at = /^\d+$/.test(retry) ? receivedAt + Number(retry) * 1000 : Date.parse(retry);
-  return Number.isSafeInteger(at) && at > 0 && at <= 8.64e15 ? at : undefined;
 }
 
 export interface Cooldown {
@@ -109,17 +104,15 @@ class InvalidStream extends Error {
   constructor(readonly reason: Rejection) { super(); }
 }
 
-function eventFields(frame: string, probe: boolean) {
-  const lines = frame.split(/\r\n|\r|\n/);
-  // The prefix checkpoint can split a field name. Validate only terminated
-  // lines here. At an event boundary the final (unterminated) line is empty.
-  if (probe && lines.some((line, i) => i < lines.length - 1 && line && !/^(?:event|data|id|retry)?:/.test(line))) {
+// Only an untyped response needs positive identification before the SDK starts.
+function inspectPrefix(text: string, full: boolean) {
+  const lines = text.split(/\r\n|\r|\n/);
+  if (lines.some((line, i) => i < lines.length - 1 && line && !/^(?:event|data|id|retry)?:/.test(line))) {
     throw new InvalidStream('unrecognized');
   }
-  const fields = lines.filter(line => line.startsWith('data:'));
-  const data = fields.length ? fields.map(line => line.slice(5).trimStart()).join('\n') : undefined;
-  const name = lines.find(line => line.startsWith('event:'))?.slice(6).trim();
-  return { data, name };
+  if (full && !lines.find(line => line.startsWith('data:'))?.slice(5).trimStart().startsWith('{')) {
+    throw new InvalidStream('prefix_limit');
+  }
 }
 
 // Missing media type needs both a known event and its corresponding payload.
@@ -150,70 +143,79 @@ function isResponsesEvent(type: string, event: any) {
   }
 }
 
-// Event data may straddle network chunks, UTF-8 boundaries and CR/LF pairs.
-// Decode only complete events. A partial final record cannot establish success.
-async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: number | undefined, record: RecordDelay, token: string, probe?: Probe) {
-  const decoder = new TextDecoder('utf-8', { fatal: !!probe }), encoder = new TextEncoder();
-  function decode(bytes: Uint8Array) {
-    try { return decoder.decode(bytes, { stream: true }); }
-    catch { throw new InvalidStream('parse_error'); }
-  }
-  let buffer = '', endings = '';
+/** Do not flush an unterminated record at EOF: a partial response cannot establish success. */
+async function* frames(reader: ReadableStreamDefaultReader<Uint8Array>, probe?: Probe) {
+  const decoder = new SseDecoder();
+  const strict = probe && new TextDecoder('utf-8', { fatal: true });
+  let prefix = '', pending = 0, tail = '';
+  let awaitingLf: ServerSentEvent | undefined;
   while (true) {
     const { done, value } = await reader.read().catch(() => { throw new InvalidStream('read_error'); });
     if (done) {
-      if (probe && buffer) eventFields(buffer + '\n', true);
+      if (probe && prefix) inspectPrefix(prefix + '\n', false);
       return;
     }
-    let start = 0;
-    for (let i = 0; i < value.length; i++) {
-      if (probe && ++probe.bytes === prefixBytes) {
-        buffer += decode(value.subarray(start, i + 1));
-        start = i + 1;
-        const { data } = eventFields(buffer, true);
-        if (!data?.trimStart().startsWith('{')) throw new InvalidStream('prefix_limit');
+    for (let offset = 0; offset < value.length;) {
+      // Never require the remainder of a large network chunk to fit the first-event budget.
+      const limit = probe && probe.bytes < prefixBytes ? prefixBytes : firstEventBytes;
+      const chunk = probe ? value.subarray(offset, offset + limit - probe.bytes) : offset ? value.subarray(offset) : value;
+      offset += chunk.length;
+      const batch = decoder.push(chunk);
+      if (probe) {
+        let text: string;
+        try { text = strict!.decode(chunk, { stream: true }); }
+        catch { throw new InvalidStream('parse_error'); }
+        if (probe.bytes < prefixBytes) prefix += text;
+        probe.bytes += chunk.length;
+        // Pi accepts mixed line endings. For admission only, a CRLF blank
+        // line must fit in full, even if a chunk or budget ends on its CR.
+        tail = text.length >= 3 ? text.slice(-3) : (tail + text).slice(-3);
+        if (awaitingLf) {
+          if (chunk[0] !== 10) throw new InvalidStream('unrecognized');
+          batch.unshift(awaitingLf);
+        } else if (batch.length === 1 && tail === '\r\n\r') awaitingLf = batch.pop();
+        if (batch.length || probe.bytes === prefixBytes) inspectPrefix(prefix, probe.bytes === prefixBytes && !batch.length);
+        if (!batch.length && probe.bytes === firstEventBytes) throw new InvalidStream('first_event_limit');
+        if (batch.length) { probe = undefined; prefix = ''; awaitingLf = undefined; }
       }
-      const byte = value[i];
-      if (byte === 10 || byte === 13) endings += byte === 10 ? '\n' : '\r';
-      else endings = '';
-      const boundary = endings.length >= 2 && /\r\n\r\n|\n\n|\r\r/.test(endings);
-      if (probe && probe.bytes >= firstEventBytes && !boundary) throw new InvalidStream('first_event_limit');
-      if (!boundary) continue;
-      endings = '';
-
-      // Stop at this blank line. The generator retains the unread suffix of
-      // the chunk, even when it is much larger than the entire probe budget.
-      buffer += decode(value.subarray(start, i + 1));
-      start = i + 1;
-      const { data, name } = eventFields(buffer, !!probe);
-      buffer = '';
-      if (data === undefined || (!probe && !data)) continue;
-      if (!probe && data === '[DONE]') { yield encoder.encode('data: [DONE]\n\n'); return; }
-      let event;
-      try { event = JSON.parse(data); }
-      catch { throw new InvalidStream('parse_error'); }
-      const type = event?.type ?? name;
-      if (typeof type !== 'string' || !/^[a-z0-9_.-]+$/i.test(type)) throw new InvalidStream('unrecognized');
-      if (probe && ((name && name !== type) || !isResponsesEvent(type, event))) throw new InvalidStream('unrecognized');
-      probe = undefined;
-      if (!event.type) event.type = type;
-      if (type === 'response.failed' || type === 'error' || event.error || event.response?.error) {
-        const error = await safeError(event.response?.error ?? event.error ?? event, retry, record);
-        event = type === 'response.failed' ? { type, response: { status: 'failed', error, usage: safeUsage(event.response?.usage) } } : { type: 'error', ...error };
-      }
-      const reason = event.response?.incomplete_details?.reason;
-      if (reason !== undefined && reason !== 'max_output_tokens' && reason !== 'content_filter') {
-        event.response.incomplete_details = { reason: 'unknown' };
-      }
-      const encoded = JSON.stringify(event);
-      if (encoded.includes(token)) throw new InvalidStream('unrecognized');
-      // The OpenAI SDK throws on an SSE event named "error" before Pi's
-      // observer sees it. Keep the typed JSON and use the default SSE event.
-      const prefix = event.type === 'error' ? '' : 'event: ' + event.type + '\n';
-      yield encoder.encode(prefix + 'data: ' + encoded + '\n\n');
+      pending = batch.length ? 0 : pending + chunk.length;
+      if (pending > 32 * 1024 * 1024) throw new InvalidStream('unrecognized');
+      yield* batch;
     }
-    buffer += decode(value.subarray(start));
-    if (buffer.length > 32 * 1024 * 1024) throw new Error('Oversized ChatGPT event.');
+  }
+}
+
+const encoder = new TextEncoder();
+async function* events(reader: ReadableStreamDefaultReader<Uint8Array>, retry: number | undefined, record: RecordDelay, token: string, probe?: Probe) {
+  for await (const frame of frames(reader, probe)) {
+    const { data } = frame;
+    if (!data && !probe) continue;
+    if (!probe && data === '[DONE]') { yield encoder.encode('data: [DONE]\n\n'); return; }
+    let event;
+    try { event = JSON.parse(data); }
+    catch { throw new InvalidStream('parse_error'); }
+    const type = event?.type ?? frame.event;
+    if (typeof type !== 'string' || !/^[a-z0-9_.-]+$/i.test(type)) throw new InvalidStream('unrecognized');
+    if (probe && ((frame.event && frame.event !== type) || !isResponsesEvent(type, event))) throw new InvalidStream('unrecognized');
+    probe = undefined;
+    // Keep ordinary one-line events as received. Normalize escaped strings
+    // before checking for an echoed bearer, and never forward raw error text.
+    let rewrite = !event.type || data.includes('\n') || data.includes('\\');
+    if (!event.type) event.type = type;
+    if (type === 'response.failed' || type === 'error' || event.error || event.response?.error) {
+      rewrite = true;
+      const error = await safeError(event.response?.error ?? event.error ?? event, retry, record);
+      event = type === 'response.failed' ? { type, response: { status: 'failed', error, usage: safeUsage(event.response?.usage) } } : { type: 'error', ...error };
+    }
+    const reason = event.response?.incomplete_details?.reason;
+    if (reason !== undefined && reason !== 'max_output_tokens' && reason !== 'content_filter') {
+      event.response.incomplete_details = { reason: 'unknown' };
+      rewrite = true;
+    }
+    const encoded = rewrite ? JSON.stringify(event) : data;
+    if (encoded.includes(token)) throw new InvalidStream('unrecognized');
+    // A named "error" event would throw inside the SDK before Pi sees the sanitized diagnostic.
+    yield encoder.encode('data: ' + encoded + '\n\n');
   }
 }
 
@@ -223,7 +225,7 @@ export async function protectResponse(
 ) {
   // Keep the header's original deadline even if verification or body reads take time.
   const { response, receivedAt, token, signal } = attempt;
-  const retry = retryTime(response.headers, receivedAt);
+  const retry = retryAfterTime(response.headers.get('retry-after') ?? '', receivedAt);
   const headers = new Headers({ 'x-should-retry': 'false' });
   const id = response.headers.get('x-request-id');
   if (id && /^req_[a-f0-9]{16,64}$/i.test(id) && !id.includes(token)) headers.set('x-request-id', id);
@@ -281,7 +283,6 @@ export async function protectResponse(
   return new Response(new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {
-        await check();
         const value = first ?? (await stream.next()).value;
         first = undefined;
         await check();

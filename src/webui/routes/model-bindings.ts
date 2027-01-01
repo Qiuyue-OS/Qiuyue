@@ -1,5 +1,6 @@
-import { DEEPSEEK, DeepSeekError } from '../../deepseek-store.js';
-import { CHATGPT, oauthFile } from '../../oauth-store.js';
+import { DeepSeekError } from '../../deepseek-store.js';
+import { oauthFile } from '../../oauth-store.js';
+import { accountSource } from '../../subscription.js';
 import { piAccount } from '../../pi-accounts.js';
 import { piStatus } from '../../pi-login.js';
 import { CredentialConflictError, type Credentials } from '../../credentials.js';
@@ -9,7 +10,6 @@ import type { ModelTarget } from '../providers.js';
 import type { Services } from './context.js';
 
 export const bindingConflict = 'Saved model endpoint or credential binding changed. Reload or enter the API key for this endpoint.';
-export const accountSource = (name: string) => name === DEEPSEEK || name === CHATGPT || !!piAccount(name);
 
 export function requirePiModel(credentials: Credentials, model: ModelConfig) {
   const account = piAccount(model.apiKeyEnv);
@@ -36,8 +36,9 @@ export function modelConflictCode(error: unknown) {
 
 export function requireModelSource(ctx: Pick<Services, 'files' | 'providers'>, credentials: Credentials, target: ModelTarget, revision: unknown, listingId?: string, setupEnvironment = false) {
   if (target.apiKeyEnv === LOCAL_NO_AUTH) return;
-  if (accountSource(target.apiKeyEnv) || credentials.get(target.apiKeyEnv)) requireRevision(credentials, revision);
-  if (accountSource(target.apiKeyEnv)) return;
+  const account = accountSource(target.apiKeyEnv);
+  if (account || credentials.get(target.apiKeyEnv)) requireRevision(credentials, revision);
+  if (account) return;
   const raw = ctx.files.raw();
   if (setupEnvironment && !ctx.providers().hasSavedKey(raw, target.apiKeyEnv)) return;
   if (!ctx.providers().hasBinding(raw, target, { listingId })) throw new ConflictError(bindingConflict);

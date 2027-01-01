@@ -16,7 +16,8 @@ import type { EvalHistoryStore } from '../workbench.js';
 import type { Handler, Routes } from './registry.js';
 import { decoded, HttpError, isPlainObject } from './http.js';
 import type { Services } from './context.js';
-import { accountSource, bindingConflict, modelConflictCode, requireRevision, requireModelSource, requirePiModel } from './model-bindings.js';
+import { accountSource } from '../../subscription.js';
+import { bindingConflict, modelConflictCode, requireRevision, requireModelSource, requirePiModel } from './model-bindings.js';
 
 type ModelsContext = Pick<Services, 'current' | 'files' | 'providers' | 'pricing' | 'reader' | 'allKnownSecrets'> & {
   knownValues(): string[];
@@ -131,10 +132,11 @@ export function registerModels(routes: Routes, ctx: ModelsContext) {
     const credentials = ctx.files.credentials();
     const saved = ctx.providers().list(raw);
     const providers = ctx.providers().save(body.providers, profile => {
-      if (profile.apiKeyEnv === LOCAL_NO_AUTH || (!accountSource(profile.apiKeyEnv) && !credentials.get(profile.apiKeyEnv))) return;
+      const account = accountSource(profile.apiKeyEnv);
+      if (profile.apiKeyEnv === LOCAL_NO_AUTH || (!account && !credentials.get(profile.apiKeyEnv))) return;
       const retained = saved.some(old => isDeepStrictEqual(old, profile));
       if (!retained) requireRevision(credentials, body.secretRevision);
-      if (accountSource(profile.apiKeyEnv)) return;
+      if (account) return;
       const target = { ...profile, provider: profile.name };
       // Removing a conflicting entry may leave an unchanged provider as the sole destination.
       if (!ctx.providers().hasBinding(raw, target, { providers: saved })

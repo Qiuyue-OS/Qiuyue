@@ -1,8 +1,9 @@
 import { statSync } from 'node:fs';
 import { DeepSeekTurnInterrupted } from './deepseek-store.js';
-import { CHATGPT, oauthFile, oauthStatus, readOAuth } from './oauth-store.js';
+import { ACCOUNT, CHATGPT, oauthFile, readOAuth, subscriptionDelays } from './oauth-store.js';
 import { piAccount } from './pi-accounts.js';
-import { SubscriptionChanged, USAGE_URL } from './oauth-openai.js';
+import { SubscriptionChanged } from './oauth-openai.js';
+import { USAGE_URL } from './oauth-response.js';
 import { loadConfig, type Config } from './config.js';
 import { Credentials } from './credentials.js';
 import type { AttentionHealth, FailureCategory } from './attention-health.js';
@@ -139,6 +140,8 @@ interface ModelRecovery {
   rebuild(config: Config, credentials: Credentials): { brain: Brain; reviewer?: Brain } | undefined;
 }
 
+type SubscriptionPause = { quota: boolean; until?: number } | false;
+
 export class LifeRuntime {
   private timer?: ReturnType<typeof setInterval>;
   private work?: Promise<void>;
@@ -210,15 +213,18 @@ export class LifeRuntime {
       const resting = this.store.syncRest(now);
       if (this.wait && 'identity' in this.wait) this.checkModelChange(this.wait.identity);
       if (this.wait && 'until' in this.wait && now >= this.wait.until) this.wait = undefined;
-      const blocked = this.updateHealth(now);
+      // All ChatGPT roles share the active registration. Reuse only this tick's
+      // scheduling decision; dispatch still binds and checks the actual account.
+      let pause: SubscriptionPause | undefined;
+      const paused = (name = this.config.model.apiKeyEnv) => name === CHATGPT && (pause ??= this.subscriptionPause(name));
+      const blocked = this.updateHealth(now, paused());
       if (this.wait || blocked === 'budget') return;
       // Life wakes wait for thoughts, while background compaction does not hold any observation.
       let pending = this.store.pendingTiming(settings.lifeEnabled && !this.work, resting, now);
       // Events received above (due wakes) are stamped after `now`; time them against a later clock.
       let checkedAt = Date.now();
       const idle = !this.work && pending.first === undefined && checkedAt - this.settledAt >= this.config.compaction.idleAfterMs;
-      if (this.reviewer && !this.reviewer.subscriptionRefusal?.('thinking')
-        && !this.subscriptionPause((this.config.review?.model ?? this.config.model).apiKeyEnv)) {
+      if (this.reviewer && !this.reviewer.subscriptionRefusal?.('thinking') && !paused(this.config.review?.model?.apiKeyEnv)) {
         this.startReview(idle || (!!blocked && !this.work), now);
         if (idle) this.startRevisit(now);
       }
@@ -227,7 +233,7 @@ export class LifeRuntime {
       if (blocked || !this.ready(pending, checkedAt, resting)) {
         if (idle && !this.consolidated && !this.consolidating && pending.first === undefined
           && !this.brain.subscriptionRefusal?.('compaction')
-          && !this.subscriptionPause((this.config.compaction.model ?? this.config.model).apiKeyEnv)) this.consolidate();
+          && !paused(this.config.compaction.model?.apiKeyEnv)) this.consolidate();
         return;
       }
       // A life wake waits for the thought under way to end rather than steering it.
@@ -388,7 +394,7 @@ export class LifeRuntime {
     return limit !== null && this.store.dailyCalls(now, this.config.timeZone) >= limit;
   }
   /** One decision for scheduling, the control plane and live status. Subscription waits remain account-local. */
-  private updateHealth(now: number) {
+  private updateHealth(now: number, pause = this.subscriptionPause(this.config.model.apiKeyEnv)) {
     if (this.budgetSpent(now)) {
       const zone = this.config.timeZone;
       // Sample well inside tomorrow even on a 23- or 25-hour day.
@@ -396,10 +402,9 @@ export class LifeRuntime {
       this.store.publishHealth(now, 'budget_exhausted', null, tomorrow);
       return 'budget';
     }
-    const pause = this.subscriptionPause(this.config.model.apiKeyEnv);
     const refused = !pause && this.brain.subscriptionRefusal?.('thinking');
     if (pause || refused) {
-      if (pause?.until) this.store.publishHealth(now, 'retrying', 'quota_or_rate_limit', pause.until);
+      if (pause && pause.until) this.store.publishHealth(now, 'retrying', 'quota_or_rate_limit', pause.until);
       else this.store.publishHealth(now, 'model_unavailable', 'auth');
     } else if (this.wait && 'identity' in this.wait) {
       this.store.publishHealth(now, 'model_unavailable', this.wait.category);
@@ -411,13 +416,13 @@ export class LifeRuntime {
     return pause || refused ? 'subscription' : undefined;
   }
   /** Re-read the selected session instead of copying account deadlines onto the whole runtime. */
-  private subscriptionPause(name: string): { quota: boolean; until?: number } | undefined {
-    if (name !== CHATGPT) return;
+  private subscriptionPause(name: string): SubscriptionPause {
+    if (name !== CHATGPT) return false;
     try {
-      const file = oauthFile(this.config.credentialsFile);
-      const status = oauthStatus(file);
-      if (status.status !== 'ok') return { quota: false };
-      if (status.retryAt) return { quota: status.quotaExceeded, until: status.retryAt };
+      const account = readOAuth(oauthFile(this.config.credentialsFile)).accounts[ACCOUNT];
+      if (account?.status !== 'ok') return { quota: false };
+      const { retryAt, quotaExceeded } = subscriptionDelays(account);
+      return retryAt ? { quota: quotaExceeded, until: retryAt } : false;
     } catch { return { quota: false }; }
   }
   /** Review waits for a quiet moment, unless the backlog has grown well past its threshold. Counts substantive processed events (excluding ambient/transport) or triggers on reflectionMaxHours when unread chat exists. One runs at a time, apart from the conversations (ADR-0012). */

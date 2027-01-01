@@ -20,7 +20,8 @@ import { LifeReader } from '../reader.js';
 import type { Routes } from './registry.js';
 import { HttpError } from './http.js';
 import { type Services, identityName } from './context.js';
-import { accountSource, bindingConflict, requirePiModel, requireRevision } from './model-bindings.js';
+import { accountSource } from '../../subscription.js';
+import { bindingConflict, requirePiModel, requireRevision } from './model-bindings.js';
 
 function checkPaidRoles(previous: Config | undefined, candidate: Config, credentials: Credentials, revision: unknown) {
   const roles = (c: Config) => (['main', 'review'] as const).flatMap(owner => {

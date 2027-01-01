@@ -1414,7 +1414,9 @@ test('model assignments round-trip through the page with readiness, inheritance 
   assert.equal(changedDeferred.context.continues, false);
   const catalogMeta = (await call('/api/catalog')).body;
   assert.ok(Array.isArray(catalogMeta.compatKeysByApi['openai-completions']) && catalogMeta.compatKeysByApi['openai-completions'].includes('maxTokensField'));
-  assert.deepEqual(catalogMeta.compatKeysByApi['google-generative-ai'], []);
+  const googleKeys = catalogMeta.compatKeysByApi['google-generative-ai'];
+  assert.ok(googleKeys.includes('thinkingConfig') && googleKeys.includes('requiresToolCallId') && googleKeys.includes('supportsStrictMode'));
+  assert.ok(!googleKeys.includes('maxTokensField'));
   assert.equal((await call('/api/config', { method: 'PUT', body: { raw: next, hash: current.hash } })).status, 409);
   const usage = (await call('/api/model-usage')).body;
   assert.equal(usage.total, 0); assert.equal(usage.cost, null);

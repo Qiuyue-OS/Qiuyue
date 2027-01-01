@@ -6,6 +6,9 @@ import { CHATGPT } from './oauth-store.js';
 import { bindPi, piAccount, type PiSession } from './pi-login.js';
 import { assertSubscription, awaitSubscription, captureSubscription, SubscriptionChanged, subscriptionFetch, type SubscriptionSession } from './oauth-openai.js';
 
+/** Includes prepaid logins as well as subscriptions, never ordinary API keys. */
+export const accountSource = (name: string) => name === DEEPSEEK || name === CHATGPT || !!piAccount(name);
+
 export function requireIndependentKey(name: unknown, purpose: string) {
   const account = piAccount(name);
   if (account) throw new Error(`${account.label} sign-in does not support ${purpose}. Configure an independent API key.`);

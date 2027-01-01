@@ -2610,7 +2610,6 @@ export class AppHost implements ToolExtensions {
       if (tools) return { instance, tools };
       tools = instance.buildTools(runtime).map(tool => ({
         ...tool,
-        parameters: sanitizeToolSchema(tool.parameters),
         execute: async (...args: Parameters<AgentTool['execute']>) => {
           runtime.check(args[2]);
           if (this.stopping) throw new Error('The program is shutting down; app tools are unavailable.');
