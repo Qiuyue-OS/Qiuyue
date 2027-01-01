@@ -8,7 +8,7 @@ import { createModelBackend, initialThinkingLevel, modelBudget, modelRoute, mode
 import { createInitialSystemMessage, getCurrentSystemPrompt, getCurrentTools, isContextOverflow, toToolDeclaration, type AssistantMessage, type Model, type ToolResultMessage } from '@earendil-works/pi-ai';
 import type { Config } from './config.js';
 import { ThoughtTimeoutError } from './attention-health.js';
-import { classifyError } from './failure-policy.js';
+import { ModelRequestError } from './failure-policy.js';
 import { systemInstructions } from './prompts.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { toolExecution, type Monitor } from './monitor.js';
@@ -20,7 +20,7 @@ import { DEFAULT_MAX_REQUEST_IMAGE_BYTES, fitRequestImages, normalizeImageBlocks
 import { ensureCurrent, FIND_TOOLS, isLookup, type ThoughtContext, type ToolSet } from './tools.js';
 import { stillViewer, type PluginTool } from './tool-runtime.js';
 import { fitNewLoads } from './tool-discovery.js';
-import { contextRecordId, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
+import { bodyTokens, contextRecordId, estimateTokens, estimatedContextTokens, foldEarlierImages, foldImages, foldNoopCalls, foldReplies, IMAGE_TOKENS, isValidToolName, messageTokens, portableMessages, pruneToolResults, stripInvalidToolCalls, textTokens, TokenMeter, toModelMessages, type ContextCheckpoint } from './context.js';
 import { applyRuntimeUpdate, boundRuntimeDelta, parseRuntimeMessage, runtimeContextTokens, runtimeEvidence, runtimeUpdate, type RuntimeSnapshot } from './runtime-context.js';
 import { memoriesInView, memoriesInViewAsync, stillEligible, type MemoryView, type SemanticRecall } from './recall.js';
 import {
@@ -31,8 +31,7 @@ import {
   runtimeMessage,
   shownRuntimeSnapshot,
 } from './brain-observation.js';
-import { ContextCompactor, foldThoughtMessages, isPayloadTooLarge } from './brain-compaction.js';
-import { recordRequestFinished } from './brain-requests.js';
+import { ContextCompactor, foldThoughtMessages } from './brain-compaction.js';
 import { BrainRun } from './brain-run.js';
 import { ThoughtXray } from './brain-xray.js';
 
@@ -218,16 +217,11 @@ export class PiBrain implements Brain {
       config, store, owner, credential, meter: this.meter, stream, summaryBackend,
       getIdentity: () => this.identity,
       getSessionId: () => this.sessionId,
-      getSubscription: () => this.active?.requests.session,
+      getRequests: () => this.requireRun().requests,
       getThought: () => this.thought,
-      getRunId: () => this.requireRun().runId,
       getCompactions: () => this.requireRun().compactions,
-      canSummarize: () => this.requireRun().requests.remaining > 1,
       setRuntimeSnapshot: (snapshot, message) => { this.runtimeSnapshot = snapshot; this.pendingInputs.add(message); },
       pendingInputs: this.pendingInputs,
-      startRequest: (target, purpose, attempt) => this.requireRun().requests.start(target, purpose, attempt),
-      finishRequest: (response, aborted) => this.requireRun().requests.finish(response, aborted),
-      recordRequestFinished: (request, response, aborted) => recordRequestFinished(store, request, response, aborted),
       notifyCompacting: () => {
         this.requireRun().summarizing = true;
         this.display(monitor => monitor.requestStarted('compacting'));
@@ -236,7 +230,7 @@ export class PiBrain implements Brain {
       imageViewer: label => this.tools.plugins.imageViewer(label) ?? stillViewer(label),
       deferredToolNames: () => new Set(this.tools.deferred().map(item => item.name)),
       syncDeclaredTools: messages => {
-        this.tools.loading.restore(getCurrentTools(toModelMessages(messages)).map(tool => tool.name));
+        this.tools.loading.restore(getCurrentTools(messages).map(tool => tool.name));
         this.agent.state.tools = this.declaredTools();
       },
     });
@@ -291,7 +285,7 @@ export class PiBrain implements Brain {
           return { ...contentPatch, terminate: true };
         }
         run.loops.succeeded(key, toolCall.name, args, result);
-        if (endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && run.batch.some(name => endsThought(name)))) {
+        if (endsThought(toolCall.name, result.details) || (toolCall.name === 'remember' && run.loops.names.some(name => endsThought(name)))) {
           return { ...contentPatch, terminate: true };
         }
         return contentPatch;
@@ -299,6 +293,7 @@ export class PiBrain implements Brain {
       prepareRequest: async ({ context, model: currentModel }, signal) => {
         const run = this.requireRun();
         run.pendingRequest = [];
+        run.requestError = undefined;
         const first = run.requests.turns === 0;
         // Observations steered in for stale chats have entered by now.
         run.phase = 'preparing'; run.stale.clear(); run.skipped = false;
@@ -365,7 +360,11 @@ export class PiBrain implements Brain {
         // Main thoughts use the full budget while idle compaction runs separately.
         // Reviews have no idle period, so still make room on their first request.
         const limit = owner === 'review' && first ? Math.floor(budget * config.compaction.idleRatio) : budget;
-        const shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal);
+        const shrunk = await this.compactor.shrink(messages, limit, budget, currentModel, runtime, signal).catch(error => {
+          // Pi turns preparation errors into assistant messages, losing the provider's status and headers.
+          if (error instanceof ModelRequestError) run.requestError = error;
+          throw error;
+        });
         messages = shrunk.messages;
         if (shrunk.measured.tokens > budget) throw new Error('Required state or the latest observation exceeds the context budget; reduce the batch size or organize pending items.');
         const selection = this.runtimeSnapshot !== view ? this.runtimeSnapshot : visible;
@@ -398,8 +397,13 @@ export class PiBrain implements Brain {
         // A summary can spend the penultimate call. Use only space left in the prepared request for the reminder.
         const hint = !run.thought.reviewing && run.requests.remaining === 1
           ? runtimeMessage({ format: 'delta', lastStep: RUNTIME_FRAMES.lastThoughtStep }) : undefined;
-        const request = hint && shrunk.measured.tokens + messageTokens(hint) <= budget ? [...messages, hint] : messages;
-        const measured = request === messages ? shrunk.measured : this.meter.measure(request, route);
+        const hintTokens = hint ? messageTokens(hint) : 0;
+        const request = hint && shrunk.measured.tokens + hintTokens <= budget ? [...messages, hint] : messages;
+        const measured = shrunk.measured;
+        if (request !== messages) {
+          measured.tokens += hintTokens;
+          measured.estimatedTokens += hintTokens;
+        }
         store.log('context_budget', { runId: run.runId, owner, ...measured, inputBudget: budget, outputReserveTokens: modelUse(config, owner).limits.outputReserveTokens, safetyTokens: config.limits.contextSafetyTokens });
         if (run.requests.session) await run.requests.session.wait(signal);
         ensureCurrent(store, run.thought, signal);
@@ -413,29 +417,9 @@ export class PiBrain implements Brain {
         if (!run.preempted) this.display(monitor => monitor.requestStarted());
         return { context: { ...context, messages: request } };
       },
-      finishTurn: ({ message }) => {
+      finishTurn: () => {
         const run = this.requireRun();
-        if (!['error', 'aborted'].includes(message.stopReason)) {
-          const toolCalls = message.content.filter(block => block.type === 'toolCall');
-          const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
-          const hasValid = toolCalls.some(block => isValidToolName(block.name));
-          const hasText = message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
-          if (hasInvalid && !hasValid) {
-            if (hasText) {
-              run.invalidToolTurns = 0;
-              return { action: 'end' };
-            }
-            run.invalidToolTurns++;
-            const exhausted = run.invalidToolTurns >= 2 || (config.limits.maxTurnsPerRun !== null && run.requests.turns >= config.limits.maxTurnsPerRun);
-            if (exhausted) {
-              run.invalidToolError = 'Model returned malformed tool calls without a tool name.';
-              return { action: 'end' };
-            }
-            return undefined;
-          }
-          run.invalidToolTurns = 0;
-        }
-        return run.requests.remaining === 0 ? { action: 'end' } : undefined;
+        return run.loops.endsTurn || !run.requests.remaining ? { action: 'end' } : undefined;
       },
     });
     // Pi appends the declaration delta only after this batch. Count earlier
@@ -456,12 +440,15 @@ export class PiBrain implements Brain {
       }
       if (event.type === 'message_end' && event.message.role === 'assistant') {
         run.actionCalls.clear();
-        run.loops.startBatch();
+        run.loops.startBatch(event.message, run.requests.remaining);
         if (!['error', 'aborted'].includes(event.message.stopReason)) {
           if (run.timeoutError) throw run.timeoutError;
           if (run.requests.session) await run.requests.session.wait(run.controller.signal);
         }
         run.lastAssistant = event.message;
+        if (event.message.stopReason === 'error' && event.message.errorMessage) {
+          run.requestError ??= new ModelRequestError(event.message.errorMessage, undefined, event.message);
+        }
         run.requests.finish(event.message);
         if (event.message.stopReason !== 'error' && event.message.stopReason !== 'aborted') {
           // Commit before any tool runs. Never remove evidence a previous turn explicitly read.
@@ -477,13 +464,11 @@ export class PiBrain implements Brain {
           }
         }
         run.phase = 'acting';
-        run.batch = event.message.content.flatMap(block => block.type === 'toolCall' && isValidToolName(block.name) ? [block.name] : []);
-        run.batchNeedsFollowUp = false;
-        if (run.batch.includes('recall')) run.thought.recallBudget = this.recallOutputBudget(event.message);
+        if (run.loops.names.includes('recall')) run.thought.recallBudget = this.recallOutputBudget(event.message);
       }
       if (event.type === 'tool_execution_end') {
         // Pi ends a batch only if every result terminates it. The transcript omits this flag.
-        if (run.batch.length && event.result?.terminate !== true) run.batchNeedsFollowUp = true;
+        if (run.loops.names.length && event.result?.terminate !== true) run.loops.needsFollowUp = true;
         run.xray?.endTool(event.toolCallId, event.result?.details);
       }
       if (event.type === 'tool_execution_start') {
@@ -493,7 +478,7 @@ export class PiBrain implements Brain {
         }
       }
       if (event.type === 'turn_end' && event.message.role === 'assistant' && !['error', 'aborted'].includes(event.message.stopReason)) {
-        const toolCalls = event.message.content.filter(block => block.type === 'toolCall');
+        const { calls: toolCalls, malformed } = run.loops;
         try {
           // Pi can report an aborted tool as a finished result. A partial batch commits only dispatched actions.
           if (run.timeoutError) throw run.timeoutError;
@@ -510,10 +495,7 @@ export class PiBrain implements Brain {
           throw error;
         }
         if (run.thought.reviewing) run.reads.trackReview(tools, toolCalls, event.toolResults, run.loops.noopCalls);
-        const hasInvalid = toolCalls.some(block => !isValidToolName(block.name));
-        const hasValid = toolCalls.some(block => isValidToolName(block.name));
-        const hasText = event.message.content.some(block => block.type === 'text' && block.text.trim().length > 0);
-        if (hasInvalid && !hasValid && !hasText) {
+        if (run.loops.onlyUnnamed) {
           store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: run.runId, callId: run.requests.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage, invalidToolCalls: true });
           return;
         }
@@ -526,7 +508,7 @@ export class PiBrain implements Brain {
           // before archiving, so Pi declares only the additions that actually fit.
           const room = this.discoveryBudget(true);
           if (room() < 0) {
-            const prior = getCurrentTools(toModelMessages(this.agent.state.messages)).map(tool => tool.name);
+            const prior = getCurrentTools(this.agent.state.messages).map(tool => tool.name);
             tools.loading.restore(fitNewLoads(lookups, prior, names => room(names) >= 0));
             for (const result of lookups) {
               if ((result.details as { loaded?: boolean } | undefined)?.loaded) continue;
@@ -545,12 +527,12 @@ export class PiBrain implements Brain {
           if (isLookup(this.tools, result.toolName) || tool?.readOnly) this.pendingInputs.add(result);
         }
         this.recordPendingRecalls();
-        const sanitized = hasInvalid ? stripInvalidToolCalls(this.agent.state.messages) : undefined;
+        const sanitized = malformed ? stripInvalidToolCalls(this.agent.state.messages) : undefined;
         const cleanMessages = sanitized?.changed ? sanitized.messages : this.agent.state.messages;
         const committedMessages = this.withDeclaredToolUpdate(cleanMessages);
-        if (!hasInvalid) this.meter.observe(run.pendingRequest, event.message, run.pendingRoute);
+        if (!malformed) this.meter.observe(run.pendingRequest, event.message, run.pendingRoute);
         store.archiveContext(committedMessages, [...run.thought.sources]);
-        this.stageTurn(committedMessages, hasInvalid ? undefined : this.meter.anchor);
+        this.stageTurn(committedMessages, malformed ? undefined : this.meter.anchor);
         store.log('thought_turn_completed', { ...subscription(use.thinking.apiKeyEnv), runId: run.runId, callId: run.requests.lastCallId, owner, toolCalls: event.toolResults.length, usage: event.message.usage });
       }
     });
@@ -580,7 +562,7 @@ export class PiBrain implements Brain {
   private recordTurnLimit(actedChat = false): boolean {
     const run = this.requireRun();
     if (run.requests.remaining > 0 || !run.lastAssistant || run.preempted) return false;
-    if (!run.batchNeedsFollowUp && !this.agent.hasQueuedMessages()) return false;
+    if (!run.loops.needsFollowUp && !this.agent.hasQueuedMessages()) return false;
     this.store.log('thought_turn_limit', { runId: run.runId, owner: this.owner, calls: run.requests.turns, actedChat });
     return true;
   }
@@ -607,18 +589,14 @@ export class PiBrain implements Brain {
   private discoveryBudget(includeUpdate: boolean) {
     const { model, messages } = this.agent.state;
     const { budget } = this.budget(model);
-    const instructions = getCurrentSystemPrompt(toModelMessages(messages));
     const declarations = this.tools.declared().map(toToolDeclaration);
-    const body: AgentMessage[] = messages.filter(message => message.role !== 'system');
+    let room = budget - textTokens(getCurrentSystemPrompt(messages)) - bodyTokens(messages);
     if (includeUpdate) {
       const { update } = this.runtimeFrame(messages, this.runtimeContext(true), budget);
-      if (update) body.push(runtimeMessage(update));
+      if (update) room -= messageTokens(runtimeMessage(update));
     }
-    return (keep?: ReadonlySet<string>) => {
-      const selected = keep ? declarations.filter(tool => keep.has(tool.name)) : declarations;
-      const header = createInitialSystemMessage(instructions, selected)!;
-      return budget - estimatedContextTokens([header, ...body]);
-    };
+    return (keep?: ReadonlySet<string>) =>
+      room - estimateTokens(keep ? declarations.filter(tool => keep.has(tool.name)) : declarations);
   }
 
   /** Share room for the next request across the batch. Older large results can be pruned, the new exchange cannot. */
@@ -631,7 +609,7 @@ export class PiBrain implements Brain {
     const pruned = pruneToolResults(input, 0);
     const prefix = pruned.changed ? Math.min(used, estimatedContextTokens(pruned.messages)) : used;
     // Leave room for the next runtime delta and the framing of every result.
-    return Math.max(0, Math.floor((budget - prefix - 256) / run.batch.length) - 32);
+    return Math.max(0, Math.floor((budget - prefix - 256) / run.loops.names.length) - 32);
   }
 
   private recordPendingRecalls() {
@@ -762,7 +740,7 @@ export class PiBrain implements Brain {
   }
   /** Append Pi's system tool-declaration delta when newly loaded tools have not yet entered the transcript (e.g. final turn at maxTurnsPerRun). */
   private withDeclaredToolUpdate(messages: AgentMessage[]): AgentMessage[] {
-    const present = new Set(getCurrentTools(toModelMessages(messages)).map(tool => tool.name));
+    const present = new Set(getCurrentTools(messages).map(tool => tool.name));
     const added = this.tools.declared().filter(tool => !present.has(tool.name)).map(toToolDeclaration);
     if (!added.length) return messages;
     return [...messages, { role: 'system', content: '', toolsAdded: added, timestamp: Date.now() }];
@@ -800,7 +778,7 @@ export class PiBrain implements Brain {
         ? { ...message, content: [{ type: 'text' as const, text: `[Unread recall. Use read_context ${contextRecordId(message)} to read it.]` }] }
         : message) : sanitized.messages;
     const restoredMessages = handoff ? portableMessages(portable, { flattenToolCalls }) : sanitized.messages;
-    this.tools.loading.restore(getCurrentTools(toModelMessages(restoredMessages)).map(tool => tool.name));
+    this.tools.loading.restore(getCurrentTools(restoredMessages).map(tool => tool.name));
     this.agent.reset(); this.agent.state.tools = this.declaredTools();
     this.runtimeSnapshot = undefined;
     this.agent.state.messages = restoredMessages;
@@ -893,6 +871,7 @@ export class PiBrain implements Brain {
     const model = this.agent.state.model;
     return this.compactor.recoverOverflow({
       last: run.lastAssistant,
+      overflow: run.requestError?.failure.overflow,
       preempted: run.preempted,
       signal: run.controller.signal,
       model,
@@ -909,11 +888,11 @@ export class PiBrain implements Brain {
   /** Continue Pi's prepared exchange, never the calls that produced its results. */
   private async recoverRequest(rollback?: ContextCheckpoint) {
     const run = this.requireRun();
+    if (run.summarizing) return;
     await this.recoverOverflow();
     for (let retries = 0; ; retries++) {
-      const last = run.lastAssistant;
-      if (last?.stopReason !== 'error' || isPayloadTooLarge(last) || isContextOverflow(last, this.contextTokens)
-        || classifyError(last.errorMessage) !== 'rejected') return;
+      const failure = run.requestError?.failure;
+      if (run.summarizing || failure?.category !== 'rejected' || failure.overflow) return;
       const refused = run.pendingRequest.filter((m): m is ToolResultMessage => m.role === 'toolResult' && this.pendingInputs.has(m));
       if (!refused.length) return;
 
@@ -978,6 +957,9 @@ export class PiBrain implements Brain {
     if (session) await session.wait(run.controller.signal);
     await this.recoverRequest(rollback);
     if (session) await session.wait(run.controller.signal);
+    if (run.preempted) return;
+    if (this.agent.state.errorMessage) throw run.requestError ?? new Error(this.agent.state.errorMessage);
+    if (run.loops.malformed === 'failed') throw new Error('Model returned malformed tool calls without a tool name.');
   }
 
   async run(observation: Observation, attempt?: ThoughtAttempt) {
@@ -1007,8 +989,6 @@ export class PiBrain implements Brain {
       await this.prompt(observation, rollback);
       // A preempted thought ends without its unfinished call and is saved like any other (ADR-0002).
       if (run.preempted) this.agent.state.messages = this.agent.state.messages.filter(item => !(item.role === 'assistant' && item.stopReason === 'aborted'));
-      else if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
-      else if (run.invalidToolError) throw new Error(run.invalidToolError);
       run.controller.signal.throwIfAborted();
       ensureCurrent(this.store, run.thought);
       // Commit any final-turn tool declarations before folding, background compaction, and checkpointing.
@@ -1059,8 +1039,6 @@ export class PiBrain implements Brain {
       const session = run.requests.bind(this.credential);
       if (session) run.thought.checkTool = session.check;
       await this.prompt(observation);
-      if (this.agent.state.errorMessage) throw new Error(this.agent.state.errorMessage);
-      if (run.invalidToolError) throw new Error(run.invalidToolError);
       run.controller.signal.throwIfAborted();
       ensureCurrent(this.store, run.thought);
       this.recordTurnLimit();

@@ -37,6 +37,22 @@ test('changed instructions, tools, history or route cannot reuse a stale token a
   meter.reset(); assert.equal(meter.measure(messages, 'route').basis, 'estimate');
 });
 
+test('rebasing matches only the measured body across system deltas and detects in-place history edits', () => {
+  const meter = new TokenMeter();
+  const old = { ...input, content: 'Longer input before folding.' };
+  const response = answer('Noted.');
+  response.usage = { ...response.usage, input: 300, output: 20, cacheRead: 0, cacheWrite: 0 };
+  const delta: AgentMessage = { role: 'system', content: 'Updated rules', timestamp: 3 };
+  meter.observe([system, old, delta], response, 'route');
+  const appended = { ...input, content: 'Unmeasured tail' };
+  meter.rebase([system, old, delta, response, appended], list => list.slice(1), 'route');
+  const folded = [system, delta, response, appended];
+  assert.equal(meter.measure(folded, 'route').tokens, 320 - messageTokens(old) + messageTokens(appended));
+  response.content = [{ type: 'text', text: 'Redacted.' }];
+  meter.rebase(folded, () => [], 'route');
+  assert.equal(meter.measure(folded, 'route').basis, 'estimate');
+});
+
 test('fallback excludes accounting metadata and image bytes but includes tool schemas and image allowance', () => {
   const first = answer('Short answer'); const second = structuredClone(first);
   second.usage.input = 99999999; second.timestamp = 99999999;
@@ -73,6 +89,10 @@ test('fitted text keeps whole lines from the start and drops an unfinished last 
   assert.equal(fitLines(text, 100, false), '最重要的事\nsecond line');
   assert.equal(fitLines(text, 5), '最重要的事');
   assert.equal(fitLines('一行就超出了限制', 3), '');
+  assert.equal(fitLines('a\nbc\nnext', 1), 'a\nbc');
+  assert.equal(fitLines('aa\nbc\nnext', 1), 'aa');
+  assert.equal(fitLines('  中\r\nx\n\npartial  ', 2, false), '中\r\nx');
+  assert.equal(fitLines('incomplete\n', 99, false), '');
 });
 
 test('folding images keeps each label and tool pairing while dropping the image data', () => {

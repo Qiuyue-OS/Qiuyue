@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
 import { describeMedia, EVENT_MEDIA_VIEWER, isMedia, labelsEventMedia, mediaIn, mediaTokens, type MediaContent } from './media.js';
-import { getCurrentSystemMessage, getCurrentSystemPrompt, getCurrentTools, type AssistantMessage, type ImageContent, type Message, type SystemMessage, type TextContent, type ToolCall, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
+import { getCurrentSystemMessage, getSystemMessageText, type AssistantMessage, type ImageContent, type Message, type SystemMessage, type TextContent, type ToolCall, type ToolResultMessage, type UserMessage } from '@earendil-works/pi-ai';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import { recallPreview } from './recall-presentation.js';
 
@@ -36,10 +36,19 @@ export function textTokenWeight(text: string): number {
 export function estimateTokens(value: unknown): number { return textTokens(JSON.stringify(value) ?? '') + 8; }
 /** Keep whole lines from the start while they fit; an unfinished final line is dropped first. */
 export function fitLines(text: string, limit: number, complete = true): string {
-  const lines = text.trim().split('\n');
-  if (!complete) lines.pop();
-  while (lines.length && textTokens(lines.join('\n')) > limit) lines.pop();
-  return lines.join('\n').trim();
+  const source = text.trim();
+  let kept = 0, weight = 0;
+  for (let start = 0; start < source.length;) {
+    const newline = source.indexOf('\n', start);
+    if (newline === -1 && !complete) break;
+    const end = newline === -1 ? source.length : newline;
+    // Include the separator before each subsequent line. Round only the prefix.
+    weight += textTokenWeight(source.slice(kept, end));
+    if (Math.ceil(weight) > limit) break;
+    kept = end;
+    start = end + 1;
+  }
+  return source.slice(0, kept).trimEnd();
 }
 function userContentBlocks(content: UserMessage['content']): (TextContent | ImageContent)[] {
   return typeof content === 'string' ? [{ type: 'text', text: content }] : content;
@@ -75,9 +84,29 @@ export function messageTokens(message: AgentMessage): number {
   if (message.role === 'system') return estimateTokens(message);
   return 12 + contentTokens(message.content);
 }
+interface ContextHeader { system: string; tools: NonNullable<SystemMessage['toolsAdded']> }
+
+/** Resolve declarations once: Pi's current system message already includes the effective tools. */
+export function contextHeader(messages: readonly AgentMessage[]): ContextHeader {
+  const head = getCurrentSystemMessage(messages);
+  return { system: head ? getSystemMessageText(head) : '', tools: head?.toolsAdded ?? [] };
+}
+
+export function bodyTokens(messages: readonly AgentMessage[], from = 0) {
+  let tokens = 0;
+  for (let i = from; i < messages.length; i++) {
+    const message = messages[i]!;
+    if (message.role !== 'system') tokens += messageTokens(message);
+  }
+  return tokens;
+}
+
+function estimateContext(messages: AgentMessage[], { system, tools }: ContextHeader) {
+  return textTokens(system) + estimateTokens(tools) + bodyTokens(messages);
+}
+
 export function estimatedContextTokens(messages: AgentMessage[]): number {
-  const modelMessages = toModelMessages(messages);
-  return textTokens(getCurrentSystemPrompt(modelMessages)) + estimateTokens(getCurrentTools(modelMessages)) + messages.filter(message => message.role !== 'system').reduce((sum, message) => sum + messageTokens(message), 0);
+  return estimateContext(messages, contextHeader(messages));
 }
 function hash(value: unknown) { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 const mediaDigests = new WeakMap<MediaContent, string>();
@@ -102,10 +131,10 @@ function surfaceContent(content: unknown): unknown {
     return block;
   });
 }
-function bodySurface(message: AgentMessage): unknown {
-  const value = toModelMessages([message])[0]!;
-  if (value.role === 'system') return value;
-  return { role: value.role, content: surfaceContent(value.content), ...(value.role === 'toolResult' ? { toolCallId: value.toolCallId, toolName: value.toolName, isError: value.isError } : {}) };
+function messageDigest(message: AgentMessage) {
+  const role = message.role === 'observation' ? 'user' : message.role;
+  return hash({ role, content: surfaceContent(message.content),
+    ...(message.role === 'toolResult' ? { toolCallId: message.toolCallId, toolName: message.toolName, isError: message.isError } : {}) });
 }
 export interface TokenAnchor { header: string; prefix: string[]; tokens: number }
 export interface TokenMeasurement { tokens: number; measuredTokens: number; estimatedTokens: number; basis: 'usage' | 'estimate' }
@@ -113,18 +142,25 @@ export interface TokenMeasurement { tokens: number; measuredTokens: number; esti
 /** A measured request plus its output is reusable only while its complete prefix and header match. */
 export class TokenMeter {
   constructor(public anchor?: TokenAnchor) {}
-  private surface(messages: AgentMessage[], route: string) {
-    const modelMessages = toModelMessages(messages);
-    return { header: hash([route, getCurrentSystemPrompt(modelMessages), getCurrentTools(modelMessages)]), body: messages.filter(message => message.role !== 'system') };
-  }
-  measure(messages: AgentMessage[], route: string): TokenMeasurement {
-    const { header, body } = this.surface(messages, route);
+  /** Return the first unmeasured position, ignoring system deltas already priced in the header. */
+  private prefixEnd(messages: AgentMessage[], route: string, { system, tools }: ContextHeader) {
     const anchor = this.anchor;
-    if (anchor && anchor.header === header && body.length >= anchor.prefix.length && anchor.prefix.every((id, index) => id === hash(bodySurface(body[index]!)))) {
-      const extra = body.slice(anchor.prefix.length).reduce((sum, message) => sum + messageTokens(message), 0);
-      return { tokens: anchor.tokens + extra, measuredTokens: anchor.tokens, estimatedTokens: extra, basis: 'usage' };
+    if (!anchor || anchor.header !== hash([route, system, tools])) return;
+    let index = 0;
+    for (const digest of anchor.prefix) {
+      while (messages[index]?.role === 'system') index++;
+      const message = messages[index++];
+      if (!message || messageDigest(message) !== digest) return;
     }
-    const tokens = estimatedContextTokens(messages);
+    return index;
+  }
+  measure(messages: AgentMessage[], route: string, header = contextHeader(messages)): TokenMeasurement {
+    const end = this.prefixEnd(messages, route, header);
+    if (this.anchor && end !== undefined) {
+      const extra = bodyTokens(messages, end);
+      return { tokens: this.anchor.tokens + extra, measuredTokens: this.anchor.tokens, estimatedTokens: extra, basis: 'usage' };
+    }
+    const tokens = estimateContext(messages, header);
     return { tokens, measuredTokens: 0, estimatedTokens: tokens, basis: 'estimate' };
   }
   /**
@@ -135,18 +171,24 @@ export class TokenMeter {
   rebase(messages: AgentMessage[], fold: (messages: AgentMessage[]) => AgentMessage[], route: string) {
     const anchor = this.anchor;
     if (!anchor) return;
-    const { header, body } = this.surface(messages, route);
-    if (anchor.header !== header || body.length < anchor.prefix.length || !anchor.prefix.every((id, index) => id === hash(bodySurface(body[index]!)))) return;
-    const anchored = body.slice(0, anchor.prefix.length); const folded = fold(anchored);
-    const removed = anchored.reduce((sum, message) => sum + messageTokens(message), 0) - folded.reduce((sum, message) => sum + messageTokens(message), 0);
-    this.anchor = { header, prefix: folded.map(message => hash(bodySurface(message))), tokens: Math.max(0, anchor.tokens - removed) };
+    const end = this.prefixEnd(messages, route, contextHeader(messages));
+    if (end === undefined) return;
+    const anchored: AgentMessage[] = [];
+    for (let i = 0; i < end; i++) if (messages[i]!.role !== 'system') anchored.push(messages[i]!);
+    const folded = fold(anchored);
+    const removed = bodyTokens(anchored) - bodyTokens(folded);
+    this.anchor = { header: anchor.header, prefix: folded.map(messageDigest), tokens: Math.max(0, anchor.tokens - removed) };
   }
   observe(request: AgentMessage[], response: AssistantMessage, route: string) {
     const usage = response.usage;
-    const values = [usage.input, usage.cacheRead, usage.cacheWrite, usage.output];
-    if (['error', 'aborted'].includes(response.stopReason) || values.some(value => !Number.isFinite(value) || value < 0) || values.reduce((a, b) => a + b, 0) <= 0) return;
-    const { header, body } = this.surface(request, route);
-    this.anchor = { header, prefix: [...body, response].map(message => hash(bodySurface(message))), tokens: Math.ceil(values.reduce((a, b) => a + b, 0)) };
+    const tokens = usage.input + usage.cacheRead + usage.cacheWrite + usage.output;
+    if (response.stopReason === 'error' || response.stopReason === 'aborted' || !Number.isFinite(tokens) || tokens <= 0
+      || Math.min(usage.input, usage.cacheRead, usage.cacheWrite, usage.output) < 0) return;
+    const { system, tools } = contextHeader(request);
+    const prefix: string[] = [];
+    for (const message of request) if (message.role !== 'system') prefix.push(messageDigest(message));
+    prefix.push(messageDigest(response));
+    this.anchor = { header: hash([route, system, tools]), prefix, tokens: Math.ceil(tokens) };
   }
   reset() { this.anchor = undefined; }
 }
@@ -759,7 +801,7 @@ export function compactionSplit(
     snapshot: (tail: AgentMessage[], available: number) => AgentMessage;
   },
 ): { system: SystemMessage; pinned: AgentMessage[]; removed: AgentMessage[]; kept: AgentMessage[] } {
-  const system = getCurrentSystemMessage(toModelMessages(messages))!;
+  const system = getCurrentSystemMessage(messages)!;
   // A review has one permanent prompt rather than new observations that advance the protected tail.
   const pinned = reviewing ? messages.filter(message => message.role === 'observation') : [];
   const blocks = exchangeBlocks(reviewing ? messages.filter(message => message.role !== 'observation') : messages);

@@ -8,7 +8,7 @@ import { loadConfig, type Config } from './config.js';
 import { Credentials } from './credentials.js';
 import type { AttentionHealth, FailureCategory } from './attention-health.js';
 import { stableJson } from './brain-observation.js';
-import { classifyError, contentRefusal, providerRetryAt, retryDelay, summaryDiagnostic } from './failure-policy.js';
+import { classifyError, describeFailure, retryDelay } from './failure-policy.js';
 import { dayStartMs } from './record-format.js';
 import type { Brain, ThoughtAttempt } from './brain.js';
 import { Store, digest, isolationThreshold, type PendingTiming } from './store.js';
@@ -300,8 +300,7 @@ export class LifeRuntime {
       this.store.log('thought_error', { message: errorText(error) });
       if (this.brain.subscriptionRefusal?.('thinking')) return;
       if (errorText(error).includes('The daily model call budget has been exhausted.') && this.budgetSpent(Date.now())) return;
-      const diagnostic = attempt.summarizing ? summaryDiagnostic(error) : error;
-      const category = classifyError(diagnostic);
+      const { category, refused, retryAt } = describeFailure(error);
       const failedAt = Date.now();
       if (category === 'auth' || category === 'not_found') {
         this.wait = { category, identity };
@@ -310,10 +309,9 @@ export class LifeRuntime {
       // A summary failure says nothing about the waiting observations.
       // Leave their claims for releaseClaims and wait on the provider.
       if (!attempt.summarizing && (category === 'rejected' || category === 'unknown' || category === 'timeout')) {
-        this.recordInputFailure(attempt, category, failedAt, category === 'rejected' && contentRefusal(error));
+        this.recordInputFailure(attempt, category, failedAt, !!refused);
         return;
       }
-      const retryAt = category === 'quota_or_rate_limit' ? providerRetryAt(diagnostic, failedAt) : undefined;
       this.backoff(category, failedAt, retryAt);
     }).finally(() => {
       if (timeout !== undefined) clearTimeout(timeout);

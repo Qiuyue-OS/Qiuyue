@@ -1265,6 +1265,22 @@ test('an unnamed tool call from a provider glitch is stripped before the retry t
   } finally { f.store.close(); }
 });
 
+test('an unnamed call on the last turn needs a visible reply to count as completed', async t => {
+  const f = fixture();
+  t.after(() => f.store.close());
+  f.cfg.limits.maxTurnsPerRun = 1;
+  const source = event(f.store, 'Can you see this?');
+  const malformed = call(' ', {}, { id: 'blank_call' });
+  f.faux.setResponses([answer([fauxText('  '), malformed]), answer([fauxText('I see it.'), malformed])]);
+  await assert.rejects(f.brain.run(f.store.claim(1)!), /malformed tool calls/);
+  assert.equal(f.store.dailyCalls(), 1);
+  f.store.releaseClaims();
+  await f.brain.run(f.store.claim(1)!);
+  assert.equal(f.store.dailyCalls(), 2);
+  assert.equal(f.store.event(source.id)?.status, 'processed');
+  assert.doesNotMatch(JSON.stringify(f.brain.agent.state.messages), /blank_call/);
+});
+
 test('repeated unnamed tool calls fail the thought cleanly without looping or persisting poisoned context', async () => {
   const f = fixture();
   try {

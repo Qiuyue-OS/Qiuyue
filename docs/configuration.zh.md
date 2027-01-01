@@ -174,7 +174,7 @@
 | `compaction.contextTokens` | 所属模型的上下文窗口 | 正整数 | 摘要调用使用的上下文窗口。 |
 | `compaction.keepRecentTokens` | `12000` | 正整数 | 原样保留的最近上下文。 |
 | `compaction.summaryMaxTokens` | `8192` | 正整数 | 保存的文本摘要长度上限，含归档引用。省略时不超过主思考与复盘两者中较小的输出预留。没有单独的复盘或压缩预算时，不能超过 `limits.outputReserveTokens`。 |
-| `compaction.retries` | `1` | 0–3 | 摘要失败后再试几次。 |
+| `compaction.retries` | `1` | 0–3 | 摘要不可用，或超限后能缩小输入时，额外尝试的次数。网络和服务商故障不会触发摘要层重试。 |
 | `compaction.idleRatio` | `0.85` | 大于 0，最大 1 | 上下文超过输入预算的这个比例后，趁空闲压缩。 |
 | `compaction.idleAfterMs` | `30000` | 正整数 | 安静多久后开始后台工作。 |
 

@@ -942,6 +942,8 @@ for (const [message, category, delay] of [
   ['400: invalid API key', 'auth', null],
   ['429: Retry-After: 75', 'quota_or_rate_limit', 75_000],
   ['500: server unavailable', 'server_error', 30_000],
+  ['503: temporarily unavailable: context window exceeded', 'server_error', 30_000],
+  ['Connection failed: ECONNRESET', 'network', 30_000],
   ['The model stopped sending data. The request timed out after 160 ms without data.', 'network', 30_000],
   ['Unexpected provider failure', 'unknown', 30_000],
 ] as const) {
@@ -949,8 +951,8 @@ for (const [message, category, delay] of [
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const f = await summaryFixture(t);
     f.full();
-    if (category === 'network') f.cfg.compaction.retries = 2;
-    f.refuse(message, category === 'network' ? 'model_idle_timeout' : undefined);
+    f.cfg.compaction.retries = 3;
+    f.refuse(message, message.includes('without data') ? 'model_idle_timeout' : undefined);
     const waiting = [event(f.store, 'Waiting'), event(f.store, 'Also waiting', 200)];
     const rows = () => waiting.map(({ id }) => f.store.db.prepare(
       'SELECT status, batch_id, failure_attempts, failure_category, quarantined_at FROM events WHERE id=?').get(id));
@@ -1039,6 +1041,25 @@ test('a two-call run keeps one decision after a refused summary and archives the
   assert.ok(references(f.brain.agent.state.messages).some(id => JSON.stringify(f.store.contextRecord(id)).includes(oldMarker)));
   assert.match(JSON.stringify(f.decisions[0]), /last step in this thought/i);
 });
+
+for (const reason of ['400: litellm.ContextWindowExceededError', '400: decoded body exceeds 500000 bytes']) {
+  test('summary overflow retries only with smaller input: ' + reason, async t => {
+    const f = await summaryFixture(t);
+    f.full();
+    f.cfg.compaction.retries = 3;
+    f.refuse(reason);
+    const previous = f.checkpoint();
+    const source = event(f.store, 'Recent question');
+    const calls = f.store.dailyCalls();
+    await f.start();
+    assert.deepEqual(f.summaries.map(messages => JSON.stringify(messages).includes('Recent question')), [true, false]);
+    assert.ok(f.summaries.every(messages => JSON.stringify(messages).includes(oldMarker)));
+    assert.equal(f.store.dailyCalls() - calls, 2);
+    assert.equal(f.decisions.length, 0);
+    assert.equal(f.store.event(source.id)?.status, 'pending');
+    assert.deepEqual(f.checkpoint(), previous);
+  });
+}
 
 test('failure of the narrower summary keeps the history and leaves the observation pending', async t => {
   const f = await summaryFixture(t);

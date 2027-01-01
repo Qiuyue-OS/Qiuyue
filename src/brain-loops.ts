@@ -1,5 +1,7 @@
 import type { BeforeToolCallResult } from '@earendil-works/pi-agent-core';
+import type { AssistantMessage, ToolCall } from '@earendil-works/pi-ai';
 import { stableJson } from './brain-observation.js';
+import { isValidToolName } from './context.js';
 import { RUNTIME_FRAMES } from './prompts/runtime-frames.js';
 import type { PluginTool } from './tool-runtime.js';
 import type { ThoughtContext, ToolSet } from './tools.js';
@@ -19,6 +21,10 @@ export class ToolLoops {
   private readonly inFlightKeys = new Map<string, string>();
   /** Tool call IDs in this thought that were no-ops or blocked repeats, folded out when the thought ends (ADR-0024). */
   readonly noopCalls = new Set<string>();
+  readonly calls: ToolCall[] = [];
+  readonly names: string[] = [];
+  needsFollowUp = false;
+  malformed?: 'mixed' | 'text' | 'retry' | 'failed';
 
   constructor(private readonly tools: ToolSet, private readonly getThought: () => ThoughtContext) {}
 
@@ -32,12 +38,28 @@ export class ToolLoops {
     for (const key of this.repeatedCalls) if (key.startsWith('recall:')) this.repeatedCalls.delete(key);
   }
 
-  startBatch() {
+  startBatch(message: AssistantMessage, remaining: number) {
     // Pi can abort a prepared batch without calling afterToolCall.
     this.inFlightCalls.clear();
     this.inFlightKeys.clear();
     this.batchContinuationKeys.clear();
+    this.needsFollowUp = false;
+    this.calls.length = this.names.length = 0;
+    if (message.stopReason === 'error' || message.stopReason === 'aborted') return;
+    for (const block of message.content) {
+      if (block.type !== 'toolCall') continue;
+      this.calls.push(block);
+      if (isValidToolName(block.name)) this.names.push(block.name);
+    }
+    // Strip unnamed calls but keep real tools and visible replies. Only an otherwise empty turn gets one retry.
+    if (this.calls.length === this.names.length) this.malformed = undefined;
+    else if (this.names.length) this.malformed = 'mixed';
+    else if (message.content.some(block => block.type === 'text' && block.text.trim())) this.malformed = 'text';
+    else this.malformed = this.malformed === 'retry' || !remaining ? 'failed' : 'retry';
   }
+
+  get endsTurn() { return this.malformed === 'text' || this.malformed === 'failed'; }
+  get onlyUnnamed() { return this.malformed === 'retry' || this.malformed === 'failed'; }
 
   release(callId: string, tool: string, args: unknown) {
     const key = this.inFlightKeys.get(callId) ?? `${tool}:${stableJson(args)}`;

@@ -1,4 +1,4 @@
-import type { ModelRequest } from './brain-compaction.js';
+import type { ModelRequest } from './brain-requests.js';
 import { readRedactionSecrets, redactKnownValues, type RedactionSecrets } from './credentials.js';
 import { eventChat, type Action, type EnvironmentEvent, type Memory } from './domain.js';
 import { startsRunAction } from './monitor.js';

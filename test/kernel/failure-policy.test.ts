@@ -8,7 +8,7 @@ import { fauxAssistantMessage as answer, fauxToolCall as call } from '@earendil-
 import type { Brain } from '../../src/brain.js';
 import { HEALTHY, ThoughtTimeoutError } from '../../src/attention-health.js';
 import { callControl, handleControl } from '../../src/control.js';
-import { classifyError, contentRefusal, providerRetryAt } from '../../src/failure-policy.js';
+import { classifyError, contentRefusal, ModelRequestError, providerRetryAt } from '../../src/failure-policy.js';
 import { Monitor, type DisplayPacket } from '../../src/monitor.js';
 import { LifeRuntime, inspectOfflineTasks } from '../../src/runtime.js';
 import { Store } from '../../src/store.js';
@@ -58,6 +58,16 @@ test('input refusals exclude context overflow and distinguish the thought deadli
   assert.equal(providerRetryAt({ headers: { 'retry-after': '0' } }, start), undefined);
   assert.equal(providerRetryAt({ headers: { 'retry-after': '8640000000001' } }, start), undefined);
   assert.equal(providerRetryAt({ headers: { 'retry-after': new Date(start + 90_000).toUTCString() } }, start), start + 90_000);
+});
+
+test('wrapped provider failures retain HTTP status and the original retry deadline in diagnostics', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: start });
+  const failure = new ModelRequestError('Summary unavailable', { status: 429, headers: { 'Retry-After': '75' } });
+  t.mock.timers.tick(5_000);
+  const result = diagnoseError(failure, [], { target: 'model' });
+  assert.equal(result.category, 'quota_or_rate_limit');
+  assert.equal(result.upstreamStatus, 429);
+  assert.equal(result.retryAt, start + 75_000);
 });
 
 for (const recovery of ['credential', 'resume', 'model']) {

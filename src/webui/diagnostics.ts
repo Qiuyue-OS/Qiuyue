@@ -1,4 +1,4 @@
-import { classifyError, upstreamStatus } from '../failure-policy.js';
+import { classifyError, describeFailure, upstreamStatus } from '../failure-policy.js';
 import { piProvider } from '../pi-accounts.js';
 import { release } from 'node:os';
 import type { Config } from '../config.js';
@@ -144,11 +144,10 @@ function issueHint(context: ErrorContext, category: ErrorCategory, timedOut: boo
 }
 
 export function diagnoseError(error: unknown, secrets: readonly string[], context: ErrorContext) {
-  const errorCategory = classifyError(error);
+  const { category: errorCategory, status, retryAt: providerRetryAt } = describeFailure(error);
   const rawDetail = safeDetail(errorText(error), secrets);
-  const retryAt = context.retryAt ?? (error as { retryAt?: number })?.retryAt;
+  const retryAt = context.retryAt ?? providerRetryAt ?? (error && typeof error === 'object' && 'retryAt' in error && typeof error.retryAt === 'number' ? error.retryAt : null);
   const requestTimedOut = errorCategory === 'network' && /\b(?:timeout(?:error)?|timed out|ETIMEDOUT|UND_ERR_\w+_TIMEOUT)\b/i.test(rawDetail);
-  const status = upstreamStatus(error);
   const hint = issueHint(context, errorCategory, requestTimedOut, status);
   return {
     errorCategory, category: errorCategory, upstreamStatus: status, requestTimedOut,

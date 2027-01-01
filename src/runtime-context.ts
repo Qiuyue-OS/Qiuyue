@@ -1,7 +1,7 @@
 import { impressionPriority } from './memory-visibility.js';
 import type { FadingConfig } from './memory-strength.js';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { textTokens } from './context.js';
+import { messageTokens, textTokens } from './context.js';
 import { isDevelopment, type Action, type Memory } from './domain.js';
 import type { DevelopmentLimits, Store } from './store.js';
 import { characters } from './store/schema.js';
@@ -204,7 +204,7 @@ export function serializedRuntimeTokens(payload: RuntimeSnapshot): number {
 export function runtimeContextTokens(messages: readonly AgentMessage[]): number {
   let total = 0;
   for (const message of messages) {
-    if (isRuntimeMessage(message)) total += 12 + textTokens(message.content as string);
+    if (isRuntimeMessage(message)) total += messageTokens(message);
   }
   return total;
 }

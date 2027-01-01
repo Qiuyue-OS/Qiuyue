@@ -5,7 +5,7 @@ import { contentText, getCurrentSystemMessage, isContextOverflow, isRecoverableL
 import type { Config } from './config.js';
 import type { CredentialReader } from './credentials.js';
 import { errorText } from './domain.js';
-import { classifyError, contentRefusal, SUMMARY_FAILURE } from './failure-policy.js';
+import { ModelRequestError, SUMMARY_FAILURE } from './failure-policy.js';
 import { RUNTIME_FRAMES, renderCompactionTaskPrompt } from './prompts/runtime-frames.js';
 import type { Store } from './store.js';
 import { ensureCurrent, type ThoughtContext } from './tools.js';
@@ -19,6 +19,7 @@ import {
   foldReplies,
   foldToolResults,
   inlineBinaryBytes,
+  messageTokens,
   type ContinuitySummary,
   portableMessages,
   pruneSystemTools,
@@ -38,30 +39,17 @@ import { recordTime } from './record.js';
 import { waitFor } from './async.js';
 import { initialThinkingLevel, modelBudget, modelRoute, modelUse, requiresThoughtSignatures, shouldMergeConsecutiveUsers, type ModelOwner } from './model-config.js';
 import { observedEventIds, omittedPreviewIds, runtimeMessage, snapshotForTail } from './brain-observation.js';
-
-export interface ModelRequest {
-  billingMode?: 'subscription';
-  callId: string;
-  runId: string;
-  owner: ModelOwner;
-  purpose: 'thought' | 'review' | 'compaction';
-  provider: string;
-  model: string;
-  api: string;
-  startedAt: number;
-  attempt?: number;
-}
+import { RunRequests } from './brain-requests.js';
 
 interface BackgroundCompaction {
   session?: BoundModelSession;
   identity: string;
   thought: ThoughtContext;
-  runId: string;
+  requests: RunRequests;
   controller: AbortController;
   meter: TokenMeter;
   original: AgentMessage[];
   prefix: string[];
-  calls: number;
   promise: Promise<void>;
   summary?: Message;
   record?: Record<string, unknown>;
@@ -120,16 +108,11 @@ export interface CompactionHost {
   readonly summaryBackend?: { model: Model<any>; stream: StreamFn };
   getIdentity(): string;
   getSessionId(): string;
-  getSubscription(): BoundModelSession | undefined;
+  getRequests(): RunRequests;
   getThought(): ThoughtContext;
-  getRunId(): string;
   getCompactions(): Record<string, unknown>[];
-  canSummarize(): boolean;
   setRuntimeSnapshot(snapshot: RuntimeSnapshot, message: AgentMessage): void;
   readonly pendingInputs: Set<AgentMessage>;
-  startRequest(model: Model<any>, purpose: 'compaction', attempt: number): ModelRequest;
-  finishRequest(response?: AssistantMessage, aborted?: boolean): void;
-  recordRequestFinished(request: ModelRequest, response?: AssistantMessage, aborted?: boolean): void;
   notifyCompacting(): void;
   runtimeContext(thinking?: boolean): RuntimeSnapshot;
   imageViewer?(label: string): string | undefined;
@@ -137,21 +120,14 @@ export interface CompactionHost {
   syncDeclaredTools?(messages: AgentMessage[]): void;
 }
 
-/** LiteLLM's router rejects an oversized request before any provider sees it, in words Pi does not know (2026-12-03). */
-const GATEWAY_OVERFLOW = /ContextWindowExceededError|context window exceeded for given call/i;
-/** HTTP 413 / request body byte-size overflow from gateways, proxies, or providers (distinct from token-window overflow). */
-const PAYLOAD_TOO_LARGE = /^(?:[\w -]+ API error \(413\):|413(?:\s|:|$))|request_too_large|request entity too large|payload too large|entity too large/i;
 const OMITTED_PAYLOAD_TOO_LARGE: string = RUNTIME_FRAMES.omittedPayloadTooLargePrefix;
 const REFUSED_SUMMARY = 'This part could not be summarized because the provider refused it.';
-class SummaryRequestFailure extends Error {
-  /** The provider refused the content it was asked to summarize. */
-  readonly refused: boolean;
-  constructor(message: string, cause?: unknown, refused = false) {
-    super(message, { cause });
-    this.refused = refused;
-  }
+
+interface SummaryRequest {
+  messages: AgentMessage[];
+  inputTokens: number;
+  maxTokens: number;
 }
-const refusedContent = (error: unknown) => contentRefusal(error) && classifyError(error) === 'rejected';
 
 /** Only a refusal of history alone excludes previews, never the retained tail. */
 function refusedEvents(history: AgentMessage[]) {
@@ -163,12 +139,6 @@ function refusedEvents(history: AgentMessage[]) {
   return ids;
 }
 
-export function isPayloadTooLarge(message: AssistantMessage): boolean {
-  return message.stopReason === 'error' && PAYLOAD_TOO_LARGE.test(message.errorMessage ?? '');
-}
-function isOverflow(message: AssistantMessage, window: number): boolean {
-  return isContextOverflow(message, window) || isPayloadTooLarge(message) || message.stopReason === 'error' && GATEWAY_OVERFLOW.test(message.errorMessage ?? '');
-}
 function serializedPayloadBytes(messages: readonly AgentMessage[]): number {
   return Buffer.byteLength(JSON.stringify(messages), 'utf8');
 }
@@ -217,7 +187,7 @@ export class ContextCompactor {
     const tail = messages.slice(job.prefix.length);
     const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
     const { system, unloaded } = pruneSystemTools(
-      getCurrentSystemMessage(toModelMessages(messages.slice(0, job.prefix.length)))!,
+      getCurrentSystemMessage(messages.slice(0, job.prefix.length))!,
       tail,
       deferredNames,
     );
@@ -225,9 +195,11 @@ export class ContextCompactor {
     const bodyTail = tail.filter(message => !isRuntimeMessage(message));
     const limit = budget ?? this.host.config.limits.contextTokens;
     const body = [system, job.summary, ...bodyTail];
-    const snapshotRuntime = snapshotForTail(runtime, body, limit, limit - estimatedContextTokens(body));
-    const next = [...body, runtimeMessage(runtimeUpdate(snapshotRuntime)!)];
-    const beforeTokens = estimatedContextTokens(messages); const afterTokens = estimatedContextTokens(next);
+    const bodyCost = estimatedContextTokens(body);
+    const snapshotRuntime = snapshotForTail(runtime, body, limit, limit - bodyCost);
+    const frame = runtimeMessage(runtimeUpdate(snapshotRuntime)!);
+    const next = [...body, frame];
+    const beforeTokens = estimatedContextTokens(messages); const afterTokens = bodyCost + messageTokens(frame);
     if (afterTokens >= beforeTokens || afterTokens > limit) return messages;
     const summarySources = 'summarySources' in job.summary && Array.isArray(job.summary.summarySources)
       ? job.summary.summarySources.filter((id): id is string => typeof id === 'string')
@@ -295,20 +267,26 @@ export class ContextCompactor {
   /** Bring the context under limit: prune old tool results first, and summarize older exchanges only if that is not enough. */
   async shrink(messages: AgentMessage[], limit: number, budget: number, model: Model<any>, runtime: RuntimeSnapshot, signal?: AbortSignal): Promise<{ messages: AgentMessage[]; measured: TokenMeasurement }> {
     const route = modelRoute(model);
+    let measured: TokenMeasurement | undefined;
     const background = this.background;
     if (background) {
       if (!this.matchesBackground(background, messages)) this.cancelBackground();
       else {
         // Only a full context waits. Ordinary messages keep using the uncompressed history.
-        if (!background.summary && this.host.meter.measure(messages, route).tokens > budget) {
-          try { await (signal ? waitFor(background.promise, signal) : background.promise); }
-          catch { ensureCurrent(this.host.store, this.host.getThought(), signal); }
+        if (!background.summary) {
+          measured = this.host.meter.measure(messages, route);
+          if (measured.tokens > budget) {
+            try { await (signal ? waitFor(background.promise, signal) : background.promise); }
+            catch { ensureCurrent(this.host.store, this.host.getThought(), signal); }
+          }
         }
         ensureCurrent(this.host.store, this.host.getThought(), signal);
-        messages = this.applyBackground(messages, runtime, undefined, budget);
+        const next = this.applyBackground(messages, runtime, undefined, budget);
+        if (next !== messages) measured = undefined;
+        messages = next;
       }
     }
-    let measured = this.host.meter.measure(messages, route);
+    measured ??= this.host.meter.measure(messages, route);
     const before = measured.tokens;
     if (measured.tokens <= limit) return { messages, measured };
     // A continuation may need the space occupied by the previous memory page.
@@ -317,40 +295,42 @@ export class ContextCompactor {
     const paging = measured.tokens > budget && last?.content.some(block => block.type === 'toolCall' && block.name === 'recall');
     const pruned = this.prune(messages, paging ? 0 : Math.min(this.host.config.compaction.keepRecentTokens, budget), this.host.getThought());
     messages = pruned.messages;
-    measured = this.host.meter.measure(messages, route);
-    if (pruned.changed) this.host.store.log('context_pruned', { runId: this.host.getRunId(), results: pruned.changed, beforeTokens: before, afterTokens: measured.tokens });
+    if (pruned.changed) {
+      measured = this.host.meter.measure(messages, route);
+      this.host.store.log('context_pruned', { runId: this.host.getRequests().runId, results: pruned.changed, beforeTokens: before, afterTokens: measured.tokens });
+    }
     if (measured.tokens > limit) {
       try {
         messages = await this.compact(pruned, runtime, budget, model, signal);
+        measured = this.host.meter.measure(messages, route);
       } catch (error) {
         // Below the full budget, compaction only makes room ahead of time; the request can go on without it.
         if (measured.tokens > budget || signal?.aborted) throw error;
         ensureCurrent(this.host.store, this.host.getThought(), signal);
-        this.host.store.log('context_compaction_skipped', { runId: this.host.getRunId(), message: errorText(error) });
+        this.host.store.log('context_compaction_skipped', { runId: this.host.getRequests().runId, message: errorText(error) });
       }
-      measured = this.host.meter.measure(messages, route);
     }
     return { messages, measured };
   }
 
   /** Summary attempts share one account and the foreground or background call budget. */
-  private caller(ownerModel: Model<any>, signal?: AbortSignal, background?: BackgroundCompaction) {
+  private caller(ownerModel: Model<any>, requests: RunRequests, signal?: AbortSignal, background?: BackgroundCompaction) {
     const { config, store, owner } = this.host;
     const thought = background?.thought ?? this.host.getThought();
-    const runId = background?.runId ?? this.host.getRunId();
+    const { runId } = requests;
     const use = modelUse(config, owner);
     const { model, stream } = this.host.summaryBackend ?? { model: ownerModel, stream: this.host.stream };
     const sameRoute = modelRoute(model) === modelRoute(ownerModel);
     const compactionMergeUsers = shouldMergeConsecutiveUsers(use.compaction, model);
     const effectiveCompactionLevel = initialThinkingLevel(model, use.compactionThinkingLevel);
-    const unavailable = (error: unknown) => new SummaryRequestFailure(SUMMARY_FAILURE + errorText(error), error);
+    const unavailable = (error: unknown) => new ModelRequestError(SUMMARY_FAILURE + errorText(error), error);
     let bound: { session?: BoundModelSession } | undefined;
     const bind = () => {
       if (bound) return bound.session;
       // Include admission failures before a foreground summary can start its request.
       if (!background) this.host.notifyCompacting();
       try {
-        const session = bindModelSession(this.host.credential, use.compaction.apiKeyEnv, background ? undefined : this.host.getSubscription());
+        const session = bindModelSession(this.host.credential, use.compaction.apiKeyEnv, requests.session);
         if (background) background.session = session;
         const refused = session && this.policy.blocked(this.host.credential, use.compaction);
         if (refused) throw new Error(`ChatGPT compaction refused: ${refused}. Check the account or model configuration.`);
@@ -358,25 +338,14 @@ export class ContextCompactor {
         return session;
       } catch (error) { throw unavailable(error); }
     };
-    const send = async (request: AgentMessage[], requestMaxTokens: number, attempt: number) => {
+    return async ({ messages: request, maxTokens }: SummaryRequest, attempt: number) => {
       const session = bind();
       try {
         if (session) await session.wait(signal);
         ensureCurrent(store, thought, signal);
         session?.ready();
       } catch (error) { throw unavailable(error); }
-      let requestInfo: ModelRequest;
-      if (background) {
-        if (config.limits.maxTurnsPerRun !== null && background.calls >= config.limits.maxTurnsPerRun) throw new Error('The compaction call limit has been reached.');
-        background.calls++;
-        requestInfo = { ...subscription(use.compaction.apiKeyEnv), callId: store.chargeCall(runId, config.limits.modelCallsPerDay), runId, owner, purpose: 'compaction', provider: model.provider, model: model.id, api: model.api, startedAt: Date.now(), attempt };
-        store.log('model_request_started', requestInfo);
-      } else {
-        // A foreground summary must leave at least one call for the actual decision.
-        if (!this.host.canSummarize()) throw new Error('The compaction call limit has been reached.');
-        requestInfo = this.host.startRequest(model, 'compaction', attempt);
-      }
-      const finish = (response?: AssistantMessage) => background ? this.host.recordRequestFinished(requestInfo, response, signal?.aborted) : this.host.finishRequest(response, signal?.aborted);
+      const requestInfo = requests.start(model, 'compaction', attempt);
       let response: AssistantMessage;
       try {
         const portable = sameRoute
@@ -393,24 +362,24 @@ export class ContextCompactor {
           cacheRetention: use.compaction.cacheRetention ?? 'short',
           ...(toolChoice ? { toolChoice } : {}),
           signal,
-          maxTokens: requestMaxTokens,
+          maxTokens,
         })).result())();
         response = await (background && signal ? waitFor(responseWork, signal) : responseWork);
         if (session) await session.wait(signal);
-        finish(response);
+        requests.finish(response);
       } catch (error) {
-        finish();
+        requests.finish(undefined, signal?.aborted);
         ensureCurrent(store, thought, signal);
-        throw new SummaryRequestFailure(SUMMARY_FAILURE + errorText(error), error, refusedContent(error));
+        throw unavailable(error);
       }
       ensureCurrent(store, thought, signal);
       store.log('context_summary_completed', { ...subscription(use.compaction.apiKeyEnv), runId, callId: requestInfo.callId, owner, attempt, usage: response.usage, stopReason: response.stopReason });
-      if (response.stopReason === 'error' && refusedContent(response.errorMessage)) {
-        throw new SummaryRequestFailure(SUMMARY_FAILURE + response.errorMessage, response.errorMessage, true);
+      if (response.stopReason === 'error' || response.stopReason === 'aborted') {
+        const reason = response.errorMessage ?? response.stopReason;
+        throw new ModelRequestError(SUMMARY_FAILURE + reason, reason, response);
       }
       return response;
     };
-    return { send, session: bind };
   }
 
   private async compact(
@@ -425,7 +394,8 @@ export class ContextCompactor {
   ): Promise<AgentMessage[]> {
     const thought = background?.thought ?? this.host.getThought();
     const meter = background?.meter ?? this.host.meter;
-    const runId = background?.runId ?? this.host.getRunId();
+    const requests = background?.requests ?? this.host.getRequests();
+    const { runId } = requests;
     const { config, store, owner } = this.host;
     const use = modelUse(config, owner);
     const model = this.host.summaryBackend?.model ?? ownerModel;
@@ -458,9 +428,11 @@ export class ContextCompactor {
       const body = workingMessages.filter(message => !isRuntimeMessage(message));
       const latest = body.findLastIndex(message => message.role === 'observation');
       if (latest >= 0 && latest === body.findIndex(message => message.role !== 'system')) {
-        const state = snapshotForTail(runtime, body, budget, budget - estimatedContextTokens(body));
-        const next = [...body, runtimeMessage(runtimeUpdate(state)!)];
-        const after = estimatedContextTokens(next);
+        const bodyCost = estimatedContextTokens(body);
+        const state = snapshotForTail(runtime, body, budget, budget - bodyCost);
+        const frame = runtimeMessage(runtimeUpdate(state)!);
+        const next = [...body, frame];
+        const after = bodyCost + messageTokens(frame);
         if (after <= budget && after < estimatedContextTokens(messages)) {
           ensureCurrent(store, thought, signal);
           commitShortened();
@@ -529,15 +501,23 @@ export class ContextCompactor {
     });
     const directive: Message = { role: 'user', content: instructions, timestamp: Date.now() };
     // With room for only one summary call, spend it on the older history alone.
-    const canCheckRefusal = (config.limits.maxTurnsPerRun ?? Infinity) >= (background ? 2 : 3);
+    const reserveCall = background ? 0 : 1;
+    const plan = (messages: AgentMessage[]): SummaryRequest | undefined => {
+      const inputTokens = meter.measure(messages, route).tokens;
+      const room = window - config.limits.contextSafetyTokens - inputTokens;
+      if (room < summaryLimit) return;
+      const target = model.reasoning ? Math.max(use.limits.outputReserveTokens, outputLimit * 2) : outputLimit;
+      return { messages, inputTokens, maxTokens: Math.min(model.maxTokens, target, room) };
+    };
     const history = [system, ...pinned, ...removed, directive];
-    let request: AgentMessage[] = [system, ...pinned, ...removed, ...kept, directive];
-    const fits = (candidate: AgentMessage[]) => meter.measure(candidate, route).tokens + summaryLimit + config.limits.contextSafetyTokens <= window;
-    let includedRecentContext = !refusal && canCheckRefusal && !effectivePending && !options?.excludeRecent
-      && inlineBinaryBytes(request) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES && fits(request);
-    if (!includedRecentContext) request = history;
-    if (options?.excludeRecent && inlineBinaryBytes(request) > 0) {
-      request = foldImages(request, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
+    let request: SummaryRequest | undefined;
+    if (!refusal && requests.remaining >= reserveCall + 2 && !effectivePending && !options?.excludeRecent && kept.length) {
+      const full = [system, ...pinned, ...removed, ...kept, directive];
+      if (inlineBinaryBytes(full) <= DEFAULT_MAX_REQUEST_IMAGE_BYTES) request = plan(full);
+    }
+    let includedRecentContext = !!request;
+    if (!request && refusal !== 'history') {
+      request = plan(options?.excludeRecent ? foldImages(history, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages : history);
     }
     const deferredNames = this.host.deferredToolNames?.() ?? new Set<string>();
     const { system: nextSystem, unloaded } = background
@@ -556,54 +536,53 @@ export class ContextCompactor {
       const after = estimatedContextTokens(compacted);
       return after < before && after <= budget ? { summary, compacted, before, after } : undefined;
     };
-    let result: ReturnType<typeof replacement>; let truncated = false; let transient = false;
+    let result;
+    let truncated = false;
     let failure = 'The history to consolidate exceeds the context budget; a continuity summary cannot be generated safely.';
     let attempts = 1 + config.compaction.retries;
-    const caller = this.caller(ownerModel, signal, background);
-    const outputTokens = (candidate: AgentMessage[]) => {
-      const availableOutput = Math.max(outputLimit, window - meter.measure(candidate, route).tokens - config.limits.contextSafetyTokens);
-      return Math.min(
-        model.maxTokens,
-        model.reasoning ? Math.max(outputLimit, Math.min(Math.max(use.limits.outputReserveTokens, outputLimit * 2), availableOutput)) : outputLimit,
-      );
-    };
-    const refuse = (error: unknown) => {
-      if (!(error instanceof SummaryRequestFailure) || !error.refused) throw error;
-      refusal = includedRecentContext ? 'withRecent' : 'history';
-      this.refusedPrefix = { identity, generation: thought.generation, route, ids, scope: refusal };
-      if (includedRecentContext) {
-        // The waiting observation may be the only refused input. Check once
-        // without the retained tail, independently of ordinary retries.
-        request = history;
-        includedRecentContext = false;
-        attempts++;
-        transient = false;
-        failure = 'No room remained to summarize the older exchanges separately.';
-      } else {
-        store.log('context_summary_refused', { removedMessages: removed.length, keptMessages: kept.length });
-      }
-    };
+    const send = this.caller(ownerModel, requests, signal, background);
     for (let attempt = 0; refusal !== 'history' && !result && attempt < attempts; attempt++) {
-      if (!fits(request)) {
+      if (!request || requests.remaining <= reserveCall) {
         if (background && refusal === 'withRecent') return messages;
         break;
       }
-      if (!background && !this.host.canSummarize()) break;
       let response: AssistantMessage;
-      try { response = await caller.send(request, outputTokens(request), attempt); }
-      catch (error) { refuse(error); continue; }
-      transient = response.stopReason === 'error' || response.stopReason === 'aborted';
-      const written = transient || response.content.some(item => item.type === 'toolCall') ? '' : contentText(response.content).trim();
+      try {
+        response = await send(request, attempt);
+      } catch (error) {
+        if (!(error instanceof ModelRequestError)) throw error;
+        if (error.failure.refused) {
+          refusal = includedRecentContext ? 'withRecent' : 'history';
+          this.refusedPrefix = { identity, generation: thought.generation, route, ids, scope: refusal };
+          if (!includedRecentContext) {
+            store.log('context_summary_refused', { removedMessages: removed.length, keptMessages: kept.length });
+            break;
+          }
+          // Check the history alone once, independently of the output retry limit.
+          request = plan(history);
+          includedRecentContext = false;
+          attempts++;
+          failure = 'No room remained to summarize the older exchanges separately.';
+          continue;
+        }
+        // The SDK owns transport retries. Never send an unchanged rejected request again.
+        const { overflow } = error.failure;
+        if (!overflow || attempt + 1 >= attempts || requests.remaining <= reserveCall) throw error;
+        const folded = foldImages(includedRecentContext ? history : request.messages, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE);
+        if (!includedRecentContext && !folded.changed && !folded.media) throw error;
+        const smaller = plan(folded.messages);
+        if (!smaller || (overflow === 'payload_too_large'
+          ? serializedPayloadBytes(smaller.messages) >= serializedPayloadBytes(request.messages)
+          : smaller.inputTokens >= request.inputTokens)) throw error;
+        request = smaller;
+        includedRecentContext = false;
+        continue;
+      }
+      const written = response.content.some(item => item.type === 'toolCall') ? '' : contentText(response.content).trim();
       const text = fitLines(written, outputLimit, response.stopReason === 'stop');
       result = text ? replacement(text) : undefined;
       truncated = text !== written;
       failure = result ? '' : text ? 'The continuity summary did not reduce the context or still exceeds the budget.' : SUMMARY_FAILURE + (response.errorMessage ?? response.stopReason);
-      // The subscription transport owns its authentication retry. A stall has already spent the full idle interval.
-      if (transient && (caller.session() || response.rawStopReason === 'model_idle_timeout')) break;
-      if (!result && transient && isOverflow(response, window) && (includedRecentContext || inlineBinaryBytes(request) > 0)) {
-        const reduced = foldImages(history, this.host.imageViewer, OMITTED_PAYLOAD_TOO_LARGE).messages;
-        if (fits(reduced)) { request = reduced; includedRecentContext = false; }
-      }
     }
     if (refusal === 'history') {
       // Idle maintenance cannot spend history to make room ahead of time.
@@ -612,11 +591,10 @@ export class ContextCompactor {
       snapshotRuntime = withoutEventPreviews(snapshotRuntime!, omitted);
       kept[kept.length - 1] = runtimeMessage(runtimeUpdate(snapshotRuntime)!);
       result = replacement(REFUSED_SUMMARY);
-      if (!result) throw new SummaryRequestFailure('The refusal note does not fit the context budget.');
+      if (!result) throw new ModelRequestError('The refusal note does not fit the context budget.');
       failure = '';
       truncated = false;
-    } else if (transient) throw new SummaryRequestFailure(failure);
-    else if (!result) { result = replacement(setAsideSummary(removed, ids, outputLimit, failure, this.host.config.timeZone)); truncated = false; }
+    } else if (!result) { result = replacement(setAsideSummary(removed, ids, outputLimit, failure, this.host.config.timeZone)); truncated = false; }
     if (!result) throw new Error(failure);
     ensureCurrent(store, thought, signal);
     const record = { runId, owner, provider: model.provider, model: model.id,
@@ -643,6 +621,7 @@ export class ContextCompactor {
    */
   async recoverOverflow(params: {
     last: AssistantMessage | undefined;
+    overflow?: 'payload_too_large' | 'overflow';
     preempted: boolean;
     signal: AbortSignal;
     model: Model<any>;
@@ -655,13 +634,13 @@ export class ContextCompactor {
     if (!last || preempted || signal.aborted) return false;
     const { config, store, owner } = this.host;
     const desiredMaxOutput = Math.min(modelUse(config, owner).limits.outputReserveTokens, model.maxTokens);
-    const payloadTooLarge = isPayloadTooLarge(last);
-    const overflow = isOverflow(last, window);
+    const overflow = last.stopReason === 'error' ? params.overflow : isContextOverflow(last, window);
+    const payloadTooLarge = overflow === 'payload_too_large';
     const recoverableLength = !overflow && isRecoverableLength(last, desiredMaxOutput);
     if (!overflow && !recoverableLength) return false;
     if (overflow && last.stopReason === 'stop') {
       this.host.meter.reset();
-      store.log('context_overflow_silent', { runId: this.host.getRunId(), owner, provider: model.provider, model: model.id, inputTokens: last.usage.input + last.usage.cacheRead, contextWindow: window });
+      store.log('context_overflow_silent', { runId: this.host.getRequests().runId, owner, provider: model.provider, model: model.id, inputTokens: last.usage.input + last.usage.cacheRead, contextWindow: window });
       return false;
     }
     // Never discard or retry a turn that emitted tool calls whose outcomes may already exist (ADR-0008).
@@ -669,7 +648,7 @@ export class ContextCompactor {
     const base = current.at(-1) === last ? current.slice(0, -1) : current.slice();
     if (!base.length || base.at(-1)?.role === 'assistant' || base.every(item => item.role === 'system')) return false;
     const before = estimatedContextTokens(base);
-    const beforeBytes = serializedPayloadBytes(base);
+    const beforeBytes = payloadTooLarge ? serializedPayloadBytes(base) : 0;
     this.host.meter.reset();
     let shrunk = base;
     let foldedImages = 0;
@@ -680,25 +659,25 @@ export class ContextCompactor {
       foldedImages = folded.changed;
       foldedMedia = folded.media;
     }
-    const afterFoldBytes = serializedPayloadBytes(shrunk);
-    const binaryDropSufficient = payloadTooLarge && (foldedImages > 0 || foldedMedia > 0) && afterFoldBytes <= beforeBytes * 0.7;
+    const afterFoldBytes = foldedImages || foldedMedia ? serializedPayloadBytes(shrunk) : beforeBytes;
+    const binaryDropSufficient = payloadTooLarge && afterFoldBytes <= beforeBytes * 0.7;
     if (!binaryDropSufficient) {
       const pruned = this.prune(shrunk, Math.min(2000, Math.floor(config.compaction.keepRecentTokens / 2)), this.host.getThought());
       shrunk = pruned.messages;
       try {
         shrunk = await this.compact(pruned, this.host.runtimeContext(false), budget, model, signal, undefined, 0, { excludeRecent: payloadTooLarge });
       } catch (error) {
-        if (signal.aborted || error instanceof SummaryRequestFailure) throw error;
+        if (signal.aborted || error instanceof ModelRequestError) throw error;
         ensureCurrent(store, this.host.getThought(), signal);
       }
     }
     const after = estimatedContextTokens(shrunk);
-    const afterBytes = serializedPayloadBytes(shrunk);
+    const afterBytes = payloadTooLarge && !binaryDropSufficient ? serializedPayloadBytes(shrunk) : afterFoldBytes;
     if (after >= before && (!payloadTooLarge || afterBytes >= beforeBytes)) return false;
     applyShrunk(shrunk);
     if (!await continueRun()) return false;
     store.log('context_overflow_recovered', {
-      runId: this.host.getRunId(),
+      runId: this.host.getRequests().runId,
       owner,
       reason: payloadTooLarge ? 'payload_too_large' : overflow ? 'overflow' : 'length',
       errorMessage: last.errorMessage,
@@ -730,21 +709,22 @@ export class ContextCompactor {
     if (meter.measure(currentMessages, modelRoute(model)).tokens <= limit) return Promise.resolve();
     const original = structuredClone(currentMessages);
     const runtime = this.host.runtimeContext();
+    const controller = new AbortController();
     const job: BackgroundCompaction = {
       identity: this.host.getIdentity(),
       thought: { generation, sources: new Set(this.host.getThought().sources), triggers: new Set(), lifeOnly: false },
-      runId: crypto.randomUUID(),
-      controller: new AbortController(),
+      requests: new RunRequests(config, store, this.host.owner, crypto.randomUUID(), controller.signal),
+      controller,
       meter: new TokenMeter(structuredClone(meter.anchor)),
       original,
-      prefix: [], calls: 0,
+      prefix: [],
       promise: Promise.resolve(),
     };
     this.background = job;
     job.promise = (async () => {
       ensureCurrent(store, job.thought, job.controller.signal);
       const pruned = this.prune(original, Math.min(config.compaction.keepRecentTokens, budget), job.thought, currentMessages);
-      if (job.meter.measure(pruned.messages, modelRoute(model)).tokens <= limit) {
+      if (pruned.changed && job.meter.measure(pruned.messages, modelRoute(model)).tokens <= limit) {
         this.background = undefined;
         meter.reset();
         // Use the live, unchanged input objects so pending presentation survives a prune-only pass.

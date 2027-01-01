@@ -8,6 +8,7 @@ import type { ThoughtXray } from './brain-xray.js';
 import type { Config } from './config.js';
 import type { ContextCheckpoint } from './context.js';
 import { ambientEvent, eventChat, ownEvent, type EnvironmentEvent, type Observation } from './domain.js';
+import type { ModelRequestError } from './failure-policy.js';
 import type { ModelOwner } from './model-config.js';
 import type { Recollection } from './recall.js';
 import type { Store } from './store.js';
@@ -25,9 +26,6 @@ export class BrainRun {
 
   readonly controller = new AbortController();
   readonly seen = new Set<string>();
-  /** The tools the reply being carried out calls. */
-  batch: string[] = [];
-  batchNeedsFollowUp = false;
   /** Tool call IDs in this thought that only looked something up, and those of every other call; a thought of lookups alone leaves none of them (ADR-0024). */
   readonly lookupCalls = new Set<string>();
   readonly otherCalls = new Set<string>();
@@ -59,9 +57,7 @@ export class BrainRun {
   /** The thought as it stood after its last completed turn, which a later failed call does not undo (ADR-0024). */
   completed?: { messages: AgentMessage[]; seen: string[]; sources: string[]; pendingInputs?: number[]; compactions: number; anchor: ContextCheckpoint['anchor']; turns: number };
   lastAssistant?: AssistantMessage;
-  /** Consecutive turns in the active thought whose reply held only unnamed tool calls. */
-  invalidToolTurns = 0;
-  invalidToolError?: string;
+  requestError?: ModelRequestError;
 
   constructor(
     { config, store, owner, tools }: { config: Config; store: Store; owner: ModelOwner; tools: ToolSet },

@@ -1,8 +1,8 @@
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
-import { getCurrentSystemPrompt, getCurrentTools } from '@earendil-works/pi-ai';
+import { getCurrentSystemPrompt } from '@earendil-works/pi-ai';
 import {
   estimateTokens, IMAGE_TOKENS, messageTokens, SUMMARY_PREFIX, textTokens, textTokenWeight,
-  TokenMeter, toModelMessages, type ContextCheckpoint,
+  contextHeader, TokenMeter, type ContextCheckpoint,
 } from './context.js';
 import { readRedactionSecrets, type RedactionSecrets } from './credentials.js';
 import { isMedia, mediaTokens } from './media.js';
@@ -138,9 +138,8 @@ export function itemizeWorkingContext(
   const items: { index: number; category: Category; tokens: number | null; preview: string; format?: string }[] = [];
 
   // Pi replays additions and removals. Charging every historical header would count schemas repeatedly.
-  const transcript = toModelMessages(messages);
-  const system = getCurrentSystemPrompt(transcript);
-  const tools = getCurrentTools(transcript);
+  const header = contextHeader(messages);
+  const { system, tools } = header;
   add(costs, 'system', textTokens(system), system ? 1 : 0);
   add(costs, 'tools', estimateTokens(tools), tools.length);
 
@@ -176,7 +175,7 @@ export function itemizeWorkingContext(
   }
 
   const totalTokens = [...costs.values()].reduce((sum, cost) => sum + cost.tokens, 0);
-  const measurement = anchor && route !== undefined ? new TokenMeter(anchor).measure(messages, route)
+  const measurement = anchor && route !== undefined ? new TokenMeter(anchor).measure(messages, route, header)
     : { basis: 'estimate' as const, tokens: totalTokens, measuredTokens: 0, estimatedTokens: totalTokens };
   const categories = [...costs].map(([id, cost]) => ({
     id, category: id, label: labels[id], ...cost, ...shares(cost.tokens, totalTokens, contextBudget),

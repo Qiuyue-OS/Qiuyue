@@ -427,6 +427,24 @@ function measured(usage: Record<string, number> | undefined) {
   return usage && ['input', 'output', 'cacheRead', 'cacheWrite'].every(field => Number.isFinite(usage[field]) && usage[field]! >= 0);
 }
 
+type UsageBucket = AnalyticsUsageGroup | PurposeBreakdown | UsageSeriesPoint | ModelUsageReport['totals'];
+
+function addUsage(bucket: UsageBucket, request: TopUsageRequest) {
+  bucket.input += request.input;
+  bucket.output += request.output;
+  bucket.cacheRead += request.cacheRead;
+  bucket.cacheWrite += request.cacheWrite;
+  if ('totalTokens' in bucket) bucket.totalTokens += request.totalTokens;
+  if ('measuredCalls' in bucket) {
+    bucket.measuredCalls++;
+    if (request.reasoning !== null) bucket.reasoning = (bucket.reasoning ?? 0) + request.reasoning;
+  }
+}
+
+function withCacheRate<T extends UsageBucket>(bucket: T) {
+  bucket.cacheHitRate = cacheRate(bucket.input, bucket.cacheRead, bucket.cacheWrite);
+  return bucket;
+}
 function requestCost(item: Record<string, any>, pricing?: PricingConfig) {
   const { provider = 'unknown', model = 'unknown', usage, billingMode } = item;
   return billingMode === 'subscription'
@@ -1269,6 +1287,7 @@ export class LifeReader {
     const { pricing, timeZone = DEFAULT_TIME_ZONE } = options;
     const days = window === '30d' ? 30 : window === '7d' ? 7 : 1;
     const since = window === 'today' ? dayStartMs(now, timeZone) : now - days * 86_400_000;
+    const report = emptyUsageReport(now, since, window, pricing);
     return this.read(db => {
       // Align the drill-down with the budget day, including repeated hours at DST changes.
       const bucketKey = (at: number) => window === 'today' ? String(Math.floor((at - since) / 3_600_000))
@@ -1310,19 +1329,8 @@ export class LifeReader {
       }
 
       const groups = new Map<string, AnalyticsUsageGroup>();
-      const purposeMap = new Map<'thought' | 'review' | 'compaction', PurposeBreakdown>();
-      for (const p of ['thought', 'review', 'compaction'] as const) {
-        purposeMap.set(p, {
-          purpose: p, calls: 0, measuredCalls: 0, errors: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0,
-          reasoning: null, totalTokens: 0, cacheHitRate: null, estimatedCost: null,
-        });
-      }
-
-      const totals = {
-        calls: 0, measuredCalls: 0, success: 0, errors: 0, aborted: 0, unfinished: 0, unknownUsage: 0,
-        input: 0, output: 0, cacheRead: 0, cacheWrite: 0, reasoning: null as number | null, totalTokens: 0,
-        cacheHitRate: null as number | null, estimatedCost: null as number | null,
-      };
+      const { byPurpose, totals } = report;
+      const purposeMap = new Map(byPurpose.map(bucket => [bucket.purpose, bucket]));
       let total = 0;
       let unclassified = 0;
       let coveredCalls = 0;
@@ -1376,28 +1384,23 @@ export class LifeReader {
           continue;
         }
 
-        const input = Number(usage.input);
-        const output = Number(usage.output);
-        const cacheRead = Number(usage.cacheRead);
-        const cacheWrite = Number(usage.cacheWrite);
-        const reasoning = Number.isFinite(usage.reasoning) && usage.reasoning >= 0 ? Number(usage.reasoning) : null;
-        const reqTotal = input + output + cacheRead + cacheWrite;
-
-        group.measuredCalls++;
-        group.input += input; group.output += output; group.cacheRead += cacheRead; group.cacheWrite += cacheWrite;
-        if (reasoning !== null) group.reasoning = (group.reasoning ?? 0) + reasoning;
-
-        pBucket.measuredCalls++;
-        pBucket.input += input; pBucket.output += output; pBucket.cacheRead += cacheRead; pBucket.cacheWrite += cacheWrite;
-        pBucket.totalTokens += reqTotal;
-        if (reasoning !== null) pBucket.reasoning = (pBucket.reasoning ?? 0) + reasoning;
-
-        totals.measuredCalls++;
-        totals.input += input; totals.output += output; totals.cacheRead += cacheRead; totals.cacheWrite += cacheWrite;
-        totals.totalTokens += reqTotal;
-        if (reasoning !== null) totals.reasoning = (totals.reasoning ?? 0) + reasoning;
-
+        const { input, output, cacheRead, cacheWrite } = usage;
         const reqCost = requestCost(item, pricing);
+        const finishedAt = item.finishedAt;
+        const request: TopUsageRequest = {
+          ...billing, callId, at: callAt, owner, purpose: normPurpose, provider, model, api, status,
+          input, output, cacheRead, cacheWrite,
+          reasoning: Number.isFinite(usage.reasoning) && usage.reasoning >= 0 ? usage.reasoning : null,
+          totalTokens: input + output + cacheRead + cacheWrite,
+          cacheHitRate: cacheRate(input, cacheRead, cacheWrite),
+          estimatedCost: reqCost,
+          durationMs: startedAt !== undefined && Number.isFinite(finishedAt) && finishedAt >= startedAt ? finishedAt - startedAt : null,
+        };
+        topCandidates.push(request);
+        addUsage(group, request);
+        addUsage(pBucket, request);
+        addUsage(totals, request);
+        if (seriesBucket) addUsage(seriesBucket, request);
         if (reqCost !== null) {
           coveredCalls++;
           totalCost += reqCost;
@@ -1407,60 +1410,18 @@ export class LifeReader {
         } else {
           unpricedCalls++;
         }
-
-        if (seriesBucket) {
-          seriesBucket.input += input;
-          seriesBucket.output += output;
-          seriesBucket.cacheRead += cacheRead;
-          seriesBucket.cacheWrite += cacheWrite;
-          seriesBucket.totalTokens += reqTotal;
-        }
-
-        const finishedAt = Number.isFinite(item.finishedAt) ? Number(item.finishedAt) : undefined;
-        const durationMs = startedAt !== undefined && finishedAt !== undefined && finishedAt >= startedAt ? finishedAt - startedAt : null;
-
-        topCandidates.push({
-          ...billing,
-          callId,
-          at: callAt,
-          owner,
-          purpose: normPurpose,
-          provider,
-          model,
-          api,
-          status,
-          input,
-          output,
-          cacheRead,
-          cacheWrite,
-          reasoning,
-          totalTokens: reqTotal,
-          cacheHitRate: cacheRate(input, cacheRead, cacheWrite),
-          estimatedCost: reqCost,
-          durationMs,
-        });
       }
 
-      const modelGroups = [...groups.values()].map(g => ({
-        ...g,
-        cacheHitRate: cacheRate(g.input, g.cacheRead, g.cacheWrite),
-      })).sort((a, b) => (b.estimatedCost ?? -1) - (a.estimatedCost ?? -1) || (b.input + b.cacheRead + b.cacheWrite + b.output) - (a.input + a.cacheRead + a.cacheWrite + a.output));
-
-      const byPurpose = [...purposeMap.values()].map(p => ({
-        ...p,
-        cacheHitRate: cacheRate(p.input, p.cacheRead, p.cacheWrite),
-      }));
-
-      const series = bucketOrder.map(key => {
-        const point = buckets.get(key)!;
-        return { ...point, cacheHitRate: cacheRate(point.input, point.cacheRead, point.cacheWrite) };
-      });
+      const modelGroups = [...groups.values()].map(withCacheRate)
+        .sort((a, b) => (b.estimatedCost ?? -1) - (a.estimatedCost ?? -1) || (b.input + b.cacheRead + b.cacheWrite + b.output) - (a.input + a.cacheRead + a.cacheWrite + a.output));
+      byPurpose.forEach(withCacheRate);
+      const series = bucketOrder.map(key => withCacheRate(buckets.get(key)!));
 
       const topRequests = topCandidates
         .sort((a, b) => (b.estimatedCost ?? -1) - (a.estimatedCost ?? -1) || b.totalTokens - a.totalTokens)
         .slice(0, 15);
 
-      totals.cacheHitRate = cacheRate(totals.input, totals.cacheRead, totals.cacheWrite);
+      withCacheRate(totals);
       const roundedTotalCost = coveredCalls > 0 ? roundUsageCost(totalCost) : null;
       totals.estimatedCost = roundedTotalCost;
 
@@ -1497,21 +1458,16 @@ export class LifeReader {
       }
 
       return {
-        window,
-        since,
-        until: now,
+        ...report,
         total,
         unclassified,
-        currency: pricing?.currency ?? 'USD',
-        cost: coveredCalls > 0 ? { total: roundedTotalCost!, currency: pricing?.currency ?? 'USD', coveredCalls, unpricedCalls } : null,
-        totals,
+        cost: coveredCalls > 0 ? { total: roundedTotalCost!, currency: report.currency, coveredCalls, unpricedCalls } : null,
         modelGroups,
-        byPurpose,
         series,
         topRequests,
         cacheHealth: { overallRate: totals.cacheHitRate, recentRate, baselineRate, delta, dropWarning, reason },
       };
-    }, emptyUsageReport(now, since, window, pricing));
+    }, report);
   }
 
   listUnknownActions(query: UnknownActionQuery = {}, secrets?: readonly string[]) {
