@@ -1104,7 +1104,7 @@ test('a new database never deletes uploaded pictures, which the old one still sh
   const run = async (database: string) => {
     const opened = new Store(database);
     const registry = new AppRegistry({ appsDirectory: config.appsDirectory });
-    const restarted = new AppManager({ config: { ...config, database }, registry, host: new AppHost(), store: opened });
+    const restarted = new AppManager({ config, registry, host: new AppHost(), store: opened });
     try {
       await restarted.start();
       assert.ok(existsSync(uploaded), database);
