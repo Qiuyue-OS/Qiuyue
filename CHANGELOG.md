@@ -6,7 +6,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
-## [0.5.0] - 2027-01-01
+## [0.5.0] - 2027-01-02
 
 **This release cannot open a database from 0.4.0 or any earlier release.** The daemon refuses to start on it, and the management page shows only that error; both name its `user_version` and leave it unchanged. No conversion tool ships. Stay on 0.4.0, or start 0.5.0 with a new database, which begins with no memories, diary or chat history, and without the bookmarks and histories Apps had saved. To start over, stop Qiuyue, back up, and move the database file (`data/life.sqlite` unless `database` in `config.json` names another), with any `-wal` and `-shm` files beside it, somewhere safe before you install or start 0.5.0.
 
@@ -57,6 +57,7 @@ The rest of a 0.4.0 installation needs some manual steps too. Read [Upgrading](d
 
 ### Fixed
 
+- Updated `ws` to 8.23.4, which fixes two denial-of-service problems in its WebSocket handling.
 - Setup waits up to 30 seconds for the service to become ready. It no longer reports an unfinished start while a systemd service is still booting.
 - Under Docker, QR onboarding, **Diagnose**, **Send test message**, and DeepSeek sign-in and balance now work with the new installer and Compose file, which publish the page on the host's `127.0.0.1` only and say so with `QIUYUE_PUBLISHED_ON_LOOPBACK=1` ([conditions](docs/usage.md#features-that-need-a-local-connection)). Where they are still refused, the page says a local connection is needed instead of reporting an unknown result.
 - `restore` refuses a snapshot whose database this release cannot open, instead of replacing a working database with it.
