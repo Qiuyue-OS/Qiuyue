@@ -7,21 +7,22 @@ import { bindSubscription } from '../subscription.js';
 import { checkCredentialName, environmentCredential, type CredentialReader } from '../credentials.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { writeAtomic } from './files.js';
-import { normalizeContext } from '@earendil-works/pi-ai';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { contentText, normalizeContext } from '@earendil-works/pi-ai';
 import { Type } from 'typebox';
 import { CREDENTIAL_ENV_PATTERN } from '../app-manifest.js';
 import { appContributions } from './app-contributions.js';
 import type { Config } from '../config.js';
+import { builtinCatalog } from '../model-catalog.js';
 import { LOCAL_NO_AUTH, localModelBaseUrl } from '../model-config.js';
-import { compatKeysForApi, createModelBackend, supportedThinkingLevels, validateModelConfig, type ModelConfig } from '../model.js';
+import { compatKeysForApi, createModelBackend, supportedThinkingLevels, type ModelConfig } from '../model.js';
+import { retryAfterTime } from '../failure-policy.js';
 import { EmbeddingClient } from '../embedding.js';
 import { ChatRerankClient } from '../recall-rerank.js';
 import { createSearchReranker } from '../search-rerank.js';
 import { hash } from './files.js';
 import { subscriptionEstimate, type PricingConfig, type SubscriptionEstimate } from './workbench.js';
 import { appModelEndpoint, firstCredentialName, trimCredentialName } from './public/credential-target.js';
-import { RED_PNG_BASE64 } from '../probe.js';
+import { modelTestOptions, RED_PNG_BASE64 } from '../probe.js';
 import { scrubDiagnosticText } from './diagnostics.js';
 
 export const providerApis = ['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai', 'google-interactions'] as const;
@@ -202,7 +203,7 @@ export interface RemoteModelEntry {
 export async function remoteModelEntries(profile: ProviderProfile, request: typeof fetch, credential: CredentialReader, signal = AbortSignal.timeout(15_000)): Promise<RemoteModelEntry[]> {
   checkProfile(profile);
   if (profile.apiKeyEnv === DEEPSEEK) {
-    const builtin = builtinModels().getModels('deepseek').map(model => model.id);
+    const builtin = builtinCatalog().getModels('deepseek').map(model => model.id);
     const ids = await deepSeekCatalog(credential, request, signal, builtin);
     return ids.map(id => ({ id }));
   }
@@ -309,7 +310,6 @@ export async function testModel(
   credential: CredentialReader = environmentCredential,
   options: { requireVision?: boolean; probeImage?: boolean; pricing?: PricingConfig } = {},
 ) {
-  validateModelConfig(config);
   const { model, stream } = createModelBackend(config, credential, options);
   const started = Date.now();
   const probeTools = model.provider === 'deepseek' && model.id === 'deepseek-flash'
@@ -327,16 +327,15 @@ export async function testModel(
       parameters: Type.Object({ color: Type.String() }) }] : shouldProbeImage ? [{ name: 'probe_ok', description: 'Confirm the test.', parameters: Type.Object({}) }] : undefined,
     messages: [{ role: 'user', content: userContent, timestamp: started }],
   });
-  const reasoning = config.thinkingLevel === 'off' ? undefined : config.thinkingLevel;
   let httpStatus: number | undefined;
   let retryAt: number | undefined;
   const reply = await stream(model, context, {
-    maxTokens: Math.min(reasoning ? 4096 : 1024, model.maxTokens), reasoning,
-    signal: AbortSignal.timeout(timeoutMs), maxRetries: 0, cacheRetention: 'none',
+    ...modelTestOptions(model, 'connection', config.thinkingLevel),
+    signal: AbortSignal.timeout(timeoutMs),
     onResponse: response => {
       httpStatus = response.status;
       const retry = response.headers['retry-after'];
-      if (retry) retryAt = /^\d+$/.test(retry) ? Date.now() + Number(retry) * 1000 : Date.parse(retry);
+      if (retry) retryAt = retryAfterTime(retry, Date.now());
     },
   }).result();
   if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
@@ -350,7 +349,7 @@ export async function testModel(
       throw new Error('DeepSeek did not confirm both image input and tool calling.');
     }
   }
-  const text = probeTools ? 'OK' : reply.content.filter(block => block.type === 'text').map(block => block.text).join('').trim();
+  const text = probeTools ? 'OK' : contentText(reply.content, '').trim();
   const account = piAccount(config.apiKeyEnv);
   const billingMode = subscription(config.apiKeyEnv).billingMode ?? 'api';
   const estimate: SubscriptionEstimate | undefined = billingMode === 'subscription'
@@ -523,7 +522,7 @@ let cachedVisionProviders: Promise<CatalogVisionProvider[]> | undefined;
 /** Discover all turnkey API-key vision providers dynamically from the embedded `@earendil-works/pi-ai` catalog. */
 export function catalogVisionProviders(): Promise<CatalogVisionProvider[]> {
   cachedVisionProviders ??= (async () => {
-    const registry = builtinModels();
+    const registry = builtinCatalog();
     const featuredIndex = new Map(FEATURED_VISION_ORDER.map((id, index) => [id, index]));
     const items: CatalogVisionProvider[] = [];
     for (const provider of registry.getProviders()) {
@@ -562,7 +561,7 @@ export function catalogVisionProviders(): Promise<CatalogVisionProvider[]> {
 
 /** The models Pi already knows, for choosing one without a custom endpoint. */
 export async function catalog(provider?: string) {
-  const models = builtinModels();
+  const models = builtinCatalog();
   if (!provider) {
     return {
       providers: models.getProviders().map(item => item.id).sort(),

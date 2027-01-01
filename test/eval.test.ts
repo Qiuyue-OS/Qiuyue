@@ -200,6 +200,32 @@ test('timing out is distinct from choosing silence', async () => {
   assert.match(report.results[0]!.failure!, /timed out/);
 });
 
+test('evalModel cancels a stalled provider at the configured idle limit independently of the case deadline', async t => {
+  const cfg = evalCfg();
+  let elapsed = 0;
+  const aborted: boolean[] = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(performance, 'now', () => elapsed);
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    elapsed += 100;
+    t.mock.timers.tick(100);
+    aborted.push(init.signal!.aborted);
+    const chunk = { id: 'eval', object: 'chat.completion.chunk', model: evalTestModel.id,
+      choices: [{ index: 0, delta: { role: 'assistant', content: 'Quiet.' }, finish_reason: 'stop' }] };
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+  });
+  const options = { config: cfg, credential: () => 'private-key-marker', caseIds: ['silence_chorus'], timeoutMs: 500 };
+  cfg.limits.modelIdleTimeoutMs = 100;
+  const stalled = await evalModel(options);
+  assert.equal(stalled.ok, false);
+  assert.doesNotMatch(stalled.results[0]!.failure!, /Evaluation timed out/);
+  cfg.limits.modelIdleTimeoutMs = null;
+  assert.equal((await evalModel(options)).ok, true);
+  const expired = await evalModel({ ...options, timeoutMs: 50 });
+  assert.match(expired.results[0]!.failure!, /Evaluation timed out/);
+  assert.deepEqual(aborted, [true, false, true]);
+});
+
 test('evalModel passes all built-in main behavioral cases for a compliant model without external side effects', async () => {
   const cfg = evalCfg();
   const { backend } = fauxBackend(context => {

@@ -1236,7 +1236,10 @@ export async function evalModel(options: EvalOptions): Promise<EvalReport> {
   const credential = options.credential ?? environmentCredential;
   const timeoutMs = options.timeoutMs ?? 90_000;
   const session = bindModelSession(credential, selectedModel.apiKeyEnv);
-  const backend = options.backend ?? createModelBackend(selectedModel, credential, { subscriptionSession: session?.session, deepSeekGeneration: session?.deepSeekGeneration, piSession: session?.piSession });
+  const backend = options.backend ?? createModelBackend(selectedModel, credential, {
+    modelIdleTimeoutMs: options.config.limits.modelIdleTimeoutMs,
+    subscriptionSession: session?.session, deepSeekGeneration: session?.deepSeekGeneration, piSession: session?.piSession,
+  });
   const clean = reportSanitizer(options.config, selectedModel, credential, options.redactionSecrets);
 
   const defaultCases = role === 'review' ? builtinReviewEvalCases : builtinEvalCases;

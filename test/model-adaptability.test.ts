@@ -13,7 +13,7 @@ import {
   type AssistantMessage,
   type Message,
 } from '@earendil-works/pi-ai';
-import { builtinModels } from '@earendil-works/pi-ai/providers/all';
+import { builtinCatalog } from '../src/model-catalog.js';
 import {
   addsToolsInPlace,
   createModelBackend,
@@ -40,6 +40,7 @@ import { loadDiscordStaticCatalog } from '../packages/discord/catalog.js';
 import { makeTestAppInstance } from './helpers.js';
 import { ActionNotDispatchedError } from '../src/platform.js';
 import { probeModel } from '../src/probe.js';
+import { testModel } from '../src/webui/providers.js';
 import { config, createTools, event, fixture, qqEvent, textMsg } from './helpers.js';
 
 const baseCustom: ModelConfig = {
@@ -103,7 +104,7 @@ test('custom gateway models inherit model-intrinsic catalog metadata without lea
 });
 
 test('built-in catalog models support layered compat/header overrides and readiness warns on clamped thinkingLevel', () => {
-  const builtin = builtinModels().getModel('anthropic', 'claude-fable-5')!;
+  const builtin = builtinCatalog().getModel('anthropic', 'claude-fable-5')!;
   const overridden = resolveModel({
     provider: 'anthropic',
     id: builtin.id,
@@ -805,6 +806,88 @@ test('text-only compaction.model is accepted by readiness and summarizes a conte
   }
 });
 
+function anthropicProbeResponse(body: { model: string; tools?: { name: string }[]; messages: unknown[] }) {
+  const echo = body.tools?.[0]?.name === 'probe_echo' && !JSON.stringify(body.messages).includes('"tool_result"');
+  const events = [
+    { type: 'message_start', message: { id: 'msg_1', type: 'message', role: 'assistant', model: body.model, content: [], usage: { input_tokens: 10, output_tokens: 0 } } },
+    ...(echo ? [
+      { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'echo_1', name: 'probe_echo', input: {} } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"word":"ok","items":[{"type":"text","text":"hi"}]}' } },
+      { type: 'content_block_stop', index: 0 },
+    ] : [' O', 'K '].flatMap((text, index) => [
+      { type: 'content_block_start', index, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index, delta: { type: 'text_delta', text } },
+      { type: 'content_block_stop', index },
+    ])),
+    { type: 'message_delta', delta: { stop_reason: echo ? 'tool_use' : 'end_turn', stop_sequence: null }, usage: { output_tokens: 2 } },
+    { type: 'message_stop' },
+  ];
+  return new Response(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''), {
+    headers: { 'content-type': 'text/event-stream' },
+  });
+}
+
+test('connection and capability checks reserve room for mandatory Anthropic thinking without a user level', async t => {
+  const model: ModelConfig = { ...baseCustom, api: 'anthropic-messages', thinkingLevelMap: { off: null } };
+  const budgets: number[][] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    budgets.push([body.max_tokens, body.thinking?.budget_tokens]);
+    return anthropicProbeResponse(body);
+  });
+  const connection = await testModel(model, 5000, () => 'probe-key');
+  assert.equal(connection.text, 'OK');
+  assert.deepEqual(budgets, [[4096, 1024]]);
+  budgets.length = 0;
+
+  const report = await probeModel(model, { credential: () => 'probe-key', checkMidConvoTools: false });
+  assert.equal(report.ok, true, JSON.stringify(report.checks));
+  assert.equal(report.effectiveThinkingLevel, 'minimal');
+  assert.equal(report.checks.basic.detail, 'Replied: OK');
+  assert.equal(report.checks.compactionOff.status, 'pass');
+  for (const budget of budgets) assert.deepEqual(budget, [2048, 1024]);
+});
+
+test('probeModel does not count Pi retrying an Anthropic strict-schema 400 without strict as support', async () => {
+  for (const enabled of [true, false]) {
+    const declared: unknown[] = [];
+    const report = await probeModel({
+      ...baseCustom, api: 'anthropic-messages', reasoning: false, compat: { supportsStrictTools: enabled },
+    }, {
+      credential: () => 'probe-key', checkMidConvoTools: false,
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        const tool = body.tools?.[0];
+        if (tool?.name === 'probe_strict') {
+          declared.push(tool.strict);
+          if (tool.strict) return Response.json({
+            type: 'error', error: { type: 'invalid_request_error', message: 'The compiled grammar is too large' },
+          }, { status: 400 });
+        }
+        return anthropicProbeResponse(body);
+      },
+    });
+    assert.equal(report.ok, true, JSON.stringify(report.checks));
+    assert.equal(report.checks.strictTools.status, 'fail');
+    assert.match(report.checks.strictTools.error!, /compiled grammar is too large/);
+    assert.deepEqual(declared, enabled ? [true, undefined] : [true]);
+    assert.equal(report.suggestedCompat.supportsStrictTools, enabled ? false : undefined);
+  }
+});
+
+test('connection failures preserve fractional and dated Retry-After deadlines and omit invalid hints', async t => {
+  const now = Date.UTC(2027, 0, 1);
+  t.mock.timers.enable({ apis: ['Date'], now });
+  let hint = '';
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { message: 'slow down' } }, {
+    status: 429, headers: { 'retry-after': hint },
+  }));
+  for (const [header, retryAt] of [['1.5', now + 1500], [new Date(now + 60000).toUTCString(), now + 60000], ['invalid', undefined]] as const) {
+    hint = header;
+    await assert.rejects(testModel(baseCustom, 5000, () => 'probe-key'), { status: 429, retryAt });
+  }
+});
+
 test('probeModel diagnoses OpenAI-completions compat flags, strict schemas, consecutive users, and mid-conversation tool stripping', async () => {
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -957,43 +1040,43 @@ test('probeModel has a Responses gateway that accepts strict schemas declare str
   }
 });
 
-test('probeModel fails checks.tools if the gateway stringifies a structured array tool argument', async () => {
-  const server = createServer(async (req, res) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(Buffer.from(chunk));
-    const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-    const messages = body.messages ?? [];
-    const tools = body.tools ?? [];
-    const sse = (delta: Record<string, unknown>, finish = 'stop') => {
-      const chunk = {
-        id: 'probe-str', object: 'chat.completion.chunk', created: 1, model: body.model,
-        choices: [{ index: 0, delta, finish_reason: finish }],
-        usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
-      };
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.end(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`);
-    };
-    if (tools.some((t: any) => t.function?.name === 'probe_echo') && !messages.some((m: any) => m.role === 'tool')) {
-      return sse({ role: 'assistant', tool_calls: [{ index: 0, id: 'call_echo_1', type: 'function', function: { name: 'probe_echo', arguments: '{"word":"ok","items":"[{\\"type\\":\\"text\\",\\"text\\":\\"hi\\"}]"}' } }] }, 'tool_calls');
-    }
-    return sse({ role: 'assistant', content: 'OK' });
-  });
-  server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  const port = (server.address() as { port: number }).port;
-  try {
-    const report = await probeModel({
-      ...baseCustom,
-      id: 'stringifying-gateway-model',
-      reasoning: false,
-      baseUrl: `http://127.0.0.1:${port}/v1`,
-    }, { credential: () => 'probe-key', checkMidConvoTools: false });
+test('probeModel validates every echo before replay, including the raw array shape before Pi coercion', async () => {
+  const item = { type: 'text', text: 'hi' };
+  const valid = { name: 'probe_echo', args: { word: 'ok', items: [item] } };
+  const run = async (calls: readonly { name: string; args: object }[]) => {
+    const replayed: unknown[] = [];
+    const report = await probeModel({ ...baseCustom, reasoning: false }, {
+      credential: () => 'probe-key', checkMidConvoTools: false,
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body));
+        for (const message of body.messages) if (message.role === 'tool') replayed.push(JSON.parse(message.content));
+        const echo = body.tools?.[0]?.function.name === 'probe_echo' && !replayed.length;
+        const delta = echo ? { role: 'assistant', tool_calls: calls.map(({ name, args }, index) => ({
+          index, id: `call_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) },
+        })) } : { role: 'assistant', content: 'OK' };
+        const chunk = { id: 'probe', object: 'chat.completion.chunk', model: body.model,
+          choices: [{ index: 0, delta, finish_reason: echo ? 'tool_calls' : 'stop' }] };
+        return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } });
+      },
+    });
+    return { report, replayed };
+  };
+  for (const [calls, error] of [
+    [[{ ...valid, args: { word: 'ok', items: JSON.stringify([item]) } }], /items.*string.*instead of array/i],
+    [[valid, { ...valid, args: { word: 'ok', items: item } }], /items.*object.*instead of array/i],
+    [[valid, { ...valid, name: 'other_tool' }], /other_tool/],
+    [[valid, { ...valid, args: { items: [item] } }], /word/],
+    [[valid, { ...valid, args: { word: 'ok', items: [{ type: 'text' }] } }], /text/],
+  ] as const) {
+    const { report, replayed } = await run(calls);
     assert.equal(report.ok, false);
     assert.equal(report.checks.tools.status, 'fail');
-    assert.match(report.checks.tools.error!, /items.*string.*instead of array/i);
-  } finally {
-    server.closeAllConnections();
-    await new Promise<void>(resolve => server.close(() => resolve()));
+    assert.match(report.checks.tools.error!, error);
+    assert.deepEqual(replayed, []);
   }
+  const { report, replayed } = await run([valid, { ...valid, args: { word: 'second', items: [item] } }]);
+  assert.equal(report.ok, true, JSON.stringify(report.checks));
+  assert.deepEqual(replayed, [{ echoed: 'ok' }, { echoed: 'second' }]);
 });
 
 test('requiresThoughtSignatures: a Claude-to-Gemini-3 handoff flattens unsigned tool turns, and a fresh context still seeds earlier sends', async () => {
