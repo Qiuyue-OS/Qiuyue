@@ -77,19 +77,8 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
     notify?.();
   }
   const options = { signal: controller.signal, sensitive: true, reloadOnSignOut: false };
-  const get = path => request(path, options);
   const post = (path, body, timeout = 30_000) => request(path, { ...options, method: 'POST', timeout, body });
 
-  async function checkConfig() {
-    if (setup) {
-      const overview = await get('/api/overview');
-      if (overview.onboarding?.configExists !== false) throw changed();
-    } else {
-      const current = await get('/api/config');
-      if (!current.raw) throw Object.assign(unknown(), { status: 400 });
-      if (!configHash || current.hash !== configHash) throw changed();
-    }
-  }
   function invalidate() {
     listing++;
     publish({ version: ++nextVersion, entries: null, loading: false, listError: null });
@@ -122,10 +111,10 @@ export function createPlanSession({ configHash, secretRevision, setup = false, d
     clearTimeout(poll);
     const seq = ++read;
     try {
-      const status = await get(base + 'status');
+      const status = await request(base + 'status', options);
       if (disposed || read !== seq) return;
-      await checkConfig();
-      if (disposed || read !== seq) return;
+      // Only a profile with no configuration can report null during first setup.
+      if (setup ? status.configHash !== null : !configHash || status.configHash !== configHash) throw changed();
       if (!Array.isArray(status.accounts) || !['ok', 'signed_out', 'plan_disabled', 'reauth_required', 'revoking'].includes(status.status)) throw unknown();
       const recovery = new Map(status.accounts.filter(pending).map(a => [a.accountId, a.recovery]));
       const checking = [...recovery.keys()].filter(id => recovery.get(id) !== previousRecovery.get(id));

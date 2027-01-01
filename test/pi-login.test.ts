@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
@@ -8,10 +8,11 @@ import { Credentials, oauthProfile, redactionSecrets } from '../src/credentials.
 import { classifyError } from '../src/failure-policy.js';
 import { createModelBackend, modelReadiness, validateModelConfig } from '../src/model.js';
 import { OpenAILogins, SubscriptionChanged } from '../src/oauth-openai.js';
-import { credentialReady, readOAuth, updateOAuth } from '../src/oauth-store.js';
+import { createOAuthReader, credentialReady, readOAuth, updateOAuth } from '../src/oauth-store.js';
 import { loginPi, logoutPi, PiLogins, piStatus } from '../src/pi-login.js';
 import { bindModelSession, requireIndependentKey } from '../src/subscription.js';
 import { enableVault } from '../src/vault-management.js';
+import { vaultPath } from '../src/vault.js';
 import { config } from './helpers.js';
 
 const grok = { provider: 'xai', id: 'grok-4.7', apiKeyEnv: 'XAI_OAUTH' };
@@ -134,6 +135,54 @@ test('three Pi device flows coexist with ChatGPT; inference uses the grant, prov
   assert.equal(piStatus(file, grok.provider).status, 'signed_out');
   assert.equal(piStatus(file, kimi.provider).status, 'signed_in');
   assert.equal(piStatus(file, copilot.provider).status, 'signed_in');
+});
+
+test('first setup binds both login paths to one host and rejects a competing device grant at publication', async t => {
+  const { path, file } = profile(t);
+  const owner = oauthProfile(path);
+  const sibling = oauthProfile(path + '.other');
+  const openai = new OpenAILogins();
+  const start = await openai.start(file, 1455, '/auth/callback', {}, owner.setupId);
+  const host = new URL(start.authUrl).searchParams.get('ext_agent_host_id');
+  assert.throws(() => oauthProfile(path + '.other'), /configuration/);
+  await assert.rejects(openai.start(file, 1455, '/auth/callback', {}, sibling.setupId), /configuration/);
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    return url.pathname === '/oauth2/device/code' ? device(url.origin)
+      : Response.json({ access_token: 'private-access', refresh_token: 'private-refresh', expires_in: 3600 });
+  });
+  const login = (setupId?: string) => loginPi(file, 'xai', () => {}, AbortSignal.timeout(8000), setupId);
+  await assert.rejects(login(sibling.setupId), /Grok sign-in failed/);
+  assert.equal(piStatus(file, 'xai').status, 'signed_out');
+  assert.equal((await login(owner.setupId)).status, 'signed_in');
+  assert.equal(readOAuth(file).extAgentHostId, host);
+  assert.equal(readOAuth(file).setupId, owner.setupId);
+});
+
+test('a streaming OAuth reader follows in-place grant changes and rechecks private permissions and vault access', async t => {
+  const { path, file } = profile(t);
+  writeFileSync(path, JSON.stringify({ model: grok }));
+  await enableVault(path, 'password', 'test-vault-passphrase');
+  const publish = (generation: string) => updateOAuth(file, doc => {
+    doc.extAgentHostId = 'urn:uuid:11223344-1122-3344-8899-112233445566';
+    doc.pi = { xai: { generation } };
+  });
+  await publish('one');
+  const first = readFileSync(file);
+  await publish('two');
+  assert.equal(readFileSync(file).length, first.length);
+  const read = createOAuthReader(file);
+  assert.equal(read().pi?.xai?.generation, 'two');
+  writeFileSync(file, first);
+  assert.equal(read().pi?.xai?.generation, 'one');
+  if (process.platform !== 'win32') {
+    chmodSync(file, 0o644);
+    assert.throws(read, /private ChatGPT OAuth file/);
+    chmodSync(file, 0o600);
+  }
+  assert.equal(read().pi?.xai?.generation, 'one');
+  rmSync(vaultPath(file));
+  assert.throws(read, /private ChatGPT OAuth file/);
 });
 
 test('expired or cancelled prompts cannot affect a replacement, and no device or grant secrets enter errors', async t => {

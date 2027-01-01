@@ -3,7 +3,7 @@ import { createModels, ModelsError, type CredentialStore, type Models } from '@e
 import { builtinModels } from '@earendil-works/pi-ai/providers/all';
 import type { CredentialReader } from './credentials.js';
 import { upstreamStatus } from './failure-policy.js';
-import { readOAuth, updateOAuth } from './oauth-store.js';
+import { bindOAuthHost, readOAuth, updateOAuth } from './oauth-store.js';
 import { SubscriptionChanged } from './oauth-openai.js';
 import { piProvider, type PiAccount } from './pi-accounts.js';
 
@@ -77,10 +77,7 @@ function accountModels(file: string, id: string, generation: string | undefined,
       return updateOAuth(file, async doc => {
         const entry = doc.pi?.[key];
         if (entry?.generation !== generation) throw new Error(`${account.label} session changed.`);
-        if (login?.setupId) {
-          if (doc.extAgentHostId && doc.setupId !== login.setupId) throw new Error('Setup profile changed.');
-          doc.setupId = login.setupId;
-        }
+        if (login) bindOAuthHost(doc, login.setupId);
         // Pi includes the provider's raw response in ModelsError.message. Never
         // forward token exchange bodies to streams, diagnostics or the UI.
         const next = await change(entry?.credential).catch(error => {
@@ -93,7 +90,6 @@ function accountModels(file: string, id: string, generation: string | undefined,
         if (next === undefined) return entry?.credential;
         if (next.type !== 'oauth') throw new Error('Expected an OAuth grant.');
         if (login) options?.signal?.throwIfAborted();
-        doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
         (doc.pi ??= {})[key] = { generation: login || !entry ? randomUUID() : entry.generation, credential: next };
         return next;
       }, options?.signal);

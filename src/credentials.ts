@@ -1,10 +1,10 @@
 import { decodeSecret, encodeSecret } from './vault.js';
 import { rejectOAuthPath } from './credential-guard.js';
 import { GRANT, changed, deepSeekReserved, deepSeekStore, registerDeepSeek, validGrant, type DeepSeekProfile, type DeepSeekGrant } from './deepseek-store.js';
-import { CHATGPT, oauthFile, oauthSecrets, readOAuth, withCredentialLock } from './oauth-store.js';
+import { CHATGPT, oauthFile, oauthSecrets, oauthStatus, withCredentialLock } from './oauth-store.js';
 import { piAccount } from './pi-accounts.js';
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readFileSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, statSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { writePrivate } from './platform-io.js';
 import { CREDENTIAL_ENV_PATTERN } from './app-manifest.js';
@@ -29,7 +29,12 @@ export type CredentialPaths = { file: string; configPath?: string };
 type Change = { name: string; at: number; action: 'set' | 'disable' | 'remove' | 'migrate'; removed?: true };
 type SavedCredentials = { version: 1; credentials: Record<string, string | null>; changes: Change[] };
 export class CredentialConflictError extends Error {}
-const readText = (path: string) => (existsSync(path) ? readFileSync(path, 'utf8') : '');
+const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+
+function readText(path: string) {
+  try { return readFileSync(path, 'utf8'); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+}
 
 /** Core non-app configuration credential fields (section, property). */
 export const coreCredentialFields = [
@@ -46,32 +51,30 @@ export function checkCredentialName(name: string) {
 
 export function credentialPaths(configPath: string, file: unknown = 'credentials.json'): CredentialPaths {
   if (typeof file !== 'string' || !file.trim()) throw new Error('credentialsFile must be a non-empty file path.');
-  const base = dirname(resolve(configPath));
-  const paths = { file: resolve(base, file), configPath: resolve(configPath) };
+  const path = resolve(configPath);
+  const paths = { file: resolve(dirname(path), file), configPath: path };
   rejectOAuthPath(paths.file);
-  rejectOAuthPath(resolve(configPath));
-  if (resolve(configPath) === paths.file) throw new Error('credentialsFile must be separate from config.json.');
+  rejectOAuthPath(path);
+  if (path === paths.file) throw new Error('credentialsFile must be separate from config.json.');
   return paths;
 }
 
 /** An unconfigured installation may create its own registration. A missing,
  * previously configured file must never silently select a sibling's login. */
-export function oauthProfile(path: string, requireConfig = false): { file: string; setupId?: string } {
+export function oauthProfile(path: string, requireConfig = false) {
   rejectOAuthPath(path);
   if (!lstatSync(path, { throwIfNoEntry: false })) {
     if (requireConfig) throw new Error('Restore the configuration before managing account sign-in.');
     const file = oauthFile(credentialPaths(path).file);
-    const setupId = createHash('sha256').update(resolve(path)).digest('hex');
-    if (lstatSync(file, { throwIfNoEntry: false }) && readOAuth(file).setupId !== setupId) {
-      throw new Error('Restore the configuration before selecting an account.');
-    }
-    return { file, setupId };
+    const setupId = digest(resolve(path));
+    // Report only the registration whose setup binding we just verified.
+    return { file, setupId, configHash: null, setupStatus: oauthStatus(file, setupId) };
   }
   // A dangling symlink or a failed read after lstat is never first setup.
-  let raw;
-  try { raw = JSON.parse(readFileSync(path, 'utf8')); } catch { /* no JSON excerpts */ }
+  let raw, text = '';
+  try { text = readFileSync(path, 'utf8'); raw = JSON.parse(text); } catch { /* no JSON excerpts */ }
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Repair the configuration before managing account sign-in.');
-  return { file: oauthFile(credentialPaths(path, raw.credentialsFile).file) };
+  return { file: oauthFile(credentialPaths(path, raw.credentialsFile).file), configHash: digest(text) };
 }
 
 export function parseCredentials(text: string, file?: string) {
@@ -121,31 +124,36 @@ export function parseCredentials(text: string, file?: string) {
   }
 }
 
+interface CredentialSnapshot {
+  fileText?: string;
+  revision: string;
+  saved: SavedCredentials;
+  // Outside the v1 credentials map so even pre-OAuth readers cannot export it as a key.
+  grant?: DeepSeekGrant;
+}
+
+function credentialSnapshot(file: string, fileText: string | undefined): CredentialSnapshot {
+  const text = decodeSecret(file, 'credentials', fileText ?? '');
+  if (!text && fileText !== undefined) throw new Error(`The credential file is empty: ${file}.`);
+  const revision = digest(fileText ?? '');
+  return text ? { fileText, revision, ...parseCredentials(text, file) }
+    : { revision, saved: { version: 1, credentials: {}, changes: [] } };
+}
+
 /** One immutable view of credentials. Only names, sources and masked values leave the management API. */
 export class Credentials {
   #environment: NodeJS.ProcessEnv;
-  #saved: SavedCredentials;
-  // Outside the v1 credentials map so even pre-OAuth readers cannot export it as a key.
-  #grant?: DeepSeekGrant;
-  #fileText: string;
+  #snapshot: CredentialSnapshot;
   readonly revision: string;
   constructor(readonly paths: CredentialPaths, environment: NodeJS.ProcessEnv = process.env) {
     rejectOAuthPath(paths.file);
     Object.defineProperty(this.get, 'oauthFile', { value: oauthFile(paths.file) });
     this.#environment = { ...environment };
-    this.#fileText = readText(paths.file);
-    this.#saved = { version: 1, credentials: {}, changes: [] };
-    const text = decodeSecret(paths.file, 'credentials', this.#fileText);
-    if (text) {
-      const { saved, grant } = parseCredentials(text, paths.file);
-      this.#saved = saved;
-      this.#grant = grant;
-    } else if (existsSync(paths.file)) {
-      throw new Error(`The credential file is empty: ${paths.file}.`);
-    }
-    this.revision = createHash('sha256').update(this.#fileText).digest('hex');
-    // Re-read persisted bytes at delivery boundaries without reconstructing the environment per SSE event.
-    let latest: Credentials = this;
+    this.#snapshot = credentialSnapshot(paths.file, readText(paths.file));
+    this.revision = this.#snapshot.revision;
+    // The startup snapshot stays immutable. Live account reads use the exact
+    // bytes checked at the delivery boundary, including after a replacement.
+    let latest = this.#snapshot;
     let profileText: string | undefined;
     let profile: DeepSeekProfile | undefined;
     registerDeepSeek(this.get, keyName => {
@@ -160,56 +168,60 @@ export class Credentials {
             const database = resolve(dirname(configPath), raw.database ?? 'data/life.sqlite');
             const socket = resolve(dirname(configPath), raw.socket ?? 'data/control.sock');
             if (profile && (profile.database !== database || profile.socket !== socket)) throw changed();
-            profile = { configPath, database, socket, file: resolve(paths.file), configHash: createHash('sha256').update(text).digest('hex') };
+            profile = { configPath, database, socket, file: resolve(paths.file), configHash: digest(text) };
             profileText = text;
           }
         } catch { throw changed(); }
       }
-      if (readText(paths.file) !== latest.#fileText) latest = new Credentials(paths, this.#environment);
+      const text = readText(paths.file);
+      if (text !== latest.fileText) latest = credentialSnapshot(paths.file, text);
       const current = latest;
       return {
-        file: paths.file, profile, grant: current.#grant, revision: current.revision, key: current.get(keyName),
+        file: paths.file, profile, grant: current.grant, revision: current.revision, key: this.value(keyName, current.saved),
         save: (grant, beforeWrite) => {
           if (!validGrant(grant)) throw new Error('Invalid DeepSeek credential.');
-          current.write(current.revision, current.#saved.credentials, current.#saved.changes, grant, beforeWrite);
+          this.write(current, current.revision, current.saved.credentials, current.saved.changes, grant, beforeWrite);
         },
       };
     });
   }
 
-  private source(name: string): 'environment' | 'file' | 'missing' {
+  private source(name: string, saved = this.#snapshot.saved): 'environment' | 'file' | 'missing' {
     if (Object.hasOwn(this.#environment, name) && this.#environment[name] !== undefined) return 'environment';
-    if (Object.hasOwn(this.#saved.credentials, name)) return 'file';
+    if (Object.hasOwn(saved.credentials, name)) return 'file';
     return 'missing';
   }
 
-  readonly get: CredentialReader = name => {
+  private value(name: string, saved: SavedCredentials) {
     if (reservedAccount(name)) return;
-    switch (this.source(name)) {
+    switch (this.source(name, saved)) {
       case 'environment':
         return this.#environment[name] || undefined;
       case 'file':
-        return this.#saved.credentials[name] || undefined;
+        return saved.credentials[name] || undefined;
       default:
         return undefined;
     }
-  };
+  }
+
+  readonly get: CredentialReader = name => this.value(name, this.#snapshot.saved);
 
   /** For in-process redaction only. Environment overrides (even empty ones)
    * do not remove saved values from older records or pasted text. */
   valuesForRedaction(names: Iterable<string>) {
-    const values = new Set(Object.values(this.#saved.credentials).filter((value): value is string => Boolean(value)));
-    for (const name of new Set([...names, ...Object.keys(this.#saved.credentials)])) {
+    const { saved, grant } = this.#snapshot;
+    const values = new Set(Object.values(saved.credentials).filter((value): value is string => Boolean(value)));
+    for (const name of new Set([...names, ...Object.keys(saved.credentials)])) {
       const value = this.get(name);
       if (value) values.add(value);
     }
-    if (this.#grant?.token) values.add(this.#grant.token);
+    if (grant?.token) values.add(grant.token);
     for (const token of oauthSecrets(this.get.oauthFile)) values.add(token);
     return values;
   }
 
   list(names: string[] = []) {
-    const all = new Set([...names, ...Object.keys(this.#saved.credentials)]);
+    const all = new Set([...names, ...Object.keys(this.#snapshot.saved.credentials)]);
     return [...all].filter(name => !reservedAccount(name)).sort().map(name => {
       const value = this.get(name);
       const source = this.source(name);
@@ -223,10 +235,11 @@ export class Credentials {
     });
   }
 
-  private write(revision: string, credentials: SavedCredentials['credentials'], history: Change[], grant = this.#grant, beforeWrite?: () => void) {
+  private write(current: CredentialSnapshot, revision: string, credentials: SavedCredentials['credentials'], history: Change[],
+    grant = current.grant, beforeWrite?: () => void) {
     const text = JSON.stringify({ version: 1, credentials, changes: history, [GRANT]: grant }, null, 2) + '\n';
     const written = withCredentialLock(this.paths.file, () => {
-      if (revision !== this.revision || readText(this.paths.file) !== this.#fileText) {
+      if (revision !== current.revision || readText(this.paths.file) !== current.fileText) {
         throw new CredentialConflictError('Credentials changed since this page loaded. Reload before saving.');
       }
       beforeWrite?.();
@@ -235,7 +248,7 @@ export class Credentials {
       return encoded;
     });
     // A caller compensating a later config failure must compare against our own write.
-    return createHash('sha256').update(written).digest('hex');
+    return digest(written);
   }
 
   /** Null records an explicit operator decision to disable a file credential. */
@@ -250,9 +263,10 @@ export class Credentials {
     if (value !== null && (typeof value !== 'string' || !value || /[\r\n\0]/.test(value))) {
       throw new Error('A credential must be a non-empty single line.');
     }
-    const credentials = { ...this.#saved.credentials, [name]: value };
+    const { saved } = this.#snapshot;
+    const credentials = { ...saved.credentials, [name]: value };
     const change: Change = { name, at: Date.now(), action: value === null ? 'disable' : 'set' };
-    return this.write(revision, credentials, [...this.#saved.changes, change].slice(-100));
+    return this.write(this.#snapshot, revision, credentials, [...saved.changes, change].slice(-100));
   }
 
   /** Remove a stored entry (such as a disabled or unused key) from the credential file. */
@@ -263,13 +277,14 @@ export class Credentials {
     if (this.source(name) === 'environment') {
       throw new Error(`${name} is managed by the external environment; change it there and restart.`);
     }
-    if (!Object.hasOwn(this.#saved.credentials, name)) {
+    const { saved } = this.#snapshot;
+    if (!Object.hasOwn(saved.credentials, name)) {
       throw new Error(`${name} is not stored in the credential file.`);
     }
-    const credentials = { ...this.#saved.credentials };
+    const credentials = { ...saved.credentials };
     delete credentials[name];
     const change: Change = { name, at: Date.now(), action: 'remove' };
-    this.write(revision, credentials, [...this.#saved.changes, change].slice(-100));
+    this.write(this.#snapshot, revision, credentials, [...saved.changes, change].slice(-100));
   }
 }
 
@@ -391,12 +406,11 @@ export function createRedactionSecretSource(readConfig: () => CredentialConfigSh
       config = current;
     }
     for (const name of redactionNames(current, registry)) names.add(name);
-    if (loaded) remember(loaded);
-    else {
+    if (!loaded) {
       try {
         const info = statSync(paths.file, { bigint: true, throwIfNoEntry: false });
         const next = info && `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
-        if (next && next !== stamp) remember(new Credentials(paths));
+        if (next && next !== stamp) loaded = new Credentials(paths);
         stamp = next;
       } catch {
         // A missing or partially edited file must not disable the running
@@ -404,9 +418,10 @@ export function createRedactionSecretSource(readConfig: () => CredentialConfigSh
         stamp = undefined;
       }
     }
-    // Publishing a checkpoint and then a verified grant can reuse both the
-    // original inode and its timestamps. Observe the current private contents.
-    if (existsSync(oauthPath)) for (const token of oauthSecrets(oauthPath)) known.add(token);
+    if (loaded) remember(loaded);
+    // A checkpoint and a verified grant can reuse the same inode and timestamps.
+    // Always observe the private contents, once via remember or directly.
+    if (loaded?.get.oauthFile !== oauthPath) for (const token of oauthSecrets(oauthPath)) known.add(token);
     for (const name of names) {
       const value = environmentCredential(name);
       if (typeof value === 'string' && value) known.add(value);

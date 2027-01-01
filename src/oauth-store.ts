@@ -1,4 +1,4 @@
-import { decodeSecret, encodeSecret } from './vault.js';
+import { createSecretReader, decodeSecret, encodeSecret } from './vault.js';
 import { DEEPSEEK, deepSeekStore } from './deepseek-store.js';
 import { ISSUER, revokeSession } from './oauth-identity.js';
 import { piAccount, validatePiGrants, type PiGrants } from './pi-accounts.js';
@@ -19,9 +19,9 @@ export const REAUTH = 'Sign in again with ChatGPT using qiuyue auth openai login
 
 export type CallbackPath = '/auth/openai/callback' | '/auth/callback';
 export const issuedClient = (v: unknown): v is string => typeof v === 'string' && /^oaiapp_[\w-]{1,240}$/.test(v);
-/** Only the private store retains these fields while a rotated identity is unverified. */
-export interface PendingRefresh {
-  idToken: string;
+export const validToken = (v: unknown): v is string => typeof v === 'string' && !!v && !/[\s\0]/.test(v);
+
+export interface AccessGrant {
   accessToken?: string;
   expiresAt?: number;
   earliestRefreshAt?: number;
@@ -29,7 +29,12 @@ export interface PendingRefresh {
   scopes: string[];
 }
 
-export interface Account {
+/** The replacement refresh token stays on the account for best-effort logout. */
+export interface PendingRefresh extends AccessGrant {
+  idToken: string;
+}
+
+export interface Account extends AccessGrant {
   accountId: string;
   provider: 'openai';
   billingMode: 'subscription';
@@ -39,23 +44,18 @@ export interface Account {
   issuer?: string;
   subject?: string;
   nonce?: string;
-  accessToken?: string;
   refreshToken?: string;
   pendingRefresh?: PendingRefresh;
   refreshUnknown?: true;
-  expiresAt?: number;
-  earliestRefreshAt?: number;
-  scopes: string[];
   accountLabel?: string;
   plan?: string;
-  updatedAt: number;
   status: 'ok' | 'plan_disabled' | 'reauth_required' | 'signed_out' | 'revoking';
   quotaUntil?: number;
   backoffUntil?: number;
   rateLimitUntil?: number;
 }
 
-interface Document {
+export interface OAuthDocument {
   version: 2;
   accounts: { [ACCOUNT]?: Account };
   saved: Account[];
@@ -67,20 +67,37 @@ interface Document {
   retry?: { clientId: string; callbackPath: CallbackPath };
 }
 
-export function registrations(doc: Document) {
+export function registrations(doc: OAuthDocument) {
   const active = doc.accounts[ACCOUNT];
   return active ? [active, ...doc.saved] : doc.saved;
 }
 
-export function clearTokens(a: Account, status: 'reauth_required' | 'signed_out') {
-  a.status = status;
+function assertSetup(doc: OAuthDocument, setupId: string) {
+  if (doc.extAgentHostId && doc.setupId !== setupId) throw new Error('Restore the configuration before selecting an account.');
+}
+
+/** Bind at publication under the writer lock, not just when the login started. */
+export function bindOAuthHost(doc: OAuthDocument, setupId?: string) {
+  if (setupId) {
+    assertSetup(doc, setupId);
+    doc.setupId = setupId;
+  }
+  return doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
+}
+
+export function clearAccess(a: Account) {
   a.scopes = [];
   delete a.accessToken;
+  delete a.expiresAt;
+  delete a.earliestRefreshAt;
+}
+
+export function clearTokens(a: Account, status: 'reauth_required' | 'signed_out') {
+  a.status = status;
+  clearAccess(a);
   delete a.refreshToken;
   delete a.pendingRefresh;
   delete a.refreshUnknown;
-  delete a.expiresAt;
-  delete a.earliestRefreshAt;
   delete a.nonce;
   delete a.quotaUntil;
   delete a.backoffUntil;
@@ -145,9 +162,8 @@ export function oauthFile(credentialsFile: string) {
 
 const hostId = (s: unknown) => typeof s === 'string' && /^urn:uuid:[a-f0-9-]{36}$/i.test(s);
 const validPath = (s: unknown) => s === '/auth/openai/callback' || s === '/auth/callback';
-const nonempty = (s: unknown): s is string => typeof s === 'string' && !!s && !/[\s\0]/.test(s);
 
-function parseDocument(doc: any): Document {
+function parseDocument(doc: any): OAuthDocument {
   if (doc?.pi !== undefined) validatePiGrants(doc.pi);
   if (!doc?.accounts || typeof doc.accounts !== 'object' || Array.isArray(doc.accounts)
     || Object.keys(doc.accounts).some(k => k !== ACCOUNT)
@@ -155,32 +171,32 @@ function parseDocument(doc: any): Document {
   const a = doc.accounts[ACCOUNT];
   if (doc.setupId !== undefined && (typeof doc.setupId !== 'string' || !/^[a-f0-9]{64}$/.test(doc.setupId))) throw new Error();
   if ((ACCOUNT in doc.accounts && !a) || doc.version !== 2 || !Array.isArray(doc.saved) || !hostId(doc.extAgentHostId)
-    || (doc.generation !== undefined && !nonempty(doc.generation))
+    || (doc.generation !== undefined && !validToken(doc.generation))
     || (doc.retry !== undefined && (!issuedClient(doc.retry?.clientId) || !validPath(doc.retry.callbackPath)))) throw new Error();
   const ids = new Set(), clients = new Set();
   for (const account of registrations(doc)) {
     if (!account || account.provider !== 'openai' || account.billingMode !== 'subscription'
-      || !issuedClient(account.clientId) || !nonempty(account.accountId)
+      || !issuedClient(account.clientId) || !validToken(account.accountId)
       || ids.has(account.accountId) || clients.has(account.clientId)
       || account.extAgentHostId !== doc.extAgentHostId || !validPath(account.callbackPath)
       || !['ok', 'plan_disabled', 'reauth_required', 'signed_out', 'revoking'].includes(account.status)
-      || !Array.isArray(account.scopes) || !account.scopes.every(nonempty)
-      || [account.accessToken, account.refreshToken].some(v => v !== undefined && !nonempty(v))
+      || !Array.isArray(account.scopes) || !account.scopes.every(validToken)
+      || [account.accessToken, account.refreshToken].some(v => v !== undefined && !validToken(v))
       || [account.expiresAt, account.earliestRefreshAt, account.quotaUntil, account.backoffUntil, account.rateLimitUntil]
         .some(v => v !== undefined && !Number.isFinite(v))
       || [account.accountLabel, account.plan, account.subject].some(v => v !== undefined && typeof v !== 'string')
       || (['ok', 'plan_disabled'].includes(account.status)
-        && (!doc.generation || account.issuer !== ISSUER || !account.subject?.trim() || !nonempty(account.nonce)))
+        && (!doc.generation || account.issuer !== ISSUER || !account.subject?.trim() || !validToken(account.nonce)))
       || (account.status === 'ok' && (!account.scopes.includes(DIRECT_SCOPE)
         || !account.accessToken || !account.refreshToken || !account.expiresAt))) throw new Error();
     const pending = account.pendingRefresh;
     if ((account.refreshUnknown !== undefined && account.refreshUnknown !== true)
       || ((pending !== undefined || account.refreshUnknown) && (account.accessToken !== undefined
         || !['reauth_required', 'revoking'].includes(account.status)))
-      || (pending !== undefined && (account.refreshUnknown || !nonempty(pending?.idToken) || !nonempty(account.nonce)
-        || !nonempty(account.refreshToken) || account.issuer !== ISSUER || !account.subject || !Array.isArray(pending.scopes) || !pending.scopes.every(nonempty)
+      || (pending !== undefined && (account.refreshUnknown || !validToken(pending?.idToken) || !validToken(account.nonce)
+        || !validToken(account.refreshToken) || account.issuer !== ISSUER || !account.subject || !Array.isArray(pending.scopes) || !pending.scopes.every(validToken)
         || !Number.isFinite(pending.updatedAt) || (pending.earliestRefreshAt !== undefined && !Number.isFinite(pending.earliestRefreshAt))
-        || (pending.scopes.includes(DIRECT_SCOPE) && (!nonempty(pending.accessToken) || !Number.isFinite(pending.expiresAt)))))) throw new Error();
+        || (pending.scopes.includes(DIRECT_SCOPE) && (!validToken(pending.accessToken) || !Number.isFinite(pending.expiresAt)))))) throw new Error();
     ids.add(account.accountId);
     clients.add(account.clientId);
   }
@@ -188,20 +204,30 @@ function parseDocument(doc: any): Document {
   return doc;
 }
 
-export function validateOAuthText(text: string): Document {
+export function validateOAuthText(text: string): OAuthDocument {
   try { return parseDocument(JSON.parse(text)); }
   catch { throw new Error('Invalid private ChatGPT OAuth document.'); }
 }
 
-export function readOAuth(file: string): Document {
+function readPrivateOAuth(file: string, read?: () => OAuthDocument): OAuthDocument {
   try {
     const stat = lstatSync(file, { throwIfNoEntry: false });
     if (!stat) return { version: 2, accounts: {}, saved: [] };
     if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) throw new Error();
-    return validateOAuthText(decodeSecret(file, 'oauth', readFileSync(file, 'utf8')));
+    return read ? read() : validateOAuthText(decodeSecret(file, 'oauth', readFileSync(file, 'utf8')));
   } catch {
     throw new Error('Cannot read the private ChatGPT OAuth file. Check the file and owner-only permissions.');
   }
+}
+
+export function readOAuth(file: string) {
+  return readPrivateOAuth(file);
+}
+
+/** One response stream may check the same registration on every delivery. */
+export function createOAuthReader(file: string) {
+  const read = createSecretReader(file, 'oauth', validateOAuthText);
+  return () => readPrivateOAuth(file, read);
 }
 
 /** Only remove a private staged publication whose embedded write ID matches
@@ -231,17 +257,18 @@ function cleanStaged(file: string, host: string | undefined) {
   }
 }
 
-export function updateOAuth<T>(file: string, change: (doc: Document, checkpoint: () => void) => T | Promise<T>, signal?: AbortSignal) {
+export function updateOAuth<T>(file: string, change: (doc: OAuthDocument, checkpoint: () => void) => T | Promise<T>, signal?: AbortSignal) {
   return withFileLock(file + '.lock', async assertOwner => {
     const doc = readOAuth(file);
     cleanStaged(file, doc.extAgentHostId);
     let original = JSON.stringify(doc);
     const checkpoint = () => {
-      if (original === JSON.stringify(doc)) return;
+      const next = JSON.stringify(doc);
+      if (original === next) return;
       assertOwner();
       parseDocument(doc);
       writePrivate(file, writeId => encodeSecret(file, 'oauth', JSON.stringify({ ...doc, writeId }, null, 2) + '\n'));
-      original = JSON.stringify(doc);
+      original = next;
     };
     const result = await change(doc, checkpoint);
     checkpoint();
@@ -269,8 +296,9 @@ function recovery(a?: Account) {
   if (a.refreshUnknown) return 'refresh_unknown' as const;
 }
 
-export function oauthStatus(file: string) {
-  const doc = readOAuth(file);
+export function oauthStatus(source: string | OAuthDocument, setupId?: string) {
+  const doc = typeof source === 'string' ? readOAuth(source) : source;
+  if (setupId) assertSetup(doc, setupId);
   const account = doc.accounts[ACCOUNT];
   return {
     billingMode: 'subscription' as const, status: account?.status ?? 'signed_out',
@@ -286,30 +314,30 @@ export function oauthStatus(file: string) {
 }
 
 export async function logout(file: string, accountId?: string) {
-  const revocation = await updateOAuth(file, async (doc, checkpoint) => {
+  return updateOAuth(file, async (doc, checkpoint) => {
     const account = accountId === undefined ? doc.accounts[ACCOUNT] : registrations(doc).find(a => a.accountId === accountId);
     if (accountId !== undefined && !account) throw new Error('Unknown ChatGPT account.');
-    doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
+    bindOAuthHost(doc);
     doc.logoutRevision = randomUUID();
     if (account === doc.accounts[ACCOUNT]) doc.generation = randomUUID();
-    if (!account) return 'not_needed';
-    const refresh = account.refreshToken;
-    // Publish the invalidation before waiting on discovery or revocation.
-    // A process interrupted here can resume logout but cannot send any requests.
-    account.status = 'revoking';
-    checkpoint();
-    // HTTP 200 also acknowledges an already invalid token. It cannot prove
-    // revocation of a replacement whose response was lost.
-    const unknown = account.refreshUnknown;
-    const confirmed = refresh && await revokeSession(account.clientId, refresh);
-    clearTokens(account, 'signed_out');
-    if (unknown) return 'unconfirmed';
-    return !refresh ? 'not_needed' : confirmed ? 'confirmed' : 'unconfirmed';
+    let revocation: 'confirmed' | 'unconfirmed' | 'not_needed' = 'not_needed';
+    if (account) {
+      const refresh = account.refreshToken;
+      // Publish the invalidation before waiting on discovery or revocation.
+      // A process interrupted here can resume logout but cannot send any requests.
+      account.status = 'revoking';
+      checkpoint();
+      // HTTP 200 cannot prove revocation of a replacement whose response was lost.
+      const confirmed = refresh && await revokeSession(account.clientId, refresh);
+      if (account.refreshUnknown) revocation = 'unconfirmed';
+      else if (refresh) revocation = confirmed ? 'confirmed' : 'unconfirmed';
+      clearTokens(account, 'signed_out');
+    }
+    return {
+      ...oauthStatus(doc), revocation, loggedOutAccountId: accountId,
+      ...(revocation === 'unconfirmed' ? { warning: 'Remote revocation was not confirmed. Disconnect the app in ChatGPT Settings.' } : {}),
+    };
   });
-  return {
-    ...oauthStatus(file), revocation, loggedOutAccountId: accountId,
-    ...(revocation === 'unconfirmed' ? { warning: 'Remote revocation was not confirmed. Disconnect the app in ChatGPT Settings.' } : {}),
-  };
 }
 
 export function credentialReady(name: string, credential: CredentialReader, modelId?: string) {
@@ -325,7 +353,7 @@ export function credentialReady(name: string, credential: CredentialReader, mode
   if (name === DEEPSEEK) {
     try { return deepSeekStore(credential).grant?.status === 'ok'; } catch { return false; }
   }
-  return name === CHATGPT ? !!credential.oauthFile && oauthStatus(credential.oauthFile).status === 'ok' : !!credential(name);
+  return name === CHATGPT ? !!credential.oauthFile && readOAuth(credential.oauthFile).accounts[ACCOUNT]?.status === 'ok' : !!credential(name);
 }
 
 export function subscription(name?: string) {
@@ -335,7 +363,7 @@ export function subscription(name?: string) {
 export function oauthSecrets(file?: string) {
   if (file) try {
     const doc = readOAuth(file);
-    const values = registrations(doc).flatMap(a => [a.accessToken, a.refreshToken, a.pendingRefresh?.idToken, a.pendingRefresh?.accessToken].filter(nonempty));
+    const values = registrations(doc).flatMap(a => [a.accessToken, a.refreshToken, a.pendingRefresh?.idToken, a.pendingRefresh?.accessToken].filter(validToken));
     for (const { credential } of Object.values(doc.pi ?? {})) {
       if (credential) values.push(credential.access, credential.refresh);
     }

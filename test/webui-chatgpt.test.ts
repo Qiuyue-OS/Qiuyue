@@ -1,5 +1,11 @@
 import { deferred } from './helpers.js';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { get as httpGet } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { text as responseText } from 'node:stream/consumers';
+import { deferCleanup } from './cleanup.js';
+import { startTestWebUi } from './webui-server.js';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { LifeReader } from '../src/webui/reader.js';
@@ -45,19 +51,27 @@ const paste = () => login().redirectUri + '?state=fixture-state&code=fixture-cod
 const sensitive = /fixture-(state|session|code|key)|accounts\/authorize|auth\/openai\/callback|unsafe-echo/;
 const error = (status: number) => Object.assign(new Error('unsafe-echo'), { status });
 type Handler = (path: string, body?: any) => any;
+interface PlanFixtureStatus {
+  status: string;
+  accounts: { accountId: string; status: string }[];
+  registrationPending?: boolean;
+  expiresAt?: number;
+  quotaExceeded?: boolean;
+  retryAt?: number;
+}
 function fixture(t: TestContext, setup = false) {
   const pending = new Map<string, Handler>();
   const calls: string[] = [];
   const bodies = new Map<string, any>();
-  const state: any = { status: signed(), opens: 0, hash: 'h' };
+  const state: { status: PlanFixtureStatus; opens: number; hash?: string | null } = {
+    status: signed(), opens: 0, hash: setup ? null : 'h',
+  };
   const request = async (path: string, options: any) => {
     calls.push(path);
     if (options.body) bodies.set(path, options.body);
     if (pending.has(path)) return pending.get(path)!(path, options.body);
     switch (path) {
-      case '/api/config': return { raw: {}, hash: state.hash };
-      case '/api/overview': return { onboarding: { configExists: false } };
-      case statusPath: return structuredClone(state.status);
+      case statusPath: return { ...structuredClone(state.status), configHash: state.hash };
       case root + 'start': return login();
       case directory: return listed;
       default: throw error(400);
@@ -174,7 +188,7 @@ test('manual completion races automatic callbacks safely and never replays an am
 test('initial setup signs out an explicit inactive ID and keeps an unconfirmed warning with active A', async t => {
   const { session, state, pending, bodies, view, count } = fixture(t, true);
   pending.set(root + 'logout', () => {
-    state.status.accounts[1].status = 'signed_out';
+    state.status.accounts[1]!.status = 'signed_out';
     return { ...state.status, loggedOutAccountId: 'b', revocation: 'unconfirmed' };
   });
   await session.refresh();
@@ -184,7 +198,7 @@ test('initial setup signs out an explicit inactive ID and keeps an unconfirmed w
   assert.equal(view.status.accountId, 'a');
   await session.operate('logout', {});
   assert.equal(count(root + 'logout'), 1);
-  state.status.accounts[1].status = 'revoking';
+  state.status.accounts[1]!.status = 'revoking';
   await session.refresh();
   await session.operate('start', { accountId: 'b' });
   assert.equal(count(root + 'start'), 0);
@@ -225,6 +239,66 @@ for (const recovery of ['verification_pending', 'refresh_unknown']) {
     assert.doesNotMatch(JSON.stringify(view), sensitive);
   });
 }
+
+test('operator status reports the selected config revision, never its contents or setup identity', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'qiuyue-chatgpt-status-'));
+  deferCleanup(t, () => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'config.json');
+  const { server } = await startTestWebUi(t, path, 'operator');
+  const base = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  // Do not leave a pooled HTTP client running across tests with virtual clocks.
+  const get = async (route: string, operator = true) => {
+    const headers = operator ? { authorization: 'Bearer operator' } : {};
+    const [response] = await once(httpGet(base + route, { headers, agent: false }), 'response');
+    return { status: response.statusCode, cache: response.headers['cache-control'], body: await responseText(response) };
+  };
+  assert.equal((await get(statusPath, false)).status, 401);
+  const setup = JSON.parse((await get(statusPath)).body);
+  assert.equal(setup.configHash, null);
+  assert.equal(setup.status, 'signed_out');
+  assert.equal(setup.setupId, undefined);
+  for (const text of ['{"credentialsFile":"private-path/credentials.json"}', '{ "credentialsFile": "private-path/credentials.json" }']) {
+    writeFileSync(path, text);
+    const { hash } = JSON.parse((await get('/api/config')).body);
+    assert.match(hash, /^[a-f0-9]{64}$/);
+    const response = await get(statusPath);
+    assert.equal(response.status, 200);
+    assert.equal(response.cache, 'no-store');
+    const status = JSON.parse(response.body);
+    assert.equal(status.configHash, hash);
+    assert.equal(status.status, 'signed_out');
+    assert.doesNotMatch(JSON.stringify(status), /private-path|credentialsFile|setupId/);
+  }
+  writeFileSync(path, '{"credentialsFile":"private-path"');
+  const invalid = await get(statusPath);
+  assert.equal(invalid.status, 400);
+  assert.doesNotMatch(invalid.body, /private-path/);
+  rmSync(path);
+  assert.equal((await get(statusPath)).status, 400, 'a configured server must not return to first setup');
+});
+
+for (const setup of [true, false]) test(`ChatGPT polls only status and stops a stale paste (setup=${setup})`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { session, view, state, calls, count } = fixture(t, setup);
+  state.status = out;
+  await session.refresh();
+  await session.operate('start');
+  assert.equal(view.waiting, true);
+  const reads = count(statusPath);
+  t.mock.timers.tick(3000);
+  await setImmediate();
+  assert.equal(count(statusPath), reads + 1);
+  state.hash = setup ? 'new-profile' : null;
+  await session.operate('paste', { redirectUrl: paste() });
+  assert.equal(view.fault, 409);
+  assert.equal(view.waiting, false);
+  assert.equal(view.status, null);
+  assert.equal(count(root + 'complete'), 0);
+  assert.ok(calls.every(path => path === statusPath || path === root + 'start'));
+  state.hash = undefined;
+  await session.refresh();
+  assert.equal(view.fault, 409, 'missing revision is not proof of first setup');
+});
 
 test('stale status reads, changes of profile and management access fail closed before opening or writing', async t => {
   const { session, pending, state, view, count } = fixture(t);
@@ -320,6 +394,7 @@ function dom(t: TestContext, handler: Handler = () => undefined) {
       calls.push({ path, method: options.method!, body });
       const data = await handler(path, body);
       if (data instanceof Response) return data;
+      if (path === statusPath) return Response.json({ configHash: 'h', ...(data ?? signed()) });
       if (data) return Response.json(data);
       if (path === '/api/catalog') return Response.json({ providers: ['openai'] });
       if (path === '/api/catalog?provider=openai') return Response.json({ models: [{ id: 'a-known', input: ['text', 'image'] }] });
@@ -328,7 +403,6 @@ function dom(t: TestContext, handler: Handler = () => undefined) {
       if (path === '/api/providers') return Response.json({ providers: [] });
       if (path === '/api/config' && !body) return Response.json({ raw: settings, effective: settings, hash: 'h' });
       if (path === '/api/models/resolve') return Response.json({ readiness: { problems: [] }, main: {}, review: {} });
-      if (path === statusPath) return Response.json(signed());
       if (path === directory) return Response.json(listed);
       if (path === modelTest) return Response.json({ ...estimate, ms: 10, stopReason: 'stop', usage: { cost: { total: 999 } } });
       return Response.json({ error: 'unsafe-echo' }, { status: 400 });
@@ -979,8 +1053,7 @@ test('the workbench follows one subscription evaluation through progress read fa
 test('initial setup can log out an inactive account by ID without reading a sibling configuration', async t => {
   const status = signed();
   const { show, mount, click, select, calls } = dom(t, (path, body) => {
-    if (path === statusPath) return status;
-    if (path === '/api/overview') return { onboarding: { configExists: false } };
+    if (path === statusPath) return { ...status, configHash: null };
     if (path === root + 'logout') {
       status.accounts[1]!.status = 'signed_out';
       return { ...status, revocation: 'unconfirmed', loggedOutAccountId: body.accountId };
@@ -992,12 +1065,12 @@ test('initial setup can log out an inactive account by ID without reading a sibl
   assert.deepEqual(calls.filter(c => c.path === root + 'logout').map(c => c.body), [{ accountId: 'b' }]);
   assert.match(mount.textContent!, /Remote sign-out unconfirmed/);
   assert.match(mount.textContent!, /Current · #1/);
-  assert.ok(!calls.some(c => ['/api/config', '/api/secrets', directory, modelTest].includes(c.path)));
+  assert.ok(!calls.some(c => ['/api/config', '/api/overview', '/api/secrets', directory, modelTest].includes(c.path)));
 });
 
 test('inactive verification does not switch the active account and never includes a callback', async t => {
   const { session, state, count, bodies, view, pending } = fixture(t);
-  Object.assign(state.status.accounts[1], { status: 'reauth_required', recovery: 'verification_pending' });
+  Object.assign(state.status.accounts[1]!, { status: 'reauth_required', recovery: 'verification_pending' });
   await session.refresh();
   await setImmediate();
   await session.refresh();
@@ -1018,7 +1091,7 @@ test('only a pending revocation permits another explicit logout after the transp
   await session.operate('logout', { accountId: 'b' });
   assert.equal(count(root + 'logout'), 1);
   assert.ok(view.unconfirmed);
-  state.status.accounts[1].status = 'revoking';
+  state.status.accounts[1]!.status = 'revoking';
   await session.refresh();
   await session.operate('logout', { accountId: 'b' });
   assert.equal(count(root + 'logout'), 2);
@@ -1212,7 +1285,7 @@ test('logout discovered during reopen or paste cancels the attempt, while a temp
     state.status = signed();
     await session.refresh();
     assert.equal(view.waiting, true);
-    state.status.accounts[1].status = 'signed_out';
+    state.status.accounts[1]!.status = 'signed_out';
     if (mode === 'reopen') await session.openBrowser();
     else await session.operate('paste', { redirectUrl: paste() });
     await setImmediate();
@@ -1233,7 +1306,7 @@ test('logout discovered during reopen or paste cancels the attempt, while a temp
   pending.set(statusPath, () => late.promise);
   const reopening = session.openBrowser();
   pending.delete(statusPath);
-  state.status.accounts[1].status = 'revoking';
+  state.status.accounts[1]!.status = 'revoking';
   await session.refresh();
   late.resolve(signed());
   await reopening;

@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { CredentialReader } from './credentials.js';
 import { failure, protectResponse, quotaMessage, type Cooldown } from './oauth-response.js';
-export { USAGE_URL } from './oauth-response.js';
 import { IdentityUnavailable, ISSUER, verifyIdentity } from './oauth-identity.js';
 import {
-  ACCOUNT, CHATGPT, DIRECT_SCOPE, PLAN_DISABLED, REAUTH, RESOURCE, clearTokens, issuedClient, oauthStatus, subscriptionDelays,
-  readOAuth, registrations, updateOAuth, withFileLock, type Account, type CallbackPath,
+  ACCOUNT, DIRECT_SCOPE, PLAN_DISABLED, REAUTH, RESOURCE, bindOAuthHost, clearAccess, clearTokens, createOAuthReader,
+  issuedClient, oauthStatus, readOAuth, registrations, subscriptionDelays, updateOAuth, validToken, withFileLock,
+  type AccessGrant, type Account, type CallbackPath, type OAuthDocument,
 } from './oauth-store.js';
 
 const AUTHORIZE_URL = ISSUER + '/api/accounts/authorize';
@@ -19,7 +19,6 @@ class InvalidGrant extends Error {}
 export class SubscriptionChanged extends InvalidGrant {}
 class InvalidClient extends Error {}
 class QuotaExceeded extends Error {}
-const validToken = (v: unknown): v is string => typeof v === 'string' && !!v && !/[\s\0]/.test(v);
 
 type FailureStage = 'token' | 'connect' | 'response';
 
@@ -103,6 +102,13 @@ async function grant(fields: Record<string, string>, onAccepted?: () => void) {
   };
 }
 
+// Project only usable access fields. A pending ID token must never become part of the account.
+function grantedAccess({ scopes, updatedAt, accessToken, expiresAt, earliestRefreshAt }: AccessGrant) {
+  return scopes.includes(DIRECT_SCOPE)
+    ? { status: 'ok' as const, scopes, updatedAt, accessToken, expiresAt, earliestRefreshAt }
+    : { status: 'plan_disabled' as const, scopes, updatedAt };
+}
+
 export interface LoginOptions {
   accountId?: string;
   addAccount?: boolean;
@@ -140,10 +146,7 @@ export class OpenAILogins {
       || [addAccount, reconsent].some(v => v !== undefined && typeof v !== 'boolean')) throw new Error('Invalid ChatGPT account selection.');
     for (const [key, session] of this.sessions) if (session.expires <= Date.now()) this.sessions.delete(key);
     const registration = await updateOAuth(file, doc => {
-      if (setupId) {
-        if (doc.extAgentHostId && doc.setupId !== setupId) throw new Error('ChatGPT setup profile changed.');
-        doc.setupId = setupId;
-      }
+      const extAgentHostId = bindOAuthHost(doc, setupId);
       if (doc.accounts[ACCOUNT]?.status === 'revoking') throw new Error('Finish ChatGPT logout before signing in.');
       const retry = !accountId && !addAccount ? doc.retry : undefined;
       const selected = accountId ? registrations(doc).find(a => a.accountId === accountId)
@@ -151,9 +154,8 @@ export class OpenAILogins {
       checkSelected(selected);
       if (accountId && !selected) throw new Error('Unknown ChatGPT account.');
       if (reconsent && !selected?.subject) throw new Error('Choose a verified ChatGPT registration first.');
-      doc.extAgentHostId ??= 'urn:uuid:' + randomUUID();
       return {
-        extAgentHostId: doc.extAgentHostId, accountId: selected?.accountId,
+        extAgentHostId, accountId: selected?.accountId,
         clientId: selected?.clientId ?? retry?.clientId, generation: doc.generation, logoutRevision: doc.logoutRevision,
         callbackPath: selected?.callbackPath ?? retry?.callbackPath ?? preferred,
       };
@@ -174,8 +176,8 @@ export class OpenAILogins {
   }
 
   async complete(file: string, redirectUrl: string, sessionId?: string) {
-    let url: URL;
-    try { url = new URL(redirectUrl); } catch { throw new Error('Paste the full callback URL.'); }
+    const url = URL.parse(redirectUrl);
+    if (!url) throw new Error('Paste the full callback URL.');
     const state = url.searchParams.get('state') ?? '';
     const pending = this.sessions.get(state);
     if (!pending || pending.file !== file || pending.expires <= Date.now() || (sessionId !== undefined && pending.sessionId !== sessionId)
@@ -186,7 +188,7 @@ export class OpenAILogins {
     if (url.searchParams.has('error') || !code || !issuedClient(clientId)
       || ['state', 'client_id', 'code'].some(key => url.searchParams.getAll(key).length > 1)
       || (pending.clientId && clientId !== pending.clientId)) throw new Error('ChatGPT authorization failed or returned an invalid client ID.');
-    await updateOAuth(file, async (doc, checkpoint) => {
+    return updateOAuth(file, async (doc, checkpoint) => {
       if (doc.generation !== pending.generation || doc.logoutRevision !== pending.logoutRevision
         || doc.extAgentHostId !== pending.extAgentHostId || pending.expires <= Date.now()) {
         throw new Error('ChatGPT account changed or login expired. Start sign-in again.');
@@ -201,7 +203,7 @@ export class OpenAILogins {
         doc.retry = { clientId, callbackPath: pending.callbackPath };
         checkpoint();
       }
-      const { idToken, ...tokens } = await grant({
+      const { idToken, refreshToken, ...tokens } = await grant({
         grant_type: 'authorization_code', client_id: clientId, code, code_verifier: pending.verifier, redirect_uri: pending.redirectUri,
       });
       const identity = await verifyIdentity(idToken, clientId, pending.nonce, false);
@@ -212,12 +214,12 @@ export class OpenAILogins {
       doc.accounts[ACCOUNT] = {
         provider: 'openai', billingMode: 'subscription', clientId, accountId: previous?.accountId ?? randomUUID(),
         extAgentHostId: pending.extAgentHostId, callbackPath: pending.callbackPath,
-        nonce: pending.nonce, ...identity, ...tokens, status: tokens.scopes.includes(DIRECT_SCOPE) ? 'ok' : 'plan_disabled',
+        nonce: pending.nonce, ...identity, refreshToken, ...grantedAccess(tokens),
       };
       delete doc.retry;
       doc.generation = randomUUID();
+      return oauthStatus(doc);
     });
-    return oauthStatus(file);
   }
 }
 
@@ -231,7 +233,7 @@ function fileFor(credential: CredentialReader) {
   return credential.oauthFile;
 }
 
-function active(doc: ReturnType<typeof readOAuth>, session?: SubscriptionSession) {
+function active(doc: OAuthDocument, session?: SubscriptionSession) {
   const a = doc.accounts[ACCOUNT];
   if (session && (doc.generation !== session.generation || a?.accountId !== session.accountId)) {
     throw new SubscriptionChanged('ChatGPT session changed. Start a new request.');
@@ -242,7 +244,7 @@ function active(doc: ReturnType<typeof readOAuth>, session?: SubscriptionSession
   return a;
 }
 
-function available(doc: ReturnType<typeof readOAuth>, session?: SubscriptionSession) {
+function available(doc: OAuthDocument, session?: SubscriptionSession) {
   const a = active(doc, session);
   const delay = subscriptionDelays(a);
   if (delay.quotaExceeded) throw new QuotaExceeded(quotaMessage(delay.quotaUntil));
@@ -263,7 +265,7 @@ export function assertSubscription(credential: CredentialReader, session: Subscr
   active(readOAuth(fileFor(credential)), session);
 }
 
-function rotating(doc: ReturnType<typeof readOAuth>, session: SubscriptionSession) {
+function rotating(doc: OAuthDocument, session: SubscriptionSession) {
   const a = doc.accounts[ACCOUNT];
   return doc.generation === session.generation && a?.accountId === session.accountId
     && a.status === 'reauth_required' && !!(a.refreshUnknown || a.pendingRefresh);
@@ -275,7 +277,10 @@ function rotating(doc: ReturnType<typeof readOAuth>, session: SubscriptionSessio
 export async function awaitSubscription(credential: CredentialReader, session: SubscriptionSession, signal?: AbortSignal) {
   signal?.throwIfAborted();
   const file = fileFor(credential);
-  const doc = readOAuth(file);
+  return checkDelivery(file, session, signal, readOAuth(file));
+}
+
+async function checkDelivery(file: string, session: SubscriptionSession, signal: AbortSignal | undefined, doc: OAuthDocument) {
   if (!rotating(doc, session)) { active(doc, session); return; }
   await withFileLock(file + '.lock', () => {
     active(readOAuth(file), session);
@@ -300,15 +305,7 @@ async function verifyRotation(account: Account) {
   const identity = await verifyIdentity(pending.idToken, account.clientId, account.nonce!, true);
   if (identity.subject !== account.subject || identity.issuer !== account.issuer) throw new InvalidGrant(REAUTH);
   delete account.pendingRefresh;
-  Object.assign(account, identity);
-  account.scopes = pending.scopes;
-  account.updatedAt = pending.updatedAt;
-  account.status = pending.scopes.includes(DIRECT_SCOPE) ? 'ok' : 'plan_disabled';
-  if (account.status === 'ok') {
-    account.accessToken = pending.accessToken;
-    account.expiresAt = pending.expiresAt;
-    account.earliestRefreshAt = pending.earliestRefreshAt;
-  }
+  Object.assign(account, identity, grantedAccess(pending));
 }
 
 /** Recovery verifies only the protected replacement. Never submit another grant. */
@@ -326,10 +323,10 @@ export async function resumeVerification(file: string, accountId: string) {
       return false;
     }
     if (doc.accounts[ACCOUNT] === account) doc.generation = randomUUID();
-    return true;
+    return oauthStatus(doc);
   });
   if (!verified) throw new InvalidGrant(REAUTH);
-  return oauthStatus(file);
+  return verified;
 }
 
 export async function resolveAccessToken(file: string, options: { force?: boolean; rejected?: string; session?: SubscriptionSession; signal?: AbortSignal } = {}) {
@@ -369,10 +366,7 @@ export async function resolveAccessToken(file: string, options: { force?: boolea
         // the old rotating grant. Retain it for best-effort logout only.
         a.refreshUnknown = true;
         a.status = 'reauth_required';
-        a.scopes = [];
-        delete a.accessToken;
-        delete a.expiresAt;
-        delete a.earliestRefreshAt;
+        clearAccess(a);
         checkpoint();
       });
       a.refreshToken = refreshToken;
@@ -387,8 +381,7 @@ export async function resolveAccessToken(file: string, options: { force?: boolea
           throw new InvalidGrant(REAUTH);
         }
       } else {
-        Object.assign(a, tokens);
-        a.status = tokens.scopes.includes(DIRECT_SCOPE) ? 'ok' : 'plan_disabled';
+        Object.assign(a, grantedAccess(tokens));
       }
       if (a.status !== 'ok') current.generation = randomUUID();
       return a.accessToken;
@@ -410,13 +403,6 @@ export async function resolveAccessToken(file: string, options: { force?: boolea
   }
   if (available(readOAuth(file), session).expiresAt! <= Date.now()) throw new InvalidGrant(REAUTH);
   return token;
-}
-
-export function modelKey(name: string, credential: CredentialReader) {
-  // Pi needs a non-sk marker for Responses shaping. Keep the real bearer at the fetch boundary.
-  if (name !== CHATGPT) return credential(name);
-  captureSubscription(credential);
-  return 'chatgpt-oauth';
 }
 
 async function recordCooldown(file: string, session: SubscriptionSession, delay: Cooldown, signal: AbortSignal) {
@@ -444,12 +430,16 @@ export function subscriptionFetch(credential: CredentialReader, request: typeof 
     const cancel = new AbortController();
     const signal = AbortSignal.any([cancel.signal, ...(init?.signal ? [init.signal] : []),
       ...(input instanceof Request ? [input.signal] : [])]);
-    const check = () => awaitSubscription(credential, session, signal);
+    const read = createOAuthReader(file);
+    const check = () => {
+      signal.throwIfAborted();
+      return checkDelivery(file, session, signal, read());
+    };
     let stage: FailureStage = 'token';
     const send = async () => {
       signal.throwIfAborted();
-      let doc = readOAuth(file);
-      if (rotating(doc, session)) { await check(); doc = readOAuth(file); }
+      let doc = read();
+      if (rotating(doc, session)) { await checkDelivery(file, session, signal, doc); doc = read(); }
       const current = available(doc, session);
       if (current.expiresAt! <= Date.now()) throw new InvalidGrant(REAUTH);
       const token = current.accessToken!;

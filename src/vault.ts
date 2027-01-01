@@ -219,14 +219,31 @@ export function decryptPart(session: VaultSession, part: VaultPart, text: string
   return open(session.key, purpose(session.header, part), data.encrypted).toString('utf8');
 }
 
-export function decodeSecret(file: string, part: VaultPart, raw: string) {
-  const session = forDocument(file, part, false);
+function decodePart(session: VaultSession | undefined, part: VaultPart, raw: string) {
   if (session) {
     if (!raw && part === 'credentials') throw new Error('Missing encrypted credentials. Restore the original file.');
     return decryptPart(session, part, raw);
   }
   if (/^\s*\{\s*"qiuyueVault"/.test(raw)) throw missing();
   return raw;
+}
+
+export function decodeSecret(file: string, part: VaultPart, raw: string) {
+  return decodePart(forDocument(file, part, false), part, raw);
+}
+
+/** Request-local only. The caller checks file permissions on every read and
+ * treats the result as immutable. A vault change always requires a fresh open. */
+export function createSecretReader<T>(file: string, part: VaultPart, parse: (text: string) => T) {
+  let previous: { session?: VaultSession; bytes: Buffer; value: T } | undefined;
+  return () => {
+    const bytes = readFileSync(file);
+    const session = forDocument(file, part, false);
+    if (previous && previous.session === session && previous.bytes.equals(bytes)) return previous.value;
+    const value = parse(decodePart(session, part, bytes.toString('utf8')));
+    previous = { session, bytes, value };
+    return value;
+  };
 }
 
 export function encodeSecret(file: string, part: VaultPart, text: string) {

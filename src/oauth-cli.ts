@@ -33,9 +33,9 @@ export async function loginOpenAI(file: string, port: number, browser: boolean, 
   let exchanging = false;
   let planEnabled = false;
   const complete = async (input: string) => {
-    if (exchanging || !URL.canParse(input)) return false;
-    const url = new URL(input);
-    if (url.origin + url.pathname !== start.redirectUri || url.searchParams.get('state') !== state) return false;
+    if (exchanging) return false;
+    const url = URL.parse(input);
+    if (!url || url.origin + url.pathname !== start.redirectUri || url.searchParams.get('state') !== state) return false;
     exchanging = true;
     try {
       planEnabled = (await logins.complete(file, input, start.sessionId)).planEnabled;

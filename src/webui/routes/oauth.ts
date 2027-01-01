@@ -99,7 +99,10 @@ export function registerOAuth(routes: Routes, ctx: OAuthContext) {
   routes.on('POST', '/api/oauth/pi/:provider/cancel', pi('cancel'));
   routes.on('POST', '/api/oauth/pi/:provider/logout', pi('logout'));
 
-  routes.on('GET', '/api/oauth/openai/status', () => oauthStatus(ctx.oauthTarget().file));
+  routes.on('GET', '/api/oauth/openai/status', () => {
+    const { file, configHash, setupStatus } = ctx.oauthTarget();
+    return { ...(setupStatus ?? oauthStatus(file)), configHash };
+  });
   routes.on('POST', '/api/oauth/openai/start', ({ port, body }) => {
     const { file, setupId } = ctx.oauthTarget();
     return ctx.logins.start(file, body.port ?? port, '/auth/openai/callback', body, setupId);
