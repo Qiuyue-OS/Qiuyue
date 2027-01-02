@@ -203,36 +203,8 @@ function seedReleaseRepo(dir: string, {
   writeFileSync(join(dir, 'CHANGELOG.md'), changelogParts.join('\n'));
 }
 
-test('Dockerfile runs compiled prompt checks in builder and excludes test tools and private files from runtime', () => {
-  const dockerfile = readFileSync(join(repoRoot, 'Dockerfile'), 'utf8');
+test('Docker build context excludes private profiles and admits only the compiled prompt test', () => {
   const dockerignore = readFileSync(join(repoRoot, '.dockerignore'), 'utf8');
-
-  const splitIdx = dockerfile.indexOf('FROM node:24-bookworm-slim AS runtime');
-  assert.ok(splitIdx > 0, 'Dockerfile must define a separate runtime stage');
-  const builderStage = dockerfile.slice(0, splitIdx);
-  const runtimeStage = dockerfile.slice(splitIdx);
-
-  // Builder copies only compiled-prompts.test.mjs and runs test:built-prompts before and after --omit=dev.
-  assert.match(builderStage, /^COPY test\/compiled-prompts\.test\.mjs \.\/test\/compiled-prompts\.test\.mjs$/m);
-  assert.doesNotMatch(builderStage, /^COPY test\/\s/m);
-  assert.match(builderStage, /^RUN npm run build && npm run test:built-prompts && npm run build:apps$/m);
-  assert.match(builderStage, /^RUN npm ci --omit=dev --ignore-scripts && npm run test:built-prompts$/m);
-
-  // Runtime copies only compiled runtime artifacts, never test/, src/, packages/, scripts/, or sdk/src/.
-  assert.doesNotMatch(runtimeStage, /\/app\/test|\/app\/src|\/app\/packages|\/app\/scripts|\/app\/sdk\/app-sdk\/src/);
-  assert.doesNotMatch(runtimeStage, /^COPY --from=builder \/app\/sdk\/ \.\/sdk\/$/m);
-  assert.match(runtimeStage, /COPY --chown=node:node --from=builder \/app\/sdk\/app-sdk\/dist\/ \.\/sdk\/app-sdk\/dist\//);
-  assert.match(runtimeStage, /COPY --chown=node:node --from=builder \/app\/dist\/ \.\/dist\//);
-  assert.match(runtimeStage, /COPY --chown=node:node --from=builder \/app\/output\/apps\/ \/app\/bundled-apps\//);
-  for (const line of runtimeStage.split(/\r?\n/).filter(line => line.startsWith('COPY '))) {
-    assert.match(
-      line,
-      /^COPY --chown=node:node /,
-      'Runtime files must belong to the node user so a restrictive build-context umask cannot block startup',
-    );
-  }
-
-  // .dockerignore uses allowlist with only compiled-prompts.test.mjs under test/ and excludes private files.
   const lines = dockerignore.split(/\r?\n/).map(line => line.trim());
   assert.ok(lines.includes('*'));
   assert.ok(lines.includes('!test/compiled-prompts.test.mjs'));

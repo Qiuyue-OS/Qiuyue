@@ -25,15 +25,27 @@ RUN if [ "$INSTALL_FFMPEG" = "1" ]; then \
     fi
 RUN install -d -m 0700 -o node -g node /data /run/qiuyue-vault
 
-COPY --chown=node:node --from=builder /app/node_modules/ ./node_modules/
-COPY --chown=node:node --from=builder /app/sdk/app-sdk/package.json /app/sdk/app-sdk/LICENSE /app/sdk/app-sdk/README.md ./sdk/app-sdk/
-COPY --chown=node:node --from=builder /app/sdk/app-sdk/dist/ ./sdk/app-sdk/dist/
-COPY --chown=node:node --from=builder /app/dist/ ./dist/
-COPY --chown=node:node --from=builder /app/output/apps/ /app/bundled-apps/
-COPY --chown=node:node package.json config.example.json credentials.example.json persona.example*.md LICENSE THIRD_PARTY_NOTICES.md ./
+# Keep /app root-owned and readable by node even with a checkout created under umask 077.
+COPY --chmod=u=rwX,go=rX --from=builder /app/node_modules/ ./node_modules/
+COPY --chmod=u=rwX,go=rX --from=builder /app/sdk/app-sdk/package.json /app/sdk/app-sdk/LICENSE /app/sdk/app-sdk/README.md ./sdk/app-sdk/
+COPY --chmod=u=rwX,go=rX --from=builder /app/sdk/app-sdk/dist/ ./sdk/app-sdk/dist/
+COPY --chmod=u=rwX,go=rX --from=builder /app/dist/ ./dist/
+COPY --chmod=u=rwX,go=rX --from=builder /app/output/apps/ /app/bundled-apps/
+COPY --chmod=u=rwX,go=rX package.json config.example.json credentials.example.json persona.example*.md LICENSE THIRD_PARTY_NOTICES.md ./
 
 ENV NODE_ENV=production \
     QIUYUE_BUNDLED_APPS_DIR=/app/bundled-apps
 USER node
+
+# Exercise first launch as the runtime user without saving a profile in the image.
+RUN --network=none --mount=type=tmpfs,target=/tmp \
+    set -eu; \
+    node dist/cli.js init --config /tmp/profile/config.json >/dev/null; \
+    writable="$(find /app -writable -print -quit)"; \
+    test -z "$writable" || { echo "Runtime user can write $writable" >&2; exit 1; }; \
+    for dir in src test packages scripts sdk/app-sdk/src; do \
+      test ! -e "$dir" || { echo "Unexpected build directory in image: $dir" >&2; exit 1; }; \
+    done
+
 EXPOSE 8848
 ENTRYPOINT ["node", "dist/cli.js"]
