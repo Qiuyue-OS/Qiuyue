@@ -16,6 +16,19 @@ Single-context layout: root `GLOSSARY.md` and `docs/adr/`. Read `docs/agents/dom
 
 Prefer the public APIs of existing SDKs and libraries. Check what the installed version already handles before adding a local implementation. Keep a separate code path only for a concrete requirement or a demonstrated benefit that justifies its maintenance cost. Isolate the difference in the smallest practical adapter. When upstream covers it, remove the redundant code after verifying the affected behavior and safety guarantees.
 
+## Testing
+
+Treat tests as maintained code. Keep the smallest set that protects meaningful behavior.
+
+- Before adding a test, identify the concrete failure it would catch and check existing coverage. Prefer extending an existing test when it exercises the same behavior.
+- Test observable behavior, public contracts and architectural invariants. Avoid assertions about implementation details, source text, deleted files, incidental wording, or values assigned directly by the test itself.
+- Bug fixes warrant regression coverage when the failure can recur. Reproduce the failure before fixing it where practical. Documentation changes, mechanical refactors and code removal do not require new tests by default.
+- Keep platform-specific behavior in the owning App's tests. Use synthetic Apps for Kernel tests and real App packages only when their integration is the behavior under test.
+- Name tests after lasting behavior. Keep issue numbers, review findings, priority labels and implementation phases in Git history. Retain relevant ADR references.
+- Consolidate equivalent cases. Use parameterized tests when each variation protects a distinct behavior. Avoid speculative combinations without a concrete failure mode.
+- When behavior is removed or simplified, remove obsolete tests, fixtures and assertions in the same change.
+- Use temporary scripts or manual verification for one-off investigations. Promote them to permanent tests only when they protect a recurring failure or durable contract.
+
 ## Documentation language
 
 Write all documentation under `docs/research/` in English.
@@ -33,3 +46,5 @@ After completing a feature or bug fix and passing the relevant checks, create a 
 For Issue triage and PR review, read `CONTRIBUTING.md` and the relevant ADRs. Report actionable problems with evidence, their impact, and the affected file and line when applicable.
 
 Review findings must identify problems introduced by the change. Distinguish verified behavior from inference and state validation limits. Use the PR's language for feedback.
+
+Review test changes for necessity, duplication, ownership and maintenance cost. Flag tests that would fail after a legitimate refactor without any observable behavior change.
