@@ -221,9 +221,16 @@ test('Dockerfile runs compiled prompt checks in builder and excludes test tools 
   // Runtime copies only compiled runtime artifacts, never test/, src/, packages/, scripts/, or sdk/src/.
   assert.doesNotMatch(runtimeStage, /\/app\/test|\/app\/src|\/app\/packages|\/app\/scripts|\/app\/sdk\/app-sdk\/src/);
   assert.doesNotMatch(runtimeStage, /^COPY --from=builder \/app\/sdk\/ \.\/sdk\/$/m);
-  assert.match(runtimeStage, /COPY --from=builder \/app\/sdk\/app-sdk\/dist\/ \.\/sdk\/app-sdk\/dist\//);
-  assert.match(runtimeStage, /COPY --from=builder \/app\/dist\/ \.\/dist\//);
-  assert.match(runtimeStage, /COPY --from=builder \/app\/output\/apps\/ \/app\/bundled-apps\//);
+  assert.match(runtimeStage, /COPY --chown=node:node --from=builder \/app\/sdk\/app-sdk\/dist\/ \.\/sdk\/app-sdk\/dist\//);
+  assert.match(runtimeStage, /COPY --chown=node:node --from=builder \/app\/dist\/ \.\/dist\//);
+  assert.match(runtimeStage, /COPY --chown=node:node --from=builder \/app\/output\/apps\/ \/app\/bundled-apps\//);
+  for (const line of runtimeStage.split(/\r?\n/).filter(line => line.startsWith('COPY '))) {
+    assert.match(
+      line,
+      /^COPY --chown=node:node /,
+      'Runtime files must belong to the node user so a restrictive build-context umask cannot block startup',
+    );
+  }
 
   // .dockerignore uses allowlist with only compiled-prompts.test.mjs under test/ and excludes private files.
   const lines = dockerignore.split(/\r?\n/).map(line => line.trim());

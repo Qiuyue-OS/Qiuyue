@@ -25,12 +25,12 @@ RUN if [ "$INSTALL_FFMPEG" = "1" ]; then \
     fi
 RUN install -d -m 0700 -o node -g node /data /run/qiuyue-vault
 
-COPY --from=builder /app/node_modules/ ./node_modules/
-COPY --from=builder /app/sdk/app-sdk/package.json /app/sdk/app-sdk/LICENSE /app/sdk/app-sdk/README.md ./sdk/app-sdk/
-COPY --from=builder /app/sdk/app-sdk/dist/ ./sdk/app-sdk/dist/
-COPY --from=builder /app/dist/ ./dist/
-COPY --from=builder /app/output/apps/ /app/bundled-apps/
-COPY package.json config.example.json credentials.example.json persona.example*.md LICENSE THIRD_PARTY_NOTICES.md ./
+COPY --chown=node:node --from=builder /app/node_modules/ ./node_modules/
+COPY --chown=node:node --from=builder /app/sdk/app-sdk/package.json /app/sdk/app-sdk/LICENSE /app/sdk/app-sdk/README.md ./sdk/app-sdk/
+COPY --chown=node:node --from=builder /app/sdk/app-sdk/dist/ ./sdk/app-sdk/dist/
+COPY --chown=node:node --from=builder /app/dist/ ./dist/
+COPY --chown=node:node --from=builder /app/output/apps/ /app/bundled-apps/
+COPY --chown=node:node package.json config.example.json credentials.example.json persona.example*.md LICENSE THIRD_PARTY_NOTICES.md ./
 
 ENV NODE_ENV=production \
     QIUYUE_BUNDLED_APPS_DIR=/app/bundled-apps
